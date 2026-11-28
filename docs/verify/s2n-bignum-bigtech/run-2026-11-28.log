@@ -1,0 +1,16 @@
+# s2n-bignum bigtech rerun, 2026-11-28 22:34 SAST (UTC+0200)
+# host: Apple M3 MacBook, macOS 26.6.2 (25G83), 8 cores
+# ounce-core binary: cargo build --release --locked --features native-jit at f44a7e8 (rustc 1.98.0)
+# command: ZIG=<zig 0.17.1> OUNCE_CORE=<that binary> WORK=<tmp> scripts/verify/s2n-bignum.sh
+host: Darwin arm64; zig: 0.17.1; work: /tmp/oak12-bt/w-s2n
+s2n-bignum at 4685b5c1db94956b9264a3f8b23d308f1dc16d13; 346 arm/*.S files
+-rwxr-xr-x@ 1 nathanaelgovender  wheel  7248120 Nov 28 22:35 s2n_O2
+-rwxr-xr-x@ 1 nathanaelgovender  wheel  7061328 Nov 28 22:35 s2n_O3
+s2n_O2 interpreter rc=0 summary="All 397 tests run, all passed" skipping-lines=0 OK-lines=4295 time=218s pass [run-elf] engine=Interpreter instructions=5449776897 syscalls=363
+s2n_O2 tier3 rc=0 summary="All 397 tests run, all passed" skipping-lines=0 OK-lines=4295 time=141s pass [run-elf] engine=Tier-3 instructions=5449776897 syscalls=363
+s2n_O2 tier4 rc=0 summary="All 397 tests run, all passed" skipping-lines=0 OK-lines=4295 time=93s pass [run-elf] engine=Tier-4 instructions=5449776897 syscalls=363
+s2n_O3 interpreter rc=0 summary="All 397 tests run, all passed" skipping-lines=0 OK-lines=4295 time=211s pass [run-elf] engine=Interpreter instructions=5442642728 syscalls=363
+s2n_O3 tier3 rc=0 summary="All 397 tests run, all passed" skipping-lines=0 OK-lines=4295 time=145s pass [run-elf] engine=Tier-3 instructions=5442642728 syscalls=363
+s2n_O3 tier4 rc=0 summary="All 397 tests run, all passed" skipping-lines=0 OK-lines=4295 time=92s pass [run-elf] engine=Tier-4 instructions=5442642728 syscalls=363
+RESULT: s2n-bignum 4685b5c1db94956b9264a3f8b23d308f1dc16d13: all 6 runs (2 builds x 3 engines): 397 tests run, all passed, 0 skipped
+# exit=0 wall=954s

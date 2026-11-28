@@ -1,0 +1,16 @@
+s2n-bignum bigtech rerun: pins (recorded 28 Nov 2026 by hffgzktbcc-blip)
+
+Upstream:        https://github.com/awslabs/s2n-bignum
+Commit:          4685b5c1db94956b9264a3f8b23d308f1dc16d13  (no tag; the 7-char pin 4685b5c on docs/verify/bigtech-2026-11-23.md)
+Sources built:   346 arm/*.S files (proofs/, tutorial/ and unopt/ excluded) + the suite's own tests/test.c
+Build script:    docs/verify/bigtech/run_s2n.sh (unchanged)
+Run argument:    +5 (run-elf <elf> ... -- +5), as on the bigtech page
+Guest compiler:  Zig 0.17.1 (zig cc = clang 22.1.8), aarch64-macos tarball sha256
+                 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d (matches ziglang.org/download/index.json)
+                 -O2 -mcpu=generic+sha3+aes+crypto and -O3 -mcpu=apple_m1; -target aarch64-linux-musl -static -no-pie
+Host:            Apple M3, macOS 26.6.2 (25G83)
+ounce-core:      release build with --features native-jit at f44a7e8 (rustc 1.98.0)
+Oracle:          the suite's own checks. There is no committed expected.txt: run_s2n.sh builds no native
+                 binary, and the tests draw random inputs, so the printed values are not a fixed text to diff.
+                 The script requires "All 397 tests run, all passed" and no "Skipping" line from every run.
+Result:          see run-2026-11-28.log: 397/397 passed, 0 skipped, on all three engines for both builds.
