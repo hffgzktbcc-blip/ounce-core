@@ -36,6 +36,13 @@ class ActionPins(unittest.TestCase):
         self.assertEqual(len(run('- uses: github/codeql-action/init@v4\n')), 1)
         self.assertEqual(run(f'- uses: github/codeql-action/init@{SHA} # v4\n'), [])
 
+    def test_the_root_action_yml_is_checked_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'action.yml').write_text('runs:\n  using: composite\n  steps:\n    - uses: actions/checkout@v4\n')
+            out = check_action_pins.problems(Path(tmp), {})
+        self.assertEqual(len(out), 1)
+        self.assertIn('action.yml:4', out[0])
+
     def test_local_actions_and_reusable_workflows_need_no_pin(self):
         self.assertEqual(run('jobs:\n  a:\n    uses: ./.github/workflows/external-corpus.yml\n'), [])
 

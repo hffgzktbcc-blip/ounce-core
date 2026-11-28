@@ -99,11 +99,14 @@ RUSTFLAGS="-C linker=rust-lld -C target-feature=+crt-static -C relocation-model=
 
 Plain `cargo test` runs without `--test-threads=1`: libtest's test threads run as guest threads, which ounce-core schedules one at a time on one host thread (and `--test-threads=1` continues to work). `sched_getaffinity`, `sched_setaffinity`, and `getcpu` report an honest 1-CPU machine. A three-test crate passed this way on an Apple M3; the exact output is in the [Quick Start](docs/QUICKSTART.md#cargo-test-for-aarch64-linux-musl-through-ounce-core). Programs with several threads run them one at a time (see [limits](docs/LIMITS.md) for what is and is not supported).
 
+To check static AArch64 Linux programs in GitHub Actions, use the reusable Action at the repository root. Inputs, outputs and limits are in [docs/ACTION.md](docs/ACTION.md).
+
 **3. Help out.** Follow the [independent rerun instructions](docs/REPRODUCE.md) on any machine: they build a pinned C library for your host and as an ARM64 Linux ELF, and compare the outputs. **A skipped check is not a reproduction.** Share matching, failing and blocked results in [issue #248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248). Prefer not to build anything? Try a [browser-only task](docs/community/TRY_THIS_WEEK.md) or a [good first issue](https://github.com/hffgzktbcc-blip/ounce-core/contribute). Read [CONTRIBUTING.md](CONTRIBUTING.md) before contributing.
 
 ## More
 
 - [Quick start](docs/QUICKSTART.md): build, hello fixture, `--report-json`
+- [GitHub Action](docs/ACTION.md): check static AArch64 Linux ELFs in CI
 - [Details](docs/DETAILS.md): subsystem status, how the proof works, test harness, full commands, roadmap, repository layout
 - [Reproduce the results](docs/REPRODUCE.md), the [Big Tech library runs](docs/verify/bigtech-2026-11-23.md) and [what they do not show](docs/LIMITS.md)
 - [Research paper](https://hffgzktbcc-blip.github.io/ounce-core/research.html) and [vision](docs/VISION.md)
