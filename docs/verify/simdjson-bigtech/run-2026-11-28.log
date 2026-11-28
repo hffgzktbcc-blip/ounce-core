@@ -1,0 +1,68 @@
+# simdjson bigtech rerun (chosen inputs), 2026-11-28 22:53 SAST (UTC+0200)
+# host: Apple M3 MacBook, macOS 26.6.2 (25G83), 8 cores
+# ounce-core binary: cargo build --release --locked --features native-jit at f44a7e8 (rustc 1.98.0)
+# command: ZIG=<zig 0.17.1> OUNCE_CORE=<that binary> WORK=<tmp> scripts/verify/simdjson.sh
+host: Darwin arm64; zig: 0.17.1; oracle: Apple clang version 21.0.0 (clang-2100.4.1.1); work: /tmp/oak12-bt/w-sj
+simdjson at 14de4425703ba4cb5617da76b357b352cc87bf27
+inputs: amazon_cellphones.ndjson citm_catalog.json recipe_book.json synthetic-invalid.json synthetic-values.json twitter.json 
+-rwxr-xr-x@ 1 nathanaelgovender  wheel  8755472 Nov 28 22:53 sj_O2
+-rwxr-xr-x@ 1 nathanaelgovender  wheel  8265912 Nov 28 22:53 sj_O3
+sj_drv.cpp:11:12: warning: enumeration value 'BIGINT' not handled in switch [-Wswitch]
+   11 |   switch(e.type()){
+      |          ~~^~~~~~
+sj_drv.cpp:11:12: note: add missing switch cases
+   11 |   switch(e.type()){
+      |            ^
+   12 |    case dom::element_type::ARRAY: cnt[0]++; for(auto x:dom::array(e)) walk(x,h); break;
+   13 |    case dom::element_type::OBJECT: cnt[1]++; for(auto kv:dom::object(e)){ h=fnv(std::string(kv.key),h); walk(kv.value,h);} break;
+   14 |    case dom::element_type::INT64: cnt[2]++; h=fnv(std::to_string(int64_t(e)),h); break;
+   15 |    case dom::element_type::UINT64: cnt[3]++; h=fnv(std::to_string(uint64_t(e)),h); break;
+   16 |    case dom::element_type::DOUBLE: {cnt[4]++; double d=double(e); uint64_t b; memcpy(&b,&d,8); h=fnv(std::to_string(b),h);} break;
+   17 |    case dom::element_type::STRING: cnt[5]++; h=fnv(std::string(std::string_view(e)),h); break;
+   18 |    case dom::element_type::BOOL: cnt[6]++; h=fnv(bool(e)?"t":"f",h); break;
+   19 |    case dom::element_type::NULL_VALUE: cnt[7]++; h=fnv("n",h); break; }
+1 warning generated.
+amazon_cellphones.ndjson: native oracle identical to expected/amazon_cellphones.ndjson.txt
+  amazon_cellphones.ndjson sj_O2 interpreter rc=0 time=3s match [run-elf] engine=Interpreter instructions=68901416 syscalls=338
+  amazon_cellphones.ndjson sj_O2 tier3 rc=0 time=3s match [run-elf] engine=Tier-3 instructions=68901416 syscalls=338
+  amazon_cellphones.ndjson sj_O2 tier4 rc=0 time=1s match [run-elf] engine=Tier-4 instructions=68901416 syscalls=338
+  amazon_cellphones.ndjson sj_O3 interpreter rc=0 time=4s match [run-elf] engine=Interpreter instructions=68911748 syscalls=338
+  amazon_cellphones.ndjson sj_O3 tier3 rc=0 time=2s match [run-elf] engine=Tier-3 instructions=68911748 syscalls=338
+  amazon_cellphones.ndjson sj_O3 tier4 rc=0 time=2s match [run-elf] engine=Tier-4 instructions=68911748 syscalls=338
+citm_catalog.json: native oracle identical to expected/citm_catalog.json.txt
+  citm_catalog.json sj_O2 interpreter rc=0 time=19s match [run-elf] engine=Interpreter instructions=418494497 syscalls=1765
+  citm_catalog.json sj_O2 tier3 rc=0 time=17s match [run-elf] engine=Tier-3 instructions=418494497 syscalls=1765
+  citm_catalog.json sj_O2 tier4 rc=0 time=6s match [run-elf] engine=Tier-4 instructions=418494497 syscalls=1765
+  citm_catalog.json sj_O3 interpreter rc=0 time=19s match [run-elf] engine=Interpreter instructions=418473160 syscalls=1765
+  citm_catalog.json sj_O3 tier3 rc=0 time=16s match [run-elf] engine=Tier-3 instructions=418473160 syscalls=1765
+  citm_catalog.json sj_O3 tier4 rc=0 time=7s match [run-elf] engine=Tier-4 instructions=418473160 syscalls=1765
+recipe_book.json: native oracle identical to expected/recipe_book.json.txt
+  recipe_book.json sj_O2 interpreter rc=0 time=0s match [run-elf] engine=Interpreter instructions=7565948 syscalls=79
+  recipe_book.json sj_O2 tier3 rc=0 time=1s match [run-elf] engine=Tier-3 instructions=7565948 syscalls=79
+  recipe_book.json sj_O2 tier4 rc=0 time=0s match [run-elf] engine=Tier-4 instructions=7565948 syscalls=79
+  recipe_book.json sj_O3 interpreter rc=0 time=1s match [run-elf] engine=Interpreter instructions=7564369 syscalls=79
+  recipe_book.json sj_O3 tier3 rc=0 time=0s match [run-elf] engine=Tier-3 instructions=7564369 syscalls=79
+  recipe_book.json sj_O3 tier4 rc=0 time=0s match [run-elf] engine=Tier-4 instructions=7564369 syscalls=79
+synthetic-invalid.json: native oracle identical to expected/synthetic-invalid.json.txt
+  synthetic-invalid.json sj_O2 interpreter rc=0 time=0s match [run-elf] engine=Interpreter instructions=53365 syscalls=35
+  synthetic-invalid.json sj_O2 tier3 rc=0 time=0s match [run-elf] engine=Tier-3 instructions=53365 syscalls=35
+  synthetic-invalid.json sj_O2 tier4 rc=0 time=1s match [run-elf] engine=Tier-4 instructions=53365 syscalls=35
+  synthetic-invalid.json sj_O3 interpreter rc=0 time=0s match [run-elf] engine=Interpreter instructions=53409 syscalls=35
+  synthetic-invalid.json sj_O3 tier3 rc=0 time=0s match [run-elf] engine=Tier-3 instructions=53409 syscalls=35
+  synthetic-invalid.json sj_O3 tier4 rc=0 time=0s match [run-elf] engine=Tier-4 instructions=53409 syscalls=35
+synthetic-values.json: native oracle identical to expected/synthetic-values.json.txt
+  synthetic-values.json sj_O2 interpreter rc=0 time=0s match [run-elf] engine=Interpreter instructions=4114677 syscalls=60
+  synthetic-values.json sj_O2 tier3 rc=0 time=0s match [run-elf] engine=Tier-3 instructions=4114677 syscalls=60
+  synthetic-values.json sj_O2 tier4 rc=0 time=1s match [run-elf] engine=Tier-4 instructions=4114677 syscalls=60
+  synthetic-values.json sj_O3 interpreter rc=0 time=0s match [run-elf] engine=Interpreter instructions=4112785 syscalls=60
+  synthetic-values.json sj_O3 tier3 rc=0 time=0s match [run-elf] engine=Tier-3 instructions=4112785 syscalls=60
+  synthetic-values.json sj_O3 tier4 rc=0 time=0s match [run-elf] engine=Tier-4 instructions=4112785 syscalls=60
+twitter.json: native oracle identical to expected/twitter.json.txt
+  twitter.json sj_O2 interpreter rc=0 time=8s match [run-elf] engine=Interpreter instructions=159135420 syscalls=691
+  twitter.json sj_O2 tier3 rc=0 time=6s match [run-elf] engine=Tier-3 instructions=159135420 syscalls=691
+  twitter.json sj_O2 tier4 rc=0 time=3s match [run-elf] engine=Tier-4 instructions=159135420 syscalls=691
+  twitter.json sj_O3 interpreter rc=0 time=8s match [run-elf] engine=Interpreter instructions=159029479 syscalls=691
+  twitter.json sj_O3 tier3 rc=0 time=6s match [run-elf] engine=Tier-3 instructions=159029479 syscalls=691
+  twitter.json sj_O3 tier4 rc=0 time=3s match [run-elf] engine=Tier-4 instructions=159029479 syscalls=691
+RESULT: simdjson 14de4425703ba4cb5617da76b357b352cc87bf27: all 36 runs (6 inputs x 2 builds x 3 engines) byte-identical to the native oracle
+# exit=0 wall=143s

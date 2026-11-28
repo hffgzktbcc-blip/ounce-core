@@ -1,0 +1,29 @@
+simdjson bigtech rerun: pins (recorded 28 Nov 2026 by hffgzktbcc-blip)
+
+This is a RERUN WITH CHOSEN INPUTS, not a reproduction of the 23 Nov row: that run's six JSON files
+were never committed and could not be recovered, so six inputs were chosen and documented here.
+
+Upstream:        https://github.com/simdjson/simdjson
+Commit:          14de4425703ba4cb5617da76b357b352cc87bf27  (git describe: v5.3.0-7-g14de4425; the 7-char pin 14de442 on docs/verify/bigtech-2026-11-23.md)
+Inputs:          4 upstream examples from that commit, fetched and sha256-checked (inputs/upstream.txt):
+                 jsonexamples/citm_catalog.json, twitter.json, amazon_cellphones.ndjson (parse_many path), recipe_book.json
+                 2 first-party synthetic files committed in inputs/:
+                 synthetic-values.json (int64/uint64 limits, subnormal and extreme doubles, escapes, a surrogate
+                 pair, NUL/control escapes, objects and arrays nested 15 levels deep, empty containers, 200 small objects) and
+                 synthetic-invalid.json (invalid UTF-8, a leading-zero number and a truncated object: the error paths).
+Driver:          docs/verify/bigtech/sj_drv.cpp (deterministic; reads one input on stdin)
+Build script:    docs/verify/bigtech/run_sj.sh (unchanged) for the guests; the script adds the native oracle line
+                 clang++ -O2 -std=c++20 -I$S sj_drv.cpp $S/simdjson.cpp  (S = simdjson/singleheader)
+Guest compiler:  Zig 0.17.1 (zig c++ = clang 22.1.8), aarch64-macos tarball sha256
+                 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d (matches ziglang.org/download/index.json)
+                 -target aarch64-linux-musl -static -no-pie -std=c++20, -O2 and -O3 -mcpu=apple_m1
+Oracle compiler: Apple clang 21.0.0 (clang-2100.4.1.1), run natively (simdjson picks impl=arm64, as in the guest)
+Host:            Apple M3, macOS 26.6.2 (25G83)
+ounce-core:      release build with --features native-jit at f44a7e8 (rustc 1.98.0)
+expected/:       one file per input, the native oracle output from this run, not edited:
+                 cb841a605197beffac79b7c0d4390d1dda5f06309fa8804afc00daa666ea4e56  amazon_cellphones.ndjson.txt
+                 da2628295bfd2030e4e84b22b8e53daffa41d25fc9271474dcf3f97f298dcc10  citm_catalog.json.txt
+                 d18d1db2bd48412d0920b912d8be047058c57ba4e6da36c1a9decf7f9f1d0b85  recipe_book.json.txt
+                 07ae64641e42330ffe01ea25fdeb893e56f638ef8ded4342fb358e19dfe79484  synthetic-invalid.json.txt
+                 be4da691696270433143cbb7cc4a37be84d149a3c449239b152bc3148f98b8e4  synthetic-values.json.txt
+                 47e8b53e12d1dd07a126ddd5ff1d171c8c7eb138e629a2714d990077a26bb4a4  twitter.json.txt

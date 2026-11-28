@@ -1,0 +1,7 @@
+# Upstream simdjson example inputs used by scripts/verify/simdjson.sh, fetched from the pinned
+# simdjson commit (14de4425703ba4cb5617da76b357b352cc87bf27). Not copied into this repo.
+# sha256  path-in-upstream
+a73e7a883f6ea8de113dff59702975e60119b4b58d451d518a929f31c92e2059  jsonexamples/citm_catalog.json
+30721e496a8d73cfc50658923c34eb2c0fbe15ee6835005e43ee624d8dedf200  jsonexamples/twitter.json
+c1518fdaaed45e590c480ed707aa1adaaba8b84b10747f956bd431c708bd590e  jsonexamples/amazon_cellphones.ndjson
+9f8a7781ba9c61f3760fbb12d69f994bbe89e48413041aba0e476edee5f5c9df  jsonexamples/recipe_book.json
