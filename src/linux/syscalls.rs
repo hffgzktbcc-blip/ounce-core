@@ -27,6 +27,7 @@ pub const EROFS: i64 = 30;
 pub const ENOSPC: i64 = 28;
 pub const ESPIPE: i64 = 29;
 pub const ENAMETOOLONG: i64 = 36;
+pub const ELOOP: i64 = 40;
 pub const ENOSYS: i64 = 38;
 pub const EOVERFLOW: i64 = 75;
 pub const ENODATA: i64 = 61;
@@ -99,6 +100,9 @@ const O_TRUNC: u32 = 0o1000;
 const O_APPEND: u32 = 0o2000;
 /// arm64's value (x86's is `0o200000`, which on arm64 is `O_DIRECT`)
 const O_DIRECTORY: u32 = 0o40000;
+/// arm64's value, like `O_DIRECTORY`
+const O_NOFOLLOW: u32 = 0o100000;
+const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
 const O_CLOEXEC: u32 = 0o2000000;
 
 pub const MAX_OPEN_FDS: usize = 64;
@@ -538,18 +542,65 @@ impl Process {
         Ok(())
     }
 
-    /// The host path of guest path `norm` (normalized, absolute) under `--root`, if it exists there. Symlinks are
-    /// resolved first and anything that resolves outside the root is treated as missing.
+    /// The host path of guest path `norm` (normalized, absolute) under `--root`, if it exists there, following
+    /// symlinks inside the root (see [`lookup_in_root`]).
     fn host_path(&self, norm: &str) -> Option<std::path::PathBuf> {
-        resolve_under(self.host_root.as_ref()?, norm)
+        self.host_lookup(norm, true).ok()
+    }
+
+    /// [`lookup_in_root`] for `--root`; `ENOENT` without one.
+    fn host_lookup(&self, norm: &str, follow_last: bool) -> Result<std::path::PathBuf, i64> {
+        lookup_in_root(self.host_root.as_ref().ok_or(-ENOENT)?, norm, follow_last)
+    }
+
+    /// `readlinkat(dirfd, path, buf, bufsiz)`: the text of a symlink under `--root`, cut to `bufsiz`, no NUL.
+    fn sys_readlinkat(&self, dirfd: i64, path_ptr: u64, buf: u64, bufsiz: u64, mmu: &mut Memory) -> i64 {
+        let path = match read_path(path_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        if bufsiz == 0 || bufsiz > i32::MAX as u64 {
+            return -EINVAL;
+        }
+        let norm = match self.resolve(dirfd, &path) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if is_allowed_path(&norm) {
+            // the scratch area has no symlinks
+            return if self.path_fs(&norm).is_some() {
+                -EINVAL
+            } else {
+                -ENOENT
+            };
+        }
+        let real = match self.host_lookup(&norm, false) {
+            Ok(r) => r,
+            Err(e) => return e,
+        };
+        let Ok(target) = std::fs::read_link(&real) else {
+            return -EINVAL;
+        };
+        let text = target.to_string_lossy();
+        let n = text.len().min(bufsiz as usize);
+        if mmu.write_bytes(buf, &text.as_bytes()[..n]).is_err() {
+            return -EFAULT;
+        }
+        n as i64
     }
 
     /// `openat` of a path under `--root`: read-only; a directory gets its listing, a file its contents.
     fn open_host(&mut self, norm: &str, flags: u32) -> i64 {
         let writes = flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0;
-        let Some(real) = self.host_path(norm) else {
-            return if flags & O_CREAT != 0 { -EROFS } else { -ENOENT };
+        let real = match self.host_lookup(norm, flags & O_NOFOLLOW == 0) {
+            Ok(real) => real,
+            Err(e) if e == -ENOENT && flags & O_CREAT != 0 => return -EROFS,
+            Err(e) => return e,
         };
+        if std::fs::symlink_metadata(&real).is_ok_and(|m| m.file_type().is_symlink()) {
+            return -ELOOP; // O_NOFOLLOW on a symlink
+        }
         let Ok(meta) = std::fs::metadata(&real) else {
             return -ENOENT;
         };
@@ -629,10 +680,19 @@ impl Process {
         let FileKind::Inode(ino) = file.kind else {
             return Outcome::Return(-ENOTDIR);
         };
-        let entries = match self.inodes.get(&ino).map(|i| &i.kind) {
-            Some(InodeKind::HostDir(e)) => e,
+        let entries: std::borrow::Cow<[(String, u8)]> = match self.inodes.get(&ino).map(|i| &i.kind) {
+            Some(InodeKind::HostDir(e)) => e.into(),
+            // `/tmp` or `/var/tmp`: `.`, `..`, then the scratch files directly in it, sorted
             Some(InodeKind::Directory) => {
-                return Outcome::Unimplemented("getdents64 on a scratch-area directory is not implemented".into());
+                let prefix = format!("{}/", file.dir.as_deref().unwrap_or("/tmp"));
+                let files = self
+                    .dentries
+                    .keys()
+                    .filter_map(|path| path.strip_prefix(&prefix))
+                    .filter(|n| !n.contains('/'));
+                let mut listing = vec![(".".to_string(), 4u8), ("..".to_string(), 4u8)];
+                listing.extend(files.map(|n| (n.to_string(), 8u8)));
+                listing.into()
             }
             _ => return Outcome::Return(-ENOTDIR),
         };
@@ -855,7 +915,7 @@ impl Process {
             SYS_PREAD64 => self.sys_pread64(a[0], a[1], a[2], a[3], mmu),
             SYS_PWRITE64 => self.sys_pwrite64(a[0], a[1], a[2], a[3], mmu),
             SYS_PPOLL => self.sys_ppoll(a, mmu),
-            SYS_READLINKAT => -ENOENT,
+            SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_FSTAT => self.sys_fstat(a[0], a[1], mmu),
             SYS_STATFS => match read_path(a[0], mmu) {
@@ -1777,15 +1837,26 @@ impl Process {
             Err(e) => return e,
         };
         if !is_allowed_path(&norm) {
-            let Some(meta) = self.host_path(&norm).and_then(|p| std::fs::metadata(p).ok()) else {
+            let real = match self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0) {
+                Ok(r) => r,
+                Err(e) => return e,
+            };
+            let Ok(meta) = std::fs::symlink_metadata(&real) else {
                 return -ENOENT;
             };
             #[cfg(unix)]
             let ino = std::os::unix::fs::MetadataExt::ino(&meta);
             #[cfg(not(unix))]
             let ino = 0;
-            let (mode, nlink) = if meta.is_dir() { (0o40555, 2) } else { (0o100444, 1) };
-            return self.write_stat(statbuf, 11, ino, mode, nlink, 0, meta.len() as i64, mmu);
+            let (mode, nlink, size) = if meta.file_type().is_symlink() {
+                let len = std::fs::read_link(&real).map_or(0, |t| t.to_string_lossy().len());
+                (0o120777, 1, len as i64)
+            } else if meta.is_dir() {
+                (0o40555, 2, meta.len() as i64)
+            } else {
+                (0o100444, 1, meta.len() as i64)
+            };
+            return self.write_stat(statbuf, 11, ino, mode, nlink, 0, size, mmu);
         }
         if norm == "/dev/null" {
             return self.write_stat(statbuf, 5, 1, 0o20666, 1, 0x0103, 0, mmu);
@@ -2425,17 +2496,67 @@ fn read_path(ptr: u64, mmu: &Memory) -> Result<String, i64> {
     Err(-ENAMETOOLONG)
 }
 
-/// The host path of normalized guest path `norm` under the canonical `root`, if it exists and resolves (symlinks
-/// included) inside it.
-fn resolve_under(root: &std::path::Path, norm: &str) -> Option<std::path::PathBuf> {
-    let real = root.join(norm.trim_start_matches('/')).canonicalize().ok()?;
-    real.starts_with(root).then_some(real)
+/// Looks up guest path `norm` under the host directory `root` as if `root` were the guest's `/` (a chroot). Each
+/// component is examined without following it; a symlink's text is resolved again from `root` (an absolute target)
+/// or from the link's directory (a relative one), and `..` never climbs above `root`, so nothing outside `root` can
+/// be reached. The host never resolves a path itself. `follow_last` says whether a final symlink is followed (stat,
+/// open) or returned (lstat, readlink). Errors: `ENOENT`, `ENOTDIR` for a non-directory in the middle, `ELOOP`
+/// after 40 symlinks, `EACCES` when the host refuses to look.
+fn lookup_in_root(root: &std::path::Path, norm: &str, follow_last: bool) -> Result<std::path::PathBuf, i64> {
+    let parts = |text: &str| {
+        text.split('/')
+            .filter(|c| !c.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let mut todo: std::collections::VecDeque<String> = parts(norm).into();
+    let mut done: Vec<String> = Vec::new();
+    let mut links = 0;
+    let host = |done: &[String]| done.iter().fold(root.to_path_buf(), |p, c| p.join(c));
+    let errno = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            -EACCES
+        } else {
+            -ENOENT
+        }
+    };
+    while let Some(comp) = todo.pop_front() {
+        match comp.as_str() {
+            "." => continue,
+            ".." => {
+                done.pop();
+                continue;
+            }
+            _ => {}
+        }
+        let here = host(&done).join(&comp);
+        let meta = std::fs::symlink_metadata(&here).map_err(errno)?;
+        if meta.file_type().is_symlink() && (follow_last || !todo.is_empty()) {
+            links += 1;
+            if links > 40 {
+                return Err(-ELOOP);
+            }
+            let target = std::fs::read_link(&here).map_err(errno)?.to_string_lossy().into_owned();
+            if target.starts_with('/') {
+                done.clear();
+            }
+            for c in parts(&target).into_iter().rev() {
+                todo.push_front(c);
+            }
+            continue;
+        }
+        if !todo.is_empty() && !meta.is_dir() {
+            return Err(-ENOTDIR);
+        }
+        done.push(comp);
+    }
+    Ok(host(&done))
 }
 
 /// Reads guest path `path` from under the host directory `root`, with the `--root` sandbox rules.
 pub fn read_under_root(root: &std::path::Path, path: &str) -> std::io::Result<Vec<u8>> {
     let not_found = || std::io::Error::new(std::io::ErrorKind::NotFound, format!("{path} is not under the root"));
-    let real = resolve_under(&root.canonicalize()?, &normalize_path(path)).ok_or_else(not_found)?;
+    let real = lookup_in_root(&root.canonicalize()?, &normalize_path(path), true).map_err(|_| not_found())?;
     std::fs::read(real)
 }
 
