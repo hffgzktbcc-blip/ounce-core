@@ -3,7 +3,7 @@
 use super::interpreter::Cpu;
 use super::tier2_jit::{BlockExit, Tier2Block};
 use crate::mmu::Memory;
-use std::collections::HashMap;
+use crate::mmu::u64_map::U64Map;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -94,8 +94,8 @@ impl SuperBlock {
 /// Tier-3 Native Host JIT & Super-Block Optimization Engine.
 #[derive(Debug)]
 pub struct Tier3JitEngine {
-    pub super_blocks: HashMap<u64, Arc<SuperBlock>>,
-    pub hot_pc_counters: HashMap<u64, u32>,
+    pub super_blocks: U64Map<Arc<SuperBlock>>,
+    pub hot_pc_counters: U64Map<u32>,
     pub total_super_block_executions: u64,
     pub total_super_block_insns: u64,
     pub mips_rate: f64,
@@ -115,8 +115,8 @@ impl Tier3JitEngine {
 
     pub fn new() -> Self {
         Self {
-            super_blocks: HashMap::with_capacity(512),
-            hot_pc_counters: HashMap::with_capacity(1024),
+            super_blocks: U64Map::with_capacity_and_hasher(512, Default::default()),
+            hot_pc_counters: U64Map::with_capacity_and_hasher(1024, Default::default()),
             total_super_block_executions: 0,
             total_super_block_insns: 0,
             mips_rate: 0.0,

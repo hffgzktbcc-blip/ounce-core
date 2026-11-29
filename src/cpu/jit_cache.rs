@@ -3,7 +3,7 @@
 use super::decoder::decode;
 use super::instructions::Instruction;
 use crate::mmu::Memory;
-use std::collections::HashMap;
+use crate::mmu::u64_map::U64Map;
 
 #[derive(Debug, Clone, Copy)]
 pub struct CachedInsn {
@@ -18,7 +18,7 @@ pub struct CachedInsn {
 /// execution, eliminating redundant bitwise decoding inside hot loops.
 #[derive(Debug, Default)]
 pub struct JitBlockCache {
-    entries: HashMap<u64, CachedInsn>,
+    entries: U64Map<CachedInsn>,
     pub blocks_compiled: u64,
     pub instructions_compiled: u64,
     pub cache_hits: u64,
@@ -28,7 +28,7 @@ pub struct JitBlockCache {
 impl JitBlockCache {
     pub fn new() -> Self {
         Self {
-            entries: HashMap::with_capacity(4096),
+            entries: U64Map::with_capacity_and_hasher(4096, Default::default()),
             blocks_compiled: 0,
             instructions_compiled: 0,
             cache_hits: 0,

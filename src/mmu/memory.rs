@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
+use super::u64_map::U64Map;
 use byteorder::{ByteOrder, LittleEndian};
-use std::collections::HashMap;
 
 pub const PAGE_SIZE: usize = 4096;
 pub const PAGE_MASK: u64 = !(PAGE_SIZE as u64 - 1);
@@ -104,7 +104,7 @@ pub struct MemoryBucketStats {
 #[derive(Debug, Default)]
 pub struct Memory {
     /// Maps 4KB-aligned virtual page numbers (VA >> 12) to allocated pages
-    pages: HashMap<u64, Page>,
+    pages: U64Map<Page>,
     /// Number of mapped pages carrying the FEAT_BTI guarded bit.
     guarded_pages: usize,
     /// Bumped on writes and mapping changes that affect pages holding cached code.
@@ -112,7 +112,7 @@ pub struct Memory {
     code_write_gen: u64,
     /// Last invalidation generation for unmapped pages that held cached code. Retained until a
     /// replacement mapping is installed so unmap+remap between cache sweeps remains observable.
-    unmapped_code_gen: HashMap<u64, u64>,
+    unmapped_code_gen: U64Map<u64>,
     /// Bumped whenever executable pages are mapped (native execution rewrites new code then).
     exec_map_gen: u64,
     /// Native execution (`--cpu=native`): page bytes live in this host window at guest address ==
@@ -125,10 +125,10 @@ pub struct Memory {
 impl Memory {
     pub fn new() -> Self {
         Self {
-            pages: HashMap::new(),
+            pages: U64Map::default(),
             guarded_pages: 0,
             code_write_gen: 0,
-            unmapped_code_gen: HashMap::new(),
+            unmapped_code_gen: U64Map::default(),
             exec_map_gen: 0,
             #[cfg(feature = "nce")]
             arena: None,
