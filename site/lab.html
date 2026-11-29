@@ -199,24 +199,13 @@
           <span class="text-[11px] text-[#708a7e]">Vector saturation flag (FPSR.QC)</span>
         </button>
 
-        <!-- Target 7: First-Frame Oracles -->
-        <button onclick="selectCase('oracles')" id="item-oracles" class="w-full text-left p-2.5 rounded-lg border border-transparent hover:border-[#355247] hover:bg-[#172c23]/60 text-[#b7c8bf] hover:text-[#f1f6ef] flex flex-col gap-1 transition-all">
-          <div class="flex items-center justify-between">
-            <span class="font-semibold font-mono text-xs flex items-center gap-1.5 text-[#9ad5ac]">
-              <span class="w-2 h-2 rounded-full bg-[#9ad5ac]"></span>
-              First-Frame Oracles
-            </span>
-            <span class="text-[10px] px-1 rounded bg-[#0e1d18] text-[#9ad5ac] font-mono">50/50</span>
-          </div>
-          <span class="text-[11px] text-[#708a7e]">Fixed regression test corpus</span>
-        </button>
       </div>
 
       <!-- Drag & Drop Quick Zone in Sidebar -->
       <div class="p-3 border-t border-[#355247] bg-[#0e1d18]/70 text-center">
         <label for="fileInput" class="cursor-pointer block border border-dashed border-[#4e7767] hover:border-[#9ad5ac] rounded-lg p-2.5 transition-colors">
           <div class="text-[11px] font-bold text-[#9ad5ac]">Drop any file to inspect</div>
-          <div class="text-[10px] text-[#708a7e] mt-0.5">ELF, NRO, .a, or custom test</div>
+          <div class="text-[10px] text-[#708a7e] mt-0.5">ELF, .a, or custom test</div>
         </label>
         <input type="file" id="fileInput" class="hidden" onchange="handleFileSelect(event)">
       </div>
@@ -558,20 +547,6 @@
           </p>
         </div>
 
-        <!-- Evidence 2 -->
-        <div class="p-2.5 rounded-lg bg-[#172c23] border border-[#355247] space-y-1">
-          <div class="flex items-center justify-between font-mono">
-            <span class="font-bold text-[#f1f6ef] flex items-center gap-1.5">
-              <span class="w-1.5 h-1.5 rounded-full bg-[#9ad5ac]"></span>
-              First-Frame Oracles
-            </span>
-            <span class="text-[10px] text-[#9ad5ac]">50 / 50</span>
-          </div>
-          <p class="text-[11px] text-[#b7c8bf]">
-            Historical regression set verified. Zero pixel or register divergences.
-          </p>
-        </div>
-
         <!-- Evidence 3 -->
         <div class="p-2.5 rounded-lg bg-[#172c23] border border-[#355247] space-y-1">
           <div class="flex items-center justify-between font-mono">
@@ -617,7 +592,7 @@
         <div id="modalDropZone" class="border-2 border-dashed border-[#4e7767] hover:border-[#9ad5ac] rounded-xl p-8 text-center cursor-pointer transition-colors bg-[#0e1d18]/50" onclick="document.getElementById('fileInputModal').click()">
           <svg class="w-8 h-8 mx-auto text-[#9ad5ac] mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/></svg>
           <div class="text-xs font-bold text-[#f1f6ef]">Click to browse or drop file here</div>
-          <div class="text-[11px] text-[#708a7e] mt-1">Accepts Linux ELF, Homebrew NRO, or archives</div>
+          <div class="text-[11px] text-[#708a7e] mt-1">Accepts Linux ELF or archives</div>
           <input type="file" id="fileInputModal" class="hidden" onchange="handleFileSelect(event)">
         </div>
 
@@ -625,14 +600,13 @@
           <div class="font-semibold text-[#f1f6ef]">Supported format guidelines:</div>
           <ul class="list-disc pl-5 space-y-1 text-[11px] text-[#708a7e]">
             <li><strong>Static AArch64 Linux ELF</strong>: Run with <code class="text-[#9ad5ac]">run-elf</code> (19 Linux system calls modeled; see docs/verify/linux-elf/README.md).</li>
-            <li><strong>Homebrew NRO</strong>: Executed via Tier-1 Safe Interpreter or Tier-3 block cache.</li>
             <li><strong>C / C++ Library test</strong>: Build with <code class="text-[#9ad5ac]">aarch64-linux-gnu-gcc -static</code>.</li>
             <li><strong>Other files</strong>: Hashed and inspected in your browser only; they are not executed.</li>
           </ul>
         </div>
       </div>
       <div class="p-4 border-t border-[#355247] bg-[#0e1d18]/60 flex items-center justify-between">
-        <span class="text-[10px] text-[#708a7e]">Runs in memory-safe Rust sandbox · Homebrew and synthetic inputs only</span>
+        <span class="text-[10px] text-[#708a7e]">Runs in memory-safe Rust sandbox · Open-source and synthetic inputs only</span>
         <button onclick="toggleModal('intakeModal')" class="px-4 py-1.5 rounded-lg bg-[#172c23] hover:bg-[#1e382d] border border-[#355247] text-xs font-medium text-[#f1f6ef]">
           Close
         </button>
@@ -803,19 +777,6 @@
           summaryEl.innerText = "Non-AArch64 ELF binary.";
         }
       }
-      // Check Homebrew NRO
-      else if (bytes.length >= 20 && bytes[16] === 0x4E && bytes[17] === 0x52 && bytes[18] === 0x4F && bytes[19] === 0x30) {
-        format = "Nintendo Switch Homebrew (NROv0)";
-        badgeEl.className = "text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-[#0e1d18] text-[#9ad5ac] border border-[#355247] font-mono";
-        badgeEl.innerText = "HOMEBREW NRO";
-        summaryEl.innerHTML = `Homebrew NRO detected. Executable on Tier-1 Interpreter and Tier-3 block cache.`;
-        diagnosis = `
-          <div><strong>Format:</strong> Homebrew Executable (NROv0)</div>
-          <div><strong>SHA-256:</strong> ${hashHex}</div>
-          <div><strong>CLI Run Command:</strong> <span class="text-[#9ad5ac]">target/release/ounce-core run-nro "${file.name}"</span></div>
-          <div><strong>Oracles:</strong> Compatible with 50/50 First-Frame regression harness.</div>
-        `;
-      }
       // Generic / Text / Source
       else {
         format = "Raw Binary / Archive / Document";
@@ -825,7 +786,7 @@
         diagnosis = `
           <div><strong>File Size:</strong> ${file.size} bytes</div>
           <div><strong>SHA-256:</strong> ${hashHex}</div>
-          <div><strong>Notice:</strong> Provide a static AArch64 ELF or NRO to perform differential execution checks.</div>
+          <div><strong>Notice:</strong> Provide a static AArch64 ELF to perform differential execution checks.</div>
         `;
       }
 

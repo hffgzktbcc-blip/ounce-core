@@ -7,7 +7,7 @@
 <title>Check whether a program behaves the same everywhere</title>
 <link rel="stylesheet" href="/app.css">
 </head>
-<body data-token="__OUNCE_TOKEN__" data-native="__OUNCE_NATIVE__">
+<body data-token="__OUNCE_TOKEN__">
 <a class="skip" href="#choose">Skip to the program chooser</a>
 <div class="page">
   <header class="top">
@@ -17,10 +17,10 @@
 
   <section class="step" id="choose" aria-labelledby="h-choose">
     <h2 id="h-choose"><span class="num" aria-hidden="true">1</span>Choose a program</h2>
-    <p class="help">Pick a Switch homebrew <code>.nro</code> file or a static Linux ARM64 program (<code>.elf</code>, or a file with no extension). It is read by this app on your computer and is not sent anywhere.</p>
+    <p class="help">Pick a static Linux ARM64 program (<code>.elf</code>, or a file with no extension). It is read by this app on your computer and is not sent anywhere.</p>
     <button type="button" class="drop" id="drop">
       <span class="drop-main" id="dropMain">Drop a program here, or choose one</span>
-      <span class="drop-sub" id="dropSub"><code>.nro</code> or Linux ARM64 program</span>
+      <span class="drop-sub" id="dropSub">Linux ARM64 program</span>
     </button>
     <div class="file" id="chosen" hidden>
       <div><strong id="chosenName"></strong><br><span class="run-meta" id="chosenSize"></span></div>
@@ -60,14 +60,9 @@
           <p class="error" id="budgetError" role="alert" hidden></p>
         </div>
         <div class="field check">
-          <input type="checkbox" id="native">
-          <label for="native"><span id="nativeLabel">Also run on this computer and compare</span></label>
-          <p class="hint" id="nativeHint">Runs the program directly on this computer's processor as the reference. Only do this for programs you trust.</p>
-        </div>
-        <div class="field check">
           <input type="checkbox" id="reference">
           <label for="reference">Compare with the recorded reference</label>
-          <p class="hint" id="referenceHint">For the known test programs shipped with Ounce Core (matched by file name): compares what the program wrote (a Linux program: what it printed) with the recorded output.</p>
+          <p class="hint" id="referenceHint">For the known test programs shipped with Ounce Core (matched by file name): compares what the program printed with the recorded output.</p>
         </div>
       </div>
     </details>

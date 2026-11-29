@@ -27,8 +27,7 @@ as printed, so a program that prints timings will show a difference.
 
 Security: 127.0.0.1 only; every API call needs the per-session key; requests with a foreign `Host` or `Origin`
 get 403; uploads are capped at 64 MiB and must be AArch64 ELFs; programs never run inside the server process.
-Checks are saved as `result.json` next to each program under the checks folder. The page's own text still offers
-`.nro` files, which the server refuses; that wording is fixed in a later change.
+Checks are saved as `result.json` next to each program under the checks folder.
 
 ## `site/lab.html`: scripted design preview
 
@@ -50,13 +49,11 @@ verified results.
 
 - **File intake, in your browser only.** Dropping a file computes its SHA-256 with the browser's Web
   Crypto (`crypto.subtle.digest`) and reads the header in JavaScript: ELF machine (`0xB7` is
-  AArch64, other values are reported as other architectures), and the Switch homebrew NRO magic. Nothing is uploaded. The page's messages about support (for
-  example "Supported by run-elf" or "Compatible with 50/50 First-Frame") come from the header
-  check alone. They do not mean the file runs; the 50/50 first-frame corpus and NRO support were removed from
-  Ounce-Core.
+  AArch64, other values are reported as other architectures). Nothing is uploaded. The page's messages about support (for
+  example "Supported by run-elf") come from the header check alone. They do not mean the file runs.
 - **Layout and wording.** The Simple / Advanced Lab switch, the maturity labels
   (`research-only`, `bounded-verified`, `independently reproduced`, `publicly supported`) and the
-  homebrew-only notice are fixed text on the page.
+  inputs notice are fixed text on the page.
 
 ### What is scripted in site/lab.html (not executed)
 

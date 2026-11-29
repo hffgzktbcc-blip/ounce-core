@@ -42,8 +42,6 @@ function params(url) { const u = new URL(url); return Object.fromEntries(u.searc
   assert.strictEqual(e(run("tier3", "fault", "x"), run("tier4", "exited", "")), R.ENGINES.tier3, "only the engine that failed");
   assert.strictEqual(e(run("tier3", "exited", ""), run("tier4", "fault", "x")), R.ENGINES.tier4);
   assert.strictEqual(e(run("tier3", "exited", ""), run("tier4", "exited", "")), R.ENGINES.both, "a difference names both");
-  assert.strictEqual(e(run("native", "fault", "x"), run("tier3", "exited", "")), R.ENGINES.native);
-  assert.strictEqual(e(run("native", "fault", "x"), run("tier3", "fault", "x")), R.ENGINES.unsure);
   assert.strictEqual(e(), R.ENGINES.unsure);
   const template = fs.readFileSync(path.join(__dirname, "../../.github/ISSUE_TEMPLATE/emulation_bug.yml"), "utf8").replace(/\r\n/g, "\n"); // Windows checkouts may use CRLF
   for (const label of Object.values(R.ENGINES)) assert(template.includes("- " + label + "\n"), "template lists the option: " + label);
@@ -53,11 +51,11 @@ function params(url) { const u = new URL(url); return Object.fromEntries(u.searc
 // 3. Recorded reference and engine-vs-engine fingerprints.
 {
   const hr = { status: "differs", harness: "lz4", expected_lines: 12, expected_sha256: "b".repeat(64), first_difference: { line: 3, expected: "ok", actual: "bad" } };
-  const d = { ...base, name: "lz4.nro", format: "nro", host_reference: hr, engines: [run("tier3", "exited", "", { files: { "results.txt": { sha256: "c".repeat(64) } } })] };
+  const d = { ...base, name: "lz4.elf", budget: 0, host_reference: hr, engines: [run("tier3", "exited", "", { files: { "results.txt": { sha256: "c".repeat(64) } } })] };
   const f = R.fields(d, { label: "Results differ", headline: "The output does not match the recorded reference." }, ctx);
-  assert(f.expected.includes("recorded reference for lz4 (12 lines, from real hardware)") && f.expected.includes("b".repeat(64)));
+  assert(f.expected.includes("recorded reference for lz4 (12 lines, from a native build of the same program)") && f.expected.includes("b".repeat(64)));
   assert(f.observed.includes("Recorded reference differs at line 3. Expected: ok | Got: bad"));
-  assert(f.repro.startsWith("ounce-core run-nro lz4.nro --cpu=tier3") && !f.repro.includes("--max-insns"));
+  assert(f.repro.startsWith("ounce-core run-elf lz4.elf --cpu=tier3") && !f.repro.includes("--max-insns"));
   const e = R.fields({ ...base, engines: [run("tier3", "exited", "", { files: { console: { sha256: "d".repeat(64) } } }), run("tier4", "exited", "")], verdict: { diff: { path: "console", line: 2, a_label: "Tier-3", a: "1", b_label: "Tier-4", b: "2" } } }, { label: "Results differ", headline: "x" }, ctx);
   assert(e.expected.includes("d".repeat(64)) && e.expected.includes("console from the Tier-3 run"));
   assert(e.observed.includes("First difference: console line 2 (Tier-3: 1 | Tier-4: 2)"));
