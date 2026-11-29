@@ -15,7 +15,7 @@ New to the project? Visit our [contributor landing page](https://hffgzktbcc-blip
 ## How to contribute without write access
 
 1. Pick an issue; check whether someone has already opened a PR for it.
-2. For documentation-only issues, a browser and a GitHub account are all you need; Rust, an ARM64 machine and a console SDK are not required.
+2. For documentation-only issues, a browser and a GitHub account are all you need; Rust and an ARM64 machine are not required.
 3. Submit a focused PR to main with the issue number and what you verified; disclose checks you could not run.
 4. A maintainer reviews the change. A merged PR does not automatically establish verified or independently reproduced behaviour.
 
