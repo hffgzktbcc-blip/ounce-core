@@ -14,7 +14,7 @@ The expected mathematical value, in radians, is about **0.84147**. The Lua test 
 
 ## What Ounce-Core checked
 
-1. The maintainers pinned Lua 5.4.7 and compiled the same test for an Apple Silicon host and for an ARM64 homebrew NRO.
+1. The maintainers pinned Lua 5.4.7 and compiled the same test for an Apple Silicon host and for an ARM64 homebrew NRO. (That was in November 2026, before the Switch homebrew runtime was removed on 29 November 2026; today the same check uses a static ARM64 Linux ELF, as in the steps below.)
 2. They ran the NRO through the recorded Tier-3, Tier-4 and native paths, then compared the output with the separately built host reference.
 3. The mismatch led to a smaller, **5,964-line floating-point instruction test**. Before the fix, **533 lines disagreed**, all for `FNMADD` and `FNMSUB`.
 4. The interpreter applied the wrong sign to the product in these fused operations. The fix corrected that calculation and added tests for all four fused multiply-add/subtract forms.

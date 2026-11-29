@@ -39,7 +39,7 @@ pub struct Options {
     pub dir: PathBuf,
     pub budget: u64,
     pub timeout_secs: u64,
-    /// Exit when stdin closes. The Mac app holds a pipe to the server so it can't outlive the app.
+    /// Exit when stdin closes, so a parent process that holds a pipe to the server cannot leave it running.
     pub parent_pipe: bool,
     /// Folder holding `differential.json` and `<harness>/expected-host.txt` for the committed-reference check.
     pub verify_dir: Option<PathBuf>,
@@ -968,8 +968,7 @@ fn serve(options: Options) -> Result<(), String> {
         counter: Mutex::new(0),
     });
     let url = format!("http://127.0.0.1:{port}/?t={}", lab.token);
-    // A caller may read only the first line and close the pipe (the test harness and the Mac app
-    // both do); `println!` would panic on the next line and kill the server before it accepts.
+    // A caller may read only the first line and close the pipe (the test harness does); `println!` would panic on the next line and kill the server before it accepts.
     let mut out = std::io::stdout();
     let _ = writeln!(out, "  Workbench: {url}");
     let _ = out.flush();
