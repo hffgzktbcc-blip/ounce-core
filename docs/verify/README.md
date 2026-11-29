@@ -18,6 +18,10 @@ A pixel oracle or first-frame report checks the scenario it was registered for, 
 
 The dated [23 November 2026 Big Tech run](bigtech-2026-11-23.md) records library results against their stated oracles. Follow-up rerun scripts, pins and logs for BLAKE3, SGP4, s2n-bignum and simdjson landed in #612–#615; later reruns for other libraries may still be in flight (see STATUS.md).
 
+## Heavyweight workloads
+
+[`heavy/`](heavy/README.md) runs four memory-heavy programs (zstd 256 MiB, SQLite 500k rows, 1024² linear algebra, a 256 MiB sort) under `run-elf` and natively on GitHub `ubuntu-24.04-arm`: every engine's output was byte-identical to the native run (29 Nov 2026). Correctness at scale only.
+
 ## Hardware differences
 
 The differential runner compares each remaining harness on the host it runs on. Where two real ARM64 hosts disagree, the harness records the disagreement instead of hiding it: `docs/verify/differential.json` may carry a `host_notes` entry per host id (`apple-silicon`, `linux-arm64`) listing the checks that are expected to differ, with a reason and the CI evidence. On that host the runner reports those checks as `expected-different (documented)` and still prints the differing lines; any undocumented difference fails, and a documented difference that stops occurring prints a warning so the note gets removed.
