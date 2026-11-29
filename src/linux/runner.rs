@@ -529,6 +529,10 @@ fn run_traced(
                             detail,
                         };
                     }
+                    Outcome::BudgetExhausted(why) => {
+                        let detail = StopDetail::at("budget_exhausted", &cpu, svc_pc);
+                        return fail(why, EXIT_BUDGET, detail, engine_name, insns, syscalls);
+                    }
                     Outcome::Unimplemented(why) => {
                         let detail = StopDetail {
                             svc_id: u32::try_from(nr).ok(),
