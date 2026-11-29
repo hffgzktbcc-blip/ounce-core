@@ -43,9 +43,9 @@ That default build is the Interpreter and Tier-3. For the Tier-4 JIT, checksums,
 ## Use it in your CI
 
 ```yaml
-      - uses: hffgzktbcc-blip/ounce-core@main   # pin a release tag that contains the action, from v0.13.0
+      - uses: hffgzktbcc-blip/ounce-core@v0.13.0
         with:
-          programs: build/myprog                # a static AArch64 Linux ELF
+          programs: build/myprog                # an AArch64 Linux ELF
 ```
 
 The job fails if the engines disagree, a run does not finish, or Tier-4 falls back. Inputs, outputs and limits: [GitHub Action](docs/ACTION.md).
@@ -62,7 +62,7 @@ What is in flight lives in [STATUS.md](STATUS.md), not here.
 ## More
 
 - [Quick start](docs/QUICKSTART.md): build, checksums, `--report-json`, `cargo test`
-- [GitHub Action](docs/ACTION.md): check static AArch64 Linux ELFs in CI
+- [GitHub Action](docs/ACTION.md): check AArch64 Linux ELFs in CI
 - [Details](docs/DETAILS.md): evidence table, architecture, roadmap, commands
 - [Limits](docs/LIMITS.md): what results do and do not prove
 - [Real crates](docs/REAL_CRATES.md): memchr, regex-syntax and bytes test suites under `run-elf`, compared with native
