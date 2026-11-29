@@ -332,8 +332,22 @@ fn help_and_info_describe_the_actual_execution_model() {
         .unwrap();
     assert!(help.status.success());
     let help = String::from_utf8_lossy(&help.stdout);
-    assert!(help.contains("run-elf"), "{help}");
-    assert!(help.contains("--cpu=interpreter|tier3|tier4"), "{help}");
+    let run_elf_line = help
+        .lines()
+        .find(|line| line.contains("run-elf"))
+        .unwrap_or_else(|| panic!("missing run-elf line:\n{help}"));
+    for flag in [
+        "--cpu=interpreter|tier3|tier4",
+        "--max-insns=N",
+        "--trace-syscalls",
+        "--deterministic",
+        "--dump-regs",
+        "--report-json=<path>",
+        "--stdin[=<path>]",
+        "--root=<dir>",
+    ] {
+        assert!(run_elf_line.contains(flag), "missing '{flag}' in: {run_elf_line}");
+    }
     for gone in ["run-nro", ".nro", "Joy-Con", "--present", "--sdmc", "demo game"] {
         assert!(!help.contains(gone), "{gone}: {help}");
     }
