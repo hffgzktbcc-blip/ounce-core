@@ -5,6 +5,7 @@ from verify_linux_elf import (
     diverge_verdict,
     execution_verdict,
     normalize_elf_build_flags,
+    normalize_host_build_flags,
     opt_flags,
     parse_opt_matrix,
     uses_qemu_reference,
@@ -85,6 +86,18 @@ class OptMatrixTests(unittest.TestCase):
             normalize_elf_build_flags(['-march=armv8-a+crypto', '-DPMULL_LIB'], ['-O3', '-mcpu=apple_m1']),
             ['-DPMULL_LIB'],
         )
+
+    def test_normalize_host_build_flags_only_rewrites_zig_on_aarch64(self):
+        flags = ['-march=armv8-a+crypto', '-DPMULL_LIB']
+        zig = ['python3', '-m', 'ziglang', 'cc']
+        for machine in ('aarch64', 'arm64'):
+            self.assertEqual(normalize_host_build_flags(flags, ['-O1'], zig, machine),
+                             ['-mcpu=generic+crypto', '-DPMULL_LIB'])
+        self.assertEqual(normalize_host_build_flags(flags, ['-O1'], ['/opt/zig/zig', 'cc'], 'aarch64'),
+                         ['-mcpu=generic+crypto', '-DPMULL_LIB'])
+        # gcc/clang accept -march=armv8-a+crypto; x86-64 hosts keep the manifest flags too
+        self.assertEqual(normalize_host_build_flags(flags, ['-O1'], ['cc'], 'aarch64'), flags)
+        self.assertEqual(normalize_host_build_flags(flags, ['-O1'], zig, 'x86_64'), flags)
 
 
 class DivergeVerdictTests(unittest.TestCase):
