@@ -33,6 +33,7 @@ concurrency:
 jobs:
   deploy:
     name: Deploy static documentation
+    if: github.repository == 'hffgzktbcc-blip/ounce-core'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
