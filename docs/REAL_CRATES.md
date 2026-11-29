@@ -51,6 +51,8 @@ memchr's suite needs about 17 seconds natively on one thread, so it was split in
 
 ## How to rerun it
 
+To rerun all five on a GitHub ARM64 runner, dispatch the `Differential verification` workflow with target `crates` (or `crate-smallvec` and so on for one); `scripts/verify/crates.sh` does the steps below and compares each test's result with a native run.
+
 The runs used Rust 1.97.0 on Linux x86-64 and an Ounce-Core binary built from `main` at commit `cee4bdd` (no file under `src/` or `crates/`, and not `Cargo.lock`, changed between that commit and the commit that added this page). Rust's `rust-lld` links the static executables, so no AArch64 C toolchain is needed.
 
 ```sh

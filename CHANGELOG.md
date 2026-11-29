@@ -4,6 +4,7 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Added: `scripts/verify/crates.sh` runs the unit and integration tests of five pinned real crates (memchr, regex-syntax, bytes, smallvec, miniz_oxide) under `run-elf` and natively, and fails on any per-test difference. Dispatch the `Differential verification` workflow with target `crates` or `crate-<name>` to run it on a GitHub runner. [docs/REAL_CRATES.md](docs/REAL_CRATES.md) has the results.
 - Added: the release workflow publishes a slim GHCR image from the Linux x86_64 and arm64 release archives (`ghcr.io/hffgzktbcc-blip/ounce-core:<version>` and `:latest`) after the GitHub Release is published. A failed image push does not fail the release. README and [docs/QUICKSTART.md](docs/QUICKSTART.md) include a Container install line (#654).
 - Changed: removed leftover Switch and homebrew wording from `docs/AGENT_SETUP.md` (the `corpus-nros` CI trap), `docs/PLAN.md`, the JIT design note and the `nce` feature comment in `Cargo.toml`, and removed the old Switch terminal demo (`docs/media/cli-demo.gif`, `cli-demo.cast` and `record-demo.sh`), which recorded a `hello.nro` run (#650).
 - Added: a committed replay script and pins for the secp256k1 Big Tech suite ([#652](https://github.com/hffgzktbcc-blip/ounce-core/pull/652)). The default is `secp_O2` on Tier-4 only; other builds and engines are opt-in. `PINS.txt` and the placeholder log leave result fields marked `TODO-from-M3-run`. The on-demand `differential.yml` target list now includes `secp256k1`.
