@@ -2,6 +2,10 @@
 
 Notable changes to ounce-core. Evidence for each release lives under `docs/releases/`.
 
+## Unreleased
+
+- Fixed: `writev` in `run-elf` now writes to every descriptor `write` accepts. Before, it accepted only the literal descriptors 1 and 2 and returned `EBADF` for scratch files (`/tmp`, `/var/tmp`, `/dev/null`) and for a `dup` of stdout or stderr. Programs whose C library writes files with `writev`, such as musl's `fwrite` and `fclose`, wrote empty files: TinyCC compiling a file to `/tmp` produced a 0-byte object and still exited 0. A bad iovec still fails the whole call with nothing written.
+
 ## 0.13.0 — 2026-12-01 (released)
 
 - Fixed: the GitHub Action's `description` in `action.yml` is now under the Marketplace's 125-character limit, and it and the `programs` input no longer say the programs must be static or non-PIE (PIE and dynamically linked programs work, see [docs/ACTION.md](docs/ACTION.md)).

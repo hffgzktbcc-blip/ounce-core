@@ -2510,3 +2510,94 @@ fn nanosleep_moves_the_deterministic_clock_instead_of_waiting() {
         Outcome::Return(-EINVAL)
     );
 }
+
+/// `writev` reaches every kind of open file, as `write` does. Before, it accepted only the literal descriptors 1
+/// and 2: on a scratch file it returned `EBADF`, so TinyCC (whose `fwrite` uses musl's `writev`) wrote an empty
+/// object file and still exited 0, and a `dup` of stdout could not be written with `writev` either.
+#[test]
+fn writev_writes_scratch_files_and_duplicated_stdout() {
+    use super::syscalls::{
+        EBADF, EFAULT, Outcome, Process, SYS_CLOSE, SYS_DUP, SYS_LSEEK, SYS_OPENAT, SYS_READ, SYS_WRITEV,
+    };
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    // Two iovecs at 0x1100: "hello, " and "writev\n".
+    mem.write_bytes(0x1200, b"hello, ").unwrap();
+    mem.write_bytes(0x1300, b"writev\n").unwrap();
+    let iov = |mem: &mut Memory| {
+        for (i, (base, len)) in [(0x1200u64, 7u64), (0x1300, 7)].into_iter().enumerate() {
+            mem.write_bytes(0x1100 + i as u64 * 16, &base.to_le_bytes()).unwrap();
+            mem.write_bytes(0x1108 + i as u64 * 16, &len.to_le_bytes()).unwrap();
+        }
+    };
+    iov(&mut mem);
+
+    // A scratch file opened O_WRONLY | O_CREAT | O_TRUNC, as fopen(path, "wb") does.
+    mem.write_bytes(0x1000, b"/tmp/writev.o\0").unwrap();
+    let fd = match proc.dispatch(
+        SYS_OPENAT,
+        [-100i64 as u64, 0x1000, 0o1101, 0o644, 0, 0],
+        &mut mem,
+        &mut out,
+    ) {
+        Outcome::Return(fd) => fd as u64,
+        other => panic!("expected fd, got {other:?}"),
+    };
+    assert_eq!(
+        proc.dispatch(SYS_WRITEV, [fd, 0x1100, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(14)
+    );
+    // A bad iovec fails the whole call and writes nothing.
+    mem.write_bytes(0x1120, &0xdead_0000u64.to_le_bytes()).unwrap();
+    mem.write_bytes(0x1128, &4u64.to_le_bytes()).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_WRITEV, [fd, 0x1110, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_CLOSE, [fd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    let fd = match proc.dispatch(SYS_OPENAT, [-100i64 as u64, 0x1000, 0, 0, 0, 0], &mut mem, &mut out) {
+        Outcome::Return(fd) => fd as u64,
+        other => panic!("expected fd, got {other:?}"),
+    };
+    // writev on a read-only descriptor is EBADF, as on Linux.
+    assert_eq!(
+        proc.dispatch(SYS_WRITEV, [fd, 0x1100, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_READ, [fd, 0x1400, 64, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(14)
+    );
+    let mut back = [0u8; 14];
+    mem.read_bytes(0x1400, &mut back).unwrap();
+    assert_eq!(&back, b"hello, writev\n");
+    assert_eq!(
+        proc.dispatch(SYS_LSEEK, [fd, 0, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(14)
+    );
+
+    // A dup of stdout takes writev too.
+    iov(&mut mem);
+    let dup = match proc.dispatch(SYS_DUP, [1, 0, 0, 0, 0, 0], &mut mem, &mut out) {
+        Outcome::Return(fd) => fd as u64,
+        other => panic!("expected fd, got {other:?}"),
+    };
+    assert_eq!(
+        proc.dispatch(SYS_WRITEV, [dup, 0x1100, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(14)
+    );
+    assert_eq!(out.out, b"hello, writev\n");
+    // A closed descriptor is EBADF.
+    assert_eq!(
+        proc.dispatch(SYS_WRITEV, [99, 0x1100, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+}
