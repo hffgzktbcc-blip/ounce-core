@@ -4,7 +4,7 @@ You can explore the project and propose a documentation fix without installing a
 
 1. **See what Ounce-Core does.** It runs selected ARM64 programs on multiple CPU engines,
    compares their results with recorded references and helps developers investigate differences.
-   Read [the latest release](../releases/v0.10.0.md) and [vision](../VISION.md). It does not
+   Read [the latest release](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest) and [vision](../VISION.md). It does not
    run arbitrary ARM64 or Linux applications.
 2. **Inspect one real bug.** Read [why Lua calculated the wrong answer](LUA_FP_BUG_WALKTHROUGH.md):
    it shows the initial mismatch, the fix and the recorded hardware-reference check. Or choose

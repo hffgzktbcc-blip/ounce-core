@@ -55,4 +55,4 @@ Read `failed` and the per-check results in `<work>/report.json`. Record any diff
 
 This was a bounded test of a particular Lua version and floating-point cases on one recorded ARM64 host. It does **not** prove that all ARM64 instructions, all Lua programs or arbitrary Linux applications work. The project has **not established a successful outside reproduction** of its published results; a merged PR and the maintainers' own rerun are internal evidence.
 
-For more test results, see the [current v0.10.0 release](../releases/v0.10.0.md) and [limits](../LIMITS.md). To test your own program, use the [community verification guide](../COMMUNITY_VERIFICATION_GUIDE.md).
+For more test results, see the [latest release](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest) and [limits](../LIMITS.md). To test your own program, use the [community verification guide](../COMMUNITY_VERIFICATION_GUIDE.md).

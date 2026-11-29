@@ -1,24 +1,23 @@
 # Status (live)
 
-Last updated: 29 Nov 2026, 12:02 SAST (Africa/Johannesburg).
-`main` at that time: [`e455b8aa`](https://github.com/hffgzktbcc-blip/ounce-core/commit/e455b8aa437276f53f5a0b19318c3125c5009385) (`Remove the native Mac app`, #625).
+Last updated: 29 Nov 2026, 12:34 SAST (Africa/Johannesburg).
+`main` at that time: [`6124d860`](https://github.com/hffgzktbcc-blip/ounce-core/commit/6124d860814f794be0d35e4f0d510f4ef91ab8f8) (`ci: add a reusable GitHub Action`, #628).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log.
 
 ## In flight
 
-| Work | Owner | State (29 Nov 2026, 12:02 SAST) |
+| Work | Owner | State (29 Nov 2026, 12:34 SAST) |
 |---|---|---|
-| [#615](https://github.com/hffgzktbcc-blip/ounce-core/pull/615) — simdjson bigtech rerun script, pins, oracle outputs and run log (`repro/bigtech-simdjson`) | Repro / Oakley | Open. Docs and scripts only; no engine change. |
-| [#626](https://github.com/hffgzktbcc-blip/ounce-core/pull/626) — workbench (`ounce-core ui`) offers Linux ARM64 programs only (`claude/workbench-elf-only`) | Claude | Open, based on `main` after #625. Claude's cloud session ran out of usage, so this leftover Switch-removal work is paused. |
-| Reusable GitHub Action **Ounce-Core ARM64 Check**, then a Marketplace listing | Oakley | Patch is ready; the PR has not been opened yet. Publishing and the Marketplace Developer Agreement need the owner's OK. Do not touch `action.yml` in other PRs. |
-| libwebp and secp256k1 bigtech benchmark reruns (same style as the merged s2n-bignum / SGP4 / BLAKE3 scripts, and as #615) | Repro | Not opened yet. |
+| README and live-docs trim (short front door; STATUS.md is the only daily page) | Oakley | In review after this page was refreshed. Depends on #627 already being on `main`. |
+| libwebp and secp256k1 bigtech benchmark reruns (same style as the merged s2n-bignum / SGP4 / BLAKE3 scripts, and as #615) | Repro | libwebp Tier-4 is running; secp256k1 has not started. One heavy Mac job at a time. |
+| Marketplace listing for the reusable GitHub Action **Ounce-Core ARM64 Check** | Oakley | The Action itself landed in [#628](https://github.com/hffgzktbcc-blip/ounce-core/pull/628). Publishing and the Marketplace Developer Agreement need the owner's OK. Do not touch `action.yml` in other PRs. |
 | v0.13.0 release prep | Release | Checklist drafted; version, date and tag are not decided. Earliest date that fits the published cadence (at most one minor a week, never two releases within 24 hours) is 1 Dec 2026, because v0.12.0 shipped on 24 Nov 2026. Tagging publishes. |
 | Port `ounce-nce` to static Linux ELF (`run-elf`) | Repro | Planned. The crate and the `nce` feature were kept when the Switch runtime was removed (#620). No command constructs the engine until the port lands. |
 
 ## Landed today (do not redo)
 
-All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs. Claude's cloud session has now run out of usage, so further Switch-removal leftovers are paused at #626.
+All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs.
 
 - 07:37 — [#616](https://github.com/hffgzktbcc-blip/ounce-core/pull/616) working directory (`getcwd`, `chdir`, `fchdir`, dirfd-relative paths)
 - 07:56 — [#617](https://github.com/hffgzktbcc-blip/ounce-core/pull/617) `dup`, `dup3` and a shared open file description
@@ -30,6 +29,10 @@ All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs. Claude's clou
 - 08:57 — [#623](https://github.com/hffgzktbcc-blip/ounce-core/pull/623) `census` reads AArch64 ELF only; `diverge` no longer calls hardware replay "NRO-only"
 - 09:04 — [#624](https://github.com/hffgzktbcc-blip/ounce-core/pull/624) reference docs and website describe `run-elf` only
 - 09:11 — [#625](https://github.com/hffgzktbcc-blip/ounce-core/pull/625) native Mac app removed (it depended on the Switch runtime)
+- 12:10 — [#627](https://github.com/hffgzktbcc-blip/ounce-core/pull/627) AGENTS.md and STATUS.md are the source of truth for agents
+- 12:12 — [#626](https://github.com/hffgzktbcc-blip/ounce-core/pull/626) workbench (`ounce-core ui`) offers Linux ARM64 programs only
+- 12:16 — [#615](https://github.com/hffgzktbcc-blip/ounce-core/pull/615) simdjson bigtech rerun script, pins, oracle outputs and a real run log
+- 12:23 — [#628](https://github.com/hffgzktbcc-blip/ounce-core/pull/628) reusable GitHub Action (`action.yml`) and a self-test workflow
 
 ## Decisions waiting on the owner
 

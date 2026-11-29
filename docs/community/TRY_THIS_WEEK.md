@@ -1,4 +1,6 @@
-# Try Ounce-Core: one useful outside test
+# Ways to try Ounce-Core
+
+A standing menu of useful outside tests, not a list that is updated every week. Check that any issue it names is still open before starting work.
 
 **No PR required. No console files, firmware or keys.** An independently run mismatch—or a failed setup—is valuable evidence.
 
