@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "release_scope": "Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64 release binaries built with the native-jit feature (Tier-4). Other optional features excluded.",
-  "cargo_lock_sha256": "05b82eca8d1f5b5c5b72037aecdadfb21164b870cdefef06e2e45f703b13ad2f",
+  "cargo_lock_sha256": "6509365aaa6c4e4a0552e3c708b230f9fae86edcfae92ed0c57d61933e1b9753",
   "notices_sha256": "d0d7e8e8384c4a0d2496e9dc4367b467fbf39bfe6d1c44752a30cba471bee034",
   "status": "REVIEWED",
   "reviewer": "Project owner \u2014 chat direction dated 2026-11-09; distribution choice delegated; native-jit licences accepted 2026-11-25",
@@ -1650,7 +1650,7 @@
     }
   ],
   "serialization": "Aggregate normalizes line endings and trailing whitespace. Per-source hashes identify original notice bytes.",
-  "cargo_manifest_sha256": "a8b14ef4392a2e20d2b75ababd421ec21618b3acc029edd1f253e5dec4065a2a",
+  "cargo_manifest_sha256": "efc97b53a5b2fc6d7182e5b7811dc53505b3a893c29e02eb2b014cfb37b0cf26",
   "notice_supplements": [
     {
       "path": "licenses/objc2-MIT.txt",
