@@ -1,0 +1,18 @@
+# secp256k1 bigtech rerun, 2026-11-29 13:31–14:28 SAST (UTC+0200)
+# host: Apple M3 MacBook, macOS 26.6.2 (25G83), 8 cores, 16 GiB
+# ounce-core binary: cargo build --release --locked --features native-jit at 801536a75a714c3c2e3cc779d9e8d7b76daf6f2e (rustc 1.98.0)
+# command: ZIG=<zig 0.17.1> OUNCE_CORE=<that binary> WORK=/tmp/oak-secp-work scripts/verify/secp256k1.sh
+# defaults only: secp_O2 / tier4. Interpreter, Tier-3 and -O3 were not run.
+# pin 7a4bb01c9ca138decbb029aff4324cf063856217; args -log=1 -iterations=1 -seed=0123456789abcdef0123456789abcdef
+# script commit da7e6f90c12e2422ee12f0d248c8dda6b0a78afd
+host: Darwin arm64; ounce-core: v0.12.0; zig: 0.17.1; work: /tmp/oak-secp-work
+builds: secp_O2; engines: tier4
+secp256k1 at 7a4bb01c9ca138decbb029aff4324cf063856217
+built: secp_native=48358792 bytes
+built: secp_O2=51426928 bytes
+native oracle rc=0 pass passed=119/119 failed=0 Total execution time: 7.908 seconds
+secp_O2 tier4 rc=0 time=3329s pass passed=119/119 failed=0 Total execution time: 3328.937 seconds names-match [run-elf] engine=Tier-4 instructions=174645164424 syscalls=56167
+RESULT: secp256k1 7a4bb01c9ca138decbb029aff4324cf063856217: all 1 runs (1 builds x 1 engines): 119 tests PASSED, 0 FAILED
+# exit=0; measurement window 13:31:49–14:28:11 SAST (script); cargo build started 13:31:09 SAST (38.90 s)
+# heaviest guest case: run_silentpayments_test_vectors PASSED in 1472.663s (native 3.125s)
+# 3 Skipping lines (iteration count too low) on native and guest; those tests still PASSED

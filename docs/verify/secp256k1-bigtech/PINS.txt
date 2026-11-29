@@ -1,4 +1,4 @@
-secp256k1 bigtech rerun: pins (draft; result fields marked TODO-from-M3-run)
+secp256k1 bigtech rerun: pins (recorded 29 Nov 2026 by hffgzktbcc-blip)
 
 Upstream:        https://github.com/bitcoin-core/secp256k1
 Commit:          7a4bb01c9ca138decbb029aff4324cf063856217  (git describe: v0.8.0-129-g7a4bb01; the 7-char pin 7a4bb01 on docs/verify/bigtech-2026-11-23.md)
@@ -6,13 +6,19 @@ Sources built:   the suite's own src/tests.c + src/precomputed_ecmult.c + src/pr
 Build script:    docs/verify/bigtech/run_secp.sh (unchanged); it builds secp_native, secp_O2 and secp_O3 but does not run them
 Run arguments:   -log=1 -iterations=1 -seed=0123456789abcdef0123456789abcdef
                  (run-elf <elf> ... -- -log=1 -iterations=1 -seed=0123456789abcdef0123456789abcdef), as on the bigtech page line 59. Default iterations in the suite is 16; this pin must pass -iterations=1. -log=1 is required for the PASSED lines used by the checker.
-Guest compiler:  Zig 0.17.1. TODO-from-M3-run: confirm the binary version and, if recorded, the aarch64-macos tarball sha256
-                 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d (the hash used on the 28–29 Nov M3 runs; not a substitute for this run's capture).
+Guest compiler:  Zig 0.17.1, aarch64-macos tarball sha256
+                 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d (recorded in the 29 Nov host capture).
                  Guest builds: -target aarch64-linux-musl -static -no-pie, -O2 and -O3 -mcpu=apple_m1, plus the -D flags in run_secp.sh
-Oracle:          the suite's own checks, also run natively (clang -O2 via run_secp.sh). There is no committed expected.txt: the PASSED lines include wall times that differ across engines. The script requires 119 PASSED lines, 0 FAILED, the pinned seed and iterations, a "Total execution time:" line, and the same test-name list as the native run.
-                 119 is the test count at this pin with run_secp.sh's module flags, as recorded on the 23 Nov page. TODO-from-M3-run: confirm the native and guest counts from this run.
-Host:            TODO-from-M3-run (intended: the same Apple M3 MacBook, macOS 26.6.2 (25G83) as the other bigtech reruns)
-ounce-core:      TODO-from-M3-run: SHA of the release --locked --features native-jit binary, rustc version
-Result:          TODO-from-M3-run: see the run log, once it exists. Default script coverage is secp_O2 on Tier-4 only (the only engine that finished on 23 Nov; plan ~65 min, 1.5–2 GiB RAM). SECP_BUILDS / SECP_ENGINES / SECP_ALL=1 add -O3 and/or interpreter and Tier-3 (opt-in, 1–3 h each). Do not invent timings, instruction counts or pass totals.
-
-When filling this file after the M3 run, also write docs/verify/secp256k1-bigtech/run-YYYY-MM-DD.log (do not paste raw `ls -la` lines from run_secp.sh; they include the local account name — record ELF sizes with stat instead). Leave this PINS.txt's TODO-from-M3-run lines only until those values come from that run.
+Oracle compiler: Apple clang 21.0.0 (clang-2100.4.1.1), -O2, run natively
+Host:            Apple M3 MacBook, macOS 26.6.2 (25G83), 8 cores, 16 GiB
+ounce-core:      release build with --locked --features native-jit at 801536a75a714c3c2e3cc779d9e8d7b76daf6f2e (then origin/main, #632; rustc 1.98.0 (88d9e12ae 2026-08-18)); ounce-core info: v0.12.0, native-jit (Tier-4): enabled
+Script:          scripts/verify/secp256k1.sh at da7e6f90c12e2422ee12f0d248c8dda6b0a78afd (defaults: secp_O2 / tier4 only)
+Oracle:          the suite's own checks, also run natively. There is no committed expected.txt: the PASSED lines include wall times that differ between native and guest. The script requires 119 PASSED lines, 0 FAILED, the pinned seed and iterations, a "Total execution time:" line, and the same test-name list as the native run (times stripped).
+Result:          see run-2026-11-29.log. This record is -O2 Tier-4 only. Interpreter, Tier-3 and -O3 were not run and are not claimed.
+                 Native oracle: rc=0, 119/119 PASSED, 0 FAILED, Total execution time 7.908 seconds.
+                 secp_O2 Tier-4: rc=0, script wall 3329 s, 119/119 PASSED, 0 FAILED, names matched native, suite "Total execution time: 3328.937 seconds",
+                 [run-elf] engine=Tier-4 instructions=174645164424 syscalls=56167.
+                 Three "Skipping ... (iteration count too low)" lines appeared on both native and guest (run_sha256_known_output_tests, test_ecmult_constants_sha, test_ecmult_constants_2bit); those tests still PASSED and are not failures.
+                 Heaviest guest case: run_silentpayments_test_vectors PASSED in 1472.663 s (native 3.125 s).
+                 Binary sizes (stat): secp_native 48,358,792 bytes, secp_O2 51,426,928 bytes. run_secp.sh also built secp_O3 (51,140,776 bytes); it was not run.
+                 This is a maintainer-side rerun, not an outside reproduction.
