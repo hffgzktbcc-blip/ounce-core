@@ -11,12 +11,11 @@ New to the project? Visit our [contributor landing page](https://hffgzktbcc-blip
 - [Good first issues](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) — scoped documentation and usability improvements; some require only a browser.
 - [Help wanted](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22) — additional contributor opportunities.
 - [Independent ARM64 reproduction #248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248) — an outside test with evidence is particularly valuable; failed reproductions are welcome.
-- [Cross-host FP discrepancy #257](https://github.com/hffgzktbcc-blip/ounce-core/issues/257) — specialist task, not beginner work.
 
 ## How to contribute without write access
 
 1. Pick an issue; check whether someone has already opened a PR for it.
-2. For documentation-only issues, use GitHub's browser editor in your fork. Rust, ARM64 hardware and a console SDK are not needed.
+2. For documentation-only issues, a browser and a GitHub account are all you need; Rust and an ARM64 machine are not required.
 3. Submit a focused PR to main with the issue number and what you verified; disclose checks you could not run.
 4. A maintainer reviews the change. A merged PR does not automatically establish verified or independently reproduced behaviour.
 
@@ -26,7 +25,6 @@ Preserve independent expectations, source provenance and honest failure reports.
 
 ---
 
-## Advanced local development and runtime contributions
 ## Make a useful change
 
 An issue is welcome for a new substantial direction, but is not required for an
