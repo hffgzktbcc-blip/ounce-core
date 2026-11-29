@@ -6,27 +6,27 @@ Maintained by the project. This register records the source provenance, build ev
 
 | Group | Items / Status |
 |---|---|
-| **Done** | Current tree and 16 release assets scan clean; 11 NROs rebuild byte-for-byte; fixture validator and CODEOWNERS merged; notice packaging lock merged. |
+| **Done** | Current tree and 16 release assets scan clean; notice packaging lock merged. The eleven NRO fixtures, their provenance register and the fixture validator were removed from the tree with the Switch corpus on 29 November 2026 (#621); the last tree that has them is commit `9078525`, where the eleven NROs rebuilt byte-for-byte. |
 | **Owner items** | 1. GitHub `refs/pull/1/head` retains 23 historical objects: support ticket SENT by owner, awaiting GitHub.<br>2. 72-byte third-party program in wider history: removed from every branch and tag by a history rewrite on 27 November 2026 (#483). |
 | **Specialist items** | objc2/Apple SDK and Rust runtime notices; `RELEASE_NOTICE_REVIEW.json` reviewer. |
 
 ---
 
-## Test fixtures (`tests/fixtures/nro/*`)
+## Test fixtures (removed from the tree)
 
-All eleven committed NROs have registered binary and build-input identities and byte-identical rebuild evidence. See [the register](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/provenance.json), [rebuilds and linker evidence](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/rebuild-evidence.json), [component notices](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/nro/NOTICES.md), and [toolchain records](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/nro/TOOLCHAIN_VERSIONS.md).
+The eleven NRO fixtures under `tests/fixtures/nro/*` were removed from the tree on 29 November 2026 (#621). They are not present on current `main`. The last commit that has them is [`9078525`](https://github.com/hffgzktbcc-blip/ounce-core/tree/9078525/tests/fixtures/nro). At that commit they had registered binary and build-input identities and byte-identical rebuild evidence. See [the register](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/provenance.json), [rebuilds and linker evidence](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/rebuild-evidence.json), [component notices](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/nro/NOTICES.md), and [toolchain records](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/nro/TOOLCHAIN_VERSIONS.md).
 
 | Fixtures | Identity/build evidence | Distribution |
 | --- | --- | --- |
-| `hello`, `services`, `romfs`, `nvdrv`, `gpu`, `input`, `input_multi`, `threads`, `audren`, `sdmc`, `deko3d` | All eleven rebuilds match committed NRO bytes exactly from tracked inputs; selected archive members retained | Present in repository source archives as reviewed test inputs; excluded from runtime binary release archives and the standalone Python toolkit |
+| `hello`, `services`, `romfs`, `nvdrv`, `gpu`, `input`, `input_multi`, `threads`, `audren`, `sdmc`, `deko3d` | At `9078525`, all eleven rebuilds matched committed NRO bytes exactly from tracked inputs; selected archive members retained | Removed from the current tree. Present in git history at `9078525`. Excluded from runtime binary release archives and the standalone Python toolkit |
 
-`scripts/check_fixture_provenance.py` validates fixture identity against `tests/fixtures/provenance.json` in CI, rejecting unregistered NROs and requiring review evidence for changes.
+`scripts/check_fixture_provenance.py` is also gone; it used to validate fixture identity against `tests/fixtures/provenance.json` in CI.
 
-The RomFS asset identity and all tracked fixture inputs are in the register. Separate pinned-source review packets that used to live under `docs/reproduce/` were removed with the Switch corpus; they are not repository fixtures.
+The RomFS asset identity and all tracked fixture inputs are in the historical register at `9078525`. Separate pinned-source review packets that used to live under `docs/reproduce/` were removed with the Switch corpus; they are not repository fixtures.
 
-## External corpus programs (built in CI)
+## External corpus programs (removed from the tree)
 
-Sources are fetched at pinned commits and built unchanged using the `devkitpro/devkita64` Docker image. Both source and compiled NROs remain outside the repository. CI transfers permitted NROs to the native job in ephemeral artifacts. Build manifests are under `tests/corpus/` and `tests/corpus/oracle-builds/`.
+The first-frame corpus, `tests/corpus/` and the `devkitpro/devkita64` CI job were removed on 29 November 2026 (#621). The last tree that has the build manifests is commit [`9078525`](https://github.com/hffgzktbcc-blip/ounce-core/tree/9078525/tests/corpus). The table below is the dated record of the programs that job built. Sources were fetched at pinned commits and built unchanged using the `devkitpro/devkita64` Docker image; both source and compiled NROs stayed outside the repository.
 
 | Program | Repository | Commit | Path | Licence observed |
 |---|---|---|---|---|
