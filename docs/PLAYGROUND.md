@@ -70,7 +70,7 @@ The build retains actual license texts from its locked Cargo graph and installed
 Rust toolchain. A notice inventory is tied to the Wasm bytes. The artifact checker
 checks declared asset/notice hashes and refuses paths escaping the artifact root.
 These are correspondence checks, not a legal opinion, a source-provenance guarantee
-or clearance of any distribution question. The CI
+or a legal opinion on a native Mac app (that app was removed on 29 November 2026, #625). Specialist review of the objc2 and Apple SDK terms remains relevant before any future prebuilt macOS application is distributed. The CI
 preview includes notices and checksums; it does not include the binding-tool binary.
 
 ## Public deployment acceptance

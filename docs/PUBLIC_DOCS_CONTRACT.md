@@ -8,7 +8,7 @@
 - Answer four questions first: **What problem does this solve? What can I do? How do I try it? What is still unverified?**
 - Explain acronyms once; give a concrete command or before/after where possible; prefer one useful task over a giant capability list.
 - Distinguish **implemented**, **tested by maintainers/CI**, **tested on named hardware**, **published in a release**, and **reproduced independently**. Do not treat them as synonyms.
-- **DeckStream is a separate Steam Deck NAS/WebDAV launcher**, not an ARM64 execution engine. Keep licence/source boundaries explicit.
+- **DeckStream is a separate Steam Deck NAS/WebDAV launcher**, not an ARM64 execution engine. Keep licence/source boundaries explicit. The product scope is Linux ARM64 programs; the Switch homebrew runtime was removed on 2026-11-29.
 
 ## Keep live information live
 
