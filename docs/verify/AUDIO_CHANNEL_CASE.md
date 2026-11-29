@@ -86,7 +86,7 @@ request-level answer without inferred success from a window or a synthetic test.
 
 ## Inspect the retained result without Rust
 
-The [standalone diagnosis CLI](../DIAGNOSIS_CLI.md) now includes this recorded
+The [standalone diagnosis CLI](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/docs/DIAGNOSIS_CLI.md) now includes this recorded
 case. Run `python3 ounce-diagnose.pyz audio-case --output NEW_DIRECTORY` to get
 the raw request/reply records, derived diagnosis, notices and replay recipe.
 This is a reader for the recorded interaction, not a new guest execution or

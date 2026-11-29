@@ -1,10 +1,10 @@
 # Quick start
 
-Run one homebrew program and, if you want a machine-readable result, write an
+Run one Linux ARM64 program and, if you want a machine-readable result, write an
 `ounce.run.v1` report. This is the short path. Limits are in
 [LIMITS.md](LIMITS.md).
 
-You need Rust 1.89 or newer (edition 2024). Default headless builds require zero C system libraries; pass `--features host-io` only if you want desktop audio output and physical controller input. Only that opt-in feature needs `libasound2-dev libudev-dev` on Debian or Ubuntu.
+You need Rust 1.89 or newer (edition 2024). The default build needs no C system libraries.
 
 If downloading a prebuilt archive from [Releases](https://github.com/hffgzktbcc-blip/ounce-core/releases) instead of building from source, verify its SHA-256 checksum first:
 
@@ -22,20 +22,17 @@ sha256sum --ignore-missing -c SHA256SUMS                 # Linux
 git clone https://github.com/hffgzktbcc-blip/ounce-core.git
 cd ounce-core
 cargo build --release --locked
-cargo run --release -- run-nro tests/fixtures/nro/hello/hello.nro fixture --present=headless
+cargo run --release -- run-elf tests/linux-elf/bin/hello.elf
 ```
 
-`fixture` is a guest argument. With it, a clean run prints `result=0x00000EEE` and exits 0. Without a guest argument the same file still exits 0 and prints `result=0x0BAD0008`. The default engine is
-Tier-3. `--cpu=interpreter` is one instruction at a time.
-Guest arguments that start with `-` go after `--`, for example `... hello.nro -- --verbose`; before `--`,
-an unknown option is refused with exit status 2 rather than dropped (`ounce-core run-nro --help`).
-`--cpu=tier4` works in release downloads from v0.13.0 on; v0.12.0 downloads and source builds without the feature print "Not available: rebuild with --features native-jit; running Tier-3" and report `silent_fallback` true, so use `cargo build --release --features native-jit` there. On macOS the binary is ad-hoc signed by the linker with no hardened runtime, so Tier-4 needs no entitlement; if you re-sign it with `codesign --options runtime`, add `com.apple.security.cs.allow-jit`.
-`--cpu=native` runs a homebrew NRO on an AArch64 host and needs
-`--features nce`; without that feature the run uses the interpreter, prints a `[CPU]` warning on stderr and sets
-`silent_fallback` to true (with `tier` `interpreter`) in the `ounce.run.v1` report.
+A clean run prints `hello from aarch64 linux`, then `[run-elf] engine=Tier-3 instructions=17 syscalls=2` on
+stderr, and exits 0. The default engine is Tier-3. `--cpu=interpreter` is one instruction at a time.
+Guest arguments go after `--`, for example `ounce-core run-elf tests/linux-elf/bin/args.elf -- --verbose x`; before `--`,
+an unknown option is refused with exit status 2 rather than dropped (`ounce-core run-elf --help`).
+`--cpu=tier4` works in release downloads from v0.13.0 on; v0.12.0 downloads and source builds without the feature print "Not available: rebuild with `--features native-jit`; running Tier-3" and report `silent_fallback` true, so use `cargo build --release --features native-jit` there. On macOS the binary is ad-hoc signed by the linker with no hardened runtime, so Tier-4 needs no entitlement; if you re-sign it with `codesign --options runtime`, add `com.apple.security.cs.allow-jit`.
+`--cpu=native` is not available in `run-elf`: it stops with a diagnosis and exit status 72.
 An unknown `--cpu` or `OUNCE_CPU` value (`--cpu=interp3`) is a usage error: exit status 2, with the valid names listed. Every command accepts
-the same names and aliases: `interpreter` (`interp`, `tier1`), `tier3` (`3`), `tier4` (`4`), `native` (`nce`).
-The same rule covers `--cpu=tier4` on a build or host without Tier-4: Tier-3 runs, stderr says so, and the report has `tier` `tier3` and `silent_fallback` true.
+the same names and aliases: `interpreter` (`interp`, `tier1`), `tier3` (`3`), `tier4` (`4`), and `native` (`nce`), which `run-elf` refuses as above.
 Check `silent_fallback` before you trust a comparison between engines.
 
 ## A JSON report
@@ -43,24 +40,16 @@ Check `silent_fallback` before you trust a comparison between engines.
 `--report-json` ships in v0.9.0 and later (added 14 Nov 2026, `#439`).
 
 ```sh
-cargo run --release -- run-nro tests/fixtures/nro/hello/hello.nro fixture \
-  --present=headless --report-json=run.json
+cargo run --release -- run-elf tests/linux-elf/bin/hello.elf --report-json=run.json
 ```
 
 `run.json` is `ounce.run.v1` (pass `--report-json=-` to emit pure JSON to stdout while routing diagnostics to stderr). Guest text stays on stdout and is flushed as the
 guest writes it (with `--report-json=-` the guest's stdout and stderr both go to stderr, so stdout is only the JSON), so a hung program's output shows before a timeout stops it. The same path can be
-given as `OUNCE_REPORT_JSON`. `run`, `run-nro` and `run-elf` write the file.
+given as `OUNCE_REPORT_JSON`.
 
-`--audio=null` (or `OUNCE_AUDIO=null`) does not open a host audio device.
-`--present=headless` already skips that device. `--deterministic` fixes the
-guest clock for supported `run`, `run-nro` and `run-elf` workloads rather than
-reading host wall-clock time. It makes tested fixture runs repeatable, but it
-does **not** guarantee that every program follows the same instruction path on
-every host. On `run` and `run-nro`, supported 3D frames use the software
-rasterizer in deterministic mode so they can be hashed. Outside that mode, a
-`gpu-present` window may not produce a `framebuffer_hash`.
-
-For `run-elf`, the deterministic realtime epoch is `1700000000.000000000`; the first
+`--deterministic` fixes the guest clock rather than reading host wall-clock time. It makes tested
+fixture runs repeatable, but it does **not** guarantee that every program follows the same
+instruction path on every host. The deterministic realtime epoch is `1700000000.000000000`; the first
 monotonic reading is `0.001000000`. The Linux virtual counter runs at 1 GHz and derives
 from retired instructions in deterministic mode. Process and thread CPU-time clocks use
 the same deterministic instruction-time model. See [the exact clock and system-register
