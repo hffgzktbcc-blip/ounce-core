@@ -1,0 +1,10 @@
+# secp256k1 bigtech rerun log
+# TODO-from-M3-run: replace this file with a real log after the M3 measurement, named run-YYYY-MM-DD.log.
+# Do not invent timings, instruction counts, pass totals or an ounce-core SHA.
+# Suggested header (same style as docs/verify/libwebp-bigtech/run-2026-11-29.log):
+#   host, ounce-core SHA and rustc, command (ZIG=... OUNCE_CORE=... [SECP_BUILDS=...] [SECP_ENGINES=...] scripts/verify/secp256k1.sh)
+#   pin 7a4bb01c9ca138decbb029aff4324cf063856217
+#   native oracle: passed=119/119 (or whatever the run printed) ...
+#   one line per guest run: elf, cpu, rc, time, verdict, stderr tail
+#   RESULT line
+# Do not include `ls -la` output (it contains the local account name).
