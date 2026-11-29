@@ -24,6 +24,14 @@ Or, with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), install
 cargo binstall --git https://github.com/hffgzktbcc-blip/ounce-core ounce-core
 ```
 
+Or pull the Linux container (x86_64 and arm64) published to GitHub Container Registry with each tagged release:
+
+```sh
+docker run --rm -v "$PWD":/work -w /work \
+  ghcr.io/hffgzktbcc-blip/ounce-core:latest \
+  run-elf path/to/program.elf --report-json=-
+```
+
 ```sh
 git clone https://github.com/hffgzktbcc-blip/ounce-core.git
 cd ounce-core

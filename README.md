@@ -30,6 +30,12 @@ cargo install --git https://github.com/hffgzktbcc-blip/ounce-core
 ounce-core run-elf path/to/program.elf --report-json=-
 ```
 
+Or, on Linux, the published container (x86_64 and arm64):
+
+```bash
+docker run --rm -v "$PWD":/work -w /work ghcr.io/hffgzktbcc-blip/ounce-core:latest run-elf path/to/program.elf --report-json=-
+```
+
 Or, from a checkout: `cargo run --release -- run-elf tests/linux-elf/bin/hello.elf`
 
 That default build is the Interpreter and Tier-3. For the Tier-4 JIT, checksums, `--report-json`, and using Ounce-Core as a `cargo test` runner, see the [Quick Start](docs/QUICKSTART.md).
