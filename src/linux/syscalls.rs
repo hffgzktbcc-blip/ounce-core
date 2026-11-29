@@ -18,6 +18,7 @@ pub const EEXIST: i64 = 17;
 pub const ENOTDIR: i64 = 20;
 pub const EISDIR: i64 = 21;
 pub const EINVAL: i64 = 22;
+pub const ERANGE: i64 = 34;
 pub const EMFILE: i64 = 24;
 pub const ENOTTY: i64 = 25;
 pub const EFBIG: i64 = 27;
@@ -33,7 +34,10 @@ pub const SYS_UNLINKAT: u64 = 35;
 pub const SYS_FTRUNCATE: u64 = 46;
 pub const SYS_OPENAT: u64 = 56;
 pub const SYS_GETDENTS64: u64 = 61;
+pub const SYS_GETCWD: u64 = 17;
 pub const SYS_FACCESSAT: u64 = 48;
+pub const SYS_CHDIR: u64 = 49;
+pub const SYS_FCHDIR: u64 = 50;
 pub const SYS_CLOSE: u64 = 57;
 pub const SYS_LSEEK: u64 = 62;
 pub const SYS_READ: u64 = 63;
@@ -134,6 +138,8 @@ struct OpenFile {
     offset: u64,
     flags: u32,
     cloexec: bool,
+    /// A directory descriptor's guest path, for `fchdir` and paths relative to it in `*at` calls
+    dir: Option<String>,
 }
 
 const MREMAP_MAYMOVE: u64 = 1;
@@ -194,6 +200,8 @@ pub struct Process {
     warned_clone_thread: bool,
     /// `--root=DIR` (canonical): guest paths outside the scratch area name files under it, read-only
     host_root: Option<std::path::PathBuf>,
+    /// The working directory: a normalized absolute guest path (`/` at start)
+    cwd: String,
 }
 
 impl Process {
@@ -206,6 +214,7 @@ impl Process {
                 offset: 0,
                 flags: O_RDONLY,
                 cloexec: false,
+                dir: None,
             },
         );
         files.insert(
@@ -215,6 +224,7 @@ impl Process {
                 offset: 0,
                 flags: O_WRONLY,
                 cloexec: false,
+                dir: None,
             },
         );
         files.insert(
@@ -224,6 +234,7 @@ impl Process {
                 offset: 0,
                 flags: O_WRONLY,
                 cloexec: false,
+                dir: None,
             },
         );
 
@@ -287,6 +298,7 @@ impl Process {
             rng: RNG_SEED,
             warned_clone_thread: false,
             host_root: None,
+            cwd: "/".to_string(),
         }
     }
 
@@ -489,6 +501,7 @@ impl Process {
             offset: 0,
             flags,
             cloexec: flags & O_CLOEXEC != 0,
+            dir: meta.is_dir().then(|| norm.to_string()),
         };
         match self.alloc_fd(file, 0) {
             Ok(fd) => fd as i64,
@@ -544,14 +557,85 @@ impl Process {
         Outcome::Return(buf.len() as i64)
     }
 
+    /// The normalized absolute guest path that `raw` names: as given when absolute, else relative to the working
+    /// directory (`AT_FDCWD`) or to the directory open as `dirfd` (`EBADF` if closed, `ENOTDIR` if not a directory).
+    fn resolve(&self, dirfd: i64, raw: &str) -> Result<String, i64> {
+        if raw.starts_with('/') {
+            return Ok(normalize_path(raw));
+        }
+        let base = if dirfd == AT_FDCWD {
+            self.cwd.clone()
+        } else {
+            self.dir_path(dirfd)?
+        };
+        Ok(normalize_path(&format!("{base}/{raw}")))
+    }
+
+    /// The guest path of directory descriptor `fd`.
+    fn dir_path(&self, fd: i64) -> Result<String, i64> {
+        let file = u32::try_from(fd)
+            .ok()
+            .and_then(|fd| self.files.get(&fd))
+            .ok_or(-EBADF)?;
+        file.dir.clone().ok_or(-ENOTDIR)
+    }
+
+    /// `getcwd(buf, size)`: the working directory and its NUL; the result is the length written, NUL included.
+    fn sys_getcwd(&self, buf: u64, size: u64, mmu: &mut Memory) -> i64 {
+        let mut bytes = self.cwd.clone().into_bytes();
+        bytes.push(0);
+        if size < bytes.len() as u64 {
+            return -ERANGE;
+        }
+        if mmu.write_bytes(buf, &bytes).is_err() {
+            return -EFAULT;
+        }
+        bytes.len() as i64
+    }
+
+    /// `chdir(path)`: `/tmp`, `/var/tmp` and directories under `--root`; a file is `ENOTDIR`.
+    fn sys_chdir(&mut self, path_ptr: u64, mmu: &Memory) -> i64 {
+        let path = match read_path(path_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve(AT_FDCWD, &path) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let is_dir = if is_allowed_path(&norm) {
+            if norm == "/tmp" || norm == "/var/tmp" {
+                true
+            } else if norm == "/dev/null" || norm == "/proc/self/auxv" || self.dentries.contains_key(&norm) {
+                false
+            } else {
+                return -ENOENT;
+            }
+        } else {
+            match self.host_path(&norm) {
+                Some(real) => real.is_dir(),
+                None => return -ENOENT,
+            }
+        };
+        if !is_dir {
+            return -ENOTDIR;
+        }
+        self.cwd = norm;
+        0
+    }
+
     /// `faccessat`: existence (`F_OK`) and read permission (`R_OK`) on the scratch area and `--root`; `W_OK` under
     /// `--root` is EROFS and `X_OK` there is EACCES (guests cannot exec).
-    fn sys_faccessat(&self, path_ptr: u64, mode: u64, mmu: &mut Memory) -> i64 {
+    fn sys_faccessat(&self, dirfd: i64, path_ptr: u64, mode: u64, mmu: &mut Memory) -> i64 {
         let path_str = match read_path(path_ptr, mmu) {
             Ok(p) => p,
             Err(e) => return e,
         };
-        let norm = normalize_path(&path_str);
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         if is_allowed_path(&norm) {
             let known = matches!(norm.as_str(), "/dev/null" | "/proc/self/auxv" | "/tmp" | "/var/tmp")
                 || self.dentries.contains_key(&norm);
@@ -659,7 +743,16 @@ impl Process {
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_FSTAT => self.sys_fstat(a[0], a[1], mmu),
             SYS_GETDENTS64 => return self.sys_getdents64(a[0], a[1], a[2], mmu),
-            SYS_FACCESSAT | 439 => self.sys_faccessat(a[1], a[2], mmu),
+            SYS_FACCESSAT | 439 => self.sys_faccessat(a[0] as i64, a[1], a[2], mmu),
+            SYS_GETCWD => self.sys_getcwd(a[0], a[1], mmu),
+            SYS_CHDIR => self.sys_chdir(a[0], mmu),
+            SYS_FCHDIR => match self.dir_path(a[0] as i64) {
+                Ok(dir) => {
+                    self.cwd = dir;
+                    0
+                }
+                Err(e) => e,
+            },
             SYS_SCHED_YIELD => 0,
             SYS_GETTIMEOFDAY => self.sys_gettimeofday(a[0], a[1], mmu),
             SYS_NANOSLEEP => self.sys_nanosleep(None, 0, a[0], mmu),
@@ -756,7 +849,7 @@ impl Process {
     }
 
     fn sys_openat(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
-        let (_dirfd, path_ptr, flags, mode) = (a[0] as i64, a[1], a[2] as u32, a[3] as u32);
+        let (dirfd, path_ptr, flags, mode) = (a[0] as i64, a[1], a[2] as u32, a[3] as u32);
         let path_str = match read_path(path_ptr, mmu) {
             Ok(p) => p,
             Err(_) => return -ENOENT,
@@ -764,7 +857,10 @@ impl Process {
         if path_str.is_empty() {
             return -ENOENT;
         }
-        let norm = normalize_path(&path_str);
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         if !is_allowed_path(&norm) {
             return if self.host_root.is_some() {
                 self.open_host(&norm, flags)
@@ -780,6 +876,7 @@ impl Process {
                     offset: 0,
                     flags,
                     cloexec,
+                    dir: None,
                 },
                 0,
             ) {
@@ -798,6 +895,7 @@ impl Process {
                     offset: 0,
                     flags,
                     cloexec,
+                    dir: None,
                 },
                 0,
             ) {
@@ -816,6 +914,7 @@ impl Process {
                     offset: 0,
                     flags,
                     cloexec,
+                    dir: Some(norm.clone()),
                 },
                 0,
             ) {
@@ -841,6 +940,7 @@ impl Process {
                     offset: 0,
                     flags,
                     cloexec,
+                    dir: None,
                 },
                 0,
             ) {
@@ -873,6 +973,7 @@ impl Process {
                     offset: 0,
                     flags,
                     cloexec,
+                    dir: None,
                 },
                 0,
             ) {
@@ -882,12 +983,15 @@ impl Process {
         }
     }
 
-    fn sys_unlinkat(&mut self, _dirfd: i64, path_ptr: u64, _flags: i32, mmu: &Memory) -> i64 {
+    fn sys_unlinkat(&mut self, dirfd: i64, path_ptr: u64, _flags: i32, mmu: &Memory) -> i64 {
         let path_str = match read_path(path_ptr, mmu) {
             Ok(p) => p,
             Err(e) => return e,
         };
-        let norm = normalize_path(&path_str);
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         if !is_allowed_path(&norm) {
             return -ENOENT;
         }
@@ -1442,7 +1546,10 @@ impl Process {
         if path_str.is_empty() {
             return -ENOENT;
         }
-        let norm = normalize_path(&path_str);
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         if !is_allowed_path(&norm) {
             let Some(meta) = self.host_path(&norm).and_then(|p| std::fs::metadata(p).ok()) else {
                 return -ENOENT;

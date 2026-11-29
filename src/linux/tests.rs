@@ -1837,6 +1837,91 @@ fn guest_threads_share_memory_block_on_futexes_and_join() {
     }
 }
 
+/// The working directory and `dirfd`: relative paths in `openat`, `newfstatat`, `faccessat` and `unlinkat` resolve
+/// against the working directory (`AT_FDCWD`) or the directory open as `dirfd`; absolute paths ignore `dirfd`.
+#[test]
+fn relative_paths_follow_the_working_directory_and_dirfd() {
+    use super::syscalls::{
+        EBADF, ENOENT, ENOTDIR, ERANGE, Outcome, Process, SYS_CHDIR, SYS_FACCESSAT, SYS_FCHDIR, SYS_GETCWD,
+        SYS_NEWFSTATAT,
+    };
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const OPENAT: u64 = 56;
+    const UNLINKAT: u64 = 35;
+    let base = std::env::temp_dir().join(format!("ounce_cwd_test_{}", std::process::id()));
+    std::fs::create_dir_all(base.join("etc")).unwrap();
+    std::fs::write(base.join("etc/motd"), b"hi\n").unwrap();
+    let mut proc = Process::new(0x1000);
+    proc.set_host_root(&base).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call = |nr: u64, a: [u64; 6], mem: &mut Memory| match proc.dispatch(nr, a, mem, &mut out) {
+        Outcome::Return(v) => v,
+        other => panic!("{nr}: {other:?}"),
+    };
+    let path = |mem: &mut Memory, p: &str| {
+        mem.write_bytes(0x10000, p.as_bytes()).unwrap();
+        mem.write_bytes(0x10000 + p.len() as u64, &[0]).unwrap();
+        0x10000
+    };
+    let cwd = |mem: &Memory, n: i64| {
+        let mut b = vec![0u8; n as usize];
+        mem.read_bytes(0x11000, &mut b).unwrap();
+        String::from_utf8(b).unwrap()
+    };
+    assert_eq!(call(SYS_GETCWD, [0x11000, 64, 0, 0, 0, 0], &mut mem), 2);
+    assert_eq!(cwd(&mem, 2), "/\0");
+    // chdir to the scratch area; a relative create lands there and resolves back by its full path
+    let p = path(&mut mem, "/tmp");
+    assert_eq!(call(SYS_CHDIR, [p, 0, 0, 0, 0, 0], &mut mem), 0);
+    let p = path(&mut mem, "./notes.txt");
+    let fd = call(OPENAT, [AT_FDCWD, p, 0o102, 0o644, 0, 0], &mut mem) as u64;
+    assert!(fd >= 3);
+    let p = path(&mut mem, "/tmp/notes.txt");
+    assert_eq!(call(SYS_NEWFSTATAT, [AT_FDCWD, p, 0x12000, 0, 0, 0], &mut mem), 0);
+    let p = path(&mut mem, "notes.txt");
+    assert_eq!(call(SYS_CHDIR, [p, 0, 0, 0, 0, 0], &mut mem), -ENOTDIR);
+    let p = path(&mut mem, "/etc/missing");
+    assert_eq!(call(SYS_CHDIR, [p, 0, 0, 0, 0, 0], &mut mem), -ENOENT);
+    // chdir under --root with `..`, then getcwd, including a buffer too small for it
+    let p = path(&mut mem, "../etc");
+    assert_eq!(call(SYS_CHDIR, [p, 0, 0, 0, 0, 0], &mut mem), 0);
+    assert_eq!(call(SYS_GETCWD, [0x11000, 64, 0, 0, 0, 0], &mut mem), 5);
+    assert_eq!(cwd(&mem, 5), "/etc\0");
+    assert_eq!(call(SYS_GETCWD, [0x11000, 4, 0, 0, 0, 0], &mut mem), -ERANGE);
+    let p = path(&mut mem, "motd");
+    assert_eq!(call(SYS_FACCESSAT, [AT_FDCWD, p, 4, 0, 0, 0], &mut mem), 0);
+    // a directory descriptor anchors relative paths after the working directory moves on
+    let p = path(&mut mem, "/etc");
+    let dfd = call(OPENAT, [AT_FDCWD, p, 0o40000, 0, 0, 0], &mut mem) as u64;
+    let p = path(&mut mem, "/tmp");
+    assert_eq!(call(SYS_CHDIR, [p, 0, 0, 0, 0, 0], &mut mem), 0);
+    let p = path(&mut mem, "motd");
+    assert!(call(OPENAT, [dfd, p, 0, 0, 0, 0], &mut mem) >= 3);
+    assert_eq!(call(SYS_NEWFSTATAT, [dfd, p, 0x12000, 0, 0, 0], &mut mem), 0);
+    assert_eq!(call(SYS_FACCESSAT, [dfd, p, 0, 0, 0, 0], &mut mem), 0);
+    assert_eq!(call(OPENAT, [AT_FDCWD, p, 0, 0, 0, 0], &mut mem), -ENOENT);
+    assert_eq!(call(OPENAT, [fd, p, 0, 0, 0, 0], &mut mem), -ENOTDIR);
+    assert_eq!(call(OPENAT, [77, p, 0, 0, 0, 0], &mut mem), -EBADF);
+    let p = path(&mut mem, "/etc/motd");
+    assert!(
+        call(OPENAT, [77, p, 0, 0, 0, 0], &mut mem) >= 3,
+        "an absolute path ignores dirfd"
+    );
+    // unlinkat relative to the working directory (/tmp)
+    let p = path(&mut mem, "notes.txt");
+    assert_eq!(call(UNLINKAT, [AT_FDCWD, p, 0, 0, 0, 0], &mut mem), 0);
+    let p = path(&mut mem, "/tmp/notes.txt");
+    assert_eq!(call(SYS_NEWFSTATAT, [AT_FDCWD, p, 0x12000, 0, 0, 0], &mut mem), -ENOENT);
+    // fchdir: a directory descriptor works, a file descriptor is ENOTDIR
+    assert_eq!(call(SYS_FCHDIR, [dfd, 0, 0, 0, 0, 0], &mut mem), 0);
+    assert_eq!(call(SYS_GETCWD, [0x11000, 64, 0, 0, 0, 0], &mut mem), 5);
+    assert_eq!(call(SYS_FCHDIR, [fd, 0, 0, 0, 0, 0], &mut mem), -ENOTDIR);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
 /// A futex wait that no thread can ever wake hangs on Linux; the runner stops it with a diagnosis instead.
 #[test]
 fn futex_wait_with_no_thread_left_to_wake_it_is_a_diagnosed_deadlock() {
