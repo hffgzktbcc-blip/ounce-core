@@ -31,29 +31,28 @@ The important distinction is that **the first engine-to-engine agreement did not
 
 ## Rerun the *current* code (optional)
 
-This is for someone with an **ARM64 Mac or Linux machine**, Rust, a C compiler, Python 3, Git, Make, and **devkitPro/devkitA64 with libnx** installed. [Install/setup and reporting details](../REPRODUCE.md) explain the NRO prerequisites. You do **not** need retail firmware, games, keys or a physical console.
+This needs Rust, Git, Python 3 and network access (pinned open-source sources are downloaded), plus `qemu-aarch64` for the independent reference (`sudo apt-get install qemu-user` on Debian/Ubuntu). Any computer works; you do **not** need ARM64 hardware, a console SDK, retail firmware, games, keys or a physical console. [Setup and reporting details](../REPRODUCE.md).
 
 ```sh
 git clone https://github.com/hffgzktbcc-blip/ounce-core.git
 cd ounce-core
 git rev-parse HEAD  # record the exact code under test
 
-cargo build --release --locked --features "nce native-jit"
-python3 scripts/verify_differential.py \
-  --only fp-instructions lua \
-  --nro \
-  --work target/lua-fp-rerun \
-  --json target/lua-fp-rerun.json
+cargo build --release --locked --features native-jit
+python3 -m pip install ziglang==0.17.1
+python3 scripts/verify_linux_elf.py --harness lua --work target/lua-rerun \
+  --engines interpreter tier3 tier4 --qemu qemu-aarch64 --budget 4000000000 \
+  --host-cc 'python3 -m ziglang cc' --elf-cc 'python3 -m ziglang cc -target aarch64-linux-musl'
 ```
 
-The `--nro` flag matters: **without it (or `--nro-dir` with suitable local test binaries), the script can skip the guest-engine comparisons**. A zero exit code from a host-only check is **not** an independent ARM64 rerun. The script also downloads pinned open-source test dependencies, so network access is needed. Choose a new `--work` directory if rerunning.
+This builds the pinned Lua harness for your host and as a static ARM64 Linux ELF, runs the ELF on the three engines and under `qemu-aarch64`, and compares the outputs byte for byte. The original run used the Switch homebrew build and the `fp-instructions` harness, which were removed; `fp-instructions` is not part of the Linux ELF matrix yet. Choose a new `--work` directory if rerunning.
 
-Read the per-harness `tier3`, `tier4`, `native` and `committed-vs-fresh-host` entries in the JSON report. Record any `DIFFERENT`, `skipped`, `expected-different`, error or unsupported case, not just the final exit code.
+Read `failed` and the per-check results in `<work>/report.json`. Record any difference, skipped check, error or unsupported case, not just the final exit code.
 
-**A fresh run on today's checkout is not automatically a recreation of the original 8 November environment.** Note the exact commit, host, compilers, devkitA64 version and any changed inputs. To share your observation, use [independent reproduction issue #248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248), including failures.
+**A fresh run on today's checkout is not a recreation of the original 8 November environment.** Note the exact commit, host, compilers and any changed inputs. To share your observation, use [independent reproduction issue #248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248), including failures.
 
 ## What this example does *not* prove
 
 This was a bounded test of a particular Lua version and floating-point cases on one recorded ARM64 host. It does **not** prove that all ARM64 instructions, all Lua programs or arbitrary Linux applications work. The project has **not established a successful outside reproduction** of its published results; a merged PR and the maintainers' own rerun are internal evidence.
 
-For more test results, see the [current v0.10.0 release](../releases/v0.10.0.md) and [limits](../LIMITS.md). For a **static Linux ARM64 ELF** test that doesn't need devkitPro, use the [community verification guide](../COMMUNITY_VERIFICATION_GUIDE.md).
+For more test results, see the [current v0.10.0 release](../releases/v0.10.0.md) and [limits](../LIMITS.md). To test your own program, use the [community verification guide](../COMMUNITY_VERIFICATION_GUIDE.md).

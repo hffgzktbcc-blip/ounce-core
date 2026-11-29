@@ -37,4 +37,4 @@ defined in [VISION.md](../VISION.md#maturity-labels). The method is in
 10. **Independently reproduced.** Someone outside the project reran the result and got the same
     answer. Nothing carries this label yet. Filling in a report template does not earn it; only a
     real outside rerun with evidence does. See the
-    [independent tester challenge](../INDEPENDENT_TESTER_CHALLENGE.md).
+    [reproduction guide](../REPRODUCE.md).

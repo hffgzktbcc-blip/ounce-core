@@ -20,5 +20,5 @@ You can explore the project and propose a documentation fix without installing a
    [Discussions](https://github.com/hffgzktbcc-blip/ounce-core/discussions). If you ran the
    checks yourself, say what happened with the
    [test report template](EXTERNAL_TEST_REPORT.md), including a mismatch or a failed run. The
-   [independent tester challenge](../INDEPENDENT_TESTER_CHALLENGE.md) explains what counts as an
+   [reproduction guide](../REPRODUCE.md) explains what counts as an
    outside reproduction.

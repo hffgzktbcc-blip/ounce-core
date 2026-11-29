@@ -7,7 +7,7 @@ positives. They may be dismissed with the reason `false positive` and the
 alert-specific evidence below.
 
 The shared CodeQL source is the offline account model in
-[`src/kernel/account.rs`](../../src/kernel/account.rs). Its identity is the
+`src/kernel/account.rs` (removed with the Switch homebrew runtime). Its identity is the
 constant runtime-local `LOCAL_USER`; it contains no Nintendo account, host
 account, network identity, password, token or other credential. CodeQL follows
 the account handler's generic numeric IPC return path into unrelated callers

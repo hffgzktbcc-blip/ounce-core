@@ -1,7 +1,8 @@
 # README terminal demo
 
 `cli-demo.gif` records the actual CLI at commit `641c429`, using only the
-committed `tests/fixtures/nro/hello/hello.nro` homebrew fixture. The first run
+then-committed `tests/fixtures/nro/hello/hello.nro` homebrew fixture (removed with the Switch runtime; the recording
+is historical). The first run
 passes `fixture` as its argument and exits normally; the second deliberately
 limits execution to 100 instructions to show the real diagnosis and next step.
 No program output is substituted, filtered, or retouched. The script clears the

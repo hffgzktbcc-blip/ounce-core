@@ -80,11 +80,6 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev
       - name: Install portable C compiler
         run: python3 -m pip install ziglang==0.17.1
       - name: Build runtime with actual Tier-4 support
@@ -191,75 +186,6 @@ jobs:
           path: fuzz-results/
           if-no-files-found: warn
 
-  build-nros:
-    name: Build differential NROs (devkitA64)
-    runs-on: ubuntu-latest
-    container: devkitpro/devkita64
-    steps:
-      - name: Ensure git and python3
-        run: |
-          command -v git >/dev/null && command -v python3 >/dev/null || \
-            (apt-get update && apt-get install -y --no-install-recommends git python3 ca-certificates)
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Build every NRO
-        run: python3 scripts/verify_differential.py --nro --build-only --nro-out nros
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: differential-nros
-          path: nros/*.nro
-          if-no-files-found: error
-
-  differential:
-    name: Differential (${{ matrix.os }})
-    needs: build-nros
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-24.04-arm"]') || fromJSON('["ubuntu-24.04-arm", "macos-latest"]') }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: '3.12'
-      - name: Install Linux system dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Build ounce-core
-        run: cargo build --release --features "nce native-jit"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: differential-nros
-          path: nros
-      - name: Run differential checks
-        run: python3 scripts/verify_differential.py --nro-dir nros --json report.json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: differential-report-${{ matrix.os }}
-          path: report.json
-          if-no-files-found: warn
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: differential-outputs-${{ matrix.os }}
-          path: |
-            target/differential/*/host-output.txt
-            target/differential/*/engine-*-results.txt
-          if-no-files-found: warn
-
   linux-arm64-elf-matrix:
     name: Linux ARM64 ELF matrix
     runs-on: ubuntu-24.04-arm
@@ -290,7 +216,7 @@ jobs:
       - name: Install Linux ARM64 build and verification dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc libasound2-dev libudev-dev qemu-user
+          sudo apt-get install -y gcc qemu-user
       - name: Install portable C compiler
         run: python3 -m pip install ziglang==0.17.1
       - name: Build ounce-core

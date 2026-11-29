@@ -1,8 +1,8 @@
 # Check an ARM64 program against a reference
 
-Ounce-Core runs **supported static ARM64 Linux ELF programs and unencrypted homebrew**, compares results across CPU engines, and records differences. You can use it to investigate a library test without console firmware, retail keys, or a proprietary console SDK.
+Ounce-Core runs **supported ARM64 Linux ELF programs**, compares results across CPU engines, and records differences. You can use it to investigate a library test without console firmware, retail keys, or a proprietary console SDK.
 
-**Scope:** Not every static ELF or homebrew program runs. A recorded native-hardware result requires a real ARM64 host or an independently captured reference; engine agreement on one machine is not proof of hardware agreement. Check [supported limits](LIMITS.md) before treating a match as evidence.
+**Scope:** Not every Linux ELF runs. A recorded native-hardware result requires a real ARM64 host or an independently captured reference; engine agreement on one machine is not proof of hardware agreement. Check [supported limits](LIMITS.md) before treating a match as evidence.
 
 ---
 

@@ -5,32 +5,30 @@ Two different things share this name. Keep them apart.
 ## `ounce-core ui`: the local workbench (real)
 
 ```sh
-cargo run --release --features "nce native-jit" -- ui      # opens http://127.0.0.1:<port>/?t=<key>
+cargo run --release --features native-jit -- ui      # opens http://127.0.0.1:<port>/?t=<key>
 ounce-core ui --no-open --port 8787 --dir ./checks --budget 2000000000 --timeout 120
 ```
 
 A localhost-only server (safe Rust, no extra dependencies; `src/lab.rs`, page in `assets/lab/index.html`).
-Drop a homebrew `.nro`; it runs as child processes of the same binary:
+Drop a static AArch64 Linux ELF; it runs with `run-elf` on Tier-3 and Tier-4, as child processes of the same binary,
+headless and under an instruction budget (Tier-4 needs `native-jit`, else it runs Tier-3). There is no run on this
+computer's CPU: `run-elf` has no native engine.
 
-| Run | When | Meaning |
-|---|---|---|
-| Tier-3, Tier-4 | always, headless, instruction budget | the emulator's engines (Tier-4 needs `native-jit`, else it runs Tier-3) |
-| Native | only if "Compare with this computer" is on and you confirm; needs `--features nce` on an AArch64 host | the program on this computer's CPU, the hardware reference |
-
-Compared per run: how it stopped (`exited`, `budget`, `unimplemented`, `fault`, ...), exit code, every file under
-`sdmc:/` (SHA-256, first differing line when both are text), and the guest's own console text. Verdicts:
-`matches` (all agree and a host reference was used), `agrees` (Tier-3 and Tier-4 agree, no reference), `diverges`
-(with the first differing line), `fails`, `unfinished` (nothing to compare: still running at the limit).
+Compared per run: how it stopped (`exited`, `budget`, `unimplemented`, `fault`, ...), exit code and the program's
+console output (SHA-256, first differing line). If the file name matches a harness in `docs/verify/differential.json`
+and you ask for it, the output is also checked against that harness's recorded host reference. Verdicts: `agrees`
+(Tier-3 and Tier-4 agree), `diverges` (with the first differing line), `fails`, `unfinished` (nothing to compare:
+still running at the limit); the host-reference check reports `matches` or `differs` on its own.
 
 Limits, stated on the page too: one run of one program is evidence about that run, not a proof; programs that
 read input, timers or randomness can differ between runs; the first difference is an output line, not an
-instruction (instruction-level first-divergence for an arbitrary program is not built); native execution runs the
-guest directly on your CPU, so use it only for programs you trust. Console text is compared as printed, so a
-program that prints timings will show a difference.
+instruction (instruction-level first-divergence for an arbitrary program is not built). Console text is compared
+as printed, so a program that prints timings will show a difference.
 
 Security: 127.0.0.1 only; every API call needs the per-session key; requests with a foreign `Host` or `Origin`
-get 403; uploads are capped at 64 MiB and must be NROs; programs never run inside the server process. Checks are
-saved as `result.json` next to each program under the checks folder.
+get 403; uploads are capped at 64 MiB and must be AArch64 ELFs; programs never run inside the server process.
+Checks are saved as `result.json` next to each program under the checks folder. The page's own text still offers
+`.nro` files, which the server refuses; that wording is fixed in a later change.
 
 ## `site/lab.html`: scripted design preview
 
@@ -52,10 +50,10 @@ verified results.
 
 - **File intake, in your browser only.** Dropping a file computes its SHA-256 with the browser's Web
   Crypto (`crypto.subtle.digest`) and reads the header in JavaScript: ELF machine (`0xB7` is
-  AArch64, other values are reported as other architectures), and the Homebrew NRO magic. Nothing is uploaded. The page's messages about support (for
+  AArch64, other values are reported as other architectures), and the Switch homebrew NRO magic. Nothing is uploaded. The page's messages about support (for
   example "Supported by run-elf" or "Compatible with 50/50 First-Frame") come from the header
-  check alone. They do not mean the file runs, and the 50/50 oracles cover the repository's
-  own corpus, not an arbitrary NRO.
+  check alone. They do not mean the file runs; the 50/50 first-frame corpus and NRO support were removed from
+  Ounce-Core.
 - **Layout and wording.** The Simple / Advanced Lab switch, the maturity labels
   (`research-only`, `bounded-verified`, `independently reproduced`, `publicly supported`) and the
   homebrew-only notice are fixed text on the page.
@@ -64,7 +62,7 @@ verified results.
 
 - **The verification matrix and pass/fail cards.** They do not run the interpreter, Tier-3 or native
   engine, and they do not compare against hardware. For real comparisons use
-  `docs/REPRODUCE.md` and `python3 scripts/verify_differential.py`; the results that are retained
+  [REPRODUCE.md](REPRODUCE.md) and `python3 scripts/verify_linux_elf.py`; the results that are retained
   are listed in [LIMITS.md](LIMITS.md).
 - **The divergence explorer.** It replays hand-written descriptions of historical bugs (such as the
   `PRFM` register overwrite and the `FMLA` sign error). It does not locate a divergence in
@@ -79,9 +77,9 @@ Nothing on this page is evidence for a compatibility, performance or correctness
 
 | Frontend | What it does | Where |
 | :--- | :--- | :--- |
+| Browser workbench | Checks a Linux ARM64 program on Tier-3 and Tier-4 (`ounce-core ui`) | [`src/lab.rs`](../src/lab.rs), [`assets/lab/`](../assets/lab/index.html), [WORKBENCH_UI.md](WORKBENCH_UI.md) |
 | Interactive lab | Design preview plus local file inspection | [`site/lab.html`](../site/lab.html) |
 | WebAssembly playground | Real AArch64 instruction stepping, compiled from the safe-Rust core | [`crates/ounce-learn`](../crates/ounce-learn), [PLAYGROUND.md](PLAYGROUND.md) |
-| Native Mac app | Runs `.nro` files through the runtime on Apple Silicon | [`tools/macos-launcher`](../tools/macos-launcher), [MAC_APP.md](MAC_APP.md) |
 | CLI | The runtime and verification commands | [`src/main.rs`](../src/main.rs) |
 
 The page loads its Tailwind script from `gstatic.com` at view time, so it needs network access to

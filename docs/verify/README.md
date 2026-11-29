@@ -2,7 +2,7 @@
 
 **Ounce-Verify validates existing JSON evidence against registered expectations.** It does not run programs, download guest inputs, or turn a successful host process into proof of compatibility.
 
-The project aims to connect these tools into a failure-to-reproduction workflow. Today's adapters cover specific runtime and corpus inputs; a general-purpose debugger is not delivered. See [the outcome plan](../PLAN.md). Choose evidence for the claim being tested: a pixel oracle checks its registered graphics scenario, not every runtime change.
+The project aims to connect these tools into a failure-to-reproduction workflow. Today's adapters cover specific runtime and corpus inputs; a general-purpose debugger is not delivered. See [STATUS.md](../../STATUS.md) for current work; [PLAN.md](../PLAN.md) is a historical Core backlog. Choose evidence for the claim being tested: a pixel oracle checks its registered graphics scenario, not every runtime change.
 
 Use `tools/ounce_verify.py` to validate an already-collected record:
 
@@ -86,7 +86,7 @@ report CPU-time improvements separately from inconclusive wall-time measurements
 
 For a Python-only worked example with retained CI inputs already in the checkout,
 run `python3 -B scripts/reproduce_failure.py --output /tmp/sdl2-reproduction`.
-The [failure-to-reproduction walkthrough](../FAILURE_TO_REPRODUCTION.md) explains
+The [failure-to-reproduction walkthrough](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/docs/FAILURE_TO_REPRODUCTION.md) explains
 the portable output and the separate runtime replay prerequisites and acceptance.
 
 Compare two retained canonical reports with the same command used for either a regression

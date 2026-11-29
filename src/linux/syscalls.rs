@@ -3,6 +3,7 @@
 
 use super::elf::{MMAP_BASE, PAGE, STACK_SIZE, STACK_TOP, align_up};
 use crate::mmu::{Memory, Permission};
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 pub const EPERM: i64 = 1;
@@ -18,6 +19,7 @@ pub const ENODEV: i64 = 19;
 pub const ENOTDIR: i64 = 20;
 pub const EISDIR: i64 = 21;
 pub const EINVAL: i64 = 22;
+pub const ERANGE: i64 = 34;
 pub const EMFILE: i64 = 24;
 pub const ENOTTY: i64 = 25;
 pub const EFBIG: i64 = 27;
@@ -25,10 +27,14 @@ pub const EROFS: i64 = 30;
 pub const ENOSPC: i64 = 28;
 pub const ESPIPE: i64 = 29;
 pub const ENAMETOOLONG: i64 = 36;
+pub const ELOOP: i64 = 40;
 pub const ENOSYS: i64 = 38;
 pub const EOVERFLOW: i64 = 75;
+pub const ENODATA: i64 = 61;
 pub const EOPNOTSUPP: i64 = 95;
 
+pub const SYS_DUP: u64 = 23;
+pub const SYS_DUP3: u64 = 24;
 pub const SYS_FCNTL: u64 = 25;
 pub const SYS_IOCTL: u64 = 29;
 pub const SYS_UNLINKAT: u64 = 35;
@@ -37,7 +43,10 @@ pub const SYS_FSTATFS: u64 = 44;
 pub const SYS_FTRUNCATE: u64 = 46;
 pub const SYS_OPENAT: u64 = 56;
 pub const SYS_GETDENTS64: u64 = 61;
+pub const SYS_GETCWD: u64 = 17;
 pub const SYS_FACCESSAT: u64 = 48;
+pub const SYS_CHDIR: u64 = 49;
+pub const SYS_FCHDIR: u64 = 50;
 pub const SYS_CLOSE: u64 = 57;
 pub const SYS_LSEEK: u64 = 62;
 pub const SYS_READ: u64 = 63;
@@ -91,6 +100,9 @@ const O_TRUNC: u32 = 0o1000;
 const O_APPEND: u32 = 0o2000;
 /// arm64's value (x86's is `0o200000`, which on arm64 is `O_DIRECT`)
 const O_DIRECTORY: u32 = 0o40000;
+/// arm64's value, like `O_DIRECTORY`
+const O_NOFOLLOW: u32 = 0o100000;
+const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
 const O_CLOEXEC: u32 = 0o2000000;
 
 pub const MAX_OPEN_FDS: usize = 64;
@@ -147,12 +159,35 @@ enum FileKind {
     Inode(u64),
 }
 
+/// An open file description: what `openat` creates and `dup` shares, offset and status flags included.
 #[derive(Debug, Clone)]
 struct OpenFile {
     kind: FileKind,
     offset: u64,
     flags: u32,
+    /// A directory descriptor's guest path, for `fchdir` and paths relative to it in `*at` calls
+    dir: Option<String>,
+}
+
+/// A file descriptor: the open file description it refers to, and its own close-on-exec flag.
+#[derive(Debug, Clone, Copy)]
+struct Fd {
+    desc: u64,
     cloexec: bool,
+}
+
+/// The open file description behind descriptor `fd`. Free functions, so a caller can borrow other `Process`
+/// fields at the same time.
+fn desc<'a>(files: &BTreeMap<u32, Fd>, descs: &'a BTreeMap<u64, OpenFile>, fd: u32) -> Option<&'a OpenFile> {
+    descs.get(&files.get(&fd)?.desc)
+}
+
+fn desc_mut<'a>(
+    files: &BTreeMap<u32, Fd>,
+    descs: &'a mut BTreeMap<u64, OpenFile>,
+    fd: u32,
+) -> Option<&'a mut OpenFile> {
+    descs.get_mut(&files.get(&fd)?.desc)
 }
 
 const MREMAP_MAYMOVE: u64 = 1;
@@ -209,7 +244,9 @@ pub struct Process {
     retired_instructions: u64,
     pub auxv_data: Vec<u8>,
     pub stdin_data: Vec<u8>,
-    files: std::collections::BTreeMap<u32, OpenFile>,
+    files: BTreeMap<u32, Fd>,
+    descs: BTreeMap<u64, OpenFile>,
+    next_desc: u64,
     inodes: std::collections::BTreeMap<u64, Inode>,
     dentries: std::collections::BTreeMap<String, u64>,
     next_ino: u64,
@@ -217,38 +254,40 @@ pub struct Process {
     warned_clone_thread: bool,
     /// `--root=DIR` (canonical): guest paths outside the scratch area name files under it, read-only
     host_root: Option<std::path::PathBuf>,
+    /// The working directory: a normalized absolute guest path (`/` at start)
+    cwd: String,
     /// The file mode creation mask (`umask`); new scratch files get `mode & !umask`
     umask: u32,
 }
 
 impl Process {
     pub fn new(brk_start: u64) -> Self {
-        let mut files = std::collections::BTreeMap::new();
-        files.insert(
+        let mut std_files = BTreeMap::new();
+        std_files.insert(
             0,
             OpenFile {
                 kind: FileKind::Stdin,
                 offset: 0,
                 flags: O_RDONLY,
-                cloexec: false,
+                dir: None,
             },
         );
-        files.insert(
+        std_files.insert(
             1,
             OpenFile {
                 kind: FileKind::Stdout,
                 offset: 0,
                 flags: O_WRONLY,
-                cloexec: false,
+                dir: None,
             },
         );
-        files.insert(
+        std_files.insert(
             2,
             OpenFile {
                 kind: FileKind::Stderr,
                 offset: 0,
                 flags: O_WRONLY,
-                cloexec: false,
+                dir: None,
             },
         );
 
@@ -305,13 +344,26 @@ impl Process {
             retired_instructions: 0,
             auxv_data: Vec::new(),
             stdin_data: Vec::new(),
-            files,
+            files: (0..3)
+                .map(|fd| {
+                    (
+                        fd,
+                        Fd {
+                            desc: u64::from(fd),
+                            cloexec: false,
+                        },
+                    )
+                })
+                .collect(),
+            descs: std_files,
+            next_desc: 3,
             inodes,
             dentries,
             next_ino: 10,
             rng: RNG_SEED,
             warned_clone_thread: false,
             host_root: None,
+            cwd: "/".to_string(),
             umask: 0o022,
         }
     }
@@ -336,7 +388,9 @@ impl Process {
 
     pub fn is_fd_readable(&self, fd: u64) -> bool {
         let Ok(fd32) = u32::try_from(fd) else { return false };
-        let Some(f) = self.files.get(&fd32) else { return false };
+        let Some(f) = desc(&self.files, &self.descs, fd32) else {
+            return false;
+        };
         match f.kind {
             FileKind::Stdin => true,
             FileKind::Stdout | FileKind::Stderr => false,
@@ -357,7 +411,9 @@ impl Process {
 
     pub fn is_fd_writable(&self, fd: u64) -> bool {
         let Ok(fd32) = u32::try_from(fd) else { return false };
-        let Some(f) = self.files.get(&fd32) else { return false };
+        let Some(f) = desc(&self.files, &self.descs, fd32) else {
+            return false;
+        };
         match f.kind {
             FileKind::Stdin => false,
             FileKind::Stdout | FileKind::Stderr => true,
@@ -377,33 +433,73 @@ impl Process {
         }
     }
 
-    fn alloc_fd(&mut self, file: OpenFile, min_fd: u32) -> Result<u32, i64> {
+    /// A new open file description for `file`, on the lowest free descriptor from `min_fd`.
+    fn alloc_fd(&mut self, file: OpenFile, cloexec: bool, min_fd: u32) -> Result<u32, i64> {
+        let desc = self.next_desc;
+        self.next_desc += 1;
+        self.descs.insert(desc, file);
+        let fd = self.install_fd(desc, cloexec, min_fd);
+        if fd.is_err() {
+            self.descs.remove(&desc);
+        }
+        fd
+    }
+
+    /// The lowest free descriptor from `min_fd`, made to refer to open file description `desc`.
+    fn install_fd(&mut self, desc: u64, cloexec: bool, min_fd: u32) -> Result<u32, i64> {
         if self.files.len() >= MAX_OPEN_FDS {
             return Err(-EMFILE);
         }
-        let mut fd = min_fd;
-        while fd < 1024 {
-            if let std::collections::btree_map::Entry::Vacant(e) = self.files.entry(fd) {
-                e.insert(file);
-                return Ok(fd);
-            }
-            fd += 1;
-        }
-        Err(-EMFILE)
+        let fd = (min_fd..1024).find(|fd| !self.files.contains_key(fd)).ok_or(-EMFILE)?;
+        self.files.insert(fd, Fd { desc, cloexec });
+        Ok(fd)
     }
 
+    /// Closes `fd`; its open file description goes with its last descriptor, and a deleted file with its last
+    /// open file description.
     fn close_fd(&mut self, fd: u32) -> i64 {
-        let Some(file) = self.files.remove(&fd) else {
+        let Some(slot) = self.files.remove(&fd) else {
             return -EBADF;
         };
-        if let FileKind::Inode(ino) = file.kind {
+        if self.files.values().any(|f| f.desc == slot.desc) {
+            return 0;
+        }
+        if let Some(file) = self.descs.remove(&slot.desc)
+            && let FileKind::Inode(ino) = file.kind
+        {
             self.cleanup_inode(ino);
         }
         0
     }
 
+    /// `dup3(old, new, flags)`: `new` becomes another descriptor for `old`'s open file description, closing
+    /// whatever `new` was. The checks run in the kernel's order.
+    fn sys_dup3(&mut self, old: u64, new: u64, flags: u64) -> i64 {
+        if flags & !u64::from(O_CLOEXEC) != 0 || old == new {
+            return -EINVAL;
+        }
+        let Some(new32) = u32::try_from(new).ok().filter(|&fd| fd < 1024) else {
+            return -EBADF;
+        };
+        let Some(slot) = u32::try_from(old).ok().and_then(|fd| self.files.get(&fd)).copied() else {
+            return -EBADF;
+        };
+        if !self.files.contains_key(&new32) && self.files.len() >= MAX_OPEN_FDS {
+            return -EMFILE;
+        }
+        self.close_fd(new32);
+        self.files.insert(
+            new32,
+            Fd {
+                desc: slot.desc,
+                cloexec: flags != 0,
+            },
+        );
+        new as i64
+    }
+
     fn cleanup_inode(&mut self, ino: u64) {
-        let still_open = self.files.values().any(|f| f.kind == FileKind::Inode(ino));
+        let still_open = self.descs.values().any(|f| f.kind == FileKind::Inode(ino));
         if !still_open
             && let Some(inode) = self.inodes.get(&ino)
             && inode.nlink == 0
@@ -446,18 +542,65 @@ impl Process {
         Ok(())
     }
 
-    /// The host path of guest path `norm` (normalized, absolute) under `--root`, if it exists there. Symlinks are
-    /// resolved first and anything that resolves outside the root is treated as missing.
+    /// The host path of guest path `norm` (normalized, absolute) under `--root`, if it exists there, following
+    /// symlinks inside the root (see [`lookup_in_root`]).
     fn host_path(&self, norm: &str) -> Option<std::path::PathBuf> {
-        resolve_under(self.host_root.as_ref()?, norm)
+        self.host_lookup(norm, true).ok()
+    }
+
+    /// [`lookup_in_root`] for `--root`; `ENOENT` without one.
+    fn host_lookup(&self, norm: &str, follow_last: bool) -> Result<std::path::PathBuf, i64> {
+        lookup_in_root(self.host_root.as_ref().ok_or(-ENOENT)?, norm, follow_last)
+    }
+
+    /// `readlinkat(dirfd, path, buf, bufsiz)`: the text of a symlink under `--root`, cut to `bufsiz`, no NUL.
+    fn sys_readlinkat(&self, dirfd: i64, path_ptr: u64, buf: u64, bufsiz: u64, mmu: &mut Memory) -> i64 {
+        let path = match read_path(path_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        if bufsiz == 0 || bufsiz > i32::MAX as u64 {
+            return -EINVAL;
+        }
+        let norm = match self.resolve(dirfd, &path) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if is_allowed_path(&norm) {
+            // the scratch area has no symlinks
+            return if self.path_fs(&norm).is_some() {
+                -EINVAL
+            } else {
+                -ENOENT
+            };
+        }
+        let real = match self.host_lookup(&norm, false) {
+            Ok(r) => r,
+            Err(e) => return e,
+        };
+        let Ok(target) = std::fs::read_link(&real) else {
+            return -EINVAL;
+        };
+        let text = target.to_string_lossy();
+        let n = text.len().min(bufsiz as usize);
+        if mmu.write_bytes(buf, &text.as_bytes()[..n]).is_err() {
+            return -EFAULT;
+        }
+        n as i64
     }
 
     /// `openat` of a path under `--root`: read-only; a directory gets its listing, a file its contents.
     fn open_host(&mut self, norm: &str, flags: u32) -> i64 {
         let writes = flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0;
-        let Some(real) = self.host_path(norm) else {
-            return if flags & O_CREAT != 0 { -EROFS } else { -ENOENT };
+        let real = match self.host_lookup(norm, flags & O_NOFOLLOW == 0) {
+            Ok(real) => real,
+            Err(e) if e == -ENOENT && flags & O_CREAT != 0 => return -EROFS,
+            Err(e) => return e,
         };
+        if std::fs::symlink_metadata(&real).is_ok_and(|m| m.file_type().is_symlink()) {
+            return -ELOOP; // O_NOFOLLOW on a symlink
+        }
         let Ok(meta) = std::fs::metadata(&real) else {
             return -ENOENT;
         };
@@ -514,9 +657,9 @@ impl Process {
             kind: FileKind::Inode(ino),
             offset: 0,
             flags,
-            cloexec: flags & O_CLOEXEC != 0,
+            dir: meta.is_dir().then(|| norm.to_string()),
         };
-        match self.alloc_fd(file, 0) {
+        match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
             Ok(fd) => fd as i64,
             Err(e) => {
                 self.inodes.remove(&ino);
@@ -531,16 +674,25 @@ impl Process {
         let Ok(fd32) = u32::try_from(fd) else {
             return Outcome::Return(-EBADF);
         };
-        let Some(file) = self.files.get_mut(&fd32) else {
+        let Some(file) = desc_mut(&self.files, &mut self.descs, fd32) else {
             return Outcome::Return(-EBADF);
         };
         let FileKind::Inode(ino) = file.kind else {
             return Outcome::Return(-ENOTDIR);
         };
-        let entries = match self.inodes.get(&ino).map(|i| &i.kind) {
-            Some(InodeKind::HostDir(e)) => e,
+        let entries: std::borrow::Cow<[(String, u8)]> = match self.inodes.get(&ino).map(|i| &i.kind) {
+            Some(InodeKind::HostDir(e)) => e.into(),
+            // `/tmp` or `/var/tmp`: `.`, `..`, then the scratch files directly in it, sorted
             Some(InodeKind::Directory) => {
-                return Outcome::Unimplemented("getdents64 on a scratch-area directory is not implemented".into());
+                let prefix = format!("{}/", file.dir.as_deref().unwrap_or("/tmp"));
+                let files = self
+                    .dentries
+                    .keys()
+                    .filter_map(|path| path.strip_prefix(&prefix))
+                    .filter(|n| !n.contains('/'));
+                let mut listing = vec![(".".to_string(), 4u8), ("..".to_string(), 4u8)];
+                listing.extend(files.map(|n| (n.to_string(), 8u8)));
+                listing.into()
             }
             _ => return Outcome::Return(-ENOTDIR),
         };
@@ -570,14 +722,85 @@ impl Process {
         Outcome::Return(buf.len() as i64)
     }
 
+    /// The normalized absolute guest path that `raw` names: as given when absolute, else relative to the working
+    /// directory (`AT_FDCWD`) or to the directory open as `dirfd` (`EBADF` if closed, `ENOTDIR` if not a directory).
+    fn resolve(&self, dirfd: i64, raw: &str) -> Result<String, i64> {
+        if raw.starts_with('/') {
+            return Ok(normalize_path(raw));
+        }
+        let base = if dirfd == AT_FDCWD {
+            self.cwd.clone()
+        } else {
+            self.dir_path(dirfd)?
+        };
+        Ok(normalize_path(&format!("{base}/{raw}")))
+    }
+
+    /// The guest path of directory descriptor `fd`.
+    fn dir_path(&self, fd: i64) -> Result<String, i64> {
+        let file = u32::try_from(fd)
+            .ok()
+            .and_then(|fd| desc(&self.files, &self.descs, fd))
+            .ok_or(-EBADF)?;
+        file.dir.clone().ok_or(-ENOTDIR)
+    }
+
+    /// `getcwd(buf, size)`: the working directory and its NUL; the result is the length written, NUL included.
+    fn sys_getcwd(&self, buf: u64, size: u64, mmu: &mut Memory) -> i64 {
+        let mut bytes = self.cwd.clone().into_bytes();
+        bytes.push(0);
+        if size < bytes.len() as u64 {
+            return -ERANGE;
+        }
+        if mmu.write_bytes(buf, &bytes).is_err() {
+            return -EFAULT;
+        }
+        bytes.len() as i64
+    }
+
+    /// `chdir(path)`: `/tmp`, `/var/tmp` and directories under `--root`; a file is `ENOTDIR`.
+    fn sys_chdir(&mut self, path_ptr: u64, mmu: &Memory) -> i64 {
+        let path = match read_path(path_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve(AT_FDCWD, &path) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let is_dir = if is_allowed_path(&norm) {
+            if norm == "/tmp" || norm == "/var/tmp" {
+                true
+            } else if norm == "/dev/null" || norm == "/proc/self/auxv" || self.dentries.contains_key(&norm) {
+                false
+            } else {
+                return -ENOENT;
+            }
+        } else {
+            match self.host_path(&norm) {
+                Some(real) => real.is_dir(),
+                None => return -ENOENT,
+            }
+        };
+        if !is_dir {
+            return -ENOTDIR;
+        }
+        self.cwd = norm;
+        0
+    }
+
     /// `faccessat`: existence (`F_OK`) and read permission (`R_OK`) on the scratch area and `--root`; `W_OK` under
     /// `--root` is EROFS and `X_OK` there is EACCES (guests cannot exec).
-    fn sys_faccessat(&self, path_ptr: u64, mode: u64, mmu: &mut Memory) -> i64 {
+    fn sys_faccessat(&self, dirfd: i64, path_ptr: u64, mode: u64, mmu: &mut Memory) -> i64 {
         let path_str = match read_path(path_ptr, mmu) {
             Ok(p) => p,
             Err(e) => return e,
         };
-        let norm = normalize_path(&path_str);
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         if is_allowed_path(&norm) {
             let known = matches!(norm.as_str(), "/dev/null" | "/proc/self/auxv" | "/tmp" | "/var/tmp")
                 || self.dentries.contains_key(&norm);
@@ -619,7 +842,7 @@ impl Process {
             SYS_MREMAP => self.sys_mremap(a, mmu),
             SYS_IOCTL => {
                 // Terminal queries are answered "not a tty" so stdio libraries choose full buffering.
-                if a[0] > 2 {
+                if !self.is_fd_open(a[0]) {
                     -EBADF
                 } else {
                     let _ = TCGETS;
@@ -672,6 +895,17 @@ impl Process {
             132 => self.sys_sigaltstack(a, mmu),
             SYS_CLOSE => self.close_fd(a[0] as u32),
             SYS_FCNTL => self.sys_fcntl(a[0], a[1], a[2]),
+            SYS_DUP => match u32::try_from(a[0]).ok().and_then(|fd| self.files.get(&fd)).copied() {
+                Some(slot) => self.install_fd(slot.desc, false, 0).map_or_else(|e| e, i64::from),
+                None => -EBADF,
+            },
+            SYS_DUP3 => self.sys_dup3(a[0], a[1], a[2]),
+            // the extended-attribute calls: setxattr, getxattr, listxattr, removexattr (path, l-, f- forms)
+            5 | 6 | 8 | 9 | 11 | 12 | 14 | 15 => match read_path(a[0], mmu) {
+                Ok(path) => self.path_fs(&path).map_or(-ENOENT, |fs| xattr_result(nr, fs)),
+                Err(e) => e,
+            },
+            7 | 10 | 13 | 16 => self.fd_fs(a[0]).map_or(-EBADF, |fs| xattr_result(nr, fs)),
             SYS_UNLINKAT => self.sys_unlinkat(a[0] as i64, a[1], a[2] as i32, mmu),
             SYS_FTRUNCATE => self.sys_ftruncate(a[0], a[1]),
             SYS_OPENAT => self.sys_openat(a, mmu),
@@ -681,7 +915,7 @@ impl Process {
             SYS_PREAD64 => self.sys_pread64(a[0], a[1], a[2], a[3], mmu),
             SYS_PWRITE64 => self.sys_pwrite64(a[0], a[1], a[2], a[3], mmu),
             SYS_PPOLL => self.sys_ppoll(a, mmu),
-            SYS_READLINKAT => -ENOENT,
+            SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_FSTAT => self.sys_fstat(a[0], a[1], mmu),
             SYS_STATFS => match read_path(a[0], mmu) {
@@ -696,7 +930,16 @@ impl Process {
                 None => -EBADF,
             },
             SYS_GETDENTS64 => return self.sys_getdents64(a[0], a[1], a[2], mmu),
-            SYS_FACCESSAT | 439 => self.sys_faccessat(a[1], a[2], mmu),
+            SYS_FACCESSAT | 439 => self.sys_faccessat(a[0] as i64, a[1], a[2], mmu),
+            SYS_GETCWD => self.sys_getcwd(a[0], a[1], mmu),
+            SYS_CHDIR => self.sys_chdir(a[0], mmu),
+            SYS_FCHDIR => match self.dir_path(a[0] as i64) {
+                Ok(dir) => {
+                    self.cwd = dir;
+                    0
+                }
+                Err(e) => e,
+            },
             SYS_SCHED_YIELD => 0,
             SYS_GETTIMEOFDAY => self.sys_gettimeofday(a[0], a[1], mmu),
             SYS_NANOSLEEP => self.sys_nanosleep(None, 0, a[0], mmu),
@@ -794,7 +1037,7 @@ impl Process {
     }
 
     fn sys_openat(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
-        let (_dirfd, path_ptr, flags, mode) = (a[0] as i64, a[1], a[2] as u32, a[3] as u32);
+        let (dirfd, path_ptr, flags, mode) = (a[0] as i64, a[1], a[2] as u32, a[3] as u32);
         // Linux 6.4 and later refuse the pair before looking at the path
         if flags & O_CREAT != 0 && flags & O_DIRECTORY != 0 {
             return -EINVAL;
@@ -806,7 +1049,10 @@ impl Process {
         if path_str.is_empty() {
             return -ENOENT;
         }
-        let norm = normalize_path(&path_str);
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         if !is_allowed_path(&norm) {
             return if self.host_root.is_some() {
                 self.open_host(&norm, flags)
@@ -825,8 +1071,9 @@ impl Process {
                     kind: FileKind::Inode(1),
                     offset: 0,
                     flags,
-                    cloexec,
+                    dir: None,
                 },
+                cloexec,
                 0,
             ) {
                 Ok(fd) => fd as i64,
@@ -846,8 +1093,9 @@ impl Process {
                     kind: FileKind::Inode(2),
                     offset: 0,
                     flags,
-                    cloexec,
+                    dir: None,
                 },
+                cloexec,
                 0,
             ) {
                 Ok(fd) => fd as i64,
@@ -864,8 +1112,9 @@ impl Process {
                     kind: FileKind::Inode(3),
                     offset: 0,
                     flags,
-                    cloexec,
+                    dir: Some(norm.clone()),
                 },
+                cloexec,
                 0,
             ) {
                 Ok(fd) => fd as i64,
@@ -892,8 +1141,9 @@ impl Process {
                     kind: FileKind::Inode(ino),
                     offset: 0,
                     flags,
-                    cloexec,
+                    dir: None,
                 },
+                cloexec,
                 0,
             ) {
                 Ok(fd) => fd as i64,
@@ -924,8 +1174,9 @@ impl Process {
                     kind: FileKind::Inode(ino),
                     offset: 0,
                     flags,
-                    cloexec,
+                    dir: None,
                 },
+                cloexec,
                 0,
             ) {
                 Ok(fd) => fd as i64,
@@ -934,12 +1185,15 @@ impl Process {
         }
     }
 
-    fn sys_unlinkat(&mut self, _dirfd: i64, path_ptr: u64, _flags: i32, mmu: &Memory) -> i64 {
+    fn sys_unlinkat(&mut self, dirfd: i64, path_ptr: u64, _flags: i32, mmu: &Memory) -> i64 {
         let path_str = match read_path(path_ptr, mmu) {
             Ok(p) => p,
             Err(e) => return e,
         };
-        let norm = normalize_path(&path_str);
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         if !is_allowed_path(&norm) {
             return -ENOENT;
         }
@@ -959,7 +1213,7 @@ impl Process {
 
     fn sys_read(&mut self, fd: u64, buf: u64, count: u64, mmu: &mut Memory) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get_mut(&fd32) else {
+        let Some(file) = desc_mut(&self.files, &mut self.descs, fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_WRONLY {
@@ -1018,7 +1272,7 @@ impl Process {
 
     fn sys_pread64(&self, fd: u64, buf: u64, count: u64, offset: u64, mmu: &mut Memory) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get(&fd32) else {
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_WRONLY {
@@ -1100,7 +1354,7 @@ impl Process {
     fn sys_write(&mut self, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> i64 {
         let (fd, buf, count) = (a[0], a[1], a[2].min(MAX_IO_CALL));
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get(&fd32) else {
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_RDONLY {
@@ -1152,7 +1406,7 @@ impl Process {
                             content.resize(new_end as usize, 0);
                         }
                         content[write_at as usize..new_end as usize].copy_from_slice(&data);
-                        let file_mut = self.files.get_mut(&fd32).unwrap();
+                        let file_mut = desc_mut(&self.files, &mut self.descs, fd32).unwrap();
                         file_mut.offset = new_end;
                         count as i64
                     }
@@ -1164,7 +1418,7 @@ impl Process {
     fn sys_pwrite64(&mut self, fd: u64, buf: u64, count: u64, offset: u64, mmu: &mut Memory) -> i64 {
         let count = count.min(MAX_IO_CALL);
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get(&fd32) else {
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_RDONLY {
@@ -1219,7 +1473,7 @@ impl Process {
 
     fn sys_lseek(&mut self, fd: u64, offset: i64, whence: u64) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get_mut(&fd32) else {
+        let Some(file) = desc_mut(&self.files, &mut self.descs, fd32) else {
             return -EBADF;
         };
         let cur = file.offset as i64;
@@ -1253,7 +1507,7 @@ impl Process {
 
     fn sys_ftruncate(&mut self, fd: u64, length: u64) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get(&fd32) else {
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_RDONLY {
@@ -1286,34 +1540,28 @@ impl Process {
 
     fn sys_fcntl(&mut self, fd: u64, cmd: u64, arg: u64) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get(&fd32).cloned() else {
+        let Some(slot) = self.files.get(&fd32).copied() else {
             return -EBADF;
         };
         match cmd {
-            0 => match self.alloc_fd(OpenFile { cloexec: false, ..file }, arg as u32) {
+            // F_DUPFD and F_DUPFD_CLOEXEC: another descriptor for the same open file description
+            0 | 1030 if arg >= 1024 => -EINVAL,
+            0 | 1030 => match self.install_fd(slot.desc, cmd == 1030, arg as u32) {
                 Ok(new_fd) => new_fd as i64,
                 Err(e) => e,
             },
-            1030 => match self.alloc_fd(OpenFile { cloexec: true, ..file }, arg as u32) {
-                Ok(new_fd) => new_fd as i64,
-                Err(e) => e,
-            },
-            1 => {
-                if file.cloexec {
-                    1
-                } else {
-                    0
-                }
-            }
+            // F_GETFD and F_SETFD: the descriptor's own flag
+            1 => i64::from(slot.cloexec),
             2 => {
                 if let Some(f) = self.files.get_mut(&fd32) {
                     f.cloexec = (arg & 1) != 0;
                 }
                 0
             }
-            3 => file.flags as i64,
+            // F_GETFL and F_SETFL: the shared open file description's status flags
+            3 => self.descs.get(&slot.desc).map_or(-EBADF, |f| f.flags as i64),
             4 => {
-                if let Some(f) = self.files.get_mut(&fd32) {
+                if let Some(f) = self.descs.get_mut(&slot.desc) {
                     f.flags = (f.flags & !O_APPEND) | (arg as u32 & O_APPEND);
                 }
                 0
@@ -1453,7 +1701,7 @@ impl Process {
         if path.is_empty() {
             return None;
         }
-        let norm = normalize_path(path);
+        let norm = self.resolve(AT_FDCWD, path).ok()?;
         if norm == "/proc/self/auxv" {
             Some(GuestFs::Proc)
         } else if is_allowed_path(&norm) {
@@ -1467,7 +1715,7 @@ impl Process {
 
     /// The file system that descriptor `fd` is on, or `None` for a closed descriptor.
     fn fd_fs(&self, fd: u64) -> Option<GuestFs> {
-        let file = self.files.get(&u32::try_from(fd).ok()?)?;
+        let file = desc(&self.files, &self.descs, u32::try_from(fd).ok()?)?;
         Some(match file.kind {
             FileKind::Stdin => GuestFs::Scratch,
             FileKind::Stdout | FileKind::Stderr => GuestFs::Terminal,
@@ -1540,7 +1788,7 @@ impl Process {
 
     fn sys_fstat(&self, fd: u64, statbuf: u64, mmu: &mut Memory) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get(&fd32) else {
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
             return -EBADF;
         };
         match file.kind {
@@ -1584,17 +1832,31 @@ impl Process {
         if path_str.is_empty() {
             return -ENOENT;
         }
-        let norm = normalize_path(&path_str);
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         if !is_allowed_path(&norm) {
-            let Some(meta) = self.host_path(&norm).and_then(|p| std::fs::metadata(p).ok()) else {
+            let real = match self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0) {
+                Ok(r) => r,
+                Err(e) => return e,
+            };
+            let Ok(meta) = std::fs::symlink_metadata(&real) else {
                 return -ENOENT;
             };
             #[cfg(unix)]
             let ino = std::os::unix::fs::MetadataExt::ino(&meta);
             #[cfg(not(unix))]
             let ino = 0;
-            let (mode, nlink) = if meta.is_dir() { (0o40555, 2) } else { (0o100444, 1) };
-            return self.write_stat(statbuf, 11, ino, mode, nlink, 0, meta.len() as i64, mmu);
+            let (mode, nlink, size) = if meta.file_type().is_symlink() {
+                let len = std::fs::read_link(&real).map_or(0, |t| t.to_string_lossy().len());
+                (0o120777, 1, len as i64)
+            } else if meta.is_dir() {
+                (0o40555, 2, meta.len() as i64)
+            } else {
+                (0o100444, 1, meta.len() as i64)
+            };
+            return self.write_stat(statbuf, 11, ino, mode, nlink, 0, size, mmu);
         }
         if norm == "/dev/null" {
             return self.write_stat(statbuf, 5, 1, 0o20666, 1, 0x0103, 0, mmu);
@@ -1730,7 +1992,7 @@ impl Process {
         }
         let is_file = flags & MAP_ANONYMOUS == 0;
         let open_file = if is_file {
-            match u32::try_from(fd).ok().and_then(|fd| self.files.get(&fd)) {
+            match u32::try_from(fd).ok().and_then(|fd| desc(&self.files, &self.descs, fd)) {
                 Some(file) => Some((file.flags, file.kind)),
                 None => return Ok(-EBADF),
             }
@@ -2234,17 +2496,67 @@ fn read_path(ptr: u64, mmu: &Memory) -> Result<String, i64> {
     Err(-ENAMETOOLONG)
 }
 
-/// The host path of normalized guest path `norm` under the canonical `root`, if it exists and resolves (symlinks
-/// included) inside it.
-fn resolve_under(root: &std::path::Path, norm: &str) -> Option<std::path::PathBuf> {
-    let real = root.join(norm.trim_start_matches('/')).canonicalize().ok()?;
-    real.starts_with(root).then_some(real)
+/// Looks up guest path `norm` under the host directory `root` as if `root` were the guest's `/` (a chroot). Each
+/// component is examined without following it; a symlink's text is resolved again from `root` (an absolute target)
+/// or from the link's directory (a relative one), and `..` never climbs above `root`, so nothing outside `root` can
+/// be reached. The host never resolves a path itself. `follow_last` says whether a final symlink is followed (stat,
+/// open) or returned (lstat, readlink). Errors: `ENOENT`, `ENOTDIR` for a non-directory in the middle, `ELOOP`
+/// after 40 symlinks, `EACCES` when the host refuses to look.
+fn lookup_in_root(root: &std::path::Path, norm: &str, follow_last: bool) -> Result<std::path::PathBuf, i64> {
+    let parts = |text: &str| {
+        text.split('/')
+            .filter(|c| !c.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let mut todo: std::collections::VecDeque<String> = parts(norm).into();
+    let mut done: Vec<String> = Vec::new();
+    let mut links = 0;
+    let host = |done: &[String]| done.iter().fold(root.to_path_buf(), |p, c| p.join(c));
+    let errno = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            -EACCES
+        } else {
+            -ENOENT
+        }
+    };
+    while let Some(comp) = todo.pop_front() {
+        match comp.as_str() {
+            "." => continue,
+            ".." => {
+                done.pop();
+                continue;
+            }
+            _ => {}
+        }
+        let here = host(&done).join(&comp);
+        let meta = std::fs::symlink_metadata(&here).map_err(errno)?;
+        if meta.file_type().is_symlink() && (follow_last || !todo.is_empty()) {
+            links += 1;
+            if links > 40 {
+                return Err(-ELOOP);
+            }
+            let target = std::fs::read_link(&here).map_err(errno)?.to_string_lossy().into_owned();
+            if target.starts_with('/') {
+                done.clear();
+            }
+            for c in parts(&target).into_iter().rev() {
+                todo.push_front(c);
+            }
+            continue;
+        }
+        if !todo.is_empty() && !meta.is_dir() {
+            return Err(-ENOTDIR);
+        }
+        done.push(comp);
+    }
+    Ok(host(&done))
 }
 
 /// Reads guest path `path` from under the host directory `root`, with the `--root` sandbox rules.
 pub fn read_under_root(root: &std::path::Path, path: &str) -> std::io::Result<Vec<u8>> {
     let not_found = || std::io::Error::new(std::io::ErrorKind::NotFound, format!("{path} is not under the root"));
-    let real = resolve_under(&root.canonicalize()?, &normalize_path(path)).ok_or_else(not_found)?;
+    let real = lookup_in_root(&root.canonicalize()?, &normalize_path(path), true).map_err(|_| not_found())?;
     std::fs::read(real)
 }
 
@@ -2261,6 +2573,18 @@ fn normalize_path(raw: &str) -> String {
         }
     }
     format!("/{}", parts.join("/"))
+}
+
+/// No guest file has extended attributes, and none can be given one: `listxattr` reports an empty list and
+/// `getxattr` `ENODATA`; `setxattr` and `removexattr` are `EROFS` under the read-only `--root`, and in the scratch
+/// area `EOPNOTSUPP` and `ENODATA`.
+fn xattr_result(nr: u64, fs: GuestFs) -> i64 {
+    match (nr, fs) {
+        (5..=7 | 14..=16, GuestFs::Root) => -EROFS,
+        (5..=7, _) => -EOPNOTSUPP,
+        (11..=13, _) => 0,
+        _ => -ENODATA,
+    }
 }
 
 fn is_allowed_path(path: &str) -> bool {

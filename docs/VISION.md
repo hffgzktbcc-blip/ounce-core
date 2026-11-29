@@ -4,11 +4,11 @@
 
 Ounce-Core is an open-source ARM64 execution, debugging and verification platform, written in safe Rust. It runs selected software on several CPU engines, shows what happened, reproduces failures, and checks results against references (an Apple M3, `qemu-aarch64`, native host builds or a suite's own expected values, depending on the check), keeping enough evidence that anyone can reproduce the answer.
 
-Verification is the product. Ounce-Core is not another emulator promising to run everything. It started as a Switch homebrew runtime; Switch and Switch 2 are no longer the goal, and that work stays as a regression corpus.
+Verification is the product. Ounce-Core is not another emulator promising to run everything. It started as a Switch homebrew runtime; that runtime was removed on 2026-11-29, and Linux ARM64 programs are the focus.
 
 ## Three pillars
 
-1. **Ounce-Verify: prove correctness.** Run a program on the interpreter, Tier-3 (a decoded-block cache), Tier-4 (the JIT) and native execution (NRO only), compare against a reference (a host build, `qemu-aarch64` or an Apple M3, depending on the check), detect discrepancies, and preserve hashes and reports. *Most mature pillar.*
+1. **Ounce-Verify: prove correctness.** Run a program on the interpreter, Tier-3 (a decoded-block cache), Tier-4 (the JIT), compare against a reference (a host build, `qemu-aarch64` or an Apple M3, depending on the check), detect discrepancies, and preserve hashes and reports. *Most mature pillar.*
 2. **Ounce-Debug: understand failures.** Reproduce an execution problem, compare historical results, and find where behaviour first diverges. *Demonstrated for one bounded workflow; broader tooling planned.*
 3. **Ounce-Learn: make computing understandable.** A practical place to study ARM64 execution, memory, CPU architecture and software verification, one instruction at a time in the browser. *A real WebAssembly interpreter playground now passes local and hosted Chromium checks; see [acceptance and limits](PLAYGROUND.md).*
 
@@ -76,7 +76,7 @@ Current progress and remaining acceptance:
 
 - **Step 1 started:** `run-elf` executes six tiny freestanding fixtures and the unchanged [LZ4 harness linked with musl](verify/linux-elf/README.md#lz4-without-a-console-sdk). A bounded virtual clock is available with `--deterministic`; the LZ4 case and CLI scenarios [passed on all three host OSes](verify/linux-elf/three-host-2026-11-08.json). The broader verified-program suite as Linux ELF and wider syscall coverage remain incomplete.
 - **Step 2 started:** single-instruction host fuzzing and interpreter/Tier-3/Tier-4 comparisons exist. The [Apple Silicon CI job](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/42521905867/job/128857024677) passed: 60,000 engine-comparison words and a 20,000-word host trace replayed through each tier, with zero unexpected differences. Generated multi-instruction sequences and per-family acceptance remain future work.
-- **Steps 3–4 partial:** the released [diagnosis CLI](DIAGNOSIS_CLI.md) inspects retained reports and one historical replay. [Instruction diagnosis](INSTRUCTION_DIAGNOSIS.md) now retains one hardware-observed discrepancy with register snapshots and checked replay. The same retained instruction failure has also reproduced on Windows with content checks. Arbitrary-program first divergence and general execution recording remain incomplete.
+- **Steps 3–4 partial:** the diagnosis CLI for retained homebrew reports was removed with the Switch runtime. [Instruction diagnosis](INSTRUCTION_DIAGNOSIS.md) now retains one hardware-observed discrepancy with register snapshots and checked replay. The same retained instruction failure has also reproduced on Windows with content checks. Arbitrary-program first divergence and general execution recording remain incomplete.
 - **Step 5 implementation:** the [real playground](PLAYGROUND.md) compiles the shared CPU/memory source to WebAssembly and passes actual Chromium instruction stepping. The original `site/lab.html` workbench is labeled as a scripted design preview. The [public route](https://hffgzktbcc-blip.github.io/ounce-core/playground/) passed actual Chromium MOV/ADD, vector FMUL and offline execution checks after deployment.
 - **Step 6 pending:** no outside-project conformance-suite result is recorded.
 
@@ -84,6 +84,6 @@ Step 0 remains an external acceptance goal, not a block on steps 1–2. The real
 
 ## Where Switch fits
 
-The first-frame oracle corpus (50 pinned programs) and the Switch-specific services, GPU and audio code remain, are tested in CI, and are maintained as long as they cost little. They are a regression set and a source of real programs, not the product. No Switch or Switch 2 compatibility is claimed.
+The Switch homebrew runtime, its first-frame oracle corpus (50 pinned programs) and the Switch-specific services, GPU and audio code were removed on 2026-11-29; they remain in git history. The native-execution crate `ounce-nce` is kept for a planned port to `run-elf`. No Switch or Switch 2 compatibility is claimed.
 
 The real [WebAssembly playground](PLAYGROUND.md) and versioned [conformance seed](../conformance/arm64-v0.1.0/README.md) now have local and hosted execution evidence. The seed passed each engine on Linux, macOS and Windows in PR #270. Hosted Chromium and live public-route acceptance passed on PR #269; the conformance seed does not yet have an outside-project result.
