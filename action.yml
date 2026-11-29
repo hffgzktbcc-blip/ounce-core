@@ -1,0 +1,443 @@
+name: 'Ounce-Core ARM64 Check'
+description: 'Run static AArch64 Linux ELF programs on Ounce-Core engines (interpreter, Tier-3, Tier-4), compare their results and write an ounce.run.v1 report.'
+author: 'hffgzktbcc-blip'
+
+branding:
+  icon: 'cpu'
+  color: 'purple'
+
+# Scope and limits: docs/ACTION.md and docs/LIMITS.md. A pass means the engines agreed on the inputs you gave them. It is
+# not proof that a program is correct on real ARM64 hardware, and Ounce-Core does not run arbitrary programs.
+
+inputs:
+  programs:
+    description: >-
+      Static, non-PIE AArch64 Linux ELF files to check: one path or glob per line, relative to working-directory.
+    required: true
+  mode:
+    description: >-
+      `diverge` (default) runs each program on every engine and fails if they disagree (`ounce-core diverge`).
+      `run` runs each program on each engine in `engines` and checks the stop reason and exit status (`ounce-core run-elf`).
+    required: false
+    default: 'diverge'
+  engines:
+    description: >-
+      Comma-separated engines: `interpreter`, `tier3`, `tier4`. Empty means all three in `diverge` mode (Tier-4 is
+      reported as NOT CHECKED when the binary lacks it) and `tier3` in `run` mode. `diverge` needs two or more.
+    required: false
+    default: ''
+  args:
+    description: 'Arguments passed to the guest program, split like a shell command line (quotes allowed).'
+    required: false
+    default: ''
+  extra-args:
+    description: 'Extra options for `ounce-core diverge` or `ounce-core run-elf`, split like a shell command line, for example `--root rootfs`.'
+    required: false
+    default: ''
+  max-insns:
+    description: 'Instruction budget per run (`--budget` for diverge, `--max-insns` for run-elf). Empty uses the Ounce-Core default.'
+    required: false
+    default: ''
+  expected-exit:
+    description: >-
+      Exit status the guest must return. Empty means 0 in `run` mode and "not checked" in `diverge` mode, where the
+      engines only have to agree with each other.
+    required: false
+    default: ''
+  require-clean-exit:
+    description: 'Fail when a program does not finish by exiting (budget exhausted, fault, unsupported syscall or instruction), even if every engine agrees.'
+    required: false
+    default: 'true'
+  require-tier4:
+    description: 'In `diverge` mode, fail when Tier-4 could not be checked (the binary lacks native-jit or the host cannot run it). `run` mode always fails on a silent fallback when `fail-on-fallback` is true.'
+    required: false
+    default: 'false'
+  fail-on-fallback:
+    description: 'In `run` mode, fail when a requested engine fell back to a lower one (`silent_fallback` true in the report).'
+    required: false
+    default: 'true'
+  deterministic:
+    description: 'In `run` mode, pass --deterministic (fixed guest clock and randomness). `diverge` always runs deterministically.'
+    required: false
+    default: 'true'
+  version:
+    description: >-
+      Which Ounce-Core to use: `latest` (newest published release), a release tag such as `v0.13.0`, or `source` to
+      build the checkout this action runs from (needs a Rust toolchain; slow). Pin a tag for repeatable CI.
+    required: false
+    default: 'latest'
+  report-dir:
+    description: 'Directory for the JSON reports, relative to working-directory.'
+    required: false
+    default: 'ounce-core-report'
+  working-directory:
+    description: 'Directory the paths in `programs`, `extra-args` and `report-dir` are relative to.'
+    required: false
+    default: '.'
+
+outputs:
+  result:
+    description: '`pass`, `fail` (a check failed) or `error` (Ounce-Core could not run a program or could not be installed). The action step also fails unless this is `pass`.'
+    value: ${{ steps.check.outputs.result }}
+  report-path:
+    description: 'Directory holding one JSON report per program (and per engine in run mode), resolved to an absolute path.'
+    value: ${{ steps.check.outputs.report-path }}
+  checked:
+    description: 'Number of checks run (programs in diverge mode, program and engine pairs in run mode).'
+    value: ${{ steps.check.outputs.checked }}
+  failed:
+    description: 'Number of checks that failed or could not run.'
+    value: ${{ steps.check.outputs.failed }}
+  version:
+    description: 'The Ounce-Core release tag that was installed, or `source`.'
+    value: ${{ steps.install.outputs.version }}
+  binary-path:
+    description: 'Absolute path of the installed ounce-core binary. Its directory is also added to PATH.'
+    value: ${{ steps.install.outputs.binary-path }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install Ounce-Core
+      id: install
+      shell: bash
+      env:
+        OUNCE_VERSION: ${{ inputs.version }}
+        OUNCE_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        repo='hffgzktbcc-blip/ounce-core'
+        dest="$RUNNER_TEMP/ounce-core-install"
+
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64)   archive='ounce-core-linux-x86_64.tar.gz' ;;
+          Linux-ARM64) archive='ounce-core-linux-arm64.tar.gz' ;;
+          macOS-ARM64) archive='ounce-core-macos-arm64.tar.gz' ;;
+          Linux-*|macOS-*) archive='' ;;  # no prebuilt binary: build from source
+          *) echo "::error title=Unsupported runner::Ounce-Core ARM64 Check supports Linux and macOS runners, not $RUNNER_OS."; exit 1 ;;
+        esac
+
+        source_install() {  # source_install <cargo install source args...>
+          command -v cargo >/dev/null || { echo '::error title=No Rust toolchain::Building Ounce-Core from source needs cargo on the runner.'; exit 1; }
+          log="$dest/cargo-install.log"
+          if ! cargo install --locked --root "$dest" --features native-jit "$@" 2>&1 | tee "$log"; then
+            # Only an older tag without the feature is worth a retry; any other failure (old rustc, network) is final.
+            grep -q 'native-jit' "$log" && grep -Eq 'does not (have|contain) (that|this|these) feature|unknown feature|not have feature' "$log" || exit 1
+            echo '::warning title=No native-jit feature::This tag has no native-jit feature; building without it, so Tier-4 will not be available.'
+            cargo install --locked --root "$dest" "$@"
+          fi
+        }
+
+        version="$OUNCE_VERSION"
+        if [ "$version" = latest ]; then
+          url=$(curl -fsSIL --retry 3 -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest")
+          version="${url##*/}"
+        fi
+        if [ "$version" != source ] && ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
+          echo "::error title=Bad version::version must be latest, source or a release tag such as v0.13.0 (got '$version')."
+          exit 1
+        fi
+
+        # A second use of this action in the same job reuses the binary the first one installed.
+        if [ -x "$dest/bin/ounce-core" ] && [ "$(cat "$dest/version" 2>/dev/null || true)" = "$version" ]; then
+          echo "Ounce-Core $version is already installed at $dest/bin/ounce-core"
+          echo "binary-path=$dest/bin/ounce-core" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        rm -rf "$dest" && mkdir -p "$dest/bin"
+
+        if [ "$version" = source ]; then
+          source_install --path "$OUNCE_ACTION_PATH" ounce-core
+        else
+          status=$(curl -sSL --retry 3 -o /dev/null -w '%{http_code}' "https://github.com/$repo/releases/tag/$version" || true)
+          if [ "$status" != 200 ]; then
+            echo "::error title=No such release::$repo has no release $version (HTTP $status). Use latest, source or a published tag."; exit 1
+          fi
+          base="https://github.com/$repo/releases/download/$version"
+          have_binary=false
+          if [ -n "$archive" ]; then
+            status=$(curl -sSL --retry 3 -o "$dest/$archive" -w '%{http_code}' "$base/$archive" || true)
+            if [ "$status" = 200 ]; then
+              have_binary=true
+            elif [ "$status" != 404 ]; then
+              echo "::error title=Download failed::GET $base/$archive returned HTTP $status."; exit 1
+            fi
+          fi
+          if [ "$have_binary" = true ]; then
+            # The checksum must come from the same release; a missing checksum is an error, never a skipped check.
+            expected=''
+            if curl -fsSL --retry 3 -o "$dest/archive.sha256" "$base/$archive.sha256"; then
+              expected=$(awk 'NR==1 {print $1}' "$dest/archive.sha256")
+            elif curl -fsSL --retry 3 -o "$dest/SHA256SUMS" "$base/SHA256SUMS"; then
+              expected=$(awk -v f="$archive" '$2 == f || $2 == "*" f {print $1; exit}' "$dest/SHA256SUMS")
+            fi
+            if ! [[ "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error title=No checksum::Release $version publishes no usable SHA-256 for $archive, so it was not installed."; exit 1
+            fi
+            if command -v sha256sum >/dev/null; then actual=$(sha256sum "$dest/$archive" | awk '{print $1}'); else actual=$(shasum -a 256 "$dest/$archive" | awk '{print $1}'); fi
+            if [ "$actual" != "$expected" ]; then
+              echo "::error title=Checksum mismatch::$archive: expected $expected, got $actual."; exit 1
+            fi
+            tar -xzf "$dest/$archive" -C "$dest" ounce-core
+            mv "$dest/ounce-core" "$dest/bin/ounce-core"
+            chmod +x "$dest/bin/ounce-core"
+            rm -f "$dest/$archive" "$dest/archive.sha256" "$dest/SHA256SUMS"
+          else
+            echo "::notice title=Building from source::Release $version has no prebuilt binary for $RUNNER_OS-$RUNNER_ARCH; building it with cargo."
+            source_install --git "https://github.com/$repo" --tag "$version" ounce-core
+          fi
+        fi
+
+        bin="$dest/bin/ounce-core"
+        test -x "$bin"
+        echo "$version" > "$dest/version"
+        echo "$dest/bin" >> "$GITHUB_PATH"
+        echo "binary-path=$bin" >> "$GITHUB_OUTPUT"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "Installed Ounce-Core $version at $bin"
+
+    - name: Run Ounce-Core checks
+      id: check
+      shell: 'python3 {0}'
+      env:
+        OUNCE_BIN: ${{ steps.install.outputs.binary-path }}
+        OUNCE_VERSION_USED: ${{ steps.install.outputs.version }}
+        IN_PROGRAMS: ${{ inputs.programs }}
+        IN_MODE: ${{ inputs.mode }}
+        IN_ENGINES: ${{ inputs.engines }}
+        IN_ARGS: ${{ inputs.args }}
+        IN_EXTRA_ARGS: ${{ inputs.extra-args }}
+        IN_MAX_INSNS: ${{ inputs.max-insns }}
+        IN_EXPECTED_EXIT: ${{ inputs.expected-exit }}
+        IN_REQUIRE_CLEAN_EXIT: ${{ inputs.require-clean-exit }}
+        IN_REQUIRE_TIER4: ${{ inputs.require-tier4 }}
+        IN_FAIL_ON_FALLBACK: ${{ inputs.fail-on-fallback }}
+        IN_DETERMINISTIC: ${{ inputs.deterministic }}
+        IN_REPORT_DIR: ${{ inputs.report-dir }}
+        IN_WORKDIR: ${{ inputs.working-directory }}
+      run: |
+        import glob, json, os, re, shlex, subprocess, sys
+        from pathlib import Path
+
+        env = os.environ
+
+
+        def flag(name):
+            value = env[name].strip().lower()
+            if value not in ('true', 'false'):
+                fail_early(f'{name[3:].lower().replace("_", "-")} must be true or false (got {env[name]!r}).')
+            return value == 'true'
+
+
+        def fail_early(message):
+            print(f'::error title=Bad input::{message}')
+            set_outputs('error', 0, 0, '')
+            sys.exit(1)
+
+
+        def set_outputs(result, checked, failed, report_path):
+            with open(env['GITHUB_OUTPUT'], 'a') as out:
+                out.write(f'result={result}\nchecked={checked}\nfailed={failed}\nreport-path={report_path}\n')
+
+
+        def cell(text):
+            return str(text).replace('|', '\\|').replace('\n', ' ')
+
+
+        workdir = Path(env['IN_WORKDIR'] or '.').resolve()
+        if not workdir.is_dir():
+            fail_early(f'working-directory {env["IN_WORKDIR"]!r} is not a directory.')
+        os.chdir(workdir)
+        report_dir = (workdir / env['IN_REPORT_DIR']).resolve()
+        report_dir.mkdir(parents=True, exist_ok=True)
+
+        mode = env['IN_MODE'].strip()
+        if mode not in ('diverge', 'run'):
+            fail_early(f'mode must be diverge or run (got {mode!r}).')
+        require_clean = flag('IN_REQUIRE_CLEAN_EXIT')
+        require_tier4 = flag('IN_REQUIRE_TIER4')
+        fail_on_fallback = flag('IN_FAIL_ON_FALLBACK')
+        deterministic = flag('IN_DETERMINISTIC')
+
+        engines = [e.strip() for e in env['IN_ENGINES'].split(',') if e.strip()]
+        valid_engines = {'interpreter', 'tier3', 'tier4'}
+        if any(e not in valid_engines for e in engines):
+            fail_early(f'engines must be a comma-separated subset of interpreter, tier3, tier4 (got {env["IN_ENGINES"]!r}).')
+        if mode == 'run' and not engines:
+            engines = ['tier3']
+        if mode == 'diverge' and engines and len(engines) < 2:
+            fail_early('diverge mode compares engines, so engines needs two or more (or leave it empty).')
+
+        max_insns = env['IN_MAX_INSNS'].strip()
+        if max_insns and not re.fullmatch(r'[0-9]+', max_insns):
+            fail_early(f'max-insns must be a whole number (got {max_insns!r}).')
+        expected_text = env['IN_EXPECTED_EXIT'].strip()
+        if expected_text and not re.fullmatch(r'[0-9]+', expected_text):
+            fail_early(f'expected-exit must be a whole number (got {expected_text!r}).')
+        expected_exit = int(expected_text) if expected_text else (0 if mode == 'run' else None)
+        guest_args = shlex.split(env['IN_ARGS'])
+        extra_args = shlex.split(env['IN_EXTRA_ARGS'])
+
+        programs = []
+        for pattern in env['IN_PROGRAMS'].splitlines():
+            pattern = pattern.strip()
+            if not pattern:
+                continue
+            found = sorted(glob.glob(pattern, recursive=True))
+            files = [p for p in found if os.path.isfile(p)]
+            if not files:
+                fail_early(f'programs entry {pattern!r} matches no file under {workdir}.')
+            programs += [p for p in files if p not in programs]
+        if not programs:
+            fail_early('programs lists no files.')
+
+        binary = env['OUNCE_BIN']
+        rows, failures, errors, checked = [], 0, 0, 0
+
+
+        def run(cmd):
+            print('::group::' + ' '.join(shlex.quote(c) for c in cmd))
+            proc = subprocess.run(cmd, capture_output=True, text=True, errors='replace')
+            sys.stdout.write(proc.stdout)
+            sys.stdout.flush()
+            sys.stderr.write(proc.stderr)
+            sys.stderr.flush()
+            print('::endgroup::')
+            return proc
+
+
+        def load(path):
+            try:
+                return json.loads(Path(path).read_text())
+            except (OSError, ValueError):
+                return None
+
+
+        for program in programs:
+            slug = re.sub(r'[^A-Za-z0-9._-]+', '_', program).strip('_')
+            if mode == 'diverge':
+                checked += 1
+                report = report_dir / f'{slug}.diverge.json'
+                if report.exists():
+                    report.unlink()
+                cmd = [binary, 'diverge', program, '--json', str(report)]
+                if max_insns:
+                    cmd += ['--budget', max_insns]
+                if engines:
+                    cmd += ['--engine', ','.join(engines)]
+                cmd += extra_args
+                if guest_args:
+                    cmd += ['--'] + guest_args
+                proc = run(cmd)
+                data = load(report)
+                notes, status = [], 'pass'
+                if proc.returncode == 2 or data is None:
+                    status = 'error'
+                    reason = (proc.stderr.strip().splitlines() or ['ounce-core diverge wrote no report (is this Ounce-Core release too old? v0.12.0 and later are supported)'])[-1]
+                    notes.append(reason)
+                    print(f'::error title=Could not run {program}::{reason}')
+                elif proc.returncode != 0 or data.get('mismatched'):
+                    status = 'fail'
+                    first = (data.get('mismatches') or [{}])[0]
+                    notes.append(f'{data.get("mismatched", "?")} disagreement(s)' + (f': {json.dumps(first)[:300]}' if first else ''))
+                    print(f'::error title=Engines disagree on {program}::{notes[-1]}')
+                if status == 'pass':
+                    reference = data.get('reference') or {}
+                    not_checked = data.get('not_checked') or []
+                    for item in not_checked:
+                        notes.append(f'not checked: {item.get("engine")}')
+                    tier4_missing = any(str(i.get('engine', '')).lower().startswith('tier-4') for i in not_checked)
+                    if tier4_missing:
+                        print(f'::warning title=Tier-4 not checked for {program}::{[i for i in not_checked if "ier-4" in i.get("engine", "")][0].get("reason")}')
+                        if require_tier4:
+                            status = 'fail'
+                            print(f'::error title=Tier-4 required for {program}::require-tier4 is true but Tier-4 was not checked.')
+                            notes.append('require-tier4 is true but Tier-4 was not checked')
+                    if require_clean and reference.get('stop') != 'exited':
+                        status = 'fail'
+                        notes.append(f'did not exit cleanly (stop: {reference.get("stop")})')
+                        print(f'::error title=Incomplete run of {program}::stop was {reference.get("stop")!r}, not a clean exit.')
+                    if expected_exit is not None and reference.get('exit_code') != expected_exit:
+                        status = 'fail'
+                        notes.append(f'exit status {reference.get("exit_code")}, expected {expected_exit}')
+                        print(f'::error title=Wrong exit status for {program}::got {reference.get("exit_code")}, expected {expected_exit}.')
+                compared = ', '.join(e.get('engine', '?') for e in (data or {}).get('engines', []))
+                rows.append((program, status, compared or '-', '; '.join(notes) or 'engines agree', report.name))
+                failures += status != 'pass'
+                errors += status == 'error'
+            else:
+                for engine in engines:
+                    checked += 1
+                    report = report_dir / f'{slug}.{engine}.run.json'
+                    if report.exists():
+                        report.unlink()
+                    cmd = [binary, 'run-elf', program, f'--cpu={engine}', f'--report-json={report}']
+                    if deterministic:
+                        cmd.append('--deterministic')
+                    if max_insns:
+                        cmd.append(f'--max-insns={max_insns}')
+                    cmd += extra_args
+                    if guest_args:
+                        cmd += ['--'] + guest_args
+                    proc = run(cmd)
+                    data = load(report)
+                    notes, status = [], 'pass'
+                    label = f'{program} on {engine}'
+                    if data is None:
+                        status = 'error'
+                        reason = (proc.stderr.strip().splitlines() or ['no report was written'])[-1]
+                        notes.append(reason)
+                        print(f'::error title=Could not run {label}::{reason}')
+                        rows.append((program, status, engine, '; '.join(notes), report.name))
+                        failures += 1
+                        errors += 1
+                        continue
+                    if fail_on_fallback and data.get('silent_fallback'):
+                        status = 'fail'
+                        notes.append(f'{engine} was requested but {data.get("tier")} ran (silent fallback)')
+                        print(f'::error title=Engine fallback for {label}::{notes[-1]}')
+                    if require_clean and data.get('stop_kind') != 'clean_exit':
+                        status = 'fail'
+                        detail = data.get('message') or f'exit_code {data.get("exit_code")}'
+                        notes.append(f'stop: {data.get("stop_kind")} ({detail})')
+                        print(f'::error title=Incomplete run of {label}::stop_kind {data.get("stop_kind")!r}: {detail}')
+                    elif data.get('stop_kind') == 'clean_exit' and data.get('guest_exit_status') != expected_exit:
+                        status = 'fail'
+                        notes.append(f'exit status {data.get("guest_exit_status")}, expected {expected_exit}')
+                        print(f'::error title=Wrong exit status for {label}::got {data.get("guest_exit_status")}, expected {expected_exit}.')
+                    if status == 'pass':
+                        notes.append(f'{data.get("tier")}, {data.get("insns_executed")} instructions, exit {data.get("guest_exit_status")}')
+                    rows.append((program, status, engine, '; '.join(notes), report.name))
+                    failures += status != 'pass'
+
+        result = 'pass' if failures == 0 else ('error' if errors else 'fail')
+        set_outputs(result, checked, failures, str(report_dir))
+
+        icon = {'pass': 'PASS', 'fail': 'FAIL', 'error': 'ERROR'}
+        lines = [
+            '## Ounce-Core ARM64 Check',
+            '',
+            f'Mode `{mode}`, Ounce-Core `{env["OUNCE_VERSION_USED"]}`, result **{result}** ({checked - failures}/{checked} checks passed).',
+            '',
+            '| Program | Result | Engines | Detail | Report |',
+            '| --- | --- | --- | --- | --- |',
+        ]
+        lines += [f'| `{cell(p)}` | {icon[s]} | {cell(e)} | {cell(d)} | `{cell(r)}` |' for p, s, e, d, r in rows]
+        lines += [
+            '',
+            'A pass means the engines agreed on the inputs checked. It is not proof that a program is correct on real ARM64 '
+            'hardware. Ounce-Core runs supported static AArch64 Linux programs, not arbitrary ones; see '
+            '[the limits](https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/LIMITS.md).',
+        ]
+        with open(env['GITHUB_STEP_SUMMARY'], 'a') as summary:
+            summary.write('\n'.join(lines) + '\n')
+
+    - name: Fail if a check failed
+      if: steps.check.outputs.result != 'pass'
+      shell: bash
+      env:
+        OUNCE_RESULT: ${{ steps.check.outputs.result }}
+      run: |
+        echo "::error title=Ounce-Core ARM64 Check::result is '${OUNCE_RESULT:-error}'. See the step summary and the reports."
+        exit 1

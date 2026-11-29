@@ -2,7 +2,7 @@
 """Fail when a GitHub Actions `uses:` is not pinned to a full commit SHA (issue #480).
 
 A tag such as `actions/checkout@v4` can be moved to different code after it was reviewed, and a workflow that builds
-release archives runs that code with write access. Every `uses:` in `.github/workflows` and `.github/actions` must be
+release archives runs that code with write access. Every `uses:` in `.github/workflows`, `.github/actions` and the root `action.yml` must be
 `owner/repo[/path]@<40 hex digits>`, with the version in a trailing comment (`# v4`) so Dependabot's `github-actions`
 updates keep proposing newer pins. Local actions and reusable workflows (`./...`) are exempt.
 
@@ -28,9 +28,10 @@ PENDING = {}
 
 
 def references(root):
-    """(relative path, line number, ref) for every non-local `uses:` under .github."""
+    """(relative path, line number, ref) for every non-local `uses:` under .github and in the root action.yml."""
     root = Path(root)
-    files = sorted([*(root / '.github' / 'workflows').glob('*.y*ml'), *(root / '.github' / 'actions').glob('**/*.y*ml')])
+    files = sorted([*(root / '.github' / 'workflows').glob('*.y*ml'), *(root / '.github' / 'actions').glob('**/*.y*ml'),
+                    *(p for p in (root / 'action.yml', root / 'action.yaml') if p.is_file())])
     for path in files:
         lines = path.read_text(encoding='utf-8').splitlines()
         for index, line in enumerate(lines):

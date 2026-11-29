@@ -1,0 +1,160 @@
+name: Action self-test
+
+# Exercises the reusable action in action.yml (docs/ACTION.md) on the repo's own small test ELFs. "release-binary" checks
+# the download and checksum path against the newest published release; "source-build" builds this checkout with
+# --features native-jit, so a change to the action or to the CLI it wraps is tested before it is released.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'action.yml'
+      - '.github/workflows/action-selftest.yml'
+      - 'docs/ACTION.md'
+  push:
+    branches: [main]
+    paths:
+      - 'action.yml'
+      - '.github/workflows/action-selftest.yml'
+      - 'docs/ACTION.md'
+  workflow_dispatch:
+
+concurrency:
+  group: action-selftest-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+permissions:
+  contents: read
+
+jobs:
+  release-binary:
+    name: Release binary (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # Tier-4 is in release downloads from v0.13.0 on, so this job compares the interpreter and Tier-3 only.
+      - name: Compare engines on two programs
+        id: diverge
+        uses: ./
+        with:
+          programs: |
+            tests/linux-elf/bin/hello.elf
+            tests/linux-elf/bin/basic_math.elf
+          engines: interpreter,tier3
+          report-dir: ${{ runner.temp }}/ounce-diverge
+
+      - name: Check a program's exit status on Tier-3
+        id: run
+        uses: ./
+        with:
+          mode: run
+          programs: tests/linux-elf/bin/exitcode.elf
+          expected-exit: '42'
+          report-dir: ${{ runner.temp }}/ounce-run
+
+      - name: Pass guest arguments with quoting
+        id: args
+        uses: ./
+        with:
+          mode: run
+          programs: tests/linux-elf/bin/args.elf
+          args: one "two words"
+          expected-exit: '3'
+          report-dir: ${{ runner.temp }}/ounce-args
+
+      - name: Wrong exit status must fail the step (negative test)
+        id: negative
+        continue-on-error: true
+        uses: ./
+        with:
+          mode: run
+          programs: tests/linux-elf/bin/exitcode.elf
+          report-dir: ${{ runner.temp }}/ounce-negative
+
+      - name: Check outputs and reports
+        shell: bash
+        env:
+          DIVERGE_RESULT: ${{ steps.diverge.outputs.result }}
+          DIVERGE_CHECKED: ${{ steps.diverge.outputs.checked }}
+          DIVERGE_REPORTS: ${{ steps.diverge.outputs.report-path }}
+          RUN_RESULT: ${{ steps.run.outputs.result }}
+          ARGS_RESULT: ${{ steps.args.outputs.result }}
+          NEGATIVE_OUTCOME: ${{ steps.negative.outcome }}
+          NEGATIVE_RESULT: ${{ steps.negative.outputs.result }}
+          BINARY_PATH: ${{ steps.diverge.outputs.binary-path }}
+        run: |
+          set -euo pipefail
+          test "$DIVERGE_RESULT" = pass
+          test "$DIVERGE_CHECKED" = 2
+          test "$RUN_RESULT" = pass
+          test "$ARGS_RESULT" = pass
+          test "$NEGATIVE_OUTCOME" = failure
+          test "$NEGATIVE_RESULT" = fail
+          test -s "$DIVERGE_REPORTS/tests_linux-elf_bin_hello.elf.diverge.json"
+          test -s "$RUNNER_TEMP/ounce-run/tests_linux-elf_bin_exitcode.elf.tier3.run.json"
+          python3 - <<'PY'
+          import json, os, pathlib
+          report = json.loads(pathlib.Path(os.environ['RUNNER_TEMP'], 'ounce-run', 'tests_linux-elf_bin_exitcode.elf.tier3.run.json').read_text())
+          assert report['schema'] == 'ounce.run.v1' and report['guest_exit_status'] == 42, report
+          PY
+          # The installed binary is on PATH for later steps.
+          command -v ounce-core
+          test "$(command -v ounce-core)" = "$BINARY_PATH"
+
+  source-build:
+    name: Build from source (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # All three engines, and the job fails if Tier-4 cannot be checked. On ubuntu-24.04-arm, diverge also runs each
+      # program natively on the AArch64 host and compares that with the emulated engines.
+      - name: Compare all three engines
+        id: diverge
+        uses: ./
+        with:
+          version: source
+          programs: |
+            tests/linux-elf/bin/hello.elf
+            tests/linux-elf/bin/basic_math.elf
+            tests/linux-elf/bin/exitcode.elf
+          require-tier4: 'true'
+          report-dir: ${{ runner.temp }}/ounce-diverge
+
+      - name: Run Tier-4 and check for a silent fallback
+        id: run
+        uses: ./
+        with:
+          version: source
+          mode: run
+          engines: tier3,tier4
+          programs: tests/linux-elf/bin/hello.elf
+          report-dir: ${{ runner.temp }}/ounce-run
+
+      - name: Check outputs
+        shell: bash
+        env:
+          DIVERGE_RESULT: ${{ steps.diverge.outputs.result }}
+          RUN_RESULT: ${{ steps.run.outputs.result }}
+          RUN_VERSION: ${{ steps.run.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$DIVERGE_RESULT" = pass
+          test "$RUN_RESULT" = pass
+          test "$RUN_VERSION" = source
+          grep -q '"tier": "tier4"' "$RUNNER_TEMP/ounce-run/tests_linux-elf_bin_hello.elf.tier4.run.json"
