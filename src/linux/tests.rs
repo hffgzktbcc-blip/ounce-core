@@ -2468,6 +2468,64 @@ fn futex_wait_with_no_thread_left_to_wake_it_is_a_diagnosed_deadlock() {
     }
 }
 
+/// Without `--deterministic` a guest sleep is a real host sleep. One that would pass the per-run limit (here
+/// 0xffff0000 s, about 136 years) stops the run at once with a diagnosis instead of hanging the host.
+#[test]
+fn real_nanosleep_past_the_run_limit_stops_without_waiting() {
+    // movz x9, #0xffff, lsl #16; str x9, [sp, #-16]!; str xzr, [sp, #8]; mov x0, sp; mov x1, #0;
+    // mov x8, #SYS_nanosleep; svc #0
+    let elf = tiny_elf(&[
+        0xD2BF_FFE9,
+        0xF81F_0FE9,
+        0xF900_07FF,
+        0x9100_03E0,
+        0xD280_0001,
+        0xD280_0CA8,
+        0xD400_0001,
+    ]);
+    for t in TIERS {
+        let started = std::time::Instant::now();
+        let (r, _) = go(&elf, &["sleeper"], t);
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "{t:?} waited");
+        let Stop::Failed { diagnosis, .. } = r.stop else {
+            panic!("expected a diagnosed failure: {r:?}")
+        };
+        assert!(diagnosis.contains("real sleep limit"), "{t:?}: {diagnosis}");
+        assert_eq!(r.detail.stop_kind, "budget_exhausted", "{t:?}");
+    }
+}
+
+/// A short real sleep still waits and returns 0; the limit counts real sleep time across the run.
+#[test]
+fn short_real_nanosleep_waits_and_counts_toward_the_limit() {
+    use super::syscalls::{MAX_REAL_SLEEP_NS, Outcome, Process, SYS_NANOSLEEP};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    // 2 ms
+    mem.write_bytes(0x1000, &[0u8; 8]).unwrap();
+    mem.write_bytes(0x1008, &2_000_000u64.to_le_bytes()).unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        proc.dispatch(SYS_NANOSLEEP, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert!(started.elapsed() >= std::time::Duration::from_millis(2));
+    // the rest of the limit, minus 1 ns, would still fit; 2 ms of it is already spent, so it stops
+    let left = MAX_REAL_SLEEP_NS - 1;
+    mem.write_bytes(0x1000, &((left / 1_000_000_000) as u64).to_le_bytes())
+        .unwrap();
+    mem.write_bytes(0x1008, &((left % 1_000_000_000) as u64).to_le_bytes())
+        .unwrap();
+    let r = proc.dispatch(SYS_NANOSLEEP, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out);
+    assert!(
+        matches!(&r, Outcome::BudgetExhausted(why) if why.contains("real sleep limit")),
+        "{r:?}"
+    );
+}
+
 #[test]
 fn nanosleep_moves_the_deterministic_clock_instead_of_waiting() {
     use super::syscalls::{EINVAL, Outcome, Process, SYS_CLOCK_NANOSLEEP, SYS_NANOSLEEP};
