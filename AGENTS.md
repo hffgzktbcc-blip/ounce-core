@@ -21,6 +21,10 @@ Standing OK: agent PRs and Oakley's own PRs may be squash-merged when CI is gree
 
 GitHub posts only as `hffgzktbcc-blip`. Never use or reveal the owner's real name, including in `refs/handoff/` names, commit messages, issue text or docs.
 
+## Shared build environment
+
+Use the [shared dev container](docs/DEVCONTAINER.md) (`.devcontainer/`) so every agent builds and tests with the same pinned Rust, Zig and tools. Do not mount the host home directory into it.
+
 ## Source of truth before starting work
 
 `ounce-core` is the only active code repository in this tree. `ounce-hb`, `ounce-runtime` and `Ounce-Spark` are archived on GitHub (verified 2026-11-24); `deckstream` is a separate, independent Steam Deck NAS/WebDAV project. Do not plan work against the archived repositories.

@@ -34,11 +34,34 @@ on:
       - 'Cargo.*'
       - '.github/workflows/differential.yml'
   workflow_dispatch:
+    inputs:
+      target:
+        description: >-
+          What to run. "default" = the usual full differential run. Otherwise a scripts/verify/<name>.sh
+          suite (blake3, libwebp, s2n-bignum, sgp4, simdjson) or a harness name from
+          docs/verify/differential.json (for example lz4, xxhash, zlib, lua, sqlite).
+        type: string
+        default: default
+      runners:
+        description: Where to run a named target (ignored for "default").
+        type: choice
+        options: [linux-arm, macos-arm, windows, all]
+        default: linux-arm
+      engines:
+        description: Harness targets only. Space-separated engines.
+        type: string
+        default: interpreter tier3 tier4
+      opt:
+        description: Harness targets only. Optimization level for host and ELF builds.
+        type: choice
+        options: [O1, O2, O3, O3_M1]
+        default: O1
   schedule:
     - cron: '17 4 * * 1'
 
 concurrency:
-  group: differential-${{ github.ref }}
+  # On-demand runs get their own group so they never cancel push/PR runs or each other.
+  group: differential-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.target != 'default' && github.run_id || 'auto' }}
   cancel-in-progress: true
 
 permissions:
@@ -50,6 +73,7 @@ env:
 jobs:
   linux-library:
     name: Static Linux ELF (${{ matrix.os }}, LZ4 xxHash cJSON zlib)
+    if: (github.event_name != 'workflow_dispatch' || inputs.target == 'default')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -151,7 +175,7 @@ jobs:
 
   instruction-fuzzer:
     name: Instruction fuzzer (Apple Silicon)
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.target == 'default')
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -188,6 +212,7 @@ jobs:
 
   linux-arm64-elf-matrix:
     name: Linux ARM64 ELF matrix
+    if: (github.event_name != 'workflow_dispatch' || inputs.target == 'default')
     runs-on: ubuntu-24.04-arm
     # The matrix step itself ran for 43 minutes on ubuntu-24.04-arm before the 45-minute
     # job limit cancelled it (run 43743883110, job 132902900841).
@@ -236,3 +261,144 @@ jobs:
             ${{ env.EVIDENCE_ROOT }}/linux-arm64-matrix-report.json
             ${{ env.EVIDENCE_ROOT }}/linux-arm64-matrix/*/report.json
           if-no-files-found: warn
+
+  # On-demand heavy runs: `gh workflow run differential.yml -f target=libwebp -f runners=all`.
+  # Only runs for workflow_dispatch with a named target; push, PR and schedule never start it.
+  dispatch-run:
+    name: On-demand ${{ inputs.target }} (${{ matrix.os }})
+    if: github.event_name == 'workflow_dispatch' && inputs.target != 'default'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.runners == 'all' && '["ubuntu-24.04-arm","macos-latest","windows-latest"]' || inputs.runners == 'macos-arm' && '["macos-latest"]' || inputs.runners == 'windows' && '["windows-latest"]' || '["ubuntu-24.04-arm"]') }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ inputs.target }}
+      ENGINES: ${{ inputs.engines }}
+      OPT: ${{ inputs.opt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - name: Resolve target
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            ''|*[!A-Za-z0-9._-]*) echo "::error::target must be a plain name (got '$TARGET')"; exit 1;;
+          esac
+          if [ -f "scripts/verify/$TARGET.sh" ]; then
+            kind=suite
+          elif python3 -c "import json,sys; d=json.load(open('docs/verify/differential.json')); h=d.get('harnesses', d); sys.exit(0 if any(x.get('name') == sys.argv[1] for x in h) else 1)" "$TARGET"; then
+            kind=harness
+          else
+            echo "::error::unknown target '$TARGET': not scripts/verify/$TARGET.sh and not a harness in docs/verify/differential.json"; exit 1
+          fi
+          for e in $ENGINES; do
+            case "$e" in interpreter|tier3|tier4) ;; *) echo "::error::unknown engine '$e'"; exit 1;; esac
+          done
+          evidence="$RUNNER_TEMP/ounce-dispatch-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$evidence"
+          {
+            echo "KIND=$kind"
+            echo "EVIDENCE_ROOT=$evidence"
+          } >> "$GITHUB_ENV"
+          # The bigtech suites build a native oracle with clang and POSIX tools, and blake3's oracle
+          # needs an AArch64 host; windows-latest is x86-64, so only harness targets run there.
+          if [ "$kind" = suite ] && [ "$RUNNER_OS" = Windows ]; then
+            echo "UNSUPPORTED=scripts/verify suites need clang, POSIX tools and an AArch64 native oracle; use linux-arm or macos-arm" >> "$GITHUB_ENV"
+          fi
+          echo "target=$TARGET kind=$kind os=$RUNNER_OS/$RUNNER_ARCH"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: env.UNSUPPORTED == ''
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: env.UNSUPPORTED == ''
+        with:
+          shared-key: dispatch-native-jit
+      - name: Install toolchain for guests and oracle
+        if: env.UNSUPPORTED == ''
+        run: |
+          set -euo pipefail
+          python3 -m pip install ziglang==0.17.1
+          zig=$(python3 -c "import os, ziglang; print(os.path.join(os.path.dirname(ziglang.__file__), 'zig'))")
+          echo "ZIG=$zig" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q clang qemu-user
+          fi
+      - name: Build ounce-core with Tier-4
+        if: env.UNSUPPORTED == ''
+        run: cargo build --release --locked --features native-jit
+      - name: Run ${{ inputs.target }}
+        if: env.UNSUPPORTED == ''
+        run: |
+          set -uo pipefail
+          oc=target/release/ounce-core
+          if [ "$RUNNER_OS" = Windows ]; then oc="$oc.exe"; fi
+          start=$(date +%s); rc=0
+          if [ "$KIND" = suite ]; then
+            WORK="$EVIDENCE_ROOT/work" OUNCE_CORE="$PWD/$oc" bash "scripts/verify/$TARGET.sh" 2>&1 | tee "$EVIDENCE_ROOT/run.log" || rc=$?
+          else
+            qemu=()
+            if [ "$RUNNER_OS" = Linux ]; then qemu=(--qemu qemu-aarch64); fi
+            # shellcheck disable=SC2086 # ENGINES is a validated space-separated list
+            python3 scripts/verify_linux_elf.py --harness "$TARGET" --engines $ENGINES --opt "$OPT" "${qemu[@]}" \
+              --budget 4000000000 --work "$EVIDENCE_ROOT/work" \
+              --host-cc 'python3 -m ziglang cc' --elf-cc 'python3 -m ziglang cc -target aarch64-linux-musl' \
+              2>&1 | tee "$EVIDENCE_ROOT/run.log" || rc=$?
+          fi
+          echo "RC=$rc" >> "$GITHUB_ENV"
+          echo "WALL=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+          exit "$rc"
+      - name: Write verdict
+        if: always()
+        run: |
+          python3 - <<'PY_VERDICT'
+          import json, os, pathlib
+          root = pathlib.Path(os.environ.get('EVIDENCE_ROOT') or os.environ['RUNNER_TEMP'])
+          root.mkdir(parents=True, exist_ok=True)
+          unsupported = os.environ.get('UNSUPPORTED', '')
+          rc = os.environ.get('RC', '')
+          verdict = 'unsupported' if unsupported else ('pass' if rc == '0' else 'fail')
+          log = root / 'run.log'
+          result = ''
+          if log.exists():
+              lines = [l for l in log.read_text(errors='replace').splitlines() if l.startswith('RESULT:')]
+              result = lines[-1] if lines else ''
+          data = {
+              'target': os.environ['TARGET'], 'kind': os.environ.get('KIND', ''),
+              'runner': os.environ['RUNNER_OS'] + '/' + os.environ['RUNNER_ARCH'],
+              'sha': os.environ['GITHUB_SHA'], 'engines': os.environ['ENGINES'], 'opt': os.environ['OPT'],
+              'rc': rc, 'wall_seconds': os.environ.get('WALL', ''), 'verdict': verdict,
+              'result_line': result, 'note': unsupported,
+          }
+          (root / 'verdict.json').write_text(json.dumps(data, indent=2) + '\n')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as out:
+              out.write(f"### {data['target']} on {data['runner']}: {verdict}\n\n")
+              for k in ('kind', 'sha', 'rc', 'wall_seconds', 'result_line', 'note'):
+                  if data[k]:
+                      out.write(f"- {k}: `{data[k]}`\n")
+          print(json.dumps(data))
+          PY_VERDICT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: dispatch-${{ inputs.target }}-${{ matrix.os }}
+          path: |
+            ${{ env.EVIDENCE_ROOT }}/verdict.json
+            ${{ env.EVIDENCE_ROOT }}/run.log
+            ${{ env.EVIDENCE_ROOT }}/work/**/report.json
+            ${{ env.EVIDENCE_ROOT }}/work/**/out.*
+            ${{ env.EVIDENCE_ROOT }}/work/**/err.*
+            ${{ env.EVIDENCE_ROOT }}/work/**/*.stdout
+            ${{ env.EVIDENCE_ROOT }}/work/**/*.stderr
+          if-no-files-found: warn
+          retention-days: 30

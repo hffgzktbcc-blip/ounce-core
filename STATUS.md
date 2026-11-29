@@ -1,6 +1,6 @@
 # Status (live)
 
-Last updated: 29 Nov 2026, 13:24 SAST (Africa/Johannesburg).
+Last updated: 29 Nov 2026, 13:35 SAST (Africa/Johannesburg).
 `main` at that time: [`cee4bddf`](https://github.com/hffgzktbcc-blip/ounce-core/commit/cee4bddf1a2db5f6092a20e465f1f1ad43d42251) (`docs: drop leftover Mac-app, reproduce-dir and DejaVu references`, #630).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log.
@@ -17,6 +17,8 @@ This is the live list of in-flight work and decisions waiting on the owner. Work
 ## Landed today (do not redo)
 
 All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs.
+
+- Shared dev container (`.devcontainer/`, [docs/DEVCONTAINER.md](docs/DEVCONTAINER.md)) so every agent builds with the same pinned Ubuntu, Rust and Zig. The `Dev container` workflow builds the image on `ubuntu-24.04-arm` and `ubuntu-latest`, and on the ARM64 runner runs `cargo build --release --locked` and `cargo test --release --locked` inside it.
 
 - 07:37 — [#616](https://github.com/hffgzktbcc-blip/ounce-core/pull/616) working directory (`getcwd`, `chdir`, `fchdir`, dirfd-relative paths)
 - 07:56 — [#617](https://github.com/hffgzktbcc-blip/ounce-core/pull/617) `dup`, `dup3` and a shared open file description
