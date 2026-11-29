@@ -5,7 +5,14 @@
 Ounce-Core runs supported ARM64 Linux programs through three CPU engines, compares the results with each other and with a reference, and helps you investigate differences.
 
 [![CI](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml)
+[![Differential](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml)
 [![MIT](https://img.shields.io/badge/License-MIT-84b89e?style=flat-square)](LICENSE)
+[![Rust 1.89+](https://img.shields.io/badge/Rust-1.89%2B-84b89e?style=flat-square&logo=rust)](Cargo.toml)
+[![Release](https://img.shields.io/github/v/release/hffgzktbcc-blip/ounce-core?style=flat-square&color=84b89e)](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest)
+[![Contributors](https://img.shields.io/github/contributors/hffgzktbcc-blip/ounce-core?style=flat-square&color=84b89e)](https://github.com/hffgzktbcc-blip/ounce-core/graphs/contributors)
+[![Good first issues](https://img.shields.io/github/issues/hffgzktbcc-blip/ounce-core/good%20first%20issue?style=flat-square&color=84b89e&label=good%20first%20issues)](https://github.com/hffgzktbcc-blip/ounce-core/labels/good%20first%20issue)
+[![Discussions](https://img.shields.io/github/discussions/hffgzktbcc-blip/ounce-core?style=flat-square&color=84b89e)](https://github.com/hffgzktbcc-blip/ounce-core/discussions)
+[![Reddit](https://img.shields.io/badge/Reddit-ounce--core-FF4500?style=flat-square&logo=reddit&logoColor=white)](https://www.reddit.com/search/?q=ounce-core)
 
 [![Ounce-Core in 90 seconds: one program, three engines, one reference. Click to watch the full video.](docs/media/ounce-core-hero.gif)](docs/media/ounce-core-main.mp4)
 
