@@ -40,6 +40,16 @@ Or, from a checkout: `cargo run --release -- run-elf tests/linux-elf/bin/hello.e
 
 That default build is the Interpreter and Tier-3. For the Tier-4 JIT, checksums, `--report-json`, and using Ounce-Core as a `cargo test` runner, see the [Quick Start](docs/QUICKSTART.md).
 
+## Use it in your CI
+
+```yaml
+      - uses: hffgzktbcc-blip/ounce-core@main   # pin a release tag that contains the action, from v0.13.0
+        with:
+          programs: build/myprog                # a static AArch64 Linux ELF
+```
+
+The job fails if the engines disagree, a run does not finish, or Tier-4 falls back. Inputs, outputs and limits: [GitHub Action](docs/ACTION.md).
+
 ## What works today
 
 - **Runs:** static, PIE, and dynamically linked musl Linux ARM64 ELFs (`run-elf`, with `--root` for dynamic programs).
