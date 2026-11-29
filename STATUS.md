@@ -1,7 +1,7 @@
 # Status (live)
 
-Last updated: 29 Nov 2026, 13:35 SAST (Africa/Johannesburg).
-`main` at that time: [`cee4bddf`](https://github.com/hffgzktbcc-blip/ounce-core/commit/cee4bddf1a2db5f6092a20e465f1f1ad43d42251) (`docs: drop leftover Mac-app, reproduce-dir and DejaVu references`, #630).
+Last updated: 29 Nov 2026, 14:31 SAST (Africa/Johannesburg).
+`main` at that time: [`46ca7f68`](https://github.com/hffgzktbcc-blip/ounce-core/commit/46ca7f68c92194167d6825030bf0aa604bae23b5) (`ci(differential): on-demand heavy runs via workflow_dispatch inputs`, #647).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log.
 
@@ -35,12 +35,12 @@ All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs.
 - 12:16 — [#615](https://github.com/hffgzktbcc-blip/ounce-core/pull/615) simdjson bigtech rerun script, pins, oracle outputs and a real run log
 - 12:23 — [#628](https://github.com/hffgzktbcc-blip/ounce-core/pull/628) reusable GitHub Action (`action.yml`) and a self-test workflow
 - 12:38 — [#629](https://github.com/hffgzktbcc-blip/ounce-core/pull/629) README and live-docs trim; STATUS.md is the only daily page
+- 14:31 — SVE/SVE2 documented as a limit in [docs/LIMITS.md](docs/LIMITS.md); implementation is [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648). [#469](https://github.com/hffgzktbcc-blip/ounce-core/issues/469) stays closed.
 
 ## Decisions waiting on the owner
 
 - **v0.13.0 date**, and the open questions in the draft release notes (whether #575 and #565 are listed as breaking; whether M3 numbers for #591 may be quoted without a committed evidence file). Tagging and publishing also need a separate OK.
 - **GitHub Marketplace** name and acceptance of the Marketplace Developer Agreement (needed before the Action can be listed). 2FA is required to publish.
-- **[#469](https://github.com/hffgzktbcc-blip/ounce-core/issues/469)** — still open (instruction-coverage gap vs hardware / Unicorn). Decide whether to close it or re-scope it to SVE. FEAT_BF16 and FEAT_I8MM already landed in #591.
 - **Native mode on macOS** for `ounce-nce` once it can run Linux ELF (Linux ARM64-only vs also macOS, which needs a PIE/low-address plan). The native Mac app itself was removed in #625; that decision is closed.
 - **Community growth scoreboard** — there is no issue #534 in this repository. The scoreboard lives on [#357](https://github.com/hffgzktbcc-blip/ounce-core/issues/357), which was closed as `not_planned` on 22 Nov 2026. Weeks after 17 Nov were never filled. Decide whether to resume it.
 - **[#481](https://github.com/hffgzktbcc-blip/ounce-core/issues/481)** (v1.0 contract freeze) and **[#483](https://github.com/hffgzktbcc-blip/ounce-core/issues/483)** (provenance and legal closure before v1.0). Closing issues needs the owner's OK. A later Unicorn-replacement library waits on both.
