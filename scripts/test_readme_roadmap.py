@@ -45,7 +45,7 @@ class ReadmeRoadmapTest(unittest.TestCase):
         for row in registry["tracks"]:
             with self.subTest(milestone=row["id"]):
                 self.assertIn(row["name"], roadmap)
-        self.assertIn("scripts/corpus_verify.py", roadmap)
+        self.assertIn("No general compatibility claim is implied.", roadmap)
         self.assertIn("A green badge or merged PR is not proof", roadmap)
 
     def test_readme_links_the_vision(self):
@@ -57,7 +57,7 @@ class ReadmeRoadmapTest(unittest.TestCase):
         text = README.read_text(encoding="utf-8")
         self.assertLess(len(text.splitlines()), 130)
         self.assertIn("docs/DETAILS.md", text)
-        self.assertEqual(text.count("<!-- corpus-headline -->50/50<!-- /corpus-headline -->"), 1)
+        self.assertNotIn("corpus-headline", text)
 
     def test_old_claims_have_not_returned(self):
         text = README.read_text(encoding="utf-8")
