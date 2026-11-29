@@ -12,6 +12,9 @@ ARG DEBIAN_FRONTEND=noninteractive
 # docker build sets this to amd64 or arm64; fall back to uname for older clients.
 ARG TARGETARCH
 
+# Ubuntu's /bin/sh is dash, which rejects `set -o pipefail`.
+SHELL ["/bin/bash", "-c"]
+
 ENV LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     RUSTUP_HOME=/usr/local/rustup \
