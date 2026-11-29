@@ -1,0 +1,16 @@
+# libwebp bigtech rerun, 2026-11-29 12:28–13:12 SAST (UTC+0200)
+# host: Apple M3 MacBook, macOS 26.6.2 (25G83), 8 cores, 16 GiB
+# ounce-core binary: cargo build --release --locked --features native-jit at 6124d860814f794be0d35e4f0d510f4ef91ab8f8 (rustc 1.98.0)
+# measured with the archive run.sh (builds via docs/verify/bigtech/run_webp.sh). scripts/verify/libwebp.sh was written afterwards to replay the same pin, builds and comparisons.
+# libwebp 5eddebf239648449cbf97dc73ede61e4eddf58ae; native oracle 57 lines, sha256 4bd0cf7354baa7e72f4df4eeac323de03c1659ded41edfdcdb3749e646713bf9
+host: Darwin arm64; ounce-core: v0.12.0; zig: 0.17.1; clang: Apple clang 21.0.0 (clang-2100.4.1.1)
+libwebp at 5eddebf239648449cbf97dc73ede61e4eddf58ae
+native oracle: 57 lines, identical to expected.txt
+webp_O2 tier4 rc=0 lines=57/57 wall=135.972s match [run-elf] engine=Tier-4 instructions=14429300726 syscalls=1183
+webp_O3 tier4 rc=0 lines=57/57 wall=134.765s match [run-elf] engine=Tier-4 instructions=14417547857 syscalls=1183
+webp_O2 interpreter rc=0 lines=57/57 wall=550.012s match [run-elf] engine=Interpreter instructions=14429300726 syscalls=1183
+webp_O3 interpreter rc=0 lines=57/57 wall=550.160s match [run-elf] engine=Interpreter instructions=14417547857 syscalls=1183
+webp_O2 tier3 rc=0 lines=57/57 wall=342.676s match [run-elf] engine=Tier-3 instructions=14429300726 syscalls=1183
+webp_O3 tier3 rc=0 lines=57/57 wall=344.132s match [run-elf] engine=Tier-3 instructions=14417547857 syscalls=1183
+RESULT: libwebp 5eddebf239648449cbf97dc73ede61e4eddf58ae: all 6 runs (2 builds x 3 engines) match the native oracle
+# exit=0; measurement window 12:28:44–13:12:21 SAST including builds and cool-downs
