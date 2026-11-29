@@ -2601,3 +2601,76 @@ fn writev_writes_scratch_files_and_duplicated_stdout() {
         Outcome::Return(-EBADF)
     );
 }
+
+/// A host panic while the guest runs (here a unit-test-only syscall that panics) is a failed run with a diagnosis,
+/// pc and instruction word, on every engine: never a dead process, never a pass.
+#[test]
+fn host_panic_in_a_syscall_is_a_structured_failure() {
+    use super::syscalls::TEST_PANIC_SYSCALL;
+    // movz x8, #TEST_PANIC_SYSCALL ; svc #0
+    let movz_x8 = 0xD280_0000 | ((TEST_PANIC_SYSCALL as u32) << 5) | 8;
+    let elf = tiny_elf(&[movz_x8, 0xD400_0001]);
+    for t in TIERS {
+        let (r, _) = go(&elf, &["panic"], t);
+        let Stop::Failed { diagnosis, status } = &r.stop else {
+            panic!("expected a failed run on {t:?}: {r:?}")
+        };
+        assert_eq!(*status, super::runner::EXIT_FAULT, "{t:?}");
+        assert!(
+            diagnosis.starts_with("internal error: ounce-core panicked in the syscall"),
+            "{diagnosis}"
+        );
+        assert!(
+            diagnosis.contains("test-only panic syscall in syscall 2047"),
+            "{diagnosis}"
+        );
+        assert!(diagnosis.contains("pc=0x"), "{diagnosis}");
+        assert_eq!(r.detail.stop_kind, "cpu_error");
+        let report = r.to_run_report(t);
+        assert_eq!(report.exit_code, 12);
+        assert_eq!(report.stop_kind, "cpu_error");
+        assert!(report.message.as_deref().is_some_and(|m| m.contains("ounce-core bug")));
+    }
+}
+
+/// Guest pointers and lengths at the top of the address space fail the call (`EFAULT`/`EINVAL`) instead of
+/// overflowing host arithmetic, which panics in builds with overflow checks.
+#[test]
+fn syscall_pointers_near_the_address_space_end_fail_cleanly() {
+    use super::syscalls::{EFAULT, EINVAL, Outcome, Process, SYS_NANOSLEEP, SYS_READV, SYS_WRITEV};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new_deterministic(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let top = u64::MAX - 3;
+    for nr in [SYS_READV, SYS_WRITEV] {
+        assert_eq!(
+            proc.dispatch(nr, [1, top, 2, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(-EFAULT),
+            "{nr}"
+        );
+    }
+    assert_eq!(
+        proc.dispatch(SYS_NANOSLEEP, [top, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+    // sigaltstack(ss, old_ss) with either pointer at the top
+    assert_eq!(
+        proc.dispatch(132, [top, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+    assert_eq!(
+        proc.dispatch(132, [0, top, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+    // mremap with a length that page-aligns past the end of the address space
+    assert_eq!(
+        proc.dispatch(216, [0x1000, u64::MAX, 0x1000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(216, [0x1000, 0x1000, u64::MAX - 2, 1, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+}

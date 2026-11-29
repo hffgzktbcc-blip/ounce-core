@@ -203,6 +203,44 @@ fn fail(
     }
 }
 
+/// Runs `f`, turning a host panic into `Err(panic message)`. The default panic hook still prints its own line
+/// (with the source location) to stderr, which is the crash report; this keeps the run's result structured.
+fn guarded<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|payload| panic_message(&*payload))
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "non-string panic payload".to_string())
+}
+
+/// A host panic while running the guest: a failed run (`cpu_error`, status 71) naming the pc and the instruction
+/// word there, never a pass and never a silent retry. The engine's state is not trusted after a panic.
+fn internal_error(
+    why: &str,
+    place: &str,
+    cpu: &Cpu,
+    mmu: &Memory,
+    engine: &'static str,
+    instructions: u64,
+    syscalls: u64,
+) -> Report {
+    let pc = cpu.regs.pc;
+    let opcode = mmu.read_u32(pc).ok();
+    let word = opcode.map_or_else(|| "unreadable".to_string(), |w| format!("{w:#010x}"));
+    let diagnosis = format!(
+        "internal error: ounce-core panicked in the {place} at pc={pc:#x} (instruction word {word}) after {instructions} instructions: {why}. This is an ounce-core bug, not a guest failure; please report it"
+    );
+    let detail = StopDetail {
+        opcode,
+        ..StopDetail::at("cpu_error", cpu, pc)
+    };
+    fail(diagnosis, EXIT_FAULT, detail, engine, instructions, syscalls)
+}
+
 pub fn run(
     elf_bytes: &[u8],
     argv: &[String],
@@ -223,7 +261,27 @@ pub fn run_with_stdin(
 ) -> Report {
     // `OUNCE_TRACE_SUMMARY=<path>`: record the first steps as an `ounce.trace.v1` document, written on every stop.
     let mut recorder = crate::trace_summary::Recorder::from_env();
-    let report = run_traced(elf_bytes, argv, opts, stdin, out, log, recorder.as_mut());
+    // Last line of defence: a host panic anywhere in a run becomes a failed run with a diagnosis, not a dead process,
+    // so the caller still gets a report (and `--report-json`). Panics inside the engine or a syscall are caught
+    // closer to the guest below, with its pc and instruction word.
+    let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_traced(elf_bytes, argv, opts, stdin, out, log, recorder.as_mut())
+    }))
+    .unwrap_or_else(|payload| {
+        let diagnosis = format!("internal error: ounce-core panicked ({})", panic_message(&*payload));
+        let detail = StopDetail {
+            stop_kind: "cpu_error",
+            ..StopDetail::default()
+        };
+        // the requested engine's name, so `diverge` counts this as that engine's failure, not as a missing engine
+        let engine = match opts.tier {
+            CpuTier::Interpreter => "Interpreter",
+            CpuTier::Tier3 => "Tier-3",
+            CpuTier::Tier4 => "Tier-4",
+            CpuTier::Native => "none",
+        };
+        fail(diagnosis, EXIT_FAULT, detail, engine, 0, 0)
+    });
     if let Some(r) = recorder.as_mut() {
         r.finish();
     }
@@ -341,7 +399,10 @@ fn run_traced(
         let tracing = recorder.as_ref().is_some_and(|r| r.recording());
         let (n, exit) = if let Some(rec) = recorder.as_deref_mut().filter(|_| tracing) {
             let pending = rec.pre(&cpu, &mmu);
-            let (n, exit) = engine.run_slice(&mut cpu, &mut mmu, 1);
+            let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut mmu, 1)) {
+                Ok(r) => r,
+                Err(why) => return internal_error(&why, "engine", &cpu, &mmu, engine_name, insns, syscalls),
+            };
             match n {
                 1 => rec.post(&cpu, pending),
                 0 => {}
@@ -357,7 +418,10 @@ fn run_traced(
             }
             (n, exit)
         } else {
-            let (n, exit) = engine.run_slice(&mut cpu, &mut mmu, slice);
+            let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut mmu, slice)) {
+                Ok(r) => r,
+                Err(why) => return internal_error(&why, "engine", &cpu, &mmu, engine_name, insns, syscalls),
+            };
             if let Some(rec) = recorder.as_deref_mut() {
                 rec.count_unrecorded(n as u64);
             }
@@ -409,7 +473,14 @@ fn run_traced(
                 } else if nr == SYS_TGKILL && threads.is_live(args[1]) {
                     args[1] = super::syscalls::PID;
                 }
-                match threads.syscall(nr, args, &mut cpu, &mut mmu) {
+                let step = match guarded(|| threads.syscall(nr, args, &mut cpu, &mut mmu)) {
+                    Ok(s) => s,
+                    Err(why) => {
+                        let why = format!("{why} in syscall {nr}");
+                        return internal_error(&why, "syscall", &cpu, &mmu, engine_name, insns, syscalls);
+                    }
+                };
+                match step {
                     Step::NotMine => {}
                     step => {
                         if opts.trace_syscalls {
@@ -436,7 +507,13 @@ fn run_traced(
                         continue;
                     }
                 }
-                let outcome = proc.dispatch(nr, args, &mut mmu, out);
+                let outcome = match guarded(|| proc.dispatch(nr, args, &mut mmu, out)) {
+                    Ok(o) => o,
+                    Err(why) => {
+                        let why = format!("{why} in syscall {nr}");
+                        return internal_error(&why, "syscall", &cpu, &mmu, engine_name, insns, syscalls);
+                    }
+                };
                 if opts.trace_syscalls {
                     log(&format!("syscall {nr} {args:#x?} -> {outcome:?}"));
                 }

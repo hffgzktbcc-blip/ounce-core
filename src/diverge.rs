@@ -242,6 +242,22 @@ fn parse_run_elf_stderr(stderr: &[u8]) -> ElfSummary {
     out
 }
 
+/// Why a `run-elf` child that printed no `[run-elf]` summary counts as a crash: killed by a signal (no exit code),
+/// or Rust's panic exit status 101. `None` for any other status, which stays "could not be checked".
+fn crashed_child(code: Option<i32>, stderr: &[u8]) -> Option<String> {
+    let last = String::from_utf8_lossy(stderr)
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| format!("; last stderr line: {}", l.trim()))
+        .unwrap_or_default();
+    match code {
+        None => Some(format!("run-elf was killed by a signal before it reported{last}")),
+        Some(101) => Some(format!("run-elf panicked (exit status 101) before it reported{last}")),
+        Some(_) => None,
+    }
+}
+
 fn elf_engine_fallback(engine: Engine, summary: &ElfSummary) -> Option<String> {
     match summary.engine.as_deref() {
         Some("none") => None,
@@ -474,6 +490,13 @@ fn run_elf_engine(options: &Options, exe: &Path, engine: Engine) -> Result<ElfRu
             .unwrap_or_else(|| format!("load failed with status {:?}", out.status.code()));
         return Err(diag);
     }
+    if summary.engine.is_none()
+        && let Some(why) = crashed_child(out.status.code(), &out.stderr)
+    {
+        // A run-elf that died without its summary line is a failure of that engine, never "not available": it
+        // must not be skipped like a build without Tier-4.
+        return Err(format!("{} crashed: {why}", engine.label()));
+    }
     if let Some(why) = elf_engine_fallback(engine, &summary) {
         return Err(format!("{} could not be checked: {why}", engine.label()));
     }
@@ -622,6 +645,20 @@ fn diverge_elf(options: &Options, exe: &Path) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run-elf child that dies without its summary (panic status 101 or a signal) is a crash of that engine,
+    /// reported as such, so default-mode `diverge` cannot skip it like a build without Tier-4.
+    #[test]
+    fn crashed_run_elf_child_is_a_crash_not_a_missing_engine() {
+        let why = crashed_child(Some(101), b"thread 'main' panicked at src/x.rs:1:1:\nboom\n").unwrap();
+        assert!(
+            why.contains("panicked (exit status 101)") && why.ends_with("last stderr line: boom"),
+            "{why}"
+        );
+        assert!(crashed_child(None, b"").unwrap().contains("killed by a signal"));
+        assert_eq!(crashed_child(Some(2), b"usage"), None);
+        assert_eq!(crashed_child(Some(0), b""), None);
+    }
 
     #[test]
     fn parses_options_and_rejects_bad_ones() {

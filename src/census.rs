@@ -99,9 +99,9 @@ pub fn extract_text_words(bytes: &[u8]) -> Result<Vec<u32>, String> {
             let p = phoff.saturating_add(i.saturating_mul(phentsize));
             let (Some(ty), Some(flags), Some(foff), Some(fsz)) = (
                 rd_u32(bytes, p),
-                rd_u32(bytes, p + 4),
-                rd_u64(bytes, p + 8),
-                rd_u64(bytes, p + 32),
+                rd_u32(bytes, p.saturating_add(4)),
+                rd_u64(bytes, p.saturating_add(8)),
+                rd_u64(bytes, p.saturating_add(32)),
             ) else {
                 return Err("truncated program header".into());
             };

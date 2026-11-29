@@ -23,14 +23,20 @@ impl Process {
     pub(super) fn sys_sigaltstack(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
         if a[1] != 0 {
             for i in 0..3 {
-                if mmu.write_u64(a[1] + i * 8, self.alt_stack[i as usize]).is_err() {
+                if mmu
+                    .write_u64(a[1].wrapping_add(i * 8), self.alt_stack[i as usize])
+                    .is_err()
+                {
                     return -EFAULT;
                 }
             }
         }
         if a[0] != 0 {
-            let (Ok(sp), Ok(flags), Ok(size)) = (mmu.read_u64(a[0]), mmu.read_u32(a[0] + 8), mmu.read_u64(a[0] + 16))
-            else {
+            let (Ok(sp), Ok(flags), Ok(size)) = (
+                mmu.read_u64(a[0]),
+                mmu.read_u32(a[0].wrapping_add(8)),
+                mmu.read_u64(a[0].wrapping_add(16)),
+            ) else {
                 return -EFAULT;
             };
             if flags != 0 && flags != 2 {
