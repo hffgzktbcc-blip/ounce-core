@@ -1,3 +1,5 @@
+> **Historical (10 November 2026):** A dated ideas hunt, kept as a record. Several items are done or have moved on. This is not today's backlog. Current work is in [STATUS.md](../../STATUS.md). Working rules are in [AGENTS.md](../../AGENTS.md).
+
 # Improvement ideas (found 10 November 2026)
 
 A hunt for outside resources that could make Ounce-Core better. Nothing here is built yet unless a

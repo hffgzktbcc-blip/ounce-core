@@ -20,7 +20,7 @@ New to the project? Visit our [contributor landing page](https://hffgzktbcc-blip
 3. Submit a focused PR to main with the issue number and what you verified; disclose checks you could not run.
 4. A maintainer reviews the change. A merged PR does not automatically establish verified or independently reproduced behaviour.
 
-Start with [Vision](docs/VISION.md), [Limits](docs/LIMITS.md) and [Reproduction guide](docs/REPRODUCE.md). The current supported envelope is narrower than arbitrary ARM64/Linux applications. Ask in [Discussions](https://github.com/hffgzktbcc-blip/ounce-core/discussions) if stuck.
+Start with [Vision](docs/VISION.md), [Limits](docs/LIMITS.md) and [Reproduction guide](docs/REPRODUCE.md). Current work is in [STATUS.md](STATUS.md). The current supported envelope is narrower than arbitrary ARM64/Linux applications. Ask in [Discussions](https://github.com/hffgzktbcc-blip/ounce-core/discussions) if stuck.
 
 Preserve independent expectations, source provenance and honest failure reports. Do not submit retail firmware, keys or protected assets. When editing documentation, use [the plain-language and freshness checklist](docs/README.md#keep-live-documentation-clear-and-current). See [Code of conduct](CODE_OF_CONDUCT.md) and [Security](SECURITY.md).
 

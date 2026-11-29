@@ -3,7 +3,7 @@
 
     gen_trace.py --gen /path/to/testfloat_gen --ops add,mul,to_int --count 2000 | ounce-core fuzz-replay -
 
-TestFloat is a test-time tool only (BSD-3, see docs/IMPROVEMENT_IDEAS.md); nothing from it is committed.
+TestFloat is a test-time tool only (BSD-3, see docs/history/IMPROVEMENT_IDEAS.md); nothing from it is committed.
 
 What is compared: the result register or NZCV and the FPSR exception flags (IOC DZC OFC UFC IXC), for f32 and f64,
 in all four FPCR rounding modes (default FPCR otherwise, so no FZ and no DN). Tininess is detected before rounding

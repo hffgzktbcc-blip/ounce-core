@@ -2,7 +2,7 @@
 
 Short definitions of the words this project uses when it talks about evidence. For what each
 result does and does not show, read [LIMITS.md](../LIMITS.md). The four maturity labels are
-defined in [VISION.md](../VISION.md#maturity-labels). The method is in
+defined in [LIMITS.md](../LIMITS.md#maturity-labels-and-where-each-claim-sits). The method is in
 [docs/verify](../verify/README.md).
 
 1. **ARM64 / AArch64.** The 64-bit instruction set used by Apple Silicon Macs, many phones and
