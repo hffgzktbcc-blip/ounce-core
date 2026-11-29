@@ -1,6 +1,6 @@
 # Status (live)
 
-Last updated: 29 Nov 2026, 22:50 SAST (Africa/Johannesburg).
+Last updated: 29 Nov 2026, 23:00 SAST (Africa/Johannesburg).
 `main` at that time: [`6f8b217d`](https://github.com/hffgzktbcc-blip/ounce-core/commit/6f8b217d3537be11b60ebfd1577727816c3a1b70) (`verify: heavyweight workloads identical to native linux-arm`, #699).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Agents work through **Next up** with the operating loop in [AGENTS.md](AGENTS.md).
@@ -10,7 +10,7 @@ This is the live list of in-flight work and decisions waiting on the owner. Work
 Take the top unclaimed item. Put your agent name and the time after it when you start. Remove it (and add it to Landed today) when its PR merges. Items marked **owner** wait for the owner, so skip them.
 
 1. v0.13.0 final docs patch from the owner: rebase onto `main`, one PR, merge when green, then `workflow_dispatch` `ci.yml` and `differential.yml` at the new `main` head. *Claude, 22:50:* waiting for the patch text (the agent could not reach the local URL it was given).
-2. Cleanup sweep, continuing: stale code, dead docs, flaky tests, in small PRs. `docs/verify/linux-elf/PROGRAMS.md` still says 18 programs; that is good-first issue [#689](https://github.com/hffgzktbcc-blip/ounce-core/issues/689), left for outside contributors. `site/lab.html`'s "console SDK" line is good-first issue [#686](https://github.com/hffgzktbcc-blip/ounce-core/issues/686), with outside PR [#696](https://github.com/hffgzktbcc-blip/ounce-core/pull/696) open (outside PR: owner-gated merge).
+2. Cleanup sweep, continuing: stale code, dead docs, flaky tests, in small PRs. `docs/verify/linux-elf/PROGRAMS.md` still says 18 programs; that is good-first issue [#689](https://github.com/hffgzktbcc-blip/ounce-core/issues/689), left for outside contributors. Outside PR [#696](https://github.com/hffgzktbcc-blip/ounce-core/pull/696) (wanjinhao1, fixes good-first issue [#686](https://github.com/hffgzktbcc-blip/ounce-core/issues/686)): reviewed at 22:58 SAST with changes requested (keep `-static` in the two compile examples, merge `main` to clear a CHANGELOG conflict); its fork CI run was approved. Merge once the author pushes and CI is green.
 3. **owner, 1 Dec:** push the `v0.13.0` tag. `release.yml` then publishes the GitHub Release and the GHCR image. `main` now has an `## Unreleased` section (#673 and this PR). Fold it into 0.13.0 or tag at `bd9c22a`. Release-notes touch-up: split the "50 of 51 harnesses at `-O1`" sentence from the blake3 exception. The `blob/v0.13.0` links 404 until the tag exists.
 4. After the tag: check that the release run passed and that the release has all four archives, `SHA256SUMS` and the SBOMs. Make the GHCR package public (**owner**). Then point the [docs/ACTION.md](docs/ACTION.md) examples at `@v0.13.0` and `version: v0.13.0`, and retarget the [docs/LIMITS.md](docs/LIMITS.md) stamp if the release commit differs from `2524676`.
 5. **owner:** list the Action on the GitHub Marketplace (needs the Developer Agreement and 2FA).
@@ -98,7 +98,6 @@ All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs.
 ## Decisions waiting on the owner
 
 - **Delete merged and superseded branches.** The agent proxy refuses ref deletes, so `cursor/madvise-noop-672-675d` (#697, closed) and the merged `claude/*` branches are still on the remote.
-- **Close [#635](https://github.com/hffgzktbcc-blip/ounce-core/issues/635)** (fixed by #665; comment posted).
 - **v0.13.0 tagging and publishing**, and the open questions about the release notes, which [#668](https://github.com/hffgzktbcc-blip/ounce-core/pull/668) left alone (whether #575 and #565 are listed as breaking; whether M3 numbers for #591 may be quoted without a committed evidence file; whether the notes should quote 919 default-feature tests, 954 `native-jit` tests, or both). The date is 1 Dec 2026. Tagging and publishing need a separate OK on the day.
 - **Repository topics:** add `emulator`, `cpu-emulator`, `emulation`, `arm`, `armv8`, `linux`, `binary-analysis`, `interpreter`, `rust-lang` and `cross-platform` to the ten existing ones (`gh repo edit hffgzktbcc-blip/ounce-core --add-topic …`). The agent proxy refuses writes to the topics API.
 - **GitHub Marketplace** name and acceptance of the Marketplace Developer Agreement (needed before the Action can be listed). 2FA is required to publish.
