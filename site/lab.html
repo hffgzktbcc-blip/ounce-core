@@ -687,7 +687,7 @@
         setPillar('verify');
       } else if (id === 'runelf') {
         heading.innerText = "run-elf: Static Linux AArch64 binary runner with deterministic syscall emulation";
-        body.innerHTML = "Executes unstripped Linux ARM64 executables without requiring a console SDK. Models 19 Linux system calls (brk, mmap, write, writev, exit_group and others; anything else stops with a named unimplemented-syscall diagnosis) with actionable failure diagnosis.";
+        body.innerHTML = "Executes unstripped Linux ARM64 executables without requiring a console SDK. Models the Linux system calls listed in the run-elf README (brk, mmap, write, writev, exit_group and others; anything else stops with a named unimplemented-syscall diagnosis) with actionable failure diagnosis.";
         metric.innerText = "PASS";
         metric.className = "text-3xl font-black text-[#73b9ae] font-mono";
         explainer.innerText = `"run-elf enables ordinary aarch64-linux binaries to be executed and debugged on Linux, macOS, and Windows. If a syscall is unimplemented, it exits with code 70 and an actionable diagnosis line."`;
