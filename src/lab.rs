@@ -822,9 +822,7 @@ fn route(lab: &Arc<Lab>, req: &Req) -> (u16, &'static str, Vec<u8>) {
                 b"Open the address that `ounce-core ui` printed; it contains this session's key.".to_vec(),
             );
         }
-        let page = PAGE
-            .replace("__OUNCE_TOKEN__", &lab.token)
-            .replace("__OUNCE_NATIVE__", "false");
+        let page = PAGE.replace("__OUNCE_TOKEN__", &lab.token);
         return (200, "text/html; charset=utf-8", page.into_bytes());
     }
     if req.method == "GET" && req.path == "/app.js" {

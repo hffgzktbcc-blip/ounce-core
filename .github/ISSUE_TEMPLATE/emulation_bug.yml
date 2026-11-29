@@ -24,7 +24,6 @@ body:
         - Tier-3 interpreter (default)
         - Tier-4 recompiler (--cpu=tier4)
         - Tier-3 and Tier-4 (both)
-        - Native (--cpu=native)
         - Not sure
     validations:
       required: true
