@@ -21,6 +21,9 @@ The dated [23 November 2026 Big Tech run](bigtech-2026-11-23.md) records library
 ## TinyCC self-compile
 
 [`tcc-selfhost/`](tcc-selfhost/README.md) is the first linux-arm run (29 Nov 2026, #676): TinyCC compiles itself under `run-elf`, and the object is byte-identical to a native AArch64 Linux reference on all three engines. The official same-day proof, including five GitHub `linux-arm` repeats and five maintainer-reported Apple M3 repeats, is [`tcc-selfhost-2026-11-29.md`](tcc-selfhost-2026-11-29.md).
+## Heavyweight workloads
+
+[`heavy/`](heavy/README.md) runs four memory-heavy programs (zstd 256 MiB, SQLite 500k rows, 1024² linear algebra, a 256 MiB sort) under `run-elf` and natively on GitHub `ubuntu-24.04-arm`: every engine's output was byte-identical to the native run (29 Nov 2026). Correctness at scale only.
 
 ## Hardware differences
 
