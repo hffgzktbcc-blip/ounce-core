@@ -69,7 +69,7 @@ def render(data):
         "**Live navigation:** [open PRs](https://github.com/hffgzktbcc-blip/ounce-core/pulls?q=is%3Apr+is%3Aopen)"
         " · [open issues](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen)"
         " · [Actions](https://github.com/hffgzktbcc-blip/ounce-core/actions)"
-        " · [verification method](docs/verify/README.md) · [docs/PLAN.md](docs/PLAN.md).",
+        " · [verification method](docs/verify/README.md) · [STATUS.md](STATUS.md).",
         "",
         "No general compatibility claim is implied.",
         "<!-- END GENERATED ROADMAP -->",
@@ -80,7 +80,7 @@ def render(data):
     return for_docs("\n".join(out)) + "\n"
 
 
-ROOT_LINK = re.compile(r"\]\(((?:src|crates|scripts|tools|tests|assets|site|\.github)/|(?:PLAN|LICENSE|THIRD_PARTY|CONTRIBUTING|AGENTS)(?:\.md)?[)#])")
+ROOT_LINK = re.compile(r"\]\(((?:src|crates|scripts|tools|tests|assets|site|\.github)/|(?:PLAN|STATUS|LICENSE|THIRD_PARTY|CONTRIBUTING|AGENTS)(?:\.md)?[)#])")
 
 
 def for_docs(text):

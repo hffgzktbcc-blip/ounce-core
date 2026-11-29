@@ -1,6 +1,6 @@
 # Find the right Ounce-Core document
 
-This index points you to instructions, verified results, and the current development plan. Start here when you do not know which file is current. **Live** files describe how the project works
+This index points you to instructions, verified results, and the current status. Start here when you do not know which file is current. **Live** files describe how the project works
 today. **History** files record what was true on a past date; they are not tasks and not rules.
 Before starting any work run `scripts/done.sh <issue number or keyword>` (searches merged history,
 changelog and release notes) so shipped work is not redone.
@@ -10,10 +10,11 @@ For every user-visible change, follow the [family public documentation contract]
 ## For agents (live)
 | Need | File |
 |---|---|
-| Working rules (single source) | [../AGENTS.md](../AGENTS.md) (`CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md` only point to it) |
+| Working rules (single source) | [../AGENTS.md](../AGENTS.md) (`CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md` point to it and to STATUS.md) |
 | Setup, branch names, claims, **known traps** | [AGENT_SETUP.md](AGENT_SETUP.md); phone/hub workflow [AGENT_HUB.md](AGENT_HUB.md) |
-| Backlog: what is ready, blocked, done | [PLAN.md](PLAN.md) (finished-task evidence: [history/PLAN-COMPLETED.md](history/PLAN-COMPLETED.md)) |
-| Current priorities | Live GitHub issues, PRs and releases, then [PLAN.md](PLAN.md). The [family roadmap](roadmap/OUNCE_FAMILY_1_YEAR_ROADMAP.md) and [education roadmap](roadmap/OUNCE_EDUCATION_ROADMAP.md) are historical, not plans |
+| In flight, and decisions waiting on the owner | [../STATUS.md](../STATUS.md) |
+| Historical Core backlog | [PLAN.md](PLAN.md) (finished-task evidence: [history/PLAN-COMPLETED.md](history/PLAN-COMPLETED.md)). Not today's to-do list |
+| Current priorities | [../STATUS.md](../STATUS.md), then live GitHub issues, PRs and releases. The [family roadmap](roadmap/OUNCE_FAMILY_1_YEAR_ROADMAP.md) and [education roadmap](roadmap/OUNCE_EDUCATION_ROADMAP.md) are historical, not plans |
 | What the project does **not** prove | [LIMITS.md](LIMITS.md), [CAPABILITY_SCOPE.md](CAPABILITY_SCOPE.md) |
 | What shipped, by release | [Latest published GitHub release](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest); [../CHANGELOG.md](../CHANGELOG.md) for releases and unreleased changes; [releases/](releases/) for historical notes |
 
@@ -46,7 +47,7 @@ Shipped or dropped (banner at the top of each; code is the truth): [design/m4-na
 [PROVENANCE.md](PROVENANCE.md), [CLEAN_ROOM.md](CLEAN_ROOM.md), [LICENSE_DISPOSITION.md](LICENSE_DISPOSITION.md) (the current disposition), [DEPENDENCY_LICENSE_AUDIT.md](DEPENDENCY_LICENSE_AUDIT.md) (dated snapshot). The release notice review is `RELEASE_NOTICE_REVIEW.json`; if CI says its hashes are stale, see trap 1 in [AGENT_SETUP.md](AGENT_SETUP.md). Provenance is audited; do not re-inventory.
 
 ## Community (live engineering docs)
-[COMMUNITY_VERIFICATION_GUIDE.md](COMMUNITY_VERIFICATION_GUIDE.md), [community/START_HERE.md](community/START_HERE.md), [community/GLOSSARY.md](community/GLOSSARY.md), [community/EXTERNAL_TEST_REPORT.md](community/EXTERNAL_TEST_REPORT.md), [community/TRY_THIS_WEEK.md](community/TRY_THIS_WEEK.md) (time-boxed; check the issues it names are still open), [community/OUTSIDE_REPRODUCTION_2026.md](community/OUTSIDE_REPRODUCTION_2026.md) (dated snapshot; live status is docs/PLAN.md E1), [GITHUB_FREE_TOOLING.md](GITHUB_FREE_TOOLING.md), [IMPROVEMENT_IDEAS.md](IMPROVEMENT_IDEAS.md) (ideas list, not a backlog).
+[COMMUNITY_VERIFICATION_GUIDE.md](COMMUNITY_VERIFICATION_GUIDE.md), [community/START_HERE.md](community/START_HERE.md), [community/GLOSSARY.md](community/GLOSSARY.md), [community/EXTERNAL_TEST_REPORT.md](community/EXTERNAL_TEST_REPORT.md), [community/TRY_THIS_WEEK.md](community/TRY_THIS_WEEK.md) (time-boxed; check the issues it names are still open), [community/OUTSIDE_REPRODUCTION_2026.md](community/OUTSIDE_REPRODUCTION_2026.md) (dated snapshot; live work is [STATUS.md](../STATUS.md); E1 remains recorded in PLAN.md), [GITHUB_FREE_TOOLING.md](GITHUB_FREE_TOOLING.md), [IMPROVEMENT_IDEAS.md](IMPROVEMENT_IDEAS.md) (ideas list, not a backlog).
 
 ## History (never take work or rules from here)
 - [history/handoffs/](history/handoffs/): every past agent handoff note

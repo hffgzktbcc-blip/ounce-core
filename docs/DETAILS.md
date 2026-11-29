@@ -209,7 +209,7 @@ This section is rendered from [the milestone registry](roadmap/milestones.json).
 | Agent workflow | measured | [Handoff snapshots, expiring claims and shared journal; used by four agents in parallel](AGENT_HUB.md) | Keep the tool simple; fix friction as agents report it |
 | Failure to reproduction | measured | [One hardware-observed instruction mismatch with exact register snapshots](INSTRUCTION_DIAGNOSIS.md) | The measured vector-multiply discrepancy is repaired; the scalar-FP sibling #362 is closed (fixed in #431); arbitrary-program first divergence remains unestablished |
 
-**Live navigation:** [open PRs](https://github.com/hffgzktbcc-blip/ounce-core/pulls?q=is%3Apr+is%3Aopen) · [open issues](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen) · [Actions](https://github.com/hffgzktbcc-blip/ounce-core/actions) · [verification method](verify/README.md) · [docs/PLAN.md](PLAN.md).
+**Live navigation:** [open PRs](https://github.com/hffgzktbcc-blip/ounce-core/pulls?q=is%3Apr+is%3Aopen) · [open issues](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen) · [Actions](https://github.com/hffgzktbcc-blip/ounce-core/actions) · [verification method](verify/README.md) · [STATUS.md](../STATUS.md).
 
 No general compatibility claim is implied.
 <!-- END GENERATED ROADMAP -->

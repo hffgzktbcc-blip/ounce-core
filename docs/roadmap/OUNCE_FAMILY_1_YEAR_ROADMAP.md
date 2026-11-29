@@ -1,4 +1,4 @@
-> **Historical document, not an active plan (notice added 2026-11-24).** The sibling repositories `ounce-hb`, `ounce-runtime` and `Ounce-Spark` are archived on GitHub (`deckstream` is not archived); this roadmap records the plan as written in November 2026. Use live GitHub state and `docs/PLAN.md` for current work.
+> **Historical document, not an active plan (notice added 2026-11-24).** The sibling repositories `ounce-hb`, `ounce-runtime` and `Ounce-Spark` are archived on GitHub (`deckstream` is not archived); this roadmap records the plan as written in November 2026. Use live GitHub state and `STATUS.md` for current work. `docs/PLAN.md` is a historical Core backlog.
 
 # Ounce Family 1-Year Roadmap (Nov 2026 – Nov 2027) — Committed Plan
 
