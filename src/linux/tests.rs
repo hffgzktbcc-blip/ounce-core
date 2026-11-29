@@ -1769,6 +1769,58 @@ fn host_root_exposes_a_read_only_folder_and_nothing_outside_it() {
 }
 
 /// `Options::root` reaches the guest: a program reads a host file by its guest path, on every engine.
+/// `--root` reads each opened host file in full, so open host files share one memory budget: past it `openat`
+/// is `ENOMEM`, and closing a descriptor gives its bytes back. Files over 256 MiB are `EFBIG` on open and are
+/// refused as a program interpreter before being read.
+#[test]
+#[allow(non_snake_case)]
+fn root_host_files_share_a_memory_budget() {
+    use super::syscalls::{ENOMEM, Outcome, Process, read_under_root};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let (OPENAT, CLOSE) = (56u64, 57u64);
+    let EFBIG = 27i64;
+    let root = std::env::temp_dir().join(format!("ounce_root_budget_{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("blob"), [7u8; 100]).unwrap();
+    let big = std::fs::File::create(root.join("huge")).unwrap();
+    big.set_len((256 << 20) + 1).unwrap(); // sparse: no disk or memory is used
+    drop(big);
+
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x10000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut proc = Process::new(0x1000);
+    proc.set_host_root(&root).unwrap();
+    proc.set_host_files_limit(250);
+    let mut open = |proc: &mut Process, p: &str| {
+        mem.write_bytes(0x10000, p.as_bytes()).unwrap();
+        mem.write_bytes(0x10000 + p.len() as u64, &[0]).unwrap();
+        match proc.dispatch(OPENAT, [AT_FDCWD, 0x10000, 0, 0, 0, 0], &mut mem, &mut out) {
+            Outcome::Return(v) => v,
+            other => panic!("{p}: {other:?}"),
+        }
+    };
+    let a = open(&mut proc, "/blob");
+    let b = open(&mut proc, "/blob");
+    assert!(a >= 3 && b > a, "{a} {b}");
+    assert_eq!(
+        open(&mut proc, "/blob"),
+        -ENOMEM,
+        "a third 100-byte copy passes the 250-byte budget"
+    );
+    assert_eq!(open(&mut proc, "/huge"), -EFBIG);
+    let mut mem2 = Memory::new();
+    assert_eq!(
+        proc.dispatch(CLOSE, [a as u64, 0, 0, 0, 0, 0], &mut mem2, &mut Capture::default()),
+        Outcome::Return(0)
+    );
+    assert!(open(&mut proc, "/blob") >= 3, "closing a descriptor frees its bytes");
+    let e = read_under_root(&root, "/huge").unwrap_err();
+    assert!(e.to_string().contains("larger than 256 MiB"), "{e}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn run_elf_root_option_lets_a_guest_read_host_files() {
     let dir = std::env::temp_dir().join(format!("ounce_readfile_{}", std::process::id()));
@@ -2466,6 +2518,64 @@ fn futex_wait_with_no_thread_left_to_wake_it_is_a_diagnosed_deadlock() {
         };
         assert!(diagnosis.contains("deadlock"), "{t:?}: {diagnosis}");
     }
+}
+
+/// Without `--deterministic` a guest sleep is a real host sleep. One that would pass the per-run limit (here
+/// 0xffff0000 s, about 136 years) stops the run at once with a diagnosis instead of hanging the host.
+#[test]
+fn real_nanosleep_past_the_run_limit_stops_without_waiting() {
+    // movz x9, #0xffff, lsl #16; str x9, [sp, #-16]!; str xzr, [sp, #8]; mov x0, sp; mov x1, #0;
+    // mov x8, #SYS_nanosleep; svc #0
+    let elf = tiny_elf(&[
+        0xD2BF_FFE9,
+        0xF81F_0FE9,
+        0xF900_07FF,
+        0x9100_03E0,
+        0xD280_0001,
+        0xD280_0CA8,
+        0xD400_0001,
+    ]);
+    for t in TIERS {
+        let started = std::time::Instant::now();
+        let (r, _) = go(&elf, &["sleeper"], t);
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "{t:?} waited");
+        let Stop::Failed { diagnosis, .. } = r.stop else {
+            panic!("expected a diagnosed failure: {r:?}")
+        };
+        assert!(diagnosis.contains("real sleep limit"), "{t:?}: {diagnosis}");
+        assert_eq!(r.detail.stop_kind, "budget_exhausted", "{t:?}");
+    }
+}
+
+/// A short real sleep still waits and returns 0; the limit counts real sleep time across the run.
+#[test]
+fn short_real_nanosleep_waits_and_counts_toward_the_limit() {
+    use super::syscalls::{MAX_REAL_SLEEP_NS, Outcome, Process, SYS_NANOSLEEP};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    // 2 ms
+    mem.write_bytes(0x1000, &[0u8; 8]).unwrap();
+    mem.write_bytes(0x1008, &2_000_000u64.to_le_bytes()).unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        proc.dispatch(SYS_NANOSLEEP, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert!(started.elapsed() >= std::time::Duration::from_millis(2));
+    // the rest of the limit, minus 1 ns, would still fit; 2 ms of it is already spent, so it stops
+    let left = MAX_REAL_SLEEP_NS - 1;
+    mem.write_bytes(0x1000, &((left / 1_000_000_000) as u64).to_le_bytes())
+        .unwrap();
+    mem.write_bytes(0x1008, &((left % 1_000_000_000) as u64).to_le_bytes())
+        .unwrap();
+    let r = proc.dispatch(SYS_NANOSLEEP, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out);
+    assert!(
+        matches!(&r, Outcome::BudgetExhausted(why) if why.contains("real sleep limit")),
+        "{r:?}"
+    );
 }
 
 #[test]

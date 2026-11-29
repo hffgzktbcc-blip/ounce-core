@@ -52,6 +52,16 @@ def normalize_elf_build_flags(build_flags, elf_opt):
     return out
 
 
+def normalize_host_build_flags(build_flags, host_opt, host_cc, machine):
+    """Adapt manifest cflags for the host build. `zig cc` on an AArch64 host reads `-march=armv8-a+crypto`
+    as a CPU name and rejects it (#674), so it gets the ELF build's `-mcpu=generic+crypto` spelling. Other
+    host compilers, and non-AArch64 hosts, keep the manifest flags unchanged."""
+    is_zig = any(part == 'zig' or part.endswith('/zig') or part == 'ziglang' for part in host_cc)
+    if is_zig and machine.lower() in ('aarch64', 'arm64'):
+        return normalize_elf_build_flags(build_flags, host_opt)
+    return list(build_flags)
+
+
 def parse_opt_matrix(opt, opt_matrix):
     """Parse --opt / --opt-matrix into an ordered, deduplicated list of optimization levels."""
     if opt_matrix is None:
@@ -213,7 +223,7 @@ def run_single_opt(a, h, compilers, ounce, work, opt, upstream_root=None):
         elf = f'{a.harness}.elf'
         libs = shlex.split(h.get('libs', ''))
         build_flags = [f'-D{d}' for d in h.get('defines', [])] + shlex.split(h.get('cflags', ''))
-        host_build_flags = build_flags
+        host_build_flags = normalize_host_build_flags(build_flags, host_opt, compilers[0], platform.machine())
         elf_build_flags = normalize_elf_build_flags(build_flags, elf_opt)
         cfiles = sorted(str(p.relative_to(work)) for p in sources.glob('*.c') if p.name != 'main_nx.c')
         for name, compiler, opt_fl, flags, extra in [
