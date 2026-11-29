@@ -38,6 +38,7 @@ pub const SYS_DUP3: u64 = 24;
 pub const SYS_FCNTL: u64 = 25;
 pub const SYS_IOCTL: u64 = 29;
 pub const SYS_UNLINKAT: u64 = 35;
+pub const SYS_MADVISE: u64 = 233;
 pub const SYS_STATFS: u64 = 43;
 pub const SYS_FSTATFS: u64 = 44;
 pub const SYS_FTRUNCATE: u64 = 46;
@@ -978,6 +979,12 @@ impl Process {
             // sendfile(2) is not offered; EINVAL is what Linux returns for descriptors it cannot splice, and callers
             // such as busybox then copy with read/write
             71 => -EINVAL,
+            // madvise(2) is accepted and ignored: no advice (MADV_DONTNEED included) discards or changes pages. Only
+            // the arguments Linux rejects outright are EINVAL: an unaligned address or a length that overflows it.
+            SYS_MADVISE => {
+                let end_ok = a[1].checked_add(0xfff).and_then(|len| a[0].checked_add(len)).is_some();
+                if a[0] & 0xfff != 0 || !end_ok { -EINVAL } else { 0 }
+            }
             SYS_GETGID | SYS_GETEGID => GID as i64,
             278 => self.sys_getrandom(a[0], a[1], a[2], mmu),
             261 => {

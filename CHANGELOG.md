@@ -2,6 +2,10 @@
 
 Notable changes to ounce-core. Evidence for each release lives under `docs/releases/`.
 
+## Unreleased
+
+- Changed: `madvise` (syscall 233) returns 0 and no longer stops the run as unimplemented. The advice is ignored and guest memory is not changed, so `MADV_DONTNEED` does not discard pages. An unaligned address or an overflowing length returns `EINVAL` (#660).
+
 ## 0.13.0 — 2026-12-01 (released)
 
 - Fixed: the GitHub Action's `description` in `action.yml` is now under the Marketplace's 125-character limit, and it and the `programs` input no longer say the programs must be static or non-PIE (PIE and dynamically linked programs work, see [docs/ACTION.md](docs/ACTION.md)).
