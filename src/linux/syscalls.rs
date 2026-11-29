@@ -29,6 +29,7 @@ pub const ESPIPE: i64 = 29;
 pub const ENAMETOOLONG: i64 = 36;
 pub const ENOSYS: i64 = 38;
 pub const EOVERFLOW: i64 = 75;
+pub const ENODATA: i64 = 61;
 pub const EOPNOTSUPP: i64 = 95;
 
 pub const SYS_DUP: u64 = 23;
@@ -839,6 +840,12 @@ impl Process {
                 None => -EBADF,
             },
             SYS_DUP3 => self.sys_dup3(a[0], a[1], a[2]),
+            // the extended-attribute calls: setxattr, getxattr, listxattr, removexattr (path, l-, f- forms)
+            5 | 6 | 8 | 9 | 11 | 12 | 14 | 15 => match read_path(a[0], mmu) {
+                Ok(path) => self.path_fs(&path).map_or(-ENOENT, |fs| xattr_result(nr, fs)),
+                Err(e) => e,
+            },
+            7 | 10 | 13 | 16 => self.fd_fs(a[0]).map_or(-EBADF, |fs| xattr_result(nr, fs)),
             SYS_UNLINKAT => self.sys_unlinkat(a[0] as i64, a[1], a[2] as i32, mmu),
             SYS_FTRUNCATE => self.sys_ftruncate(a[0], a[1]),
             SYS_OPENAT => self.sys_openat(a, mmu),
@@ -2445,6 +2452,18 @@ fn normalize_path(raw: &str) -> String {
         }
     }
     format!("/{}", parts.join("/"))
+}
+
+/// No guest file has extended attributes, and none can be given one: `listxattr` reports an empty list and
+/// `getxattr` `ENODATA`; `setxattr` and `removexattr` are `EROFS` under the read-only `--root`, and in the scratch
+/// area `EOPNOTSUPP` and `ENODATA`.
+fn xattr_result(nr: u64, fs: GuestFs) -> i64 {
+    match (nr, fs) {
+        (5..=7 | 14..=16, GuestFs::Root) => -EROFS,
+        (5..=7, _) => -EOPNOTSUPP,
+        (11..=13, _) => 0,
+        _ => -ENODATA,
+    }
 }
 
 fn is_allowed_path(path: &str) -> bool {

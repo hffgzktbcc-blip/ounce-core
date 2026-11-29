@@ -2277,6 +2277,46 @@ fn dup_shares_the_open_file_description() {
     assert_eq!(call(SYS_FCNTL, [d, F_DUPFD, 5000, 0, 0, 0]), -EINVAL);
 }
 
+/// Extended attributes: no guest file has any and none can be given one. `listxattr` is an empty list and
+/// `getxattr` `ENODATA`; `setxattr`/`removexattr` are `EROFS` under `--root` and `EOPNOTSUPP`/`ENODATA` in the
+/// scratch area. A missing path is `ENOENT` and a closed descriptor `EBADF`.
+#[test]
+fn files_have_no_extended_attributes() {
+    use super::syscalls::{EBADF, ENODATA, ENOENT, EOPNOTSUPP, EROFS, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let (setx, getx, listx, removex, fsetx, flistx) = (5u64, 8u64, 11u64, 14u64, 7u64, 13u64);
+    let base = std::env::temp_dir().join(format!("ounce_xattr_test_{}", std::process::id()));
+    std::fs::create_dir_all(base.join("etc")).unwrap();
+    std::fs::write(base.join("etc/motd"), b"hi\n").unwrap();
+    let mut proc = Process::new(0x1000);
+    proc.set_host_root(&base).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x1000, Permission::READ_WRITE);
+    mem.write_bytes(0x10000, b"/tmp/x.bin\0/etc/motd\0/etc/nope\0user.k\0")
+        .unwrap();
+    let (scratch, host, missing, name) = (0x10000u64, 0x1000b, 0x10015, 0x1001f);
+    let mut out = Capture::default();
+    let mut call = |nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, &mut mem, &mut out) {
+        Outcome::Return(v) => v,
+        other => panic!("{nr}: {other:?}"),
+    };
+    let fd = call(56, [AT_FDCWD, scratch, 0o102, 0o644, 0, 0]) as u64;
+    assert_eq!(call(listx, [scratch, 0x10800, 256, 0, 0, 0]), 0);
+    assert_eq!(call(flistx, [fd, 0x10800, 256, 0, 0, 0]), 0);
+    assert_eq!(call(getx, [scratch, name, 0x10800, 256, 0, 0]), -ENODATA);
+    assert_eq!(call(setx, [scratch, name, 0x10800, 1, 0, 0]), -EOPNOTSUPP);
+    assert_eq!(call(fsetx, [fd, name, 0x10800, 1, 0, 0]), -EOPNOTSUPP);
+    assert_eq!(call(removex, [scratch, name, 0, 0, 0, 0]), -ENODATA);
+    assert_eq!(call(listx, [host, 0x10800, 256, 0, 0, 0]), 0);
+    assert_eq!(call(getx, [host, name, 0x10800, 256, 0, 0]), -ENODATA);
+    assert_eq!(call(setx, [host, name, 0x10800, 1, 0, 0]), -EROFS);
+    assert_eq!(call(removex, [host, name, 0, 0, 0, 0]), -EROFS);
+    assert_eq!(call(listx, [missing, 0x10800, 256, 0, 0, 0]), -ENOENT);
+    assert_eq!(call(flistx, [77, 0x10800, 256, 0, 0, 0]), -EBADF);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
 /// A futex wait that no thread can ever wake hangs on Linux; the runner stops it with a diagnosis instead.
 #[test]
 fn futex_wait_with_no_thread_left_to_wake_it_is_a_diagnosed_deadlock() {
