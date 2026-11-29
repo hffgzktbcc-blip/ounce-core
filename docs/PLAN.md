@@ -17,9 +17,9 @@ from the existing verifier, diagnosis, comparison, bounded execution and replay
 code. Runtime/CPU/GPU/service components earn new work by unblocking that user flow.
 
 This is a product hypothesis, not demonstrated community demand. Validate it with
-one real maintainer problem before building a generalized platform. No generic
-AArch64 executable support is claimed. The Switch homebrew runtime, its fixtures and
-corpus were removed on 2026-11-29 (#620, #621). Switch 2 coverage expansion,
+one real maintainer problem before building a generalized platform. Current corpus
+adapters remain platform-specific; no generic AArch64 executable support is claimed.
+Existing homebrew samples stay as regression fixtures. Switch 2 coverage expansion,
 more platform badges, speculative product families and standalone dashboards are
 parked unless a concrete user problem needs them.
 
