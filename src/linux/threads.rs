@@ -53,6 +53,8 @@ const FUTEX_WAKE_BITSET: u64 = 10;
 const FUTEX_OP_FLAGS: u64 = 128 | 256;
 
 const EAGAIN: i64 = 11;
+/// Most guest threads alive at once (the main thread included); `clone` beyond it is `EAGAIN`.
+pub const MAX_LIVE_THREADS: usize = 4096;
 const EFAULT: i64 = 14;
 const EINVAL: i64 = 22;
 const ENOSYS: i64 = 38;
@@ -174,6 +176,11 @@ impl Threads {
         // only the low byte (the exit signal) may differ from what pthread_create passes
         if flags & THREAD_SHARE != THREAD_SHARE || flags & !(THREAD_SHARE | THREAD_OPTIONAL | 0xFF) != 0 {
             return Step::Return(-EINVAL);
+        }
+        // a bounded number of live threads, as under a process or thread limit on Linux (EAGAIN), so a guest that
+        // creates threads in a loop cannot exhaust host memory
+        if self.list.len() >= MAX_LIVE_THREADS {
+            return Step::Return(-EAGAIN);
         }
         let tid = self.next_tid;
         if flags & CLONE_PARENT_SETTID != 0 && mmu.write_u32(ptid, tid).is_err() {
@@ -369,5 +376,26 @@ impl Threads {
         // a thread switch clears the local exclusive monitor, so an interrupted LDXR/STXR pair retries
         cpu.exclusive = None;
         Step::Switched
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mmu::Permission;
+
+    /// `clone` stops at `MAX_LIVE_THREADS` live threads (the main thread included) with `EAGAIN`.
+    #[test]
+    fn clone_is_eagain_at_the_live_thread_limit() {
+        let mut threads = Threads::new();
+        let mut cpu = Cpu::new();
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+        let clone = [THREAD_SHARE, 0, 0, 0, 0, 0];
+        for _ in 1..MAX_LIVE_THREADS {
+            assert!(matches!(threads.syscall(SYS_CLONE, clone, &mut cpu, &mut mmu), Step::Return(t) if t > 0));
+        }
+        assert!(matches!(threads.syscall(SYS_CLONE, clone, &mut cpu, &mut mmu), Step::Return(v) if v == -EAGAIN));
+        assert_eq!(threads.list.len(), MAX_LIVE_THREADS);
     }
 }
