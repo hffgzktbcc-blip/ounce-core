@@ -87,4 +87,8 @@ Each run uploaded `dispatch-<target>-ubuntu-24.04-arm` with `verdict.json`, `run
 
 ## For the release notes
 
-> On 29 Nov 2026, from `main` at `bd9c22a`, 50 of the 51 Linux ARM64 ELF matrix harnesses passed at `-O1` on GitHub's `ubuntu-24.04-arm` runner on the interpreter, Tier-3 and Tier-4, with output identical to a native AArch64 build (and to `qemu-aarch64`). `pmull` did not build there (a compiler-flag issue, not an engine difference), and the `blake3` target ran the BLAKE3 suite (822/822 on all six runs) instead of its harness. This is a maintainer-side rerun on one runner type, not an outside reproduction ([record](https://github.com/hffgzktbcc-blip/ounce-core/blob/v0.13.0/docs/verify/differential-linux-arm-2026-11-29.md)).
+> On 29 Nov 2026, from `main` at `bd9c22a`, 50 of the 51 Linux ARM64 ELF matrix harnesses passed at `-O1` on GitHub's `ubuntu-24.04-arm` runner on the interpreter, Tier-3 and Tier-4, with output identical to a native AArch64 build (and to `qemu-aarch64`). `pmull` did not build there: a compiler-flag issue, not an engine difference ([#674](https://github.com/hffgzktbcc-blip/ounce-core/issues/674)).
+>
+> One of the 50 is an exception: the `blake3` target ran the BLAKE3 Big Tech suite (822/822 on all six runs), not its matrix harness.
+>
+> This is a maintainer-side rerun on one runner type, not an outside reproduction ([record](https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/verify/differential-linux-arm-2026-11-29.md)).
