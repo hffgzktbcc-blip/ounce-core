@@ -28,7 +28,8 @@ KEEP=${WORK:+1}
 WORK=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/crates-verify.XXXXXX")}
 
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
-names=("$@"); [ "$#" -gt 0 ] || mapfile -t names < <(echo "$CRATES" | cut -d' ' -f1)
+# shellcheck disable=SC2207 # crate names contain no spaces or globs
+if [ "$#" -gt 0 ]; then names=("$@"); else names=($(echo "$CRATES" | cut -d' ' -f1)); fi
 for n in "${names[@]}"; do
   echo "$CRATES" | cut -d' ' -f1 | grep -qx -- "$n" || { echo "unknown crate '$n' (known: $(echo "$CRATES" | cut -d' ' -f1 | tr '\n' ' '))"; exit 2; }
 done
@@ -65,7 +66,9 @@ arch = lambda t: "arch::aarch64::" in t or "arch::x86_64::" in t
 diffs = [f"{t}: elf={a.get(t, 'absent')} native={n.get(t, 'absent')}" for t in sorted(set(a) | set(n))
          if a.get(t) != n.get(t) and not (arch(t) and (t not in a or t not in n))]
 only = len([t for t in set(a) ^ set(n) if arch(t)])
-bad = diffs or cnt(a, "FAILED") or cnt(n, "FAILED") or not a
+# A binary with no tests (bytes test_serde without its feature) passes if libtest still summarises it.
+summary = lambda p: any(l.startswith("test result: ok.") for l in open(p, errors="replace"))
+bad = diffs or cnt(a, "FAILED") or cnt(n, "FAILED") or not summary(sys.argv[1]) or not summary(sys.argv[2])
 print(f"{cnt(a, 'ok')}/{cnt(a, 'FAILED')}/{cnt(a, 'ignored')} {cnt(n, 'ok')}/{cnt(n, 'FAILED')}/{cnt(n, 'ignored')} {len(diffs)} {only}")
 for d in diffs[:20]: print("    " + d, file=sys.stderr)
 sys.exit(1 if bad else 0)
