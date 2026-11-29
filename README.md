@@ -73,7 +73,7 @@ What is in flight lives in [STATUS.md](STATUS.md), not here.
 - [Details](docs/DETAILS.md): evidence table, architecture, roadmap, commands
 - [Limits](docs/LIMITS.md): what results do and do not prove
 - [Real crates](docs/REAL_CRATES.md): memchr, regex-syntax and bytes test suites under `run-elf`, compared with native
-- [Reproduce a result](docs/REPRODUCE.md) · [Add a program](docs/ADD_A_PROGRAM.md) · [Contributing](CONTRIBUTING.md)
+- [Reproduce a result](docs/REPRODUCE.md) · [Add a program](docs/ADD_A_PROGRAM.md) · [Contributing](CONTRIBUTING.md) (outside pull requests are welcome; start with [good first issues](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22))
 - [Docs map](docs/README.md) · [Vision](docs/VISION.md) · [Research paper](https://hffgzktbcc-blip.github.io/ounce-core/research.html)
 
 Ounce-Core runs open-source and synthetic programs you provide; it is not designed to load commercial software, firmware or keys. Source and packaged downloads are published only through this repository and its [Releases](https://github.com/hffgzktbcc-blip/ounce-core/releases) page. Licensed under [MIT](LICENSE).
