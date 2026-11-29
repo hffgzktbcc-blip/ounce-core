@@ -49,6 +49,7 @@ What is in flight lives in [STATUS.md](STATUS.md), not here.
 - [GitHub Action](docs/ACTION.md): check static AArch64 Linux ELFs in CI
 - [Details](docs/DETAILS.md): evidence table, architecture, roadmap, commands
 - [Limits](docs/LIMITS.md): what results do and do not prove
+- [Real crates](docs/REAL_CRATES.md): memchr, regex-syntax and bytes test suites under `run-elf`, compared with native
 - [Reproduce a result](docs/REPRODUCE.md) · [Add a program](docs/ADD_A_PROGRAM.md) · [Contributing](CONTRIBUTING.md)
 - [Docs map](docs/README.md) · [Vision](docs/VISION.md) · [Research paper](https://hffgzktbcc-blip.github.io/ounce-core/research.html)
 

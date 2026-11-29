@@ -14,6 +14,7 @@ Before starting any work run `scripts/done.sh <issue number or keyword>` (search
 | What results do and do not prove | [LIMITS.md](LIMITS.md). Legal and clean-room scope: [CAPABILITY_SCOPE.md](CAPABILITY_SCOPE.md) |
 | Evidence, architecture, commands, roadmap | [DETAILS.md](DETAILS.md) |
 | GitHub Action for CI | [ACTION.md](ACTION.md) |
+| Real Rust crates' test suites under `run-elf` | [REAL_CRATES.md](REAL_CRATES.md) |
 | Reproduce a published result | [REPRODUCE.md](REPRODUCE.md), then [issue #248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248) |
 | Why verification matters (no install) | [Lua wrong-answer case study](community/LUA_FP_BUG_WALKTHROUGH.md) |
 | Which Ounce project to use | [FAMILY.md](FAMILY.md) |
