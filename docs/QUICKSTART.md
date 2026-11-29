@@ -18,7 +18,7 @@ shasum -a 256 --ignore-missing -c SHA256SUMS             # macOS
 sha256sum --ignore-missing -c SHA256SUMS                 # Linux
 ```
 
-Or, with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), install the latest release's prebuilt binary for your platform (Linux x86-64 or arm64, macOS arm64, Windows x86-64):
+Or, with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), install the prebuilt release binary for your platform (Linux x86-64 or arm64, macOS arm64, Windows x86-64). It fetches the release whose version matches `Cargo.toml` on `main`; if that release has no archive for your platform yet, cargo-binstall builds from source instead:
 
 ```sh
 cargo binstall --git https://github.com/hffgzktbcc-blip/ounce-core ounce-core
