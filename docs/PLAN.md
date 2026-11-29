@@ -6,7 +6,7 @@
 
 Compacted 2026-11-17 (done tasks are one-liners; evidence in docs/history/PLAN-COMPLETED.md). Originally updated 2026-11-08 to reconcile vision progress with current main and continue
 the owner's direction: remove agent friction and deliver community value beyond
-Switch/Switch 2 coverage. This file replaces the previous
+Switch/Switch 2 coverage (the Switch homebrew runtime was removed on 29 Nov 2026). This file replaces the previous
 milestone order. [Previous plan and evidence](history/PLAN-2026-11-07.md) remain
 historical records; unfinished historical items are not implicit blockers.
 [AGENTS.md](../AGENTS.md) contains the active working rules.
@@ -19,10 +19,9 @@ from the existing verifier, diagnosis, comparison, bounded execution and replay
 code. Runtime/CPU/GPU/service components earn new work by unblocking that user flow.
 
 This is a product hypothesis, not demonstrated community demand. Validate it with
-one real maintainer problem before building a generalized platform. Current corpus
-adapters remain platform-specific; no generic AArch64 executable support is claimed.
-Existing homebrew samples stay as regression fixtures. Switch 2 coverage expansion,
-more platform badges, speculative product families and standalone dashboards are
+one real maintainer problem before building a generalized platform. Removed 29 Nov 2026: the corpus
+adapters and homebrew samples went with the Switch runtime; `run-elf` runs static AArch64 Linux ELFs.
+More platform badges, speculative product families and standalone dashboards are
 parked unless a concrete user problem needs them.
 
 Considered directions: more platform coverage would extend the existing benchmark

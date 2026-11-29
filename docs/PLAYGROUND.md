@@ -70,7 +70,7 @@ The build retains actual license texts from its locked Cargo graph and installed
 Rust toolchain. A notice inventory is tied to the Wasm bytes. The artifact checker
 checks declared asset/notice hashes and refuses paths escaping the artifact root.
 These are correspondence checks, not a legal opinion, a source-provenance guarantee
-or clearance of the native Mac app's separate distribution questions. The CI
+or clearance of any distribution question. The CI
 preview includes notices and checksums; it does not include the binding-tool binary.
 
 ## Public deployment acceptance

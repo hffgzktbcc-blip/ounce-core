@@ -6,27 +6,31 @@ Maintained by the project. This register records the source provenance, build ev
 
 | Group | Items / Status |
 |---|---|
-| **Done** | Current tree and 16 release assets scan clean; 11 NROs rebuild byte-for-byte; fixture validator and CODEOWNERS merged; notice packaging lock merged. |
+| **Done** | Current tree and 16 release assets scan clean; the 11 test NROs rebuilt byte-for-byte (since removed); fixture validator and CODEOWNERS merged; notice packaging lock merged. |
 | **Owner items** | 1. GitHub `refs/pull/1/head` retains 23 historical objects: support ticket SENT by owner, awaiting GitHub.<br>2. 72-byte third-party program in wider history: removed from every branch and tag by a history rewrite on 27 November 2026 (#483). |
 | **Specialist items** | objc2/Apple SDK and Rust runtime notices; `RELEASE_NOTICE_REVIEW.json` reviewer. |
 
 ---
 
-## Test fixtures (`tests/fixtures/nro/*`)
+## Test fixtures (`tests/fixtures/nro/*`) (removed)
 
-All eleven committed NROs have registered binary and build-input identities and byte-identical rebuild evidence. See [the register](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/provenance.json), [rebuilds and linker evidence](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/rebuild-evidence.json), [component notices](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/nro/NOTICES.md), and [toolchain records](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/nro/TOOLCHAIN_VERSIONS.md).
+> **Removed 29 Nov 2026.** The Switch homebrew runtime, these NRO fixtures and the Switch corpus builds below were deleted. The records stay as an audit trail; the links point at commit 9078525, the last commit that has them.
+
+All eleven NROs had registered binary and build-input identities and byte-identical rebuild evidence. See [the register](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/provenance.json), [rebuilds and linker evidence](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/rebuild-evidence.json), [component notices](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/nro/NOTICES.md), and [toolchain records](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/nro/TOOLCHAIN_VERSIONS.md).
 
 | Fixtures | Identity/build evidence | Distribution |
 | --- | --- | --- |
-| `hello`, `services`, `romfs`, `nvdrv`, `gpu`, `input`, `input_multi`, `threads`, `audren`, `sdmc`, `deko3d` | All eleven rebuilds match committed NRO bytes exactly from tracked inputs; selected archive members retained | Present in repository source archives as reviewed test inputs; excluded from runtime binary release archives and the standalone Python toolkit |
+| `hello`, `services`, `romfs`, `nvdrv`, `gpu`, `input`, `input_multi`, `threads`, `audren`, `sdmc`, `deko3d` | All eleven rebuilds match committed NRO bytes exactly from tracked inputs; selected archive members retained | Were present in repository source archives as reviewed test inputs; excluded from runtime binary release archives and the standalone Python toolkit |
 
-`scripts/check_fixture_provenance.py` validates fixture identity against `tests/fixtures/provenance.json` in CI, rejecting unregistered NROs and requiring review evidence for changes.
+`scripts/check_fixture_provenance.py` validated fixture identity against `tests/fixtures/provenance.json` in CI, rejecting unregistered NROs and requiring review evidence for changes.
 
 The RomFS asset identity and all tracked fixture inputs are in the register. Separate pinned-source review packets that used to live under `docs/reproduce/` were removed with the Switch corpus; they are not repository fixtures.
 
-## External corpus programs (built in CI)
+## External corpus programs (removed)
 
-Sources are fetched at pinned commits and built unchanged using the `devkitpro/devkita64` Docker image. Both source and compiled NROs remain outside the repository. CI transfers permitted NROs to the native job in ephemeral artifacts. Build manifests are under `tests/corpus/` and `tests/corpus/oracle-builds/`.
+> **Removed 29 Nov 2026** with the Switch corpus CI job. Historical record only.
+
+Sources were fetched at pinned commits and built unchanged using the `devkitpro/devkita64` Docker image. Both source and compiled NROs remain outside the repository. CI transfers permitted NROs to the native job in ephemeral artifacts. Build manifests are under `tests/corpus/` and `tests/corpus/oracle-builds/`.
 
 | Program | Repository | Commit | Path | Licence observed |
 |---|---|---|---|---|
@@ -58,6 +62,8 @@ Thirty additional Switch examples are pinned at `switchbrew/switch-examples` rev
 The test harness (`src/main.rs`) and unit tests use AArch64 instruction words written by hand from public Arm architecture documentation, alongside containers generated at runtime with in-repo synthetic keys. No proprietary or retail binaries are included.
 
 ## Specifications and public references
+
+> **Removed 29 Nov 2026:** the Horizon, GPU, shader (SASS), Switch 2 SDK, account, audio and controller code that used the references below. Only the AArch64 row still applies. The rest is kept as an audit record.
 
 | Area | Public reference | Used for |
 |---|---|---|
@@ -94,7 +100,7 @@ Ported MIT code adheres to the sources policy in [CLEAN_ROOM.md](CLEAN_ROOM.md).
 
 | Ported into | Upstream | Licence | What was taken |
 |---|---|---|---|
-| `crates/ounce-nce/src/patch.rs` | [seedds/nxnative](https://github.com/seedds/nxnative) `dm/tools/patch_nso.py` and `dm/tools/nso_asm.py` at commit `abd5ac2cce8e164f455188e4984281d14161d4cb` | MIT | Native-execution rewrite rules (SVC and timer reads to host gates, `TPIDR_EL0`/`TPIDRRO_EL0` to thread context, `x18` users to scratch register: `site_gate`, `site_sysreg_read`, `site_tpidr_write`, `site_plain`, `site_sp`, `site_cond`, `site_pcrel`, `site_blr`), instruction encoders, and 16 KiB host page sealing (`dm/host/loader.c`). Re-implemented in safe Rust; game-specific patches omitted. |
+| `crates/ounce-nce/src/patch.rs` (kept for the planned `run-elf` port) | [seedds/nxnative](https://github.com/seedds/nxnative) `dm/tools/patch_nso.py` and `dm/tools/nso_asm.py` at commit `abd5ac2cce8e164f455188e4984281d14161d4cb` | MIT | Native-execution rewrite rules (SVC and timer reads to host gates, `TPIDR_EL0`/`TPIDRRO_EL0` to thread context, `x18` users to scratch register: `site_gate`, `site_sysreg_read`, `site_tpidr_write`, `site_plain`, `site_sp`, `site_cond`, `site_pcrel`, `site_blr`), instruction encoders, and 16 KiB host page sealing (`dm/host/loader.c`). Re-implemented in safe Rust; game-specific patches omitted. |
 
 ## Historical objects and repository state
 

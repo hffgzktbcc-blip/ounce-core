@@ -8,7 +8,7 @@ Date: 2026-10-26. Base: `main` @ b7f9b78 (v0.3.1, 25 stages `0xEEE`, `#![forbid(
 
 ## 1. Goal and scope
 
-Add a fourth CPU tier that translates hot guest AArch64 blocks into host machine code, for higher guest MIPS on homebrew and synthetic research workloads.
+Add a fourth CPU tier that translates hot guest AArch64 blocks into host machine code, for higher guest MIPS on synthetic research workloads (the Switch homebrew workloads this design was first measured on were removed on 29 Nov 2026).
 
 Hard constraints (from AGENTS.md "Unsafe Boundary"):
 - All `unsafe` lives in a separate crate, `crates/ounce-recompiler`. `ounce-core` keeps `#![forbid(unsafe_code)]` and the `grep -rn "unsafe" src` gate keeps returning 0.

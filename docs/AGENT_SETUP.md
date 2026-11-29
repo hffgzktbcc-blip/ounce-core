@@ -30,7 +30,7 @@ The [shared dev container](DEVCONTAINER.md) is the preferred common environment 
    `python3 scripts/refresh_notice_review.py` and commit the updated `docs/RELEASE_NOTICE_REVIEW.json`.
    For comment-only edits, revert instead.
 2. **Pushing again cancels CI.** Each branch keeps only its newest CI run. Failures on an older
-   commit after a new push (including `Artifact not found: corpus-nros` and a red `Test (...)`
+   commit after a new push (including a red `Test (...)`
    gate whose jobs all say `cancelled`) are not real. Read the check list for the head commit.
 3. **Where the CLI lives.** `src/main.rs` is only `main()`; the command dispatch is in `src/lib.rs`. Help and
    usage text is in `src/cli/usage.rs`; `run-elf` is in `src/linux/`, `diverge`, `census`, `lab` and the trace

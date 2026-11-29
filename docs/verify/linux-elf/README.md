@@ -52,7 +52,7 @@ Maturity: **bounded-verified** for **static musl AArch64 ELFs** (not a general L
 - Instruction budget default is 2 billion; the interpreter-class speed is about 20 MIPS.
 
 Arguments after `--` are passed unchanged to the guest, including values that look
-like host options (`--cpu=`, `--present=`, `--sdmc=`). Host options belong before
+like host options (`--cpu=`, `--root=`, `--max-insns=`). Host options belong before
 the separator.
 
 Rebuild test ELFs: `tests/linux-elf/src/build.sh`. Run: `cargo test --release --bin ounce-core linux::`.
