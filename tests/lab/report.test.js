@@ -7,7 +7,7 @@ const path = require("path");
 const R = require("../../assets/lab/report.js");
 
 const SHA = "a".repeat(64);
-const ctx = { config: { default_budget: 2000000000, version: "0.9.1", commit: "abc1234567", host: { os: "macOS", os_version: "15.2", arch: "aarch64", chip: "Apple M2" } }, app: true };
+const ctx = { config: { default_budget: 2000000000, version: "0.9.1", commit: "abc1234567", host: { os: "macOS", os_version: "15.2", arch: "aarch64", chip: "Apple M2" } } };
 const run = (engine, kind, line, extra = {}) => ({ engine, stop: { kind, line }, files: {}, log_tail: [], ...extra });
 const base = { name: "hello.elf", format: "elf", bytes: 123456, sha256: SHA, budget: 2000000000, verdict: { kind: "fails" }, host_reference: null };
 const couldNot = { label: "Could not run this program", headline: "The program uses a processor instruction that Ounce Core does not support yet." };
@@ -28,7 +28,7 @@ function params(url) { const u = new URL(url); return Object.fromEntries(u.searc
   assert(q.observed.includes("0xD503201F") && q.observed.includes("0x400120"), "the unimplemented word and address");
   assert(q.observed.includes("Last log lines:") && q.observed.includes("[run-elf] stopped"));
   assert.strictEqual(q.repro, "ounce-core run-elf hello.elf --cpu=tier3 --max-insns=2000000000\nounce-core run-elf hello.elf --cpu=tier4 --max-insns=2000000000");
-  assert.strictEqual(q.environment, "Ounce Core 0.9.1 (commit abc1234567), macOS 15.2, Apple M2, via the Mac app");
+  assert.strictEqual(q.environment, "Ounce Core 0.9.1 (commit abc1234567), macOS 15.2, Apple M2, via the browser workbench");
   assert(q.title.includes("Could not run this program") && q.title.includes("hello.elf"));
   // Copy details carries the same fields under the form's headings.
   const text = R.text(d, couldNot, ctx);

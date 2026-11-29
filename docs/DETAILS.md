@@ -160,9 +160,9 @@ cargo run --release --features native-jit -- jit-selftest         # Check whethe
 
 `--report-json <path>` or `--report-json=<path>` (or `OUNCE_REPORT_JSON`) writes an `ounce.run.v1` file (since v0.10.0, with the additive `guest_exit_status` field). `run-elf --dump-regs` prints PC, X0, D0 and NZCV at the stop. `--deterministic` uses a fixed guest clock. See [OUNCE_RUN_V1_SCHEMA.md](OUNCE_RUN_V1_SCHEMA.md) and [QUICKSTART.md](QUICKSTART.md).
 
-### Mac app (not maintained)
+### Browser workbench
 
-The local Mac app in `tools/macos-launcher` was built around Switch homebrew: it still launches `.nro` files through `run-nro`, which no longer exists, so that path fails. Whether it is reduced to Linux programs or removed is still open. [MAC_APP.md](MAC_APP.md) describes it as it was.
+`ounce-core ui` (or `lab`) serves a local page that checks a Linux ARM64 program on Tier-3 and Tier-4 and explains the result ([INTERACTIVE_LAB.md](INTERACTIVE_LAB.md), [WORKBENCH_UI.md](WORKBENCH_UI.md)). It is the only GUI; the native Mac app was removed on 2026-11-29.
 
 ### Diagnosis and reporting
 

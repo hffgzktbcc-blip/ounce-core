@@ -25,7 +25,6 @@ class ScopeTest(unittest.TestCase):
 
     def test_workflow_tools_and_demo_changes_run_relevant_checks(self):
         self.assertFalse(classify(['scripts/agent_workflow.py'])['runtime'])
-        self.assertTrue(classify(['tools/macos-launcher/main.swift'])['runtime'])
 
     def test_required_ci_summaries_accept_only_applicable_successes(self):
         workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/ci.yml').read_text()
