@@ -20,21 +20,21 @@ class TestIssueTriage(unittest.TestCase):
             "### Program and version\n\n"
             "hello-world v1.0.0\n\n"
             "### Exact command\n\n"
-            "ounce-core run-nro hello.nro\n\n"
+            "ounce-core run-elf hello.elf\n\n"
             "### What Ounce-Core did\n\n"
             "Crash at 0x80000\n"
         )
         sections = parse_issue_form_sections(body)
         self.assertEqual(sections.get("Program and version"), "hello-world v1.0.0")
-        self.assertEqual(sections.get("Exact command"), "ounce-core run-nro hello.nro")
+        self.assertEqual(sections.get("Exact command"), "ounce-core run-elf hello.elf")
         self.assertEqual(sections.get("What Ounce-Core did"), "Crash at 0x80000")
 
     def test_check_issue_fields_all_present(self):
         body = (
             "### Program and version\n\n"
-            "hello-world.nro commit 1234abc\n\n"
+            "hello-world.elf commit 1234abc\n\n"
             "### Exact command\n\n"
-            "ounce-core run-nro hello-world.nro\n\n"
+            "ounce-core run-elf hello-world.elf\n\n"
             "### What Ounce-Core did\n\n"
             "[VM Error] Unhandled SVC 0x18\n"
         )
@@ -115,6 +115,8 @@ class TestIssueTriage(unittest.TestCase):
         self.assertIn(TRIAGE_MARKER, comment)
         self.assertIn("### Missing reproduction details", comment)
         self.assertIn("- **Command**:", comment)
+        self.assertIn("`ounce-core run-elf ...`", comment)
+        self.assertNotIn("run-nro", comment)
         self.assertIn("- **Output**:", comment)
         self.assertIn("### Suggested labels", comment)
         self.assertIn("`bug`", comment)
