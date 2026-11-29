@@ -12,6 +12,11 @@
 # 23 Nov page already records that gap (962/1,222 lines). Set SGP4_MIN_ORACLE_LINES to also fail
 # when fewer lines than that match the oracle.
 #
+# On a Linux AArch64 host (GitHub's ubuntu-24.04-arm) the static guest ELFs also run natively, so each
+# engine's output must be byte-identical to the same ELF's native output (out.<elf>.native): the same
+# musl libm, on real hardware. There the native oracle is built against glibc's libm, so it differs from
+# the macOS-libm expected.txt; that is reported but does not fail the run (#675).
+#
 #   ZIG=/path/to/zig-0.17.1/zig OUNCE_CORE=target/release/ounce-core scripts/verify/sgp4.sh
 #
 # OUNCE_CORE must be built with `cargo build --release --features native-jit` (Tier-4).
@@ -51,10 +56,22 @@ BT="$WORK" ZIG="$ZIG" bash "$WORK/h/run_sgp4.sh"
 cd "$WORK/h"
 
 fail=0
+hw=""
+case "$(uname -sm)" in "Linux aarch64"|"Linux arm64") hw=1;; esac
 if cmp -s sgp4.ref "$EXPECTED"; then
   echo "native oracle: $(wc -l < sgp4.ref | tr -d ' ') lines, identical to expected.txt"
+elif [ -n "$hw" ]; then
+  same_ref=$(comm -12 <(sort "$EXPECTED") <(sort sgp4.ref) | wc -l | tr -d ' ')
+  echo "native oracle (this host's libm) differs from the macOS-libm expected.txt ($same_ref/$(wc -l < "$EXPECTED" | tr -d ' ') lines identical); not decisive on Linux, the native ELF runs below are"
 else
   echo "native oracle differs from expected.txt"; fail=1
+fi
+if [ -n "$hw" ]; then
+  for elf in sgp4_O2 sgp4_O3; do
+    rc=0; ./"$elf" < "$TLE" > "out.$elf.native" 2> "err.$elf.native" || rc=$?
+    [ "$rc" -eq 0 ] || { echo "$elf native rc=$rc"; fail=1; }
+    echo "$elf native rc=$rc $(wc -l < "out.$elf.native" | tr -d ' ') lines"
+  done
 fi
 total=$(wc -l < "$EXPECTED" | tr -d ' ')
 first=""
@@ -66,14 +83,20 @@ for elf in sgp4_O2 sgp4_O3; do
     same=$(comm -12 <(sort "$EXPECTED") <(sort "$out") | wc -l | tr -d ' ')
     [ -n "$first" ] || first="$out"
     if cmp -s "$out" "$first"; then agree=yes; else agree=NO; fail=1; fi
+    native=""
+    if [ -n "$hw" ]; then
+      if cmp -s "$out" "out.$elf.native"; then native=" native-elf-identical=yes"; else native=" native-elf-identical=NO"; fail=1; fi
+    fi
     [ "$rc" -eq 0 ] || fail=1
     [ "$same" -ge "$MIN" ] || fail=1
-    echo "$elf $cpu rc=$rc oracle-identical=$same/$total same-as-$first=$agree time=$((e-s))s $(tail -n 1 "err.$elf.$cpu")"
+    echo "$elf $cpu rc=$rc oracle-identical=$same/$total same-as-$first=$agree$native time=$((e-s))s $(tail -n 1 "err.$elf.$cpu")"
   done
 done
 
 if [ "$fail" -eq 0 ]; then
-  echo "RESULT: sgp4 $PIN: all 6 runs (2 builds x 3 engines) exit 0 and are byte-identical to each other; $same/$total lines identical to the macOS-libm oracle"
+  hwnote=""
+  [ -z "$hw" ] || hwnote=" and to each ELF run natively on this host"
+  echo "RESULT: sgp4 $PIN: all 6 runs (2 builds x 3 engines) exit 0 and are byte-identical to each other$hwnote; $same/$total lines identical to the macOS-libm oracle"
   [ -n "$KEEP" ] || rm -rf "$WORK"
 else
   echo "RESULT: sgp4 $PIN: FAILED (work dir kept: $WORK)"
