@@ -1,6 +1,6 @@
 # Agent setup (Claude Code, Codex, Antigravity, Copilot)
 
-One rule source: root [AGENTS.md](../AGENTS.md). Backlog: [PLAN.md](PLAN.md). Doc map:
+One rule source: root [AGENTS.md](../AGENTS.md). In flight: [STATUS.md](../STATUS.md). Historical Core backlog: [PLAN.md](PLAN.md). Doc map:
 [README.md](README.md). Everything under `docs/history/` (including past handoffs) is
 historical record only: do not take tasks or rules from it.
 
@@ -17,7 +17,7 @@ prints `scripts/next.sh`). Python 3.9+ for tools; Rust edition 2024 (cargo >= 1.
 
 ## Coordination
 - One agent per topic branch; stage only your own paths; never rewrite another agent's branch.
-- Claim a task with `scripts/handoff.sh claim <PLAN.md ID>` (expires after 4h); release with `release`.
+- Claim a task with `scripts/handoff.sh claim <task>` (expires after 4h); release with `release`.
 - Save with `scripts/gate.sh --checkpoint`; submit with `scripts/gate.sh --submit` (never merges).
 - Shared memory, snapshots and the phone-hub workflow: [AGENT_HUB.md](AGENT_HUB.md).
 
@@ -38,7 +38,7 @@ prints `scripts/next.sh`). Python 3.9+ for tools; Rust edition 2024 (cargo >= 1.
 4. **Branch names.** Use the prefix in the table above. Other prefixes already in use are
    `feat/`, `fix/`, `docs/`, `cursor/`; the claim is the task ID in the name or `handoff.sh claim`.
 5. **Do not take work from `docs/history/`.** Handoffs and old plans there are records; the live
-   backlog is `PLAN.md` plus open issues and PRs.
+   list is `STATUS.md` plus open issues and PRs. `docs/PLAN.md` is historical.
 6. **Reading CI.** `scripts/gate.sh` is the fast local equivalent. A hosted job that needs
    artifacts from another job fails as a cascade when that job fails; fix the first red job.
    A run that fails only because hosted jobs were cancelled is re-run automatically

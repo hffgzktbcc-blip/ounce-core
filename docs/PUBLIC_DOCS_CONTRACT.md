@@ -18,7 +18,7 @@
 | What the code actually does | Code, CLI, feature tests and known limits at the actual commit | Update README / Quick Start / limits **in the same PR** as a user-visible change |
 | What changed since a release | `CHANGELOG.md` under `Unreleased`, then a dated published section | Add a plain-English outcome when behavior changes; reconcile before tagging/publishing |
 | Current work and blockers | Live GitHub issues and PRs, local active plan | Link open issues; never recycle closed PR numbers as “in progress” |
-| Current priorities | Live GitHub issues and PRs, then [PLAN.md](PLAN.md) | The [Ounce Family roadmap](roadmap/OUNCE_FAMILY_1_YEAR_ROADMAP.md) is historical and is not edited to track new work |
+| Current priorities | Live GitHub issues and PRs, then [STATUS.md](../STATUS.md). [PLAN.md](PLAN.md) is a historical Core backlog | The [Ounce Family roadmap](roadmap/OUNCE_FAMILY_1_YEAR_ROADMAP.md) is historical and is not edited to track new work |
 | Benchmarks, research, historical test results | Dated reports and exact commits/assets | Keep their original values and dates; link from live pages to new evidence rather than overwriting history |
 
 ## Definition of done for every change

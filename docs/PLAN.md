@@ -1,6 +1,8 @@
+> **Historical (29 Nov 2026):** This file is the closed November 2026 Core backlog, kept as a record. Almost every task in it is done. The live list of in-flight work and decisions waiting on the owner is [STATUS.md](../STATUS.md). Working rules are in [AGENTS.md](../AGENTS.md). Do not treat the items below as today's to-do list.
+
 # ounce-core: useful results, not component counts
 
-> **Agent orientation (updated 24 Nov 2026):** Use live GitHub state (`main`, merged and open PRs, issues, releases, CI) for shipped work and this file for the Core backlog. `ounce-hb`, `ounce-runtime` and `Ounce-Spark` are archived; `deckstream` is a separate Steam Deck NAS/WebDAV project. The [Ounce Family one-year roadmap](roadmap/OUNCE_FAMILY_1_YEAR_ROADMAP.md) is historical context only. This 8 November Core-local backlog retains dated history; old `Next:` notes and pre-tag tasks may describe work now shipped. Verify open work before starting; never treat a historical handoff as an assignment.
+> **Agent orientation (updated 29 Nov 2026):** Use live GitHub state (`main`, merged and open PRs, issues, releases, CI) for shipped work and [STATUS.md](../STATUS.md) for what is in flight. This file is a historical Core backlog. `ounce-hb`, `ounce-runtime` and `Ounce-Spark` are archived; `deckstream` is a separate Steam Deck NAS/WebDAV project. The [Ounce Family one-year roadmap](roadmap/OUNCE_FAMILY_1_YEAR_ROADMAP.md) is historical context only. This 8 November Core-local backlog retains dated history; old `Next:` notes and pre-tag tasks may describe work now shipped. Verify open work before starting; never treat a historical handoff as an assignment.
 
 Compacted 2026-11-17 (done tasks are one-liners; evidence in docs/history/PLAN-COMPLETED.md). Originally updated 2026-11-08 to reconcile vision progress with current main and continue
 the owner's direction: remove agent friction and deliver community value beyond

@@ -1,5 +1,7 @@
 @AGENTS.md
 
+Also read [STATUS.md](STATUS.md) for what is in flight, and update it when you finish work.
+
 ## Agent skills
 
 ### Issue tracker
