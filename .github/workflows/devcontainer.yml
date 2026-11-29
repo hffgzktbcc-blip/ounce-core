@@ -1,0 +1,85 @@
+name: Dev container
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.devcontainer/**'
+      - '.github/workflows/devcontainer.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.devcontainer/**'
+      - '.github/workflows/devcontainer.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: devcontainer-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  image:
+    name: Image (${{ matrix.platform }}${{ matrix.test && ', build and test' || '' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.test && 60 || 30 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            platform: linux/arm64
+            test: true
+          - os: ubuntu-latest
+            platform: linux/amd64
+            test: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Build the dev container image
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          docker build --platform "${{ matrix.platform }}" -t ounce-core-dev -f .devcontainer/Dockerfile .devcontainer
+          echo "Image build wall time: $(($(date +%s) - start))s"
+          docker images ounce-core-dev
+          bytes=$(docker image inspect ounce-core-dev --format '{{.Size}}')
+          echo "Image size: ${bytes} bytes"
+          {
+            echo "## Dev container (${{ matrix.platform }})"
+            echo
+            echo "- Image build wall time: $(($(date +%s) - start))s"
+            echo "- Image size: ${bytes} bytes ($(docker images ounce-core-dev --format '{{.Size}}'))"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Print toolchain versions
+        run: |
+          set -euo pipefail
+          docker run --rm --platform "${{ matrix.platform }}" ounce-core-dev bash -lc 'rustc --version; cargo --version; rustup show; zig version; python3 --version; clang --version | head -n 1; lld --version | head -n 1; git --version'
+
+      - name: cargo build --release --locked and cargo test --release --locked
+        if: matrix.test
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          docker run --rm --platform "${{ matrix.platform }}" -u 0 \
+            -e CARGO_TERM_COLOR=always \
+            -v "$PWD":/workspaces/ounce-core \
+            -w /workspaces/ounce-core \
+            ounce-core-dev \
+            bash -lc 'set -euo pipefail
+              echo "build start: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              cargo build --release --locked
+              echo "build end: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              cargo test --release --locked
+              echo "test end: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            '
+          echo "Build and test wall time: $(($(date +%s) - start))s"
+          echo "- cargo build --release --locked and cargo test --release --locked wall time: $(($(date +%s) - start))s" >> "$GITHUB_STEP_SUMMARY"
