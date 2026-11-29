@@ -1,15 +1,15 @@
 # Status (live)
 
-Last updated: 29 Nov 2026, 12:40 SAST (Africa/Johannesburg).
-`main` at that time: [`4b33ee8f`](https://github.com/hffgzktbcc-blip/ounce-core/commit/4b33ee8fbadc9825b875d55ad561623938050a1b) (`docs: trim the README and stop daily facts going stale`, #629).
+Last updated: 29 Nov 2026, 13:24 SAST (Africa/Johannesburg).
+`main` at that time: [`cee4bddf`](https://github.com/hffgzktbcc-blip/ounce-core/commit/cee4bddf1a2db5f6092a20e465f1f1ad43d42251) (`docs: drop leftover Mac-app, reproduce-dir and DejaVu references`, #630).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log.
 
 ## In flight
 
-| Work | Owner | State (29 Nov 2026, 12:40 SAST) |
+| Work | Owner | State (29 Nov 2026, 13:24 SAST) |
 |---|---|---|
-| libwebp and secp256k1 bigtech benchmark reruns (same style as the merged s2n-bignum / SGP4 / BLAKE3 scripts, and as #615) | Repro | libwebp Tier-4 is running; secp256k1 has not started. One heavy Mac job at a time. |
+| libwebp and secp256k1 bigtech benchmark reruns (same style as the merged s2n-bignum / SGP4 / BLAKE3 scripts, and as #615) | Repro | libwebp reproduced on the M3 on 29 Nov ([docs/verify/libwebp-bigtech/](docs/verify/libwebp-bigtech/)). secp256k1 has not started. |
 | Marketplace listing for the reusable GitHub Action **Ounce-Core ARM64 Check** | Oakley | The Action itself landed in [#628](https://github.com/hffgzktbcc-blip/ounce-core/pull/628). Publishing and the Marketplace Developer Agreement need the owner's OK. Do not touch `action.yml` in other PRs. |
 | v0.13.0 release prep | Release | Checklist drafted; version, date and tag are not decided. Earliest date that fits the published cadence (at most one minor a week, never two releases within 24 hours) is 1 Dec 2026, because v0.12.0 shipped on 24 Nov 2026. Tagging publishes. |
 | Port `ounce-nce` to static Linux ELF (`run-elf`) | Repro | Planned. The crate and the `nce` feature were kept when the Switch runtime was removed (#620). No command constructs the engine until the port lands. |
