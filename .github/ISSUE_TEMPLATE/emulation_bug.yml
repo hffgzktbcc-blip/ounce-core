@@ -5,21 +5,21 @@ body:
   - type: markdown
     attributes:
       value: |
-        **Search open issues first; the workbench may already list this problem.**
+        **Search open issues first.**
 
-        Reporting from the Ounce Core app or workbench fills in what it knows. Nothing is sent until you press **Submit new issue**; check the text first. Please do not attach firmware, keys, game files or any retail content.
+        Please do not attach firmware, keys, game files or any retail content.
   - type: textarea
     id: program
     attributes:
       label: Program and version
-      description: Name, SHA-256 and size are filled in by the app. Add the open-source project, commit or release, and how you built it.
+      description: The open-source project, commit or release, how you built it, and the SHA-256 and size of the ELF if you have them.
     validations:
       required: true
   - type: dropdown
     id: engine
     attributes:
       label: Engine
-      description: Which engine stopped or differed. The app chooses this for you.
+      description: Which engine stopped or differed.
       options:
         - Tier-3 interpreter (default)
         - Tier-4 recompiler (--cpu=tier4)
@@ -53,4 +53,4 @@ body:
     id: environment
     attributes:
       label: Operating system, chip and Ounce Core version
-      description: Filled in by the app. Otherwise your OS, chip, and `git rev-parse HEAD` of your checkout.
+      description: Your OS, chip, and `git rev-parse HEAD` of your checkout (or the release tag).

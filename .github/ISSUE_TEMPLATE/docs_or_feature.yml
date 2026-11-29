@@ -1,0 +1,19 @@
+name: Docs or feature request
+description: A documentation fix, or a change to run-elf, an engine, or the GitHub Action.
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is this?
+      options:
+        - Documentation fix or gap
+        - Feature or enhancement
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What should change?
+      description: The file or command involved, what is wrong or missing today, and what "done" looks like.
+    validations:
+      required: true

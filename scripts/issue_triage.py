@@ -92,7 +92,7 @@ def check_issue_fields(title, body):
         if re.search(r'\b(v\d+\.\d+(\.\d+)?|rev-parse|commit\s+[0-9a-f]{7,40}|[0-9a-f]{7,40}|version\s+\S+)\b', combined, re.I):
             has_version = True
 
-        if re.search(r'\b(ounce-core\s+run-nro|cargo\s+run|cargo\s+test|\./ounce-core)\b', combined, re.I) or '```sh' in body_text or '```shell' in body_text:
+        if re.search(r'\b(ounce-core\s+run-elf|cargo\s+run|cargo\s+test|\./ounce-core)\b', combined, re.I) or '```sh' in body_text or '```shell' in body_text:
             has_command = True
 
         if re.search(r'(\[VM Error\]|exit\s*code|thread\s+crashed|panic|fatal\s+error|differing line|output:)', combined, re.I):
@@ -265,7 +265,7 @@ def format_triage_comment(missing_fields, suggested_labels, duplicates, problem_
         descriptions = {
             'program': '**Program**: The name of the open-source program, binary, or test workload.',
             'version': '**Version**: The commit hash, release tag, or version of the program and Ounce-Core.',
-            'command': '**Command**: The exact command line used to run it (for example, `ounce-core run-nro ...`).',
+            'command': '**Command**: The exact command line used to run it (for example, `ounce-core run-elf ...`).',
             'output': '**Output**: The observed console output, error message, or `[VM Error]` line.',
         }
         for field in missing_fields:
