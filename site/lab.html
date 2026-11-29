@@ -600,7 +600,7 @@
           <div class="font-semibold text-[#f1f6ef]">Supported format guidelines:</div>
           <ul class="list-disc pl-5 space-y-1 text-[11px] text-[#708a7e]">
             <li><strong>AArch64 Linux ELF</strong>: Static, PIE, and dynamically linked musl programs (under <code class="text-[#9ad5ac]">--root</code>) run with <code class="text-[#9ad5ac]">run-elf</code>; the modeled syscall subset is listed in <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/verify/linux-elf/README.md" class="underline">docs/verify/linux-elf/README.md</a>.</li>
-            <li><strong>C / C++ Library test</strong>: Build with <code class="text-[#9ad5ac]">aarch64-linux-gnu-gcc</code> (a static musl build is one easy way).</li>
+            <li><strong>C / C++ Library test</strong>: Build with <code class="text-[#9ad5ac]">aarch64-linux-gnu-gcc -static</code> (or a static musl build).</li>
             <li><strong>Other files</strong>: Hashed and inspected in your browser only; they are not executed.</li>
           </ul>
         </div>
@@ -770,7 +770,7 @@
           diagnosis = `
             <div><strong>Format:</strong> Linux ELF 64-bit (x86_64)</div>
             <div><strong>SHA-256:</strong> ${hashHex}</div>
-            <div><strong>Recommendation:</strong> Recompile as an AArch64 Linux ELF (e.g. <code class="text-[#9ad5ac]">aarch64-linux-gnu-gcc test.c -o test_arm64</code>; a static musl build is one easy way) to verify on Ounce-Core.</div>
+            <div><strong>Recommendation:</strong> Recompile as an AArch64 Linux ELF (e.g. <code class="text-[#9ad5ac]">aarch64-linux-gnu-gcc -static test.c -o test_arm64</code>; a static musl build is one easy way) to verify on Ounce-Core.</div>
           `;
         } else {
           format = `ELF (Machine Type 0x${machine.toString(16)})`;
