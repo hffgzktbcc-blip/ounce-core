@@ -250,3 +250,78 @@ jobs:
           body_path: docs/releases/${{ github.ref_name }}.md
           files: dist/*
           fail_on_unmatched_files: true
+
+  # Slim GHCR image from the Linux release archives already built above.
+  # continue-on-error: a failed push must not fail the GitHub Release.
+  publish-ghcr:
+    name: Publish GHCR image
+    if: github.event_name == 'push'
+    needs: [build-release, publish]
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*-unknown-linux-gnu
+          merge-multiple: true
+          path: dist
+
+      - name: Build and push slim GHCR image
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          test "$GITHUB_REF_NAME" = "v$version"
+
+          mkdir -p work/ctx/binaries/amd64 work/ctx/binaries/arm64
+          tar -xzf dist/ounce-core-linux-x86_64.tar.gz -C work/ctx/binaries/amd64 ounce-core
+          tar -xzf dist/ounce-core-linux-arm64.tar.gz -C work/ctx/binaries/arm64 ounce-core
+          chmod +x work/ctx/binaries/amd64/ounce-core work/ctx/binaries/arm64/ounce-core
+          cp LICENSE work/ctx/LICENSE
+
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+
+          def machine(path):
+              data = Path(path).read_bytes()
+              if data[:4] != b"\x7fELF":
+                  raise SystemExit(f"{path} is not an ELF binary")
+              return struct.unpack_from("<H", data, 18)[0]
+
+          amd = machine("work/ctx/binaries/amd64/ounce-core")
+          arm = machine("work/ctx/binaries/arm64/ounce-core")
+          if amd != 62:
+              raise SystemExit(f"linux-x86_64 archive is ELF machine {amd}, expected 62 (x86-64)")
+          if arm != 183:
+              raise SystemExit(f"linux-arm64 archive is ELF machine {arm}, expected 183 (AArch64)")
+          print("Linux release binaries match amd64 and arm64")
+          PY
+
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --name ounce-ghcr --driver docker-container --use
+          docker buildx inspect --bootstrap
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --push \
+            --provenance=false \
+            --sbom=false \
+            --file docker/Dockerfile \
+            --tag "$IMAGE:$version" \
+            --tag "$IMAGE:latest" \
+            --label "org.opencontainers.image.title=ounce-core" \
+            --label "org.opencontainers.image.description=ARM64 execution and verification lab" \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.version=${version}" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            work/ctx

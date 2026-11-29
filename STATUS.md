@@ -1,17 +1,17 @@
 # Status (live)
 
-Last updated: 29 Nov 2026, 14:35 SAST (Africa/Johannesburg).
-`main` at that time: [`212ae924`](https://github.com/hffgzktbcc-blip/ounce-core/commit/212ae92448263982485f5484dcc83745fa46c03f) (`docs: real crates' test suites (memchr, regex-syntax, bytes) under run-elf`, #646).
+Last updated: 29 Nov 2026, 14:53 SAST (Africa/Johannesburg).
+`main` at that time: [`6b3df581`](https://github.com/hffgzktbcc-blip/ounce-core/commit/6b3df58120ff59cb078ed8bf5a34592be63cd7c8) (`ci(release): publish a slim GHCR image from the Linux release binaries`, #654).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log.
 
 ## In flight
 
-| Work | Owner | State (29 Nov 2026, 14:35 SAST) |
+| Work | Owner | State (29 Nov 2026, 14:53 SAST) |
 |---|---|---|
-| libwebp and secp256k1 bigtech benchmark reruns (same style as the merged s2n-bignum / SGP4 / BLAKE3 scripts, and as #615) | Repro | libwebp reproduced on the M3 on 29 Nov ([docs/verify/libwebp-bigtech/](docs/verify/libwebp-bigtech/)). secp256k1 default O2/Tier-4 run on the M3 finished 29 Nov (logs only; evidence not landed). |
+| libwebp and secp256k1 bigtech benchmark reruns (same style as the merged s2n-bignum / SGP4 / BLAKE3 scripts, and as #615) | Repro | libwebp reproduced on the M3 on 29 Nov ([docs/verify/libwebp-bigtech/](docs/verify/libwebp-bigtech/)). secp256k1 default O2/Tier-4 run on the M3 finished 29 Nov; the rerun script landed in [#652](https://github.com/hffgzktbcc-blip/ounce-core/pull/652) with result fields still marked TODO (evidence not landed). |
 | Marketplace listing for the reusable GitHub Action **Ounce-Core ARM64 Check** | Oakley | The Action itself landed in [#628](https://github.com/hffgzktbcc-blip/ounce-core/pull/628). Publishing and the Marketplace Developer Agreement need the owner's OK. Do not touch `action.yml` in other PRs. |
-| v0.13.0 release prep | Release | The owner set the date for **1 Dec 2026**. The docs readiness PR (CHANGELOG Unreleased cleanup and stale NRO/Mac-app claims) has the owner's OK to land. Tagging, publishing the GitHub Release, and Marketplace listing still need the owner's OK on the day. Tagging publishes. |
+| v0.13.0 release prep | Release | The owner set the date for **1 Dec 2026**. The docs readiness PR landed in [#634](https://github.com/hffgzktbcc-blip/ounce-core/pull/634). Tagging, publishing the GitHub Release, and Marketplace listing still need the owner's OK on the day. Tagging publishes. |
 | Port `ounce-nce` to static Linux ELF (`run-elf`) | Repro | Planned. The crate and the `nce` feature were kept when the Switch runtime was removed (#620). No command constructs the engine until the port lands. |
 
 ## Landed today (do not redo)
@@ -42,6 +42,11 @@ All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs.
 - 14:26 — [#647](https://github.com/hffgzktbcc-blip/ounce-core/pull/647) on-demand heavy differential runs via workflow_dispatch inputs
 - 14:31 — SVE/SVE2 documented as a limit in [docs/LIMITS.md](docs/LIMITS.md); implementation is [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648). [#469](https://github.com/hffgzktbcc-blip/ounce-core/issues/469) stays closed.
 - 14:33 — [#646](https://github.com/hffgzktbcc-blip/ounce-core/pull/646) record real crates' test suites (memchr, regex-syntax, bytes) under `run-elf`
+- 14:40 — [#634](https://github.com/hffgzktbcc-blip/ounce-core/pull/634) clean Unreleased changelog and drop stale NRO/Mac-app claims
+- 14:43 — [#651](https://github.com/hffgzktbcc-blip/ounce-core/pull/651) default handoff agent to maintainer, not the login name
+- 14:46 — [#652](https://github.com/hffgzktbcc-blip/ounce-core/pull/652) secp256k1 rerun script for on-demand GitHub runners
+- 14:50 — [#650](https://github.com/hffgzktbcc-blip/ounce-core/pull/650) clear leftover Switch wording and remove the old NRO demo
+- 14:52 — [#654](https://github.com/hffgzktbcc-blip/ounce-core/pull/654) publish a slim GHCR image from the Linux release binaries
 
 ## Decisions waiting on the owner
 
