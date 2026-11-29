@@ -18,9 +18,8 @@ class RuntimeLicensePackagingTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / 'docs').mkdir()
-        (self.root / 'assets/fonts').mkdir(parents=True)
         for name in ['LICENSE', 'THIRD_PARTY.md', 'THIRD_PARTY_NOTICES.txt',
-                     'Cargo.lock', 'Cargo.toml', 'assets/fonts/DejaVu-LICENSE.txt']:
+                     'Cargo.lock', 'Cargo.toml']:
             (self.root / name).write_text('test input: ' + name)
         review = {'status': 'REVIEWED', 'reviewer': 'test fixture only',
                   'decision_evidence': 'test fixture only', 'open_items': []}

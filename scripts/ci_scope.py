@@ -8,7 +8,7 @@ import subprocess
 def classify(paths):
     runtime = False
     for path in paths:
-        rust = (path.startswith(('src/', 'crates/', '.cargo/', 'assets/fonts/'))
+        rust = (path.startswith(('src/', 'crates/', '.cargo/'))
                 or path in {'Cargo.toml', 'Cargo.lock', 'build.rs', 'rust-toolchain.toml', 'clippy.toml',
                             '.github/workflows/ci.yml', 'scripts/ci_scope.py'}
                 or path.endswith('.rs'))

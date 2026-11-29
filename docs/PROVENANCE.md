@@ -22,7 +22,7 @@ All eleven committed NROs have registered binary and build-input identities and 
 
 `scripts/check_fixture_provenance.py` validates fixture identity against `tests/fixtures/provenance.json` in CI, rejecting unregistered NROs and requiring review evidence for changes.
 
-The RomFS asset identity and all tracked fixture inputs are in the register. Outside RomFS programs and containers under `docs/reproduce/` have separate pinned-source review packets; they are not repository fixtures.
+The RomFS asset identity and all tracked fixture inputs are in the register. Separate pinned-source review packets that used to live under `docs/reproduce/` were removed with the Switch corpus; they are not repository fixtures.
 
 ## External corpus programs (built in CI)
 
@@ -106,8 +106,8 @@ Ported MIT code adheres to the sources policy in [CLEAN_ROOM.md](CLEAN_ROOM.md).
 ## Notice packaging and release controls
 
 - **Dependencies:** 169 dependency notices are tracked and hash-bound.
-- **DejaVu font:** Full notice bundled in release packaging (`assets/fonts/DejaVu-LICENSE.txt`).
+- **DejaVu font:** Removed from the tree and from release packaging after the Mac app was deleted (#625); it was unused. Historical published archives may still include it.
 - **Toolchain notices:** Captured from the active build toolchain by `scripts/collect_toolchain_notices.py`.
 - **Linux shared libraries:** Package copyright notices captured by `scripts/collect_native_notices.py`.
 - **Review gate:** `scripts/package_release.py` enforces reviewer sign-off in `docs/RELEASE_NOTICE_REVIEW.json`.
-- **Specialist items:** The macOS build links `objc2` bindings derived from Apple SDKs. The terms and notices require specialist review before prebuilt macOS applications are attached to releases; the macOS app currently builds from source.
+- **Specialist items:** The macOS build links `objc2` bindings derived from Apple SDKs. The terms and notices require specialist review before any prebuilt macOS application is attached to a release. The native Mac app itself was removed in #625.

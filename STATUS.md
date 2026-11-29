@@ -1,15 +1,14 @@
 # Status (live)
 
-Last updated: 29 Nov 2026, 12:34 SAST (Africa/Johannesburg).
-`main` at that time: [`6124d860`](https://github.com/hffgzktbcc-blip/ounce-core/commit/6124d860814f794be0d35e4f0d510f4ef91ab8f8) (`ci: add a reusable GitHub Action`, #628).
+Last updated: 29 Nov 2026, 12:40 SAST (Africa/Johannesburg).
+`main` at that time: [`4b33ee8f`](https://github.com/hffgzktbcc-blip/ounce-core/commit/4b33ee8fbadc9825b875d55ad561623938050a1b) (`docs: trim the README and stop daily facts going stale`, #629).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log.
 
 ## In flight
 
-| Work | Owner | State (29 Nov 2026, 12:34 SAST) |
+| Work | Owner | State (29 Nov 2026, 12:40 SAST) |
 |---|---|---|
-| README and live-docs trim (short front door; STATUS.md is the only daily page) | Oakley | In review after this page was refreshed. Depends on #627 already being on `main`. |
 | libwebp and secp256k1 bigtech benchmark reruns (same style as the merged s2n-bignum / SGP4 / BLAKE3 scripts, and as #615) | Repro | libwebp Tier-4 is running; secp256k1 has not started. One heavy Mac job at a time. |
 | Marketplace listing for the reusable GitHub Action **Ounce-Core ARM64 Check** | Oakley | The Action itself landed in [#628](https://github.com/hffgzktbcc-blip/ounce-core/pull/628). Publishing and the Marketplace Developer Agreement need the owner's OK. Do not touch `action.yml` in other PRs. |
 | v0.13.0 release prep | Release | Checklist drafted; version, date and tag are not decided. Earliest date that fits the published cadence (at most one minor a week, never two releases within 24 hours) is 1 Dec 2026, because v0.12.0 shipped on 24 Nov 2026. Tagging publishes. |
@@ -33,6 +32,7 @@ All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs.
 - 12:12 — [#626](https://github.com/hffgzktbcc-blip/ounce-core/pull/626) workbench (`ounce-core ui`) offers Linux ARM64 programs only
 - 12:16 — [#615](https://github.com/hffgzktbcc-blip/ounce-core/pull/615) simdjson bigtech rerun script, pins, oracle outputs and a real run log
 - 12:23 — [#628](https://github.com/hffgzktbcc-blip/ounce-core/pull/628) reusable GitHub Action (`action.yml`) and a self-test workflow
+- 12:38 — [#629](https://github.com/hffgzktbcc-blip/ounce-core/pull/629) README and live-docs trim; STATUS.md is the only daily page
 
 ## Decisions waiting on the owner
 
