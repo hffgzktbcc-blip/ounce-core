@@ -1,17 +1,29 @@
 # Status (live)
 
-Last updated: 29 Nov 2026, 14:53 SAST (Africa/Johannesburg).
-`main` at that time: [`6b3df581`](https://github.com/hffgzktbcc-blip/ounce-core/commit/6b3df58120ff59cb078ed8bf5a34592be63cd7c8) (`ci(release): publish a slim GHCR image from the Linux release binaries`, #654).
+Last updated: 29 Nov 2026, 18:00 SAST (Africa/Johannesburg).
+`main` at that time: [`bd9c22a1`](https://github.com/hffgzktbcc-blip/ounce-core/commit/bd9c22a1d1005135a57d15fc7abce751b1e1d872) (`chore(release): prepare v0.13.0`, #668).
 
-This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log.
+This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Agents work through **Next up** with the operating loop in [AGENTS.md](AGENTS.md).
+
+## Next up
+
+Take the top unclaimed item. Put your agent name and the time after it when you start. Remove it (and add it to Landed today) when its PR merges. Items marked **owner** wait for the owner, so skip them.
+
+1. v0.13.0 differential rerun on GitHub `linux-arm`: dispatch each harness of the 51-harness Linux ARM64 ELF matrix from current `main`, then record the results in one docs-only PR titled `verify: v0.13.0 differential rerun on GitHub linux-arm (2026-11-29)`. Repro reviews and merges it. *Claude, 29 Nov 18:00.* The six bigtech suite runs dispatched earlier from `2524676` (blake3 46280259713, libwebp 46280266575, s2n-bignum 46280273249, secp256k1 46280279665, sgp4 46280285992, simdjson 46280292537) are extra evidence and not part of that PR.
+2. **owner, 1 Dec:** push the `v0.13.0` tag. `release.yml` then publishes the GitHub Release and the GHCR image.
+3. After the tag: check that the release run passed and that the release has all four archives, `SHA256SUMS` and the SBOMs. Make the GHCR package public (**owner**). Then point the [docs/ACTION.md](docs/ACTION.md) examples at `@v0.13.0` and `version: v0.13.0` instead of `@main` and `v0.12.0` (the README snippet is already pinned by #668), and retarget the [docs/LIMITS.md](docs/LIMITS.md) stamp to the release commit if it differs from `2524676`.
+4. **owner:** list the Action on the GitHub Marketplace (needs the Developer Agreement and 2FA).
+5. **owner:** review and merge the outside contributors' PRs [#665](https://github.com/hffgzktbcc-blip/ounce-core/pull/665) (CONTRIBUTING refresh, approved) and [#667](https://github.com/hffgzktbcc-blip/ounce-core/pull/667) (`run-elf` docs).
+6. Port `ounce-nce` to static Linux ELF (`run-elf`). *Repro.*
+7. SVE and SVE2 support ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)). It is recorded as a limit in LIMITS.md today.
 
 ## In flight
 
-| Work | Owner | State (29 Nov 2026, 14:53 SAST) |
+| Work | Owner | State (29 Nov 2026, 18:00 SAST) |
 |---|---|---|
-| libwebp and secp256k1 bigtech benchmark reruns (same style as the merged s2n-bignum / SGP4 / BLAKE3 scripts, and as #615) | Repro | libwebp reproduced on the M3 on 29 Nov ([docs/verify/libwebp-bigtech/](docs/verify/libwebp-bigtech/)). secp256k1 default O2/Tier-4 run on the M3 finished 29 Nov; the rerun script landed in [#652](https://github.com/hffgzktbcc-blip/ounce-core/pull/652) with result fields still marked TODO (evidence not landed). |
-| Marketplace listing for the reusable GitHub Action **Ounce-Core ARM64 Check** | Oakley | The Action itself landed in [#628](https://github.com/hffgzktbcc-blip/ounce-core/pull/628). Publishing and the Marketplace Developer Agreement need the owner's OK. Do not touch `action.yml` in other PRs. |
-| v0.13.0 release prep | Release | The owner set the date for **1 Dec 2026**. The docs readiness PR landed in [#634](https://github.com/hffgzktbcc-blip/ounce-core/pull/634). Tagging, publishing the GitHub Release, and Marketplace listing still need the owner's OK on the day. Tagging publishes. |
+| libwebp and secp256k1 bigtech benchmark reruns | Repro | Done: libwebp [#633](https://github.com/hffgzktbcc-blip/ounce-core/pull/633), secp256k1 O2/Tier-4 119/119 [#656](https://github.com/hffgzktbcc-blip/ounce-core/pull/656). The interpreter, Tier-3 and `-O3` were not run for secp256k1. |
+| Marketplace listing for the reusable GitHub Action **Ounce-Core ARM64 Check** | Oakley | The Action itself landed in [#628](https://github.com/hffgzktbcc-blip/ounce-core/pull/628). Publishing and the Marketplace Developer Agreement need the owner's OK. #668 shortened its `description` for the Marketplace's limit. |
+| v0.13.0 release prep | Release | The owner set the date for **1 Dec 2026**. The prep PR [#668](https://github.com/hffgzktbcc-blip/ounce-core/pull/668) merged with the version bump, release notes and changelog. A `release.yml` dry run (workflow_dispatch, no tag, nothing published) on a throwaway branch caught stale notice-review hashes, which #668 fixed. Tagging publishes and needs the owner's OK on the day. |
 | Port `ounce-nce` to static Linux ELF (`run-elf`) | Repro | Planned. The crate and the `nce` feature were kept when the Switch runtime was removed (#620). No command constructs the engine until the port lands. |
 
 ## Landed today (do not redo)
@@ -47,10 +59,16 @@ All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs.
 - 14:46 — [#652](https://github.com/hffgzktbcc-blip/ounce-core/pull/652) secp256k1 rerun script for on-demand GitHub runners
 - 14:50 — [#650](https://github.com/hffgzktbcc-blip/ounce-core/pull/650) clear leftover Switch wording and remove the old NRO demo
 - 14:52 — [#654](https://github.com/hffgzktbcc-blip/ounce-core/pull/654) publish a slim GHCR image from the Linux release binaries
+- 14:56 — [#655](https://github.com/hffgzktbcc-blip/ounce-core/pull/655) fill Unreleased gaps after #634 and restamp LIMITS.md
+- 15:05 — [#653](https://github.com/hffgzktbcc-blip/ounce-core/pull/653) dispatch the real-crate suites (`crates`, `crate-<name>`) on the differential workflow
+- 15:13 — [#656](https://github.com/hffgzktbcc-blip/ounce-core/pull/656) secp256k1 M3 results (O2 Tier-4, 119/119)
+- 15:35 — [#664](https://github.com/hffgzktbcc-blip/ounce-core/pull/664) remove the last Switch-era leftovers
+- 16:48 — [#666](https://github.com/hffgzktbcc-blip/ounce-core/pull/666) real-crate suites on a native AArch64 runner (1,433 tests, run 46267384156)
+- 18:00 — [#668](https://github.com/hffgzktbcc-blip/ounce-core/pull/668) v0.13.0 prep: version 0.13.0, changelog, release notes, README CI snippet, `action.yml` description, LIMITS restamp
 
 ## Decisions waiting on the owner
 
-- **v0.13.0 tagging and publishing**, and the open questions in the draft release notes (whether #575 and #565 are listed as breaking; whether M3 numbers for #591 may be quoted without a committed evidence file; whether the notes should quote 919 default-feature tests, 954 `native-jit` tests, or both). The date is 1 Dec 2026. Tagging and publishing need a separate OK on the day.
+- **v0.13.0 tagging and publishing**, and the open questions about the release notes, which [#668](https://github.com/hffgzktbcc-blip/ounce-core/pull/668) left alone (whether #575 and #565 are listed as breaking; whether M3 numbers for #591 may be quoted without a committed evidence file; whether the notes should quote 919 default-feature tests, 954 `native-jit` tests, or both). The date is 1 Dec 2026. Tagging and publishing need a separate OK on the day.
 - **GitHub Marketplace** name and acceptance of the Marketplace Developer Agreement (needed before the Action can be listed). 2FA is required to publish.
 - **Native mode on macOS** for `ounce-nce` once it can run Linux ELF (Linux ARM64-only vs also macOS, which needs a PIE/low-address plan). The native Mac app itself was removed in #625; that decision is closed.
 - **Community growth scoreboard** — there is no issue #534 in this repository. The scoreboard lives on [#357](https://github.com/hffgzktbcc-blip/ounce-core/issues/357), which was closed as `not_planned` on 22 Nov 2026. Weeks after 17 Nov were never filled. Decide whether to resume it.

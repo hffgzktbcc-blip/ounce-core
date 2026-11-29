@@ -1,8 +1,19 @@
 # Working on ounce-core
 
-## Current direction and decisions (29 Nov 2026)
+## Operating loop (every agent, every session)
 
-Start by reading [STATUS.md](STATUS.md) for what is in flight, and update it when you finish work.
+Run this loop without waiting to be asked. Only stop for an owner-gated action (below).
+
+1. Read **Next up** in [STATUS.md](STATUS.md) and the open PRs.
+2. Take the top item that nobody has claimed. Claim it in STATUS.md (your agent name and the time) or with `scripts/handoff.sh claim <task>`. Run `scripts/done.sh <keyword>` first so you do not redo shipped work.
+3. Do it on a topic branch in one small PR. Use the guides in [`.claude/skills/`](.claude/skills/): `architecture`, `verify`, `pr-rules`, `release` and `triage`.
+4. Merge your own PR when CI is green on its head commit (squash, with the head SHA pinned). Never merge with red or pending checks.
+5. Update STATUS.md: remove the item from Next up, and add it to Landed today with the PR link.
+6. Go back to step 1.
+
+When Next up is empty, find work in this order: red CI on `main`, a failing differential target, then stale or wrong docs. Fix the cause in a small PR and add a line to Next up for anything you cannot finish.
+
+## Current direction and decisions (29 Nov 2026)
 
 ounce-core is a safe-Rust ARM64 execution and verification tool. The **v1.0 goal** is a zero-config, deterministic ARM64 test runner for `cargo test` and CI, shipped as a GitHub Action named **Ounce-Core ARM64 Check**. It is not a console-emulator product.
 
@@ -11,11 +22,22 @@ ounce-core is a safe-Rust ARM64 execution and verification tool. The **v1.0 goal
 - **Later, not the v1.0 headline:** a safe-Rust Unicorn replacement on crates.io, once [#481](https://github.com/hffgzktbcc-blip/ounce-core/issues/481) and [#483](https://github.com/hffgzktbcc-blip/ounce-core/issues/483) close. Native JIT block linking is a later speed improvement.
 - **Do not build** a hosted hardware-checking API or an MCP server. Stay on the command-line tool, the Action, and saved conformance traces.
 
-### Owner gates
+### Owner-gated actions (agents never do these)
 
-These need the owner's explicit OK: git tags and releases, closing issues, posts outside GitHub, and GitHub Marketplace publishing.
+- Git tags and GitHub releases (pushing a tag publishes).
+- GitHub Marketplace listing, crates.io publishing, and GHCR package visibility.
+- Merging outside contributors' PRs. Agents may review them.
+- Closing issues.
+- Posts outside GitHub.
 
-Standing OK: agent PRs and Oakley's own PRs may be squash-merged when CI is green, with `gh pr merge N --squash --delete-branch --match-head-commit SHA`.
+Prepare these and record them under "Decisions waiting on the owner" in STATUS.md, then carry on with other work. Standing OK: agent PRs and Oakley's own PRs may be squash-merged when CI is green, with `gh pr merge N --squash --delete-branch --match-head-commit SHA`. Where `gh` porcelain is blocked, use `gh api -X PUT repos/hffgzktbcc-blip/ounce-core/pulls/N/merge -f merge_method=squash -f sha=SHA`.
+
+### Hard rules
+
+- Lean diffs: one purpose per PR, and no new workflows, scripts, top-level docs or trackers unless asked (see Anti-Bloat Rules below).
+- Never touch good-first issues (label `good first issue`). They are for outside contributors, so agents do not open PRs for them.
+- Post on GitHub only as `hffgzktbcc-blip`. Never write anyone's real name.
+- Never fabricate results. Say which reference a result was compared with.
 
 [#211](https://github.com/hffgzktbcc-blip/ounce-core/issues/211) and [#212](https://github.com/hffgzktbcc-blip/ounce-core/issues/212) were closed as `not_planned` on 17 Nov 2026. Do not reopen them or take work from them unless the owner says otherwise.
 

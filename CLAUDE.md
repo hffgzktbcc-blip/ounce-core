@@ -1,6 +1,6 @@
 @AGENTS.md
 
-Also read [STATUS.md](STATUS.md) for what is in flight, and update it when you finish work.
+Follow the operating loop at the top of AGENTS.md: start from STATUS.md **Next up**, and update it when you finish work. Task guides live in `.claude/skills/` (architecture, verify, pr-rules, release, triage).
 
 ## Agent skills
 
