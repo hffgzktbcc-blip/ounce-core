@@ -27,16 +27,16 @@ paths, hostnames and usernames from logs.
 ### What I ran
 - Ounce-Core commit (`git rev-parse HEAD`):
 - Rust version (`rustc --version`):
-- devkitA64 version (only if you used `--nro`):
-- Exact commands, in order (include `--nro` or `--nro-dir` if you tested guest engines):
+- C compiler versions (for example `python3 -m ziglang version`):
+- Exact commands, in order:
 
 ```sh
 # paste commands here
 ```
 
 ### Result
-- Did an actual NRO run on guest engines? yes / no / blocked:
-- Per-engine statuses (`tier3`, `tier4`, `native`); include every skipped check:
+- Did the ELF run on the guest engines? yes / no / blocked:
+- Per-engine statuses (`interpreter`, `tier3`, `tier4`, `qemu`); include every skipped check:
 - Expected end line (from REPRODUCE.md):
 - What I observed:
 - First mismatch (harness, engine, first differing line), if any:

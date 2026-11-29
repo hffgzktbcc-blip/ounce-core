@@ -31,11 +31,10 @@ prints `scripts/next.sh`). Python 3.9+ for tools; Rust edition 2024 (cargo >= 1.
 2. **Pushing again cancels CI.** Each branch keeps only its newest CI run. Failures on an older
    commit after a new push (including `Artifact not found: corpus-nros` and a red `Test (...)`
    gate whose jobs all say `cancelled`) are not real. Read the check list for the head commit.
-3. **Where the CLI lives.** `src/main.rs` is now only `main()` and the command dispatch (about
-   240 lines). Command code is in `src/cli/`: `usage.rs` (banner/help/specs), `vm.rs` (VM setup,
-   `StageGate`, `run_vm_internal`), `demos.rs` (built-in test suite and demos), `run.rs`
-   (`run`, `run-nro`, directory packages, NRO helpers). Add new commands in `src/cli/` or their own
-   module, not in `main.rs`, so parallel PRs do not collide. Each module starts with `use crate::*;`.
+3. **Where the CLI lives.** `src/main.rs` is only `main()`; the command dispatch is in `src/lib.rs`. Help and
+   usage text is in `src/cli/usage.rs`; `run-elf` is in `src/linux/`, `diverge`, `census`, `lab` and the trace
+   tools have their own modules in `src/`. Add new commands in their own module, not in `main.rs` or the
+   dispatch, so parallel PRs do not collide. Each module starts with `use crate::*;`.
 4. **Branch names.** Use the prefix in the table above. Other prefixes already in use are
    `feat/`, `fix/`, `docs/`, `cursor/`; the claim is the task ID in the name or `handoff.sh claim`.
 5. **Do not take work from `docs/history/`.** Handoffs and old plans there are records; the live
@@ -50,7 +49,7 @@ prints `scripts/next.sh`). Python 3.9+ for tools; Rust edition 2024 (cargo >= 1.
    and `docs/releases/` must agree) and `python3 scripts/check_links.py` (no broken relative Markdown links) run as
    tests. When you cut a release or move a doc, run them first.
 8. **Warnings and formatting fail CI.** The `lint` job runs `cargo fmt --all --check` (config in `rustfmt.toml`) and
-   clippy with `-D warnings` on default, `native-jit,nce` and `gpu-present` features, on a pinned toolchain (see
+   clippy with `-D warnings` on default and `native-jit,nce` features, on a pinned toolchain (see
    `.github/workflows/ci.yml`); `scripts/gate.sh --check runtime` runs the default-feature clippy pass locally. Run
    `cargo fmt --all` before committing. The one-off reformat of the whole tree is listed in `.git-blame-ignore-revs`; run
    `git config blame.ignoreRevsFile .git-blame-ignore-revs` once so `git blame` skips it. A branch started before that

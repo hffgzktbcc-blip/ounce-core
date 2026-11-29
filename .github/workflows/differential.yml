@@ -80,11 +80,6 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev
       - name: Install portable C compiler
         run: python3 -m pip install ziglang==0.17.1
       - name: Build runtime with actual Tier-4 support
@@ -221,7 +216,7 @@ jobs:
       - name: Install Linux ARM64 build and verification dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc libasound2-dev libudev-dev qemu-user
+          sudo apt-get install -y gcc qemu-user
       - name: Install portable C compiler
         run: python3 -m pip install ziglang==0.17.1
       - name: Build ounce-core

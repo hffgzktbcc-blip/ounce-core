@@ -46,7 +46,7 @@ body:
     id: repro
     attributes:
       label: Exact command
-      description: The `ounce-core run-elf ...` or `run-nro ...` line that reproduces it.
+      description: The `ounce-core run-elf ...` line that reproduces it.
       render: shell
     validations:
       required: true

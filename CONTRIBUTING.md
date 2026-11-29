@@ -2,7 +2,7 @@
 
 **Understand why programs fail. Prove when they work.**
 
-Ounce-Core is an experimental ARM64 execution and verification lab written in Rust. We compare selected open-source programs across execution engines and real-hardware references. Nintendo Switch knowledge is not required for beginner contributions.
+Ounce-Core is an experimental ARM64 execution and verification lab written in Rust. We compare selected open-source programs across execution engines and real-hardware references.
 
 ## Find a first task
 
@@ -77,7 +77,7 @@ pass/fail counts in the job summary and a 30-day `paper-checks-logs` artifact.
 qualification remains separate. See the workflow files for exact triggers.
 Rust changes must build without warnings: the `lint` job runs
 `cargo clippy --locked --workspace --all-targets -- -D warnings` (also with
-`--features native-jit,nce` and `--features gpu-present`) on a pinned toolchain, and the
+`--features native-jit,nce`) on a pinned toolchain, and the
 `msrv` job builds default features with Rust 1.89. Fix a lint rather than silencing it;
 when a lint is wrong for a site, use a scoped `#[allow(clippy::...)]` with a one-line reason.
 README prose edits stay cheap; changing certified headline/badge values requires
