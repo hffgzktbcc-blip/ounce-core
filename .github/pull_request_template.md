@@ -7,7 +7,7 @@
 <!-- If not needed instead put one complete line: Docs: none — internal-only change because ... -->
 
 ## How tested
-<!-- Exact commands run and observed output. -->
+<!-- Exact commands run and observed output. Pull request CI is a Linux smoke slice (ubuntu-latest, plus ubuntu-24.04-arm for Tier-4 and native execution); macOS ARM64 and Windows are not run on pull requests. If you have hardware that CI does not cover for this change, please run the check and paste the output. -->
 
 ## AI assistance
 <!-- Tool/model used and what it did, or "None". -->
