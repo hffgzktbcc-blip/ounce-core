@@ -609,7 +609,7 @@ fn diverge_elf(options: &Options, exe: &Path) -> Result<i32, String> {
 
     if report.mismatched == 0 {
         println!(
-            "\nNo disagreement in what was checked ({} comparison{}, 0 disagreed). ELF mode compares exit codes, stdout/stderr, and stop diagnoses under --deterministic; per-instruction hardware replay is NRO-only.",
+            "\nNo disagreement in what was checked ({} comparison{}, 0 disagreed). ELF mode compares exit codes, stdout/stderr, and stop diagnoses under --deterministic; it does not replay single instructions on hardware.",
             report.checked,
             if report.checked == 1 { "" } else { "s" },
         );

@@ -1,4 +1,4 @@
-//! Decoder census: walks the executable segment of NRO / AArch64 ELF files as 32-bit words,
+//! Decoder census: walks the executable segments of AArch64 ELF files as 32-bit words,
 //! runs `cpu::decoder::decode`, and ranks the words that decode to `Instruction::Unimplemented`
 //! by encoding class.
 //!
@@ -81,16 +81,9 @@ fn words_of(bytes: &[u8]) -> Vec<u32> {
         .collect()
 }
 
-/// Extracts the executable words of an NRO (text segment) or a 64-bit little-endian AArch64 ELF
-/// (all PF_X PT_LOAD segments). Returns Err with a reason for anything else.
+/// Extracts the executable words of a 64-bit little-endian AArch64 ELF (all PF_X PT_LOAD
+/// segments). Returns Err with a reason for anything else.
 pub fn extract_text_words(bytes: &[u8]) -> Result<Vec<u32>, String> {
-    if bytes.len() >= 0x14 && &bytes[0x10..0x14] == b"NRO0" {
-        let off = rd_u32(bytes, 0x20).ok_or("short NRO")? as usize;
-        let size = rd_u32(bytes, 0x24).ok_or("short NRO")? as usize;
-        let end = off.checked_add(size).ok_or("bad text range")?;
-        let text = bytes.get(off..end).ok_or("text segment outside file")?;
-        return Ok(words_of(text));
-    }
     if bytes.len() >= 0x40 && &bytes[0..4] == b"\x7fELF" {
         if bytes[4] != 2 || bytes[5] != 1 {
             return Err("not a 64-bit little-endian ELF".into());
@@ -120,15 +113,15 @@ pub fn extract_text_words(bytes: &[u8]) -> Result<Vec<u32>, String> {
         }
         return Ok(out);
     }
-    Err("neither NRO0 nor AArch64 ELF".into())
+    Err("not an AArch64 ELF".into())
 }
 
 fn is_candidate(p: &Path) -> bool {
-    matches!(p.extension().and_then(|e| e.to_str()), Some("nro") | Some("elf"))
+    matches!(p.extension().and_then(|e| e.to_str()), Some("elf"))
 }
 
 /// Expands files and directories (recursively) into a sorted list of files. Files named
-/// explicitly are always kept; files found inside directories must be .nro or .elf.
+/// explicitly are always kept; files found inside directories must be .elf.
 pub fn collect_files(inputs: &[String]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack: Vec<PathBuf> = inputs.iter().map(PathBuf::from).collect();
@@ -274,13 +267,11 @@ mod tests {
     }
 
     #[test]
-    fn extracts_nro_text() {
-        let mut f = vec![0u8; 0x88];
-        f[0x10..0x14].copy_from_slice(b"NRO0");
-        f[0x20..0x24].copy_from_slice(&0x80u32.to_le_bytes());
-        f[0x24..0x28].copy_from_slice(&8u32.to_le_bytes());
-        f[0x80..0x84].copy_from_slice(&0xD503_201Fu32.to_le_bytes());
-        assert_eq!(extract_text_words(&f).unwrap(), vec![0xD503_201F, 0]);
+    fn only_aarch64_elf_files_are_read() {
+        let mut nro = vec![0u8; 0x88];
+        nro[0x10..0x14].copy_from_slice(b"NRO0");
+        assert_eq!(extract_text_words(&nro).unwrap_err(), "not an AArch64 ELF");
         assert!(extract_text_words(b"garbage").is_err());
+        assert!(!is_candidate(Path::new("prog.nro")) && is_candidate(Path::new("prog.elf")));
     }
 }
