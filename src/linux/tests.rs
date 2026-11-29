@@ -2579,6 +2579,40 @@ fn short_real_nanosleep_waits_and_counts_toward_the_limit() {
 }
 
 #[test]
+fn madvise_is_a_documented_noop() {
+    use super::syscalls::{EINVAL, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    // syscall 233 is madvise on AArch64; the literal keeps this test compiling on a base without SYS_MADVISE
+    const SYS_MADVISE: u64 = 233;
+    const MADV_DONTNEED: u64 = 4;
+    let mut proc = Process::new_deterministic(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    mem.write_u64(0x1000, 0xDEAD_BEEF).unwrap();
+    let mut out = Capture::default();
+    // "don't need these pages" is accepted and ignored: the call returns 0 and the contents survive
+    assert_eq!(
+        proc.dispatch(
+            SYS_MADVISE,
+            [0x1000, 0x1000, MADV_DONTNEED, 0, 0, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u64(0x1000).unwrap(), 0xDEAD_BEEF);
+    // an unaligned address, or a length that overflows the address, is EINVAL
+    assert_eq!(
+        proc.dispatch(SYS_MADVISE, [0x1001, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_MADVISE, [0x1000, u64::MAX - 0x800, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+}
+
+#[test]
 fn nanosleep_moves_the_deterministic_clock_instead_of_waiting() {
     use super::syscalls::{EINVAL, Outcome, Process, SYS_CLOCK_NANOSLEEP, SYS_NANOSLEEP};
     use crate::mmu::{Memory, Permission};
