@@ -46,7 +46,7 @@ pub struct RunReport {
     pub audio_frames_mixed: u64,
     /// `fnv1a64:<16 hex digits>` over that audio, or `None` when none was mixed.
     pub audio_hash: Option<String>,
-    /// Status the guest passed to `exit`/`exit_group` (low 8 bits). `run-elf` only: homebrew has no exit status.
+    /// Status the guest passed to `exit`/`exit_group` (low 8 bits), or `None` when the run stopped without exiting.
     pub guest_exit_status: Option<i32>,
     pub message: Option<String>,
 }
