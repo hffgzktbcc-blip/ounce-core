@@ -131,6 +131,9 @@ enum InodeKind {
 
 /// The largest host file `--root` reads into the guest.
 const MAX_HOST_FILE: u64 = 256 << 20;
+/// Host-file bytes `--root` may hold in memory at once, over every open host file. Each open reads its file
+/// in full, so without a total, opening one large file again and again would grow host memory without bound.
+pub const MAX_HOST_FILES_TOTAL: u64 = 1 << 30;
 
 /// What `statfs` reports a guest file to be on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,6 +263,8 @@ pub struct Process {
     descs: BTreeMap<u64, OpenFile>,
     next_desc: u64,
     inodes: std::collections::BTreeMap<u64, Inode>,
+    /// `MAX_HOST_FILES_TOTAL`, lowered by unit tests so they need not hold a gigabyte.
+    host_files_limit: u64,
     dentries: std::collections::BTreeMap<String, u64>,
     next_ino: u64,
     rng: u64,
@@ -371,6 +376,7 @@ impl Process {
             descs: std_files,
             next_desc: 3,
             inodes,
+            host_files_limit: MAX_HOST_FILES_TOTAL,
             dentries,
             next_ino: 10,
             rng: RNG_SEED,
@@ -447,6 +453,22 @@ impl Process {
     }
 
     /// A new open file description for `file`, on the lowest free descriptor from `min_fd`.
+    #[cfg(test)]
+    pub fn set_host_files_limit(&mut self, bytes: u64) {
+        self.host_files_limit = bytes;
+    }
+
+    /// Bytes held by open `--root` host files (each is freed with its last descriptor).
+    fn host_file_bytes(&self) -> u64 {
+        self.inodes
+            .values()
+            .map(|i| match &i.kind {
+                InodeKind::HostFile(d) => d.len() as u64,
+                _ => 0,
+            })
+            .sum()
+    }
+
     fn alloc_fd(&mut self, file: OpenFile, cloexec: bool, min_fd: u32) -> Result<u32, i64> {
         let desc = self.next_desc;
         self.next_desc += 1;
@@ -651,7 +673,13 @@ impl Process {
             if meta.len() > MAX_HOST_FILE {
                 return -EFBIG;
             }
+            if self.host_file_bytes().saturating_add(meta.len()) > self.host_files_limit {
+                return -ENOMEM;
+            }
             let Ok(data) = std::fs::read(&real) else { return -EACCES };
+            if self.host_file_bytes().saturating_add(data.len() as u64) > self.host_files_limit {
+                return -ENOMEM; // the file grew between the size check and the read
+            }
             (InodeKind::HostFile(data), 0o100444)
         };
         let ino = self.next_ino;
@@ -2610,10 +2638,17 @@ fn lookup_in_root(root: &std::path::Path, norm: &str, follow_last: bool) -> Resu
     Ok(host(&done))
 }
 
-/// Reads guest path `path` from under the host directory `root`, with the `--root` sandbox rules.
+/// Reads guest path `path` from under the host directory `root`, with the `--root` sandbox rules and the same
+/// 256 MiB size limit as a guest `open`.
 pub fn read_under_root(root: &std::path::Path, path: &str) -> std::io::Result<Vec<u8>> {
     let not_found = || std::io::Error::new(std::io::ErrorKind::NotFound, format!("{path} is not under the root"));
     let real = lookup_in_root(&root.canonicalize()?, &normalize_path(path), true).map_err(|_| not_found())?;
+    if std::fs::metadata(&real)?.len() > MAX_HOST_FILE {
+        return Err(std::io::Error::other(format!(
+            "{path} is larger than {} MiB",
+            MAX_HOST_FILE >> 20
+        )));
+    }
     std::fs::read(real)
 }
 
