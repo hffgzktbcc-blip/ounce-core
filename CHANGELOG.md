@@ -2,7 +2,7 @@
 
 Notable changes to ounce-core. Evidence for each release lives under `docs/releases/`.
 
-## Unreleased
+## 0.13.0 — 2026-12-01
 
 - Docs: [docs/REAL_CRATES.md](docs/REAL_CRATES.md) records the five real-crate suites on GitHub's `ubuntu-24.04-arm` runner ([run 46267384156](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/46267384156)): 1,433 tests in 18 binaries match native AArch64 hardware, including memchr's NEON tests.
 - Changed: removed the unused Switch architecture diagram (`assets/architecture.svg`); `verify_differential.py --nro` now stops with a pointer to `verify_linux_elf.py` instead of calling the removed `run-nro`; fixed stale Mac app, NRO and `--present` wording in comments and docstrings.
