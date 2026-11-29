@@ -18,10 +18,6 @@ jobs:
         with:
           toolchain: stable
           components: llvm-tools-preview
-      - name: Linux native dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev
       - uses: taiki-e/install-action@c2e5d2ce8920c881761c4cabb41434daa1f95687 # cargo-llvm-cov
       - name: Generate coverage from workspace tests
         run: cargo llvm-cov --workspace --locked --lcov --output-path coverage.lcov

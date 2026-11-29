@@ -1,5 +1,7 @@
 # Capability scope
 
+> **Superseded in part (2026-11-29).** The Switch homebrew runtime was removed (#620, #621, #622). Ounce-Core now runs Linux ARM64 ELF programs only: the `.nro`/`.nso` loaders, loose `exefs/` + `romfs/` directories, NPDM, RomFS, the kernel and service models, and the files this record lists under `src/loader`, `src/kernel`, `src/fs`, `src/ui`, `src/cli/demos.rs` and `tests/fixtures/nro` no longer exist. The guardrail below still applies. The rest is kept as the dated record of the 2026-11-11 decision.
+
 Owner decision (2026-11-11): ounce-core is a homebrew and ARM64 execution, diagnosis and
 verification platform. The current tree does not contain key handling, encrypted-container
 support, firmware or system-title loading, or retail-console framing. This is a cleanup of the

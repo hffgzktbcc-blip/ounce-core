@@ -1,5 +1,7 @@
 # Native Mac app (local preview)
 
+> **Not maintained (2026-11-29).** This app was built around Switch homebrew. It launches `.nro` files through `run-nro`, which was removed with the Switch runtime, and it is built with the removed `gpu-present` feature, so it does not work as described below. Whether it is reduced to Linux programs or removed is still open. CI no longer builds it.
+
 A small AppKit front end (`tools/macos-launcher/`) around the command-line runtime. The runtime stays a
 separate child process (`Ounce Runtime.app/Contents/MacOS/ounce-core`); the app never links the core, so
 `#![forbid(unsafe_code)]` is untouched. The only `unsafe` in a build with the app's features is in the existing

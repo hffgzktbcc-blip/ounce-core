@@ -1,5 +1,7 @@
 # Workbench page: flow, options and app hooks
 
+> **Switch homebrew removed (2026-11-29).** The server (`src/lab.rs`) now accepts only static AArch64 Linux ELFs and runs them with `run-elf`. The `.nro` paths this page describes (the drop-zone wording, `run-nro` repro lines, the NRO kind) are still in `assets/lab/` but no longer work; they will be removed from the page in a later change.
+
 The workbench is the page `ounce-core ui` serves (`assets/lab/index.html`, `app.js`, `app.css`). The Mac app
 shows it in a `WKWebView` (`tools/macos-launcher/Workbench.swift`). This page is meant to be the only front
 door: everything the older launcher window offered is an option here.

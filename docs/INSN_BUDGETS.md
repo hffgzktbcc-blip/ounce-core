@@ -5,8 +5,9 @@ runners varies too much to fail a build on. The number of guest instructions a f
 
 ## What is checked
 
-[`tests/insn-budgets.json`](../tests/insn-budgets.json) lists the workloads: the 11 committed NRO fixtures under
-`tests/fixtures/nro/`, plus three Linux ELF fixtures from `tests/linux-elf/bin/`. Each one stops by itself.
+[`tests/insn-budgets.json`](../tests/insn-budgets.json) lists the workloads: three Linux ELF fixtures from
+`tests/linux-elf/bin/` (`clock`, `guarded_memory`, `memory`). Each one stops by itself. The 11 Switch homebrew NRO
+fixtures that were also measured until 2026-11-29 were removed with the Switch runtime.
 
 [`scripts/insn_budgets.py`](../scripts/insn_budgets.py) runs every workload with `--deterministic --report-json` on
 the interpreter and on Tier-3. It reads `insns_executed` from each `ounce.run.v1` report. The check fails when a
@@ -28,22 +29,24 @@ fixtures.
 
 ## Why the counts are stable
 
-`--deterministic` runs the guest on a fixed clock on `run`, `run-nro` and `run-elf`:
+`--deterministic` runs the guest on a fixed clock in `run-elf`:
 
-- guest time advances 20 us per system call, and 1 ms per 20,000 instructions of scheduler time slice, so a thread
-  asleep on a timeout wakes even while another thread spins without making system calls;
+- each successful clock read advances guest time by 1 ms, and the CPU-time clocks count one nanosecond per retired
+  instruction;
 - a sleeping guest skips ahead instead of waiting;
-- the date is fixed.
+- the date is fixed;
+- guest threads switch at fixed instruction counts (every 20,000 instructions, or when one blocks), so the schedule
+  is the same on every run.
 
-Before #479, `run` and `run-nro` kept the host clock. `input.nro` then gave 7,602 or 8,207 instructions depending
-on host timing. With the fixed clock it gives 7,602 on every run and on both tiers.
+Before #479 the Switch runtime kept the host clock: its `input.nro` fixture gave 7,602 or 8,207 instructions
+depending on host timing, and 7,602 on every run once the clock was fixed.
 
 ## Using it
 
 ```sh
 cargo build --release
 python3 scripts/insn_budgets.py                  # check all workloads
-python3 scripts/insn_budgets.py --only nro/threads
+python3 scripts/insn_budgets.py --only elf/clock
 python3 scripts/insn_budgets.py --update         # record the current counts as baselines
 ```
 
@@ -56,13 +59,12 @@ run fails.
 These counts move when the emulator changes what the same guest program does. Examples:
 
 - a scheduler change that leaves a thread spinning longer;
-- a service result that sends libnx down a slower path or into a retry;
-- an SVC that now takes extra round trips.
+- a system call result that sends the C library down a slower path or into a retry.
 
-As a check, the preemption interval was raised from 20,000 to 100,000 instructions, and only locally. `nro/threads`
-went from 62,912 to 143,388 instructions (+127.9%), and the check failed with that message. The same change had no
-effect on fixtures that do not wait on other threads.
+As a check, the preemption interval was once raised from 20,000 to 100,000 instructions, locally only. The Switch
+runtime's `nro/threads` fixture went from 62,912 to 143,388 instructions (+127.9%), and the check failed with that
+message. None of the current ELF workloads starts a thread, so a scheduler change is not covered today.
 
 The counts do not measure host speed. A slower interpreter or JIT that executes the same guest instructions passes.
 Throughput measurements, which need a quiet machine, are in [verify/perf-hot-paths/](verify/perf-hot-paths/README.md).
-The workloads are small programs, not games, so a regression that only shows up in a large program can pass.
+The workloads are small programs, so a regression that only shows up in a large program can pass.

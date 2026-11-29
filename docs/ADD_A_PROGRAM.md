@@ -2,38 +2,32 @@
 
 **Test a supported ARM64 program and compare what it prints with a separately built reference.** This is how Ounce-Core has exposed incorrect instruction decoding, floating-point sign errors, and missing vector operations. A mismatch tells you something differs; it does not automatically identify which component caused the difference.
 
-## Choose a program format
+## How it works
 
-- **Static Linux ARM64 ELF (recommended for C-library maintainers):** use the [community verification guide](COMMUNITY_VERIFICATION_GUIDE.md) and [Linux ELF limits](verify/linux-elf/README.md). You do not need devkitPro, console files, or a console SDK. Only a bounded subset of static programs can run.
-- **Unencrypted original-Switch homebrew NRO:** follow the NRO-specific recipe below. It requires the open-source devkitPro toolchain, but no retail games, firmware, keys or physical console.
+Compile the same C test twice: once for your host as the reference, and once as a static AArch64 Linux ELF. Run the ELF on Ounce-Core's engines and compare the outputs byte for byte. If they differ, record the first differing output and use targeted tests to investigate where the calculation diverged. You need no ARM64 machine, console SDK or console files; for a quick check of your own program without registering a harness, the [community verification guide](COMMUNITY_VERIFICATION_GUIDE.md) is shorter. Only a bounded subset of Linux programs can run ([limits](verify/linux-elf/README.md)).
 
-Both paths can compare guest output with a host reference. **Direct native ARM64 hardware evidence requires an appropriate ARM64 machine**. A match between emulator engines alone is not a native-hardware validation.
-
-## NRO-specific recipe
-
-Compile the same C test twice: once for your host as the reference, and once as an unencrypted homebrew NRO. Run it on Ounce-Core's supported CPU engines and compare the outputs. If they differ, record the first differing output and use targeted tests to investigate where the calculation diverged.
+A match between emulator engines alone is not hardware validation. Add `--qemu qemu-aarch64` to compare against an independent AArch64 reference.
 
 ### You need
 - A Rust toolchain and this repository (`cargo build --release`).
-- devkitPro with `devkitA64` and `libnx` (https://devkitpro.org). It builds the NRO.
-- An ARM64 computer (Apple Silicon or Linux ARM) if you want to test native execution; any computer works for the reference.
+- A host C compiler and an AArch64 Linux C compiler; zig provides both (`python3 -m pip install ziglang==0.17.1`).
 - An open-source program whose licence permits this, pinned to a commit or release.
 
 ## Steps
-1. **Pick the program.** Small and deterministic is best: a compression or hash library, a JSON parser, an interpreter. See `docs/verify/` for finished examples (LZ4, xxHash, SQLite, Lua).
-2. **Copy the template.** `cp -r docs/verify/_template docs/verify/<name>-harness` and put the program's sources next to `cases.c`. Do not commit them; record the pinned commit in the README.
+1. **Pick the program.** Small and deterministic is best: a compression or hash library, a JSON parser, an interpreter. See `docs/verify/` for finished examples (LZ4, xxHash, cJSON, Lua).
+2. **Copy the template.** `cp -r docs/verify/_template docs/verify/<name>-harness`. Do not commit the program's sources; the harness entry pins them.
 3. **Write `cases.c`.** Call the program on varied inputs (empty, tiny, large, malformed, edge values). Print results as text. Fix any random seed. Print nothing that varies between runs.
-4. **Build the reference.** `cc -O1 -o ref host/host_main.c cases.c <program sources>` then `./ref > expected.txt`. Run it twice and check the output is identical. If the program uses vector code, also build once with it disabled and check the two agree, so the reference is trustworthy.
-5. **Build the NRO.** Start from devkitPro's `examples/switch/templates/application` Makefile, set `SOURCES := .`, add `-lm` to `LIBS` if you use math, and run `make`. If the link fails on missing system calls (for example `fchown`), add a small stub file; an in-memory test never reaches them.
-6. **Run it on each engine** and compare:
+4. **Register the harness** in [`docs/verify/differential.json`](verify/differential.json): copy the `lz4` entry and set `name`, `dir`, `files`, the `upstream` repository and commit, and the files to copy from it. The same `host/host_main.c` builds both the host reference and the ELF.
+5. **Run it:**
    ```sh
-   mkdir out && OUNCE_NRO_BUDGET=4000000000 target/release/ounce-core run-nro name.nro --present=headless --sdmc=$PWD/out --cpu=tier3
-   cmp out/results.txt expected.txt
+   python3 scripts/verify_linux_elf.py --harness <name> --work target/harness/<name> \
+     --engines interpreter tier3 --host-cc 'python3 -m ziglang cc' \
+     --elf-cc 'python3 -m ziglang cc -target aarch64-linux-musl'
    ```
-   Repeat with `--cpu=tier4` and `--cpu=native` (build with `--features "nce native-jit"`; native needs an ARM64 host).
-7. **If it differs,** the log shows `[VM Error] Unimplemented instruction 0x...` for a missing instruction (the number is the opcode; `aarch64-none-elf-objdump -d` on the `.elf` shows the instruction). A silent difference with no error is a wrong result: bisect by writing a tiny test of one instruction with inline assembly and running it on both the host and Ounce-Core, as `docs/verify/fp-instructions` does.
-8. **Fix it and add a unit test.** Decoder tests are in `src/cpu/decoder.rs`, semantics tests in `src/cpu/simd.rs` and `src/cpu/interpreter.rs`. Run `scripts/gate.sh`.
-9. **Open a PR.** Include the harness, `expected.txt`, `observed-ounce-core.txt`, the pinned version and licence, the result per engine, and what the test does not cover.
+   Add `tier4` to `--engines` with a `--features native-jit` build. Raise `--budget` for a large program.
+6. **If it differs,** `report.json` in the work directory has each engine's output. An unimplemented instruction stops the run with `unimplemented_insn` and the opcode; an unsupported system call stops with `unhandled_svc` and the syscall number. A silent difference with no stop is a wrong result: run `ounce-core diverge` on the built ELF, or write a tiny test of one instruction with inline assembly and run it on both the host and Ounce-Core, as `docs/verify/fp-instructions` does.
+7. **Fix it and add a unit test.** Decoder tests are in `src/cpu/decoder.rs`, semantics tests in `src/cpu/simd.rs` and `src/cpu/interpreter.rs`. Run `scripts/gate.sh`.
+8. **Open a PR.** Include the harness, the `differential.json` entry, the pinned version and licence, the result per engine, and what the test does not cover.
 
 ## Rules
 Commit no keys, firmware, retail software or dumps, and no third-party source you are not allowed to redistribute. Test inputs must be synthetic or from the program's own test data. See [CONTRIBUTING.md](../CONTRIBUTING.md) and [docs/CLEAN_ROOM.md](CLEAN_ROOM.md).
