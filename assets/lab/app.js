@@ -1,6 +1,6 @@
 "use strict";
 // The Ounce Core workbench page. One flow: choose a program, pick how to check it, read the result.
-// The Mac app embeds this page and drives it through `window.OunceWorkbench` (see docs/WORKBENCH_UI.md).
+// The page exposes `window.OunceWorkbench` for scripting (see docs/WORKBENCH_UI.md).
 const TOKEN = document.body.dataset.token;
 const NATIVE = document.body.dataset.native === "true";
 const COMPUTER = /Mac/i.test(navigator.platform || "") ? "this Mac" : "this computer";
@@ -272,16 +272,14 @@ function outcome(d) {
 }
 
 // The report comes from report.js, so the button, Copy details and Help > Report a Problem all agree.
-const reportContext = () => ({ config, app: !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ounceWorkbench), platform: navigator.platform });
+const reportContext = () => ({ config, platform: navigator.platform });
 const reportText = (d, o) => OunceReport.text(d, o, reportContext());
 const reportUrl = (d, o) => OunceReport.url(d, o, reportContext());
 
-// Opens the report form. The Mac app handles the "ounceWorkbench" message; a browser opens a new tab.
+// Opens the report form in a new tab.
 function report(d, o) {
-  const url = reportUrl(d, o), text = reportText(d, o);
-  const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ounceWorkbench;
-  if (bridge) return bridge.postMessage({ action: "report", url, text });
-  if (!window.open(url, "_blank", "noopener")) location.assign(url); // embedded views route this to the default browser
+  const url = reportUrl(d, o);
+  if (!window.open(url, "_blank", "noopener")) location.assign(url);
 }
 
 // The saved report: the answer in words first, then the same details Report This Problem carries.
@@ -289,11 +287,9 @@ function reportFile(d, o) {
   return [o.label, "", o.headline, o.why, "", "What to do next:", ...o.next.map(t => "- " + t), "", reportText(d, o), ""].join("\n");
 }
 
-// Saves the report as a text file: the Mac app shows a save panel, a browser downloads it.
+// Saves the report as a text file (a download).
 function saveReport(d, o) {
   const text = reportFile(d, o), name = d.name.replace(/\.(nro|elf)$/i, "") + " - report.txt";
-  const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ounceWorkbench;
-  if (bridge) return bridge.postMessage({ action: "save", name, text });
   const link = el("a", { href: URL.createObjectURL(new Blob([text], { type: "text/plain" })), download: name });
   document.body.append(link); link.click(); link.remove();
 }
@@ -453,7 +449,6 @@ window.OunceWorkbench = {
   stage, reportRequest,
   reset,
 };
-window.pick = id => showCheck(id, true); // kept: the Mac app already calls pick('<id>') after uploading a program itself
 
 (async function init() {
   wire();

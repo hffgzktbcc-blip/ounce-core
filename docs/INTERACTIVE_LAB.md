@@ -77,9 +77,9 @@ Nothing on this page is evidence for a compatibility, performance or correctness
 
 | Frontend | What it does | Where |
 | :--- | :--- | :--- |
+| Browser workbench | Checks a Linux ARM64 program on Tier-3 and Tier-4 (`ounce-core ui`) | [`src/lab.rs`](../src/lab.rs), [`assets/lab/`](../assets/lab/index.html), [WORKBENCH_UI.md](WORKBENCH_UI.md) |
 | Interactive lab | Design preview plus local file inspection | [`site/lab.html`](../site/lab.html) |
 | WebAssembly playground | Real AArch64 instruction stepping, compiled from the safe-Rust core | [`crates/ounce-learn`](../crates/ounce-learn), [PLAYGROUND.md](PLAYGROUND.md) |
-| Native Mac app | Not maintained: built to run `.nro` files through the removed Switch runtime | [`tools/macos-launcher`](../tools/macos-launcher), [MAC_APP.md](MAC_APP.md) |
 | CLI | The runtime and verification commands | [`src/main.rs`](../src/main.rs) |
 
 The page loads its Tailwind script from `gstatic.com` at view time, so it needs network access to

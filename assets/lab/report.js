@@ -65,7 +65,7 @@
   function environment(d, ctx) {
     const c = ctx.config || {}, h = c.host || {};
     const os = [h.os_version ? (h.os || "") + " " + h.os_version : h.os, h.chip || h.arch].filter(Boolean).join(", ");
-    const via = ctx.app ? "the Mac app" : "the browser workbench";
+    const via = "the browser workbench";
     return scrub("Ounce Core " + (c.version || "version unknown") + (c.commit ? " (commit " + c.commit + ")" : "") + ", " + (os || ctx.platform || "system unknown") + ", via " + via);
   }
 

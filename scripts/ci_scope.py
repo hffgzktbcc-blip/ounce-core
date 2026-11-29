@@ -8,9 +8,9 @@ import subprocess
 def classify(paths):
     runtime = False
     for path in paths:
-        rust = (path.startswith(('src/', 'crates/', 'tools/macos-launcher/', 'tests/macos/', '.cargo/', 'assets/fonts/'))
+        rust = (path.startswith(('src/', 'crates/', '.cargo/', 'assets/fonts/'))
                 or path in {'Cargo.toml', 'Cargo.lock', 'build.rs', 'rust-toolchain.toml', 'clippy.toml',
-                            '.github/workflows/ci.yml', 'scripts/ci_scope.py', 'scripts/build_macos_app.sh'}
+                            '.github/workflows/ci.yml', 'scripts/ci_scope.py'}
                 or path.endswith('.rs'))
         # The runtime job measures instruction budgets (#479) and runs the Linux ELF fixtures.
         budgets = path in {'tests/insn-budgets.json', 'scripts/insn_budgets.py'} or path.startswith('tests/linux-elf/')

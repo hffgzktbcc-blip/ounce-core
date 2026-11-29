@@ -107,7 +107,7 @@ Plain `cargo test` runs without `--test-threads=1`: libtest's test threads run a
 - [Details](docs/DETAILS.md): subsystem status, how the proof works, test harness, full commands, roadmap, repository layout
 - [Reproduce the results](docs/REPRODUCE.md), the [Big Tech library runs](docs/verify/bigtech-2026-11-23.md) and [what they do not show](docs/LIMITS.md)
 - [Research paper](https://hffgzktbcc-blip.github.io/ounce-core/research.html) and [vision](docs/VISION.md)
-- [Mac app](docs/MAC_APP.md) and [interactive lab](docs/INTERACTIVE_LAB.md)
+- [Browser workbench and interactive lab](docs/INTERACTIVE_LAB.md)
 - [Sources, provenance and legal notice](docs/DETAILS.md#responsible-research-and-legal)
 
 Ounce-Core runs open-source and synthetic programs you provide; it is not designed to load commercial software, firmware or keys. Source and packaged downloads are published only through this repository and its [Releases](https://github.com/hffgzktbcc-blip/ounce-core/releases) page. Licensed under [MIT](LICENSE).
