@@ -86,7 +86,7 @@ def check_issue_fields(title, body):
     # Fallback to free-form detection ONLY if form headers were not used
     if not form_sections_found:
         # Strip code blocks or check combined title and body
-        if re.search(r'\b[\w-]+\.(nro|elf|bin|nsp)\b', combined, re.I):
+        if re.search(r'\b[\w-]+\.(elf|bin|so)\b', combined, re.I):
             has_program = True
 
         if re.search(r'\b(v\d+\.\d+(\.\d+)?|rev-parse|commit\s+[0-9a-f]{7,40}|[0-9a-f]{7,40}|version\s+\S+)\b', combined, re.I):
@@ -240,13 +240,13 @@ def rule_based_label_suggestions(title, body, existing_labels):
         suggested.add('bug')
     if 'differential' in existing_labels and 'differential' in combined:
         suggested.add('differential')
-    if 'program' in existing_labels and ('program' in combined or '.nro' in combined):
+    if 'program' in existing_labels and ('program' in combined or '.elf' in combined):
         suggested.add('program')
     if 'area: cpu-engines' in existing_labels and any(w in combined for w in ('cpu', 'instruction', 'tier-3', 'tier-4', 'jit', 'interpreter', 'arm64')):
         suggested.add('area: cpu-engines')
-    if 'area: loader' in existing_labels and any(w in combined for w in ('loader', 'nro', 'nso', 'elf', 'pfs0', 'xci')):
+    if 'area: loader' in existing_labels and any(w in combined for w in ('loader', 'elf', 'pie', 'pt_interp', 'ld-musl', 'dynamically linked')):
         suggested.add('area: loader')
-    if 'area: workbench' in existing_labels and any(w in combined for w in ('workbench', 'launcher', 'macos-launcher', 'swift', 'app')):
+    if 'area: workbench' in existing_labels and any(w in combined for w in ('workbench', 'ounce-core ui', 'playground')):
         suggested.add('area: workbench')
     if 'area: ci' in existing_labels and any(w in combined for w in ('workflow', 'ci', 'actions', 'gate.sh')):
         suggested.add('area: ci')
