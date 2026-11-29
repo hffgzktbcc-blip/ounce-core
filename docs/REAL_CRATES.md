@@ -49,6 +49,10 @@ Every run printed libtest's `test result: ok` and ended with `run-elf`'s `engine
 
 memchr's suite needs about 17 seconds natively on one thread, so it was split into three `run-elf` runs that ran side by side: `-- arch::aarch64` (29 NEON tests, about 32 minutes, 69.5 billion instructions), `-- arch::all` (58 tests, about 19 minutes, 49.3 billion) and `-- --skip arch::` (the other 25 tests, 1.6 billion). Together they cover each of the 112 tests exactly once. On x86-64, memchr compiles 59 `arch::x86_64` tests instead of the 29 `arch::aarch64::neon` ones, so the native run has 142 tests and shares 83 names with the AArch64 build. The same AArch64 binary was therefore also run under `qemu-aarch64` (QEMU user mode, `--test-threads=1`): it passed 112/112, and every test's result under `run-elf` matches it.
 
+### On a native AArch64 runner (29 Nov 2026)
+
+The same five suites also ran on GitHub's `ubuntu-24.04-arm` runner with `scripts/verify/crates.sh`, dispatched from the `Differential verification` workflow with target `crates` on `main` at `7a0f2de` ([run 46267384156](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/46267384156)). There the native side is AArch64 hardware running the same tests, NEON code included. All 18 test binaries matched: 1,433 tests passed under `run-elf` on Tier-4 and natively, with no differences and every exit status 0. memchr's 112 tests, including the 29 `arch::aarch64::neon` ones, all have a native twin on that runner. The run took 3,112 seconds, memchr included unsharded.
+
 ## How to rerun it
 
 To rerun all five on a GitHub ARM64 runner, dispatch the `Differential verification` workflow with target `crates` (or `crate-smallvec` and so on for one); `scripts/verify/crates.sh` does the steps below and compares each test's result with a native run.
@@ -90,6 +94,6 @@ Each crate ships a `Cargo.lock`, so `--locked` builds the same dependency versio
 ## What this does and does not show
 
 - It covers each crate's unit and integration tests in the configuration above: default features, the `test` profile, Tier-4. Doc-tests are not included (`cargo test --no-run` does not build them), and the interpreter and Tier-3 were not run on every suite.
-- The native comparison runs x86-64 code, not AArch64 code. Tests whose names exist only on one architecture (memchr's `arch::aarch64` and `arch::x86_64` modules) are compared with `qemu-aarch64` running the same AArch64 binary instead.
+- In the first runs above, the native comparison runs x86-64 code, not AArch64 code; the run on the AArch64 runner compares with AArch64 hardware. Tests whose names exist only on one architecture (memchr's `arch::aarch64` and `arch::x86_64` modules) are compared with `qemu-aarch64` running the same AArch64 binary instead.
 - Guest threads in `run-elf` take turns on one host thread, so a passing threaded test (bytes `test_bytes`) shows correct results under that scheduling, not under true parallelism. See [LIMITS](LIMITS.md).
 - Passing these suites is evidence for these crates and versions only, not for arbitrary Rust programs.
