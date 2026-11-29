@@ -1,6 +1,6 @@
 //! `ounce.trace.v1`: a bounded step trace and a first-divergence summary (`docs/OUNCE_TRACE_V1_SCHEMA.md`).
 //!
-//! - With `OUNCE_TRACE_SUMMARY=<path>` set, `run` / `run-nro` write the first `OUNCE_TRACE_STEPS` (default 1024,
+//! - With `OUNCE_TRACE_SUMMARY=<path>` set, `run-elf` writes the first `OUNCE_TRACE_STEPS` (default 1024,
 //!   at most 65536) retired guest instructions as a `kind: "trace"` document: pc, opcode and the registers each
 //!   instruction changed. The run goes one instruction at a time while this is set.
 //! - `ounce-core trace-diff <expected.json> <actual.json>` compares two such documents (from any engine that
@@ -351,6 +351,11 @@ impl Recorder {
         Some(Recorder::new(PathBuf::from(path), limit))
     }
 
+    /// Whether the next step would still be recorded.
+    pub fn recording(&self) -> bool {
+        !self.full()
+    }
+
     fn full(&self) -> bool {
         self.broken || self.trace.steps.len() as u64 >= self.trace.step_limit
     }
@@ -391,6 +396,14 @@ impl Recorder {
             regs,
             mem: None,
         });
+    }
+
+    /// `n` instructions ran after the bound was reached: they are counted, not recorded.
+    pub fn count_unrecorded(&mut self, n: u64) {
+        if n > 0 {
+            self.trace.steps_executed += n;
+            self.trace.truncated = true;
+        }
     }
 
     /// The engine ran something other than exactly one instruction, so the step index would drift: stop recording.

@@ -1,20 +1,12 @@
 //! Local verification workbench: `ounce-core ui`.
 //!
 //! A small localhost-only web server (safe Rust, `std::net`, no new dependencies). The page it serves
-//! (`assets/lab/index.html`) lets a person drop a homebrew `.nro` or an AArch64 Linux ELF; the server runs it on the real engines as
-//! child processes of this same binary and compares what each one did:
+//! (`assets/lab/index.html`) lets a person drop an AArch64 Linux ELF; the server runs it with `run-elf` on Tier-3 and
+//! Tier-4 as child processes of this same binary and compares what each one did. `run-elf` has no native engine, so
+//! there is no run on this computer's CPU.
 //!
-//! * **Tier-3** and **Tier-4** always (`--cpu=tier3|tier4`, headless, with an instruction budget).
-//! * **Native** (the program on this computer's CPU, the hardware reference) only when the person asks for it,
-//!   because it runs the guest program directly on the host. It also needs a build with `--features nce` on an
-//!   AArch64 host.
-//!
-//! ELF programs run with `run-elf` on Tier-3 and Tier-4 only: `run-elf` has no native engine, so there is no
-//! run on this computer's CPU for them. Their console output (stdout) is what is compared, and, when asked,
-//! checked against the same recorded host reference the `.nro` harnesses use.
-//!
-//! "Compared" means: how each run stopped, its exit code, and every file the program wrote under `sdmc:/`
-//! (by SHA-256, with the first differing line when both are text). That is evidence for one run of one
+//! "Compared" means: how each run stopped, its exit code and its console output (by SHA-256, with the first differing
+//! line), and, when asked, the output checked against a recorded host reference. That is evidence for one run of one
 //! program. It is not a proof of correctness, and the page says so.
 //!
 //! Security: bound to 127.0.0.1 only; every API call needs a per-session random token; requests whose `Host`
@@ -35,7 +27,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const MAX_UPLOAD: usize = 64 * 1024 * 1024;
 const MAX_HEADER: usize = 16 * 1024;
 const LOG_CAP: usize = 512 * 1024;
-const FILE_CAP: usize = 1024 * 1024;
 const PAGE: &str = include_str!("../assets/lab/index.html");
 const SCRIPT: &str = include_str!("../assets/lab/app.js");
 const REPORT_SCRIPT: &str = include_str!("../assets/lab/report.js");
@@ -116,43 +107,21 @@ fn default_dir() -> PathBuf {
     std::env::temp_dir().join("ounce-core-checks")
 }
 
-/// What kind of program was uploaded.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Format {
-    Nro,
-    Elf,
-}
-
-impl Format {
-    fn name(self) -> &'static str {
-        match self {
-            Format::Nro => "nro",
-            Format::Elf => "elf",
-        }
-    }
-    fn file(self) -> &'static str {
-        match self {
-            Format::Nro => "program.nro",
-            Format::Elf => "program.elf",
-        }
-    }
-}
-
-/// Recognises a homebrew NRO (magic at 0x10) or a 64-bit little-endian AArch64 ELF by content, never by file name.
-fn detect(bytes: &[u8]) -> Result<Format, String> {
-    if bytes.get(0x10..0x14) == Some(b"NRO0".as_slice()) {
-        return Ok(Format::Nro);
-    }
+/// Accepts a 64-bit little-endian AArch64 ELF, recognised by content, never by file name.
+fn detect(bytes: &[u8]) -> Result<(), String> {
     if bytes.starts_with(b"\x7fELF") {
         let (class, data) = (bytes.get(4).copied(), bytes.get(5).copied());
         let machine = bytes.get(18..20).map(|m| u16::from_le_bytes([m[0], m[1]]));
         return if class == Some(2) && data == Some(1) && machine == Some(0xB7) {
-            Ok(Format::Elf)
+            Ok(())
         } else {
-            Err("That is a Linux program, but not for 64-bit ARM (AArch64). Ounce Core can check AArch64 Linux programs and Switch homebrew .nro files.".into())
+            Err(
+                "That is a Linux program, but not for 64-bit ARM (AArch64). Ounce Core checks AArch64 Linux programs."
+                    .into(),
+            )
         };
     }
-    Err("That isn't a program Ounce Core can check. Choose a Switch homebrew .nro file or an AArch64 Linux program (.elf).".into())
+    Err("That isn't a program Ounce Core can check. Choose an AArch64 Linux program (.elf).".into())
 }
 
 /// One engine's run of the program.
@@ -193,47 +162,6 @@ impl EngineRun {
     }
 }
 
-/// Reads the runtime's printed stop messages. The first failure line wins; it never invents a cause.
-fn classify(log: &str) -> (&'static str, String) {
-    let lines: Vec<&str> = log.lines().collect();
-    let mut soft: Option<(&'static str, String)> = None;
-    for (i, line) in lines.iter().enumerate() {
-        let kind = if line.contains("Unimplemented instruction") {
-            "unimplemented"
-        } else if line.contains("[VM Error]") || line.contains("CPU fault (native signal") {
-            "fault"
-        } else if line.contains("unhandled SVC") {
-            "unhandled-svc"
-        } else if line.contains("Hit svcBreak") {
-            "break"
-        } else if line.contains("CPU Halted") {
-            "halt"
-        } else if line.contains("[Loader Error]") {
-            "loader"
-        } else {
-            if soft.is_none() {
-                if line.contains("Execution budget reached") {
-                    soft = Some(("budget", line.trim().to_string()));
-                } else if line.contains("Time limit reached") {
-                    soft = Some(("timeout", line.trim().to_string()));
-                } else if line.contains("Process exited gracefully") || line.contains("Guest exited (svcExitProcess)") {
-                    soft = Some(("exited", line.trim().to_string()));
-                }
-            }
-            continue;
-        };
-        let mut text = line.trim().to_string();
-        for next in lines.iter().skip(i + 1).take(2) {
-            let trimmed = next.trim();
-            if trimmed.contains("Final PC") || trimmed.contains("Break PC:") || trimmed.contains("Break result:") {
-                text = format!("{text} ({trimmed})");
-            }
-        }
-        return (kind, text);
-    }
-    soft.unwrap_or(("unknown", String::new()))
-}
-
 /// Reads how a `run-elf` process ended. `run-elf` prints one `run-elf: DIAGNOSIS:` line when it stops for any
 /// reason other than the guest exiting, so a guest that exits with a non-zero code still counts as finished.
 fn classify_elf(stderr: &str) -> (&'static str, String) {
@@ -265,28 +193,6 @@ fn classify_elf(stderr: &str) -> (&'static str, String) {
     (kind, line.to_string())
 }
 
-/// What the guest itself printed: the runtime's own lines (banner, `[VM]`, `[NCE]`, summary) are removed, and a
-/// guest line with no trailing newline is cut where a runtime message was glued onto it.
-fn guest_console(log: &str) -> String {
-    let mut out = String::new();
-    for line in log.lines() {
-        if line.starts_with('[') || line.starts_with("  ") || line.starts_with('=') || line.trim().is_empty() {
-            continue;
-        }
-        let end = ["[VM]", "[NCE]", "[CPU]", "[HID]", "[Display"]
-            .iter()
-            .filter_map(|m| line.find(m))
-            .min()
-            .unwrap_or(line.len());
-        let text = line[..end].trim_end();
-        if !text.is_empty() {
-            out.push_str(text);
-            out.push('\n');
-        }
-    }
-    out
-}
-
 fn drain<R: Read>(reader: Option<R>) -> Vec<u8> {
     let mut out = Vec::new();
     if let Some(mut reader) = reader {
@@ -304,48 +210,11 @@ fn drain<R: Read>(reader: Option<R>) -> Vec<u8> {
     out
 }
 
-fn collect_files(root: &Path, dir: &Path, run: &mut EngineRun) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_files(root, &path, run);
-        } else if let Ok(mut file) = std::fs::File::open(&path) {
-            let mut bytes = Vec::new();
-            let size = file.metadata().map(|m| m.len()).unwrap_or(0);
-            if (&mut file).take(FILE_CAP as u64).read_to_end(&mut bytes).is_err() {
-                continue;
-            }
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            run.files.insert(rel.clone(), (hex(&Sha256::digest(&bytes)), size));
-            if let Ok(text) = String::from_utf8(bytes) {
-                run.texts.insert(rel, text);
-            }
-        }
-    }
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn run_engine(
-    exe: &Path,
-    program: &Path,
-    format: Format,
-    work: &Path,
-    engine: &str,
-    budget: u64,
-    timeout: u64,
-) -> EngineRun {
-    let sdmc = work.join(engine).join("sdmc");
-    let _ = std::fs::remove_dir_all(&sdmc);
+fn run_engine(exe: &Path, program: &Path, engine: &str, budget: u64, timeout: u64) -> EngineRun {
     let mut run = EngineRun {
         engine: engine.to_string(),
         status: "error",
@@ -358,31 +227,13 @@ fn run_engine(
         texts: BTreeMap::new(),
         note: String::new(),
     };
-    if let Err(e) = std::fs::create_dir_all(&sdmc) {
-        run.note = format!("could not create a work folder: {e}");
-        return run;
-    }
     let start = Instant::now();
     let mut command = Command::new(exe);
-    match format {
-        Format::Nro => {
-            command
-                .arg("run-nro")
-                .arg(program)
-                .arg("--present=headless")
-                .arg(format!("--sdmc={}", sdmc.display()))
-                .arg(format!("--cpu={engine}"))
-                .env("OUNCE_NRO_BUDGET", budget.to_string())
-                .env("OUNCE_NRO_TIMEOUT_SECS", timeout.to_string());
-        }
-        Format::Elf => {
-            command
-                .arg("run-elf")
-                .arg(program)
-                .arg(format!("--cpu={engine}"))
-                .arg(format!("--max-insns={budget}"));
-        }
-    }
+    command
+        .arg("run-elf")
+        .arg(program)
+        .arg(format!("--cpu={engine}"))
+        .arg(format!("--max-insns={budget}"));
     command
         .env_remove("OUNCE_CPU")
         .stdin(Stdio::null())
@@ -423,11 +274,7 @@ fn run_engine(
     let err_text = String::from_utf8_lossy(&readers.1.join().unwrap_or_default()).into_owned();
     let mut log = out_text.clone();
     log.push_str(&err_text);
-    let (kind, line) = if format == Format::Elf {
-        classify_elf(&err_text)
-    } else {
-        classify(&log)
-    };
+    let (kind, line) = classify_elf(&err_text);
     run.stop_kind = if run.status == "timeout" { "timeout" } else { kind };
     run.stop_line = line;
     let lines: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -435,13 +282,8 @@ fn run_engine(
         .iter()
         .map(|l| l.chars().take(240).collect())
         .collect();
-    // An ELF has no SD card: what it writes to stdout is its output, byte for byte.
-    let console = if format == Format::Elf {
-        out_text
-    } else {
-        collect_files(&sdmc, &sdmc, &mut run);
-        guest_console(&log)
-    };
+    // What the program writes to stdout is its output, byte for byte.
+    let console = out_text;
     if !console.is_empty() {
         run.files.insert(
             CONSOLE.into(),
@@ -454,44 +296,11 @@ fn run_engine(
 
 const CONSOLE: &str = "(guest console output)";
 
-/// Replays sampled register-only instructions on this CPU (`ounce-core diverge`). Null when it could not run.
-fn instruction_check(exe: &Path, nro: &Path, work: &Path) -> Value {
-    let report = work.join("diverge.json");
-    let out = Command::new(exe)
-        .arg("diverge")
-        .arg(nro)
-        .arg("--json")
-        .arg(&report)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let parsed = std::fs::read_to_string(&report)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
-    match (out, parsed) {
-        (Ok(_), Some(r)) => json!({
-            "checked": r["checked"], "mismatched": r["mismatched"], "first": r["mismatches"].get(0).cloned().unwrap_or(Value::Null),
-        }),
-        _ => Value::Null,
-    }
-}
-
-/// What the person calls the machine the native reference runs on. The page uses the same words.
-fn computer() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "this Mac"
-    } else {
-        "this computer"
-    }
-}
-
 fn label(engine: &str) -> &'static str {
     match engine {
         "tier3" => "Tier-3",
         "tier4" => "Tier-4",
-        _ if cfg!(target_os = "macos") => "this Mac (native)",
-        _ => "this computer (native)",
+        _ => "interpreter",
     }
 }
 
@@ -539,19 +348,8 @@ fn same_outcome(a: &EngineRun, b: &EngineRun) -> bool {
     a.stop_kind == b.stop_kind && a.exit_code == b.exit_code && first_diff(a, b).is_none()
 }
 
-fn verdict(runs: &[EngineRun], format: Format) -> Value {
-    let elf = format == Format::Elf;
-    // Saved results and the app's results window show this text, so it uses the page's words (this Mac, results match).
-    let verdict = |kind: &str, headline: String, detail: String, diff: Option<Value>| {
-        let (headline, detail) = (
-            headline.replace("this computer", computer()),
-            detail.replace("this computer", computer()),
-        );
-        json!({"kind": kind, "headline": headline, "detail": detail, "diff": diff,
-               "reference": runs.iter().any(|r| r.engine == "native")})
-    };
-    let reference = runs.iter().find(|r| r.engine == "native");
-    let tiers: Vec<&EngineRun> = runs.iter().filter(|r| r.engine != "native").collect();
+fn verdict(runs: &[EngineRun]) -> Value {
+    let verdict = |kind: &str, headline: &str, detail: String, diff: Option<Value>| json!({"kind": kind, "headline": headline, "detail": detail, "diff": diff, "reference": false});
     let unfinished = |r: &&EngineRun| !r.finished() && !r.faulted();
     let describe = |r: &EngineRun| {
         format!(
@@ -564,141 +362,34 @@ fn verdict(runs: &[EngineRun], format: Format) -> Value {
             }
         )
     };
-
-    if let Some(refr) = reference {
-        if unfinished(&refr) {
-            return verdict("unfinished", "The program didn't finish on this computer".into(),
-                "It was still running when the time limit passed (many programs wait for input), so there is nothing to compare yet.".into(), None);
-        }
-        if refr.faulted() {
-            let same = tiers.iter().all(|t| t.stop_kind == refr.stop_kind);
-            return if same {
-                match refr.stop_kind {
-                    "unhandled-svc" => verdict(
-                        "fails",
-                        "The program called a service Ounce-Core does not handle yet".into(),
-                        format!(
-                            "{} (Native runs also dispatch SVCs through Ounce-Core's Horizon kernel; report this missing service with .github/ISSUE_TEMPLATE/emulation_bug.yml.)",
-                            describe(refr)
-                        ),
-                        None,
-                    ),
-                    "unimplemented" => verdict(
-                        "fails",
-                        "The program used an instruction Ounce-Core could not decode".into(),
-                        format!(
-                            "{} (Shared code/data pages use Ounce-Core's interpreter even on native runs; run `ounce-core diverge <program.nro>` or report the instruction word with .github/ISSUE_TEMPLATE/emulation_bug.yml.)",
-                            describe(refr)
-                        ),
-                        None,
-                    ),
-                    _ => verdict(
-                        "fails",
-                        "The program fails the same way on this computer".into(),
-                        describe(refr),
-                        None,
-                    ),
-                }
-            } else {
-                verdict(
-                    "diverges",
-                    "The program fails on this computer but Ounce-Core behaves differently".into(),
-                    tiers.iter().map(|t| describe(t)).collect::<Vec<_>>().join(" | "),
-                    None,
-                )
-            };
-        }
-        for t in &tiers {
-            if t.faulted() {
-                return verdict(
-                    "diverges",
-                    format!("{} stops where this computer keeps going", label(&t.engine)),
-                    format!(
-                        "{} Run `ounce-core diverge <program.nro>` or report this gap with .github/ISSUE_TEMPLATE/emulation_bug.yml.",
-                        describe(t)
-                    ),
-                    None,
-                );
-            }
-            if unfinished(t) {
-                return verdict(
-                    "unfinished",
-                    format!("{} hit its limit before the program finished", label(&t.engine)),
-                    format!("{} Raise --budget or --timeout and check again.", describe(t)),
-                    None,
-                );
-            }
-            if !same_outcome(t, refr) {
-                let diff = first_diff(t, refr);
-                return verdict("diverges", format!("{} differs from this computer", label(&t.engine)),
-                    "Both finished, but they did not produce the same output. Run `ounce-core diverge <program.nro>` to check whether a single instruction disagreed, or report this run with .github/ISSUE_TEMPLATE/emulation_bug.yml.".into(), diff);
-            }
-        }
-        let files = refr.files.len();
-        return verdict(
-            "matches",
-            "Same result as this computer on this run".into(),
-            format!(
-                "Tier-3 and Tier-4 ended the same way as the program on this computer and produced identical output ({files} compared: the files it wrote and its console text). This is one run, not a proof."
-            ),
-            None,
-        );
-    }
+    let tiers: Vec<&EngineRun> = runs.iter().collect();
 
     if let Some(t) = tiers.iter().find(|t| t.faulted()) {
-        let all = tiers.iter().all(|x| x.stop_kind == t.stop_kind);
-        return if all {
+        return if tiers.iter().all(|x| x.stop_kind == t.stop_kind) {
             match t.stop_kind {
-                "unhandled-svc" if elf => verdict(
+                "unhandled-svc" => verdict(
                     "fails",
-                    "The program called a Linux system call Ounce-Core does not handle yet".into(),
+                    "The program called a Linux system call Ounce-Core does not handle yet",
                     format!(
                         "{} Report the system call using .github/ISSUE_TEMPLATE/emulation_bug.yml.",
                         describe(t)
                     ),
                     None,
                 ),
-                "unhandled-svc" => verdict(
-                    "fails",
-                    "The program called a service Ounce-Core does not handle yet".into(),
-                    format!(
-                        "{} This is a missing Horizon service in Ounce-Core; report the SVC line using .github/ISSUE_TEMPLATE/emulation_bug.yml.",
-                        describe(t)
-                    ),
-                    None,
-                ),
-                "unimplemented" if elf => verdict(
-                    "fails",
-                    "The program used an instruction Ounce-Core could not decode".into(),
-                    format!(
-                        "{} Report the instruction word using .github/ISSUE_TEMPLATE/emulation_bug.yml. Linux programs cannot be run on this computer's CPU by Ounce-Core, so there is no host run to compare with.",
-                        describe(t)
-                    ),
-                    None,
-                ),
                 "unimplemented" => verdict(
                     "fails",
-                    "The program used an instruction Ounce-Core could not decode".into(),
+                    "The program used an instruction Ounce-Core could not decode",
                     format!(
-                        "{} Turn on 'Compare with this computer' or run `ounce-core diverge <program.nro>` to check it against the host CPU, and report the instruction word using .github/ISSUE_TEMPLATE/emulation_bug.yml.",
-                        describe(t)
-                    ),
-                    None,
-                ),
-                _ if elf => verdict(
-                    "fails",
-                    "The program stops with an error".into(),
-                    format!(
-                        "{} Both engines stop the same way, so this can't say whether the program or Ounce-Core is at fault. If the program is one of the known test programs, 'Compare with the recorded reference' shows what it should write.",
+                        "{} Report the instruction word using .github/ISSUE_TEMPLATE/emulation_bug.yml.",
                         describe(t)
                     ),
                     None,
                 ),
                 _ => verdict(
                     "fails",
-                    "The program stops with an error".into(),
+                    "The program stops with an error",
                     format!(
-                        "{} No host reference was used, so this can't say whether the program or Ounce-Core is at fault. Turn on 'Compare with this computer' to check against the real CPU.",
+                        "{} Both engines stop the same way, so this can't say whether the program or Ounce-Core is at fault. If the program is one of the known test programs, 'Compare with the recorded reference' shows what it should write.",
                         describe(t)
                     ),
                     None,
@@ -707,18 +398,11 @@ fn verdict(runs: &[EngineRun], format: Format) -> Value {
         } else {
             verdict(
                 "diverges",
-                "The two engines gave different results".into(),
-                if elf {
-                    format!(
-                        "{} | Report this with .github/ISSUE_TEMPLATE/emulation_bug.yml.",
-                        tiers.iter().map(|x| describe(x)).collect::<Vec<_>>().join(" | ")
-                    )
-                } else {
-                    format!(
-                        "{} | Run `ounce-core diverge <program.nro>` or report with .github/ISSUE_TEMPLATE/emulation_bug.yml.",
-                        tiers.iter().map(|x| describe(x)).collect::<Vec<_>>().join(" | ")
-                    )
-                },
+                "The two engines gave different results",
+                format!(
+                    "{} | Report this with .github/ISSUE_TEMPLATE/emulation_bug.yml.",
+                    tiers.iter().map(|x| describe(x)).collect::<Vec<_>>().join(" | ")
+                ),
                 None,
             )
         };
@@ -726,39 +410,31 @@ fn verdict(runs: &[EngineRun], format: Format) -> Value {
     if let Some(t) = tiers.iter().find(|t| unfinished(t)) {
         return verdict(
             "unfinished",
-            "The program didn't finish within the limit".into(),
+            "The program didn't finish within the limit",
             describe(t),
             None,
         );
     }
     if tiers.len() == 2 && !same_outcome(tiers[0], tiers[1]) {
-        let detail = if elf {
-            "An emulator bug between engines. Report this with .github/ISSUE_TEMPLATE/emulation_bug.yml, including the program and the first differing line."
-        } else {
-            "An emulator bug between engines. Compare with this computer to see which is right, or run `ounce-core diverge <program.nro>` and report with .github/ISSUE_TEMPLATE/emulation_bug.yml."
-        };
         return verdict(
             "diverges",
-            "The two engines gave different results".into(),
-            detail.into(),
+            "The two engines gave different results",
+            "An emulator bug between engines. Report this with .github/ISSUE_TEMPLATE/emulation_bug.yml, including the program and the first differing line.".into(),
             first_diff(tiers[0], tiers[1]),
         );
     }
-    if elf {
-        return verdict("agrees", "Both engines agreed; not compared with this computer".into(),
-            "Linux programs run on Tier-3 and Tier-4 only, so there is no run on this computer to compare with. Turn on 'Compare with the recorded reference' to check a known test program's output.".into(), None);
-    }
     verdict(
         "agrees",
-        "Both engines agreed; not compared with this computer".into(),
-        "No host reference was used. Turn on 'Compare with this computer' to check against the real CPU.".into(),
+        "Both engines agreed",
+        "Tier-3 and Tier-4 ended the same way and printed the same output. Turn on 'Compare with the recorded reference' to check a known test program's output. This is one run, not a proof.".into(),
         None,
     )
 }
 
 /// What one check should do. Defaults reproduce the original behaviour: both emulator tiers, the server's budget.
 struct CheckOptions {
-    native: bool,
+    /// The page asked for a run on this computer's CPU, which `run-elf` cannot do; the result says so.
+    native_requested: bool,
     engines: Vec<&'static str>,
     budget: Option<u64>,
     reference: bool,
@@ -767,7 +443,6 @@ struct CheckOptions {
 /// One known harness the committed reference can be checked against.
 struct Harness {
     dir: String,
-    result_file: String,
 }
 
 fn norm(name: &str) -> String {
@@ -775,28 +450,22 @@ fn norm(name: &str) -> String {
 }
 
 /// Harness programs are matched by file name, as `scripts/verify_differential.py` names them.
-/// A Linux ELF may also be named after a harness that only exists as an ELF; those have no recorded reference file,
-/// which `host_reference` reports.
-fn find_harness(verify_dir: &Path, name: &str, format: Format) -> Option<Harness> {
+/// A program may be named after a harness that has no recorded reference file, which `host_reference` reports.
+fn find_harness(verify_dir: &Path, name: &str) -> Option<Harness> {
     let doc: Value = serde_json::from_slice(&std::fs::read(verify_dir.join("differential.json")).ok()?).ok()?;
     let lower = name.to_lowercase();
-    let suffix = if format == Format::Elf { ".elf" } else { ".nro" };
+    let suffix = ".elf";
     let stem = norm(if lower.ends_with(suffix) {
         &name[..name.len() - suffix.len()]
     } else {
         name
     });
-    doc["harnesses"]
-        .as_array()?
-        .iter()
-        .filter(|h| format == Format::Elf || h["linux_elf_only"] != true)
-        .find_map(|h| {
-            let (name, dir) = (norm(h["name"].as_str()?), norm(h["dir"].as_str()?));
-            (stem == name || stem == dir || stem == format!("{name}-harness")).then(|| Harness {
-                dir: h["dir"].as_str().unwrap_or_default().to_string(),
-                result_file: h["result_file"].as_str().unwrap_or("results.txt").to_string(),
-            })
+    doc["harnesses"].as_array()?.iter().find_map(|h| {
+        let (name, dir) = (norm(h["name"].as_str()?), norm(h["dir"].as_str()?));
+        (stem == name || stem == dir || stem == format!("{name}-harness")).then(|| Harness {
+            dir: h["dir"].as_str().unwrap_or_default().to_string(),
         })
+    })
 }
 
 /// Byte-for-byte comparison of a harness's output with the committed host reference.
@@ -811,32 +480,21 @@ fn compare_reference(harness: &str, expected: &str, actual: &str) -> Value {
     })
 }
 
-fn host_reference(verify_dir: Option<&Path>, name: &str, runs: &[EngineRun], format: Format) -> Value {
+fn host_reference(verify_dir: Option<&Path>, name: &str, runs: &[EngineRun]) -> Value {
     let Some(dir) = verify_dir else {
         return json!({"status": "unavailable", "note": "The recorded reference data is not installed with this copy."});
     };
-    let Some(harness) = find_harness(dir, name, format) else {
+    let Some(harness) = find_harness(dir, name) else {
         return json!({"status": "unknown-program", "note": "This program is not one of the known test programs, so there is no recorded reference to compare with."});
     };
     let Ok(expected) = std::fs::read_to_string(dir.join(&harness.dir).join("expected-host.txt")) else {
         return json!({"status": "unavailable", "harness": harness.dir, "note": "The recorded reference for this test program is missing."});
     };
-    let Some(run) = runs.iter().find(|r| r.engine != "native" && r.finished()) else {
+    let Some(run) = runs.iter().find(|r| r.finished()) else {
         return json!({"status": "not-run", "harness": harness.dir, "note": "The program did not finish, so there is no output to compare."});
     };
-    // An ELF's output is what it printed; an NRO writes its result file to the SD card.
-    let result_file = if format == Format::Elf {
-        CONSOLE
-    } else {
-        harness.result_file.as_str()
-    };
-    let Some(actual) = run.texts.get(result_file) else {
-        let note = if format == Format::Elf {
-            "The program finished but printed nothing.".to_string()
-        } else {
-            format!("The program finished but did not write {result_file}.")
-        };
-        return json!({"status": "no-output", "harness": harness.dir, "note": note});
+    let Some(actual) = run.texts.get(CONSOLE) else {
+        return json!({"status": "no-output", "harness": harness.dir, "note": "The program finished but printed nothing."});
     };
     compare_reference(&harness.dir, &expected, actual)
 }
@@ -906,16 +564,13 @@ impl Lab {
         options: CheckOptions,
     ) -> Result<String, (u16, String)> {
         let CheckOptions {
-            native,
+            native_requested,
             engines,
             budget,
             reference,
         } = options;
         let budget = budget.unwrap_or(self.budget);
-        let format = detect(&bytes).map_err(|message| (400, message))?;
-        // `run-elf` has no native engine, so a Linux program is never run on this computer's CPU.
-        let native_unavailable = native && format == Format::Elf;
-        let native = native && format == Format::Nro && cfg!(all(feature = "nce", target_arch = "aarch64"));
+        detect(&bytes).map_err(|message| (400, message))?;
         let sha = hex(&Sha256::digest(&bytes));
         let id = {
             let mut n = self.counter.lock().unwrap();
@@ -924,8 +579,8 @@ impl Lab {
         };
         let work = self.dir.join(&id);
         std::fs::create_dir_all(&work).map_err(|e| (500, format!("could not create {}: {e}", work.display())))?;
-        let nro = work.join(format.file());
-        std::fs::write(&nro, &bytes).map_err(|e| (500, format!("could not save the program: {e}")))?;
+        let program = work.join("program.elf");
+        std::fs::write(&program, &bytes).map_err(|e| (500, format!("could not save the program: {e}")))?;
         let name: String = name.chars().filter(|c| !c.is_control()).take(120).collect();
         let bytes_len = bytes.len();
         let started = SystemTime::now()
@@ -934,7 +589,7 @@ impl Lab {
             .unwrap_or(0);
         self.checks.lock().unwrap().push((id.clone(), json!({
             "schema_version": "ounce-core/workbench-check-v1",
-            "id": id, "name": name, "sha256": sha, "bytes": bytes_len, "native": native, "budget": budget, "format": format.name(),
+            "id": id, "name": name, "sha256": sha, "bytes": bytes_len, "native": false, "budget": budget, "format": "elf",
             "status": "running", "started": started, "engines": [], "verdict": null,
         })));
         let lab = Arc::clone(self);
@@ -942,37 +597,28 @@ impl Lab {
         let check_name = name;
         let check_sha = sha;
         thread::spawn(move || {
-            let mut names = engines;
-            if native {
-                names.push("native");
-            }
+            let names = engines;
             let runs: Vec<EngineRun> = thread::scope(|scope| {
                 let handles: Vec<_> = names
                     .iter()
-                    .map(|n| scope.spawn(|| run_engine(&lab.exe, &nro, format, &work, n, budget, lab.timeout)))
+                    .map(|n| scope.spawn(|| run_engine(&lab.exe, &program, n, budget, lab.timeout)))
                     .collect();
                 handles.into_iter().filter_map(|h| h.join().ok()).collect()
             });
-            let instructions = if native {
-                instruction_check(&lab.exe, &nro, &work)
-            } else {
-                Value::Null
-            };
             let result = json!({
                 "schema_version": "ounce-core/workbench-check-v1",
                 "id": check_id,
                 "name": check_name,
                 "sha256": check_sha,
                 "bytes": bytes_len,
-                "native": native,
-                "native_note": if native_unavailable { Value::from("Linux programs can't be run on this computer's CPU by Ounce Core (run-elf has no native engine), so they were checked on Tier-3 and Tier-4 only.") } else { Value::Null },
-                "format": format.name(),
+                "native": false,
+                "native_note": if native_requested { Value::from("Linux programs can't be run on this computer's CPU by Ounce Core (run-elf has no native engine), so they were checked on Tier-3 and Tier-4 only.") } else { Value::Null },
+                "format": "elf",
                 "budget": budget,
                 "started": started,
                 "engines": runs.iter().map(EngineRun::to_json).collect::<Vec<_>>(),
-                "verdict": verdict(&runs, format),
-                "instructions": instructions,
-                "host_reference": if reference { host_reference(lab.verify_dir.as_deref(), &check_name, &runs, format) } else { Value::Null },
+                "verdict": verdict(&runs),
+                "host_reference": if reference { host_reference(lab.verify_dir.as_deref(), &check_name, &runs) } else { Value::Null },
                 "status": "done"
             });
             let _ = std::fs::write(
@@ -981,14 +627,7 @@ impl Lab {
             );
             let mut checks = lab.checks.lock().unwrap();
             if let Some((_, value)) = checks.iter_mut().find(|(i, _)| *i == check_id) {
-                for key in [
-                    "engines",
-                    "verdict",
-                    "instructions",
-                    "host_reference",
-                    "native_note",
-                    "status",
-                ] {
+                for key in ["engines", "verdict", "host_reference", "native_note", "status"] {
                     value[key] = result[key].clone();
                 }
             }
@@ -1145,7 +784,7 @@ fn check_options(query: &HashMap<String, String>) -> Result<CheckOptions, String
         },
     };
     Ok(CheckOptions {
-        native: query.get("native").is_some_and(|v| v == "1"),
+        native_requested: query.get("native").is_some_and(|v| v == "1"),
         engines,
         budget,
         reference: query.get("reference").is_some_and(|v| v == "1"),
@@ -1183,14 +822,9 @@ fn route(lab: &Arc<Lab>, req: &Req) -> (u16, &'static str, Vec<u8>) {
                 b"Open the address that `ounce-core ui` printed; it contains this session's key.".to_vec(),
             );
         }
-        let page = PAGE.replace("__OUNCE_TOKEN__", &lab.token).replace(
-            "__OUNCE_NATIVE__",
-            if cfg!(all(feature = "nce", target_arch = "aarch64")) {
-                "true"
-            } else {
-                "false"
-            },
-        );
+        let page = PAGE
+            .replace("__OUNCE_TOKEN__", &lab.token)
+            .replace("__OUNCE_NATIVE__", "false");
         return (200, "text/html; charset=utf-8", page.into_bytes());
     }
     if req.method == "GET" && req.path == "/app.js" {
@@ -1217,7 +851,7 @@ fn route(lab: &Arc<Lab>, req: &Req) -> (u16, &'static str, Vec<u8>) {
             )
         }
         ("POST", "/api/checks") => {
-            let name = req.query.get("name").map(String::as_str).unwrap_or("program.nro");
+            let name = req.query.get("name").map(String::as_str).unwrap_or("program.elf");
             let options = match check_options(&req.query) {
                 Ok(options) => options,
                 Err(message) => return error(400, &message),
@@ -1230,7 +864,7 @@ fn route(lab: &Arc<Lab>, req: &Req) -> (u16, &'static str, Vec<u8>) {
         ("GET", "/api/config") => json_body(
             200,
             json!({
-                "native": cfg!(all(feature = "nce", target_arch = "aarch64")),
+                "native": false,
                 "default_budget": lab.budget,
                 "timeout_seconds": lab.timeout,
                 "engines": ["tier3", "tier4"],
@@ -1248,7 +882,7 @@ fn route(lab: &Arc<Lab>, req: &Req) -> (u16, &'static str, Vec<u8>) {
                 return error(404, "No such check.");
             }
             let dir = lab.dir.join(id);
-            match std::fs::read(dir.join("program.nro")).or_else(|_| std::fs::read(dir.join("program.elf"))) {
+            match std::fs::read(dir.join("program.elf")) {
                 Ok(bytes) => (200, "application/octet-stream", bytes),
                 Err(_) => error(404, "No such check."),
             }
@@ -1423,125 +1057,52 @@ mod tests {
     }
 
     #[test]
-    fn classify_reads_stop_messages() {
-        assert_eq!(
-            classify("a\n[VM] Process exited gracefully (svcExitProcess).").0,
-            "exited"
-        );
-        assert_eq!(classify("[VM] Execution budget reached (5 instructions).").0, "budget");
-        let (kind, line) = classify("[VM Error] Unimplemented instruction 0xdeadbeef at PC: 0x80\n  Final PC: 0x80");
-        assert_eq!(kind, "unimplemented");
-        assert!(line.contains("Final PC"));
-        let (bkind, bline) = classify(
-            "[VM] Hit svcBreak: reason=0x0, info1=0x7FFFFFFED0, info2=0x4\n[VM] Break PC: 0x80000090\n[VM] Break result: 0x0000F601 (module=1, description=123)",
-        );
-        assert_eq!(bkind, "break");
-        assert!(bline.contains("Break PC: 0x80000090"));
-        assert!(bline.contains("Break result: 0x0000F601"));
-        assert_eq!(classify("nothing useful").0, "unknown");
-        // A failure line wins over an earlier graceful-looking one.
-        assert_eq!(classify("Process exited gracefully\n[VM Error] boom").0, "fault");
-    }
-
-    #[test]
-    fn native_and_emulator_exit_messages_both_count_as_finished() {
-        assert_eq!(classify("[VM] Guest exited (svcExitProcess).").0, "exited");
-    }
-
-    #[test]
-    fn guest_console_drops_runtime_lines_and_glued_messages() {
-        let log = "====\n  OUNCE-CORE\n[Loader] x\nresult=0x1\nfixture result=0x2[VM] Guest exited (svcExitProcess).\n  -> stats\n[NCE] 3 SVCs\n";
-        assert_eq!(guest_console(log), "result=0x1\nfixture result=0x2\n");
-    }
-
-    #[test]
-    fn verdict_matches_when_everything_agrees() {
+    fn verdict_agrees_when_both_tiers_print_the_same() {
         let runs = [
-            run("tier3", "exited", &[("results.txt", "a\nb\n")]),
-            run("tier4", "exited", &[("results.txt", "a\nb\n")]),
-            run("native", "exited", &[("results.txt", "a\nb\n")]),
+            run("tier3", "exited", &[(CONSOLE, "a\nb\n")]),
+            run("tier4", "exited", &[(CONSOLE, "a\nb\n")]),
         ];
-        assert_eq!(verdict(&runs, Format::Nro)["kind"], "matches");
-    }
-
-    #[test]
-    fn verdict_names_the_first_differing_line_against_the_host() {
-        let runs = [
-            run("tier3", "exited", &[("results.txt", "a\nWRONG\n")]),
-            run("tier4", "exited", &[("results.txt", "a\nb\n")]),
-            run("native", "exited", &[("results.txt", "a\nb\n")]),
-        ];
-        let v = verdict(&runs, Format::Nro);
-        assert_eq!(v["kind"], "diverges");
-        assert_eq!(v["diff"]["line"], 2);
-        assert_eq!(v["diff"]["a"], "WRONG");
-        assert_eq!(v["diff"]["b_label"], format!("{} (native)", computer()));
-    }
-
-    #[test]
-    fn verdict_without_reference_does_not_claim_a_match_with_the_mac() {
-        let runs = [run("tier3", "exited", &[]), run("tier4", "exited", &[])];
-        let v = verdict(&runs, Format::Nro);
+        let v = verdict(&runs);
         assert_eq!(v["kind"], "agrees");
         assert_eq!(v["reference"], false);
     }
 
     #[test]
-    fn verdict_flags_an_emulator_stop_where_the_mac_continues() {
+    fn verdict_names_the_first_differing_line_between_tiers() {
         let runs = [
-            run("tier3", "unimplemented", &[]),
-            run("tier4", "unimplemented", &[]),
-            run("native", "exited", &[]),
+            run("tier3", "exited", &[(CONSOLE, "a\nWRONG\n")]),
+            run("tier4", "exited", &[(CONSOLE, "a\nb\n")]),
         ];
-        assert_eq!(verdict(&runs, Format::Nro)["kind"], "diverges");
+        let v = verdict(&runs);
+        assert_eq!(v["kind"], "diverges");
+        assert_eq!(v["diff"]["line"], 2);
+        assert_eq!(v["diff"]["a"], "WRONG");
+        assert_eq!(v["diff"]["b_label"], "Tier-4");
     }
 
     #[test]
-    fn verdict_identifies_missing_service_and_unimplemented_instruction_gaps() {
-        let svc_runs = [run("tier3", "unhandled-svc", &[]), run("tier4", "unhandled-svc", &[])];
-        let v = verdict(&svc_runs, Format::Nro);
-        assert_eq!(v["kind"], "fails");
+    fn verdict_identifies_missing_syscall_and_unimplemented_instruction_gaps() {
+        let svc = verdict(&[run("tier3", "unhandled-svc", &[]), run("tier4", "unhandled-svc", &[])]);
+        assert_eq!(svc["kind"], "fails");
+        assert!(svc["headline"].as_str().unwrap().contains("Linux system call"));
+        assert!(svc["detail"].as_str().unwrap().contains("emulation_bug.yml"));
+        let insn = verdict(&[run("tier3", "unimplemented", &[]), run("tier4", "unimplemented", &[])]);
         assert!(
-            v["headline"]
-                .as_str()
-                .unwrap()
-                .contains("service Ounce-Core does not handle yet")
-        );
-        assert!(v["detail"].as_str().unwrap().contains("emulation_bug.yml"));
-
-        let svc_native = [
-            run("tier3", "unhandled-svc", &[]),
-            run("tier4", "unhandled-svc", &[]),
-            run("native", "unhandled-svc", &[]),
-        ];
-        let vn = verdict(&svc_native, Format::Nro);
-        assert_eq!(vn["kind"], "fails");
-        assert!(
-            vn["headline"]
-                .as_str()
-                .unwrap()
-                .contains("service Ounce-Core does not handle yet")
-        );
-
-        let unimpl_runs = [run("tier3", "unimplemented", &[]), run("tier4", "unimplemented", &[])];
-        let vu = verdict(&unimpl_runs, Format::Nro);
-        assert_eq!(vu["kind"], "fails");
-        assert!(
-            vu["headline"]
+            insn["headline"]
                 .as_str()
                 .unwrap()
                 .contains("instruction Ounce-Core could not decode")
+        );
+        assert_eq!(
+            verdict(&[run("tier3", "unimplemented", &[]), run("tier4", "exited", &[])])["kind"],
+            "diverges"
         );
     }
 
     #[test]
     fn unfinished_programs_are_not_called_divergent() {
-        let runs = [
-            run("tier3", "budget", &[]),
-            run("tier4", "budget", &[]),
-            run("native", "timeout", &[]),
-        ];
-        assert_eq!(verdict(&runs, Format::Nro)["kind"], "unfinished");
+        let runs = [run("tier3", "budget", &[]), run("tier4", "budget", &[])];
+        assert_eq!(verdict(&runs)["kind"], "unfinished");
     }
 
     #[test]
@@ -1556,21 +1117,15 @@ mod tests {
     #[test]
     fn harnesses_are_matched_by_file_name() {
         let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/verify"));
-        let h = find_harness(dir, "LZ4.nro", Format::Nro).expect("lz4 is a known harness");
+        let h = find_harness(dir, "LZ4.elf").expect("lz4 is a known harness");
         assert!(dir.join(&h.dir).join("expected-host.txt").is_file());
         assert!(
-            find_harness(dir, "integer_vector.nro", Format::Nro).is_some(),
+            find_harness(dir, "integer_vector.elf").is_some(),
             "underscores and hyphens are interchangeable"
         );
-        assert!(find_harness(dir, "hello.nro", Format::Nro).is_none());
-        assert_eq!(
-            host_reference(Some(dir), "hello.nro", &[], Format::Nro)["status"],
-            "unknown-program"
-        );
-        assert_eq!(
-            host_reference(None, "lz4.nro", &[], Format::Nro)["status"],
-            "unavailable"
-        );
+        assert!(find_harness(dir, "hello.elf").is_none());
+        assert_eq!(host_reference(Some(dir), "hello.elf", &[])["status"], "unknown-program");
+        assert_eq!(host_reference(None, "lz4.elf", &[])["status"], "unavailable");
     }
 
     #[test]
@@ -1583,7 +1138,7 @@ mod tests {
         };
         let o = check_options(&q(&[])).unwrap();
         assert_eq!(o.engines, vec!["tier3", "tier4"]);
-        assert!(o.budget.is_none() && !o.native && !o.reference);
+        assert!(o.budget.is_none() && !o.native_requested && !o.reference);
         assert_eq!(
             check_options(&q(&[("engines", "tier3"), ("budget", "5000")]))
                 .unwrap()
@@ -1597,7 +1152,7 @@ mod tests {
 
     #[test]
     fn percent_decoding() {
-        assert_eq!(pct_decode("my%20game%2Enro+x"), "my game.nro x");
+        assert_eq!(pct_decode("my%20prog%2Eelf+x"), "my prog.elf x");
         assert_eq!(pct_decode("100%"), "100%");
         assert_eq!(pct_decode("%zz"), "%zz");
     }
@@ -1666,7 +1221,7 @@ mod tests {
     }
 
     #[test]
-    fn uploads_must_be_nro_files() {
+    fn uploads_must_be_aarch64_elf_files() {
         let lab = Arc::new(Lab {
             exe: PathBuf::from("x"),
             dir: std::env::temp_dir(),
@@ -1706,8 +1261,8 @@ mod tests {
     fn programs_are_recognised_by_content_not_name() {
         let mut nro = vec![0u8; 0x20];
         nro[0x10..0x14].copy_from_slice(b"NRO0");
-        assert_eq!(detect(&nro), Ok(Format::Nro));
-        assert_eq!(detect(&elf_header(0xB7, 2, 1)), Ok(Format::Elf));
+        assert!(detect(&nro).is_err(), "a Switch homebrew file is not accepted");
+        assert_eq!(detect(&elf_header(0xB7, 2, 1)), Ok(()));
         assert!(
             detect(&elf_header(0x3E, 2, 1))
                 .unwrap_err()
@@ -1742,29 +1297,20 @@ mod tests {
     }
 
     #[test]
-    fn elf_verdicts_do_not_mention_the_nro_tools() {
-        let agree = verdict(
-            &[
-                run("tier3", "exited", &[(CONSOLE, "ok\n")]),
-                run("tier4", "exited", &[(CONSOLE, "ok\n")]),
-            ],
-            Format::Elf,
-        );
+    fn elf_verdicts_do_not_mention_removed_tools() {
+        let agree = verdict(&[
+            run("tier3", "exited", &[(CONSOLE, "ok\n")]),
+            run("tier4", "exited", &[(CONSOLE, "ok\n")]),
+        ]);
         assert_eq!(agree["kind"], "agrees");
         assert!(!agree["detail"].as_str().unwrap().contains("diverge"));
-        let gap = verdict(
-            &[run("tier3", "unimplemented", &[]), run("tier4", "unimplemented", &[])],
-            Format::Elf,
-        );
+        let gap = verdict(&[run("tier3", "unimplemented", &[]), run("tier4", "unimplemented", &[])]);
         assert_eq!(gap["kind"], "fails");
         assert!(!gap["detail"].as_str().unwrap().contains(".nro"), "{gap}");
-        let differ = verdict(
-            &[
-                run("tier3", "exited", &[(CONSOLE, "a\n")]),
-                run("tier4", "exited", &[(CONSOLE, "b\n")]),
-            ],
-            Format::Elf,
-        );
+        let differ = verdict(&[
+            run("tier3", "exited", &[(CONSOLE, "a\n")]),
+            run("tier4", "exited", &[(CONSOLE, "b\n")]),
+        ]);
         assert_eq!(differ["kind"], "diverges");
         assert_eq!(differ["diff"]["line"], 1);
     }
@@ -1774,7 +1320,7 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/verify");
         let expected = std::fs::read_to_string(dir.join("lz4-harness/expected-host.txt")).unwrap();
         let same = [run("tier3", "exited", &[(CONSOLE, expected.as_str())])];
-        let matched = host_reference(Some(&dir), "lz4.elf", &same, Format::Elf);
+        let matched = host_reference(Some(&dir), "lz4.elf", &same);
         assert_eq!(matched["status"], "matches");
         assert_eq!(
             matched["expected_sha256"].as_str().map(str::len),
@@ -1782,17 +1328,14 @@ mod tests {
             "the expected output has a fingerprint for reports"
         );
         assert_eq!(
-            host_reference(Some(&dir), "LZ4", &same, Format::Elf)["status"],
+            host_reference(Some(&dir), "LZ4", &same)["status"],
             "matches",
             "extensionless names work too"
         );
         let other = [run("tier3", "exited", &[(CONSOLE, "case0 n=0\n")])];
+        assert_eq!(host_reference(Some(&dir), "lz4.elf", &other)["status"], "differs");
         assert_eq!(
-            host_reference(Some(&dir), "lz4.elf", &other, Format::Elf)["status"],
-            "differs"
-        );
-        assert_eq!(
-            host_reference(Some(&dir), "hello.elf", &same, Format::Elf)["status"],
+            host_reference(Some(&dir), "hello.elf", &same)["status"],
             "unknown-program"
         );
     }
@@ -1801,7 +1344,7 @@ mod tests {
     fn a_check_can_hand_its_program_back_but_only_for_known_ids() {
         let dir = std::env::temp_dir().join(format!("ounce-lab-program-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("0001-abc")).unwrap();
-        std::fs::write(dir.join("0001-abc/program.nro"), b"bytes").unwrap();
+        std::fs::write(dir.join("0001-abc/program.elf"), b"bytes").unwrap();
         std::fs::write(dir.join("secret.txt"), b"no").unwrap();
         let lab = Arc::new(Lab {
             exe: PathBuf::from("x"),

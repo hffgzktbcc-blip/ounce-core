@@ -1,7 +1,5 @@
-//! End to end: start `ounce-core ui`, upload a real NRO over HTTP, wait for the verdict.
+//! End to end: start `ounce-core ui`, upload a real AArch64 Linux program over HTTP, wait for the verdict.
 //! Emulator engines only (no host reference), so it runs on every CI host.
-// Without the `nro` feature the NRO tests are compiled out, which leaves some of their helpers unused.
-#![cfg_attr(not(feature = "nro"), allow(dead_code, unused_imports))]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -37,7 +35,6 @@ fn http(port: u16, method: &str, path: &str, token: Option<&str>, body: &[u8]) -
     )
 }
 
-#[cfg(feature = "nro")]
 #[test]
 fn uploads_a_program_and_reports_a_verdict() {
     let dir = std::env::temp_dir().join(format!("ounce-lab-smoke-{}", std::process::id()));
@@ -81,7 +78,7 @@ fn uploads_a_program_and_reports_a_verdict() {
         "the report builder is served"
     );
     assert_eq!(
-        http(port, "POST", "/api/checks?name=x", Some(token), b"not an nro").0,
+        http(port, "POST", "/api/checks?name=x", Some(token), b"not a program").0,
         400
     );
     let (status, config) = http(port, "GET", "/api/config", Some(token), b"");
@@ -98,31 +95,23 @@ fn uploads_a_program_and_reports_a_verdict() {
         403,
         "config needs the session key"
     );
-    let nro_head = [vec![0u8; 0x10], b"NRO0".to_vec()].concat();
+    let elf = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/linux-elf/bin/basic_math.elf"
+    ))
+    .unwrap();
     assert_eq!(
-        http(
-            port,
-            "POST",
-            "/api/checks?name=x.nro&engines=gpu",
-            Some(token),
-            &nro_head
-        )
-        .0,
+        http(port, "POST", "/api/checks?name=x.elf&engines=gpu", Some(token), &elf).0,
         400,
         "unknown engine"
     );
     assert_eq!(
-        http(port, "POST", "/api/checks?name=x.nro&budget=0", Some(token), &nro_head).0,
+        http(port, "POST", "/api/checks?name=x.elf&budget=0", Some(token), &elf).0,
         400,
         "zero budget"
     );
 
-    let nro = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/nro/hello/hello.nro"
-    ))
-    .unwrap();
-    let (status, body) = http(port, "POST", "/api/checks?name=hello.nro", Some(token), &nro);
+    let (status, body) = http(port, "POST", "/api/checks?name=basic_math.elf", Some(token), &elf);
     assert_eq!(status, 202, "{body}");
     let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
         .as_str()
@@ -141,25 +130,11 @@ fn uploads_a_program_and_reports_a_verdict() {
     };
     assert_eq!(check["verdict"]["kind"], "agrees", "{check}");
     assert_eq!(check["verdict"]["reference"], false);
-    assert_eq!(
-        check["verdict"]["headline"],
-        "Both engines agreed; not compared with this computer".replace(
-            "this computer",
-            if cfg!(target_os = "macos") {
-                "this Mac"
-            } else {
-                "this computer"
-            }
-        ),
-        "saved wording uses the page's words"
-    );
+    assert_eq!(check["verdict"]["headline"], "Both engines agreed");
+    assert_eq!(check["format"], "elf");
     let engines = check["engines"].as_array().unwrap();
     assert_eq!(engines.len(), 2);
     assert!(engines.iter().all(|e| e["stop"]["kind"] == "exited"), "{check}");
-    assert!(
-        check["instructions"].is_null(),
-        "no instruction check unless the computer reference is on"
-    );
     assert!(dir.join(&id).join("result.json").exists(), "the result is saved");
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
@@ -182,7 +157,7 @@ fn server_exits_when_its_parent_pipe_closes() {
         .map_while(Result::ok)
         .find(|l| l.contains("http://127.0.0.1:"))
         .expect("the server starts");
-    drop(child.stdin.take()); // what happens when the Mac app dies
+    drop(child.stdin.take()); // what happens when the parent process dies
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if child.try_wait().unwrap().is_some() {
