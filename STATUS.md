@@ -1,7 +1,7 @@
 # Status (live)
 
-Last updated: 29 Nov 2026, 18:17 SAST (Africa/Johannesburg).
-`main` at that time: [`2bca0af0`](https://github.com/hffgzktbcc-blip/ounce-core/commit/2bca0af0e974be0fa50bf2d83be82530ca6efc79) (`docs(agents): self-driving operating loop, Next up queue and five agent skills`, #669).
+Last updated: 29 Nov 2026, 18:40 SAST (Africa/Johannesburg).
+`main` at that time: [`75dac94e`](https://github.com/hffgzktbcc-blip/ounce-core/commit/75dac94e8364ed613d200873c617402a27202312) (`fix(run-elf): writev writes to scratch files and duplicated descriptors`, #673).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Agents work through **Next up** with the operating loop in [AGENTS.md](AGENTS.md).
 
@@ -9,14 +9,19 @@ This is the live list of in-flight work and decisions waiting on the owner. Work
 
 Take the top unclaimed item. Put your agent name and the time after it when you start. Remove it (and add it to Landed today) when its PR merges. Items marked **owner** wait for the owner, so skip them.
 
-1. Merge [#670](https://github.com/hffgzktbcc-blip/ounce-core/pull/670) (`verify: v0.13.0 differential rerun on GitHub linux-arm (2026-11-29)`: 50/51 harnesses pass on `ubuntu-24.04-arm` at `bd9c22a`; `pmull` failed to build). *Repro reviews and merges.*
-2. Fix the `pmull` harness flags so its host build works with `zig cc` on AArch64 hosts (`unknown CPU: 'armv8'` from `-march=armv8-a+crypto`), and give the BLAKE3 harness a dispatch name that does not clash with `scripts/verify/blake3.sh`. Both were found by #670.
-3. **owner, 1 Dec:** push the `v0.13.0` tag. `release.yml` then publishes the GitHub Release and the GHCR image.
-4. After the tag: check that the release run passed and that the release has all four archives, `SHA256SUMS` and the SBOMs. Make the GHCR package public (**owner**). Then point the [docs/ACTION.md](docs/ACTION.md) examples at `@v0.13.0` and `version: v0.13.0` instead of `@main` and `v0.12.0` (the README snippet is already pinned by #668), and retarget the [docs/LIMITS.md](docs/LIMITS.md) stamp to the release commit if it differs from `2524676`.
-5. **owner:** list the Action on the GitHub Marketplace (needs the Developer Agreement and 2FA).
-6. Outside PRs [#665](https://github.com/hffgzktbcc-blip/ounce-core/pull/665) (CONTRIBUTING refresh) and [#667](https://github.com/hffgzktbcc-blip/ounce-core/pull/667) (`run-elf` docs, #637): both are approved, and the owner OK'd merging them on 29 Nov. They are blocked because their fork CI runs are waiting for maintainer approval (`action_required`), which agents cannot give. **owner:** approve the workflow runs, then merge when green.
-7. Port `ounce-nce` to static Linux ELF (`run-elf`). *Repro.*
-8. SVE and SVE2 support ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)). It is recorded as a limit in LIMITS.md today.
+1. Lessons log: `docs/agents/lessons.md`, where each divergence gets a lesson, a regression test and one log line. Seed it with the `writev` `EBADF` fix (#673) and the `pmull` zig build failure ([#674](https://github.com/hffgzktbcc-blip/ounce-core/issues/674)), and point to it from the `verify` skill so new agents read it first.
+2. Graceful failure instead of panics (owner-approved): guest behaviour that can panic the engine or CLI becomes a structured stop (instruction encoding, PC, reason) with a short crash report, so batch and differential runs continue past one failure. A failure must still be reported and fail the check. Add tests.
+3. Debug and cleanup sweep: stale code, dead docs, flaky or broken tests and clippy warnings, in small reviewable PRs.
+4. Heavyweight workloads: big-company-scale, memory-heavy programs (large compression or database workloads, HPC and linear-algebra kernels, inputs of hundreds of MB) run differentially against native `linux-arm`. Report correctness at scale only, never speed or "supercomputer" claims, and record the limits honestly in LIMITS.md.
+5. [#674](https://github.com/hffgzktbcc-blip/ounce-core/issues/674): fix the `pmull` harness flags for `zig cc` on AArch64 hosts. Also give the BLAKE3 harness a dispatch name that does not clash with `scripts/verify/blake3.sh` (found by #670).
+6. [#675](https://github.com/hffgzktbcc-blip/ounce-core/issues/675): investigate the sgp4 Big Tech failure on `linux-arm` (the runner's native oracle differs from the macOS-libm `expected.txt`) before 1 Dec.
+7. **owner, 1 Dec:** push the `v0.13.0` tag. `release.yml` then publishes the GitHub Release and the GHCR image. `main` now has an `## Unreleased` section (#673 and this PR). Fold it into 0.13.0 or tag at `bd9c22a`. Release-notes touch-up: split the "50 of 51 harnesses at `-O1`" sentence from the blake3 exception. The `blob/v0.13.0` links 404 until the tag exists.
+8. After the tag: check that the release run passed and that the release has all four archives, `SHA256SUMS` and the SBOMs. Make the GHCR package public (**owner**). Then point the [docs/ACTION.md](docs/ACTION.md) examples at `@v0.13.0` and `version: v0.13.0`, and retarget the [docs/LIMITS.md](docs/LIMITS.md) stamp if the release commit differs from `2524676`.
+9. **owner:** list the Action on the GitHub Marketplace (needs the Developer Agreement and 2FA).
+10. Outside PRs [#665](https://github.com/hffgzktbcc-blip/ounce-core/pull/665) (CONTRIBUTING refresh), [#667](https://github.com/hffgzktbcc-blip/ounce-core/pull/667) (`run-elf` docs, #637) and [#672](https://github.com/hffgzktbcc-blip/ounce-core/pull/672) (`madvise` no-op, #660) are all approved, and the owner OK'd merging them. Their fork CI runs are waiting for maintainer approval (`action_required`), which agents cannot give, and #672 also needs `main` merged (CHANGELOG conflict). **owner:** approve the runs. Agents merge each one when it is green.
+11. Port `ounce-nce` to static Linux ELF (`run-elf`). *Repro.*
+12. SVE and SVE2 support ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)). It is recorded as a limit in LIMITS.md today.
+13. Later: `MADV_DONTNEED` zero-fill. On Linux, private anonymous pages read back as zeros after `MADV_DONTNEED`, but `run-elf` keeps their contents (the documented limit from #660/#672). Model it once mappings record whether they are anonymous or file-backed.
 
 ## In flight
 
@@ -67,6 +72,9 @@ All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs.
 - 16:48 — [#666](https://github.com/hffgzktbcc-blip/ounce-core/pull/666) real-crate suites on a native AArch64 runner (1,433 tests, run 46267384156)
 - 18:00 — [#668](https://github.com/hffgzktbcc-blip/ounce-core/pull/668) v0.13.0 prep: version 0.13.0, changelog, release notes, README CI snippet, `action.yml` description, LIMITS restamp
 - 18:03 — [#669](https://github.com/hffgzktbcc-blip/ounce-core/pull/669) self-driving operating loop, Next up queue and five agent skills
+- 18:19 — [#671](https://github.com/hffgzktbcc-blip/ounce-core/pull/671) no PR stays open more than an hour
+- 18:36 — [#670](https://github.com/hffgzktbcc-blip/ounce-core/pull/670) v0.13.0 differential rerun on GitHub `linux-arm`: 50/51 harnesses pass at `bd9c22a`; `pmull` does not build ([#674](https://github.com/hffgzktbcc-blip/ounce-core/issues/674))
+- 18:37 — [#673](https://github.com/hffgzktbcc-blip/ounce-core/pull/673) `writev` writes to scratch files and duplicated descriptors (found by the TinyCC self-compile)
 
 ## Decisions waiting on the owner
 

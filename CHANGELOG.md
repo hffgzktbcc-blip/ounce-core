@@ -4,6 +4,7 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Verified: TinyCC compiles itself under `run-elf`. `scripts/verify/tcc.sh` builds TinyCC (commit `79ba990`) as one static AArch64 musl ELF and has it compile its own `tcc.c` to an AArch64 object: natively, and on the interpreter, Tier-3 and Tier-4. On GitHub's `ubuntu-24.04-arm` runner ([run 46284854475](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/46284854475)) all three engines wrote the same 902,626 bytes as the native run, over 144,808,379 guest instructions. This is stage one only (no stage-two compiler), and a maintainer-side run on one runner type. Dispatch the `Differential verification` workflow with target `tcc` to rerun it. Record: [docs/verify/tcc-selfhost/README.md](docs/verify/tcc-selfhost/README.md).
 - Fixed: `writev` in `run-elf` now writes to every descriptor `write` accepts. Before, it accepted only the literal descriptors 1 and 2 and returned `EBADF` for scratch files (`/tmp`, `/var/tmp`, `/dev/null`) and for a `dup` of stdout or stderr. Programs whose C library writes files with `writev`, such as musl's `fwrite` and `fclose`, wrote empty files: TinyCC compiling a file to `/tmp` produced a 0-byte object and still exited 0. A bad iovec still fails the whole call with nothing written.
 
 ## 0.13.0 — 2026-12-01 (released)
