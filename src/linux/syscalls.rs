@@ -228,7 +228,14 @@ pub enum Outcome {
     Exit(i32),
     /// Syscall (or syscall mode) this layer does not implement; the string says which.
     Unimplemented(String),
+    /// The guest would wait past a host limit (today only real `nanosleep` time); the run stops as an
+    /// exhausted budget and the string says why.
+    BudgetExhausted(String),
 }
+
+/// Total real host time `nanosleep`/`clock_nanosleep` may wait in one run without `--deterministic`. A guest
+/// sleep that would pass it stops the run before sleeping, so a stray `sleep(UINT_MAX)` cannot hang CI.
+pub const MAX_REAL_SLEEP_NS: u128 = 3_600 * 1_000_000_000;
 
 pub struct Process {
     pub brk_start: u64,
@@ -245,6 +252,8 @@ pub struct Process {
     pub(super) sigactions: [[u8; 32]; 65],
     started: Instant,
     deterministic_ticks: Option<u64>,
+    /// Real host nanoseconds slept so far (outside `--deterministic`), checked against `MAX_REAL_SLEEP_NS`.
+    real_slept_ns: u128,
     retired_instructions: u64,
     pub auxv_data: Vec<u8>,
     pub stdin_data: Vec<u8>,
@@ -345,6 +354,7 @@ impl Process {
             alt_stack: [0, 2, 0],
             started: Instant::now(),
             deterministic_ticks: None,
+            real_slept_ns: 0,
             retired_instructions: 0,
             auxv_data: Vec::new(),
             stdin_data: Vec::new(),
@@ -951,8 +961,8 @@ impl Process {
             },
             SYS_SCHED_YIELD => 0,
             SYS_GETTIMEOFDAY => self.sys_gettimeofday(a[0], a[1], mmu),
-            SYS_NANOSLEEP => self.sys_nanosleep(None, 0, a[0], mmu),
-            SYS_CLOCK_NANOSLEEP => self.sys_nanosleep(Some(a[0]), a[1], a[2], mmu),
+            SYS_NANOSLEEP => return self.sys_nanosleep(None, 0, a[0], mmu),
+            SYS_CLOCK_NANOSLEEP => return self.sys_nanosleep(Some(a[0]), a[1], a[2], mmu),
             SYS_GETPID | SYS_GETTID => PID as i64,
             SYS_GETPPID => 0,
             SYS_GETUID | SYS_GETEUID => UID as i64,
@@ -2333,23 +2343,24 @@ impl Process {
 
     /// `nanosleep(req, rem)` (`clk` None) and `clock_nanosleep(clk, flags, req, rem)`. With `--deterministic`
     /// the wall and monotonic clocks jump ahead by the sleep (whole milliseconds, rounded up) instead of waiting;
-    /// otherwise the host sleeps. `TIMER_ABSTIME` sleeps until that time on `clk`. Never interrupted, so
-    /// `rem` is left alone.
-    fn sys_nanosleep(&mut self, clk: Option<u64>, flags: u64, req: u64, mmu: &mut Memory) -> i64 {
+    /// otherwise the host sleeps, up to `MAX_REAL_SLEEP_NS` in total per run; a sleep past that stops the run
+    /// (`Outcome::BudgetExhausted`) without waiting. `TIMER_ABSTIME` sleeps until that time on `clk`. Never
+    /// interrupted, so `rem` is left alone.
+    fn sys_nanosleep(&mut self, clk: Option<u64>, flags: u64, req: u64, mmu: &mut Memory) -> Outcome {
         const TIMER_ABSTIME: u64 = 1;
         let (Ok(sec), Ok(nsec)) = (mmu.read_u64(req), mmu.read_u64(req.wrapping_add(8))) else {
-            return -EFAULT;
+            return Outcome::Return(-EFAULT);
         };
         if (sec as i64) < 0 || nsec >= 1_000_000_000 {
-            return -EINVAL;
+            return Outcome::Return(-EINVAL);
         }
         let mut ns = u128::from(sec) * 1_000_000_000 + u128::from(nsec);
         if let Some(clk) = clk {
             if matches!(clk, 2 | 3) {
-                return -EINVAL; // sleeping on the calling thread's own CPU-time clock
+                return Outcome::Return(-EINVAL); // sleeping on the calling thread's own CPU-time clock
             }
             let Some((now_s, now_ns)) = self.clock_now(clk) else {
-                return -EINVAL;
+                return Outcome::Return(-EINVAL);
             };
             if flags & TIMER_ABSTIME != 0 {
                 ns = ns.saturating_sub(u128::from(now_s) * 1_000_000_000 + u128::from(now_ns));
@@ -2358,9 +2369,20 @@ impl Process {
         if let Some(ticks) = &mut self.deterministic_ticks {
             *ticks = ticks.saturating_add(ns.div_ceil(1_000_000) as u64);
         } else {
-            std::thread::sleep(std::time::Duration::from_nanos(ns.min(u128::from(u64::MAX)) as u64));
+            let total = self.real_slept_ns + ns;
+            if total > MAX_REAL_SLEEP_NS {
+                return Outcome::BudgetExhausted(format!(
+                    "real sleep limit: the guest asked to sleep {}.{:09} s, which would bring this run's real \
+                     sleep time past {} s (run with --deterministic to move the guest clock instead of waiting)",
+                    ns / 1_000_000_000,
+                    ns % 1_000_000_000,
+                    MAX_REAL_SLEEP_NS / 1_000_000_000
+                ));
+            }
+            self.real_slept_ns = total;
+            std::thread::sleep(std::time::Duration::from_nanos(ns as u64));
         }
-        0
+        Outcome::Return(0)
     }
 
     fn sys_gettimeofday(&mut self, tv: u64, _tz: u64, mmu: &mut Memory) -> i64 {
