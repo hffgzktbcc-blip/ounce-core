@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic instruction budgets for committed guest programs (issue #479).
 
-Each workload in tests/insn-budgets.json is a committed NRO or ELF fixture that stops on its own. The check runs it
+Each workload in tests/insn-budgets.json is a committed ELF fixture that stops on its own. The check runs it
 with `--deterministic --report-json` on every listed CPU tier and reads `insns_executed` from the `ounce.run.v1`
 report. It fails when a workload:
 

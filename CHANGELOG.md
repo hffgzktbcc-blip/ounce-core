@@ -4,6 +4,7 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Changed: removed the unused Switch architecture diagram (`assets/architecture.svg`); `verify_differential.py --nro` now stops with a pointer to `verify_linux_elf.py` instead of calling the removed `run-nro`; fixed stale Mac app, NRO and `--present` wording in comments and docstrings.
 - Added: `scripts/verify/crates.sh` runs the unit and integration tests of five pinned real crates (memchr, regex-syntax, bytes, smallvec, miniz_oxide) under `run-elf` and natively, and fails on any per-test difference. Dispatch the `Differential verification` workflow with target `crates` or `crate-<name>` to run it on a GitHub runner. [docs/REAL_CRATES.md](docs/REAL_CRATES.md) has the results.
 - Added: the release workflow publishes a slim GHCR image from the Linux x86_64 and arm64 release archives (`ghcr.io/hffgzktbcc-blip/ounce-core:<version>` and `:latest`) after the GitHub Release is published. A failed image push does not fail the release. README and [docs/QUICKSTART.md](docs/QUICKSTART.md) include a Container install line (#654).
 - Changed: removed leftover Switch and homebrew wording from `docs/AGENT_SETUP.md` (the `corpus-nros` CI trap), `docs/PLAN.md`, the JIT design note and the `nce` feature comment in `Cargo.toml`, and removed the old Switch terminal demo (`docs/media/cli-demo.gif`, `cli-demo.cast` and `record-demo.sh`), which recorded a `hello.nro` run (#650).

@@ -29,7 +29,7 @@ let busySince = 0;         // when the check on screen started showing its progr
 const MIN_BUSY_MS = 800;    // a very short check still shows its progress state, so the person sees it ran
 let announced = null;       // id of the finished check whose result already took focus
 
-// The three outcomes, in the words the Mac app and saved results use too.
+// The three outcomes, in the words the workbench and saved results use.
 const LABELS = { match: "Results match", differ: "Results differ", fail: "Could not run this program" };
 
 const engineName = e => e === "tier3" ? "Interpreter (Tier-3)" : e === "tier4" ? "Recompiler (Tier-4)" : "Directly on " + COMPUTER;
@@ -258,7 +258,7 @@ function saveReport(d, o) {
   document.body.append(link); link.click(); link.remove();
 }
 
-// What Help > Report a Problem in the Mac app opens: the same prefilled report as the button, for the check on
+// The prefilled problem report, the same as the button produces, for the check on
 // screen (or the newest finished one). Null when there is no finished check yet.
 function reportRequest() {
   const d = detail && detail.status !== "running" ? detail : null;
@@ -394,7 +394,7 @@ function wire() {
   $("budget").addEventListener("keydown", e => { if (e.key === "Enter") startCheck(); });
 }
 
-// The page-level actions the Mac app (or a test) may call.
+// The page-level actions a test may call.
 window.OunceWorkbench = {
   choose: () => $("file").click(),
   options, setOptions, queryString,
