@@ -26,7 +26,6 @@ use ounce_recompiler::ir::{
 };
 use ounce_recompiler::{BlockId, ExitKind, GuestState, MemFault, MemoryBus, PageMapping, Recompiler, WriteEffect};
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
 
 /// Most guest instructions in one translated block.
 const MAX_BLOCK_INSNS: usize = 64;
@@ -1243,7 +1242,6 @@ pub struct Tier4JitEngine {
     pub translated_insns: u64,
     pub blocks_invalidated: u64,
     pub compile_failures: u64,
-    pub mips_rate: f64,
     /// Why native code is off, if it is (no recompiler for this host).
     pub unavailable: Option<String>,
     /// Translated blocks jump straight to each other on direct branches
@@ -1298,7 +1296,6 @@ impl Tier4JitEngine {
             translated_insns: 0,
             blocks_invalidated: 0,
             compile_failures: 0,
-            mips_rate: 0.0,
             unavailable,
             linking: true,
             indirect_links: true,
@@ -1547,16 +1544,11 @@ impl Tier4JitEngine {
     /// translated continues natively, so `BlockExit::Return` only reports the others; callers
     /// treat it as a yield either way.
     pub fn run_slice(&mut self, cpu: &mut Cpu, mmu: &mut Memory, max_instructions: usize) -> (usize, BlockExit) {
-        let start = Instant::now();
         // Native BR/BLR does not yet preserve the architectural BTYPE state. Route
         // code in guarded pages through Tier-3 so it handles both setting BTYPE on
         // the branch and checking the landing pad at the destination.
         if (cpu.regs.pstate.btype != 0 || mmu.has_guarded_pages()) && max_instructions > 0 {
             let (n, exit) = self.run_fallback(cpu, mmu);
-            let elapsed = start.elapsed().as_secs_f64();
-            if elapsed > 0.0 {
-                self.mips_rate = (n as f64 / elapsed) / 1_000_000.0;
-            }
             return (n, exit.unwrap_or(BlockExit::BudgetExceeded));
         }
         let mut executed = 0usize;
@@ -1593,10 +1585,6 @@ impl Tier4JitEngine {
                 result = exit;
                 break;
             }
-        }
-        let elapsed = start.elapsed().as_secs_f64();
-        if elapsed > 0.0 {
-            self.mips_rate = (executed as f64 / elapsed) / 1_000_000.0;
         }
         (executed, result)
     }
