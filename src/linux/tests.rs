@@ -2544,3 +2544,167 @@ fn nanosleep_moves_the_deterministic_clock_instead_of_waiting() {
         Outcome::Return(-EINVAL)
     );
 }
+
+/// `writev` reaches every kind of open file, as `write` does. Before, it accepted only the literal descriptors 1
+/// and 2: on a scratch file it returned `EBADF`, so TinyCC (whose `fwrite` uses musl's `writev`) wrote an empty
+/// object file and still exited 0, and a `dup` of stdout could not be written with `writev` either.
+#[test]
+fn writev_writes_scratch_files_and_duplicated_stdout() {
+    use super::syscalls::{
+        EBADF, EFAULT, Outcome, Process, SYS_CLOSE, SYS_DUP, SYS_LSEEK, SYS_OPENAT, SYS_READ, SYS_WRITEV,
+    };
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    // Two iovecs at 0x1100: "hello, " and "writev\n".
+    mem.write_bytes(0x1200, b"hello, ").unwrap();
+    mem.write_bytes(0x1300, b"writev\n").unwrap();
+    let iov = |mem: &mut Memory| {
+        for (i, (base, len)) in [(0x1200u64, 7u64), (0x1300, 7)].into_iter().enumerate() {
+            mem.write_bytes(0x1100 + i as u64 * 16, &base.to_le_bytes()).unwrap();
+            mem.write_bytes(0x1108 + i as u64 * 16, &len.to_le_bytes()).unwrap();
+        }
+    };
+    iov(&mut mem);
+
+    // A scratch file opened O_WRONLY | O_CREAT | O_TRUNC, as fopen(path, "wb") does.
+    mem.write_bytes(0x1000, b"/tmp/writev.o\0").unwrap();
+    let fd = match proc.dispatch(
+        SYS_OPENAT,
+        [-100i64 as u64, 0x1000, 0o1101, 0o644, 0, 0],
+        &mut mem,
+        &mut out,
+    ) {
+        Outcome::Return(fd) => fd as u64,
+        other => panic!("expected fd, got {other:?}"),
+    };
+    assert_eq!(
+        proc.dispatch(SYS_WRITEV, [fd, 0x1100, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(14)
+    );
+    // A bad iovec fails the whole call and writes nothing.
+    mem.write_bytes(0x1120, &0xdead_0000u64.to_le_bytes()).unwrap();
+    mem.write_bytes(0x1128, &4u64.to_le_bytes()).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_WRITEV, [fd, 0x1110, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_CLOSE, [fd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    let fd = match proc.dispatch(SYS_OPENAT, [-100i64 as u64, 0x1000, 0, 0, 0, 0], &mut mem, &mut out) {
+        Outcome::Return(fd) => fd as u64,
+        other => panic!("expected fd, got {other:?}"),
+    };
+    // writev on a read-only descriptor is EBADF, as on Linux.
+    assert_eq!(
+        proc.dispatch(SYS_WRITEV, [fd, 0x1100, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_READ, [fd, 0x1400, 64, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(14)
+    );
+    let mut back = [0u8; 14];
+    mem.read_bytes(0x1400, &mut back).unwrap();
+    assert_eq!(&back, b"hello, writev\n");
+    assert_eq!(
+        proc.dispatch(SYS_LSEEK, [fd, 0, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(14)
+    );
+
+    // A dup of stdout takes writev too.
+    iov(&mut mem);
+    let dup = match proc.dispatch(SYS_DUP, [1, 0, 0, 0, 0, 0], &mut mem, &mut out) {
+        Outcome::Return(fd) => fd as u64,
+        other => panic!("expected fd, got {other:?}"),
+    };
+    assert_eq!(
+        proc.dispatch(SYS_WRITEV, [dup, 0x1100, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(14)
+    );
+    assert_eq!(out.out, b"hello, writev\n");
+    // A closed descriptor is EBADF.
+    assert_eq!(
+        proc.dispatch(SYS_WRITEV, [99, 0x1100, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+}
+
+/// A host panic while the guest runs (here a unit-test-only syscall that panics) is a failed run with a diagnosis,
+/// pc and instruction word, on every engine: never a dead process, never a pass.
+#[test]
+fn host_panic_in_a_syscall_is_a_structured_failure() {
+    use super::syscalls::TEST_PANIC_SYSCALL;
+    // movz x8, #TEST_PANIC_SYSCALL ; svc #0
+    let movz_x8 = 0xD280_0000 | ((TEST_PANIC_SYSCALL as u32) << 5) | 8;
+    let elf = tiny_elf(&[movz_x8, 0xD400_0001]);
+    for t in TIERS {
+        let (r, _) = go(&elf, &["panic"], t);
+        let Stop::Failed { diagnosis, status } = &r.stop else {
+            panic!("expected a failed run on {t:?}: {r:?}")
+        };
+        assert_eq!(*status, super::runner::EXIT_FAULT, "{t:?}");
+        assert!(
+            diagnosis.starts_with("internal error: ounce-core panicked in the syscall"),
+            "{diagnosis}"
+        );
+        assert!(
+            diagnosis.contains("test-only panic syscall in syscall 2047"),
+            "{diagnosis}"
+        );
+        assert!(diagnosis.contains("pc=0x"), "{diagnosis}");
+        assert_eq!(r.detail.stop_kind, "cpu_error");
+        let report = r.to_run_report(t);
+        assert_eq!(report.exit_code, 12);
+        assert_eq!(report.stop_kind, "cpu_error");
+        assert!(report.message.as_deref().is_some_and(|m| m.contains("ounce-core bug")));
+    }
+}
+
+/// Guest pointers and lengths at the top of the address space fail the call (`EFAULT`/`EINVAL`) instead of
+/// overflowing host arithmetic, which panics in builds with overflow checks.
+#[test]
+fn syscall_pointers_near_the_address_space_end_fail_cleanly() {
+    use super::syscalls::{EFAULT, EINVAL, Outcome, Process, SYS_NANOSLEEP, SYS_READV, SYS_WRITEV};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new_deterministic(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let top = u64::MAX - 3;
+    for nr in [SYS_READV, SYS_WRITEV] {
+        assert_eq!(
+            proc.dispatch(nr, [1, top, 2, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(-EFAULT),
+            "{nr}"
+        );
+    }
+    assert_eq!(
+        proc.dispatch(SYS_NANOSLEEP, [top, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+    // sigaltstack(ss, old_ss) with either pointer at the top
+    assert_eq!(
+        proc.dispatch(132, [top, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+    assert_eq!(
+        proc.dispatch(132, [0, top, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+    // mremap with a length that page-aligns past the end of the address space
+    assert_eq!(
+        proc.dispatch(216, [0x1000, u64::MAX, 0x1000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(216, [0x1000, 0x1000, u64::MAX - 2, 1, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+}

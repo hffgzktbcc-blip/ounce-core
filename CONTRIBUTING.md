@@ -1,23 +1,29 @@
 # Contributing to Ounce-Core
 
+Welcome — thank you for considering a contribution. Outside pull requests are
+welcome, including first-time and documentation-only changes. You do not need
+write access to the repository.
+
 **Understand why programs fail. Prove when they work.**
 
 Ounce-Core is an experimental ARM64 execution and verification lab written in Rust. We compare selected open-source programs across execution engines and real-hardware references.
 
 ## Find a first task
 
-New to the project? Visit our [contributor landing page](https://hffgzktbcc-blip.github.io/ounce-core/contribute.html) or [GitHub's live Contribute page](https://github.com/hffgzktbcc-blip/ounce-core/contribute). First-time PRs receive one automated welcome; human maintainers still review all changes.
+Start with the [contributor landing page](https://hffgzktbcc-blip.github.io/ounce-core/contribute.html) or [GitHub's live Contribute page](https://github.com/hffgzktbcc-blip/ounce-core/contribute). First-time issues and pull requests receive one automated welcome; maintainers still review all changes.
 
 - [Good first issues](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) — scoped documentation and usability improvements; some require only a browser.
-- [Help wanted](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22) — additional contributor opportunities.
-- [Independent ARM64 reproduction #248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248) — an outside test with evidence is particularly valuable; failed reproductions are welcome.
-- [Cross-host FP discrepancy #257](https://github.com/hffgzktbcc-blip/ounce-core/issues/257) — specialist task, not beginner work.
+- [Help wanted](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22) — larger or more specialised tasks, including [independent ARM64 reproduction #248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248). A documented failed rerun is useful.
+
+**How to claim one.** Comment on the issue to say you are taking it, and check first whether someone has already opened a pull request for it. You do not need to be assigned. If a pull request is already open, pick another issue or offer a review.
+
+**What to expect.** We aim to reply the same day and to review quickly. That first reply might be a question, a review, or a note if checks are blocked. We do not promise that every change will merge the same day.
 
 ## How to contribute without write access
 
-1. Pick an issue; check whether someone has already opened a PR for it.
-2. For documentation-only issues, use GitHub's browser editor in your fork. Rust, ARM64 hardware and a console SDK are not needed.
-3. Submit a focused PR to main with the issue number and what you verified; disclose checks you could not run.
+1. Pick an issue and comment to claim it; check whether someone has already opened a PR for it.
+2. For documentation-only issues, a browser and a GitHub account are all you need; Rust and an ARM64 machine are not required. GitHub's browser editor in your fork is enough.
+3. Submit a focused PR to `main` with the issue number and what you verified; disclose checks you could not run. Sign off commits (`git commit -s`).
 4. A maintainer reviews the change. A merged PR does not automatically establish verified or independently reproduced behaviour.
 
 Start with [Vision](docs/VISION.md), [Limits](docs/LIMITS.md) and [Reproduction guide](docs/REPRODUCE.md). Current work is in [STATUS.md](STATUS.md). The current supported envelope is narrower than arbitrary ARM64/Linux applications. Ask in [Discussions](https://github.com/hffgzktbcc-blip/ounce-core/discussions) if stuck.
@@ -26,7 +32,31 @@ Preserve independent expectations, source provenance and honest failure reports.
 
 ---
 
-## Advanced local development and runtime contributions
+## A quick local build and test
+
+Documentation-only edits do not need this section.
+
+On current `main`, this path works:
+
+```sh
+git clone https://github.com/hffgzktbcc-blip/ounce-core.git
+cd ounce-core
+cargo build --release --locked
+cargo run --release -- run-elf tests/linux-elf/bin/hello.elf
+```
+
+A clean run prints `hello from aarch64 linux` on stdout, a short `[run-elf] engine=Tier-3 ...` line on stderr, and exits 0. The default engine is Tier-3. `--cpu=interpreter` runs one instruction at a time.
+
+For a Rust change, also run:
+
+```sh
+cargo test --release --locked
+```
+
+Ordinary Git and GitHub commands are enough to send the pull request. You do not need the repo helper scripts.
+
+To exercise the Tier-4 Cranelift JIT as well, build and test with `--features native-jit`. See [Quick Start](docs/QUICKSTART.md) for reports, checksums and more detail.
+
 ## Make a useful change
 
 An issue is welcome for a new substantial direction, but is not required for an
@@ -37,8 +67,8 @@ there is no required workstation path or assigned agent/file owner.
 Reproduce the problem, make the smallest useful change, run focused checks, and
 submit the result with a command or artifact another developer can use. Code and
 unit tests are valid implementation progress; user-facing claims need a check of
-the actual behavior. Pixel oracles apply to graphics claims, not every kind of work.
-An external rerun is required to call a result independent, not to submit a fix.
+the actual behavior. An external rerun is required to call a result independent,
+not to submit a fix.
 
 ## Optional helpers
 
@@ -55,11 +85,10 @@ scripts/gate.sh --check full                # runtime + optional feature tests
 scripts/gate.sh --submit                    # push and open/update a PR; no merge
 ```
 
-Ordinary Git and GitHub commands are equally supported. `--ship` is a compatibility
-alias for `--submit`; it does not tick PLAN, certify evidence or enable auto-merge.
+`--ship` is a compatibility alias for `--submit`; it does not tick PLAN, certify evidence or enable auto-merge.
 A checkpoint commits only staged files and records validation as not run. `--next`,
 `--tried`, `--decision`, `--step` and `--proof` are optional commit notes. Network
-failure leaves the local checkpoint intact. Sign off commits (`git commit -s`).
+failure leaves the local checkpoint intact.
 
 ## Validation and integration
 
@@ -67,11 +96,16 @@ CI always emits the existing required `Test (ubuntu-latest)` and
 `Test (windows-latest)` statuses. They summarize the applicable legal, tooling,
 runtime and feature checks; failed or cancelled applicable checks fail the summary.
 Docs/metadata/Python-only changes avoid Rust rebuilds on pull requests and pushes.
-Runtime/build/oracle changes run single-OS smoke slices on pull requests and expand on
-pushes to `main`. Every Monday at 03:00 UTC (`schedule`) and on manual `workflow_dispatch`,
-`ci.yml` runs every job regardless of changed files on Linux x86-64, Linux ARM64, macOS
-ARM64 and Windows, including all 102 paper checks (`paper-checks`, on `ubuntu-24.04-arm`), with
-pass/fail counts in the job summary and a 30-day `paper-checks-logs` artifact.
+On a pull request, `ci.yml` runs a Linux smoke slice on `ubuntu-latest` and, for the
+Tier-4 and native-execution jobs, on `ubuntu-24.04-arm`, and also runs the unit-test job
+on `macos-latest` (GitHub-hosted Apple Silicon, macOS arm64). It does not run
+`windows-latest` on pull requests. A push to `main`, the weekly Monday 03:00 UTC
+schedule, and a manual `workflow_dispatch` expand to Linux x86-64, Linux ARM64, macOS
+ARM64 (GitHub-hosted Apple Silicon) and Windows, including all 102 paper checks
+(`paper-checks`, on `ubuntu-24.04-arm`), with pass/fail counts in the job summary and a
+30-day `paper-checks-logs` artifact. If CI cannot cover a machine you need for a change
+and you have that hardware, please run the check and paste the command and output in the
+PR.
 `differential.yml` runs all 51 Linux ARM64 programs on its own Monday schedule and on
 `workflow_dispatch`. Full release
 qualification remains separate. See the workflow files for exact triggers.

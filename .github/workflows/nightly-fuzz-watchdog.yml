@@ -18,6 +18,7 @@ jobs:
   watchdog:
     name: Retry a nightly fuzz that never started
     if: >-
+      github.repository == 'hffgzktbcc-blip/ounce-core' &&
       github.event.workflow_run.event == 'schedule' &&
       github.event.workflow_run.run_attempt == 1 &&
       github.event.workflow_run.conclusion != 'success'

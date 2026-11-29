@@ -24,6 +24,7 @@ env:
 
 jobs:
   changes:
+    if: github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -52,6 +53,7 @@ jobs:
 
   tooling:
     name: Workflow and evidence tooling
+    if: github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -95,6 +97,7 @@ jobs:
 
   release-notice-packaging:
     name: Release notice packaging (${{ matrix.os }})
+    if: github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -130,6 +133,7 @@ jobs:
 
   legal-guardrails:
     name: Legal guardrails
+    if: github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -143,13 +147,15 @@ jobs:
   test:
     name: Runtime (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.runtime == 'true'
+    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && needs.changes.outputs.runtime == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        # macos-latest is GitHub-hosted Apple Silicon (arm64). The PR slice adds
+        # that one entry to the unit-test job only; windows and heavier jobs stay off PRs.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest", "macos-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -194,7 +200,7 @@ jobs:
   lint:
     name: Lint (clippy, warnings are errors)
     needs: changes
-    if: needs.changes.outputs.runtime == 'true'
+    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -227,7 +233,7 @@ jobs:
   msrv:
     name: Minimum supported Rust (1.89, default features)
     needs: changes
-    if: needs.changes.outputs.runtime == 'true'
+    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -252,7 +258,7 @@ jobs:
 
   native-jit:
     needs: changes
-    if: needs.changes.outputs.runtime == 'true'
+    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && needs.changes.outputs.runtime == 'true'
     name: Tier-4 native code (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -290,7 +296,7 @@ jobs:
 
   nce:
     needs: changes
-    if: needs.changes.outputs.runtime == 'true'
+    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && needs.changes.outputs.runtime == 'true'
     name: Native execution (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -321,7 +327,7 @@ jobs:
         run: cargo test --release --features nce
 
   paper-checks:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' && github.repository == 'hffgzktbcc-blip/ounce-core') || github.event_name == 'workflow_dispatch'
     name: Paper checks (ubuntu-24.04-arm)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
@@ -369,7 +375,7 @@ jobs:
     # Preserve the two live ruleset contexts, but make them summarize every
     # applicable job. Docs-only PRs get these statuses without Rust builds.
     name: Test (${{ matrix.context }})
-    if: always()
+    if: always() && (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core')
     needs: [changes, legal-guardrails, tooling, release-notice-packaging, lint, msrv, test, native-jit, nce, paper-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 5

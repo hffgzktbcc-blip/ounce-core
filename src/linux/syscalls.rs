@@ -54,6 +54,9 @@ pub const SYS_READ: u64 = 63;
 pub const SYS_WRITE: u64 = 64;
 pub const SYS_READV: u64 = 65;
 pub const SYS_WRITEV: u64 = 66;
+/// Unit tests only (see `Process::dispatch`): not a Linux syscall number.
+#[cfg(test)]
+pub const TEST_PANIC_SYSCALL: u64 = 0x7ff;
 pub const SYS_PREAD64: u64 = 67;
 pub const SYS_PWRITE64: u64 = 68;
 pub const SYS_PPOLL: u64 = 73;
@@ -829,6 +832,11 @@ impl Process {
     }
 
     pub fn dispatch(&mut self, nr: u64, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> Outcome {
+        // Unit tests only: a syscall number that panics, to prove a host panic becomes a structured stop.
+        #[cfg(test)]
+        if nr == TEST_PANIC_SYSCALL {
+            panic!("test-only panic syscall");
+        }
         let r = match nr {
             SYS_WRITE => self.sys_write(a, mmu, out),
             SYS_WRITEV => self.sys_writev(a, mmu, out),
@@ -1340,7 +1348,10 @@ impl Process {
         }
         let mut total = 0i64;
         for i in 0..cnt {
-            let (Ok(base), Ok(len)) = (mmu.read_u64(iov + i * 16), mmu.read_u64(iov + i * 16 + 8)) else {
+            let (Ok(base), Ok(len)) = (
+                mmu.read_u64(iov.wrapping_add(i * 16)),
+                mmu.read_u64(iov.wrapping_add(i * 16 + 8)),
+            ) else {
                 return -EFAULT;
             };
             if len == 0 {
@@ -1371,14 +1382,28 @@ impl Process {
         if mmu.read_bytes(buf, &mut data).is_err() {
             return -EFAULT;
         }
+        self.write_data(fd32, &data, out)
+    }
+
+    /// Writes `data` to descriptor `fd32` at its file offset (or the end, with `O_APPEND`). Shared by `write`
+    /// and `writev`, so both reach every kind of open file: standard output and error (also through a
+    /// `dup`), `/dev/null` and scratch files.
+    fn write_data(&mut self, fd32: u32, data: &[u8], out: &mut dyn Output) -> i64 {
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+            return -EBADF;
+        };
+        if file.flags & O_ACCMODE == O_RDONLY {
+            return -EBADF;
+        }
+        let count = data.len() as u64;
         match file.kind {
             FileKind::Stdin => -EBADF,
             FileKind::Stdout => {
-                out.write(1, &data);
+                out.write(1, data);
                 count as i64
             }
             FileKind::Stderr => {
-                out.write(2, &data);
+                out.write(2, data);
                 count as i64
             }
             FileKind::Inode(ino) => {
@@ -1412,7 +1437,7 @@ impl Process {
                         if (new_end as usize) > content.len() {
                             content.resize(new_end as usize, 0);
                         }
-                        content[write_at as usize..new_end as usize].copy_from_slice(&data);
+                        content[write_at as usize..new_end as usize].copy_from_slice(data);
                         let file_mut = desc_mut(&self.files, &mut self.descs, fd32).unwrap();
                         file_mut.offset = new_end;
                         count as i64
@@ -1889,32 +1914,38 @@ impl Process {
 
     fn sys_writev(&mut self, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> i64 {
         let (fd, iov, cnt) = (a[0], a[1], a[2]);
-        if fd != 1 && fd != 2 {
+        let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+            return -EBADF;
+        };
+        if file.flags & O_ACCMODE == O_RDONLY {
             return -EBADF;
         }
         if cnt > MAX_IOV {
             return -EINVAL;
         }
-        let mut total = 0u64;
-        let mut chunks = Vec::new();
+        // Gather every buffer first, so a bad iovec fails the whole call without writing anything.
+        let mut data = Vec::new();
         for i in 0..cnt {
-            let (Ok(base), Ok(len)) = (mmu.read_u64(iov + i * 16), mmu.read_u64(iov + i * 16 + 8)) else {
+            let (Ok(base), Ok(len)) = (
+                mmu.read_u64(iov.wrapping_add(i * 16)),
+                mmu.read_u64(iov.wrapping_add(i * 16 + 8)),
+            ) else {
                 return -EFAULT;
             };
-            if len > MAX_IO_CALL || total + len > MAX_IO_CALL {
+            if len > MAX_IO_CALL || data.len() as u64 + len > MAX_IO_CALL {
                 return -EINVAL;
             }
-            let mut data = vec![0u8; len as usize];
-            if mmu.read_bytes(base, &mut data).is_err() {
+            let start = data.len();
+            data.resize(start + len as usize, 0);
+            if mmu.read_bytes(base, &mut data[start..]).is_err() {
                 return -EFAULT;
             }
-            total += len;
-            chunks.push(data);
         }
-        for c in chunks {
-            out.write(fd, &c);
+        if data.is_empty() {
+            return 0;
         }
-        total as i64
+        self.write_data(fd32, &data, out)
     }
 
     fn sys_brk(&mut self, addr: u64, mmu: &mut Memory) -> i64 {
@@ -2179,6 +2210,10 @@ impl Process {
         if !old.is_multiple_of(PAGE) || old_len == 0 || new_len == 0 || flags & !MREMAP_MAYMOVE != 0 {
             return -EINVAL;
         }
+        // Linux: a length that page-aligns past the top of the address space is EINVAL (PAGE_ALIGN wraps to 0)
+        if old_len > u64::MAX - (PAGE - 1) || new_len > u64::MAX - (PAGE - 1) {
+            return -EINVAL;
+        }
         let (old_len, new_len) = (align_up(old_len), align_up(new_len));
         // musl pthread_getattr_np probes the main stack with a non-moving
         // growth request, stopping when it reaches an unmapped page.
@@ -2302,7 +2337,7 @@ impl Process {
     /// `rem` is left alone.
     fn sys_nanosleep(&mut self, clk: Option<u64>, flags: u64, req: u64, mmu: &mut Memory) -> i64 {
         const TIMER_ABSTIME: u64 = 1;
-        let (Ok(sec), Ok(nsec)) = (mmu.read_u64(req), mmu.read_u64(req + 8)) else {
+        let (Ok(sec), Ok(nsec)) = (mmu.read_u64(req), mmu.read_u64(req.wrapping_add(8))) else {
             return -EFAULT;
         };
         if (sec as i64) < 0 || nsec >= 1_000_000_000 {

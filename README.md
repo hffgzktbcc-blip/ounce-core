@@ -5,7 +5,14 @@
 Ounce-Core runs supported ARM64 Linux programs through three CPU engines, compares the results with each other and with a reference, and helps you investigate differences.
 
 [![CI](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml)
+[![Differential](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml)
 [![MIT](https://img.shields.io/badge/License-MIT-84b89e?style=flat-square)](LICENSE)
+[![Rust 1.89+](https://img.shields.io/badge/Rust-1.89%2B-84b89e?style=flat-square&logo=rust)](Cargo.toml)
+[![Release](https://img.shields.io/github/v/release/hffgzktbcc-blip/ounce-core?style=flat-square&color=84b89e)](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest)
+[![Contributors](https://img.shields.io/github/contributors/hffgzktbcc-blip/ounce-core?style=flat-square&color=84b89e)](https://github.com/hffgzktbcc-blip/ounce-core/graphs/contributors)
+[![Good first issues](https://img.shields.io/github/issues/hffgzktbcc-blip/ounce-core/good%20first%20issue?style=flat-square&color=84b89e&label=good%20first%20issues)](https://github.com/hffgzktbcc-blip/ounce-core/labels/good%20first%20issue)
+[![Discussions](https://img.shields.io/github/discussions/hffgzktbcc-blip/ounce-core?style=flat-square&color=84b89e)](https://github.com/hffgzktbcc-blip/ounce-core/discussions)
+[![Reddit](https://img.shields.io/badge/Reddit-ounce--core-FF4500?style=flat-square&logo=reddit&logoColor=white)](https://www.reddit.com/search/?q=ounce-core)
 
 [![Ounce-Core in 90 seconds: one program, three engines, one reference. Click to watch the full video.](docs/media/ounce-core-hero.gif)](docs/media/ounce-core-main.mp4)
 
@@ -40,6 +47,32 @@ Or, from a checkout: `cargo run --release -- run-elf tests/linux-elf/bin/hello.e
 
 That default build is the Interpreter and Tier-3. For the Tier-4 JIT, checksums, `--report-json`, and using Ounce-Core as a `cargo test` runner, see the [Quick Start](docs/QUICKSTART.md).
 
+## Fork it and try it
+
+A fork is your own copy. You can build, change and rerun checks there without write access to this repository, then open a pull request if something is worth sharing. You do not need to be assigned an issue first.
+
+After you fork (use the Fork button on GitHub), this path is about two minutes plus compile time:
+
+```bash
+git clone https://github.com/<your-username>/ounce-core.git
+cd ounce-core
+cargo build --release --locked
+cargo run --release --locked -- run-elf tests/linux-elf/bin/hello.elf
+cargo test --release --locked
+```
+
+A clean `hello.elf` run prints `hello from aarch64 linux` on stdout, a short `[run-elf] engine=Tier-3 ...` line on stderr, and exits 0.
+
+To rerun the verify suite on your fork: open the fork's **Actions** tab and enable workflows if GitHub says they are not being run ([workflows do not run on a fork until you enable them](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)). Then open **Differential verification** and choose **Run workflow** (`workflow_dispatch`). Leave the target as `default` for the usual Linux ELF and library run, or name a harness (`lz4`, `sqlite`, `lua`, …) or a `scripts/verify/<name>.sh` suite. To run the 102 paper checks, dispatch the **CI** workflow the same way (that also expands the full OS matrix, so it is heavier). [Scheduled workflows stay off on forks by default](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows); leave them off unless you want those minutes. See [manually running a workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
+
+Starter ideas, all against real files on current `main`:
+
+- Add a syscall: constants and the `LinuxState::dispatch` match in [`src/linux/syscalls.rs`](src/linux/syscalls.rs).
+- Add a Linux ELF program or verify target: [Add a Program](docs/ADD_A_PROGRAM.md), [`docs/verify/linux-elf/`](docs/verify/linux-elf/README.md) and [`docs/verify/differential.json`](docs/verify/differential.json).
+- Add or tidy a paper check under [`docs/verify/papers/`](docs/verify/papers/README.md).
+- Try a local lab session: `cargo run --release --locked -- lab` ([`src/lab.rs`](src/lab.rs), [`site/lab.html`](site/lab.html)).
+- Add a small `tests/linux-elf` fixture and wire it through the existing runner tests.
+
 ## Use it in your CI
 
 ```yaml
@@ -66,7 +99,7 @@ What is in flight lives in [STATUS.md](STATUS.md), not here.
 - [Details](docs/DETAILS.md): evidence table, architecture, roadmap, commands
 - [Limits](docs/LIMITS.md): what results do and do not prove
 - [Real crates](docs/REAL_CRATES.md): memchr, regex-syntax and bytes test suites under `run-elf`, compared with native
-- [Reproduce a result](docs/REPRODUCE.md) · [Add a program](docs/ADD_A_PROGRAM.md) · [Contributing](CONTRIBUTING.md)
+- [Reproduce a result](docs/REPRODUCE.md) · [Add a program](docs/ADD_A_PROGRAM.md) · [Contributing](CONTRIBUTING.md) (outside pull requests are welcome; start with [good first issues](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22))
 - [Docs map](docs/README.md) · [Vision](docs/VISION.md) · [Research paper](https://hffgzktbcc-blip.github.io/ounce-core/research.html)
 
 Ounce-Core runs open-source and synthetic programs you provide; it is not designed to load commercial software, firmware or keys. Source and packaged downloads are published only through this repository and its [Releases](https://github.com/hffgzktbcc-blip/ounce-core/releases) page. Licensed under [MIT](LICENSE).
