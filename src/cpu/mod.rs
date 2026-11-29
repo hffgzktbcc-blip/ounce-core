@@ -5,6 +5,8 @@ pub mod instructions;
 pub mod interpreter;
 pub mod jit_cache;
 #[cfg(feature = "nce")]
+// Kept for the run-elf port of native execution; nothing constructs it until then.
+#[allow(dead_code)]
 pub mod nce;
 pub mod pauth;
 pub mod registers;

@@ -13,7 +13,7 @@ Status: ounce-core writes traces and compares them. ounce-runtime and `ounce-hb 
 
 ## Producing a trace (engine side)
 
-- `OUNCE_TRACE_SUMMARY=<path>` makes `ounce-core run` / `run-nro` write one `kind: "trace"` document to `<path>` when the run ends. An engine must write it on every stop, including faults.
+- `OUNCE_TRACE_SUMMARY=<path>` makes `ounce-core run-elf` write one `kind: "trace"` document to `<path>` when the run ends. An engine must write it on every stop, including faults.
 - `OUNCE_TRACE_STEPS=<n>` sets the bound `step_limit` (default 1024, at most 65536; larger values are clamped, invalid values fall back to the default).
 - A **step** is one guest instruction that retired. An instruction that faulted before retiring is not a step. An `svc` instruction is a step; its recorded registers are those after the instruction itself and before the host handles the call, so what the host's service handler writes into registers does not appear in that step. The next step shows the guest's view after the call. (Handler effects therefore surface as register differences at the first instruction that reads them, which is the point at which engines disagree observably.)
 - Step index `i` counts from `0` in execution order from the start of the run (the first guest instruction at the entry point).
