@@ -2317,6 +2317,143 @@ fn files_have_no_extended_attributes() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
+/// Symlinks under `--root` resolve as in a chroot: an absolute target starts again at the root, `..` stops there,
+/// so no link reaches the host outside it. `newfstatat` follows a final link unless `AT_SYMLINK_NOFOLLOW`,
+/// `readlinkat` returns the link text, `O_NOFOLLOW` on a link is `ELOOP`, and so are 41 links in a row.
+#[cfg(unix)]
+#[test]
+fn root_symlinks_resolve_inside_the_root() {
+    use super::syscalls::{EINVAL, ELOOP, ENOENT, ENOTDIR, Outcome, Process, SYS_NEWFSTATAT, SYS_READLINKAT};
+    use crate::mmu::{Memory, Permission};
+    use std::os::unix::fs::symlink;
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const OPENAT: u64 = 56;
+    const READ: u64 = 63;
+    const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
+    const O_NOFOLLOW: u64 = 0o100000;
+    let base = std::env::temp_dir().join(format!("ounce_symlink_test_{}", std::process::id()));
+    let (root, outside) = (base.join("root"), base.join("outside"));
+    for d in ["bin", "etc/ssl/certs", "etc/sub"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(root.join("bin/busybox"), b"BUSYBOX").unwrap();
+    std::fs::write(root.join("etc/ssl/certs/ca.crt"), b"CERT").unwrap();
+    std::fs::write(outside.join("secret"), b"must not be readable").unwrap();
+    symlink("/bin/busybox", root.join("bin/cat")).unwrap(); // absolute: inside the root
+    symlink("certs/ca.crt", root.join("etc/ssl/cert.pem")).unwrap(); // relative
+    symlink("/etc", root.join("etc-link")).unwrap(); // a directory, in the middle of a path
+    symlink("../../outside/secret", root.join("etc/sub/up")).unwrap(); // `..` stops at the root
+    symlink(outside.join("secret"), root.join("abs-host")).unwrap(); // a host path names a root path
+    symlink("loop", root.join("loop")).unwrap();
+    let mut proc = Process::new(0x1000);
+    proc.set_host_root(&root).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call = |nr: u64, a: [u64; 6], mem: &mut Memory| match proc.dispatch(nr, a, mem, &mut out) {
+        Outcome::Return(v) => v,
+        other => panic!("{nr}: {other:?}"),
+    };
+    let path = |mem: &mut Memory, p: &str| {
+        mem.write_bytes(0x10000, p.as_bytes()).unwrap();
+        mem.write_bytes(0x10000 + p.len() as u64, &[0]).unwrap();
+        0x10000
+    };
+    let mut read_all = |mem: &mut Memory, p: &str| {
+        let ptr = path(mem, p);
+        let fd = call(OPENAT, [AT_FDCWD, ptr, 0, 0, 0, 0], mem);
+        if fd < 0 {
+            return Err(fd);
+        }
+        let n = call(READ, [fd as u64, 0x10800, 64, 0, 0, 0], mem);
+        let mut b = vec![0u8; n as usize];
+        mem.read_bytes(0x10800, &mut b).unwrap();
+        Ok(b)
+    };
+    assert_eq!(read_all(&mut mem, "/bin/cat"), Ok(b"BUSYBOX".to_vec()));
+    assert_eq!(read_all(&mut mem, "/etc/ssl/cert.pem"), Ok(b"CERT".to_vec()));
+    assert_eq!(read_all(&mut mem, "/etc-link/ssl/cert.pem"), Ok(b"CERT".to_vec()));
+    assert_eq!(read_all(&mut mem, "/etc/sub/up"), Err(-ENOENT));
+    assert_eq!(read_all(&mut mem, "/abs-host"), Err(-ENOENT));
+    assert_eq!(read_all(&mut mem, "/loop"), Err(-ELOOP));
+    assert_eq!(read_all(&mut mem, "/bin/busybox/x"), Err(-ENOTDIR));
+    // stat follows the link; lstat (AT_SYMLINK_NOFOLLOW) reports the link: S_IFLNK, size = text length
+    let mode = |mem: &Memory| mem.read_u32(0x11010).unwrap();
+    let size = |mem: &Memory| mem.read_u64(0x11030).unwrap();
+    let p = path(&mut mem, "/bin/cat");
+    assert_eq!(call(SYS_NEWFSTATAT, [AT_FDCWD, p, 0x11000, 0, 0, 0], &mut mem), 0);
+    assert_eq!((mode(&mem) & 0o170000, size(&mem)), (0o100000, 7));
+    assert_eq!(
+        call(
+            SYS_NEWFSTATAT,
+            [AT_FDCWD, p, 0x11000, AT_SYMLINK_NOFOLLOW, 0, 0],
+            &mut mem
+        ),
+        0
+    );
+    assert_eq!((mode(&mem), size(&mem)), (0o120777, 12));
+    // readlinkat: the text, cut to bufsiz; a regular file is EINVAL; O_NOFOLLOW on a link is ELOOP
+    assert_eq!(call(SYS_READLINKAT, [AT_FDCWD, p, 0x10800, 64, 0, 0], &mut mem), 12);
+    let mut text = [0u8; 12];
+    mem.read_bytes(0x10800, &mut text).unwrap();
+    assert_eq!(&text, b"/bin/busybox");
+    assert_eq!(call(SYS_READLINKAT, [AT_FDCWD, p, 0x10800, 4, 0, 0], &mut mem), 4);
+    assert_eq!(call(OPENAT, [AT_FDCWD, p, O_NOFOLLOW, 0, 0, 0], &mut mem), -ELOOP);
+    let p = path(&mut mem, "/bin/busybox");
+    assert_eq!(
+        call(SYS_READLINKAT, [AT_FDCWD, p, 0x10800, 64, 0, 0], &mut mem),
+        -EINVAL
+    );
+    assert!(call(OPENAT, [AT_FDCWD, p, O_NOFOLLOW, 0, 0, 0], &mut mem) >= 3);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// `getdents64` lists `/tmp`: `.`, `..` and the scratch files directly in it.
+#[test]
+fn getdents64_lists_the_scratch_area() {
+    use super::syscalls::{Outcome, Process, SYS_GETDENTS64};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call = |nr: u64, a: [u64; 6], mem: &mut Memory| match proc.dispatch(nr, a, mem, &mut out) {
+        Outcome::Return(v) => v,
+        other => panic!("{nr}: {other:?}"),
+    };
+    for p in ["/tmp/b.txt", "/tmp/a.txt", "/var/tmp/other"] {
+        mem.write_bytes(0x10000, p.as_bytes()).unwrap();
+        mem.write_bytes(0x10000 + p.len() as u64, &[0]).unwrap();
+        assert!(call(56, [AT_FDCWD, 0x10000, 0o102, 0o644, 0, 0], &mut mem) >= 3);
+    }
+    mem.write_bytes(0x10000, b"/tmp\0").unwrap();
+    let dfd = call(56, [AT_FDCWD, 0x10000, 0o40000, 0, 0, 0], &mut mem) as u64;
+    let n = call(SYS_GETDENTS64, [dfd, 0x10800, 2048, 0, 0, 0], &mut mem) as u64;
+    let mut names = Vec::new();
+    let mut off = 0;
+    while off < n {
+        let reclen = mem.read_u16(0x10800 + off + 16).unwrap() as u64;
+        let d_type = mem.read_u8(0x10800 + off + 18).unwrap();
+        let mut name = vec![0u8; (reclen - 19) as usize];
+        mem.read_bytes(0x10800 + off + 19, &mut name).unwrap();
+        let name = String::from_utf8(name.split(|&b| b == 0).next().unwrap().to_vec()).unwrap();
+        names.push((name, d_type));
+        off += reclen;
+    }
+    let want: Vec<(String, u8)> = [(".", 4), ("..", 4), ("a.txt", 8), ("b.txt", 8)]
+        .iter()
+        .map(|&(n, t)| (n.to_string(), t))
+        .collect();
+    assert_eq!(names, want);
+    assert_eq!(
+        call(SYS_GETDENTS64, [dfd, 0x10800, 2048, 0, 0, 0], &mut mem),
+        0,
+        "end of the directory"
+    );
+}
+
 /// A futex wait that no thread can ever wake hangs on Linux; the runner stops it with a diagnosis instead.
 #[test]
 fn futex_wait_with_no_thread_left_to_wake_it_is_a_diagnosed_deadlock() {
