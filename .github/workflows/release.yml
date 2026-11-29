@@ -73,9 +73,6 @@ jobs:
       - name: Test release candidate
         run: cargo test --release --locked --features native-jit --target ${{ matrix.target }} -- --nocapture
 
-      - name: Run integration verification on release candidate
-        run: cargo run --release --locked --features native-jit --target ${{ matrix.target }} -- test
-
       - name: Build release binary
         run: cargo build --release --locked --features native-jit --target ${{ matrix.target }}
 

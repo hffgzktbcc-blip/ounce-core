@@ -1,0 +1,20 @@
+libwebp bigtech rerun: pins (recorded 29 Nov 2026 by hffgzktbcc-blip)
+
+Upstream:        https://github.com/webmproject/libwebp
+Commit:          5eddebf239648449cbf97dc73ede61e4eddf58ae  (git describe: v1.6.0-424-g5eddebf2; the 7-char pin 5eddebf on docs/verify/bigtech-2026-11-23.md)
+Driver:          docs/verify/bigtech/webp_drv.c (deterministic; sizes and the LCG seed 12345+s live in the source; no extra inputs or arguments)
+Build script:    docs/verify/bigtech/run_webp.sh (unchanged)
+Guest compiler:  Zig 0.17.1 (recorded by the 29 Nov host capture; zig cc = clang, as on the 28 Nov runs). The aarch64-macos tarball sha256 used on those earlier runs was
+                 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d (matches ziglang.org/download/index.json). This 29 Nov capture recorded the version only, not a fresh tarball hash.
+                 Guest builds: -target aarch64-linux-musl -static -no-pie, -O2 and -O3 -mcpu=apple_m1, libwebp sources excluding _sse/_avx/_mips/_msa/_wasm
+Oracle compiler: Apple clang 21.0.0 (clang-2100.4.1.1), -O2, run natively
+Host:            Apple M3 MacBook, macOS 26.6.2 (25G83), 8 cores, 16 GiB
+ounce-core:      release build with --locked --features native-jit at 6124d860814f794be0d35e4f0d510f4ef91ab8f8 (then origin/main, #628; rustc 1.98.0 (88d9e12ae 2026-08-18)); ounce-core info: v0.12.0, native-jit (Tier-4): enabled
+expected.txt:    57 lines, sha256 4bd0cf7354baa7e72f4df4eeac323de03c1659ded41edfdcdb3749e646713bf9
+                 The native oracle output (webp.ref) from the run in run-2026-11-29.log; not edited.
+                 56 case lines (7 sizes x 8 encode modes) + 1 summary line (cases=56).
+
+What passes: the script requires the oracle to equal expected.txt, every run to exit 0, and each guest output to be byte-identical to expected.txt. In this run all six were identical (57/57), including the -O3 interpreter run that was not done on 23 Nov. Instruction counts agreed across the three engines of the same ELF (O2: 14,429,300,726; O3: 14,417,547,857), 1183 syscalls on every run. This is a maintainer-side rerun, not an outside reproduction.
+
+Measurement: a dedicated run.sh (archive https://drive.google.com/file/d/1MnO3t_lVVthwFJ8LefF6uXoFbT7dVPbz/view, 29 Nov 2026, 12:28:44 to 13:12:21 SAST). Order: native oracle + guest builds, then Tier-4 O2, 30 s pause, Tier-4 O3, 120 s cool-downs before and between the interpreter and Tier-3 runs. Wall-clock (seconds, from that script): O2 Tier-4 135.972, O3 Tier-4 134.765, O2 interpreter 550.012, O3 interpreter 550.160, O2 Tier-3 342.676, O3 Tier-3 344.132. scripts/verify/libwebp.sh was written afterwards to replay the same pin, builds and byte-for-byte check (cool-downs optional via COOL_SHORT/COOL, default 0; timings are not part of pass/fail).
+Guest ELF sizes from that run: webp_O2 3,909,528 bytes, webp_O3 3,665,616 bytes, webp_native 591,640 bytes.
