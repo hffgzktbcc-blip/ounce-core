@@ -38,8 +38,9 @@ on:
       target:
         description: >-
           What to run. "default" = the usual full differential run. Otherwise a scripts/verify/<name>.sh
-          suite (blake3, libwebp, s2n-bignum, sgp4, simdjson) or a harness name from
-          docs/verify/differential.json (for example lz4, xxhash, zlib, lua, sqlite).
+          suite (blake3, libwebp, s2n-bignum, sgp4, simdjson), "crates" (the test suites of five real
+          Rust crates, run-elf against native) or "crate-<name>" for one of them (for example crate-smallvec),
+          or a harness name from docs/verify/differential.json (for example lz4, xxhash, zlib, lua, sqlite).
         type: string
         default: default
       runners:
@@ -295,6 +296,8 @@ jobs:
           esac
           if [ -f "scripts/verify/$TARGET.sh" ]; then
             kind=suite
+          elif [ "${TARGET#crate-}" != "$TARGET" ]; then
+            kind=suite  # crate-<name>: scripts/verify/crates.sh rejects names outside its table
           elif python3 -c "import json,sys; d=json.load(open('docs/verify/differential.json')); h=d.get('harnesses', d); sys.exit(0 if any(x.get('name') == sys.argv[1] for x in h) else 1)" "$TARGET"; then
             kind=harness
           else
@@ -345,7 +348,9 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then oc="$oc.exe"; fi
           start=$(date +%s); rc=0
           if [ "$KIND" = suite ]; then
-            WORK="$EVIDENCE_ROOT/work" OUNCE_CORE="$PWD/$oc" bash "scripts/verify/$TARGET.sh" 2>&1 | tee "$EVIDENCE_ROOT/run.log" || rc=$?
+            script="scripts/verify/$TARGET.sh"; args=()
+            case "$TARGET" in crate-*) script=scripts/verify/crates.sh; args=("${TARGET#crate-}");; esac
+            WORK="$EVIDENCE_ROOT/work" OUNCE_CORE="$PWD/$oc" bash "$script" ${args[@]+"${args[@]}"} 2>&1 | tee "$EVIDENCE_ROOT/run.log" || rc=$?
           else
             qemu=()
             if [ "$RUNNER_OS" = Linux ]; then qemu=(--qemu qemu-aarch64); fi
