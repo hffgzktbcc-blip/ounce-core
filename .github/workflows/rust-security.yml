@@ -29,6 +29,7 @@ permissions:
 jobs:
   codeql-rust:
     name: CodeQL (Rust)
+    if: github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -55,6 +56,7 @@ jobs:
 
   cargo-deny:
     name: Cargo Deny (licenses, bans, advisories)
+    if: github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
