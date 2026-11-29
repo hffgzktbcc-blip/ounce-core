@@ -34,6 +34,7 @@ Prepare these and record them under "Decisions waiting on the owner" in STATUS.m
 
 ### Hard rules
 
+- **No PR stays open more than an hour** (owner rule, 29 Nov 2026). Within an hour of opening it, merge your own PR when CI is green, or fix what blocks it. If it waits on something you cannot do (an outside contributor's CI waiting for approval, an owner-gated merge, a reviewer), say so once on the PR and in STATUS.md, with what is needed.
 - Lean diffs: one purpose per PR, and no new workflows, scripts, top-level docs or trackers unless asked (see Anti-Bloat Rules below).
 - Never touch good-first issues (label `good first issue`). They are for outside contributors, so agents do not open PRs for them.
 - Post on GitHub only as `hffgzktbcc-blip`. Never write anyone's real name.

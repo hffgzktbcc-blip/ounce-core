@@ -1,7 +1,7 @@
 # Status (live)
 
-Last updated: 29 Nov 2026, 18:00 SAST (Africa/Johannesburg).
-`main` at that time: [`bd9c22a1`](https://github.com/hffgzktbcc-blip/ounce-core/commit/bd9c22a1d1005135a57d15fc7abce751b1e1d872) (`chore(release): prepare v0.13.0`, #668).
+Last updated: 29 Nov 2026, 18:17 SAST (Africa/Johannesburg).
+`main` at that time: [`2bca0af0`](https://github.com/hffgzktbcc-blip/ounce-core/commit/2bca0af0e974be0fa50bf2d83be82530ca6efc79) (`docs(agents): self-driving operating loop, Next up queue and five agent skills`, #669).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Agents work through **Next up** with the operating loop in [AGENTS.md](AGENTS.md).
 
@@ -9,13 +9,14 @@ This is the live list of in-flight work and decisions waiting on the owner. Work
 
 Take the top unclaimed item. Put your agent name and the time after it when you start. Remove it (and add it to Landed today) when its PR merges. Items marked **owner** wait for the owner, so skip them.
 
-1. v0.13.0 differential rerun on GitHub `linux-arm`: dispatch each harness of the 51-harness Linux ARM64 ELF matrix from current `main`, then record the results in one docs-only PR titled `verify: v0.13.0 differential rerun on GitHub linux-arm (2026-11-29)`. Repro reviews and merges it. *Claude, 29 Nov 18:00.* The six bigtech suite runs dispatched earlier from `2524676` (blake3 46280259713, libwebp 46280266575, s2n-bignum 46280273249, secp256k1 46280279665, sgp4 46280285992, simdjson 46280292537) are extra evidence and not part of that PR.
-2. **owner, 1 Dec:** push the `v0.13.0` tag. `release.yml` then publishes the GitHub Release and the GHCR image.
-3. After the tag: check that the release run passed and that the release has all four archives, `SHA256SUMS` and the SBOMs. Make the GHCR package public (**owner**). Then point the [docs/ACTION.md](docs/ACTION.md) examples at `@v0.13.0` and `version: v0.13.0` instead of `@main` and `v0.12.0` (the README snippet is already pinned by #668), and retarget the [docs/LIMITS.md](docs/LIMITS.md) stamp to the release commit if it differs from `2524676`.
-4. **owner:** list the Action on the GitHub Marketplace (needs the Developer Agreement and 2FA).
-5. **owner:** review and merge the outside contributors' PRs [#665](https://github.com/hffgzktbcc-blip/ounce-core/pull/665) (CONTRIBUTING refresh, approved) and [#667](https://github.com/hffgzktbcc-blip/ounce-core/pull/667) (`run-elf` docs).
-6. Port `ounce-nce` to static Linux ELF (`run-elf`). *Repro.*
-7. SVE and SVE2 support ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)). It is recorded as a limit in LIMITS.md today.
+1. Merge [#670](https://github.com/hffgzktbcc-blip/ounce-core/pull/670) (`verify: v0.13.0 differential rerun on GitHub linux-arm (2026-11-29)`: 50/51 harnesses pass on `ubuntu-24.04-arm` at `bd9c22a`; `pmull` failed to build). *Repro reviews and merges.*
+2. Fix the `pmull` harness flags so its host build works with `zig cc` on AArch64 hosts (`unknown CPU: 'armv8'` from `-march=armv8-a+crypto`), and give the BLAKE3 harness a dispatch name that does not clash with `scripts/verify/blake3.sh`. Both were found by #670.
+3. **owner, 1 Dec:** push the `v0.13.0` tag. `release.yml` then publishes the GitHub Release and the GHCR image.
+4. After the tag: check that the release run passed and that the release has all four archives, `SHA256SUMS` and the SBOMs. Make the GHCR package public (**owner**). Then point the [docs/ACTION.md](docs/ACTION.md) examples at `@v0.13.0` and `version: v0.13.0` instead of `@main` and `v0.12.0` (the README snippet is already pinned by #668), and retarget the [docs/LIMITS.md](docs/LIMITS.md) stamp to the release commit if it differs from `2524676`.
+5. **owner:** list the Action on the GitHub Marketplace (needs the Developer Agreement and 2FA).
+6. Outside PRs [#665](https://github.com/hffgzktbcc-blip/ounce-core/pull/665) (CONTRIBUTING refresh) and [#667](https://github.com/hffgzktbcc-blip/ounce-core/pull/667) (`run-elf` docs, #637): both are approved, and the owner OK'd merging them on 29 Nov. They are blocked because their fork CI runs are waiting for maintainer approval (`action_required`), which agents cannot give. **owner:** approve the workflow runs, then merge when green.
+7. Port `ounce-nce` to static Linux ELF (`run-elf`). *Repro.*
+8. SVE and SVE2 support ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)). It is recorded as a limit in LIMITS.md today.
 
 ## In flight
 
@@ -65,6 +66,7 @@ All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs.
 - 15:35 — [#664](https://github.com/hffgzktbcc-blip/ounce-core/pull/664) remove the last Switch-era leftovers
 - 16:48 — [#666](https://github.com/hffgzktbcc-blip/ounce-core/pull/666) real-crate suites on a native AArch64 runner (1,433 tests, run 46267384156)
 - 18:00 — [#668](https://github.com/hffgzktbcc-blip/ounce-core/pull/668) v0.13.0 prep: version 0.13.0, changelog, release notes, README CI snippet, `action.yml` description, LIMITS restamp
+- 18:03 — [#669](https://github.com/hffgzktbcc-blip/ounce-core/pull/669) self-driving operating loop, Next up queue and five agent skills
 
 ## Decisions waiting on the owner
 
