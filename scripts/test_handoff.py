@@ -131,6 +131,24 @@ class HandoffTest(unittest.TestCase):
         self.assertTrue(counter.exists())
         self.assertIn('alice', handoff(self.b, 'status', agent='bob').stdout)
 
+    def test_default_agent_is_maintainer_not_user(self):
+        env = dict(ENV, USER='leaky-user')
+        env.pop('AGENT_NAME', None)
+        env.pop('OUNCE_AGENT', None)
+        (self.a / 'f.txt').write_text('edited\n')
+        result = subprocess.run([sys.executable, '-B', SCRIPT, 'save'], cwd=self.a, env=env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        refs = git(self.a, 'for-each-ref', '--format=%(refname)', 'refs/handoff')
+        self.assertIn('refs/handoff/maintainer/main', refs)
+        self.assertNotIn('leaky-user', refs)
+        named = dict(env, AGENT_NAME='codex')
+        (self.a / 'f.txt').write_text('edited-again\n')
+        result = subprocess.run([sys.executable, '-B', SCRIPT, 'save'], cwd=self.a, env=named,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        refs = git(self.a, 'for-each-ref', '--format=%(refname)', 'refs/handoff')
+        self.assertIn('refs/handoff/codex/main', refs)
 
 if __name__ == '__main__':
     unittest.main()

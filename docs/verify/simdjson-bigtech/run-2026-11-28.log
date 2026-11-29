@@ -5,8 +5,8 @@
 host: Darwin arm64; zig: 0.17.1; oracle: Apple clang version 21.0.0 (clang-2100.4.1.1); work: /tmp/oak12-bt/w-sj
 simdjson at 14de4425703ba4cb5617da76b357b352cc87bf27
 inputs: amazon_cellphones.ndjson citm_catalog.json recipe_book.json synthetic-invalid.json synthetic-values.json twitter.json 
--rwxr-xr-x@ 1 nathanaelgovender  wheel  8755472 Nov 28 22:53 sj_O2
--rwxr-xr-x@ 1 nathanaelgovender  wheel  8265912 Nov 28 22:53 sj_O3
+-rwxr-xr-x@ 1 <user>  wheel  8755472 Nov 28 22:53 sj_O2
+-rwxr-xr-x@ 1 <user>  wheel  8265912 Nov 28 22:53 sj_O3
 sj_drv.cpp:11:12: warning: enumeration value 'BIGINT' not handled in switch [-Wswitch]
    11 |   switch(e.type()){
       |          ~~^~~~~~

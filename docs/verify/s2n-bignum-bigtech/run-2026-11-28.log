@@ -4,8 +4,8 @@
 # command: ZIG=<zig 0.17.1> OUNCE_CORE=<that binary> WORK=<tmp> scripts/verify/s2n-bignum.sh
 host: Darwin arm64; zig: 0.17.1; work: /tmp/oak12-bt/w-s2n
 s2n-bignum at 4685b5c1db94956b9264a3f8b23d308f1dc16d13; 346 arm/*.S files
--rwxr-xr-x@ 1 nathanaelgovender  wheel  7248120 Nov 28 22:35 s2n_O2
--rwxr-xr-x@ 1 nathanaelgovender  wheel  7061328 Nov 28 22:35 s2n_O3
+-rwxr-xr-x@ 1 <user>  wheel  7248120 Nov 28 22:35 s2n_O2
+-rwxr-xr-x@ 1 <user>  wheel  7061328 Nov 28 22:35 s2n_O3
 s2n_O2 interpreter rc=0 summary="All 397 tests run, all passed" skipping-lines=0 OK-lines=4295 time=218s pass [run-elf] engine=Interpreter instructions=5449776897 syscalls=363
 s2n_O2 tier3 rc=0 summary="All 397 tests run, all passed" skipping-lines=0 OK-lines=4295 time=141s pass [run-elf] engine=Tier-3 instructions=5449776897 syscalls=363
 s2n_O2 tier4 rc=0 summary="All 397 tests run, all passed" skipping-lines=0 OK-lines=4295 time=93s pass [run-elf] engine=Tier-4 instructions=5449776897 syscalls=363
