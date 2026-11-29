@@ -1,19 +1,15 @@
-//! Instruction trace for the hardware check (`ounce-core diverge`).
-//!
-//! With `OUNCE_TRACE=<file>` set, the NRO run loop records the register state before and after
-//! sampled instructions that only touch registers (integer, FP and SIMD data processing). The
-//! `tools/hwcheck` helper replays each record on the host CPU and reports the first record where
-//! the host and the emulator disagree.
-//!
-//! Sampling is by opcode: the first four executions of each distinct opcode are recorded, then
-//! every power-of-two occurrence. The first execution of every opcode is therefore always checked.
+//! Register snapshots for `ounce.trace.v1` (`trace_summary.rs`) and the hardware check for the CPU engines: a test steps instructions on the interpreter, writes each
+//! register state before and after as a record, and `tools/hwcheck` replays the records on the host CPU and reports
+//! the first one where the host and the emulator disagree. It runs on AArch64 hosts with a C compiler.
 //!
 //! Record layout (little endian, 1584 bytes): `u32 opcode, u32 0, u64 pc, State pre, State post`;
 //! `State` is `u64 x[31], u64 sp, u64 v[64] (lo, hi per register), u32 nzcv, fpsr, fpcr, 0` (784 bytes).
 
 use crate::cpu::Cpu;
-use std::collections::HashMap;
-use std::io::Write;
+#[cfg(test)]
+use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::process::{Command, Stdio};
 
 pub const STATE_BYTES: usize = 784;
 
@@ -41,6 +37,7 @@ impl State {
 /// Whether `raw` is a register-only data-processing instruction the host can replay in isolation:
 /// no memory, branches, system registers, PC-relative addressing, stack pointer operands or
 /// pointer authentication (whose keys differ per process).
+#[cfg(test)]
 pub fn eligible(raw: u32) -> bool {
     let op0 = (raw >> 25) & 0xF;
     let data_proc = matches!(op0, 0b1000 | 0b1001 | 0b0101 | 0b1101 | 0b0111 | 0b1111);
@@ -66,70 +63,29 @@ pub fn eligible(raw: u32) -> bool {
     true
 }
 
-pub struct Tracer {
-    out: std::io::BufWriter<std::fs::File>,
-    seen: HashMap<u32, u64>,
-    pub records: u64,
-    /// Sampled executions dropped because the engine ran more than one instruction in the slice.
-    pub skipped: u64,
-}
+#[cfg(test)]
+const HWCHECK_SOURCE: &str = include_str!("../tools/hwcheck/hwcheck.c");
 
-impl Tracer {
-    pub fn from_env() -> Option<Tracer> {
-        let path = std::env::var("OUNCE_TRACE").ok().filter(|p| !p.is_empty())?;
-        let file = std::fs::File::create(&path)
-            .map_err(|e| eprintln!("[Trace] cannot create {path}: {e}"))
-            .ok()?;
-        Some(Tracer {
-            out: std::io::BufWriter::new(file),
-            seen: HashMap::new(),
-            records: 0,
-            skipped: 0,
-        })
-    }
-
-    /// Call before stepping: returns the pre-state when this execution is to be recorded.
-    pub fn pre(&mut self, cpu: &Cpu, raw: u32) -> Option<State> {
-        if !eligible(raw) {
-            return None;
-        }
-        let n = self.seen.entry(raw).or_insert(0);
-        *n += 1;
-        (*n <= 4 || n.is_power_of_two()).then(|| State::capture(cpu))
-    }
-
-    /// A block engine ran more than the one traced instruction, so no single-instruction record exists.
-    /// Give the sample back so the opcode's next execution is sampled instead.
-    pub fn skip(&mut self, raw: u32) {
-        if let Some(n) = self.seen.get_mut(&raw) {
-            *n = n.saturating_sub(1);
-        }
-        self.skipped += 1;
-    }
-
-    /// Call after a step that completed normally.
-    pub fn post(&mut self, cpu: &Cpu, raw: u32, pc: u64, pre: State) {
-        let post = State::capture(cpu);
-        let mut head = [0u8; 16];
-        head[..4].copy_from_slice(&raw.to_le_bytes());
-        head[8..].copy_from_slice(&pc.to_le_bytes());
-        let _ = self
-            .out
-            .write_all(&head)
-            .and_then(|_| self.out.write_all(&pre.0))
-            .and_then(|_| self.out.write_all(&post.0));
-        self.records += 1;
-    }
-
-    pub fn finish(&mut self) {
-        let _ = self.out.flush();
-        eprintln!("[Trace] {} records written", self.records);
-        if self.skipped > 0 {
-            eprintln!(
-                "[Trace] {} sampled instructions skipped: the engine ran several instructions in one slice",
-                self.skipped
-            );
-        }
+#[cfg(test)]
+/// Builds the replay helper in `dir` with the host C compiler.
+pub fn build_helper(dir: &Path) -> Result<PathBuf, String> {
+    let source = dir.join("hwcheck.c");
+    let binary = dir.join("hwcheck");
+    std::fs::write(&source, HWCHECK_SOURCE).map_err(|e| format!("could not write the helper source: {e}"))?;
+    let status = Command::new("cc")
+        .arg("-O1")
+        .arg("-o")
+        .arg(&binary)
+        .arg(&source)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .status()
+        .map_err(|e| format!("no C compiler found to build the replay helper ({e})"))?;
+    if status.success() {
+        Ok(binary)
+    } else {
+        Err("the replay helper did not compile".into())
     }
 }
 
@@ -212,7 +168,7 @@ mod tests {
         }
         let trace = dir.join("t.bin");
         std::fs::write(&trace, &file).unwrap();
-        let helper = crate::diverge::build_helper(&dir).unwrap();
+        let helper = build_helper(&dir).unwrap();
         let report = dir.join("r.json");
         std::process::Command::new(helper)
             .arg(&trace)

@@ -4,8 +4,6 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 static REPORT_JSON_PATH: OnceLock<PathBuf> = OnceLock::new();
-static AUDIO_NULL: OnceLock<bool> = OnceLock::new();
-static DETERMINISTIC: OnceLock<bool> = OnceLock::new();
 
 pub fn set_report_path(path: PathBuf) {
     let _ = REPORT_JSON_PATH.set(path);
@@ -15,22 +13,6 @@ pub fn set_report_path(path: PathBuf) {
 /// and keep `stdout` pure JSON.
 pub fn is_stdout_report() -> bool {
     REPORT_JSON_PATH.get().is_some_and(|p| p == std::path::Path::new("-"))
-}
-
-pub fn set_audio_null(enabled: bool) {
-    let _ = AUDIO_NULL.set(enabled);
-}
-
-pub fn is_audio_null() -> bool {
-    AUDIO_NULL.get().copied().unwrap_or(false)
-}
-
-pub fn set_deterministic(enabled: bool) {
-    let _ = DETERMINISTIC.set(enabled);
-}
-
-pub fn is_deterministic() -> bool {
-    DETERMINISTIC.get().copied().unwrap_or(false)
 }
 
 /// Structured stop report matching `ounce.run.v1`.

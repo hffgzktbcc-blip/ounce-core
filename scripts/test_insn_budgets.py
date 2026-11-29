@@ -164,10 +164,10 @@ class CommittedBudgets(unittest.TestCase):
 
     def test_every_workload_points_at_the_committed_fixture(self):
         self.assertEqual(self.data['schema'], insn_budgets.SCHEMA)
-        self.assertGreaterEqual(len(self.data['workloads']), 10)
+        self.assertGreaterEqual(len(self.data['workloads']), 3)
         for name, spec in self.data['workloads'].items():
             with self.subTest(name):
-                self.assertIn(spec['command'][0], ('run-nro', 'run-elf'))
+                self.assertEqual(spec['command'][0], 'run-elf')
                 fixture = insn_budgets.ROOT / spec['command'][1]
                 self.assertEqual(insn_budgets.sha256(fixture), spec['sha256'], 're-record with --update')
                 self.assertGreater(spec['baseline'], 0)

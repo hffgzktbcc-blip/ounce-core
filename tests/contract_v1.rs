@@ -1,16 +1,13 @@
 //! DRAFT v1.0 compatibility tests (issue #481, docs/CONTRACT_V1.md). They run the real binary and pin what a
 //! caller can depend on today: the exact `ounce.run.v1` and `ounce.trace.v1` keys and JSON types, the meaning of the
-//! `exit_code` field, the process exit statuses of `run`, `run-nro`, `run-elf`, `trace-diff`, and the CLI flags
-//! `--max-frames`, `--sdmc`, `--timeout` and `--json`.
+//! `exit_code` field, the process exit statuses of `run-elf`, `diverge` and `trace-diff`, and the CLI flags
+//! `--timeout` and `--json`.
 //!
 //! The key sets live in `tests/contract/*.json`. These tests are the *gate*, not the freeze: whether any of this
 //! is frozen is an owner decision (docs/CONTRACT_V1.md, "Owner questions"). Changing a baseline file is how a
 //! contract change is made on purpose; a test failing without a baseline change is a regression.
 //!
-//! Programs are tiny NROs and ELFs assembled in this file (header branch to 0x80, one PT_LOAD), plus the in-repo
-//! fixtures. Nothing needs a host window, a sound device or a C compiler.
-// Without the `nro` feature the NRO tests are compiled out, which leaves some of their helpers unused.
-#![cfg_attr(not(feature = "nro"), allow(dead_code, unused_imports))]
+//! Programs are tiny ELFs assembled in this file (one PT_LOAD), plus the in-repo fixtures. Nothing needs a C compiler.
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -38,19 +35,6 @@ fn scratch(tag: &str) -> PathBuf {
 
 fn words(code: &[u32]) -> Vec<u8> {
     code.iter().flat_map(|w| w.to_le_bytes()).collect()
-}
-
-/// A minimal NRO: the header's first word branches to 0x80, where `code` starts at guest 0x8000_0080.
-fn nro(code: &[u32]) -> Vec<u8> {
-    let text = words(code);
-    let total = 0x80 + text.len();
-    let mut b = vec![0u8; total];
-    b[0..4].copy_from_slice(&0x1400_0020u32.to_le_bytes());
-    b[0x10..0x14].copy_from_slice(b"NRO0");
-    b[0x18..0x1c].copy_from_slice(&(total as u32).to_le_bytes());
-    b[0x24..0x28].copy_from_slice(&(total as u32).to_le_bytes());
-    b[0x80..].copy_from_slice(&text);
-    b
 }
 
 /// A minimal static AArch64 Linux ELF with one executable PT_LOAD at 0x400000 whose entry (0x400078) is `code`.
@@ -146,52 +130,12 @@ const SYMBOLICATED_FAULT_CODE: [u32; 8] = [
 ];
 
 // Hand-assembled A64 words (the encodings are listed in docs/CONTRACT_V1.md).
-const MOVZ_W0_0: u32 = 0x5280_0000;
-const SVC_EXIT_PROCESS: u32 = 0xD400_00E1; // svc #7
-const SVC_BREAK: u32 = 0xD400_04C1; // svc #0x26
-const SVC_UNKNOWN: u32 = 0xD400_1FE1; // svc #0xff
-const SVC_PRESENT: u32 = 0xD400_0301; // svc #0x18
-const BRK_0: u32 = 0xD420_0000;
 const UDF_0: u32 = 0x0000_0000;
 /// `RMIF x0, #0, #1`: a valid FEAT_FlagM encoding that ounce-core does not decode yet.
 const RMIF: u32 = 0xBA00_0401;
 const B_SELF: u32 = 0x1400_0000;
 /// `movz x1,#0x10; ldr x0,[x1]`: a load from unmapped memory.
 const LOAD_UNMAPPED: [u32; 2] = [0xD280_0201, 0xF940_0020];
-/// svcBreak with `info1` pointing at a readable word (the last word of the program, 0x2A) and `info2` = 4, so the
-/// report's `break_result` is that word: `movz x1,#0x94; movk x1,#0x8000,lsl 16; movz x2,#4; movz x0,#0; svc; .word 0x2A`.
-const BREAK_WITH_RESULT: [u32; 6] = [0xD280_1281, 0xF2B0_0001, 0xD280_0082, 0xD280_0000, SVC_BREAK, 0x2A];
-/// Fills the first framebuffer pixel and presents, forever: `movz x4,#0; movk x4,#0x9000,lsl 16; movz x2,#0x1234;
-/// str w2,[x4]; svc #0x18; b .-4`.
-const PRESENT_LOOP: [u32; 6] = [
-    0xD280_0004,
-    0xF2B2_0004,
-    0xD282_4682,
-    0xB900_0082,
-    SVC_PRESENT,
-    0x17FF_FFFE,
-];
-/// Connects to `sm:`, calls `GetService("apm")` (CMIF cmd 1), then triggers an unhandled `svc #0xff` so exit-14
-/// reports `sm_service: "apm"` and `cmif_cmd_id: 1` (#475).
-const SM_THEN_BAD_SVC: [u32; 16] = [
-    0xD280_1781, // movz x1, #0xbc  ("sm:\0" at 0x8000_00bc)
-    0xF2B0_0001, // movk x1, #0x8000, lsl #16
-    0xD400_03E1, // svc #0x1f (svcConnectToNamedPort) -> x1 = sm handle
-    0xD53B_D069, // mrs x9, tpidrro_el0 (TLS)
-    0x5288_CA6A, // movz w10, #0x4653 ("SF")
-    0x72A9_286A, // movk w10, #0x4943, lsl #16 ("CI")
-    0xB900_112A, // str w10, [x9, #0x10] (CMIF_IN_MAGIC)
-    0x5280_002A, // movz w10, #1 (GetService)
-    0xB900_192A, // str w10, [x9, #0x18] (cmd_id)
-    0x528E_0C2A, // movz w10, #0x7061 ("ap")
-    0x72A0_0DAA, // movk w10, #0x006d, lsl #16 ("m\0")
-    0xB900_212A, // str w10, [x9, #0x20] ("apm\0")
-    0xAA01_03E0, // mov x0, x1
-    0xD400_0421, // svc #0x21 (svcSendSyncRequest)
-    SVC_UNKNOWN, // svc #0xff (unhandled_svc -> exit 14)
-    0x003A_6D73, // "sm:\0"
-];
-
 // ---------------------------------------------------------------------------------------------------------------
 // Running the binary
 
@@ -233,20 +177,14 @@ fn run_program(tag: &str, command: &str, program: &Path, args: &[&str], env: &[(
     outcome
 }
 
-/// Writes `bytes` to a scratch file and runs it with `run-nro` (headless, deterministic) or `run-elf`.
+/// Writes `bytes` to a scratch file and runs it with `command`.
 fn run_bytes(tag: &str, command: &str, bytes: &[u8], args: &[&str], env: &[(&str, &str)]) -> Outcome {
     let dir = scratch(tag);
-    let file = dir.join(if command == "run-elf" { "prog.elf" } else { "prog.nro" });
+    let file = dir.join("prog.elf");
     std::fs::write(&file, bytes).unwrap();
     let outcome = run_program(tag, command, &file, args, env);
     let _ = std::fs::remove_dir_all(&dir);
     outcome
-}
-
-fn run_nro_bytes(tag: &str, code: &[u32], extra: &[&str], env: &[(&str, &str)]) -> Outcome {
-    let mut args = vec!["--present=headless", "--deterministic"];
-    args.extend_from_slice(extra);
-    run_bytes(tag, "run-nro", &nro(code), &args, env)
 }
 
 fn fixture(rel: &str) -> PathBuf {
@@ -285,80 +223,6 @@ fn cases() -> &'static [Case] {
                 outcome,
             })
         };
-        // run-nro: every non-clean stop is process status 1; a clean exit or the frame limit is 0.
-        add(
-            "run-nro clean exit",
-            0,
-            ("clean_exit", 0),
-            run_nro_bytes("exit", &[MOVZ_W0_0, SVC_EXIT_PROCESS], &[], &[]),
-        );
-        add(
-            "run-nro frame limit",
-            0,
-            ("frame_limit", 0),
-            run_nro_bytes("frames", &PRESENT_LOOP, &["--max-frames", "2"], &[]),
-        );
-        add(
-            "run-nro udf",
-            1,
-            ("unimplemented_insn", 10),
-            run_nro_bytes("udf", &[UDF_0], &[], &[]),
-        );
-        add(
-            "run-nro unmapped load",
-            1,
-            ("memory_fault", 11),
-            run_nro_bytes("fault", &LOAD_UNMAPPED, &[], &[]),
-        );
-        add(
-            "run-nro brk",
-            1,
-            ("cpu_error", 12),
-            run_nro_bytes("brk", &[BRK_0], &[], &[]),
-        );
-        add(
-            "run-nro svcBreak",
-            1,
-            ("svc_break", 13),
-            run_nro_bytes("break", &[MOVZ_W0_0, SVC_BREAK], &[], &[]),
-        );
-        add(
-            "run-nro svcBreak with result",
-            1,
-            ("svc_break", 13),
-            run_nro_bytes("breakres", &BREAK_WITH_RESULT, &[], &[]),
-        );
-        add(
-            "run-nro unknown svc",
-            1,
-            ("unhandled_svc", 14),
-            run_nro_bytes("badsvc", &[SVC_UNKNOWN], &[], &[]),
-        );
-        add(
-            "run-nro unknown svc after sm",
-            1,
-            ("unhandled_svc", 14),
-            run_nro_bytes("smbadsvc", &SM_THEN_BAD_SVC, &[], &[]),
-        );
-        add(
-            "run-nro budget",
-            1,
-            ("budget_exhausted", 16),
-            run_nro_bytes("loop", &[B_SELF], &[], &[("OUNCE_NRO_BUDGET", "5000")]),
-        );
-        let audren = fixture("tests/fixtures/nro/audren/audren.nro");
-        add(
-            "run-nro audio fixture",
-            0,
-            ("clean_exit", 0),
-            run_program(
-                "audren",
-                "run-nro",
-                &audren,
-                &["--present=headless", "--deterministic"],
-                &[],
-            ),
-        );
         // run-elf: the guest's own status on a clean exit, 70..73 for engine stops.
         let elf_args = ["--deterministic"];
         let bin = |name: &str| fixture(&format!("tests/linux-elf/bin/{name}.elf"));
@@ -508,7 +372,6 @@ fn check_documents(what: &str, docs: &[(String, &Value)], spec: &Value, baseline
 // ---------------------------------------------------------------------------------------------------------------
 // ounce.run.v1
 
-#[cfg(feature = "nro")]
 #[test]
 fn run_v1_keys_and_json_types_are_pinned() {
     let base = baseline("run-v1-keys.json");
@@ -532,7 +395,6 @@ fn run_v1_keys_and_json_types_are_pinned() {
     }
 }
 
-#[cfg(feature = "nro")]
 #[test]
 fn run_v1_exit_code_follows_stop_kind() {
     let base = baseline("run-v1-keys.json");
@@ -574,7 +436,6 @@ fn run_v1_exit_code_follows_stop_kind() {
     assert_eq!(codes, [0, 10, 11, 12, 13, 14, 15, 16, 17].into_iter().collect());
 }
 
-#[cfg(feature = "nro")]
 #[test]
 fn run_v1_stop_details_follow_the_stop() {
     let by_name = |name: &str| {
@@ -587,26 +448,6 @@ fn run_v1_stop_details_follow_the_stop() {
             .as_ref()
             .unwrap()
     };
-    assert_eq!(by_name("run-nro udf")["opcode"], 0);
-    assert!(by_name("run-nro unmapped load")["fault_addr"].as_u64() == Some(0x10));
-    assert_eq!(by_name("run-nro svcBreak with result")["break_result"], 0x2A);
-    assert!(by_name("run-nro svcBreak")["break_result"].is_null());
-    assert!(by_name("run-nro unknown svc")["pc"].is_number());
-    assert!(by_name("run-nro unknown svc")["sm_service"].is_null());
-    assert!(by_name("run-nro unknown svc")["cmif_cmd_id"].is_null());
-    let sm_bad = by_name("run-nro unknown svc after sm");
-    assert_eq!(sm_bad["svc_id"], 0xFF);
-    assert_eq!(sm_bad["sm_service"], "apm");
-    assert_eq!(sm_bad["cmif_cmd_id"], 1);
-    assert!(
-        sm_bad["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("apm") && m.contains("cmif cmd 1")),
-        "expected sm service and cmd in stop message, got {:?}",
-        sm_bad["message"]
-    );
-    assert!(by_name("run-nro clean exit")["sm_service"].is_null());
-    assert!(by_name("run-nro clean exit")["cmif_cmd_id"].is_null());
     assert_eq!(by_name("run-elf exit 42")["guest_exit_status"], 42);
     assert_eq!(
         by_name("run-elf exit 42")["exit_code"],
@@ -633,73 +474,16 @@ fn run_v1_stop_details_follow_the_stop() {
     );
     assert!(by_name("run-elf exit 42")["fault_symbol"].is_null());
     assert!(by_name("run-elf exit 42")["backtrace"].is_null());
-    let frames = by_name("run-nro frame limit");
-    assert_eq!(frames["frames_presented"], 2);
-    assert!(
-        frames["framebuffer_hash"]
-            .as_str()
-            .is_some_and(|h| h.starts_with("fnv1a64:")
-                && h.len() == 8 + 16
-                && h[8..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-    );
-    let audio = by_name("run-nro audio fixture");
-    assert_eq!(audio["audio_frames_mixed"], 2640);
-    assert!(audio["audio_hash"].as_str().is_some_and(|h| h.starts_with("fnv1a64:")));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Process exit statuses
 
-#[cfg(feature = "nro")]
 #[test]
-fn run_and_run_nro_process_exit_statuses() {
+fn run_elf_process_exit_statuses() {
     for c in cases() {
         assert_eq!(c.outcome.status, c.status, "{}: stderr: {}", c.name, c.outcome.stderr);
     }
-}
-
-#[cfg(feature = "nro")]
-#[test]
-fn run_nro_usage_and_input_errors_are_statuses_1_and_2() {
-    let missing = std::env::temp_dir().join(format!("ounce_contract_missing_{}.nro", std::process::id()));
-    assert_eq!(
-        code(&command(&["run-nro", missing.to_str().unwrap(), "--present=headless"])),
-        1,
-        "missing input file"
-    );
-    assert_eq!(code(&command(&["run-nro"])), 2, "no program named");
-    assert_eq!(code(&command(&["no-such-command"])), 2, "unknown command");
-    let dir = scratch("usage");
-    let file = dir.join("bad.nro");
-    std::fs::write(&file, [0u8; 128]).unwrap();
-    let out = command(&["run-nro", file.to_str().unwrap(), "--present=headless"]);
-    assert_eq!(
-        code(&out),
-        1,
-        "a loader failure on run-nro is status 1 (it writes no report)"
-    );
-    assert!(String::from_utf8_lossy(&out.stderr).contains("[Loader Error]"));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[cfg(feature = "nro")]
-#[test]
-fn run_nro_load_failure_writes_no_report() {
-    let dir = scratch("noreport");
-    let (file, report) = (dir.join("bad.nro"), dir.join("r.json"));
-    std::fs::write(&file, [0u8; 128]).unwrap();
-    let out = command(&[
-        "run-nro",
-        file.to_str().unwrap(),
-        "--present=headless",
-        &format!("--report-json={}", report.display()),
-    ]);
-    assert_eq!(code(&out), 1);
-    assert!(
-        !report.exists(),
-        "today a run-nro load failure has no ounce.run.v1 report (stop_kind loader_error is run-elf only)"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -713,7 +497,6 @@ fn run_elf_usage_errors_are_status_2() {
     );
 }
 
-#[cfg(feature = "nro")]
 #[test]
 fn trace_diff_exit_statuses_are_0_1_2() {
     let (traces, _) = recorded_traces("status");
@@ -744,122 +527,14 @@ fn trace_diff_exit_statuses_are_0_1_2() {
 fn diverge_exit_statuses_that_need_no_compiler_are_status_2() {
     assert_eq!(code(&command(&["diverge"])), 2, "no program named");
     assert_eq!(
-        code(&command(&["diverge", "/nonexistent/ounce_contract.nro"])),
+        code(&command(&["diverge", "/nonexistent/ounce_contract.elf"])),
         2,
         "not a file"
     );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Flags: --max-frames --sdmc --timeout --json
-
-#[cfg(feature = "nro")]
-#[test]
-fn max_frames_stops_a_run_after_n_presented_frames_in_both_spellings() {
-    for n in [1usize, 3] {
-        for spelling in [
-            vec!["--max-frames".to_string(), n.to_string()],
-            vec![format!("--max-frames={n}")],
-        ] {
-            let args: Vec<&str> = spelling.iter().map(String::as_str).collect();
-            let out = run_nro_bytes("maxframes", &PRESENT_LOOP, &args, &[]);
-            let report = out.report.as_ref().unwrap();
-            assert_eq!(out.status, 0, "{spelling:?}: {}", out.stderr);
-            assert_eq!(report["stop_kind"], "frame_limit", "{spelling:?}: {report}");
-            assert_eq!(report["frames_presented"], n, "{spelling:?}: {report}");
-        }
-    }
-}
-
-#[cfg(feature = "nro")]
-#[test]
-fn max_frames_rejects_a_value_that_is_not_a_positive_integer() {
-    let dir = scratch("maxbad");
-    let file = dir.join("p.nro");
-    std::fs::write(&file, nro(&PRESENT_LOOP)).unwrap();
-    for value in ["0", "-1", "abc", ""] {
-        let out = command(&[
-            "run-nro",
-            file.to_str().unwrap(),
-            "--present=headless",
-            &format!("--max-frames={value}"),
-        ]);
-        assert_eq!(code(&out), 2, "--max-frames={value}");
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("--max-frames expects a positive integer"),
-            "{value}"
-        );
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[cfg(feature = "nro")]
-#[test]
-fn sdmc_directory_is_visible_to_the_guest_and_never_modified() {
-    let dir = scratch("sdmc");
-    let host = dir.join("sd");
-    std::fs::create_dir_all(&host).unwrap();
-    std::fs::write(host.join("host.txt"), "from host\n").unwrap();
-    let out = command(&[
-        "run-nro",
-        fixture("tests/fixtures/nro/sdmc/sdmc.nro").to_str().unwrap(),
-        "--present=headless",
-        &format!("--sdmc={}", host.display()),
-    ]);
-    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains("ounce-sdmc result=0x00000EEE"),
-        "the guest read host.txt and finished every step"
-    );
-    let names: Vec<_> = std::fs::read_dir(&host)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    assert_eq!(
-        names,
-        ["host.txt"],
-        "without --sdmc-writeback the host folder is untouched"
-    );
-    assert_eq!(std::fs::read_to_string(host.join("host.txt")).unwrap(), "from host\n");
-    // Only the `--sdmc=<dir>` spelling exists; a bare `--sdmc` is not an option.
-    let bare = command(&[
-        "run-nro",
-        fixture("tests/fixtures/nro/sdmc/sdmc.nro").to_str().unwrap(),
-        "--present=headless",
-        "--sdmc",
-    ]);
-    assert_eq!(code(&bare), 2);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// `--timeout` and `--json` are not options of `run` / `run-nro` in ounce-core (the roadmap places them on
-/// `ounce-hb run`). What ounce-core does today: `run` refuses them with status 2, and a program can still receive
-/// them after `--`; `ui --timeout SECS` exists; `--json <path>` is an option of `diverge`, `trace-diff` and `census`.
-#[cfg(feature = "nro")]
-#[test]
-fn timeout_and_json_are_not_run_flags_on_ounce_core() {
-    let dir = scratch("dx");
-    let file = dir.join("p.nro");
-    std::fs::write(&file, nro(&[MOVZ_W0_0, SVC_EXIT_PROCESS])).unwrap();
-    let file = file.to_str().unwrap();
-    for flag in [
-        &["--timeout", "5"][..],
-        &["--timeout=5"],
-        &["--json"],
-        &["--json", "out.json"],
-    ] {
-        let out = command(&[&["run-nro", file, "--present=headless"], flag].concat());
-        assert_eq!(code(&out), 2, "{flag:?}");
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("unknown option"),
-            "{flag:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    let passed = command(&["run-nro", file, "--present=headless", "--", "--timeout", "5", "--json"]);
-    assert_eq!(code(&passed), 0, "after `--` they are guest arguments");
-    let _ = std::fs::remove_dir_all(&dir);
-}
+// Flags: --timeout --json
 
 #[test]
 fn ui_timeout_takes_seconds_and_diverge_json_takes_a_path() {
@@ -896,23 +571,18 @@ fn ui_timeout_takes_seconds_and_diverge_json_takes_a_path() {
 /// edited, so `trace-diff` has something to find. Returns the two paths and the scratch directory.
 fn recorded_traces(tag: &str) -> (Vec<PathBuf>, PathBuf) {
     let dir = scratch(tag);
-    let program = dir.join("p.nro");
-    std::fs::write(&program, nro(&LOAD_UNMAPPED)).unwrap();
+    let program = dir.join("p.elf");
+    std::fs::write(&program, elf(&[0xD503_201F, LOAD_UNMAPPED[0], LOAD_UNMAPPED[1]])).unwrap(); // nop first
     let (a, b) = (dir.join("a.json"), dir.join("b.json"));
     let out = Command::new(BIN)
-        .args([
-            "run-nro",
-            program.to_str().unwrap(),
-            "--present=headless",
-            "--deterministic",
-        ])
+        .args(["run-elf", program.to_str().unwrap(), "--deterministic"])
         .env("OUNCE_TRACE_SUMMARY", &a)
         .env("OUNCE_TRACE_STEPS", "1024") // do not inherit the caller's limit
         .output()
         .unwrap();
     assert_eq!(
         code(&out),
-        1,
+        71,
         "the program faults on purpose; the trace is written on every stop"
     );
     let mut edited: Value = serde_json::from_slice(&std::fs::read(&a).unwrap()).unwrap();
@@ -921,7 +591,6 @@ fn recorded_traces(tag: &str) -> (Vec<PathBuf>, PathBuf) {
     (vec![a, b], dir)
 }
 
-#[cfg(feature = "nro")]
 #[test]
 fn trace_v1_keys_and_json_types_are_pinned() {
     let base = baseline("trace-v1-keys.json");
@@ -1022,13 +691,12 @@ fn trace_v1_keys_and_json_types_are_pinned() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(feature = "nro")]
 #[test]
 fn trace_v1_numbers_are_hex_strings_and_counts_are_integers() {
     let (traces, dir) = recorded_traces("hex");
     let trace: Value = serde_json::from_slice(&std::fs::read(&traces[0]).unwrap()).unwrap();
     let first = &trace["steps"][0];
-    assert_eq!(first["pc"], "0x0000000080000000", "pc is 16 hex digits");
+    assert_eq!(first["pc"], "0x0000000000400078", "pc is 16 hex digits");
     assert_eq!(
         first["opcode"].as_str().map(str::len),
         Some(10),
@@ -1090,29 +758,16 @@ fn assert_pure_json_stdout(args: &[&str], envs: &[(&str, &str)], needle: &str) {
     );
 }
 
-#[cfg(feature = "nro")]
 #[test]
 fn report_json_dash_keeps_guest_output_off_stdout() {
     let elf = fixture("tests/linux-elf/bin/hello.elf");
-    let nro = fixture("tests/fixtures/nro/hello/hello.nro");
-    let (elf, nro) = (elf.to_str().unwrap(), nro.to_str().unwrap());
+    let elf = elf.to_str().unwrap();
     // run-elf: the guest writes to fd 1 (a flag and the environment variable both select stdout).
     assert_pure_json_stdout(&["run-elf", elf, "--report-json=-"], &[], "hello from aarch64 linux");
     assert_pure_json_stdout(
         &["run-elf", elf],
         &[("OUNCE_REPORT_JSON", "-")],
         "hello from aarch64 linux",
-    );
-    // run-nro: guest debug output and the VM's own progress lines.
-    assert_pure_json_stdout(
-        &["run-nro", nro, "fixture", "--present=headless", "--report-json=-"],
-        &[],
-        "ounce-fixture result=0x00000EEE",
-    );
-    assert_pure_json_stdout(
-        &["run-nro", nro, "fixture", "--present=headless"],
-        &[("OUNCE_REPORT_JSON", "-")],
-        "ounce-fixture result=0x00000EEE",
     );
 }
 
@@ -1138,33 +793,20 @@ fn report_json_file_leaves_guest_output_on_stdout() {
 // Engine selection: one name parser everywhere, and a requested engine that cannot run is never silent.
 
 const ELF_EXIT_0: [u32; 3] = [0xD280_0BA8, 0xD280_0000, 0xD400_0001]; // movz x8,#93; movz x0,#0; svc #0
-const NRO_EXIT: [u32; 1] = [SVC_EXIT_PROCESS];
 
-/// Runs `run-nro` and `run-elf` with `--cpu=<value>` and returns both outcomes (headless, deterministic).
-fn run_both_with_cpu(tag: &str, value: &str) -> [(&'static str, Outcome); 2] {
+/// Runs `run-elf` with `--cpu=<value>` (deterministic) and returns the outcome under its command name.
+fn run_both_with_cpu(tag: &str, value: &str) -> [(&'static str, Outcome); 1] {
     let flag = format!("--cpu={value}");
-    [
-        (
-            "run-nro",
-            run_bytes(
-                &format!("{tag}n"),
-                "run-nro",
-                &nro(&NRO_EXIT),
-                &["--present=headless", "--deterministic", &flag],
-                &[],
-            ),
-        ),
-        (
+    [(
+        "run-elf",
+        run_bytes(
+            &format!("{tag}e"),
             "run-elf",
-            run_bytes(
-                &format!("{tag}e"),
-                "run-elf",
-                &elf(&ELF_EXIT_0),
-                &["--deterministic", &flag],
-                &[],
-            ),
+            &elf(&ELF_EXIT_0),
+            &["--deterministic", &flag],
+            &[],
         ),
-    ]
+    )]
 }
 
 #[test]
@@ -1176,19 +818,12 @@ fn unknown_engine_name_is_a_usage_error_everywhere() {
             assert!(out.stderr.contains(name), "{cmd}: error lists '{name}': {}", out.stderr);
         }
     }
-    // `run` and OUNCE_CPU take the same parser.
+    // OUNCE_CPU takes the same parser.
     let dir = scratch("badcpu_run");
-    let file = dir.join("p.nro");
-    std::fs::write(&file, nro(&NRO_EXIT)).unwrap();
-    let out = command(&["run", file.to_str().unwrap(), "--present=headless", "--cpu=interp3"]);
-    assert_eq!(
-        code(&out),
-        2,
-        "run --cpu=interp3: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let file = dir.join("p.elf");
+    std::fs::write(&file, elf(&ELF_EXIT_0)).unwrap();
     let out = Command::new(BIN)
-        .args(["run-nro", file.to_str().unwrap(), "--present=headless"])
+        .args(["run-elf", file.to_str().unwrap()])
         .env("OUNCE_CPU", "bogus")
         .output()
         .unwrap();
@@ -1207,7 +842,6 @@ fn unknown_engine_name_is_a_usage_error_everywhere() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(feature = "nro")]
 #[test]
 fn engine_names_and_aliases_are_the_same_for_run_run_elf_and_fuzz_replay() {
     for (value, tier) in [
@@ -1268,7 +902,6 @@ fn assert_visible_fallback(cmd: &str, out: &Outcome, requested: &str, expected_r
 }
 
 #[cfg(not(feature = "native-jit"))]
-#[cfg(feature = "nro")]
 #[test]
 fn tier4_without_native_jit_runs_tier3_visibly() {
     for (cmd, out) in run_both_with_cpu("t4", "tier4") {
@@ -1293,70 +926,46 @@ fn tier4_report_matches_what_ran() {
     }
 }
 
-#[cfg(not(feature = "nce"))]
-#[cfg(feature = "nro")]
-#[test]
-fn native_without_nce_runs_the_interpreter_visibly() {
-    let out = run_nro_bytes("nat", &NRO_EXIT, &["--cpu=native"], &[]);
-    assert_visible_fallback("run-nro", &out, "native", "interpreter");
-    assert!(
-        out.stderr.contains("--features nce"),
-        "names the rebuild command: {}",
-        out.stderr
-    );
-    // run-elf has no native engine at all: refused as a load error (already visible, nothing else runs).
-    let out = run_bytes("natelf", "run-elf", &elf(&ELF_EXIT_0), &["--cpu=native"], &[]);
-    assert_ne!(out.status, 0, "run-elf --cpu=native must not run anything");
-    assert!(
-        out.stderr.contains("interpreter") && out.stderr.contains("tier3") && out.stderr.contains("tier4"),
-        "{}",
-        out.stderr
-    );
-}
-
-#[cfg(feature = "nro")]
 #[test]
 fn run_without_cpu_flag_executes_on_tier3() {
-    // The "[CPU] Block engine: <name>" line names the engine that executes the guest; the report's `tier` must agree.
+    // The "[run-elf] engine=<name>" line names the engine that executes the guest; the report's `tier` must agree.
     let dir = scratch("default_tier3");
-    let (file, report) = (dir.join("p.nro"), dir.join("r.json"));
-    std::fs::write(&file, nro(&NRO_EXIT)).unwrap();
-    for cmd in ["run", "run-nro"] {
-        let out = command(&[
-            cmd,
-            file.to_str().unwrap(),
-            "--present=headless",
-            &format!("--report-json={}", report.display()),
-        ]);
-        assert_eq!(code(&out), 0, "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            text.contains("[CPU] Block engine: Tier-3"),
-            "{cmd} with no --cpu must run Tier-3: {text}"
-        );
-        let doc: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
-        assert_eq!(
-            (doc["tier"].as_str(), doc["silent_fallback"].as_bool()),
-            (Some("tier3"), Some(false)),
-            "{cmd}"
-        );
-    }
+    let (file, report) = (dir.join("p.elf"), dir.join("r.json"));
+    std::fs::write(&file, elf(&ELF_EXIT_0)).unwrap();
+    let out = command(&[
+        "run-elf",
+        file.to_str().unwrap(),
+        &format!("--report-json={}", report.display()),
+    ]);
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        text.contains("[run-elf] engine=Tier-3"),
+        "run-elf with no --cpu must run Tier-3: {text}"
+    );
+    let doc: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    assert_eq!(
+        (doc["tier"].as_str(), doc["silent_fallback"].as_bool()),
+        (Some("tier3"), Some(false))
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(feature = "nro")]
 #[test]
 fn block_engine_unimplemented_instruction_stop_matches_the_interpreter() {
-    // `udf #0` (0x00000000) is unimplemented. Every engine must stop the same way: `unimplemented_insn`, exit code 10,
-    // the opcode and the faulting pc filled in.
+    // `RMIF` is a valid encoding ounce-core does not decode. Every engine must stop the same way: `unimplemented_insn`,
+    // exit code 10, the opcode and the faulting pc filled in.
     let stops: Vec<_> = ["interpreter", "tier3", "tier4"]
         .iter()
         .map(|cpu| {
-            let out = run_nro_bytes("udf_engines", &[0x0000_0000], &[&format!("--cpu={cpu}")], &[]);
+            let flag = format!("--cpu={cpu}");
+            let out = run_bytes(
+                "rmif_engines",
+                "run-elf",
+                &elf(&[RMIF]),
+                &["--deterministic", &flag],
+                &[],
+            );
             let report = out.report.clone().expect("report");
             (cpu, out.status, report)
         })
@@ -1368,7 +977,7 @@ fn block_engine_unimplemented_instruction_stop_matches_the_interpreter() {
             *status, stops[0].1,
             "--cpu={cpu}: same process status as the interpreter"
         );
-        assert_eq!(report["opcode"], 0, "--cpu={cpu}: opcode is filled in");
+        assert_eq!(report["opcode"], RMIF, "--cpu={cpu}: opcode is filled in");
         assert_eq!(
             report["pc"], stops[0].2["pc"],
             "--cpu={cpu}: same faulting pc as the interpreter"

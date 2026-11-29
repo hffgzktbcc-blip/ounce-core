@@ -26,34 +26,17 @@ chunks_exact_to_as_chunks = "allow"
 workspace = true
 
 [features]
-default = ["nro"]
-# The NRO homebrew runtime (Horizon HLE, guest GPU, audio, input, the window and UI): `run`, `run-nro`, `ui`, `play`,
-# the demos and the Mac app. The CPU engines, `run-elf` and the verification tools build without it.
-nro = []
 # Tier-4 native recompiler (M4, docs/design/m4-native-jit.md). Off by default.
 native-jit = ["dep:ounce-recompiler"]
-# Host GPU presentation (Vulkan on Linux/Windows, Metal on macOS) via wgpu.
-gpu-present = ["dep:wgpu", "dep:winit", "dep:pollster"]
-# Native execution on AArch64 hosts (`--cpu=native`, PLAN.md step 4). Off by default.
+# Native execution on AArch64 hosts. Off by default. Its engine ran Switch homebrew only; it is kept for the planned
+# port to run-elf and has no command that uses it until then.
 nce = ["dep:ounce-nce"]
-# Host audio output (cpal/ALSA) and physical gamepad input (gilrs/udev). Off by default so headless builds need zero C system libraries.
-host-io = ["dep:cpal", "dep:gilrs"]
 
 [dependencies]
-ab_glyph = "0.2"
 byteorder = "1.5.0"
-cpal = { version = "0.18.2", optional = true }
-gilrs = { version = "0.11.2", optional = true }
-minifb = "0.29.0"
 ounce-nce = { path = "crates/ounce-nce", version = "0.1.0", optional = true }
 ounce-recompiler = { path = "crates/ounce-recompiler", version = "0.1.0", optional = true }
-pollster = { version = "1.0", optional = true }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2.0.21"
-wgpu = { version = "30.0.1", optional = true }
-winit = { version = "0.30", optional = true }
 
-[dev-dependencies]
-# Validates the WGSL emitted by src/gpu/sass in tests. Same version wgpu 30 pulls in.
-naga = { version = "30.0.1", features = ["wgsl-in"] }

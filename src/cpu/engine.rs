@@ -130,16 +130,6 @@ impl CpuEngine {
         }
     }
 
-    /// The `ounce.run.v1` `tier` value of the engine that actually runs.
-    pub fn report_label(&self) -> &'static str {
-        match self {
-            CpuEngine::Interpreter => CpuTier::Interpreter.report_label(),
-            CpuEngine::Tier3(_) => CpuTier::Tier3.report_label(),
-            #[cfg(feature = "native-jit")]
-            CpuEngine::Tier4(_) => CpuTier::Tier4.report_label(),
-        }
-    }
-
     pub fn name(&self) -> &'static str {
         match self {
             CpuEngine::Interpreter => "Interpreter",
@@ -172,28 +162,6 @@ impl CpuEngine {
             CpuEngine::Tier3(e) => e.run_slice(cpu, mmu, max_instructions),
             #[cfg(feature = "native-jit")]
             CpuEngine::Tier4(e) => e.run_slice(cpu, mmu, max_instructions),
-        }
-    }
-
-    pub fn mips_rate(&self) -> f64 {
-        match self {
-            CpuEngine::Interpreter => 0.0,
-            CpuEngine::Tier3(e) => e.mips_rate,
-            #[cfg(feature = "native-jit")]
-            CpuEngine::Tier4(e) => e.mips_rate,
-        }
-    }
-
-    /// One line of engine counters for logs.
-    pub fn stats(&self) -> String {
-        match self {
-            CpuEngine::Interpreter => "interpreter (no block cache)".into(),
-            CpuEngine::Tier3(e) => format!("{} Super-Blocks fused", e.total_super_block_executions),
-            #[cfg(feature = "native-jit")]
-            CpuEngine::Tier4(e) => format!(
-                "{} native blocks compiled, {} native runs, {} native / {} Tier-3 insns",
-                e.blocks_compiled, e.native_block_runs, e.native_insns, e.fallback_insns
-            ),
         }
     }
 }

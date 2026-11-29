@@ -221,6 +221,24 @@ pub fn run_with_stdin(
     out: &mut dyn Output,
     log: &mut dyn FnMut(&str),
 ) -> Report {
+    // `OUNCE_TRACE_SUMMARY=<path>`: record the first steps as an `ounce.trace.v1` document, written on every stop.
+    let mut recorder = crate::trace_summary::Recorder::from_env();
+    let report = run_traced(elf_bytes, argv, opts, stdin, out, log, recorder.as_mut());
+    if let Some(r) = recorder.as_mut() {
+        r.finish();
+    }
+    report
+}
+
+fn run_traced(
+    elf_bytes: &[u8],
+    argv: &[String],
+    opts: &Options,
+    stdin: &[u8],
+    out: &mut dyn Output,
+    log: &mut dyn FnMut(&str),
+    mut recorder: Option<&mut crate::trace_summary::Recorder>,
+) -> Report {
     let mut mmu = Memory::new();
     let mut image = match elf::load(elf_bytes, &mut mmu) {
         Ok(i) => i,
@@ -300,6 +318,8 @@ pub fn run_with_stdin(
     }
     let (mut insns, mut syscalls) = (0u64, 0u64);
     let mut threads = super::threads::Threads::new();
+    // While a trace records, the engine runs one instruction at a time; the thread quantum still counts whole slices.
+    let mut quantum_used = 0usize;
     loop {
         if insns >= opts.max_instructions {
             return fail(
@@ -318,7 +338,32 @@ pub fn run_with_stdin(
             cpu.counter_ticks = cpu.counter_ticks.max(insns);
         }
         let slice = threads.slice(opts.max_instructions - insns);
-        let (n, exit) = engine.run_slice(&mut cpu, &mut mmu, slice);
+        let tracing = recorder.as_ref().is_some_and(|r| r.recording());
+        let (n, exit) = if let Some(rec) = recorder.as_deref_mut().filter(|_| tracing) {
+            let pending = rec.pre(&cpu, &mmu);
+            let (n, exit) = engine.run_slice(&mut cpu, &mut mmu, 1);
+            match n {
+                1 => rec.post(&cpu, pending),
+                0 => {}
+                _ => {
+                    rec.abandon();
+                    rec.count_unrecorded(n as u64);
+                }
+            }
+            quantum_used += n;
+            if matches!(exit, BlockExit::BudgetExceeded) && quantum_used < slice {
+                insns += n as u64;
+                continue;
+            }
+            (n, exit)
+        } else {
+            let (n, exit) = engine.run_slice(&mut cpu, &mut mmu, slice);
+            if let Some(rec) = recorder.as_deref_mut() {
+                rec.count_unrecorded(n as u64);
+            }
+            (n, exit)
+        };
+        quantum_used = 0;
         insns += n as u64;
         match exit {
             BlockExit::Svc { svc_id } => {
