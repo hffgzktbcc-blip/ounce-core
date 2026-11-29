@@ -4,6 +4,7 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## 0.13.0 — 2026-12-01
 
+- Fixed: the GitHub Action's `description` in `action.yml` is now under the Marketplace's 125-character limit, and it and the `programs` input no longer say the programs must be static or non-PIE (PIE and dynamically linked programs work, see [docs/ACTION.md](docs/ACTION.md)).
 - Docs: the README has a short "Use it in your CI" snippet for the GitHub Action, and [docs/releases/v0.13.0.md](docs/releases/v0.13.0.md) has the release notes with a Thanks section.
 - Docs: [docs/REAL_CRATES.md](docs/REAL_CRATES.md) records the five real-crate suites on GitHub's `ubuntu-24.04-arm` runner ([run 46267384156](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/46267384156)): 1,433 tests in 18 binaries match native AArch64 hardware, including memchr's NEON tests (#666).
 - Changed: removed the unused Switch architecture diagram (`assets/architecture.svg`); `verify_differential.py --nro` now stops with a pointer to `verify_linux_elf.py` instead of calling the removed `run-nro`; fixed stale Mac app, NRO and `--present` wording in comments and docstrings (#664).
