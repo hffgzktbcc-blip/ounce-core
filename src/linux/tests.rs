@@ -1769,6 +1769,58 @@ fn host_root_exposes_a_read_only_folder_and_nothing_outside_it() {
 }
 
 /// `Options::root` reaches the guest: a program reads a host file by its guest path, on every engine.
+/// `--root` reads each opened host file in full, so open host files share one memory budget: past it `openat`
+/// is `ENOMEM`, and closing a descriptor gives its bytes back. Files over 256 MiB are `EFBIG` on open and are
+/// refused as a program interpreter before being read.
+#[test]
+#[allow(non_snake_case)]
+fn root_host_files_share_a_memory_budget() {
+    use super::syscalls::{ENOMEM, Outcome, Process, read_under_root};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let (OPENAT, CLOSE) = (56u64, 57u64);
+    let EFBIG = 27i64;
+    let root = std::env::temp_dir().join(format!("ounce_root_budget_{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("blob"), [7u8; 100]).unwrap();
+    let big = std::fs::File::create(root.join("huge")).unwrap();
+    big.set_len((256 << 20) + 1).unwrap(); // sparse: no disk or memory is used
+    drop(big);
+
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x10000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut proc = Process::new(0x1000);
+    proc.set_host_root(&root).unwrap();
+    proc.set_host_files_limit(250);
+    let mut open = |proc: &mut Process, p: &str| {
+        mem.write_bytes(0x10000, p.as_bytes()).unwrap();
+        mem.write_bytes(0x10000 + p.len() as u64, &[0]).unwrap();
+        match proc.dispatch(OPENAT, [AT_FDCWD, 0x10000, 0, 0, 0, 0], &mut mem, &mut out) {
+            Outcome::Return(v) => v,
+            other => panic!("{p}: {other:?}"),
+        }
+    };
+    let a = open(&mut proc, "/blob");
+    let b = open(&mut proc, "/blob");
+    assert!(a >= 3 && b > a, "{a} {b}");
+    assert_eq!(
+        open(&mut proc, "/blob"),
+        -ENOMEM,
+        "a third 100-byte copy passes the 250-byte budget"
+    );
+    assert_eq!(open(&mut proc, "/huge"), -EFBIG);
+    let mut mem2 = Memory::new();
+    assert_eq!(
+        proc.dispatch(CLOSE, [a as u64, 0, 0, 0, 0, 0], &mut mem2, &mut Capture::default()),
+        Outcome::Return(0)
+    );
+    assert!(open(&mut proc, "/blob") >= 3, "closing a descriptor frees its bytes");
+    let e = read_under_root(&root, "/huge").unwrap_err();
+    assert!(e.to_string().contains("larger than 256 MiB"), "{e}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn run_elf_root_option_lets_a_guest_read_host_files() {
     let dir = std::env::temp_dir().join(format!("ounce_readfile_{}", std::process::id()));
