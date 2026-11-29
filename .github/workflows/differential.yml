@@ -41,6 +41,8 @@ on:
           suite (blake3, libwebp, s2n-bignum, secp256k1, sgp4, simdjson), "crates" (the test suites of five real
           Rust crates, run-elf against native) or "crate-<name>" for one of them (for example crate-smallvec),
           or a harness name from docs/verify/differential.json (for example lz4, xxhash, zlib, lua, sqlite).
+          A suite wins over a harness of the same name; "harness-<name>" always picks the harness (for example
+          harness-blake3).
         type: string
         default: default
       runners:
@@ -294,13 +296,18 @@ jobs:
           case "$TARGET" in
             ''|*[!A-Za-z0-9._-]*) echo "::error::target must be a plain name (got '$TARGET')"; exit 1;;
           esac
-          if [ -f "scripts/verify/$TARGET.sh" ]; then
+          harness="$TARGET"
+          if [ "${TARGET#harness-}" != "$TARGET" ]; then
+            harness="${TARGET#harness-}"  # harness-<name>: the harness even when a suite has the same name
+            kind=harness
+          elif [ -f "scripts/verify/$TARGET.sh" ]; then
             kind=suite
           elif [ "${TARGET#crate-}" != "$TARGET" ]; then
             kind=suite  # crate-<name>: scripts/verify/crates.sh rejects names outside its table
-          elif python3 -c "import json,sys; d=json.load(open('docs/verify/differential.json')); h=d.get('harnesses', d); sys.exit(0 if any(x.get('name') == sys.argv[1] for x in h) else 1)" "$TARGET"; then
-            kind=harness
           else
+            kind=harness
+          fi
+          if [ "$kind" = harness ] && ! python3 -c "import json,sys; d=json.load(open('docs/verify/differential.json')); h=d.get('harnesses', d); sys.exit(0 if any(x.get('name') == sys.argv[1] for x in h) else 1)" "$harness"; then
             echo "::error::unknown target '$TARGET': not scripts/verify/$TARGET.sh and not a harness in docs/verify/differential.json"; exit 1
           fi
           for e in $ENGINES; do
@@ -310,6 +317,7 @@ jobs:
           mkdir -p "$evidence"
           {
             echo "KIND=$kind"
+            echo "HARNESS=$harness"
             echo "EVIDENCE_ROOT=$evidence"
           } >> "$GITHUB_ENV"
           # The bigtech suites build a native oracle with clang and POSIX tools, and blake3's oracle
@@ -355,7 +363,7 @@ jobs:
             qemu=()
             if [ "$RUNNER_OS" = Linux ]; then qemu=(--qemu qemu-aarch64); fi
             # shellcheck disable=SC2086 # ENGINES is a validated space-separated list
-            python3 scripts/verify_linux_elf.py --harness "$TARGET" --engines $ENGINES --opt "$OPT" "${qemu[@]}" \
+            python3 scripts/verify_linux_elf.py --harness "$HARNESS" --engines $ENGINES --opt "$OPT" "${qemu[@]}" \
               --budget 4000000000 --work "$EVIDENCE_ROOT/work" \
               --host-cc 'python3 -m ziglang cc' --elf-cc 'python3 -m ziglang cc -target aarch64-linux-musl' \
               2>&1 | tee "$EVIDENCE_ROOT/run.log" || rc=$?
