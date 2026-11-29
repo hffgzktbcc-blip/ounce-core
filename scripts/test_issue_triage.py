@@ -95,8 +95,8 @@ class TestIssueTriage(unittest.TestCase):
     def test_rule_based_label_suggestions_only_existing(self):
         existing = {"bug", "area: loader", "differential"}
         suggestions = rule_based_label_suggestions(
-            "NRO loader crashes on invalid PFS0 magic",
-            "When running ounce-core with malformed nro, bug happens",
+            "ELF loader crashes on a truncated program header",
+            "When running ounce-core run-elf on a malformed elf, bug happens",
             existing
         )
         for label in suggestions:
