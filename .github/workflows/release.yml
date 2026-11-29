@@ -12,6 +12,7 @@ permissions:
 jobs:
   build-release:
     name: Build (${{ matrix.target }})
+    if: github.repository == 'hffgzktbcc-blip/ounce-core' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
@@ -202,7 +203,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.repository == 'hffgzktbcc-blip/ounce-core'
     needs: build-release
     runs-on: ubuntu-latest
     permissions:
@@ -255,7 +256,7 @@ jobs:
   # continue-on-error: a failed push must not fail the GitHub Release.
   publish-ghcr:
     name: Publish GHCR image
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.repository == 'hffgzktbcc-blip/ounce-core'
     needs: [build-release, publish]
     runs-on: ubuntu-latest
     continue-on-error: true

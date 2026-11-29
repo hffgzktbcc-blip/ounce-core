@@ -26,6 +26,7 @@ concurrency:
 jobs:
   fuzz:
     name: Fresh-seed fuzz (Apple Silicon)
+    if: github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core'
     runs-on: macos-latest
     timeout-minutes: 60
     permissions:

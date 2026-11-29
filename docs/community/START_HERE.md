@@ -24,3 +24,12 @@ You can explore the project and propose a documentation fix without installing a
    [test report template](EXTERNAL_TEST_REPORT.md), including a mismatch or a failed run. The
    [reproduction guide](../REPRODUCE.md) explains what counts as an
    outside reproduction.
+
+## Fork it and try it
+
+The five steps above are browser-only. If you want to build and run the
+emulator yourself, [fork the repository](https://github.com/hffgzktbcc-blip/ounce-core/fork)
+and follow the two-minute path in the [README](../../README.md#fork-it-and-try-it):
+clone your fork, `cargo build --release --locked`, run `tests/linux-elf/bin/hello.elf`,
+and `cargo test --release --locked`. The same README section says how to enable
+Actions on the fork and dispatch **Differential verification** or **CI**.
