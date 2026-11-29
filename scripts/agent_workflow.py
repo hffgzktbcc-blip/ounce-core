@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-from ci_scope import classify, headline_changed
+from ci_scope import classify
 
 TASK = re.compile(r'^- \[([ x])\] \*\*([A-Za-z0-9_-]+)\. (.+)')
 FORBIDDEN = re.compile(r'\.(keys|nsp|xci|nca|nsz|xcz|tik)$|(^|/)dumps/|(^|/)ns2jb', re.I)
@@ -238,12 +238,7 @@ def local_scope():
     paths = subprocess.check_output(['git', 'diff', '--name-only', '-z', base]).split(b'\0')
     paths += subprocess.check_output(['git', 'ls-files', '--others', '--exclude-standard', '-z']).split(b'\0')
     paths = [os.fsdecode(path) for path in paths if path]
-    scope = classify(paths)
-    if 'README.md' in paths:
-        before = subprocess.run(['git', 'show', f'{base}:README.md'], capture_output=True, text=True)
-        after = Path('README.md')
-        scope['corpus'] |= before.returncode != 0 or not after.is_file() or headline_changed(before.stdout, after.read_text())
-    return scope
+    return classify(paths)
 
 
 def check(args):
@@ -254,20 +249,19 @@ def check(args):
         ['bash', 'scripts/check_unsafe_boundary.sh'],
         [sys.executable, 'scripts/refresh_notice_review.py', '--check'],
         [sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_*.py'],
-        [sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_*.py'],
         ['git', 'diff', '--check'],
     ]
     runtime = mode in {'runtime', 'full'} or (mode == 'auto' and local_scope()['runtime'])
     if runtime:
         commands += [['cargo', 'clippy', '--locked', '--workspace', '--all-targets', '--', '-D', 'warnings'],
-                     ['cargo', 'test', '--release', '--locked'], ['cargo', 'run', '--release', '--locked', '--', 'test']]
+                     ['cargo', 'test', '--release', '--locked']]
     if mode == 'full':
-        for feature in ('gpu-present', 'native-jit', 'nce'):
+        for feature in ('native-jit', 'nce'):
             commands.append(['cargo', 'test', '--release', '--locked', '--features', feature])
     for command in commands:
         print('+ ' + ' '.join(command), flush=True)
         subprocess.run(command, check=True)
-    print('Selected local checks passed. Hosted platform/corpus evidence is separate.')
+    print('Selected local checks passed. Hosted platform evidence is separate.')
 
 
 def main():

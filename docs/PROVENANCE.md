@@ -14,7 +14,7 @@ Maintained by the project. This register records the source provenance, build ev
 
 ## Test fixtures (`tests/fixtures/nro/*`)
 
-All eleven committed NROs have registered binary and build-input identities and byte-identical rebuild evidence. See [the register](../tests/fixtures/provenance.json), [rebuilds and linker evidence](../tests/fixtures/rebuild-evidence.json), [component notices](../tests/fixtures/nro/NOTICES.md), and [toolchain records](../tests/fixtures/nro/TOOLCHAIN_VERSIONS.md).
+All eleven committed NROs have registered binary and build-input identities and byte-identical rebuild evidence. See [the register](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/provenance.json), [rebuilds and linker evidence](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/rebuild-evidence.json), [component notices](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/nro/NOTICES.md), and [toolchain records](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/fixtures/nro/TOOLCHAIN_VERSIONS.md).
 
 | Fixtures | Identity/build evidence | Distribution |
 | --- | --- | --- |

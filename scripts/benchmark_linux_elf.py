@@ -6,6 +6,7 @@ requires its successful report, checks input hashes, compares every run's stdout
 with that reference, and retains logs. Timing includes CLI startup and ELF loading.
 """
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import platform
@@ -15,7 +16,9 @@ import statistics
 import subprocess
 import time
 
-from benchmark_corpus import digest
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def main():

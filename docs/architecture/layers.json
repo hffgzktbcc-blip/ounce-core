@@ -27,13 +27,12 @@
     {
       "id": "verification",
       "name": "Execution evidence",
-      "capability": "Ounce-Verify records, first-frame oracles, artifact-integrity checks, corpus comparison, diagnosis, retries, bisection and resumable runs",
+      "capability": "Differential runs of pinned Linux libraries against a host reference, the Linux ARM64 ELF matrix and conformance suites",
       "boundary": "Passing local unit tests or CI does not certify general compatibility, provenance or an independent rerun.",
       "sources": [
-        "tools/ounce_verify.py",
-        "scripts/corpus_verify.py",
-        "scripts/verify_corpus_run.py",
-        "scripts/compare_corpus_runs.py"
+        "scripts/verify_linux_elf.py",
+        "scripts/run_linux_arm64_matrix.py",
+        "scripts/run_conformance.py"
       ]
     }
   ]

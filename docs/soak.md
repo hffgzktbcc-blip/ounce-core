@@ -34,7 +34,7 @@ A run that reaches the frame target is `soaked`. A run that is still producing f
 they are information only, because scheduler quanta differ by engine for threaded guests (none occurred below).
 Host RSS comes from `ps`, which on macOS leaves compressed pages out, so the guest-page count is the steadier number.
 
-Findings that are understood and filed are listed in [`tests/corpus/soak-known.json`](../tests/corpus/soak-known.json)
+Findings that are understood and filed are listed in [`tests/corpus/soak-known.json`](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/tests/corpus/soak-known.json)
 with their issue; only an unlisted finding fails the script.
 
 ## CI-sized variant
