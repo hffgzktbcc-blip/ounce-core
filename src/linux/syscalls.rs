@@ -3,6 +3,7 @@
 
 use super::elf::{MMAP_BASE, PAGE, STACK_SIZE, STACK_TOP, align_up};
 use crate::mmu::{Memory, Permission};
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 pub const EPERM: i64 = 1;
@@ -30,6 +31,8 @@ pub const ENOSYS: i64 = 38;
 pub const EOVERFLOW: i64 = 75;
 pub const EOPNOTSUPP: i64 = 95;
 
+pub const SYS_DUP: u64 = 23;
+pub const SYS_DUP3: u64 = 24;
 pub const SYS_FCNTL: u64 = 25;
 pub const SYS_IOCTL: u64 = 29;
 pub const SYS_UNLINKAT: u64 = 35;
@@ -151,14 +154,35 @@ enum FileKind {
     Inode(u64),
 }
 
+/// An open file description: what `openat` creates and `dup` shares, offset and status flags included.
 #[derive(Debug, Clone)]
 struct OpenFile {
     kind: FileKind,
     offset: u64,
     flags: u32,
-    cloexec: bool,
     /// A directory descriptor's guest path, for `fchdir` and paths relative to it in `*at` calls
     dir: Option<String>,
+}
+
+/// A file descriptor: the open file description it refers to, and its own close-on-exec flag.
+#[derive(Debug, Clone, Copy)]
+struct Fd {
+    desc: u64,
+    cloexec: bool,
+}
+
+/// The open file description behind descriptor `fd`. Free functions, so a caller can borrow other `Process`
+/// fields at the same time.
+fn desc<'a>(files: &BTreeMap<u32, Fd>, descs: &'a BTreeMap<u64, OpenFile>, fd: u32) -> Option<&'a OpenFile> {
+    descs.get(&files.get(&fd)?.desc)
+}
+
+fn desc_mut<'a>(
+    files: &BTreeMap<u32, Fd>,
+    descs: &'a mut BTreeMap<u64, OpenFile>,
+    fd: u32,
+) -> Option<&'a mut OpenFile> {
+    descs.get_mut(&files.get(&fd)?.desc)
 }
 
 const MREMAP_MAYMOVE: u64 = 1;
@@ -215,7 +239,9 @@ pub struct Process {
     retired_instructions: u64,
     pub auxv_data: Vec<u8>,
     pub stdin_data: Vec<u8>,
-    files: std::collections::BTreeMap<u32, OpenFile>,
+    files: BTreeMap<u32, Fd>,
+    descs: BTreeMap<u64, OpenFile>,
+    next_desc: u64,
     inodes: std::collections::BTreeMap<u64, Inode>,
     dentries: std::collections::BTreeMap<String, u64>,
     next_ino: u64,
@@ -231,34 +257,31 @@ pub struct Process {
 
 impl Process {
     pub fn new(brk_start: u64) -> Self {
-        let mut files = std::collections::BTreeMap::new();
-        files.insert(
+        let mut std_files = BTreeMap::new();
+        std_files.insert(
             0,
             OpenFile {
                 kind: FileKind::Stdin,
                 offset: 0,
                 flags: O_RDONLY,
-                cloexec: false,
                 dir: None,
             },
         );
-        files.insert(
+        std_files.insert(
             1,
             OpenFile {
                 kind: FileKind::Stdout,
                 offset: 0,
                 flags: O_WRONLY,
-                cloexec: false,
                 dir: None,
             },
         );
-        files.insert(
+        std_files.insert(
             2,
             OpenFile {
                 kind: FileKind::Stderr,
                 offset: 0,
                 flags: O_WRONLY,
-                cloexec: false,
                 dir: None,
             },
         );
@@ -316,7 +339,19 @@ impl Process {
             retired_instructions: 0,
             auxv_data: Vec::new(),
             stdin_data: Vec::new(),
-            files,
+            files: (0..3)
+                .map(|fd| {
+                    (
+                        fd,
+                        Fd {
+                            desc: u64::from(fd),
+                            cloexec: false,
+                        },
+                    )
+                })
+                .collect(),
+            descs: std_files,
+            next_desc: 3,
             inodes,
             dentries,
             next_ino: 10,
@@ -348,7 +383,9 @@ impl Process {
 
     pub fn is_fd_readable(&self, fd: u64) -> bool {
         let Ok(fd32) = u32::try_from(fd) else { return false };
-        let Some(f) = self.files.get(&fd32) else { return false };
+        let Some(f) = desc(&self.files, &self.descs, fd32) else {
+            return false;
+        };
         match f.kind {
             FileKind::Stdin => true,
             FileKind::Stdout | FileKind::Stderr => false,
@@ -369,7 +406,9 @@ impl Process {
 
     pub fn is_fd_writable(&self, fd: u64) -> bool {
         let Ok(fd32) = u32::try_from(fd) else { return false };
-        let Some(f) = self.files.get(&fd32) else { return false };
+        let Some(f) = desc(&self.files, &self.descs, fd32) else {
+            return false;
+        };
         match f.kind {
             FileKind::Stdin => false,
             FileKind::Stdout | FileKind::Stderr => true,
@@ -389,33 +428,73 @@ impl Process {
         }
     }
 
-    fn alloc_fd(&mut self, file: OpenFile, min_fd: u32) -> Result<u32, i64> {
+    /// A new open file description for `file`, on the lowest free descriptor from `min_fd`.
+    fn alloc_fd(&mut self, file: OpenFile, cloexec: bool, min_fd: u32) -> Result<u32, i64> {
+        let desc = self.next_desc;
+        self.next_desc += 1;
+        self.descs.insert(desc, file);
+        let fd = self.install_fd(desc, cloexec, min_fd);
+        if fd.is_err() {
+            self.descs.remove(&desc);
+        }
+        fd
+    }
+
+    /// The lowest free descriptor from `min_fd`, made to refer to open file description `desc`.
+    fn install_fd(&mut self, desc: u64, cloexec: bool, min_fd: u32) -> Result<u32, i64> {
         if self.files.len() >= MAX_OPEN_FDS {
             return Err(-EMFILE);
         }
-        let mut fd = min_fd;
-        while fd < 1024 {
-            if let std::collections::btree_map::Entry::Vacant(e) = self.files.entry(fd) {
-                e.insert(file);
-                return Ok(fd);
-            }
-            fd += 1;
-        }
-        Err(-EMFILE)
+        let fd = (min_fd..1024).find(|fd| !self.files.contains_key(fd)).ok_or(-EMFILE)?;
+        self.files.insert(fd, Fd { desc, cloexec });
+        Ok(fd)
     }
 
+    /// Closes `fd`; its open file description goes with its last descriptor, and a deleted file with its last
+    /// open file description.
     fn close_fd(&mut self, fd: u32) -> i64 {
-        let Some(file) = self.files.remove(&fd) else {
+        let Some(slot) = self.files.remove(&fd) else {
             return -EBADF;
         };
-        if let FileKind::Inode(ino) = file.kind {
+        if self.files.values().any(|f| f.desc == slot.desc) {
+            return 0;
+        }
+        if let Some(file) = self.descs.remove(&slot.desc)
+            && let FileKind::Inode(ino) = file.kind
+        {
             self.cleanup_inode(ino);
         }
         0
     }
 
+    /// `dup3(old, new, flags)`: `new` becomes another descriptor for `old`'s open file description, closing
+    /// whatever `new` was. The checks run in the kernel's order.
+    fn sys_dup3(&mut self, old: u64, new: u64, flags: u64) -> i64 {
+        if flags & !u64::from(O_CLOEXEC) != 0 || old == new {
+            return -EINVAL;
+        }
+        let Some(new32) = u32::try_from(new).ok().filter(|&fd| fd < 1024) else {
+            return -EBADF;
+        };
+        let Some(slot) = u32::try_from(old).ok().and_then(|fd| self.files.get(&fd)).copied() else {
+            return -EBADF;
+        };
+        if !self.files.contains_key(&new32) && self.files.len() >= MAX_OPEN_FDS {
+            return -EMFILE;
+        }
+        self.close_fd(new32);
+        self.files.insert(
+            new32,
+            Fd {
+                desc: slot.desc,
+                cloexec: flags != 0,
+            },
+        );
+        new as i64
+    }
+
     fn cleanup_inode(&mut self, ino: u64) {
-        let still_open = self.files.values().any(|f| f.kind == FileKind::Inode(ino));
+        let still_open = self.descs.values().any(|f| f.kind == FileKind::Inode(ino));
         if !still_open
             && let Some(inode) = self.inodes.get(&ino)
             && inode.nlink == 0
@@ -526,10 +605,9 @@ impl Process {
             kind: FileKind::Inode(ino),
             offset: 0,
             flags,
-            cloexec: flags & O_CLOEXEC != 0,
             dir: meta.is_dir().then(|| norm.to_string()),
         };
-        match self.alloc_fd(file, 0) {
+        match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
             Ok(fd) => fd as i64,
             Err(e) => {
                 self.inodes.remove(&ino);
@@ -544,7 +622,7 @@ impl Process {
         let Ok(fd32) = u32::try_from(fd) else {
             return Outcome::Return(-EBADF);
         };
-        let Some(file) = self.files.get_mut(&fd32) else {
+        let Some(file) = desc_mut(&self.files, &mut self.descs, fd32) else {
             return Outcome::Return(-EBADF);
         };
         let FileKind::Inode(ino) = file.kind else {
@@ -601,7 +679,7 @@ impl Process {
     fn dir_path(&self, fd: i64) -> Result<String, i64> {
         let file = u32::try_from(fd)
             .ok()
-            .and_then(|fd| self.files.get(&fd))
+            .and_then(|fd| desc(&self.files, &self.descs, fd))
             .ok_or(-EBADF)?;
         file.dir.clone().ok_or(-ENOTDIR)
     }
@@ -703,7 +781,7 @@ impl Process {
             SYS_MREMAP => self.sys_mremap(a, mmu),
             SYS_IOCTL => {
                 // Terminal queries are answered "not a tty" so stdio libraries choose full buffering.
-                if a[0] > 2 {
+                if !self.is_fd_open(a[0]) {
                     -EBADF
                 } else {
                     let _ = TCGETS;
@@ -756,6 +834,11 @@ impl Process {
             132 => self.sys_sigaltstack(a, mmu),
             SYS_CLOSE => self.close_fd(a[0] as u32),
             SYS_FCNTL => self.sys_fcntl(a[0], a[1], a[2]),
+            SYS_DUP => match u32::try_from(a[0]).ok().and_then(|fd| self.files.get(&fd)).copied() {
+                Some(slot) => self.install_fd(slot.desc, false, 0).map_or_else(|e| e, i64::from),
+                None => -EBADF,
+            },
+            SYS_DUP3 => self.sys_dup3(a[0], a[1], a[2]),
             SYS_UNLINKAT => self.sys_unlinkat(a[0] as i64, a[1], a[2] as i32, mmu),
             SYS_FTRUNCATE => self.sys_ftruncate(a[0], a[1]),
             SYS_OPENAT => self.sys_openat(a, mmu),
@@ -921,9 +1004,9 @@ impl Process {
                     kind: FileKind::Inode(1),
                     offset: 0,
                     flags,
-                    cloexec,
                     dir: None,
                 },
+                cloexec,
                 0,
             ) {
                 Ok(fd) => fd as i64,
@@ -943,9 +1026,9 @@ impl Process {
                     kind: FileKind::Inode(2),
                     offset: 0,
                     flags,
-                    cloexec,
                     dir: None,
                 },
+                cloexec,
                 0,
             ) {
                 Ok(fd) => fd as i64,
@@ -962,9 +1045,9 @@ impl Process {
                     kind: FileKind::Inode(3),
                     offset: 0,
                     flags,
-                    cloexec,
                     dir: Some(norm.clone()),
                 },
+                cloexec,
                 0,
             ) {
                 Ok(fd) => fd as i64,
@@ -991,9 +1074,9 @@ impl Process {
                     kind: FileKind::Inode(ino),
                     offset: 0,
                     flags,
-                    cloexec,
                     dir: None,
                 },
+                cloexec,
                 0,
             ) {
                 Ok(fd) => fd as i64,
@@ -1024,9 +1107,9 @@ impl Process {
                     kind: FileKind::Inode(ino),
                     offset: 0,
                     flags,
-                    cloexec,
                     dir: None,
                 },
+                cloexec,
                 0,
             ) {
                 Ok(fd) => fd as i64,
@@ -1063,7 +1146,7 @@ impl Process {
 
     fn sys_read(&mut self, fd: u64, buf: u64, count: u64, mmu: &mut Memory) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get_mut(&fd32) else {
+        let Some(file) = desc_mut(&self.files, &mut self.descs, fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_WRONLY {
@@ -1122,7 +1205,7 @@ impl Process {
 
     fn sys_pread64(&self, fd: u64, buf: u64, count: u64, offset: u64, mmu: &mut Memory) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get(&fd32) else {
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_WRONLY {
@@ -1204,7 +1287,7 @@ impl Process {
     fn sys_write(&mut self, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> i64 {
         let (fd, buf, count) = (a[0], a[1], a[2].min(MAX_IO_CALL));
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get(&fd32) else {
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_RDONLY {
@@ -1256,7 +1339,7 @@ impl Process {
                             content.resize(new_end as usize, 0);
                         }
                         content[write_at as usize..new_end as usize].copy_from_slice(&data);
-                        let file_mut = self.files.get_mut(&fd32).unwrap();
+                        let file_mut = desc_mut(&self.files, &mut self.descs, fd32).unwrap();
                         file_mut.offset = new_end;
                         count as i64
                     }
@@ -1268,7 +1351,7 @@ impl Process {
     fn sys_pwrite64(&mut self, fd: u64, buf: u64, count: u64, offset: u64, mmu: &mut Memory) -> i64 {
         let count = count.min(MAX_IO_CALL);
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get(&fd32) else {
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_RDONLY {
@@ -1323,7 +1406,7 @@ impl Process {
 
     fn sys_lseek(&mut self, fd: u64, offset: i64, whence: u64) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get_mut(&fd32) else {
+        let Some(file) = desc_mut(&self.files, &mut self.descs, fd32) else {
             return -EBADF;
         };
         let cur = file.offset as i64;
@@ -1357,7 +1440,7 @@ impl Process {
 
     fn sys_ftruncate(&mut self, fd: u64, length: u64) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get(&fd32) else {
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_RDONLY {
@@ -1390,34 +1473,28 @@ impl Process {
 
     fn sys_fcntl(&mut self, fd: u64, cmd: u64, arg: u64) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get(&fd32).cloned() else {
+        let Some(slot) = self.files.get(&fd32).copied() else {
             return -EBADF;
         };
         match cmd {
-            0 => match self.alloc_fd(OpenFile { cloexec: false, ..file }, arg as u32) {
+            // F_DUPFD and F_DUPFD_CLOEXEC: another descriptor for the same open file description
+            0 | 1030 if arg >= 1024 => -EINVAL,
+            0 | 1030 => match self.install_fd(slot.desc, cmd == 1030, arg as u32) {
                 Ok(new_fd) => new_fd as i64,
                 Err(e) => e,
             },
-            1030 => match self.alloc_fd(OpenFile { cloexec: true, ..file }, arg as u32) {
-                Ok(new_fd) => new_fd as i64,
-                Err(e) => e,
-            },
-            1 => {
-                if file.cloexec {
-                    1
-                } else {
-                    0
-                }
-            }
+            // F_GETFD and F_SETFD: the descriptor's own flag
+            1 => i64::from(slot.cloexec),
             2 => {
                 if let Some(f) = self.files.get_mut(&fd32) {
                     f.cloexec = (arg & 1) != 0;
                 }
                 0
             }
-            3 => file.flags as i64,
+            // F_GETFL and F_SETFL: the shared open file description's status flags
+            3 => self.descs.get(&slot.desc).map_or(-EBADF, |f| f.flags as i64),
             4 => {
-                if let Some(f) = self.files.get_mut(&fd32) {
+                if let Some(f) = self.descs.get_mut(&slot.desc) {
                     f.flags = (f.flags & !O_APPEND) | (arg as u32 & O_APPEND);
                 }
                 0
@@ -1571,7 +1648,7 @@ impl Process {
 
     /// The file system that descriptor `fd` is on, or `None` for a closed descriptor.
     fn fd_fs(&self, fd: u64) -> Option<GuestFs> {
-        let file = self.files.get(&u32::try_from(fd).ok()?)?;
+        let file = desc(&self.files, &self.descs, u32::try_from(fd).ok()?)?;
         Some(match file.kind {
             FileKind::Stdin => GuestFs::Scratch,
             FileKind::Stdout | FileKind::Stderr => GuestFs::Terminal,
@@ -1644,7 +1721,7 @@ impl Process {
 
     fn sys_fstat(&self, fd: u64, statbuf: u64, mmu: &mut Memory) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = self.files.get(&fd32) else {
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
             return -EBADF;
         };
         match file.kind {
@@ -1837,7 +1914,7 @@ impl Process {
         }
         let is_file = flags & MAP_ANONYMOUS == 0;
         let open_file = if is_file {
-            match u32::try_from(fd).ok().and_then(|fd| self.files.get(&fd)) {
+            match u32::try_from(fd).ok().and_then(|fd| desc(&self.files, &self.descs, fd)) {
                 Some(file) => Some((file.flags, file.kind)),
                 None => return Ok(-EBADF),
             }

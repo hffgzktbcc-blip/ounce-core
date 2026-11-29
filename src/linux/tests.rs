@@ -2226,6 +2226,57 @@ fn relative_paths_follow_the_working_directory_and_dirfd() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
+/// `dup`, `dup3` and `F_DUPFD` share the open file description (its offset and status flags) and give each
+/// descriptor its own close-on-exec flag; the description outlives the descriptor it was opened on. Every value
+/// below is what the same calls return on Linux under `qemu-aarch64` with `ulimit -n 1024`.
+#[test]
+#[allow(non_snake_case)]
+fn dup_shares_the_open_file_description() {
+    use super::syscalls::{EBADF, EINVAL, Outcome, Process, SYS_DUP, SYS_DUP3, SYS_FCNTL};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let (OPENAT, CLOSE, LSEEK, READ, WRITE) = (56u64, 57u64, 62u64, 63u64, 64u64);
+    let (F_DUPFD, F_GETFD, F_GETFL, F_SETFL, O_APPEND, O_CLOEXEC) = (0u64, 1u64, 3u64, 4u64, 0o2000u64, 0o2000000u64);
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x1000, Permission::READ_WRITE);
+    mem.write_bytes(0x10000, b"/tmp/dup.bin\0abcdefgh").unwrap();
+    let mut out = Capture::default();
+    let mut call = |nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, &mut mem, &mut out) {
+        Outcome::Return(v) => v,
+        other => panic!("{nr}: {other:?}"),
+    };
+    let fd = call(OPENAT, [AT_FDCWD, 0x10000, 0o1102, 0o644, 0, 0]) as u64;
+    assert_eq!(call(WRITE, [fd, 0x1000d, 8, 0, 0, 0]), 8);
+    assert_eq!(call(LSEEK, [fd, 0, 0, 0, 0, 0]), 0);
+    let d = call(SYS_DUP, [fd, 0, 0, 0, 0, 0]) as u64;
+    assert_eq!(d, fd + 1);
+    // one offset: a read on the original moves the duplicate
+    assert_eq!(call(READ, [fd, 0x10800, 1, 0, 0, 0]), 1);
+    assert_eq!(call(LSEEK, [d, 0, 1, 0, 0, 0]), 1);
+    assert_eq!(call(READ, [d, 0x10800, 1, 0, 0, 0]), 1);
+    // close-on-exec is per descriptor; status flags are shared
+    assert_eq!(call(SYS_DUP3, [fd, 10, O_CLOEXEC, 0, 0, 0]), 10);
+    assert_eq!(call(SYS_FCNTL, [10, F_GETFD, 0, 0, 0, 0]), 1);
+    assert_eq!(call(SYS_FCNTL, [d, F_GETFD, 0, 0, 0, 0]), 0);
+    assert_eq!(call(SYS_FCNTL, [fd, F_SETFL, O_APPEND, 0, 0, 0]), 0);
+    assert_eq!(call(SYS_FCNTL, [10, F_GETFL, 0, 0, 0, 0]) as u64 & O_APPEND, O_APPEND);
+    assert_eq!(call(SYS_FCNTL, [fd, F_DUPFD, 20, 0, 0, 0]), 20);
+    assert_eq!(call(LSEEK, [20, 0, 1, 0, 0, 0]), 2);
+    // the kernel's order of checks: flags and old == new first, then the descriptors
+    assert_eq!(call(SYS_DUP3, [fd, fd, 0, 0, 0, 0]), -EINVAL);
+    assert_eq!(call(SYS_DUP3, [99, 99, 0, 0, 0, 0]), -EINVAL);
+    assert_eq!(call(SYS_DUP3, [fd, 11, 1, 0, 0, 0]), -EINVAL);
+    assert_eq!(call(SYS_DUP3, [99, 11, 0, 0, 0, 0]), -EBADF);
+    assert_eq!(call(SYS_DUP, [99, 0, 0, 0, 0, 0]), -EBADF);
+    // the description outlives the descriptor it was opened on; dup3 replaces an open target
+    assert_eq!(call(CLOSE, [fd, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(call(LSEEK, [d, 0, 2, 0, 0, 0]), 8);
+    assert_eq!(call(SYS_DUP3, [d, 10, 0, 0, 0, 0]), 10);
+    assert_eq!(call(SYS_FCNTL, [10, F_GETFD, 0, 0, 0, 0]), 0);
+    assert_eq!(call(SYS_FCNTL, [d, F_DUPFD, 5000, 0, 0, 0]), -EINVAL);
+}
+
 /// A futex wait that no thread can ever wake hangs on Linux; the runner stops it with a diagnosis instead.
 #[test]
 fn futex_wait_with_no_thread_left_to_wake_it_is_a_diagnosed_deadlock() {
