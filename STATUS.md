@@ -1,7 +1,7 @@
 # Status (live)
 
-Last updated: 29 Nov 2026, 18:40 SAST (Africa/Johannesburg).
-`main` at that time: [`75dac94e`](https://github.com/hffgzktbcc-blip/ounce-core/commit/75dac94e8364ed613d200873c617402a27202312) (`fix(run-elf): writev writes to scratch files and duplicated descriptors`, #673).
+Last updated: 29 Nov 2026, 18:59 SAST (Africa/Johannesburg).
+`main` at that time: [`467d8e14`](https://github.com/hffgzktbcc-blip/ounce-core/commit/467d8e1426f5660bdaef5a84c1ca0c24235b570c) (`fix(run-elf): host panics become structured failures; no overflow on guest pointers`, #679).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Agents work through **Next up** with the operating loop in [AGENTS.md](AGENTS.md).
 
@@ -9,19 +9,17 @@ This is the live list of in-flight work and decisions waiting on the owner. Work
 
 Take the top unclaimed item. Put your agent name and the time after it when you start. Remove it (and add it to Landed today) when its PR merges. Items marked **owner** wait for the owner, so skip them.
 
-1. Lessons log: `docs/agents/lessons.md`, where each divergence gets a lesson, a regression test and one log line. Seed it with the `writev` `EBADF` fix (#673) and the `pmull` zig build failure ([#674](https://github.com/hffgzktbcc-blip/ounce-core/issues/674)), and point to it from the `verify` skill so new agents read it first.
-2. Graceful failure instead of panics (owner-approved): guest behaviour that can panic the engine or CLI becomes a structured stop (instruction encoding, PC, reason) with a short crash report, so batch and differential runs continue past one failure. A failure must still be reported and fail the check. Add tests.
-3. Debug and cleanup sweep: stale code, dead docs, flaky or broken tests and clippy warnings, in small reviewable PRs.
-4. Heavyweight workloads: big-company-scale, memory-heavy programs (large compression or database workloads, HPC and linear-algebra kernels, inputs of hundreds of MB) run differentially against native `linux-arm`. Report correctness at scale only, never speed or "supercomputer" claims, and record the limits honestly in LIMITS.md.
-5. [#674](https://github.com/hffgzktbcc-blip/ounce-core/issues/674): fix the `pmull` harness flags for `zig cc` on AArch64 hosts. Also give the BLAKE3 harness a dispatch name that does not clash with `scripts/verify/blake3.sh` (found by #670).
-6. [#675](https://github.com/hffgzktbcc-blip/ounce-core/issues/675): investigate the sgp4 Big Tech failure on `linux-arm` (the runner's native oracle differs from the macOS-libm `expected.txt`) before 1 Dec.
-7. **owner, 1 Dec:** push the `v0.13.0` tag. `release.yml` then publishes the GitHub Release and the GHCR image. `main` now has an `## Unreleased` section (#673 and this PR). Fold it into 0.13.0 or tag at `bd9c22a`. Release-notes touch-up: split the "50 of 51 harnesses at `-O1`" sentence from the blake3 exception. The `blob/v0.13.0` links 404 until the tag exists.
-8. After the tag: check that the release run passed and that the release has all four archives, `SHA256SUMS` and the SBOMs. Make the GHCR package public (**owner**). Then point the [docs/ACTION.md](docs/ACTION.md) examples at `@v0.13.0` and `version: v0.13.0`, and retarget the [docs/LIMITS.md](docs/LIMITS.md) stamp if the release commit differs from `2524676`.
-9. **owner:** list the Action on the GitHub Marketplace (needs the Developer Agreement and 2FA).
-10. Outside PRs [#665](https://github.com/hffgzktbcc-blip/ounce-core/pull/665) (CONTRIBUTING refresh), [#667](https://github.com/hffgzktbcc-blip/ounce-core/pull/667) (`run-elf` docs, #637) and [#672](https://github.com/hffgzktbcc-blip/ounce-core/pull/672) (`madvise` no-op, #660) are all approved, and the owner OK'd merging them. Their fork CI runs are waiting for maintainer approval (`action_required`), which agents cannot give, and #672 also needs `main` merged (CHANGELOG conflict). **owner:** approve the runs. Agents merge each one when it is green.
-11. Port `ounce-nce` to static Linux ELF (`run-elf`). *Repro.*
-12. SVE and SVE2 support ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)). It is recorded as a limit in LIMITS.md today.
-13. Later: `MADV_DONTNEED` zero-fill. On Linux, private anonymous pages read back as zeros after `MADV_DONTNEED`, but `run-elf` keeps their contents (the documented limit from #660/#672). Model it once mappings record whether they are anonymous or file-backed.
+1. Debug and cleanup sweep: stale code, dead docs, flaky or broken tests and clippy warnings, in small reviewable PRs. *Claude, started 29 Nov 18:56;* first PRs [#680](https://github.com/hffgzktbcc-blip/ounce-core/pull/680) and this STATUS refresh. Still to do: the release-hazard follow-ups from the #679 panic audit (an unbounded real `nanosleep` outside `--deterministic`, no guest thread cap, host-file memory under `--root`).
+2. Heavyweight workloads: big-company-scale, memory-heavy programs (large compression or database workloads, HPC and linear-algebra kernels, inputs of hundreds of MB) run differentially against native `linux-arm`. Report correctness at scale only, never speed or "supercomputer" claims, and record the limits honestly in LIMITS.md.
+3. [#674](https://github.com/hffgzktbcc-blip/ounce-core/issues/674): fix the `pmull` harness flags for `zig cc` on AArch64 hosts. Also give the BLAKE3 harness a dispatch name that does not clash with `scripts/verify/blake3.sh` (found by #670).
+4. [#675](https://github.com/hffgzktbcc-blip/ounce-core/issues/675): investigate the sgp4 Big Tech failure on `linux-arm` (the runner's native oracle differs from the macOS-libm `expected.txt`) before 1 Dec.
+5. **owner, 1 Dec:** push the `v0.13.0` tag. `release.yml` then publishes the GitHub Release and the GHCR image. `main` now has an `## Unreleased` section (#673 and this PR). Fold it into 0.13.0 or tag at `bd9c22a`. Release-notes touch-up: split the "50 of 51 harnesses at `-O1`" sentence from the blake3 exception. The `blob/v0.13.0` links 404 until the tag exists.
+6. After the tag: check that the release run passed and that the release has all four archives, `SHA256SUMS` and the SBOMs. Make the GHCR package public (**owner**). Then point the [docs/ACTION.md](docs/ACTION.md) examples at `@v0.13.0` and `version: v0.13.0`, and retarget the [docs/LIMITS.md](docs/LIMITS.md) stamp if the release commit differs from `2524676`.
+7. **owner:** list the Action on the GitHub Marketplace (needs the Developer Agreement and 2FA).
+8. Outside PRs [#665](https://github.com/hffgzktbcc-blip/ounce-core/pull/665) (CONTRIBUTING refresh), [#667](https://github.com/hffgzktbcc-blip/ounce-core/pull/667) (`run-elf` docs, #637) and [#672](https://github.com/hffgzktbcc-blip/ounce-core/pull/672) (`madvise` no-op, #660) are all approved, and the owner OK'd merging them. Their fork CI runs are waiting for maintainer approval (`action_required`), which agents cannot give, and #672 also needs `main` merged (CHANGELOG conflict). **owner:** approve the runs. Agents merge each one when it is green.
+9. Port `ounce-nce` to static Linux ELF (`run-elf`). *Repro.*
+10. SVE and SVE2 support ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)). It is recorded as a limit in LIMITS.md today.
+11. Later: `MADV_DONTNEED` zero-fill. On Linux, private anonymous pages read back as zeros after `MADV_DONTNEED`, but `run-elf` keeps their contents (the documented limit from #660/#672). Model it once mappings record whether they are anonymous or file-backed.
 
 ## In flight
 
@@ -75,10 +73,16 @@ All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs.
 - 18:19 — [#671](https://github.com/hffgzktbcc-blip/ounce-core/pull/671) no PR stays open more than an hour
 - 18:36 — [#670](https://github.com/hffgzktbcc-blip/ounce-core/pull/670) v0.13.0 differential rerun on GitHub `linux-arm`: 50/51 harnesses pass at `bd9c22a`; `pmull` does not build ([#674](https://github.com/hffgzktbcc-blip/ounce-core/issues/674))
 - 18:37 — [#673](https://github.com/hffgzktbcc-blip/ounce-core/pull/673) `writev` writes to scratch files and duplicated descriptors (found by the TinyCC self-compile)
+- 18:47 — [#676](https://github.com/hffgzktbcc-blip/ounce-core/pull/676) TinyCC compiles itself under `run-elf`, byte-identical to native `linux-arm` on all three engines
+- 18:49 — [#677](https://github.com/hffgzktbcc-blip/ounce-core/pull/677) one centred README badge row
+- 18:49 — [#678](https://github.com/hffgzktbcc-blip/ounce-core/pull/678) lessons log for traced divergences (`docs/agents/lessons.md`)
+- 18:56 — [#680](https://github.com/hffgzktbcc-blip/ounce-core/pull/680) drop Switch-era and Mac-app keywords from issue triage
+- 18:59 — [#679](https://github.com/hffgzktbcc-blip/ounce-core/pull/679) host panics become structured failures; no overflow on guest pointers
 
 ## Decisions waiting on the owner
 
 - **v0.13.0 tagging and publishing**, and the open questions about the release notes, which [#668](https://github.com/hffgzktbcc-blip/ounce-core/pull/668) left alone (whether #575 and #565 are listed as breaking; whether M3 numbers for #591 may be quoted without a committed evidence file; whether the notes should quote 919 default-feature tests, 954 `native-jit` tests, or both). The date is 1 Dec 2026. Tagging and publishing need a separate OK on the day.
+- **Repository topics:** add `emulator`, `cpu-emulator`, `emulation`, `arm`, `armv8`, `linux`, `binary-analysis`, `interpreter`, `rust-lang` and `cross-platform` to the ten existing ones (`gh repo edit hffgzktbcc-blip/ounce-core --add-topic …`). The agent proxy refuses writes to the topics API.
 - **GitHub Marketplace** name and acceptance of the Marketplace Developer Agreement (needed before the Action can be listed). 2FA is required to publish.
 - **Native mode on macOS** for `ounce-nce` once it can run Linux ELF (Linux ARM64-only vs also macOS, which needs a PIE/low-address plan). The native Mac app itself was removed in #625; that decision is closed.
 - **Community growth scoreboard** — there is no issue #534 in this repository. The scoreboard lives on [#357](https://github.com/hffgzktbcc-blip/ounce-core/issues/357), which was closed as `not_planned` on 22 Nov 2026. Weeks after 17 Nov were never filled. Decide whether to resume it.
