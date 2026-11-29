@@ -1,5 +1,5 @@
 name: 'Ounce-Core ARM64 Check'
-description: 'Run static AArch64 Linux ELF programs on Ounce-Core engines (interpreter, Tier-3, Tier-4), compare their results and write an ounce.run.v1 report.'
+description: 'Run AArch64 Linux ELF programs on Ounce-Core engines, compare results, and write an ounce.run.v1 report.'
 author: 'hffgzktbcc-blip'
 
 branding:
@@ -12,7 +12,7 @@ branding:
 inputs:
   programs:
     description: >-
-      Static, non-PIE AArch64 Linux ELF files to check: one path or glob per line, relative to working-directory.
+      AArch64 Linux ELF files to check (static, PIE, or dynamically linked with `--root` in extra-args): one path or glob per line, relative to working-directory.
     required: true
   mode:
     description: >-
@@ -427,7 +427,7 @@ runs:
         lines += [
             '',
             'A pass means the engines agreed on the inputs checked. It is not proof that a program is correct on real ARM64 '
-            'hardware. Ounce-Core runs supported static AArch64 Linux programs, not arbitrary ones; see '
+            'hardware. Ounce-Core runs supported AArch64 Linux programs, not arbitrary ones; see '
             '[the limits](https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/LIMITS.md).',
         ]
         with open(env['GITHUB_STEP_SUMMARY'], 'a') as summary:
