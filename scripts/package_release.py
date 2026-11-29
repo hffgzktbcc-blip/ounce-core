@@ -98,7 +98,7 @@ def package(binary, output, require_reviewed, toolchain_notices=None, native_not
             raise ValueError('Linux release publication requires actual native library notices')
     entries = {binary.name: binary.read_bytes()}
     for filename in ['LICENSE', 'THIRD_PARTY.md', 'THIRD_PARTY_NOTICES.txt',
-                     'assets/fonts/DejaVu-LICENSE.txt', 'docs/RELEASE_NOTICE_REVIEW.json']:
+                     'docs/RELEASE_NOTICE_REVIEW.json']:
         entries['licenses/' + Path(filename).name] = (root / filename).read_bytes()
     for item in review.get('notice_supplements', []):
         relative = Path(item['path'])

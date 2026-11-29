@@ -21,7 +21,6 @@ Licences and legal notices stay in `LICENSE`, `THIRD_PARTY.md` and
   **Raufang** (switch-hello-world): corpus programs built unchanged in CI (`docs/PROVENANCE.md`).
 - **Mesa NAK** (Collabora, Valve, Mesa contributors), **envytools** contributors,
   **Ryujinx Team**, **seedds** (nxnative): MIT-licensed references; notices in `THIRD_PARTY.md`.
-- **DejaVu / Bitstream Vera** font authors: `assets/fonts/DejaVu-LICENSE.txt`.
 - Authors of the Rust crates in `THIRD_PARTY_NOTICES.txt`.
 
 Missing or wrong credit: open an issue or PR.
