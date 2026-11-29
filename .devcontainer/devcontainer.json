@@ -1,0 +1,22 @@
+{
+  "name": "ounce-core",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "."
+  },
+  "remoteUser": "vscode",
+  "workspaceFolder": "/workspaces/ounce-core",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/ounce-core,type=bind,consistency=cached",
+  "mounts": [
+    "source=ounce-core-cargo-registry,target=/usr/local/cargo/registry,type=volume",
+    "source=ounce-core-cargo-git,target=/usr/local/cargo/git,type=volume"
+  ],
+  "containerEnv": {
+    "CARGO_TERM_COLOR": "always"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": ["rust-lang.rust-analyzer"]
+    }
+  }
+}
