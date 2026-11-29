@@ -5,7 +5,7 @@ description: Use when you need to run, dispatch or report a verification suite (
 
 # Verifying ounce-core results
 
-Read first: [docs/REPRODUCE.md](../../../docs/REPRODUCE.md), [docs/verify/README.md](../../../docs/verify/README.md), [docs/LIMITS.md](../../../docs/LIMITS.md).
+Read first: [docs/agents/lessons.md](../../../docs/agents/lessons.md) (divergences already traced, so you do not rediscover them; add an entry, a regression test and a log line for each new one), then [docs/REPRODUCE.md](../../../docs/REPRODUCE.md), [docs/verify/README.md](../../../docs/verify/README.md), [docs/LIMITS.md](../../../docs/LIMITS.md).
 
 ## Run locally
 
