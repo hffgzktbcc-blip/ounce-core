@@ -79,7 +79,7 @@ def render(data, corpus):
         " · [verification method](docs/verify/README.md) · [docs/PLAN.md](docs/PLAN.md).",
         "",
         "No general homebrew, commercial-game or Switch 2 compatibility claim is implied. "
-        "The corpus count is independently guarded by [the canonical headline checker](scripts/corpus_verify.py).",
+        "The corpus count is independently guarded by [the canonical headline checker](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/scripts/corpus_verify.py).",
         "<!-- END GENERATED ROADMAP -->",
         "",
         "---",

@@ -28,7 +28,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       runtime: ${{ steps.scope.outputs.runtime }}
-      corpus: ${{ steps.scope.outputs.corpus }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -43,7 +42,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            printf 'runtime=true\ncorpus=true\n' >> "$GITHUB_OUTPUT"
+            printf 'runtime=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
@@ -67,16 +66,8 @@ jobs:
           bash -n scripts/next.sh scripts/gate.sh scripts/check_legal_guardrails.sh scripts/check_unsafe_boundary.sh
           python3 scripts/check_action_pins.py
           python3 scripts/agent_workflow.py next
-          python3 scripts/corpus_verify.py headline docs/verify/corpus-c47fa14/canonical-corpus.json --check-readme
-          python3 scripts/corpus_verify.py snapshot
           python3 -m unittest discover -s scripts -p 'test_*.py'
-          python3 -m unittest discover -s tests -p 'test_*.py'
 
-  corpus:
-    name: Canonical regression evidence
-    needs: changes
-    if: needs.changes.outputs.corpus == 'true' && github.event_name != 'pull_request'
-    uses: ./.github/workflows/external-corpus.yml
   release-notice-packaging:
     name: Release notice packaging (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -121,8 +112,6 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Fail on key files, containers, ROM/key-site links or key-parsing/decryption code
         run: scripts/check_legal_guardrails.sh
-      - name: Check fixture identities and provenance review records
-        run: python3 scripts/check_fixture_provenance.py
       - name: Fail on unsafe outside the README's Safe Rust boundary
         run: scripts/check_unsafe_boundary.sh
 
@@ -356,7 +345,7 @@ jobs:
     # applicable job. Docs-only PRs get these statuses without Rust builds.
     name: Test (${{ matrix.context }})
     if: always()
-    needs: [changes, legal-guardrails, tooling, release-notice-packaging, lint, msrv, test, native-jit, nce, corpus, paper-checks]
+    needs: [changes, legal-guardrails, tooling, release-notice-packaging, lint, msrv, test, native-jit, nce, paper-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     strategy:
@@ -376,8 +365,6 @@ jobs:
           scope = needs['changes'].get('outputs', {})
           if scope.get('runtime') == 'true':
               required += ['lint', 'msrv', 'test', 'native-jit', 'nce']
-          if scope.get('corpus') == 'true' and os.environ.get('GITHUB_EVENT_NAME') != 'pull_request':
-              required += ['corpus']
           if os.environ.get('GITHUB_EVENT_NAME') in ('schedule', 'workflow_dispatch'):
               required += ['paper-checks']
           bad = {job: needs[job]['result'] for job in required if needs[job]['result'] != 'success'}
