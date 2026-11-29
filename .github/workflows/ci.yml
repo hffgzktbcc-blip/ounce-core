@@ -67,6 +67,31 @@ jobs:
           python3 scripts/check_action_pins.py
           python3 scripts/agent_workflow.py next
           python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Check cargo-binstall assets exist in the latest release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, tomllib, urllib.request
+          pkg = tomllib.load(open('Cargo.toml', 'rb'))['package']
+          overrides = pkg['metadata']['binstall']['overrides']
+          req = urllib.request.Request('https://api.github.com/repos/hffgzktbcc-blip/ounce-core/releases/latest',
+                                       headers={'Accept': 'application/vnd.github+json'})
+          if os.environ.get('GITHUB_TOKEN'):
+              req.add_header('Authorization', 'Bearer ' + os.environ['GITHUB_TOKEN'])
+          release = json.load(urllib.request.urlopen(req, timeout=30))
+          version = release['tag_name'].lstrip('v')
+          assets = {a['name'] for a in release['assets']}
+          missing = []
+          for target, cfg in sorted(overrides.items()):
+              url = cfg['pkg-url'].replace('{ repo }', pkg['repository']).replace('{ version }', version)
+              name = url.rsplit('/', 1)[1]
+              print(('ok      ' if name in assets else 'MISSING ') + target + ' -> ' + name)
+              if name not in assets:
+                  missing.append(name)
+          if missing:
+              raise SystemExit('cargo-binstall asset(s) missing from release ' + release['tag_name'] + ': ' + ', '.join(missing))
+          PY
 
   release-notice-packaging:
     name: Release notice packaging (${{ matrix.os }})

@@ -1,6 +1,8 @@
 """Release archives must retain notices for the toolchain that built their binary."""
 import hashlib
 import json
+import re
+import tomllib
 from pathlib import Path
 import tempfile
 import unittest
@@ -221,6 +223,31 @@ class RuntimeLicensePackagingTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     package_release.package(self.binary, self.output, True, self.notices)
                 self.assertFalse(self.output.exists())
+
+
+class BinstallMetadataTests(unittest.TestCase):
+    """Cargo.toml's cargo-binstall metadata must point at the assets release.yml builds."""
+
+    def test_binstall_overrides_match_release_workflow(self):
+        root = Path(__file__).resolve().parent.parent
+        manifest = tomllib.loads((root / 'Cargo.toml').read_text(encoding='utf-8'))
+        package = manifest['package']
+        binstall = package['metadata']['binstall']
+        workflow = (root / '.github/workflows/release.yml').read_text(encoding='utf-8')
+        built = re.findall(r'^\s*target:\s*(\S+)\s*$.*?^\s*archive_name:\s*(\S+)\s*$',
+                           workflow, re.M | re.S)
+        self.assertTrue(built, 'no target/archive_name pairs found in release.yml')
+        self.assertEqual(binstall['bin-dir'], '{ bin }{ binary-ext }')
+        overrides = binstall['overrides']
+        self.assertEqual(set(overrides), {target for target, _ in built})
+        for target, archive in built:
+            with self.subTest(target=target):
+                url = overrides[target]['pkg-url'].replace(
+                    '{ repo }', package['repository']).replace('{ version }', package['version'])
+                self.assertTrue(url.endswith('/v%s/%s' % (package['version'], archive)), url)
+                self.assertEqual(overrides[target]['pkg-fmt'],
+                                 'zip' if archive.endswith('.zip') else 'tgz')
+                self.assertTrue(archive.endswith(('.zip', '.tar.gz')), archive)
 
 
 if __name__ == '__main__':
