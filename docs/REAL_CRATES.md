@@ -8,14 +8,14 @@
 | [regex-syntax](https://crates.io/crates/regex-syntax) | 0.8.12 | 1 | 149 / 149 | 149 / 149 | none |
 | [bytes](https://crates.io/crates/bytes) | 1.12.2 | 14 | 1,080 / 1,080 | 1,080 / 1,080 | none |
 
-Two more crates were run the same way and also match: [smallvec](https://crates.io/crates/smallvec) 1.16.6 (63/63) and [miniz_oxide](https://crates.io/crates/miniz_oxide) 0.9.1 (29/29). No test failed, was ignored or was missing on either side, and no run hit an unsupported system call or instruction.
+Two more crates were run the same way and also match: [smallvec](https://crates.io/crates/smallvec) 1.16.6 (63/63) and [miniz_oxide](https://crates.io/crates/miniz_oxide) 0.9.1 (29/29). No test failed or was ignored on either side, no test was missing except memchr's architecture-specific ones (explained below), and no run hit an unsupported system call or instruction.
 
 ## Why these three
 
-All three are pure Rust and are used by most of the Rust ecosystem, directly or through `regex`, `tokio` and `hyper`. Their test suites need no network and no files outside the binary, and none needs a C compiler for its dev-dependencies. Each exercises a different part of the emulator:
+All three are pure Rust and among the most-downloaded crates on crates.io; much of the ecosystem depends on them directly or through `regex`, `tokio` and `hyper`. Their test suites need no network and no files outside the binary, and none needs a C compiler for its dev-dependencies. Each exercises a different part of the emulator:
 
 - **memchr** has hand-written AArch64 NEON search routines (`arch::aarch64::neon`) and builds its tests with `opt-level = 3`, so they run optimised SIMD code rather than debug code. Its `quickcheck` property tests drive them with thousands of random inputs.
-- **regex-syntax** is a large, branchy parser with big Unicode tables and heavy allocation. Its suite is the longest of the three: about 11.5 billion guest instructions.
+- **regex-syntax** is a large, branchy parser with big Unicode tables and heavy allocation. Its single test binary runs about 11.5 billion guest instructions.
 - **bytes** uses atomic reference counting, custom global allocators (`test_bytes_odd_alloc`, `test_bytes_vec_alloc`) and, in `test_bytes`, tests that start threads, which run on `run-elf`'s guest threads.
 
 semver and ryu were tried first and dropped: their benchmark dev-dependency (`criterion`, through `alloca`) needs an AArch64 C compiler to build, which the crates' own test code does not.
