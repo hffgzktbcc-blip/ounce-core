@@ -31,6 +31,8 @@ Use the template headings: Summary, Public documentation impact, How tested, AI 
 
 ## Merge
 
+No PR stays open more than an hour. Merge it when it is green, fix it, or record the blocker on the PR and in STATUS.md.
+
 Agents may squash-merge their own PRs only when every check on the head commit passed or was skipped. Never with red or pending checks. Get the head SHA and check runs first:
 
 ```sh
