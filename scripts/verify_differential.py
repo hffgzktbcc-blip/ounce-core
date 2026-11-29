@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Reproduce every differential check in docs/verify/differential.json.
 
-For each harness: fetch the pinned upstream source (git commit or sha256-checked tarball),
-compile the shared C cases for the host (the reference) and, with --nro, for AArch64 with
-devkitA64, then run the NRO on each Ounce-Core engine and compare results.txt with the host
-output byte for byte. The committed expected-host.txt is also compared with the fresh host
-output; harnesses marked arm64_reference only produce a meaningful reference on an ARM64 host.
+For each harness: fetch the pinned upstream source (git commit or sha256-checked tarball), compile the shared C
+cases for the host (the reference), and compare the fresh host output with the committed expected-host.txt. The
+Switch runtime (`--nro`, `--build-only`, `--nro-dir`) was removed on 29 Nov 2026 and those options now stop with an
+error; scripts/verify_linux_elf.py runs the harnesses as AArch64 Linux ELFs on the Ounce-Core engines.
+Harnesses marked arm64_reference only produce a meaningful reference on an ARM64 host.
 
 A harness may carry "host_notes": {<host_id>: {"expected_different": [check names], "reason": ..., "evidence": ...}}
 (host ids: apple-silicon, linux-arm64, ...; checks: committed-vs-fresh-host, tier3, tier4, native). On that host a listed
@@ -13,7 +13,7 @@ check that differs is reported "expected-different (documented)" and does not fa
 check that unexpectedly matches is reported with a warning. Nothing is hidden: the differing lines are still printed.
 
   python3 scripts/verify_differential.py [--only NAME ...] [--engines tier3 tier4 native]
-         [--nro [--build-only [--nro-out DIR]]] [--nro-dir DIR] [--ounce target/release/ounce-core] [--work DIR] [--json OUT]
+         [--ounce target/release/ounce-core] [--work DIR] [--json OUT]
 
 Exit status is non-zero if any compared output differs or a step fails.
 """
@@ -249,8 +249,9 @@ def main():
     ap.add_argument("--budget", type=int, default=4_000_000_000)
     ap.add_argument("--json")
     a = ap.parse_args()
-    if a.build_only and not a.nro:
-        ap.error("--build-only requires --nro")
+    if a.nro or a.build_only or a.nro_dir:
+        ap.error("the Switch runtime was removed on 29 Nov 2026, so --nro, --build-only and --nro-dir no longer work; "
+                 "use scripts/verify_linux_elf.py to run the harnesses as AArch64 Linux ELFs")
 
     manifest = json.loads((VERIFY / "differential.json").read_text())
     work, cache = Path(a.work).resolve(), Path(a.work).resolve() / "_upstream"

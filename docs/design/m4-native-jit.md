@@ -106,7 +106,7 @@ Rules:
 
 - `src/cpu/tier4.rs` (safe, feature-gated): owns a `Recompiler`, a per-PC hotness counter (initial threshold 64, tunable), and a "do not compile" set for blocks that hit `Unsupported` or `CompileError`.
 - Dispatch: Tier-4 compiled block if present, else Tier-3, else interpreter. Any `Exit::Unsupported { pc }` continues in Tier-3 from that `pc`.
-- Selection: `--cpu=tier3|tier4` (default `tier3`) and `OUNCE_CPU`, mirroring `--present=`. A build without the feature prints that Tier-4 is unavailable and runs Tier-3.
+- Selection: `--cpu=tier3|tier4` (default `tier3`) and `OUNCE_CPU`. A build without the feature prints that Tier-4 is unavailable and runs Tier-3.
 - Initial instruction coverage: integer ALU, moves, logical, shifts, compare/branch, loads/stores and pairs, `SVC` exit. FP/SIMD comes later; until then those ops exit to Tier-3.
 - State conversion: `GuestState` <-> `CpuRegisters` at block entry/exit. `Pstate` bools pack to NZCV bits. This is a copy per block entry, removed later by block chaining.
 
