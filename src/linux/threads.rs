@@ -209,7 +209,7 @@ impl Threads {
             PR_SET_NAME => {
                 let mut new = [0u8; 16];
                 for (i, b) in new.iter_mut().take(15).enumerate() {
-                    match mmu.read_u8(a[1] + i as u64) {
+                    match mmu.read_u8(a[1].wrapping_add(i as u64)) {
                         Ok(0) => break,
                         Ok(c) => *b = c,
                         Err(_) => return Step::Return(-EFAULT),
