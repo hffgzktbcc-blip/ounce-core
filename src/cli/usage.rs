@@ -148,7 +148,7 @@ pub(crate) fn print_usage() {
     println!("    From a source checkout: cargo run --release -- <COMMAND> [OPTIONS]\n");
     println!("  {}RUN AND CHECK A PROGRAM (start here):{}", s.bold, s.reset);
     println!(
-        "    {}run-elf{} <elf> [-- args]       Run an AArch64 Linux ELF (--cpu=interpreter|tier3|tier4, --max-insns=N, --trace-syscalls, --deterministic, --dump-regs, --root=DIR)",
+        "    {}run-elf{} <elf> [-- args]       Run an AArch64 Linux ELF (--cpu=interpreter|tier3|tier4, --max-insns=N, --trace-syscalls, --deterministic, --dump-regs, --report-json=<path>, --stdin[=<path>], --root=<dir>)",
         s.green, s.reset
     );
     println!(
