@@ -19,7 +19,7 @@ Maturity: **bounded-verified** for **static musl AArch64 ELFs** (not a general L
 - ELF64 little-endian AArch64 `ET_EXEC` and `ET_DYN` (PIE; dynamic with `--root`); `PT_LOAD` mapping; stack with argc, argv, empty envp, auxv
   (PHDR, PHENT, PHNUM, PAGESZ, ENTRY, UID/GID, HWCAP, CLKTCK, SECURE, RANDOM, PLATFORM, EXECFN).
   `AT_HWCAP` advertises the features listed in [LIMITS.md](../../LIMITS.md#known-gaps-in-what-the-linux-elf-runner-and-cpu-models-execute), known-answer tested on the interpreter, Tier-3 and Tier-4.
-- Syscalls (via `SVC #0`, number in x8): `write` (fd 1, fd 2 and files opened on the scratch file system), `writev` (fd 1 and 2 only), `exit`, `exit_group`,
+- Syscalls (via `SVC #0`, number in x8): `write` (fd 1, fd 2 and files opened on the scratch file system), `writev` (every descriptor `write` accepts, including scratch files and a `dup` of fd 1 or 2), `exit`, `exit_group`,
   `brk`, `mmap` (anonymous including sparse reservations and `MAP_FIXED`, plus file-backed `MAP_PRIVATE` and read-only `MAP_SHARED`; writable `MAP_SHARED` file mappings stop as unsupported), `mprotect`, `munmap`, `mremap` (anonymous mappings; shrink in place, grow only with `MREMAP_MAYMOVE`), `umask`, `ioctl` (returns
   ENOTTY), `set_tid_address`, `rt_sigaction`/`rt_sigprocmask`, `sigaltstack`, `rt_sigreturn`, `getpid`/`gettid`,
   `getrlimit`/`prlimit64` (read-only stack limit), `ppoll`, `getrandom` (fixed deterministic stream),

@@ -1364,14 +1364,28 @@ impl Process {
         if mmu.read_bytes(buf, &mut data).is_err() {
             return -EFAULT;
         }
+        self.write_data(fd32, &data, out)
+    }
+
+    /// Writes `data` to descriptor `fd32` at its file offset (or the end, with `O_APPEND`). Shared by `write`
+    /// and `writev`, so both reach every kind of open file: standard output and error (also through a
+    /// `dup`), `/dev/null` and scratch files.
+    fn write_data(&mut self, fd32: u32, data: &[u8], out: &mut dyn Output) -> i64 {
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+            return -EBADF;
+        };
+        if file.flags & O_ACCMODE == O_RDONLY {
+            return -EBADF;
+        }
+        let count = data.len() as u64;
         match file.kind {
             FileKind::Stdin => -EBADF,
             FileKind::Stdout => {
-                out.write(1, &data);
+                out.write(1, data);
                 count as i64
             }
             FileKind::Stderr => {
-                out.write(2, &data);
+                out.write(2, data);
                 count as i64
             }
             FileKind::Inode(ino) => {
@@ -1405,7 +1419,7 @@ impl Process {
                         if (new_end as usize) > content.len() {
                             content.resize(new_end as usize, 0);
                         }
-                        content[write_at as usize..new_end as usize].copy_from_slice(&data);
+                        content[write_at as usize..new_end as usize].copy_from_slice(data);
                         let file_mut = desc_mut(&self.files, &mut self.descs, fd32).unwrap();
                         file_mut.offset = new_end;
                         count as i64
@@ -1882,32 +1896,35 @@ impl Process {
 
     fn sys_writev(&mut self, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> i64 {
         let (fd, iov, cnt) = (a[0], a[1], a[2]);
-        if fd != 1 && fd != 2 {
+        let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+            return -EBADF;
+        };
+        if file.flags & O_ACCMODE == O_RDONLY {
             return -EBADF;
         }
         if cnt > MAX_IOV {
             return -EINVAL;
         }
-        let mut total = 0u64;
-        let mut chunks = Vec::new();
+        // Gather every buffer first, so a bad iovec fails the whole call without writing anything.
+        let mut data = Vec::new();
         for i in 0..cnt {
             let (Ok(base), Ok(len)) = (mmu.read_u64(iov + i * 16), mmu.read_u64(iov + i * 16 + 8)) else {
                 return -EFAULT;
             };
-            if len > MAX_IO_CALL || total + len > MAX_IO_CALL {
+            if len > MAX_IO_CALL || data.len() as u64 + len > MAX_IO_CALL {
                 return -EINVAL;
             }
-            let mut data = vec![0u8; len as usize];
-            if mmu.read_bytes(base, &mut data).is_err() {
+            let start = data.len();
+            data.resize(start + len as usize, 0);
+            if mmu.read_bytes(base, &mut data[start..]).is_err() {
                 return -EFAULT;
             }
-            total += len;
-            chunks.push(data);
         }
-        for c in chunks {
-            out.write(fd, &c);
+        if data.is_empty() {
+            return 0;
         }
-        total as i64
+        self.write_data(fd32, &data, out)
     }
 
     fn sys_brk(&mut self, addr: u64, mmu: &mut Memory) -> i64 {
