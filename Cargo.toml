@@ -48,8 +48,7 @@ workspace = true
 [features]
 # Tier-4 native recompiler (M4, docs/design/m4-native-jit.md). Off by default.
 native-jit = ["dep:ounce-recompiler"]
-# Native execution on AArch64 hosts. Off by default. Its engine ran Switch homebrew only; it is kept for the planned
-# port to run-elf and has no command that uses it until then.
+# Native execution on AArch64 hosts. Off by default. Kept for the planned port to run-elf; no command uses it yet.
 nce = ["dep:ounce-nce"]
 
 [dependencies]
