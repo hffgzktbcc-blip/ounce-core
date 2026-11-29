@@ -18,6 +18,12 @@ shasum -a 256 --ignore-missing -c SHA256SUMS             # macOS
 sha256sum --ignore-missing -c SHA256SUMS                 # Linux
 ```
 
+Or, with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), install the latest release's prebuilt binary for your platform (Linux x86-64 or arm64, macOS arm64, Windows x86-64):
+
+```sh
+cargo binstall --git https://github.com/hffgzktbcc-blip/ounce-core ounce-core
+```
+
 ```sh
 git clone https://github.com/hffgzktbcc-blip/ounce-core.git
 cd ounce-core
