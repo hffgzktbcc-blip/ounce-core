@@ -25,6 +25,6 @@ These are **opportunities for further work**, not requests to reopen already-res
 - [#248 — hardware differential reproduction](https://github.com/hffgzktbcc-blip/ounce-core/issues/248): reproduce on a separate ARM64 host; this is a distinct challenge from the x86_64 homebrew oracle runs.
 - [Good first issues](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) and [help wanted](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22): small code, docs, test and evidence tasks.
 
-Start with [the tester challenge guide](../INDEPENDENT_TESTER_CHALLENGE.md) or [CONTRIBUTING.md](../../CONTRIBUTING.md). Please report failures faithfully and do not change preregistered expected outputs to manufacture passes. No retail assets, firmware, keys or redistribution of unlicensed binaries.
+Start with [the reproduction guide](../REPRODUCE.md) or [CONTRIBUTING.md](../../CONTRIBUTING.md). Please report failures faithfully and do not change preregistered expected outputs to manufacture passes. No retail assets, firmware, keys or redistribution of unlicensed binaries.
 
 The internal 50/50 first-frame corpus is separate from the number of people who have independently reproduced a result. Keep the **second-person rerun** requirement explicit.

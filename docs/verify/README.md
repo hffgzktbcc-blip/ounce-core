@@ -86,7 +86,7 @@ report CPU-time improvements separately from inconclusive wall-time measurements
 
 For a Python-only worked example with retained CI inputs already in the checkout,
 run `python3 -B scripts/reproduce_failure.py --output /tmp/sdl2-reproduction`.
-The [failure-to-reproduction walkthrough](../FAILURE_TO_REPRODUCTION.md) explains
+The [failure-to-reproduction walkthrough](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/docs/FAILURE_TO_REPRODUCTION.md) explains
 the portable output and the separate runtime replay prerequisites and acceptance.
 
 Compare two retained canonical reports with the same command used for either a regression
