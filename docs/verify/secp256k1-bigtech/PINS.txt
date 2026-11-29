@@ -1,0 +1,18 @@
+secp256k1 bigtech rerun: pins (draft; result fields marked TODO-from-M3-run)
+
+Upstream:        https://github.com/bitcoin-core/secp256k1
+Commit:          7a4bb01c9ca138decbb029aff4324cf063856217  (git describe: v0.8.0-129-g7a4bb01; the 7-char pin 7a4bb01 on docs/verify/bigtech-2026-11-23.md)
+Sources built:   the suite's own src/tests.c + src/precomputed_ecmult.c + src/precomputed_ecmult_gen.c, with the module flags in docs/verify/bigtech/run_secp.sh (ECDH, recovery, extrakeys, schnorrsig, musig, ellswift, silentpayments; ECMULT_WINDOW_SIZE=15, COMB_BLOCKS=43, COMB_TEETH=6, VERIFY)
+Build script:    docs/verify/bigtech/run_secp.sh (unchanged); it builds secp_native, secp_O2 and secp_O3 but does not run them
+Run arguments:   -log=1 -iterations=1 -seed=0123456789abcdef0123456789abcdef
+                 (run-elf <elf> ... -- -log=1 -iterations=1 -seed=0123456789abcdef0123456789abcdef), as on the bigtech page line 59. Default iterations in the suite is 16; this pin must pass -iterations=1. -log=1 is required for the PASSED lines used by the checker.
+Guest compiler:  Zig 0.17.1. TODO-from-M3-run: confirm the binary version and, if recorded, the aarch64-macos tarball sha256
+                 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d (the hash used on the 28–29 Nov M3 runs; not a substitute for this run's capture).
+                 Guest builds: -target aarch64-linux-musl -static -no-pie, -O2 and -O3 -mcpu=apple_m1, plus the -D flags in run_secp.sh
+Oracle:          the suite's own checks, also run natively (clang -O2 via run_secp.sh). There is no committed expected.txt: the PASSED lines include wall times that differ across engines. The script requires 119 PASSED lines, 0 FAILED, the pinned seed and iterations, a "Total execution time:" line, and the same test-name list as the native run.
+                 119 is the test count at this pin with run_secp.sh's module flags, as recorded on the 23 Nov page. TODO-from-M3-run: confirm the native and guest counts from this run.
+Host:            TODO-from-M3-run (intended: the same Apple M3 MacBook, macOS 26.6.2 (25G83) as the other bigtech reruns)
+ounce-core:      TODO-from-M3-run: SHA of the release --locked --features native-jit binary, rustc version
+Result:          TODO-from-M3-run: see the run log, once it exists. Default script coverage is secp_O2 on Tier-4 only (the only engine that finished on 23 Nov; plan ~65 min, 1.5–2 GiB RAM). SECP_BUILDS / SECP_ENGINES / SECP_ALL=1 add -O3 and/or interpreter and Tier-3 (opt-in, 1–3 h each). Do not invent timings, instruction counts or pass totals.
+
+When filling this file after the M3 run, also write docs/verify/secp256k1-bigtech/run-YYYY-MM-DD.log (do not paste raw `ls -la` lines from run_secp.sh; they include the local account name — record ELF sizes with stat instead). Leave this PINS.txt's TODO-from-M3-run lines only until those values come from that run.

@@ -6,7 +6,7 @@
 
 ## What a pass means
 
-A pass means the engines (interpreter, Tier-3 and, when available, Tier-4) produced the same exit status, output and stop reason for the inputs you gave them. On an `ubuntu-24.04-arm` runner, `diverge` also runs the program natively and compares that too. A pass is evidence for those inputs. It is not proof that your program is correct on real ARM64 hardware, and Ounce-Core runs bounded static programs, not arbitrary ones. Read [LIMITS.md](LIMITS.md) first, in particular [what the Linux ELF runner supports](LIMITS.md#known-gaps-in-what-the-linux-elf-runner-and-cpu-models-execute): static, non-PIE programs; no `fork`; threads run one at a time; no SVE, SME or MTE. No outside developer has independently reproduced the project's published results yet.
+A pass means the engines (interpreter, Tier-3 and, when available, Tier-4) produced the same exit status, output and stop reason for the inputs you gave them. On an `ubuntu-24.04-arm` runner, `diverge` also runs the program natively and compares that too. A pass is evidence for those inputs. It is not proof that your program is correct on real ARM64 hardware, and Ounce-Core runs bounded static programs, not arbitrary ones. Read [LIMITS.md](LIMITS.md) first, in particular [what the Linux ELF runner supports](LIMITS.md#known-gaps-in-what-the-linux-elf-runner-and-cpu-models-execute): static, PIE and dynamically linked programs (a dynamic program needs `--root` for its interpreter and libraries); no `fork`; threads run one at a time; no SVE, SME or MTE. No outside developer has independently reproduced the project's published results yet.
 
 ## Use it
 
@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4          # pin to a full commit SHA in your own workflows
-      - name: Build a static, non-PIE AArch64 Linux program
+      - name: Build a static AArch64 Linux program
         run: ./build-aarch64.sh            # produces build/myprog
       - name: Compare Ounce-Core's engines on it
         uses: hffgzktbcc-blip/ounce-core@main   # pin a release tag once one contains the action
@@ -31,7 +31,7 @@ jobs:
           version: v0.12.0                 # pin the Ounce-Core release for repeatable CI
 ```
 
-The program must be a static, non-PIE AArch64 Linux ELF (`-static -no-pie`; `run-elf` refuses anything else with exit status 72). The [`cargo test` section of the README](../README.md#run-cargo-test-through-ounce-core) shows the link flags for Rust on `aarch64-unknown-linux-musl`; a small program built with them on Linux x86-64 passed `diverge` and `run` with this action's logic (28 November 2026, a one-off local run, not a CI job).
+The simplest input is a static AArch64 Linux ELF (`-static`; `-no-pie` is the well-tested layout). `run-elf` also loads a PIE, and a dynamically linked musl program when you pass `--root` (for example `extra-args: --root rootfs`) so the interpreter and shared libraries are visible. It does not refuse a PIE with status 72. The [`cargo test` section of the README](../README.md#run-cargo-test-through-ounce-core) shows the link flags for Rust on `aarch64-unknown-linux-musl`; a small static program built with them on Linux x86-64 passed `diverge` and `run` with this action's logic (28 November 2026, a one-off local run, not a CI job).
 
 Check an exit status and keep the reports:
 

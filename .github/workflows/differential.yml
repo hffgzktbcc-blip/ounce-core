@@ -38,7 +38,7 @@ on:
       target:
         description: >-
           What to run. "default" = the usual full differential run. Otherwise a scripts/verify/<name>.sh
-          suite (blake3, libwebp, s2n-bignum, sgp4, simdjson), "crates" (the test suites of five real
+          suite (blake3, libwebp, s2n-bignum, secp256k1, sgp4, simdjson), "crates" (the test suites of five real
           Rust crates, run-elf against native) or "crate-<name>" for one of them (for example crate-smallvec),
           or a harness name from docs/verify/differential.json (for example lz4, xxhash, zlib, lua, sqlite).
         type: string
