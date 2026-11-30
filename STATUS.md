@@ -1,7 +1,7 @@
 # Status (live)
 
-Last updated: 30 Nov 2026, 08:16 SAST (Africa/Johannesburg).
-`main` at that time: [`2cefbc14`](https://github.com/hffgzktbcc-blip/ounce-core/commit/2cefbc14d7df93f4aef25630d3be5516cbdc3d82) (`ci: switch off Dependabot version updates`, #711).
+Last updated: 30 Nov 2026, 08:20 SAST (Africa/Johannesburg).
+`main` at that time: [`7717589a`](https://github.com/hffgzktbcc-blip/ounce-core/commit/7717589a52f40fe15ee7c06d1de44c4b8c694515) (`ci: bump codeql-action to 4.39.5 and cargo-deny-action to 2.1.4`, #714).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Agents work through **Next up** with the operating loop in [AGENTS.md](AGENTS.md).
 
@@ -9,14 +9,16 @@ This is the live list of in-flight work and decisions waiting on the owner. Work
 
 Take the top unclaimed item. Put your agent name and the time after it when you start. Remove it (and add it to Landed today) when its PR merges. Items marked **owner** wait for the owner, so skip them.
 
-1. v0.13.0 final docs patch from the owner: rebase onto `main`, one PR, merge when green, then `workflow_dispatch` `ci.yml` and `differential.yml` at the new `main` head. *Claude, 22:50:* waiting for the patch text (the agent could not reach the local URL it was given).
-2. Cleanup sweep, continuing: stale code, dead docs, flaky tests, in small PRs. `docs/verify/linux-elf/PROGRAMS.md` still says 18 programs; that is good-first issue [#689](https://github.com/hffgzktbcc-blip/ounce-core/issues/689), left for outside contributors.
-3. **owner, 1 Dec:** push the `v0.13.0` tag. `release.yml` then publishes the GitHub Release and the GHCR image. `main` now has an `## Unreleased` section (#673 and this PR). Fold it into 0.13.0 or tag at `bd9c22a`. Release-notes touch-up: split the "50 of 51 harnesses at `-O1`" sentence from the blake3 exception. The `blob/v0.13.0` links 404 until the tag exists.
-4. After the tag: check that the release run passed and that the release has all four archives, `SHA256SUMS` and the SBOMs. Make the GHCR package public (**owner**). Then point the [docs/ACTION.md](docs/ACTION.md) examples at `@v0.13.0` and `version: v0.13.0`, and retarget the [docs/LIMITS.md](docs/LIMITS.md) stamp if the release commit differs from `2524676`.
-5. **owner:** list the Action on the GitHub Marketplace (needs the Developer Agreement and 2FA).
-6. Port `ounce-nce` to static Linux ELF (`run-elf`). *Repro.*
-7. SVE and SVE2 support ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)). It is recorded as a limit in LIMITS.md today.
-8. Later: `MADV_DONTNEED` zero-fill. On Linux, private anonymous pages read back as zeros after `MADV_DONTNEED`, but `run-elf` keeps their contents (the documented limit from #660/#672). Model it once mappings record whether they are anonymous or file-backed.
+1. v0.13.0 final docs patch from the owner: rebase onto `main`, one PR, merge when green, then `workflow_dispatch` `ci.yml` and `differential.yml` at the new `main` head. *Claude, 30 Nov 08:20:* still waiting for the patch text; `127.0.0.1:8765` is unreachable from the cloud container.
+2. Oakley's speed patches 0001 (faster hash for page/PC maps) and 0002 (stop timing every `run_slice`): one PR, merge when green. *Claude, 30 Nov 08:20:* waiting for the patch text from Oakley.
+3. **After the 1 Dec release, not before** (dependency updates are by hand now, #711): `sha2` 0.11 (breaking API; call sites in `src/fuzz_replay.rs`, `src/lab.rs`, `src/linux/elf.rs`); `cranelift-codegen`, `-frontend` and `-native` together to `=0.138.0`, then `python3 scripts/refresh_notice_review.py` and a changelog line; `actions/download-artifact` v4 → v8 in the release workflow, with a test run first.
+4. Cleanup sweep, continuing: stale code, dead docs, flaky tests, in small PRs. `docs/verify/linux-elf/PROGRAMS.md` still says 18 programs; that is good-first issue [#689](https://github.com/hffgzktbcc-blip/ounce-core/issues/689), left for outside contributors.
+5. **owner, 1 Dec:** push the `v0.13.0` tag. `release.yml` then publishes the GitHub Release and the GHCR image. `main` now has an `## Unreleased` section (#673 and this PR). Fold it into 0.13.0 or tag at `bd9c22a`. Release-notes touch-up: split the "50 of 51 harnesses at `-O1`" sentence from the blake3 exception. The `blob/v0.13.0` links 404 until the tag exists.
+6. After the tag: check that the release run passed and that the release has all four archives, `SHA256SUMS` and the SBOMs. Make the GHCR package public (**owner**). Then point the [docs/ACTION.md](docs/ACTION.md) examples at `@v0.13.0` and `version: v0.13.0`, and retarget the [docs/LIMITS.md](docs/LIMITS.md) stamp if the release commit differs from `2524676`.
+7. **owner:** list the Action on the GitHub Marketplace (needs the Developer Agreement and 2FA).
+8. Port `ounce-nce` to static Linux ELF (`run-elf`). *Repro.*
+9. SVE and SVE2 support ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)). It is recorded as a limit in LIMITS.md today.
+10. Later: `MADV_DONTNEED` zero-fill. On Linux, private anonymous pages read back as zeros after `MADV_DONTNEED`, but `run-elf` keeps their contents (the documented limit from #660/#672). Model it once mappings record whether they are anonymous or file-backed.
 
 ## In flight
 
@@ -99,6 +101,10 @@ All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs.
 
 - 05:43 — [#696](https://github.com/hffgzktbcc-blip/ounce-core/pull/696) lab page no longer calls `run-elf` static-only with 19 syscalls; `-static` kept in the compile examples (outside PR by wanjinhao1, fixes #686)
 - 08:13 — [#711](https://github.com/hffgzktbcc-blip/ounce-core/pull/711) Dependabot version updates off; dependencies are updated by hand (Dependabot PRs #706–#710 closed). Security alerts stay on.
+- 08:15 — [#712](https://github.com/hffgzktbcc-blip/ounce-core/pull/712) STATUS records #696 and #711
+- 08:16 — [#713](https://github.com/hffgzktbcc-blip/ounce-core/pull/713) README and LIMITS: one self-reported outside pass recorded (#191), awaiting an independent rerun
+- 08:16 — [#714](https://github.com/hffgzktbcc-blip/ounce-core/pull/714) `codeql-action` 4.39.5 and `cargo-deny-action` 2.1.4, SHA-pinned (by hand, from #709)
+- Claude stopped at 08:20: Next up 1 and 2 wait for patch text; Next up 3 waits for the release.
 
 ## Decisions waiting on the owner
 
