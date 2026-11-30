@@ -2,9 +2,12 @@
 //!
 //! Reference: the two sample messages and digests of GB/T 32905-2016 (SM3 cryptographic hash algorithm),
 //! Appendix A ("abc", and "abcd" repeated 16 times). The Apple M3 used for the other crypto vectors has no
-//! FEAT_SM3, so there is no hardware trace; the digests are the recorded reference. The compression is
-//! driven the way Linux `arch/arm64/crypto/sm3-ce-core.S` drives the instructions, so a wrong lane, rotate or
-//! boolean function in any of the seven instructions changes the digest.
+//! FEAT_SM3, so there is no hardware trace; the digests are the recorded reference. The instruction sequence
+//! in `compress` was written for this test from two sources only: the compression function of GB/T 32905-2016
+//! (section 5.3: message expansion, `SS1`/`SS2`/`TT1`/`TT2`, `FF`/`GG`, `P0`/`P1`) and the operand layout in
+//! the Arm ARM pseudocode of each SM3 instruction. Every SM3 step (all 64 rounds and all of the message
+//! expansion past `W[15]`) is done by an instruction, so a wrong lane, rotate or boolean function in any of the
+//! seven instructions changes the digest.
 use super::instructions::Sm3Op;
 use super::simd_crypto;
 use super::*;
@@ -159,68 +162,50 @@ fn from_lanes(w: [u32; 4]) -> u128 {
     w.iter().rev().fold(0, |acc, &x| (acc << 32) | u128::from(x))
 }
 
-/// `EXT Vd.16B, Vn.16B, Vm.16B, #bytes`.
-fn ext(n: u128, m: u128, bytes: u32) -> u128 {
-    (n >> (8 * bytes)) | (m << (128 - 8 * bytes))
-}
-
-/// `SHL #1` + `SRI #31` on each lane: rotate every lane left by one.
-fn rol1(x: u128) -> u128 {
-    from_lanes(lanes(x).map(|w| w.rotate_left(1)))
-}
-
-/// One SM3 compression, following `sm3_ce_transform` in Linux `arch/arm64/crypto/sm3-ce-core.S`.
+/// One SM3 compression (GB/T 32905-2016 section 5.3) using only the SM3 instructions for the arithmetic. The
+/// host side only moves words into and out of vector lanes.
+///
+/// Arm ARM operand layout: SM3SS1 reads `A`, `E` and `T_j <<< j` from lane 3 of `Vn`, `Vm` and `Va`. SM3TT1x
+/// works on `Vd = {D, C, B, A}` (lane 0 first), takes `SS1` from lane 3 of `Vn` and `W'_j` from `Vm.S[imm2]`;
+/// SM3TT2x works on `Vd = {H, G, F, E}` and takes `W_j` from `Vm.S[imm2]`. SM3PARTW1 with
+/// `Vd = W[j-16..j-13]`, `Vn = W[j-9..j-6]`, `Vm = W[j-4..j-1]`, then SM3PARTW2 with `Vn = W[j-6..j-3]` and
+/// `Vm = W[j-13..j-10]`, gives `W[j..j+3]`.
 fn compress(h: &mut Harness, state: &mut [u32; 8], block: &[u8; 64]) {
-    // v8 = {D, C, B, A}, v9 = {H, G, F, E} (lane 0 first), as after the kernel's rev64 + ext.
-    let mut v8 = from_lanes([state[3], state[2], state[1], state[0]]);
-    let mut v9 = from_lanes([state[7], state[6], state[5], state[4]]);
-    let (s8, s9) = (v8, v9);
-    let mut w: [u128; 5] = [0; 5];
-    for (i, wi) in w.iter_mut().take(4).enumerate() {
-        *wi = from_lanes(std::array::from_fn(|j| {
-            u32::from_be_bytes(block[16 * i + 4 * j..16 * i + 4 * j + 4].try_into().unwrap())
-        }));
+    let mut w = [0u32; 68];
+    for (j, wj) in w.iter_mut().take(16).enumerate() {
+        *wj = u32::from_be_bytes(block[4 * j..4 * j + 4].try_into().unwrap());
     }
-    let mut t = [from_lanes([0x79cc4519; 4]), 0u128];
-    let qrounds: [(bool, [usize; 4], bool); 16] = {
-        let mut q = [(false, [0; 4], false); 16];
-        for (k, item) in q.iter_mut().enumerate() {
-            let r = |o: usize| (k + o) % 5;
-            *item = (k >= 4, [r(0), r(1), r(2), r(3)], k < 13);
-        }
-        q
-    };
-    for (k, (b, [s0, s1, s2, s3], expand)) in qrounds.into_iter().enumerate() {
-        if k == 4 {
-            t[0] = from_lanes([0x9d8a7a87; 4]); // T_j for j >= 16, pre-rotated by 16
-        }
-        let s4 = (k + 4) % 5;
-        let (mut v6, mut v7) = (0, 0);
-        if expand {
-            w[s4] = ext(w[s1], w[s2], 12);
-            v6 = ext(w[s0], w[s1], 12);
-            v7 = ext(w[s2], w[s3], 8);
-            w[s4] = h.exec(Sm3Op::Partw1, w[s4], w[s0], w[s3], 0);
-        }
-        let v10 = w[s0] ^ w[s1];
-        for i in 0..4u8 {
-            let t0 = t[usize::from(i % 2)];
-            let v5 = h.exec(Sm3Op::Ss1, 0, v8, t0, v9);
-            t[usize::from((i + 1) % 2)] = rol1(t0);
-            let (tt1, tt2) = if b {
-                (Sm3Op::Tt1b(i), Sm3Op::Tt2b(i))
-            } else {
-                (Sm3Op::Tt1a(i), Sm3Op::Tt2a(i))
-            };
-            v8 = h.exec(tt1, v8, v5, v10, 0);
-            v9 = h.exec(tt2, v9, v5, w[s0], 0);
-        }
-        if expand {
-            w[s4] = h.exec(Sm3Op::Partw2, w[s4], v7, v6, 0);
-        }
+    let vec4 = |w: &[u32; 68], j: usize| from_lanes([w[j], w[j + 1], w[j + 2], w[j + 3]]);
+    for j in (16..68).step_by(4) {
+        let p = h.exec(Sm3Op::Partw1, vec4(&w, j - 16), vec4(&w, j - 9), vec4(&w, j - 4), 0);
+        let r = h.exec(Sm3Op::Partw2, p, vec4(&w, j - 6), vec4(&w, j - 13), 0);
+        w[j..j + 4].copy_from_slice(&lanes(r));
     }
-    let (a, e) = (lanes(v8 ^ s8), lanes(v9 ^ s9));
-    *state = [a[3], a[2], a[1], a[0], e[3], e[2], e[1], e[0]];
+    let [a, b, c, d, e, f, g, hh] = *state;
+    let mut abcd = from_lanes([d, c, b, a]);
+    let mut efgh = from_lanes([hh, g, f, e]);
+    for j in 0..64 {
+        let t = if j < 16 { 0x79cc4519u32 } else { 0x7a879d8a };
+        let tj = from_lanes([0, 0, 0, t.rotate_left(j as u32 % 32)]);
+        let ss1 = h.exec(Sm3Op::Ss1, 0, abcd, efgh, tj);
+        let q = j & !3;
+        let wv = from_lanes(std::array::from_fn(|i| w[q + i]));
+        let wpv = from_lanes(std::array::from_fn(|i| w[q + i] ^ w[q + i + 4]));
+        let i = (j % 4) as u8;
+        let (tt1, tt2) = if j < 16 {
+            (Sm3Op::Tt1a(i), Sm3Op::Tt2a(i))
+        } else {
+            (Sm3Op::Tt1b(i), Sm3Op::Tt2b(i))
+        };
+        let new_abcd = h.exec(tt1, abcd, ss1, wpv, 0);
+        efgh = h.exec(tt2, efgh, ss1, wv, 0);
+        abcd = new_abcd;
+    }
+    let (x, y) = (lanes(abcd), lanes(efgh));
+    let out = [x[3], x[2], x[1], x[0], y[3], y[2], y[1], y[0]];
+    for (s, o) in state.iter_mut().zip(out) {
+        *s ^= o;
+    }
 }
 
 fn sm3_digest(h: &mut Harness, msg: &[u8]) -> [u32; 8] {
