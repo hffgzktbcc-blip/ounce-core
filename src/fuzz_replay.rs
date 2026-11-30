@@ -26,6 +26,12 @@ const QC: u32 = 1 << 27;
 /// FPSR exception flags (IOC, DZC, OFC, UFC, IXC, IDC): compared against the reference.
 const EXC: u32 = 0x9F;
 
+/// Lowercase hex of a SHA-256 digest. sha2 0.11 returns a byte array that does not implement `LowerHex`.
+fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Case {
     pub fpcr: u32,
@@ -485,7 +491,6 @@ fn save_difference(
     native: u64,
     differences: &[String],
 ) -> Result<(), String> {
-    use sha2::{Digest, Sha256};
     let mut input = register_json(&c.x_in, &c.v_in, c.nzcv_in, 0);
     input["fpcr"] = c.fpcr.into();
     let trace = format!("{line}\n");
@@ -507,8 +512,8 @@ fn save_difference(
         "engine": engine_name,
         "tier4_native_instructions_including_wrapper": native,
         "host": {"os": std::env::consts::OS, "arch": std::env::consts::ARCH},
-        "runtime_sha256": format!("{:x}", Sha256::digest(&runtime)),
-        "case_sha256": format!("{:x}", Sha256::digest(trace.as_bytes())),
+        "runtime_sha256": sha256_hex(&runtime),
+        "case_sha256": sha256_hex(trace.as_bytes()),
         "input": input,
         "reference": register_json(&c.x_out, &c.v_out, c.nzcv_out, c.fpsr_out),
         "actual": register_json(&st.x, &st.v, st.nzcv, st.fpsr),
@@ -540,7 +545,6 @@ pub fn replay_bundle(args: &[String]) -> i32 {
 }
 
 fn replay_bundle_inner(args: &[String]) -> Result<(serde_json::Value, bool), String> {
-    use sha2::{Digest, Sha256};
     if args.len() != 1 && !(args.len() == 3 && args[1] == "--engine") {
         return Err("usage: replay-instruction BUNDLE [--engine interpreter|tier3|tier4]".into());
     }
@@ -559,7 +563,7 @@ fn replay_bundle_inner(args: &[String]) -> Result<(serde_json::Value, bool), Str
         return Err("unsupported dossier schema".into());
     }
     let trace = read("case.trace")?;
-    let trace_hash = format!("{:x}", Sha256::digest(&trace));
+    let trace_hash = sha256_hex(&trace);
     if doc["case_sha256"].as_str() != Some(trace_hash.as_str()) {
         return Err("case.trace hash mismatch; no execution performed".into());
     }
@@ -643,8 +647,8 @@ fn replay_bundle_inner(args: &[String]) -> Result<(serde_json::Value, bool), Str
             "execution_outcome": execution_outcome,
             "scope": "retained single-instruction state only; hash checks do not establish reference provenance",
             "case_sha256": trace_hash,
-            "diagnosis_sha256": format!("{:x}", Sha256::digest(&manifest)),
-            "runtime_sha256": format!("{:x}", Sha256::digest(&runtime)),
+            "diagnosis_sha256": sha256_hex(&manifest),
+            "runtime_sha256": sha256_hex(&runtime),
             "recorded_runtime_sha256": doc["runtime_sha256"],
             "engine": format!("{engine:?}"),
             "tier4_native_instructions_including_wrapper": native,
