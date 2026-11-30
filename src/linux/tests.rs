@@ -3122,3 +3122,26 @@ fn guest_syscall_suite_covers_root_symlink_and_read_only_errors() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+/// A `brk` page can land in the mmap window. Growing it with `mremap` used to subtract
+/// that page from `mmap_total` (still zero) and panic in overflow-checked builds.
+#[test]
+fn mremap_of_a_brk_page_is_enomem_not_a_panic() {
+    use super::elf::{MMAP_BASE, PAGE};
+    use super::syscalls::{ENOMEM, Outcome, Process, SYS_BRK, SYS_MREMAP};
+    use crate::mmu::Memory;
+
+    let mut proc = Process::new(MMAP_BASE);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    assert_eq!(
+        proc.dispatch(SYS_BRK, [MMAP_BASE + PAGE, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return((MMAP_BASE + PAGE) as i64)
+    );
+    mem.write_u8(MMAP_BASE, 0xAB).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_MREMAP, [MMAP_BASE, PAGE, PAGE * 2, 1, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOMEM)
+    );
+    assert_eq!(mem.read_u8(MMAP_BASE).unwrap(), 0xAB);
+}

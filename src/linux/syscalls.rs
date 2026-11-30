@@ -2302,9 +2302,17 @@ impl Process {
             self.mmap_total -= freed.min(self.mmap_total);
             return old as i64;
         }
+        // Only bytes this call charged to the mmap budget can be given back. A `brk` page that
+        // happens to sit in the mmap window was never charged, so `mmap_total - old_len` would
+        // underflow (a host panic in overflow-checked builds) instead of refusing the growth.
+        let Some(accounted) = self.mmap_total.checked_sub(old_len) else {
+            return -ENOMEM;
+        };
         if flags & MREMAP_MAYMOVE == 0
             || new_len > MAX_MMAP_CALL
-            || self.mmap_total - old_len + new_len > MAX_MMAP_TOTAL
+            || accounted
+                .checked_add(new_len)
+                .is_none_or(|total| total > MAX_MMAP_TOTAL)
         {
             return -ENOMEM;
         }
@@ -2332,7 +2340,7 @@ impl Process {
             return -EFAULT;
         }
         mmu.unmap_range(old, old_len as usize);
-        self.mmap_total = self.mmap_total - old_len + new_len;
+        self.mmap_total = accounted + new_len;
         base as i64
     }
 
