@@ -1043,6 +1043,28 @@
     "host_main": "../host_main.c",
     "linux_elf_only": true,
     "provenance": "original: written for ounce-core, MIT, no third-party source; see docs/verify/elf-workloads/README.md"
+   },
+  {
+   "name": "root-escape",
+   "dir": "root-escape",
+   "files": [],
+   "host_main": "root_escape.c",
+   "linux_elf_only": true,
+   "root": {
+    "marker": "ounce-root-escape-marker\n",
+    "dirs": [
+     "sub"
+    ],
+    "files": {
+     "inside.txt": "inside\n"
+    },
+    "symlinks": {
+     "abs": "{marker}",
+     "absdot": "/../marker",
+     "rel": "../marker",
+     "reldir": ".."
+    }
    }
+  }
  ]
 }
