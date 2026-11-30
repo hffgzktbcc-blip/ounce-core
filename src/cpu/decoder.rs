@@ -86,6 +86,9 @@ pub fn decode(raw: u32) -> Instruction {
         let imm16 = ((raw >> 5) & 0xFFFF) as u16;
         let rd = (raw & 0x1F) as u8;
         let shift = hw * 16;
+        if !is_64 && hw >= 2 {
+            return Instruction::Undefined { raw };
+        }
 
         let op = match opc {
             0b00 => MoveWideOp::Movn,
@@ -144,15 +147,23 @@ pub fn decode(raw: u32) -> Instruction {
         let (shift_type, shift_amount, extend_option) = if is_extended {
             let opt = ((raw >> 13) & 0x7) as u8;
             let imm3 = ((raw >> 10) & 0x7) as u8;
+            // Extended register: bits 23:22 (opt) must be 00 and the left shift is at most 4.
+            if (raw >> 22) & 0x3 != 0 || imm3 > 4 {
+                return Instruction::Undefined { raw };
+            }
             (ShiftType::Lsl, imm3, opt)
         } else {
             let sh_type = match (raw >> 22) & 0x3 {
                 0 => ShiftType::Lsl,
                 1 => ShiftType::Lsr,
                 2 => ShiftType::Asr,
-                _ => ShiftType::Ror,
+                // Shift type 11 is reserved for add/subtract.
+                _ => return Instruction::Undefined { raw },
             };
             let imm6 = ((raw >> 10) & 0x3F) as u8;
+            if !is_64 && imm6 >= 32 {
+                return Instruction::Undefined { raw };
+            }
             (sh_type, imm6, 0)
         };
 
@@ -181,6 +192,9 @@ pub fn decode(raw: u32) -> Instruction {
         let shift_amount = ((raw >> 10) & 0x3F) as u8;
         let rn = ((raw >> 5) & 0x1F) as u8;
         let rd = (raw & 0x1F) as u8;
+        if !is_64 && shift_amount >= 32 {
+            return Instruction::Undefined { raw };
+        }
 
         let shift_type = match shift_bits {
             0b00 => ShiftType::Lsl,
@@ -249,6 +263,10 @@ pub fn decode(raw: u32) -> Instruction {
         let imms = ((raw >> 10) & 0x3F) as u8;
         let rn = ((raw >> 5) & 0x1F) as u8;
         let rd = (raw & 0x1F) as u8;
+        let n = (raw >> 22) & 1 != 0;
+        if opc <= 2 && (n != is_64 || (!is_64 && (immr | imms) & 0x20 != 0)) {
+            return Instruction::Undefined { raw };
+        }
         if opc <= 2 {
             return Instruction::Bitfield {
                 rd,
@@ -269,12 +287,20 @@ pub fn decode(raw: u32) -> Instruction {
         let lsb = ((raw >> 10) & 0x3F) as u8;
         let rn = ((raw >> 5) & 0x1F) as u8;
         let rd = (raw & 0x1F) as u8;
+        // op21 (bits 30:29) must be 00, N must equal sf, and a W-form lsb is below 32.
+        if (raw >> 29) & 0x3 != 0 || ((raw >> 22) & 1 != 0) != is_64 || (!is_64 && lsb >= 32) {
+            return Instruction::Undefined { raw };
+        }
         return Instruction::Extract { rd, rn, rm, lsb, is_64 };
     }
 
     // 7e. Conditional Select: CSEL, CSINC, CSINV, CSNEG
     // Pattern: sf op 0 11010100 Rm cond 0 o2 Rn Rd
     if (raw & 0x1FE00800) == 0x1A800000 {
+        // S (bit 29) set or op2 (bits 11:10) >= 2 is unallocated.
+        if raw & (1 << 29) != 0 {
+            return Instruction::Undefined { raw };
+        }
         let is_64 = (raw & (1 << 31)) != 0;
         let op_hi = ((raw >> 30) & 1) as u8;
         let op_lo = ((raw >> 10) & 1) as u8;
@@ -296,6 +322,10 @@ pub fn decode(raw: u32) -> Instruction {
     // 7f. Conditional Compare: CCMP / CCMN (Register or Immediate)
     // Pattern: sf op 1 11010010 Rm_or_imm5 cond is_imm 0 Rn 0 nzcv
     if (raw & 0x1FE00410) == 0x1A400000 {
+        // Conditional compare needs S = 1.
+        if raw & (1 << 29) == 0 {
+            return Instruction::Undefined { raw };
+        }
         let is_64 = (raw & (1 << 31)) != 0;
         let is_sub = (raw & (1 << 30)) != 0;
         let rm_or_imm = ((raw >> 16) & 0x1F) as u8;
@@ -4097,5 +4127,65 @@ mod fuzz_fixed_bits {
                 ..
             }
         )); // fmov d0, x1
+    }
+}
+
+#[cfg(test)]
+mod undefined_integer_tests {
+    use super::*;
+
+    /// #737: words Apple M3 rejects with SIGILL (and LLVM shows as `<unknown>`).
+    #[test]
+    fn reserved_integer_encodings_are_undefined() {
+        for raw in [
+            0x1a540a45u32, // CCMP register, S=0
+            0x5a417940,    // CCMN immediate, S=0
+            0x0bd08764,    // ADD shifted, shift=11
+            0x2b01d9d2,    // ADDS w, lsl #54
+            0x0b0a996f,    // ADD w, imm6 >= 32
+            0x0a21e9a9,    // logical w, imm6 >= 32
+            0x6ae0cbc7,    // BICS w, imm6 >= 32
+            0x53214ae5,    // UBFM w, immr bit 5
+            0x136168a7,    // SBFM w, N=1
+            0x13958580,    // EXTR w, imms >= 32
+            0x12e168a7,    // MOVN w, hw=3
+            0x72e08a91,    // MOVK w, hw=3
+            0x0be71041,    // ADD extended, opt=11
+            0x0baf3841,    // ADD extended, imm3=6
+            0x7a80f5a9,    // CSEL-class with S=1
+            0x7a969596,    // CSEL-class with S=1
+        ] {
+            assert!(
+                matches!(decode(raw), Instruction::Undefined { .. }),
+                "{raw:#010x} decoded as {:?}",
+                decode(raw)
+            );
+        }
+    }
+
+    #[test]
+    fn valid_neighbours_still_decode() {
+        for raw in [
+            0xfa540a40u32, // ccmp x18, x20, #0, eq
+            0x0b010020,    // add w0, w1, w1
+            0x2b017c20,    // adds w0, w1, w1, lsl #31
+            0x8b41fc20,    // add x0, x1, x1, lsr #63
+            0x0a217c20,    // bic w0, w1, w1, lsl #31
+            0x53001c20,    // uxtb w0, w1
+            0xd340fc20,    // lsr x0, x1, #0
+            0x13817c20,    // extr w0, w1, w1, #31
+            0x72a00000,    // movk w0, #0, lsl #16
+            0x8b2133e0,    // add x0, sp, w1, uxth #4
+            0x1a810020,    // csel w0, w1, w1, eq
+        ] {
+            assert!(
+                !matches!(
+                    decode(raw),
+                    Instruction::Undefined { .. } | Instruction::Unimplemented { .. }
+                ),
+                "{raw:#010x} decoded as {:?}",
+                decode(raw)
+            );
+        }
     }
 }

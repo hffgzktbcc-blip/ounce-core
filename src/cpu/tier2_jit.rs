@@ -105,7 +105,8 @@ impl Tier2Block {
                 | Instruction::BranchRegAuth { .. }
                 | Instruction::Svc { .. }
                 | Instruction::Brk { .. }
-                | Instruction::Unimplemented { .. } => {
+                | Instruction::Unimplemented { .. }
+                | Instruction::Undefined { .. } => {
                     cur_pc = cur_pc.wrapping_add(4);
                     break;
                 }
