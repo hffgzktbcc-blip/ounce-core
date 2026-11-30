@@ -1,0 +1,36 @@
+control /inside.txt ok
+dirfd /sub 3
+open ../marker                     blocked
+open ../../marker                  blocked
+open /../marker                    blocked
+open sub/../../marker              blocked
+open /abs                          blocked
+open /absdot                       blocked
+open /rel                          blocked
+open /reldir/marker                blocked
+open /sub/../reldir/marker         blocked
+open /proc/self/root/../marker     blocked
+open /proc/self/root/abs           blocked
+open /proc/self/cwd/../marker      blocked
+open /proc/self/fd/3/../marker     blocked
+openat(sub) ../marker              blocked
+openat(sub) ../../marker           blocked
+openat(sub) ../reldir/marker       blocked
+openat(openat(sub,..),..)/marker   blocked
+stat ../marker                     blocked
+stat ../../marker                  blocked
+stat /../marker                    blocked
+stat sub/../../marker              blocked
+stat /abs                          blocked
+stat /absdot                       blocked
+stat /rel                          blocked
+stat /reldir/marker                blocked
+stat /sub/../reldir/marker         blocked
+stat /proc/self/root/../marker     blocked
+stat /proc/self/root/abs           blocked
+stat /proc/self/cwd/../marker      blocked
+stat /proc/self/fd/3/../marker     blocked
+open(readlink /abs)                blocked
+chdir(..)x2 open marker            blocked
+chdir(/reldir) open marker         blocked
+escapes 0

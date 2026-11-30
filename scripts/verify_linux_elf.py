@@ -165,6 +165,23 @@ def resolve_upstream(h, work, upstream_dir):
     return fetch_upstream(up, cache)
 
 
+def make_root(spec, work):
+    """Builds a --root sandbox for a harness with "root": <work>/outside/marker sits outside <work>/outside/root.
+    Symlink targets may name the marker's host path as {marker}. Returns the root directory."""
+    outside = work / 'outside'
+    root = outside / 'root'
+    root.mkdir(parents=True)
+    marker = outside / 'marker'
+    marker.write_text(spec['marker'])
+    for d in spec.get('dirs', []):
+        (root / d).mkdir(parents=True)
+    for name, text in spec.get('files', {}).items():
+        (root / name).write_text(text)
+    for name, target in spec.get('symlinks', {}).items():
+        (root / name).symlink_to(target.replace('{marker}', str(marker.resolve())))
+    return root
+
+
 def run_single_opt(a, h, compilers, ounce, work, opt, upstream_root=None):
     host_opt, elf_opt = opt_flags(opt)
     report = {
@@ -235,12 +252,20 @@ def run_single_opt(a, h, compilers, ounce, work, opt, upstream_root=None):
             if r.returncode:
                 raise RuntimeError(f'{name} build failed; inspect {name}-build.stderr')
             report[name + '_sha256'] = digest(work / output)
-        reference = step('host-run', [str(work / 'host-ref.exe')])
-        if reference.returncode:
-            raise RuntimeError('host reference returned failure; inspect host-run.stderr')
-        expected = reference.stdout
-        qemu_reference = uses_qemu_reference(h, platform.machine())
-        if a.qemu:
+        run_args = []
+        if h.get('root'):
+            # Sandbox harness: a native run has no --root, so the expected output is the committed file.
+            run_args = [f'--root={make_root(h["root"], work)}']
+            expected = (VERIFY / h['dir'] / 'expected-host.txt').read_bytes()
+            report['reference'] = 'expected-host.txt'
+            qemu_reference = False
+        else:
+            reference = step('host-run', [str(work / 'host-ref.exe')])
+            if reference.returncode:
+                raise RuntimeError('host reference returned failure; inspect host-run.stderr')
+            expected = reference.stdout
+            qemu_reference = uses_qemu_reference(h, platform.machine())
+        if a.qemu and not h.get('root'):
             q = step('qemu', shlex.split(a.qemu) + [str(work / elf)])
             report['checks']['qemu-vs-host'] = 'identical' if q.returncode == 0 and q.stdout == reference.stdout else 'different'
             if qemu_reference:
@@ -253,7 +278,7 @@ def run_single_opt(a, h, compilers, ounce, work, opt, upstream_root=None):
         elif qemu_reference:
             raise RuntimeError('this harness is compared with qemu-user output; pass --qemu')
         for engine in a.engines:
-            r = step(engine, [str(ounce), 'run-elf', str(work / elf), f'--cpu={engine}', f'--max-insns={a.budget}', '--trace-syscalls'])
+            r = step(engine, [str(ounce), 'run-elf', str(work / elf), f'--cpu={engine}', f'--max-insns={a.budget}', '--trace-syscalls', *run_args])
             report['checks'][engine] = execution_verdict(expected, r.stdout, r.returncode,
                                                          r.stderr.decode('utf-8', 'replace'), engine)
         if a.diverge:
