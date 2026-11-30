@@ -17,7 +17,6 @@ pub(super) enum SyncFault {
 const FRAME_SIZE: u64 = 4688;
 const MC: u64 = 128 + 176;
 const FP: u64 = MC + 288;
-const TRAMPOLINE: u64 = super::elf::MMAP_BASE - super::elf::PAGE;
 
 impl Process {
     pub(super) fn sys_sigaltstack(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
@@ -219,10 +218,10 @@ impl Process {
         {
             return SyncFault::NotDelivered;
         }
-        if !mmu.is_mapped(TRAMPOLINE) {
-            mmu.map_range(TRAMPOLINE, 4096, Permission::READ_WRITE_EXECUTE);
-            mmu.write_u32(TRAMPOLINE, 0xd2801168).unwrap(); // mov x8, #139
-            mmu.write_u32(TRAMPOLINE + 4, 0xd4000001).unwrap(); // svc #0
+        if !mmu.is_mapped(self.layout.trampoline) {
+            mmu.map_range(self.layout.trampoline, 4096, Permission::READ_WRITE_EXECUTE);
+            mmu.write_u32(self.layout.trampoline, 0xd2801168).unwrap(); // mov x8, #139
+            mmu.write_u32(self.layout.trampoline + 4, 0xd4000001).unwrap(); // svc #0
         }
         self.signal_mask |= u64::from_le_bytes(action[24..32].try_into().unwrap());
         if flags & 0x40000000 == 0 {
@@ -244,7 +243,7 @@ impl Process {
         cpu.regs.x[30] = if flags & 0x04000000 != 0 {
             u64::from_le_bytes(action[16..24].try_into().unwrap())
         } else {
-            TRAMPOLINE
+            self.layout.trampoline
         };
         SyncFault::Delivered
     }

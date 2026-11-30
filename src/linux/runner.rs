@@ -1,6 +1,7 @@
 //! Run loop: ELF load, engine selection, SVC dispatch and failure diagnosis.
 
 use super::elf::{self, ElfError};
+use super::layout::Layout;
 use super::signals::SyncFault;
 use super::syscalls::{Outcome, Output, Process};
 use crate::cpu::tier2_jit::BlockExit;
@@ -298,7 +299,8 @@ fn run_traced(
     mut recorder: Option<&mut crate::trace_summary::Recorder>,
 ) -> Report {
     let mut mmu = Memory::new();
-    let mut image = match elf::load(elf_bytes, &mut mmu) {
+    let layout = Layout::emulated();
+    let mut image = match elf::load(elf_bytes, &mut mmu, &layout) {
         Ok(i) => i,
         Err(e @ (ElfError::NotElf | ElfError::Unsupported(_) | ElfError::Malformed(_))) => {
             return fail(
@@ -329,7 +331,7 @@ fn run_traced(
                 ));
             }
         };
-        match elf::load_at(&bytes, &mut mmu, elf::INTERP_BASE) {
+        match elf::load_at(&bytes, &mut mmu, layout.interp_base, &layout) {
             Ok(ld) => {
                 image.at_base = ld.base;
                 start = ld.entry;
@@ -338,7 +340,7 @@ fn run_traced(
         }
     }
     let execfn = argv.first().map(String::as_str).unwrap_or("a.out");
-    let (sp, auxv_bytes) = match elf::build_stack_with_auxv(&mut mmu, &image, argv, &[], execfn) {
+    let (sp, auxv_bytes) = match elf::build_stack_with_auxv(&mut mmu, &layout, &image, argv, &[], execfn) {
         Ok(res) => res,
         Err(e) => {
             return fail(
