@@ -51,6 +51,6 @@ Not established at all: running arbitrary ARM64 or Linux applications, and autom
 | Differential harnesses for floating-point, vector, QC and saturating instructions (hardware reference) | bounded-verified on the listed inputs |
 | Additional library harnesses | see individual harness results; merging alone establishes no correctness claim |
 | Instruction-level checking against hardware in general | research-only |
-| Anything reproduced by an outside party | none yet; this is what [REPRODUCE.md](REPRODUCE.md) and the tracking issue ask for |
+| Anything reproduced by an outside party | one self-reported outside pass recorded ([#191](https://github.com/hffgzktbcc-blip/ounce-core/issues/191)); awaiting an independent rerun, which [REPRODUCE.md](REPRODUCE.md) and the tracking issue ask for |
 
-No outside reproduction is recorded here.
+One self-reported outside pass recorded ([#191](https://github.com/hffgzktbcc-blip/ounce-core/issues/191)); awaiting an independent rerun.
