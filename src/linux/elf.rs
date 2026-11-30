@@ -1,18 +1,10 @@
 //! ELF64 little-endian AArch64 `ET_EXEC` loader and initial process stack.
 
+use super::layout::Layout;
 use crate::mmu::{Memory, Permission};
 use std::collections::BTreeMap;
 
 pub const PAGE: u64 = 4096;
-/// Top of the user stack (exclusive). Stack grows down from here.
-pub const STACK_TOP: u64 = 0x0000_7fff_0000_0000;
-pub const STACK_SIZE: u64 = 2 * 1024 * 1024;
-/// Anonymous `mmap` allocations are carved upward from here; ELF segments must end below it.
-pub const MMAP_BASE: u64 = 0x0000_4000_0000_0000;
-/// Where a position-independent main program (ET_DYN) is placed.
-pub const PIE_BASE: u64 = 0x0000_0055_5555_0000;
-/// Where its program interpreter (`PT_INTERP`, e.g. `ld-musl-aarch64.so.1`) is placed: below the mmap area.
-pub const INTERP_BASE: u64 = 0x0000_3f00_0000_0000;
 const MAX_LOAD_BYTES: u64 = 1 << 30;
 
 const EM_AARCH64: u16 = 183;
@@ -52,6 +44,8 @@ pub const HWCAP_CRC32: u64 = 1 << 7;
 pub const HWCAP_ATOMICS: u64 = 1 << 8;
 pub const HWCAP_FPHP: u64 = 1 << 9;
 pub const HWCAP_ASIMDHP: u64 = 1 << 10;
+/// EL0 reads of `MIDR_EL1`, `MPIDR_EL1`, `REVIDR_EL1` and the ID_AA64* space are emulated.
+pub const HWCAP_CPUID: u64 = 1 << 11;
 pub const HWCAP_ASIMDRDM: u64 = 1 << 12;
 pub const HWCAP_FCMA: u64 = 1 << 14;
 pub const HWCAP_SHA3: u64 = 1 << 17;
@@ -68,6 +62,7 @@ pub const HWCAP_VALUE: u64 = HWCAP_FP
     | HWCAP_ATOMICS
     | HWCAP_FPHP
     | HWCAP_ASIMDHP
+    | HWCAP_CPUID
     | HWCAP_ASIMDRDM
     | HWCAP_FCMA
     | HWCAP_SHA3
@@ -284,12 +279,12 @@ pub fn align_up(v: u64) -> u64 {
 ///
 /// Mapping limit: the memory model has no per-page permission change, so segment pages are mapped RW,
 /// or RWX when any segment touching the page is executable. Read-only data is not write-protected.
-pub fn load(bytes: &[u8], mmu: &mut Memory) -> Result<Image, ElfError> {
-    load_at(bytes, mmu, PIE_BASE)
+pub fn load(bytes: &[u8], mmu: &mut Memory, layout: &Layout) -> Result<Image, ElfError> {
+    load_at(bytes, mmu, layout.pie_base, layout)
 }
 
 /// `load`, with an ET_DYN image placed at `dyn_base` (ET_EXEC images keep their own addresses).
-pub fn load_at(bytes: &[u8], mmu: &mut Memory, dyn_base: u64) -> Result<Image, ElfError> {
+pub fn load_at(bytes: &[u8], mmu: &mut Memory, dyn_base: u64, layout: &Layout) -> Result<Image, ElfError> {
     if bytes.len() < 64 || &bytes[0..4] != b"\x7fELF" {
         return Err(ElfError::NotElf);
     }
@@ -375,9 +370,10 @@ pub fn load_at(bytes: &[u8], mmu: &mut Memory, dyn_base: u64) -> Result<Image, E
                 if memsz == 0 {
                     continue;
                 }
-                if vaddr < PAGE || end > MMAP_BASE {
+                if vaddr < PAGE || end > layout.mmap_base {
                     return Err(ElfError::Unsupported(format!(
-                        "segment {vaddr:#x}..{end:#x} outside the loadable window {PAGE:#x}..{MMAP_BASE:#x}"
+                        "segment {vaddr:#x}..{end:#x} outside the loadable window {PAGE:#x}..{:#x}",
+                        layout.mmap_base
                     )));
                 }
                 segs.push(Seg {
@@ -476,24 +472,30 @@ pub fn load_at(bytes: &[u8], mmu: &mut Memory, dyn_base: u64) -> Result<Image, E
 #[allow(dead_code)]
 pub fn build_stack(
     mmu: &mut Memory,
+    layout: &Layout,
     image: &Image,
     argv: &[String],
     envp: &[String],
     execfn: &str,
 ) -> Result<u64, ElfError> {
-    build_stack_with_auxv(mmu, image, argv, envp, execfn).map(|(sp, _)| sp)
+    build_stack_with_auxv(mmu, layout, image, argv, envp, execfn).map(|(sp, _)| sp)
 }
 
 /// Maps the stack and builds argc/argv/envp/auxv. Returns the initial `sp` and serialized `auxv` bytes.
 pub fn build_stack_with_auxv(
     mmu: &mut Memory,
+    layout: &Layout,
     image: &Image,
     argv: &[String],
     envp: &[String],
     execfn: &str,
 ) -> Result<(u64, Vec<u8>), ElfError> {
-    mmu.map_range(STACK_TOP - STACK_SIZE, STACK_SIZE as usize, Permission::READ_WRITE);
-    let mut sp = STACK_TOP - 16;
+    mmu.map_range(
+        layout.stack_bottom(),
+        layout.stack_size as usize,
+        Permission::READ_WRITE,
+    );
+    let mut sp = layout.stack_top - 16;
     let push_bytes = |mmu: &mut Memory, sp: &mut u64, data: &[u8]| -> Result<u64, ElfError> {
         *sp -= data.len() as u64;
         mmu.write_bytes(*sp, data)
@@ -501,7 +503,7 @@ pub fn build_stack_with_auxv(
         Ok(*sp)
     };
     let strings_size: usize = argv.iter().chain(envp).map(|s| s.len() + 1).sum::<usize>() + execfn.len() + 1 + 64;
-    if strings_size > (STACK_SIZE / 2) as usize {
+    if strings_size > (layout.stack_size / 2) as usize {
         return Err(ElfError::Unsupported("argv/envp too large for the 2 MiB stack".into()));
     }
     let execfn_p = push_bytes(mmu, &mut sp, &[execfn.as_bytes(), b"\0"].concat())?;

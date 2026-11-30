@@ -5,6 +5,7 @@
 //! `docs/verify/linux-elf/README.md` for the supported surface and honest limits.
 
 pub mod elf;
+pub mod layout;
 pub mod runner;
 mod signals;
 pub mod syscalls;
