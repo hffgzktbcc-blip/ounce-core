@@ -2,6 +2,10 @@
 
 Notable changes to ounce-core. Evidence for each release lives under `docs/releases/`.
 
+## Unreleased
+
+- Added: `run-elf` answers `set_robust_list` (returns 0; EINVAL unless the size is 24) and `rseq` (returns ENOSYS, as on a kernel without restartable sequences), so libc startup no longer stops there with process status 70. The robust list is not walked at thread exit and no rseq registration is kept; see LIMITS.md (#641).
+
 ## 0.13.0 — 2026-12-01 (released)
 
 - Changed: `run-elf --root` holds at most 1 GiB of host files in memory at once. Each `openat` of a host file reads it in full, so before, opening one large file again and again grew host memory without bound. An open that would pass the limit fails with `ENOMEM`; closing a file's last descriptor gives its bytes back. The 256 MiB per-file limit (`EFBIG`) now also applies to the program interpreter read from `--root`, before it is read (#694).

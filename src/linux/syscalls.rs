@@ -897,6 +897,19 @@ impl Process {
                 }
             }
             SYS_SET_TID_ADDRESS => PID as i64,
+            // set_robust_list(head, len): Linux accepts any head and checks only that len is the size of
+            // `struct robust_list_head` (24 on AArch64). The list is not walked when a thread exits, so a
+            // robust mutex held by a dying thread is not marked FUTEX_OWNER_DIED.
+            99 => {
+                if a[1] == 24 {
+                    0
+                } else {
+                    -EINVAL
+                }
+            }
+            // rseq: answered ENOSYS, as by a kernel built without CONFIG_RSEQ. glibc and musl then run without
+            // restartable sequences; no registration is kept and no cpu_id is ever written.
+            293 => -ENOSYS,
             SYS_RT_SIGACTION => {
                 if a[0] == 0 || a[0] > 64 || matches!(a[0], 9 | 19) || a[3] != 8 {
                     -EINVAL

@@ -2818,3 +2818,32 @@ fn syscall_pointers_near_the_address_space_end_fail_cleanly() {
         Outcome::Return(-EINVAL)
     );
 }
+
+/// libc startup calls `set_robust_list` (99) and glibc 2.35+ calls `rseq` (293). Both stopped `run-elf` as an
+/// unimplemented syscall (exit 70). Now `set_robust_list` succeeds (EINVAL for a wrong size, as on Linux) and
+/// `rseq` returns ENOSYS, as a kernel without CONFIG_RSEQ does, so libc carries on without it.
+#[test]
+fn set_robust_list_and_rseq_return_and_the_guest_continues() {
+    use super::syscalls::{EINVAL, ENOSYS, Outcome, Process};
+    use crate::mmu::Memory;
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    assert_eq!(
+        proc.dispatch(99, [0x2000, 24, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(99, [0x2000, 16, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(293, [0x3000, 32, 0, 0x5305_3053, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOSYS)
+    );
+    // the process keeps running: a later syscall still answers
+    assert_eq!(
+        proc.dispatch(99, [0, 24, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+}
