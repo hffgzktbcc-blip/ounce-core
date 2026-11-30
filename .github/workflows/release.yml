@@ -343,8 +343,10 @@ jobs:
           PY
 
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-user-static
+          # Register arm64 execution on this amd64 runner so the pre-push
+          # hello.elf smoke can use docker run --platform linux/arm64.
+          # qemu-user-static is not in the runner apt sources.
+          docker run --privileged --rm tonistiigi/binfmt:qemu-v9.2.2@sha256:1b804311fe87047a4c96d38b4b3ef6f62fca8cd125265917a9e3dc3c996c39e6 --install arm64
           docker buildx create --name ounce-ghcr --driver docker-container --use
           docker buildx inspect --bootstrap
           tags=(--tag "$IMAGE:latest")
