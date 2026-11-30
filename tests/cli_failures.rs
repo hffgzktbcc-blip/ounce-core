@@ -351,6 +351,7 @@ fn help_and_info_describe_the_actual_execution_model() {
     for gone in ["run-nro", ".nro", "Joy-Con", "--present", "--sdmc", "demo game"] {
         assert!(!help.contains(gone), "{gone}: {help}");
     }
+    assert!(help.contains("fuzz-replay"), "short help omits fuzz-replay:\n{help}");
 
     let info = Command::new(env!("CARGO_BIN_EXE_ounce-core"))
         .arg("info")

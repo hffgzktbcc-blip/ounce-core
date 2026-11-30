@@ -1,6 +1,6 @@
 # Real crates' test suites under `run-elf`
 
-**Three popular pure-Rust crates' own unit and integration tests pass under `ounce-core run-elf`, with the same per-test results as a native run.** An agent cross-compiled each crate's tests as static AArch64 Linux (musl) executables with `cargo test --no-run`, ran every test binary under `run-elf` on Tier-4, and compared each test's `ok`/`FAILED`/`ignored` line with the same tests built for the x86-64 host and run natively. Run on 29 Nov 2026; nothing was changed in Ounce-Core or in the crates to make them pass.
+**Five popular pure-Rust crates' own unit and integration tests pass under `ounce-core run-elf`, with the same per-test results as a native run: memchr, regex-syntax, bytes, smallvec and miniz_oxide.** An agent cross-compiled each crate's tests as static AArch64 Linux (musl) executables with `cargo test --no-run`, ran every test binary under `run-elf` on Tier-4, and compared each test's `ok`/`FAILED`/`ignored` line with the same tests built for the x86-64 host and run natively. Run on 29 Nov 2026; nothing was changed in Ounce-Core or in the crates to make them pass.
 
 | Crate | Version | Test binaries | Tests passed under `run-elf` | Native | Differences |
 |---|---|---|---|---|---|
@@ -10,9 +10,9 @@
 
 Two more crates were run the same way and also match: [smallvec](https://crates.io/crates/smallvec) 1.16.6 (63/63) and [miniz_oxide](https://crates.io/crates/miniz_oxide) 0.9.1 (29/29). No test failed or was ignored on either side, no test was missing except memchr's architecture-specific ones (explained below), and no run hit an unsupported system call or instruction.
 
-## Why these three
+## Why these five
 
-All three are pure Rust and among the most-downloaded crates on crates.io; much of the ecosystem depends on them directly or through `regex`, `tokio` and `hyper`. Their test suites need no network and no files outside the binary, and none needs a C compiler for its dev-dependencies. Each exercises a different part of the emulator:
+All five are pure Rust. Their test suites need no network and no files outside the binary, and none needs a C compiler for its dev-dependencies. memchr, regex-syntax and bytes are among the most-downloaded crates on crates.io; much of the ecosystem depends on them directly or through `regex`, `tokio` and `hyper`. Each of those three exercises a different part of the emulator:
 
 - **memchr** has hand-written AArch64 NEON search routines (`arch::aarch64::neon`) and builds its tests with `opt-level = 3`, so they run optimised SIMD code rather than debug code. Its `quickcheck` property tests drive them with thousands of random inputs.
 - **regex-syntax** is a large, branchy parser with big Unicode tables and heavy allocation. Its single test binary runs about 11.5 billion guest instructions.

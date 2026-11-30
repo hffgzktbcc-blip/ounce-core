@@ -174,6 +174,10 @@ pub(crate) fn print_usage() {
         s.green, s.reset
     );
     println!(
+        "    {}fuzz-replay{} <trace|->   Replay a single-instruction trace",
+        s.green, s.reset
+    );
+    println!(
         "    {}info{}                    Show target architecture and engine status (also --version)",
         s.green, s.reset
     );
