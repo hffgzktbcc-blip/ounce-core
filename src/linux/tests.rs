@@ -246,7 +246,7 @@ fn exclusive_monitor_tracks_address_and_size_on_every_tier() {
 #[test]
 fn el0_system_register_access_is_explicitly_diagnosed_on_every_tier() {
     for (word, register, access) in [
-        (0xd538_0000, "S3_0_C0_C0_0", "MRS"), // MIDR_EL1; HWCAP_CPUID is not advertised.
+        (0xd538_0100, "S3_0_C0_C1_0", "MRS"), // ID_PFR0_EL1; Linux does not emulate CRm=1.
         (0xd518_1000, "S3_0_C1_C0_0", "MSR"), // SCTLR_EL1 is privileged.
     ] {
         let elf = tiny_elf(&[word]);
@@ -260,6 +260,36 @@ fn el0_system_register_access_is_explicitly_diagnosed_on_every_tier() {
             assert!(diagnosis.contains(access), "{diagnosis}");
         }
     }
+}
+
+#[test]
+fn id_registers_read_stable_values_on_every_tier() {
+    use crate::cpu::interpreter::{LINUX_ID_AA64ISAR0, LINUX_ID_AA64ISAR1, LINUX_ID_AA64PFR0, LINUX_MIDR, LINUX_MPIDR};
+    // MRS x0, <reg>; LSR x0, x0, #shift; exit(x0). Exit status keeps the low 8 bits.
+    for (name, mrs, shift, value) in [
+        ("MIDR_EL1", 0xd538_0000, 16, LINUX_MIDR),
+        ("MPIDR_EL1", 0xd538_00a0, 24, LINUX_MPIDR),
+        ("REVIDR_EL1", 0xd538_00c0, 0, 0),
+        ("ID_AA64PFR0_EL1", 0xd538_0400, 0, LINUX_ID_AA64PFR0),
+        ("ID_AA64ISAR0_EL1", 0xd538_0600, 20, LINUX_ID_AA64ISAR0),
+        ("ID_AA64ISAR1_EL1", 0xd538_0620, 16, LINUX_ID_AA64ISAR1),
+        ("ID_AA64MMFR0_EL1", 0xd538_0700, 0, 0),
+    ] {
+        let lsr = 0xd340_fc00 | (shift << 16); // UBFM x0, x0, #shift, #63
+        let elf = tiny_elf(&[mrs, lsr, 0xd280_0ba8, 0xd400_0001]);
+        let want = ((value >> shift) & 0xff) as i32;
+        for tier in TIERS {
+            let (r, _) = go(&elf, &["cpuid"], tier);
+            let Stop::Exited(code) = r.stop else {
+                panic!("{name} on {tier:?}: {r:?}")
+            };
+            assert_eq!(code & 0xff, want, "{name} on {tier:?}");
+        }
+    }
+    assert_eq!(LINUX_MIDR, 0x000f_0000);
+    assert_eq!(LINUX_ID_AA64ISAR0, 0x111_1021_2120);
+    assert_eq!(LINUX_ID_AA64ISAR1, 0x0010_1000_0001_0000);
+    assert_eq!(LINUX_ID_AA64PFR0, 0x0011_0011);
 }
 
 #[test]
@@ -1118,8 +1148,8 @@ fn newfstatat_by_path_finds_nothing_but_fstat_of_a_descriptor_is_still_unimpleme
 fn hardware_fast_path_instructions_execute_across_all_tiers() {
     assert_eq!(
         crate::linux::elf::HWCAP_VALUE,
-        0x2e57fb,
-        "AT_HWCAP must expose verified bits: FP | ASIMD | AES | PMULL | SHA1 | SHA2 | CRC32 | ATOMICS | FPHP | ASIMDHP | ASIMDRDM | FCMA | SHA3 | SM3 | SM4 | SHA512"
+        0x2e5ffb,
+        "AT_HWCAP must expose verified bits: FP | ASIMD | AES | PMULL | SHA1 | SHA2 | CRC32 | ATOMICS | FPHP | ASIMDHP | CPUID | ASIMDRDM | FCMA | SHA3 | SM3 | SM4 | SHA512"
     );
     assert_eq!(
         crate::linux::elf::HWCAP2_VALUE,

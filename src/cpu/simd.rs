@@ -1383,6 +1383,7 @@ fn fp_three_same_soft(op: SimdFpOp3, d: u128, n: u128, m: u128, double: bool, q:
         SimdFpOp3::Fmlal | SimdFpOp3::Fmlsl | SimdFpOp3::Fmlal2 | SimdFpOp3::Fmlsl2
     ) {
         let env = Env::from_fpcr(fpcr);
+        let env16 = Env::from_fpcr_f16(fpcr);
         let part2 = matches!(op, SimdFpOp3::Fmlal2 | SimdFpOp3::Fmlsl2);
         let sub = matches!(op, SimdFpOp3::Fmlsl | SimdFpOp3::Fmlsl2);
         let count = lanes(32, q);
@@ -1390,8 +1391,11 @@ fn fp_three_same_soft(op: SimdFpOp3, d: u128, n: u128, m: u128, double: bool, q:
         let mut out = 0u128;
         for i in 0..count {
             let elem = base + i;
-            let a_s = softfp::widen_f16_preserve_snan(env, lane(n, 16, elem));
-            let b_s = softfp::widen_f16_preserve_snan(env, lane(m, 16, elem));
+            // FPCR.FZ16 flushes half-precision denormal inputs (no IDC); FPCR.FZ governs the F32 accumulate
+            let a_h = softfp::flush_input(F16, env16, lane(n, 16, elem));
+            let b_h = softfp::flush_input(F16, env16, lane(m, 16, elem));
+            let a_s = softfp::widen_f16_preserve_snan(env, a_h);
+            let b_s = softfp::widen_f16_preserve_snan(env, b_h);
             let a_s = if sub { F32.neg(a_s) } else { a_s };
             let acc = lane(d, 32, i);
             set_lane(&mut out, 32, i, softfp::fma(F32, env, a_s, b_s, acc));
@@ -2179,6 +2183,34 @@ pub fn permute(op: SimdPermuteOp, n: u128, m: u128, esize: u32, q: bool) -> u128
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #736: FMLAL/FMLSL(2) flush FP16 denormal inputs under FPCR.FZ16. Expected values are the Apple M3 traces.
+    #[test]
+    fn fhm_flushes_f16_denormals_under_fz16() {
+        // 0x6ea4cc90 fmlsl2 v16.4s, v4.4h, v4.4h at FPCR 0x00080000
+        let r = fp_three_same_fpcr(
+            SimdFpOp3::Fmlsl2,
+            0x49314b9f31cdf333316b17b830af3351,
+            0x03ff3800800138007800fd0038003800,
+            0x03ff3800800138007800fd0038003800,
+            false,
+            true,
+            0x0008_0000,
+        );
+        assert_eq!(r, 0x49314b9fbe800000316b17b8be800000);
+        // 0x2fbb8bf4 fmlal2 v20.2s, v31.2h, v11.h[7] at FPCR 0x03c80000
+        let r = fp_by_element_fpcr(
+            SimdFpElementOp::Fmlal2,
+            0x0000000000000000b5b118f6c2c5468b,
+            0x7fff0004800000020004000080008000,
+            0x0101010380017f018000000000000000,
+            7,
+            32,
+            false,
+            0x03c8_0000,
+        );
+        assert_eq!(r, 0x0000000000000000b5b118f6c2c5468b);
+    }
 
     #[test]
     fn round_and_estimate_flags() {
