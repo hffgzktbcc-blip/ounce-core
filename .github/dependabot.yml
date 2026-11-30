@@ -1,5 +1,0 @@
-# Dependabot version updates are off (owner decision, 30 Nov 2026).
-# Maintainers update Cargo and GitHub Actions dependencies by hand.
-# Dependabot security alerts stay on; they are a repository setting, not this file.
-version: 2
-updates: []
