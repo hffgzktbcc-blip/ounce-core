@@ -107,7 +107,7 @@ jobs:
         run: python scripts/collect_native_notices.py --binary target/${{ matrix.target }}/release/${{ matrix.binary_name }} --output work/native-notices
 
       - name: Package reviewed publication archives
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_ghcr == 'true' && github.ref == 'refs/heads/main')
         shell: bash
         run: |
           native_args=()
@@ -115,7 +115,7 @@ jobs:
           python scripts/package_release.py --binary target/${{ matrix.target }}/release/${{ matrix.binary_name }} --output ${{ matrix.archive_name }} --require-reviewed --toolchain-notices work/toolchain-notices "${native_args[@]}"
 
       - name: Package on-runner qualification archives
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && (github.event.inputs.publish_ghcr != 'true' || github.ref != 'refs/heads/main')
         shell: bash
         run: |
           native_args=()
@@ -140,6 +140,7 @@ jobs:
           RELEASE_TARGET: ${{ matrix.target }}
           RELEASE_BINARY: target/${{ matrix.target }}/release/${{ matrix.binary_name }}
           RELEASE_ARCHIVE: ${{ matrix.archive_name }}
+          PUBLISH_GHCR: ${{ github.event.inputs.publish_ghcr }}
         run: |
           python - <<'PY_QUALIFY'
           import hashlib, json, os, pathlib, sys, tarfile, tomllib, zipfile
@@ -174,7 +175,12 @@ jobs:
                     'native_notice_files_verified': len(native_expected),
                     'review_status': review['status'],
                     'publication_review_satisfied': bool(review['status'] == 'REVIEWED' and review.get('reviewer') and review.get('decision_evidence') and not review.get('open_items')),
-                    'runtime_binaries_uploaded_by_dispatch': False}
+                    'runtime_binaries_uploaded_by_dispatch': (
+                        os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch'
+                        and os.environ.get('PUBLISH_GHCR') == 'true'
+                        and os.environ.get('GITHUB_REF') == 'refs/heads/main'
+                        and os.environ['RELEASE_TARGET'] in (
+                            'x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu'))}
           pathlib.Path('work/qualification.json').write_text(json.dumps(report, indent=2) + '\n')
           print(json.dumps(report))
           PY_QUALIFY
@@ -192,7 +198,7 @@ jobs:
           if-no-files-found: error
 
       - name: Attest release archive provenance
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_ghcr == 'true' && github.ref == 'refs/heads/main' && (matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-unknown-linux-gnu'))
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: "${{ matrix.archive_name }}"
@@ -207,11 +213,12 @@ jobs:
             ounce-core-${{ matrix.target }}.spdx.json
           if-no-files-found: error
 
-      # Needed only when a dry-run is asked to push the GHCR image. Tag pushes
-      # already upload these archives above. Other dispatch runs stay
-      # qualification-evidence only.
+      # Needed only when a dry-run on main is asked to push the GHCR image.
+      # Tag pushes already upload these archives above. Other dispatch runs
+      # stay qualification-evidence only, including publish_ghcr on a
+      # non-main branch, so they cannot overwrite :latest.
       - name: Upload Linux archives for a requested GHCR publish
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_ghcr == 'true' && (matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-unknown-linux-gnu')
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_ghcr == 'true' && github.ref == 'refs/heads/main' && (matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-unknown-linux-gnu')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.target }}
@@ -271,12 +278,13 @@ jobs:
   # Slim GHCR image from the Linux release archives already built above.
   # continue-on-error: a failed push must not fail the GitHub Release.
   # A plain workflow_dispatch dry-run still skips this job. Set the
-  # publish_ghcr input to also push :latest from the Linux archives.
+  # publish_ghcr input on main to also push :latest from the reviewed,
+  # attested Linux archives. Other branches cannot overwrite :latest.
   # always() is required so a skipped publish job (dispatch) does not
   # skip this one; the tag-push path still requires publish to succeed.
   publish-ghcr:
     name: Publish GHCR image
-    if: always() && github.repository == 'hffgzktbcc-blip/ounce-core' && needs.build-release.result == 'success' && ((github.event_name == 'push' && needs.publish.result == 'success') || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_ghcr == 'true'))
+    if: always() && github.repository == 'hffgzktbcc-blip/ounce-core' && needs.build-release.result == 'success' && ((github.event_name == 'push' && needs.publish.result == 'success') || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_ghcr == 'true' && github.ref == 'refs/heads/main'))
     needs: [build-release, publish]
     runs-on: ubuntu-latest
     continue-on-error: true
