@@ -69,6 +69,10 @@ from retired instructions in deterministic mode. Process and thread CPU-time clo
 the same deterministic instruction-time model. See [the exact clock and system-register
 contract](LIMITS.md#known-gaps-in-what-the-linux-elf-runner-and-cpu-models-execute).
 
+Some keys are always `null` or `0` on `run-elf` (`sm_service`, `cmif_cmd_id`, `break_result`,
+`framebuffer_hash`, `audio_hash`, `frames_presented`, `audio_frames_mixed`). They are kept so the
+published `ounce.run.v1` key set stays stable for tools that read it.
+
 Field list, stop kinds, and the limits of this report:
 [OUNCE_RUN_V1_SCHEMA.md](OUNCE_RUN_V1_SCHEMA.md).
 
