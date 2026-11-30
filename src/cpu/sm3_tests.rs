@@ -47,6 +47,7 @@ fn encode(op: Sm3Op, rd: u32, rn: u32, rm: u32, ra: u32) -> u32 {
         Sm3Op::Tt2b(i) => 0xce40_8c00 | regs | (u32::from(i) << 12),
         Sm3Op::Partw1 => 0xce60_c000 | regs,
         Sm3Op::Partw2 => 0xce60_c400 | regs,
+        Sm3Op::Sm4e | Sm3Op::Sm4ekey => unreachable!("SM4 is in sm4_tests.rs"),
     }
 }
 
@@ -76,11 +77,18 @@ fn sm3_decode() {
     ] {
         assert_eq!(encode(op, rd, rn, rm, ra), raw, "{op:?}");
     }
-    // SM4 and the unallocated neighbours stay unimplemented.
+    // SM4 decodes as SM4 (see `sm4_tests.rs`), not as an SM3 form; the unallocated neighbours stay unimplemented.
+    for raw in [0xcec08420u32, 0xce62c820] {
+        assert!(matches!(
+            decoder::decode(raw),
+            Instruction::Sm3 {
+                op: Sm3Op::Sm4e | Sm3Op::Sm4ekey,
+                ..
+            }
+        ));
+    }
     for raw in [
-        0xcec08420u32, // sm4e v0.4s, v1.4s
-        0xce62c820,    // sm4ekey v0.4s, v1.4s, v2.4s
-        0xce60cc00,    // unallocated (opcode 0b11 of the SM3PARTW group)
+        0xce60cc00u32, // unallocated (opcode 0b11 of the SM3PARTW group)
         0xce40c000,    // SM3TT with bit 14 set
     ] {
         assert!(
