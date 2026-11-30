@@ -88,7 +88,7 @@ The job fails if the engines disagree, a run does not finish, or Tier-4 falls ba
 - **Runs:** static, PIE, and dynamically linked musl Linux ARM64 ELFs (`run-elf`, with `--root` for dynamic programs).
 - **Engines:** Interpreter, Tier-3 (a decoded-instruction block cache; the name is historical), and Tier-4 (Cranelift JIT, `--features native-jit`).
 - **Checked workloads:** real C libraries and VMs (Lua, SQLite, libpng, LZ4, and others) plus paper-check programs. Counts and references live in the [evidence table](docs/DETAILS.md#where-each-headline-number-comes-from). Caveats live in [LIMITS](docs/LIMITS.md).
-- **Not yet:** SVE, SME or MTE; true parallel threads; arbitrary Linux applications; automatic root-cause finding. One self-reported outside pass recorded ([#191](https://github.com/hffgzktbcc-blip/ounce-core/issues/191)); awaiting an independent rerun ([how to rerun a result](docs/REPRODUCE.md)).
+- **Not yet:** SVE, SME or MTE; true parallel threads; arbitrary Linux applications; automatic root-cause finding. No outside reproduction is recorded yet ([how to rerun a result](docs/REPRODUCE.md)).
 
 What is in flight lives in [STATUS.md](STATUS.md), not here.
 
