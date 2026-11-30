@@ -1,6 +1,6 @@
 # Status (live)
 
-Last updated: 30 Nov 2026, 08:45 SAST (Africa/Johannesburg).
+Last updated: 30 Nov 2026, 08:33 SAST (Africa/Johannesburg).
 `main` at that time: [`67ca7d0d`](https://github.com/hffgzktbcc-blip/ounce-core/commit/67ca7d0d5dbb952e8a5ff50fcb298861a11de4ac) (`docs: revert #713 (#191 tested the removed path)`, #720).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Agents work through **Next up** with the operating loop in [AGENTS.md](AGENTS.md).
@@ -107,7 +107,7 @@ All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs.
 - 08:28 — [#718](https://github.com/hffgzktbcc-blip/ounce-core/pull/718) Oakley's speed patches: multiply hash for page/PC maps; no clock reads in every `run_slice`
 - 08:28 — dispatched at `2ff26c1f`: [CI run 46366574861](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/46366574861), [Differential run 46366577235](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/46366577235)
 - 08:32 — [#720](https://github.com/hffgzktbcc-blip/ounce-core/pull/720) reverts #713 (owner decision: #191 tested the removed path, so README and LIMITS keep "no outside reproduction"); #713 commented
-- Claude stopped at 08:45: the post-release dependency updates (Next up 1) wait for the release.
+- Claude stopped at 08:33: the post-release dependency updates (Next up 1) wait for the release.
 
 ## Decisions waiting on the owner
 
