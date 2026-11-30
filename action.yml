@@ -113,9 +113,49 @@ runs:
           Linux-X64)   archive='ounce-core-linux-x86_64.tar.gz' ;;
           Linux-ARM64) archive='ounce-core-linux-arm64.tar.gz' ;;
           macOS-ARM64) archive='ounce-core-macos-arm64.tar.gz' ;;
-          Linux-*|macOS-*) archive='' ;;  # no prebuilt binary: build from source
-          *) echo "::error title=Unsupported runner::Ounce-Core ARM64 Check supports Linux and macOS runners, not $RUNNER_OS."; exit 1 ;;
+          Windows-X64) archive='ounce-core-windows-x86_64.zip' ;;
+          Linux-*|macOS-*|Windows-*) archive='' ;;  # no prebuilt binary: build from source
+          *) echo "::error title=Unsupported runner::Ounce-Core ARM64 Check supports Linux, macOS and Windows runners, not $RUNNER_OS-$RUNNER_ARCH."; exit 1 ;;
         esac
+
+        # Bash on a Windows runner sees Unix paths; the Windows Python that runs the check step does not.
+        if command -v cygpath >/dev/null 2>&1; then
+          dest="$(cygpath -u "$RUNNER_TEMP")/ounce-core-install"
+        fi
+
+        sha256_file() {
+          if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk 'NR==1 {print $1}'; return; fi
+          if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk 'NR==1 {print $1}'; return; fi
+          win=$1
+          if command -v cygpath >/dev/null 2>&1; then win=$(cygpath -m "$1"); fi
+          powershell.exe -NoProfile -Command "(Get-FileHash -Algorithm SHA256 -LiteralPath '$win').Hash.ToLowerInvariant()" | tr -d '\r'
+        }
+
+        installed_bin() {
+          if [ -f "$dest/bin/ounce-core.exe" ]; then printf '%s\n' "$dest/bin/ounce-core.exe"
+          elif [ -f "$dest/bin/ounce-core" ]; then printf '%s\n' "$dest/bin/ounce-core"
+          fi
+        }
+
+        extract_member() {  # extract_member <archive> <member> <directory>
+          case "$1" in
+            *.zip)
+              if command -v unzip >/dev/null 2>&1; then unzip -qo "$1" "$2" -d "$3"; return; fi
+              py=''
+              if command -v python3 >/dev/null 2>&1; then py=python3
+              elif command -v python >/dev/null 2>&1; then py=python
+              fi
+              if [ -n "$py" ]; then
+                arch=$1 out=$3
+                if command -v cygpath >/dev/null 2>&1; then arch=$(cygpath -m "$1"); out=$(cygpath -m "$3"); fi
+                "$py" -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extract(sys.argv[2], sys.argv[3])' "$arch" "$2" "$out"
+                return
+              fi
+              tar -xf "$1" -C "$3" "$2"
+              ;;
+            *) tar -xzf "$1" -C "$3" "$2" ;;
+          esac
+        }
 
         source_install() {  # source_install <cargo install source args...>
           command -v cargo >/dev/null || { echo '::error title=No Rust toolchain::Building Ounce-Core from source needs cargo on the runner.'; exit 1; }
@@ -139,16 +179,20 @@ runs:
         fi
 
         # A second use of this action in the same job reuses the binary the first one installed.
-        if [ -x "$dest/bin/ounce-core" ] && [ "$(cat "$dest/version" 2>/dev/null || true)" = "$version" ]; then
-          echo "Ounce-Core $version is already installed at $dest/bin/ounce-core"
-          echo "binary-path=$dest/bin/ounce-core" >> "$GITHUB_OUTPUT"
+        existing=$(installed_bin || true)
+        if [ -n "$existing" ] && [ "$(cat "$dest/version" 2>/dev/null || true)" = "$version" ]; then
+          echo "Ounce-Core $version is already installed at $existing"
+          if command -v cygpath >/dev/null 2>&1; then existing=$(cygpath -m "$existing"); fi
+          echo "binary-path=$existing" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           exit 0
         fi
         rm -rf "$dest" && mkdir -p "$dest/bin"
 
         if [ "$version" = source ]; then
-          source_install --path "$OUNCE_ACTION_PATH" ounce-core
+          src="$OUNCE_ACTION_PATH"
+          if command -v cygpath >/dev/null 2>&1; then src=$(cygpath -u "$src"); fi
+          source_install --path "$src" ounce-core
         else
           status=$(curl -sSL --retry 3 -o /dev/null -w '%{http_code}' "https://github.com/$repo/releases/tag/$version" || true)
           if [ "$status" != 200 ]; then
@@ -172,16 +216,20 @@ runs:
             elif curl -fsSL --retry 3 -o "$dest/SHA256SUMS" "$base/SHA256SUMS"; then
               expected=$(awk -v f="$archive" '$2 == f || $2 == "*" f {print $1; exit}' "$dest/SHA256SUMS")
             fi
+            expected=$(printf '%s' "$expected" | tr -d '\r')
             if ! [[ "$expected" =~ ^[0-9a-f]{64}$ ]]; then
               echo "::error title=No checksum::Release $version publishes no usable SHA-256 for $archive, so it was not installed."; exit 1
             fi
-            if command -v sha256sum >/dev/null; then actual=$(sha256sum "$dest/$archive" | awk '{print $1}'); else actual=$(shasum -a 256 "$dest/$archive" | awk '{print $1}'); fi
+            actual=$(sha256_file "$dest/$archive")
+            actual=$(printf '%s' "$actual" | tr -d '\r')
             if [ "$actual" != "$expected" ]; then
               echo "::error title=Checksum mismatch::$archive: expected $expected, got $actual."; exit 1
             fi
-            tar -xzf "$dest/$archive" -C "$dest" ounce-core
-            mv "$dest/ounce-core" "$dest/bin/ounce-core"
-            chmod +x "$dest/bin/ounce-core"
+            member=ounce-core
+            case "$archive" in *.zip) member=ounce-core.exe ;; esac
+            extract_member "$dest/$archive" "$member" "$dest"
+            mv "$dest/$member" "$dest/bin/$member"
+            chmod +x "$dest/bin/$member"
             rm -f "$dest/$archive" "$dest/archive.sha256" "$dest/SHA256SUMS"
           else
             echo "::notice title=Building from source::Release $version has no prebuilt binary for $RUNNER_OS-$RUNNER_ARCH; building it with cargo."
@@ -189,17 +237,24 @@ runs:
           fi
         fi
 
-        bin="$dest/bin/ounce-core"
-        test -x "$bin"
+        bin=$(installed_bin || true)
+        if [ -z "$bin" ]; then
+          echo "::error title=Install failed::Ounce-Core did not produce a binary under $dest/bin."; exit 1
+        fi
         echo "$version" > "$dest/version"
-        echo "$dest/bin" >> "$GITHUB_PATH"
+        path_dir="$dest/bin"
+        if command -v cygpath >/dev/null 2>&1; then
+          path_dir=$(cygpath -m "$path_dir")
+          bin=$(cygpath -m "$bin")
+        fi
+        echo "$path_dir" >> "$GITHUB_PATH"
         echo "binary-path=$bin" >> "$GITHUB_OUTPUT"
         echo "version=$version" >> "$GITHUB_OUTPUT"
         echo "Installed Ounce-Core $version at $bin"
 
     - name: Run Ounce-Core checks
       id: check
-      shell: 'python3 {0}'
+      shell: bash
       env:
         OUNCE_BIN: ${{ steps.install.outputs.binary-path }}
         OUNCE_VERSION_USED: ${{ steps.install.outputs.version }}
@@ -217,6 +272,12 @@ runs:
         IN_REPORT_DIR: ${{ inputs.report-dir }}
         IN_WORKDIR: ${{ inputs.working-directory }}
       run: |
+        set -euo pipefail
+        if command -v python3 >/dev/null 2>&1; then py=python3
+        elif command -v python >/dev/null 2>&1; then py=python
+        else echo '::error title=No Python::Ounce-Core ARM64 Check needs python3 or python on the runner.'; exit 1
+        fi
+        exec "$py" - <<'PY'
         import glob, json, os, re, shlex, subprocess, sys
         from pathlib import Path
 
@@ -432,6 +493,7 @@ runs:
         ]
         with open(env['GITHUB_STEP_SUMMARY'], 'a') as summary:
             summary.write('\n'.join(lines) + '\n')
+        PY
 
     - name: Fail if a check failed
       if: steps.check.outputs.result != 'pass'
