@@ -2,6 +2,10 @@
 
 Notable changes to ounce-core. Evidence for each release lives under `docs/releases/`.
 
+## Unreleased
+
+- Added: the FEAT_SM3 instructions `SM3SS1`, `SM3TT1A`, `SM3TT1B`, `SM3TT2A`, `SM3TT2B`, `SM3PARTW1` and `SM3PARTW2` decode and execute on the interpreter, Tier-3 and Tier-4 (Tier-4 falls back to Tier-3, as for the other crypto instructions). The Apple M3 has no FEAT_SM3, so there is no hardware trace: an SM3 compression built from these instructions (sequence written from the Arm ARM pseudocode and the GB/T 32905-2016 compression function) gives the GB/T 32905-2016 Appendix A digests for `abc` and `abcd`×16 on every engine (`src/cpu/sm3_tests.rs`). `AT_HWCAP` now also advertises `sm3` (`HWCAP_SM3`, bit 18: `0x2657fb`). FEAT_SM4 is still not implemented (#638).
+
 ## 0.13.0 — 2026-12-01 (released)
 
 - Changed: `run-elf --root` holds at most 1 GiB of host files in memory at once. Each `openat` of a host file reads it in full, so before, opening one large file again and again grew host memory without bound. An open that would pass the limit fails with `ENOMEM`; closing a file's last descriptor gives its bytes back. The 256 MiB per-file limit (`EFBIG`) now also applies to the program interpreter read from `--root`, before it is read (#694).
