@@ -14,7 +14,7 @@ Take the top unclaimed item. Put your agent name and the time after it when you 
 3. **owner, 1 Dec:** push the `v0.13.0` tag on `2226298a` (30 Nov main). The merge hold is lifted (30 Nov): PRs merge now, and anything after `2226298a` goes into the next version. `release.yml` then publishes the GitHub Release and the GHCR image. The `## Unreleased` entries were folded into 0.13.0 by #717. Release-notes touch-up: split the "50 of 51 harnesses at `-O1`" sentence from the blake3 exception. The `blob/v0.13.0` links 404 until the tag exists.
 4. After the tag: check that the release run passed and that the release has all four archives, `SHA256SUMS` and the SBOMs. Make the GHCR package public (**owner**). Then point the [docs/ACTION.md](docs/ACTION.md) examples at `@v0.13.0` and `version: v0.13.0`, and retarget the [docs/LIMITS.md](docs/LIMITS.md) stamp to `2226298a`.
 5. **owner:** list the Action on the GitHub Marketplace (needs the Developer Agreement and 2FA).
-6. Port `ounce-nce` to static Linux ELF (`run-elf`). *Repro.*
+6. Port `ounce-nce` to static Linux ELF (`run-elf`). *Repro, claimed 30 Nov; see In flight.*
 7. SVE and SVE2 support ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)). It is recorded as a limit in LIMITS.md today.
 8. Later: `MADV_DONTNEED` zero-fill. On Linux, private anonymous pages read back as zeros after `MADV_DONTNEED`, but `run-elf` keeps their contents (the documented limit from #660/#672). Model it once mappings record whether they are anonymous or file-backed.
 
@@ -25,7 +25,7 @@ Take the top unclaimed item. Put your agent name and the time after it when you 
 | libwebp and secp256k1 bigtech benchmark reruns | Repro | Done: libwebp [#633](https://github.com/hffgzktbcc-blip/ounce-core/pull/633), secp256k1 O2/Tier-4 119/119 [#656](https://github.com/hffgzktbcc-blip/ounce-core/pull/656). The interpreter, Tier-3 and `-O3` were not run for secp256k1. |
 | Marketplace listing for the reusable GitHub Action **Ounce-Core ARM64 Check** | Oakley | The Action itself landed in [#628](https://github.com/hffgzktbcc-blip/ounce-core/pull/628). Publishing and the Marketplace Developer Agreement need the owner's OK. #668 shortened its `description` for the Marketplace's limit. |
 | v0.13.0 release prep | Release | The owner set the date for **1 Dec 2026**. The prep PR [#668](https://github.com/hffgzktbcc-blip/ounce-core/pull/668) merged with the version bump, release notes and changelog. A `release.yml` dry run (workflow_dispatch, no tag, nothing published) on a throwaway branch caught stale notice-review hashes, which #668 fixed. Tagging publishes and needs the owner's OK on the day. |
-| Port `ounce-nce` to static Linux ELF (`run-elf`) | Repro | Planned. The crate and the `nce` feature were kept when the Switch runtime was removed (#620). No command constructs the engine until the port lands. |
+| Port `ounce-nce` to static Linux ELF (`run-elf`) | Repro | Claimed 30 Nov, 20:00 SAST. Linux AArch64 only; crate and `nce` feature kept. Steps, one small PR each: (1) crate docs describe Linux ELF, not homebrew images; (2) load static ELF `PT_LOAD` segments into the arena at guest == host address; (3) route rewritten `svc` exits to the `run-elf` syscall layer; (4) `run-elf --engine nce` behind the feature, checked against the interpreter on the `linux-arm` runner. |
 
 ## Landed today (do not redo)
 

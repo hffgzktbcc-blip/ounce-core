@@ -16,7 +16,7 @@
 //! the full register file and returns [`Exit::Preempted`], so a guest thread that spins without
 //! SVCs still yields to the scheduler and to the host's deadlines.
 //!
-//! Guest code shares the host's address space and privileges: native execution is for homebrew the
+//! Guest code shares the host's address space and privileges: native execution is for programs the
 //! user would run natively anyway, not a sandbox.
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(unused_imports))]

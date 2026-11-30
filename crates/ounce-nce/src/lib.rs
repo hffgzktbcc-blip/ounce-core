@@ -1,6 +1,7 @@
 //! Native code execution (NCE).
 //!
-//! A homebrew image runs directly on an AArch64 host CPU. Its `svc`, `TPIDR_EL0` / `TPIDRRO_EL0`,
+//! A guest AArch64 program runs directly on an AArch64 host CPU. The port to static Linux ELF
+//! (`run-elf`) is in progress and Linux-only for now; no command builds this engine yet. Its `svc`, `TPIDR_EL0` / `TPIDRRO_EL0`,
 //! timer and `x18` instructions are rewritten into trampolines first ([`patch`]); everything else is
 //! the guest's own code, executed unchanged. The technique and the rewrite rules are ported from
 //! nxnative (MIT, seedds, `dm/tools/patch_nso.py`); see `THIRD_PARTY.md` and `docs/PROVENANCE.md`.
