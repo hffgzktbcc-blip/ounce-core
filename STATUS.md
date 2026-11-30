@@ -1,7 +1,7 @@
 # Status (live)
 
-Last updated: 29 Nov 2026, 22:53 SAST (Africa/Johannesburg).
-`main` at that time: [`6f8b217d`](https://github.com/hffgzktbcc-blip/ounce-core/commit/6f8b217d3537be11b60ebfd1577727816c3a1b70) (`verify: heavyweight workloads identical to native linux-arm`, #699).
+Last updated: 30 Nov 2026, 08:16 SAST (Africa/Johannesburg).
+`main` at that time: [`2cefbc14`](https://github.com/hffgzktbcc-blip/ounce-core/commit/2cefbc14d7df93f4aef25630d3be5516cbdc3d82) (`ci: switch off Dependabot version updates`, #711).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Agents work through **Next up** with the operating loop in [AGENTS.md](AGENTS.md).
 
@@ -10,7 +10,7 @@ This is the live list of in-flight work and decisions waiting on the owner. Work
 Take the top unclaimed item. Put your agent name and the time after it when you start. Remove it (and add it to Landed today) when its PR merges. Items marked **owner** wait for the owner, so skip them.
 
 1. v0.13.0 final docs patch from the owner: rebase onto `main`, one PR, merge when green, then `workflow_dispatch` `ci.yml` and `differential.yml` at the new `main` head. *Claude, 22:50:* waiting for the patch text (the agent could not reach the local URL it was given).
-2. Cleanup sweep, continuing: stale code, dead docs, flaky tests, in small PRs. `docs/verify/linux-elf/PROGRAMS.md` still says 18 programs; that is good-first issue [#689](https://github.com/hffgzktbcc-blip/ounce-core/issues/689), left for outside contributors. Outside PR [#696](https://github.com/hffgzktbcc-blip/ounce-core/pull/696) (wanjinhao1, fixes good-first issue [#686](https://github.com/hffgzktbcc-blip/ounce-core/issues/686)): reviewed at 22:51 SAST with changes requested (keep `-static` in the two compile examples, merge `main` to clear a CHANGELOG conflict); its fork CI run was approved. Merge once the author pushes and CI is green.
+2. Cleanup sweep, continuing: stale code, dead docs, flaky tests, in small PRs. `docs/verify/linux-elf/PROGRAMS.md` still says 18 programs; that is good-first issue [#689](https://github.com/hffgzktbcc-blip/ounce-core/issues/689), left for outside contributors.
 3. **owner, 1 Dec:** push the `v0.13.0` tag. `release.yml` then publishes the GitHub Release and the GHCR image. `main` now has an `## Unreleased` section (#673 and this PR). Fold it into 0.13.0 or tag at `bd9c22a`. Release-notes touch-up: split the "50 of 51 harnesses at `-O1`" sentence from the blake3 exception. The `blob/v0.13.0` links 404 until the tag exists.
 4. After the tag: check that the release run passed and that the release has all four archives, `SHA256SUMS` and the SBOMs. Make the GHCR package public (**owner**). Then point the [docs/ACTION.md](docs/ACTION.md) examples at `@v0.13.0` and `version: v0.13.0`, and retarget the [docs/LIMITS.md](docs/LIMITS.md) stamp if the release commit differs from `2524676`.
 5. **owner:** list the Action on the GitHub Marketplace (needs the Developer Agreement and 2FA).
@@ -94,6 +94,11 @@ All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs.
 - 22:41 — [#700](https://github.com/hffgzktbcc-blip/ounce-core/pull/700) TinyCC self-host record: 5 linux-arm repeats at `dd70e776` plus 5 maintainer-reported Apple M3 repeats, same object hash; 100-instruction Mac/linux-arm gap open
 - 22:43 — [#701](https://github.com/hffgzktbcc-blip/ounce-core/pull/701) leftover Mac-app and homebrew wording in comments and the Lua walkthrough
 - 22:46 — [#699](https://github.com/hffgzktbcc-blip/ounce-core/pull/699) heavyweight workloads (zstd 256 MiB, SQLite 500k rows, 1024² linalg, 32 Mi-key sort) byte-identical to native linux-arm; correctness only
+
+### 30 Nov 2026
+
+- 05:43 — [#696](https://github.com/hffgzktbcc-blip/ounce-core/pull/696) lab page no longer calls `run-elf` static-only with 19 syscalls; `-static` kept in the compile examples (outside PR by wanjinhao1, fixes #686)
+- 08:13 — [#711](https://github.com/hffgzktbcc-blip/ounce-core/pull/711) Dependabot version updates off; dependencies are updated by hand (Dependabot PRs #706–#710 closed). Security alerts stay on.
 
 ## Decisions waiting on the owner
 
