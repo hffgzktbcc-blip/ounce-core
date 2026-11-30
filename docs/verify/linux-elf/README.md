@@ -35,7 +35,8 @@ Maturity: the runner implements static, PIE and dynamically linked musl AArch64 
 ## Honest limits
 
 - **Libc-linked programs verified so far** (LZ4, xxHash, cJSON, zlib, wasm3, [PROGRAMS.md](PROGRAMS.md), and [HIGH-STAR-OPT-MATRIX.md](HIGH-STAR-OPT-MATRIX.md)). Other static glibc/musl binaries may stop early:
-  they call `rseq`, `set_robust_list` or other syscalls that are not implemented.
+  they call syscalls that are not implemented. (`set_robust_list` succeeds without walking the list at thread exit, and `rseq`
+  returns ENOSYS, as on a kernel without restartable sequences, so libc startup carries on.)
   Each stops with a diagnosis naming the syscall. See [LIMITS.md](../../LIMITS.md#known-gaps-in-what-the-linux-elf-runner-and-cpu-models-execute).
 - Dynamic executables run when their program interpreter and shared libraries are under `--root` (musl programs; glibc is untested), and a static-PIE loads at a base. 32-bit and big-endian ELF are rejected. `PT_TLS` is not
   set up (libc startup is expected to do it).
