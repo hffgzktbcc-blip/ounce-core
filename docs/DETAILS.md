@@ -184,7 +184,7 @@ When an execution stops, fails, or produces unexpected output:
   3. Expected reference output from real hardware or host build.
   4. Observed output, including the first differing line or `[VM Error]` line.
   5. Exact command line, host OS/architecture, and Git commit (`git rev-parse HEAD`).
-- **Submit differential test runs:** follow [REPRODUCE.md](REPRODUCE.md) to build a pinned C library for your host and as an ARM64 Linux ELF and compare the outputs. Review every engine's status, including skips or failures, then share your evidence on [issue #248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248) using the [External Test Report Template](community/EXTERNAL_TEST_REPORT.md). A CI pass or host-only run is not independent hardware reproduction.
+- **Submit differential test runs:** follow [REPRODUCE.md](REPRODUCE.md) to build a pinned C library for your host and as an ARM64 Linux ELF and compare the outputs. Review every engine's status, including skips or failures, then share your evidence in [a new issue](https://github.com/hffgzktbcc-blip/ounce-core/issues/new) using the [External Test Report Template](community/EXTERNAL_TEST_REPORT.md). A CI pass or host-only run is not independent hardware reproduction.
 - **Propose a new test program:** Suggest an open-source library or test case using the [Program request template](https://github.com/hffgzktbcc-blip/ounce-core/issues/new?template=program_request.yml).
 - **Responsible reporting guardrails:** Do not submit or link retail keys, copyrighted firmware, commercial software dumps, or proprietary assets. Only open-source or synthetic test material is accepted.
 

@@ -9,7 +9,7 @@ A standing menu of useful outside tests, not a list that is updated every week. 
 | Time / equipment | Do this | Report |
 |---|---|---|
 | 2 minutes, browser only | Read the [real Lua wrong-answer case](LUA_FP_BUG_WALKTHROUGH.md) or [try the playground](https://hffgzktbcc-blip.github.io/ounce-core/playground/); say what was confusing | [Discussions](https://github.com/hffgzktbcc-blip/ounce-core/discussions) |
-| Any computer with Rust and Python 3 | Run the scoped Lua comparison below | [Outside reproduction #248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248) |
+| Any computer with Rust and Python 3 | Run the scoped Lua comparison below | [Open a new issue](https://github.com/hffgzktbcc-blip/ounce-core/issues/new) |
 | Browser/editor, no ARM64 hardware | [Find a currently open beginner issue](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) and improve its documentation or examples | Submit a small PR |
 | Rust / systems developer | [Try the open C library harness request #298](https://github.com/hffgzktbcc-blip/ounce-core/issues/298), or [browse currently open help-wanted tasks](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22) | Focused PR with tests |
 
@@ -31,7 +31,7 @@ python3 scripts/verify_linux_elf.py --harness lua --work target/lua-rerun \
 
 Open `target/lua-rerun/report.json` and inspect the individual check results. Skipped or blocked checks are **not** a pass.
 
-Record the commit, CPU, OS, Rust and zig versions, exact command, per-engine results and any error. Review the JSON before sharing; redact identifying paths and credentials. Use the [external report template](EXTERNAL_TEST_REPORT.md) and post in [#248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248). A fresh run on your machine is valuable even when it differs or is blocked. Do not call a run independently reproduced unless the retained evidence supports that narrow claim.
+Record the commit, CPU, OS, Rust and zig versions, exact command, per-engine results and any error. Review the JSON before sharing; redact identifying paths and credentials. Use the [external report template](EXTERNAL_TEST_REPORT.md) and post it in [a new issue](https://github.com/hffgzktbcc-blip/ounce-core/issues/new). A fresh run on your machine is valuable even when it differs or is blocked. Do not call a run independently reproduced unless the retained evidence supports that narrow claim.
 
 ## What this is not
 

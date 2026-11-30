@@ -31,7 +31,7 @@ The checkable product steps are tracked in the [generated roadmap](DETAILS.md#th
 
 | # | Result | How we will know |
 |---|---|---|
-| 0 | Prove one outside developer can use it | a library maintainer outside the project runs a harness and reports a result ([issue #248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248)) |
+| 0 | Prove one outside developer can use it | a library maintainer outside the project runs a harness and reports a result ([in a new issue](https://github.com/hffgzktbcc-blip/ounce-core/issues/new)) |
 | 1 | Run static Linux ARM64 programs (ELF loader plus about 40 Linux system calls, deterministic mode) | the verified programs run as plain `aarch64-linux` binaries on Linux, macOS and Windows with no console SDK |
 | 2 | Instruction-level differential fuzzer in CI on a real ARM64 runner | thousands of generated sequences per instruction family match hardware; every decoder change is fuzzed |
 | 3 | First-divergence report between engines and against a reference | a failing run points at one instruction with registers before and after |

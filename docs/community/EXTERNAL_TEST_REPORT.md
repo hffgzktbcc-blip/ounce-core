@@ -1,7 +1,7 @@
 # External test report template
 
-Copy everything inside the block below into a comment on
-[issue #248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248) (or a new issue) and fill
+Copy everything inside the block below into
+[a new issue](https://github.com/hffgzktbcc-blip/ounce-core/issues/new) and fill
 it in. The steps to run are in [REPRODUCE.md](../REPRODUCE.md).
 
 Report what actually happened. **A mismatch or a run you could not finish is a useful result.**

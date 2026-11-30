@@ -123,5 +123,5 @@ All times SAST. Claude kept `ounce-nce` in the Switch-removal PRs.
 
 ## Open issues (for context, not a backlog)
 
-Besides the owner-gated items above: [#248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248) (independent ARM64 rerun of one Lua floating-point case) and [#298](https://github.com/hffgzktbcc-blip/ounce-core/issues/298) (outside contributor: add a small C library test) are open. [#211](https://github.com/hffgzktbcc-blip/ounce-core/issues/211) and [#212](https://github.com/hffgzktbcc-blip/ounce-core/issues/212) are closed (`not_planned`, 17 Nov 2026); do not reopen them unless the owner says so.
+Besides the owner-gated items above: [#298](https://github.com/hffgzktbcc-blip/ounce-core/issues/298) (outside contributor: add a small C library test) is open. [#248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248) (independent rerun tracker) was closed as `not_planned` on 30 Nov 2026 (owner OK); docs now ask for a new issue instead. [#211](https://github.com/hffgzktbcc-blip/ounce-core/issues/211) and [#212](https://github.com/hffgzktbcc-blip/ounce-core/issues/212) are closed (`not_planned`, 17 Nov 2026); do not reopen them unless the owner says so.
 
