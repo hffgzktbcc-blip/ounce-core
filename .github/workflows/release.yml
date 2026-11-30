@@ -343,6 +343,8 @@ jobs:
           PY
 
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user-static
           docker buildx create --name ounce-ghcr --driver docker-container --use
           docker buildx inspect --bootstrap
           tags=(--tag "$IMAGE:latest")
@@ -352,6 +354,37 @@ jobs:
             tags+=(--tag "$IMAGE:sha-${GITHUB_SHA::12}")
           fi
 
+          labels=(
+            --label "org.opencontainers.image.title=ounce-core"
+            --label "org.opencontainers.image.description=ARM64 execution and verification lab"
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}"
+            --label "org.opencontainers.image.version=${version}"
+            --label "org.opencontainers.image.licenses=MIT"
+          )
+
+          # Load one platform at a time and run the documented hello.elf command
+          # before anything is pushed, so a glibc or entrypoint mismatch fails
+          # the job instead of publishing a broken :latest.
+          smoke() {
+            local platform="$1" tag="$2"
+            docker buildx build \
+              --platform "$platform" \
+              --load \
+              --provenance=false \
+              --sbom=false \
+              --file docker/Dockerfile \
+              --tag "$tag" \
+              "${labels[@]}" \
+              work/ctx
+            echo "Smoke $platform"
+            out=$(docker run --rm --platform "$platform" -v "$PWD":/work -w /work "$tag" run-elf tests/linux-elf/bin/hello.elf 2>&1)
+            echo "$out"
+            grep -q "hello from aarch64 linux" <<< "$out"
+          }
+          smoke linux/amd64 ounce-core:smoke-amd64
+          smoke linux/arm64 ounce-core:smoke-arm64
+
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
             --push \
@@ -359,10 +392,5 @@ jobs:
             --sbom=false \
             --file docker/Dockerfile \
             "${tags[@]}" \
-            --label "org.opencontainers.image.title=ounce-core" \
-            --label "org.opencontainers.image.description=ARM64 execution and verification lab" \
-            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
-            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
-            --label "org.opencontainers.image.version=${version}" \
-            --label "org.opencontainers.image.licenses=MIT" \
+            "${labels[@]}" \
             work/ctx
