@@ -2,50 +2,82 @@
 
 # Ounce-Core checks how ARM64 programs behave
 
-Ounce-Core runs supported ARM64 Linux programs through three CPU engines, compares the results with each other and with a reference, and helps you investigate differences.
+A Rust ARM64 Linux user-mode emulator that runs a supported program on three CPU engines and compares the output with a named reference.
 
 [![CI](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml)
 [![Differential](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml)
-[![MIT](https://img.shields.io/badge/License-MIT-84b89e?style=flat-square)](LICENSE)
-[![Rust 1.89+](https://img.shields.io/badge/Rust-1.89%2B-84b89e?style=flat-square&logo=rust)](Cargo.toml)
 [![Release](https://img.shields.io/github/v/release/hffgzktbcc-blip/ounce-core?style=flat-square&color=84b89e)](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest)
-[![Contributors](https://img.shields.io/github/contributors/hffgzktbcc-blip/ounce-core?style=flat-square&color=84b89e)](https://github.com/hffgzktbcc-blip/ounce-core/graphs/contributors)
+[![MIT](https://img.shields.io/badge/License-MIT-84b89e?style=flat-square)](LICENSE)
 [![Good first issues](https://img.shields.io/github/issues/hffgzktbcc-blip/ounce-core/good%20first%20issue?style=flat-square&color=84b89e&label=good%20first%20issues)](https://github.com/hffgzktbcc-blip/ounce-core/labels/good%20first%20issue)
-[![Discussions](https://img.shields.io/github/discussions/hffgzktbcc-blip/ounce-core?style=flat-square&color=84b89e)](https://github.com/hffgzktbcc-blip/ounce-core/discussions)
-[![Reddit](https://img.shields.io/badge/Reddit-ounce--core-FF4500?style=flat-square&logo=reddit&logoColor=white)](https://www.reddit.com/search/?q=ounce-core)
 
 [![Ounce-Core in 90 seconds: one program, three engines, one reference. Click to watch the full video.](docs/media/ounce-core-hero.gif)](docs/media/ounce-core-main.mp4)
 
 <sub>[Watch the full 90-second video](docs/media/ounce-core-main.mp4)</sub>
 
-**[Try it in your browser](https://hffgzktbcc-blip.github.io/ounce-core/playground/)** · **[Latest published release](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest)**
+**[Try it in your browser](https://hffgzktbcc-blip.github.io/ounce-core/playground/)** · **[Latest release](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest)** · **[Website](https://hffgzktbcc-blip.github.io/ounce-core/)**
 
 </div>
 
-## What it is
+## Why ounce-core
 
-You ship a library built on x86. Will it give the same answer on ARM64? You may not own an ARM64 machine to find out.
+You ship a library built on x86. Will it give the same answer on ARM64? You may not own an ARM64 machine to find out, and a program that "runs" can still return the wrong number.
 
-Ounce-Core is an open-source Rust tool (MIT) that runs supported ARM64 Linux ELFs with `run-elf` and compares Interpreter, Tier-3 and Tier-4 results with a named reference (an Apple M3, `qemu-aarch64`, a native host build, or the suite's expected values — [which is which](docs/DETAILS.md#where-each-headline-number-comes-from)). Engine agreement is a regression check, not independent proof: the engines share one decoder. The [vision](docs/VISION.md) explains the aim.
+Ounce-Core runs supported ARM64 Linux ELFs with `run-elf` on three engines — an interpreter, a block cache (Tier-3), and a Cranelift JIT (Tier-4) — and compares the results with each other and with a named reference (an Apple M3, `qemu-aarch64`, a native host build, or the suite's expected values; [which is which](docs/DETAILS.md#where-each-headline-number-comes-from)). Engine agreement is a regression check, not independent proof: the engines share one decoder.
 
-It has caught real bugs. In one recorded case, Lua's `math.sin(1)` returned the wrong value even though the three engines agreed with each other. [See the evidence](docs/community/LUA_FP_BUG_WALKTHROUGH.md).
+It has caught real bugs that way. In one recorded case, Lua's `math.sin(1)` returned the wrong value even though the three engines agreed with each other. A hardware reference showed the mistake. [See the evidence](docs/community/LUA_FP_BUG_WALKTHROUGH.md).
+
+| | qemu-user | Ounce-Core |
+| --- | --- | --- |
+| Purpose | Run a binary compiled for one architecture ABI on a host with a different ABI, using CPU and syscall emulation ([QEMU README](https://gitlab.com/qemu-project/qemu/-/blob/master/README.rst)) | Run a supported ARM64 Linux ELF and compare results across three engines and a named reference ([evidence table](docs/DETAILS.md#where-each-headline-number-comes-from)) |
+| CPU engines | — | Interpreter, Tier-3 block cache, and Tier-4 Cranelift JIT |
+| Result comparison | Not specified in the QEMU README | Engines compared with each other and with a named reference. Agreement is a regression check, not independent proof: the engines share one decoder. |
+| Documented scope | Linux and BSD userspace interfaces ([QEMU README](https://gitlab.com/qemu-project/qemu/-/blob/master/README.rst)) | Supported musl Linux ARM64 ELFs, with the gaps in [LIMITS](docs/LIMITS.md) |
 
 ## Quick start
 
-```bash
-cargo install --git https://github.com/hffgzktbcc-blip/ounce-core
-ounce-core run-elf path/to/program.elf --report-json=-
-```
+**In your browser**, no install: [open the playground](https://hffgzktbcc-blip.github.io/ounce-core/playground/).
 
-Or, on Linux, the published container (x86_64 and arm64):
+**On your machine**, the short path is a release binary or the Linux container, plus the bundled hello program. Verify a downloaded archive against its SHA-256 first ([how](docs/QUICKSTART.md)). Archives exist for Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64. There is no Intel macOS archive.
 
 ```bash
-docker run --rm -v "$PWD":/work -w /work ghcr.io/hffgzktbcc-blip/ounce-core:latest run-elf path/to/program.elf --report-json=-
+git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core.git
+cd ounce-core
+
+# Linux container (x86_64 and arm64):
+docker run --rm -v "$PWD":/work -w /work \
+  ghcr.io/hffgzktbcc-blip/ounce-core:latest \
+  run-elf tests/linux-elf/bin/hello.elf
 ```
 
-Or, from a checkout: `cargo run --release -- run-elf tests/linux-elf/bin/hello.elf`
+Or, from a checkout with Rust 1.89 or newer:
 
-That default build is the Interpreter and Tier-3. For the Tier-4 JIT, checksums, `--report-json`, and using Ounce-Core as a `cargo test` runner, see the [Quick Start](docs/QUICKSTART.md).
+```bash
+cargo build --release --locked
+cargo run --release --locked -- run-elf tests/linux-elf/bin/hello.elf
+```
+
+A clean `hello.elf` run prints `hello from aarch64 linux` on stdout, a short `[run-elf] engine=Tier-3 ...` line on stderr, and exits 0.
+
+The default build is the Interpreter and Tier-3. For the Tier-4 JIT, checksums, `--report-json`, and using Ounce-Core as a `cargo test` runner, see the [Quick Start](docs/QUICKSTART.md). To build from source without a checkout: `cargo install --git https://github.com/hffgzktbcc-blip/ounce-core --locked`.
+
+## Use it in your CI
+
+```yaml
+      - uses: hffgzktbcc-blip/ounce-core@v0.13.0
+        with:
+          programs: build/myprog                # an AArch64 Linux ELF
+```
+
+The job fails if the engines disagree, a run does not finish, or Tier-4 falls back. The Action is self-tested on Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64. Inputs, outputs and limits: [GitHub Action](docs/ACTION.md).
+
+## What works today
+
+- **Runs:** static, PIE, and dynamically linked musl Linux ARM64 ELFs (`run-elf`, with `--root` for dynamic programs).
+- **Engines:** Interpreter, Tier-3 (a decoded-instruction block cache; the name is historical), and Tier-4 (Cranelift JIT, `--features native-jit`).
+- **Checked workloads:** real C libraries and VMs (Lua, SQLite, libpng, LZ4, and others) plus paper-check programs. Counts and references live in the [evidence table](docs/DETAILS.md#where-each-headline-number-comes-from). Caveats live in [LIMITS](docs/LIMITS.md).
+- **Not yet:** SVE, SME or MTE; true parallel threads; arbitrary Linux applications; automatic root-cause finding. No outside reproduction is recorded yet ([how to rerun a result](docs/REPRODUCE.md)).
+
+What is in flight lives in [STATUS.md](STATUS.md), not here.
 
 ## Fork it and try it
 
@@ -72,25 +104,6 @@ Starter ideas, all against real files on current `main`:
 - Add or tidy a paper check under [`docs/verify/papers/`](docs/verify/papers/README.md).
 - Try a local lab session: `cargo run --release --locked -- lab` ([`src/lab.rs`](src/lab.rs), [`site/lab.html`](site/lab.html)).
 - Add a small `tests/linux-elf` fixture and wire it through the existing runner tests.
-
-## Use it in your CI
-
-```yaml
-      - uses: hffgzktbcc-blip/ounce-core@v0.13.0
-        with:
-          programs: build/myprog                # an AArch64 Linux ELF
-```
-
-The job fails if the engines disagree, a run does not finish, or Tier-4 falls back. Inputs, outputs and limits: [GitHub Action](docs/ACTION.md).
-
-## What works today
-
-- **Runs:** static, PIE, and dynamically linked musl Linux ARM64 ELFs (`run-elf`, with `--root` for dynamic programs).
-- **Engines:** Interpreter, Tier-3 (a decoded-instruction block cache; the name is historical), and Tier-4 (Cranelift JIT, `--features native-jit`).
-- **Checked workloads:** real C libraries and VMs (Lua, SQLite, libpng, LZ4, and others) plus paper-check programs. Counts and references live in the [evidence table](docs/DETAILS.md#where-each-headline-number-comes-from). Caveats live in [LIMITS](docs/LIMITS.md).
-- **Not yet:** SVE, SME or MTE; true parallel threads; arbitrary Linux applications; automatic root-cause finding. No outside reproduction is recorded yet ([how to rerun a result](docs/REPRODUCE.md)).
-
-What is in flight lives in [STATUS.md](STATUS.md), not here.
 
 ## More
 
