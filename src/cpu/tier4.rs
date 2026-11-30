@@ -1108,9 +1108,9 @@ impl Lowerer {
                 self.b.set(Reg::VHi(rd), hi);
             }
 
-            // FEAT_SHA3 uses the decoded Tier-3 implementation on every host. Returning
+            // FEAT_SHA3, the other crypto forms and FEAT_SM3 use the decoded Tier-3 implementation on every host. Returning
             // before emitting IR preserves all source registers when Vd aliases a source.
-            Instruction::Sha3 { .. } | Instruction::Crypto { .. } => return Err(()),
+            Instruction::Sha3 { .. } | Instruction::Crypto { .. } | Instruction::Sm3 { .. } => return Err(()),
 
             // System registers, exclusives, and untranslated encodings stay on Tier-3.
             _ => return Err(()),

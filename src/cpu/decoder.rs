@@ -9,7 +9,7 @@ use super::instructions::{
 /// Decodes a 32-bit little-endian ARMv8.2-A AArch64 opcode.
 pub fn decode(raw: u32) -> Instruction {
     // FEAT_SHA3 has a separate encoding space from ordinary AdvSIMD.
-    use super::instructions::Sha3Op;
+    use super::instructions::{Sha3Op, Sm3Op};
     let sha3 = match raw & 0xFFE0_8000 {
         0xCE00_0000 => Some(Sha3Op::Eor3),
         0xCE20_0000 => Some(Sha3Op::Bcax),
@@ -23,6 +23,15 @@ pub fn decode(raw: u32) -> Instruction {
             rn: ((raw >> 5) & 31) as u8,
             rm: ((raw >> 16) & 31) as u8,
             ra: ((raw >> 10) & 31) as u8,
+            op,
+        };
+    }
+    if let Some(op) = super::simd_crypto::decode_sm3(raw) {
+        return Instruction::Sm3 {
+            rd: (raw & 31) as u8,
+            rn: ((raw >> 5) & 31) as u8,
+            rm: ((raw >> 16) & 31) as u8,
+            ra: if op == Sm3Op::Ss1 { ((raw >> 10) & 31) as u8 } else { 0 },
             op,
         };
     }
