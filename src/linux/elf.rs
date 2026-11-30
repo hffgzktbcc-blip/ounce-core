@@ -52,6 +52,8 @@ pub const HWCAP_CRC32: u64 = 1 << 7;
 pub const HWCAP_ATOMICS: u64 = 1 << 8;
 pub const HWCAP_FPHP: u64 = 1 << 9;
 pub const HWCAP_ASIMDHP: u64 = 1 << 10;
+/// EL0 reads of `MIDR_EL1`, `MPIDR_EL1`, `REVIDR_EL1` and the ID_AA64* space are emulated.
+pub const HWCAP_CPUID: u64 = 1 << 11;
 pub const HWCAP_ASIMDRDM: u64 = 1 << 12;
 pub const HWCAP_FCMA: u64 = 1 << 14;
 pub const HWCAP_SHA3: u64 = 1 << 17;
@@ -66,6 +68,7 @@ pub const HWCAP_VALUE: u64 = HWCAP_FP
     | HWCAP_ATOMICS
     | HWCAP_FPHP
     | HWCAP_ASIMDHP
+    | HWCAP_CPUID
     | HWCAP_ASIMDRDM
     | HWCAP_FCMA
     | HWCAP_SHA3

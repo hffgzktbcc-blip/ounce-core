@@ -2,6 +2,10 @@
 
 Notable changes to ounce-core. Evidence for each release lives under `docs/releases/`.
 
+## Unreleased
+
+- Added: `run-elf` advertises `HWCAP_CPUID` (`AT_HWCAP` is now `0x225ffb`) and emulates EL0 `MRS` of `MIDR_EL1`, `MPIDR_EL1`, `REVIDR_EL1` and the `ID_AA64*` space on the interpreter, Tier-3 and Tier-4, as Linux 4.11+ does. Before, those reads raised `SIGILL` (process status 132). Values are fixed, match `AT_HWCAP`/`AT_HWCAP2`, and are listed in [LIMITS](docs/LIMITS.md) (#639).
+
 ## 0.13.0 — 2026-12-01 (released)
 
 - Changed: `run-elf --root` holds at most 1 GiB of host files in memory at once. Each `openat` of a host file reads it in full, so before, opening one large file again and again grew host memory without bound. An open that would pass the limit fails with `ENOMEM`; closing a file's last descriptor gives its bytes back. The 256 MiB per-file limit (`EFBIG`) now also applies to the program interpreter read from `--root`, before it is read (#694).

@@ -1010,10 +1010,13 @@ impl Cpu {
                         0x5F00 => self.counter_hz,
                         // DCZID_EL0: DC ZVA permitted, block = 2^4 words = DC_ZVA_BLOCK bytes
                         0x5807 => DC_ZVA_BLOCK.trailing_zeros() as u64 - 2,
-                        // Horizon exposes its PAC/BTI discovery registers. Linux only exposes ID
-                        // registers when HWCAP_CPUID is advertised; ounce-core does not advertise it.
+                        // Horizon exposes its PAC/BTI discovery registers.
                         0x4031 if !self.linux_user => 1 << 8 | 1 << 28,
                         0x4021 if !self.linux_user => 1,
+                        // Linux advertises HWCAP_CPUID and emulates EL0 reads of the ID space.
+                        _ if self.linux_user && linux_id_register(sysreg).is_some() => {
+                            linux_id_register(sysreg).unwrap_or(0)
+                        }
                         0x5F01 => {
                             let now = self.counter_ticks;
                             self.counter_ticks = now.wrapping_add(COUNTER_READ_TICKS);
@@ -5684,5 +5687,39 @@ mod fuzz_scalar_nan {
         assert_eq!(run(0x08e2_fc04, 5, 5, 9), (9, 5, 9)); // casalb hit
         assert_eq!(run(0x08e2_fc04, 5, 7, 9), (5, 5, 9)); // casalb miss: w2 gets the old value
         assert_eq!(run(0x38bf_c004, 0x81, 2, 7), (0x81, 2, 0x81)); // ldaprb w4, [x0] (FEAT_LRCPC): zero-extended load
+    }
+}
+
+/// ID_AA64ISAR0_EL1 as Linux shows it at EL0: AES+PMULL (2), SHA1 (1), SHA2+SHA512 (2), CRC32 (1),
+/// LSE atomics (2), RDM (1), SHA3 (1). Matches `AT_HWCAP`.
+pub const LINUX_ID_AA64ISAR0: u64 = 2 << 4 | 1 << 8 | 2 << 12 | 1 << 16 | 2 << 20 | 1 << 28 | 1 << 32;
+/// ID_AA64ISAR1_EL1: FCMA (1), BF16 (1), I8MM (1). Matches `AT_HWCAP`/`AT_HWCAP2`.
+pub const LINUX_ID_AA64ISAR1: u64 = 1 << 16 | 1 << 44 | 1 << 52;
+/// ID_AA64PFR0_EL1: EL0 and EL1 AArch64-only (1), FP with FP16 (1), AdvSIMD with FP16 (1).
+pub const LINUX_ID_AA64PFR0: u64 = 1 | 1 << 4 | 1 << 16 | 1 << 20;
+/// MIDR_EL1: implementer 0x00 (reserved for software use), architecture 0xF, part 0, revision 0.
+/// ounce-core does not pretend to be a specific commercial CPU.
+pub const LINUX_MIDR: u64 = 0xF << 16;
+/// MPIDR_EL1 as Linux emulates it at EL0: only RES1 bit 31.
+pub const LINUX_MPIDR: u64 = 1 << 31;
+
+/// Linux `emulate_id_reg` view (`arch/arm64/kernel/cpufeature.c`): `MIDR_EL1`, `MPIDR_EL1`,
+/// `REVIDR_EL1`, and every register with op0=3, op1=0, CRn=0, CRm=2..7, whose hidden fields read 0.
+/// Anything else in CRm=0/1 is not emulated (`None` = SIGILL).
+fn linux_id_register(sysreg: u16) -> Option<u64> {
+    if sysreg & 0x7F80 != 0x4000 {
+        return None;
+    }
+    let crm = (sysreg >> 3) & 15;
+    let op2 = sysreg & 7;
+    match (crm, op2) {
+        (0, 0) => Some(LINUX_MIDR),
+        (0, 5) => Some(LINUX_MPIDR),
+        (0, 6) => Some(0), // REVIDR_EL1
+        (0 | 1, _) => None,
+        (4, 0) => Some(LINUX_ID_AA64PFR0),
+        (6, 0) => Some(LINUX_ID_AA64ISAR0),
+        (6, 1) => Some(LINUX_ID_AA64ISAR1),
+        _ => Some(0),
     }
 }
