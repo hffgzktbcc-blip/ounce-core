@@ -10,7 +10,7 @@ ounce-core run-elf -- <elf> [guest args...]      # form used as a cargo test run
 
 Exit status is the guest's `exit_group` code (low 8 bits). Failures use: 70 unimplemented syscall or
 non-Linux SVC, 71 instruction/memory fault, 72 ELF rejected, 73 instruction budget exhausted. A
-`run-elf: DIAGNOSIS: ...` line on stderr names the syscall number (with args) or the instruction word.
+`run-elf: DIAGNOSIS: ...` line on stderr names the syscall number, its Linux name when known, and its arguments, or the instruction word.
 
 Maturity: the runner implements static, PIE and dynamically linked musl AArch64 ELFs, one-at-a-time guest threads, and the supported syscall subset described below and in [LIMITS.md](../../LIMITS.md); it is not a general Linux runner. The **bounded-verified** claim is narrower: the committed static musl AArch64 `ET_EXEC` programs listed above — six tiny freestanding programs (including a deterministic clock fixture), the pinned real programs linked with musl (LZ4, xxHash, cJSON, zlib, wasm3 after #429 / [wasm3-366.md](wasm3-366.md), the programs in [PROGRAMS.md](PROGRAMS.md), the opt-matrix harnesses in [HIGH-STAR-OPT-MATRIX.md](HIGH-STAR-OPT-MATRIX.md), the first-party workloads in [../elf-workloads/README.md](../elf-workloads/README.md), and the Linux ARM64 matrix in `scripts/run_linux_arm64_matrix.py`) — pass differential and cross-engine (`diverge`) checks. PIE and dynamic musl executables are implemented but are not part of that verified set. Sockets, `fork`, general Linux syscalls and glibc compatibility remain out of scope and untested (see [Honest limits](#honest-limits)).
 
@@ -22,7 +22,7 @@ Maturity: the runner implements static, PIE and dynamically linked musl AArch64 
 - Syscalls (via `SVC #0`, number in x8): `write` (fd 1, fd 2 and files opened on the scratch file system), `writev` (every descriptor `write` accepts, including scratch files and a `dup` of fd 1 or 2), `exit`, `exit_group`,
   `brk`, `mmap` (anonymous including sparse reservations and `MAP_FIXED`, plus file-backed `MAP_PRIVATE` and read-only `MAP_SHARED`; writable `MAP_SHARED` file mappings stop as unsupported), `mprotect`, `munmap`, `mremap` (anonymous mappings; shrink in place, grow only with `MREMAP_MAYMOVE`), `umask`, `ioctl` (returns
   ENOTTY), `set_tid_address`, `rt_sigaction`/`rt_sigprocmask`, `sigaltstack`, `rt_sigreturn`, `getpid`/`gettid`,
-  `getrlimit`/`prlimit64` (read-only stack limit), `ppoll`, `getrandom` (fixed deterministic stream),
+  `getrlimit`/`prlimit64` (read-only `RLIMIT_STACK`, and `RLIMIT_NOFILE` of 1024), `ppoll`, `getrandom` (fixed deterministic stream),
   `read`/`readv`/`pread64`/`pwrite64`/`lseek`/`fstat`/`newfstatat` (also `AT_EMPTY_PATH`)/`statfs`/`fstatfs`/`unlinkat`/`ftruncate`/`fcntl`,
   `clock_gettime` (realtime, monotonic), `uname`, `openat` on a bounded in-memory scratch file system (`/tmp`, `/var/tmp`, `/dev/null`, `/proc/self/auxv`; other paths ENOENT), `readlinkat` (always ENOENT),
   `sched_getaffinity` (one CPU: an 8-byte mask with CPU 0 set), `sched_setaffinity` and `getcpu` (the same single CPU),

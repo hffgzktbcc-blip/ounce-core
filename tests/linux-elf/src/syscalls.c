@@ -259,11 +259,11 @@ static void ids_and_scheduler(void) {
 
     u64 rlim[2] = {0, 0};
     check("prlimit64", sys6(SYS_prlimit64, 0, RLIMIT_STACK, 0, (u64)rlim, 0, 0) == 0 && rlim[0] == STACK_SIZE && rlim[1] == STACK_SIZE);
-    check_eq("prlimit64 EINVAL", sys6(SYS_prlimit64, 0, 7, 0, (u64)rlim, 0, 0), -EINVAL);
+    check_eq("prlimit64 EINVAL", sys6(SYS_prlimit64, 0, 0, 0, (u64)rlim, 0, 0), -EINVAL);
     check_eq("prlimit64 ESRCH", sys6(SYS_prlimit64, 2, RLIMIT_STACK, 0, (u64)rlim, 0, 0), -ESRCH);
     rlim[0] = 0;
     check("getrlimit", sys6(SYS_getrlimit, RLIMIT_STACK, (u64)rlim, 0, 0, 0, 0) == 0 && rlim[0] == STACK_SIZE && rlim[1] == STACK_SIZE);
-    check_eq("getrlimit EINVAL", sys6(SYS_getrlimit, 7, (u64)rlim, 0, 0, 0, 0), -EINVAL);
+    check_eq("getrlimit EINVAL", sys6(SYS_getrlimit, 0, (u64)rlim, 0, 0, 0, 0), -EINVAL);
     check_eq("getrlimit EFAULT", sys6(SYS_getrlimit, RLIMIT_STACK, 1, 0, 0, 0, 0), -EFAULT);
 
     check_eq("ioctl", sys6(SYS_ioctl, 1, 0x5401, 0, 0, 0, 0), -ENOTTY);

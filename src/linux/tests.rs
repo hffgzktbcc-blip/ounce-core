@@ -106,6 +106,46 @@ fn unknown_syscall_is_diagnosed_by_number() {
     }
 }
 
+/// Naming a syscall does not implement it. The diagnosis for a call the runner still rejects includes the
+/// Linux name; a number with no entry stays a bare number.
+#[test]
+fn syscall_name_is_included_in_the_unimplemented_diagnosis() {
+    use super::syscalls::{Outcome, Process, syscall_name};
+    use crate::mmu::Memory;
+
+    assert_eq!(syscall_name(114), Some("clock_getres"));
+    assert_eq!(syscall_name(59), Some("pipe2"));
+    assert_eq!(syscall_name(165), Some("getrusage"));
+    assert_eq!(syscall_name(179), Some("sysinfo"));
+    assert_eq!(syscall_name(233), Some("madvise"));
+    assert_eq!(syscall_name(280), Some("bpf"));
+    assert_eq!(syscall_name(293), Some("rseq"));
+    assert_eq!(syscall_name(0), None);
+
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    for (nr, name) in [
+        (114u64, "clock_getres"),
+        (59, "pipe2"),
+        (165, "getrusage"),
+        (179, "sysinfo"),
+    ] {
+        let Outcome::Unimplemented(msg) = proc.dispatch(nr, [1, 2, 3, 4, 5, 6], &mut mem, &mut out) else {
+            panic!("{name} must stay unimplemented");
+        };
+        let expect = format!("unimplemented Linux syscall {nr} ({name}); args x0..x5 = 0x1, 0x2, 0x3, 0x4, 0x5, 0x6");
+        assert_eq!(msg, expect);
+    }
+    let Outcome::Unimplemented(msg) = proc.dispatch(0, [0; 6], &mut mem, &mut out) else {
+        panic!("syscall 0 must stay unimplemented");
+    };
+    assert_eq!(
+        msg,
+        "unimplemented Linux syscall 0; args x0..x5 = 0x0, 0x0, 0x0, 0x0, 0x0, 0x0"
+    );
+}
+
 /// `RMIF x0, #0, #1` (FEAT_FlagM) is a valid encoding that executes on the Apple M3 but that ounce-core does not
 /// decode yet: an emulator gap, so it keeps stopping with the unimplemented-instruction diagnosis (not SIGILL).
 const RMIF: u32 = 0xBA00_0401;
@@ -890,6 +930,90 @@ fn identity_and_process_syscalls() {
     assert_eq!(
         proc.dispatch(SYS_CLOSE, [3, 0, 0, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EBADF)
+    );
+}
+
+/// `getrlimit` and `prlimit64` report the caps the runner already enforces: `RLIMIT_NOFILE` is 1024 and
+/// `RLIMIT_STACK` is the guest stack. A new limit, another resource, or another pid is rejected.
+#[test]
+fn getrlimit_and_prlimit64_report_nofile_as_1024() {
+    const STACK_SIZE: u64 = super::layout::Layout::emulated().stack_size;
+    use super::syscalls::{EFAULT, EINVAL, ESRCH, Outcome, PID, Process};
+    use crate::mmu::{Memory, Permission};
+    const GETRLIMIT: u64 = 163;
+    const PRLIMIT64: u64 = 261;
+    const RLIMIT_STACK: u64 = 3;
+    const RLIMIT_NOFILE: u64 = 7;
+    const BUF: u64 = 0x2000;
+
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(
+        BUF,
+        4096,
+        Permission {
+            read: true,
+            write: true,
+            execute: false,
+        },
+    );
+    let mut out = Capture::default();
+    let pair = |mem: &Memory| (mem.read_u64(BUF).unwrap(), mem.read_u64(BUF + 8).unwrap());
+
+    assert_eq!(
+        proc.dispatch(GETRLIMIT, [RLIMIT_NOFILE, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(pair(&mem), (1024, 1024));
+
+    mem.write_u64(BUF, 0).unwrap();
+    mem.write_u64(BUF + 8, 0).unwrap();
+    assert_eq!(
+        proc.dispatch(GETRLIMIT, [RLIMIT_STACK, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(pair(&mem), (STACK_SIZE, STACK_SIZE));
+    assert_eq!(
+        proc.dispatch(GETRLIMIT, [9, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(GETRLIMIT, [RLIMIT_NOFILE, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+
+    for pid in [0, PID] {
+        assert_eq!(
+            proc.dispatch(PRLIMIT64, [pid, RLIMIT_NOFILE, 0, BUF, 0, 0], &mut mem, &mut out),
+            Outcome::Return(0),
+            "pid {pid}"
+        );
+        assert_eq!(pair(&mem), (1024, 1024));
+    }
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [PID, RLIMIT_STACK, 0, BUF, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(pair(&mem), (STACK_SIZE, STACK_SIZE));
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, BUF, BUF, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [0, 9, 0, BUF, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [PID + 1, RLIMIT_NOFILE, 0, BUF, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ESRCH)
+    );
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [PID, RLIMIT_STACK, 0, 0x9000_0000, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
     );
 }
 
