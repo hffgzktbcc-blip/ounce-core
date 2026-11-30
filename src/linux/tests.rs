@@ -267,6 +267,40 @@ fn misaligned_rcpc_accesses_without_a_handler_end_in_sigbus_on_every_tier() {
     }
 }
 
+/// Issue #751: LDTR*/STTR* run at EL0 as the LDUR/STUR access. With `[sp]` = 0x8182838485868788 the Apple M3
+/// gives `ldtrb` +1 = 0x87, `ldtrsh` +3 = 0xffffffffffff8485 and `ldtrsw` +4 = 0xffffffff81828384 (ldtr2.c in the PR description),
+/// and `ldtr` then `sttr` copy the doubleword (the issue's ldtr.c).
+#[test]
+fn unprivileged_loads_and_stores_run_as_unscaled_accesses_on_every_tier() {
+    let mov64 = |rd: u32, v: u64| -> Vec<u32> {
+        (0..4u32)
+            .map(|hw| {
+                [0xd280_0000, 0xf280_0000][(hw != 0) as usize] | hw << 21 | ((v >> (16 * hw)) as u32 & 0xffff) << 5 | rd
+            })
+            .collect()
+    };
+    let m0 = 0x8182_8384_8586_8788u64;
+    for (name, body, expected) in [
+        ("ldtrb w0, [x8, #1]", vec![0x3840_1900], 0x87),
+        ("ldtrsh x0, [x8, #3]", vec![0x7880_3900], 0xffff_ffff_ffff_8485),
+        ("ldtrsw x0, [x8, #4]", vec![0xb880_4900], 0xffff_ffff_8182_8384),
+        // ldtr x1, [x8]; sttr x1, [x8, #8]; ldr x0, [x8, #8]
+        ("ldtr; sttr", vec![0xf840_0901, 0xf800_8901, 0xf940_0500], m0),
+    ] {
+        let mut code = vec![0xd100_83ff, 0x9100_03e8]; // sub sp, sp, #32; mov x8, sp
+        code.extend(mov64(2, m0));
+        code.push(0xf900_0102); // str x2, [x8]
+        code.extend(body);
+        code.extend(mov64(9, expected));
+        // cmp x0, x9; cset w0, ne; mov x8, #94; svc #0
+        code.extend([0xeb09_001f, 0x1a9f_07e0, 0xd280_0bc8, 0xd400_0001]);
+        for tier in TIERS {
+            let (r, _) = go(&tiny_elf(&code), &["ldtr"], tier);
+            assert_eq!(r.stop, Stop::Exited(0), "{name} on {tier:?}: {r:?}");
+        }
+    }
+}
+
 /// The local monitor tracks address and size. A store-exclusive of another size or to another address fails
 /// (architecturally CONSTRAINED UNPREDICTABLE; the Apple M3 lets both succeed). An ordinary store in between
 /// does not clear it (IMPLEMENTATION DEFINED; the M3 clears it for the same 16-byte granule): documented in LIMITS.md.

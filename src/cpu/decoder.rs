@@ -593,8 +593,10 @@ pub fn decode(raw: u32) -> Instruction {
             let offset = sign_extend(imm9, 9);
             let (writeback, post_index) = match mode {
                 0b00 => (false, false), // Unscaled LDUR / STUR
-                0b01 => (true, true),   // Post-index [Xn], #imm9
-                0b11 => (true, false),  // Pre-index [Xn, #imm9]!
+                // LDTR*/STTR*: at EL0 the unprivileged access is the LDUR/STUR access.
+                0b10 if !(size == 2 && opc == 3 || size == 3 && opc >= 2) => (false, false),
+                0b01 => (true, true),  // Post-index [Xn], #imm9
+                0b11 => (true, false), // Pre-index [Xn, #imm9]!
                 _ => return Instruction::Unimplemented { raw },
             };
             return Instruction::LoadStoreImm {
