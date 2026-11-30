@@ -3388,6 +3388,7 @@ impl Cpu {
             Instruction::Unimplemented { raw } if self.linux_user && raw & 0x9E00_0000 == 0 => {
                 Err(CpuError::Undefined { raw, pc })
             }
+            Instruction::Undefined { raw } => Err(CpuError::Undefined { raw, pc }),
             Instruction::Unimplemented { raw } => Err(CpuError::UnimplementedInstruction { raw, pc }),
         }
     }

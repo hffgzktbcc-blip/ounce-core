@@ -985,6 +985,9 @@ pub enum Instruction {
 
     /// Unimplemented or Unknown instruction (preserves raw 32-bit opcode for debugging)
     Unimplemented { raw: u32 },
+    /// A word in an allocated class whose fields make it architecturally UNDEFINED (for example a
+    /// reserved shift type or a W-form shift of 32 or more). Raised as `SIGILL` like `UDF`.
+    Undefined { raw: u32 },
     /// `CLREX`: clears the local exclusive monitor.
     Clrex,
 }
