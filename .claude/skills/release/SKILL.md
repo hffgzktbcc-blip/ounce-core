@@ -27,6 +27,6 @@ The `publish` job refuses notes that match: a `# ` title containing "draft" or "
 
 ## Dry run
 
-Dispatch `release.yml` on your branch (REST: `gh api -X POST repos/hffgzktbcc-blip/ounce-core/actions/workflows/release.yml/dispatches -f ref=<branch>`). It builds, tests and uploads qualification artifacts only. The `publish` and `publish-ghcr` jobs run only on a `v*` tag push.
+Dispatch `release.yml` on your branch (REST: `gh api -X POST repos/hffgzktbcc-blip/ounce-core/actions/workflows/release.yml/dispatches -f ref=<branch>`). It builds, tests and uploads qualification artifacts only. The `publish` job runs only on a `v*` tag push. `publish-ghcr` runs on a tag push (publishes `:$version` and `:latest`), or on dispatch when the `publish_ghcr` input is set (publishes `:latest` and a sha tag, not `:$version`).
 
 Also dispatch `ci.yml` and `differential.yml` on the release branch for the full matrix (CONTRIBUTING.md lists the conditions for shipping).

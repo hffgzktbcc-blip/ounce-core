@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      publish_ghcr:
+        description: 'Also push the slim GHCR image as :latest. Plain dry-runs stay qualification-only.'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -202,6 +207,17 @@ jobs:
             ounce-core-${{ matrix.target }}.spdx.json
           if-no-files-found: error
 
+      # Needed only when a dry-run is asked to push the GHCR image. Tag pushes
+      # already upload these archives above. Other dispatch runs stay
+      # qualification-evidence only.
+      - name: Upload Linux archives for a requested GHCR publish
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_ghcr == 'true' && (matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-unknown-linux-gnu')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.target }}
+          path: ${{ matrix.archive_name }}
+          if-no-files-found: error
+
   publish:
     if: github.event_name == 'push' && github.repository == 'hffgzktbcc-blip/ounce-core'
     needs: build-release
@@ -254,9 +270,13 @@ jobs:
 
   # Slim GHCR image from the Linux release archives already built above.
   # continue-on-error: a failed push must not fail the GitHub Release.
+  # A plain workflow_dispatch dry-run still skips this job. Set the
+  # publish_ghcr input to also push :latest from the Linux archives.
+  # always() is required so a skipped publish job (dispatch) does not
+  # skip this one; the tag-push path still requires publish to succeed.
   publish-ghcr:
     name: Publish GHCR image
-    if: github.event_name == 'push' && github.repository == 'hffgzktbcc-blip/ounce-core'
+    if: always() && github.repository == 'hffgzktbcc-blip/ounce-core' && needs.build-release.result == 'success' && ((github.event_name == 'push' && needs.publish.result == 'success') || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_ghcr == 'true'))
     needs: [build-release, publish]
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -281,7 +301,12 @@ jobs:
         run: |
           set -euo pipefail
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          test "$GITHUB_REF_NAME" = "v$version"
+          # Tag pushes must match Cargo.toml. A requested dispatch publishes
+          # :latest (and a sha tag) from the current commit, not :$version,
+          # so an unreleased version is not published as a version tag.
+          if [ "${{ github.event_name }}" = "push" ]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
 
           mkdir -p work/ctx/binaries/amd64 work/ctx/binaries/arm64
           tar -xzf dist/ounce-core-linux-x86_64.tar.gz -C work/ctx/binaries/amd64 ounce-core
@@ -311,14 +336,20 @@ jobs:
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx create --name ounce-ghcr --driver docker-container --use
           docker buildx inspect --bootstrap
+          tags=(--tag "$IMAGE:latest")
+          if [ "${{ github.event_name }}" = "push" ]; then
+            tags+=(--tag "$IMAGE:$version")
+          else
+            tags+=(--tag "$IMAGE:sha-${GITHUB_SHA::12}")
+          fi
+
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
             --push \
             --provenance=false \
             --sbom=false \
             --file docker/Dockerfile \
-            --tag "$IMAGE:$version" \
-            --tag "$IMAGE:latest" \
+            "${tags[@]}" \
             --label "org.opencontainers.image.title=ounce-core" \
             --label "org.opencontainers.image.description=ARM64 execution and verification lab" \
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \

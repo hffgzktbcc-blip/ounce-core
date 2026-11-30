@@ -4,6 +4,7 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- CI: a release dry-run can also push the slim GHCR image as `:latest` when the `publish_ghcr` input is set. A plain dry-run still stays qualification-only. A `v*` tag push still publishes `:$version` and `:latest` after the GitHub Release.
 - Docs: the README opening and the website Try it section lead with the playground, the Linux container and a release binary; the fork guide stays further down. The homepage hero video now points at the Pages asset copies so the poster and film load.
 - Fixed: integer data-processing words with reserved field values now decode as undefined (SIGILL) on the interpreter, Tier-3 and Tier-4, as on Apple M3 hardware: CCMN/CCMP with S=0, CSEL/CSINC/CSINV/CSNEG with S=1 or op2 >= 2, shifted ADD/SUB with shift `11`, W-form shifted ADD/SUB and logical with imm6 >= 32, extended ADD/SUB with opt != 0 or imm3 > 4, bitfield and EXTR with N != sf or W-form bit-5 fields, and W-form MOVZ/MOVN/MOVK with hw >= 2. With `fuzz_host --fpcr-mix` (100,000 words per class), every engine now runs exactly the words the M3 runs, with 0 mismatches (#737).
 - Fixed: `FMLAL`, `FMLSL`, `FMLAL2` and `FMLSL2` (vector and by element) now flush half-precision denormal inputs to zero when FPCR.FZ16 is set, as the Apple M3 does, on the interpreter, Tier-3 and Tier-4. `fuzz_host --fpcr-mix` (seed 1, 100,000 words each for the vector and by-element masks) now gives 0 value mismatches and 0 flag differences against the M3 on every engine (#736).
