@@ -66,7 +66,7 @@ ELF="$WORK/XSBench"
 echo "xsbench at $got; built $ELF (-O3, static musl)"
 
 cd "$WORK"
-strip_t() { grep -v -E 'Runtime|Lookups/s' "$1"; }
+strip_t() { grep -v -E 'Runtime|Lookups/s|Initialization Complete' "$1"; }
 fail=0
 rc=0; "${REF[@]}" "$ELF" "${ARGS[@]}" > out.native 2> err.native || rc=$?
 grep -q 'Verification checksum: .*(Valid)' out.native || { echo "native run has no Valid checksum"; fail=1; }
@@ -86,15 +86,15 @@ done
 # The interpreter is too slow for the full problem inside the job limit, so it runs a smaller one
 # (SMALL_ARGS); the program's built-in checksum is only defined for the default size, so here the
 # check is byte-identical output to a native run of the same smaller problem.
-rc=0; "${REF[@]}" "$ELF" "${SMALL_ARGS[@]}" > out.native.small 2> err.native.small || rc=$?
-[ "$rc" -eq 0 ] || fail=1
+nrc=0; "${REF[@]}" "$ELF" "${SMALL_ARGS[@]}" > out.native.small 2> err.native.small || nrc=$?
+# Off the default size the program exits 1 (no reference checksum), so the exit code must match native's.
 strip_t out.native.small > cmp.native.small
 s=$(date +%s); rc=0
 "$OC" run-elf "$ELF" --cpu=interpreter --max-insns=400000000000 -- "${SMALL_ARGS[@]}" > out.interpreter 2> err.interpreter || rc=$?
 e=$(date +%s)
 strip_t out.interpreter > cmp.interpreter
 if cmp -s cmp.interpreter cmp.native.small; then same=yes; else same=NO; fail=1; fi
-[ "$rc" -eq 0 ] || fail=1
+[ "$rc" -eq "$nrc" ] || fail=1
 echo "interpreter reduced (${SMALL_ARGS[*]}) rc=$rc native-identical=$same time=$((e-s))s $(grep 'Verification checksum' out.interpreter || tail -n 1 err.interpreter)"
 
 if [ "$fail" -eq 0 ]; then
