@@ -276,7 +276,8 @@ jobs:
           fail_on_unmatched_files: true
 
   # Slim GHCR image from the Linux release archives already built above.
-  # continue-on-error: a failed push must not fail the GitHub Release.
+  # A failed image push fails the workflow so a login or push error is
+  # not hidden. The GitHub Release job has already published by then.
   # A plain workflow_dispatch dry-run still skips this job. Set the
   # publish_ghcr input on main to also push :latest from the reviewed,
   # attested Linux archives. Other branches cannot overwrite :latest.
@@ -287,7 +288,6 @@ jobs:
     if: always() && github.repository == 'hffgzktbcc-blip/ounce-core' && needs.build-release.result == 'success' && ((github.event_name == 'push' && needs.publish.result == 'success') || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_ghcr == 'true' && github.ref == 'refs/heads/main'))
     needs: [build-release, publish]
     runs-on: ubuntu-latest
-    continue-on-error: true
     permissions:
       contents: read
       packages: write
@@ -306,6 +306,7 @@ jobs:
       - name: Build and push slim GHCR image
         env:
           IMAGE: ghcr.io/${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
