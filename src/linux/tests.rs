@@ -106,6 +106,46 @@ fn unknown_syscall_is_diagnosed_by_number() {
     }
 }
 
+/// Naming a syscall does not implement it. The diagnosis for a call the runner still rejects includes the
+/// Linux name; a number with no entry stays a bare number.
+#[test]
+fn syscall_name_is_included_in_the_unimplemented_diagnosis() {
+    use super::syscalls::{Outcome, Process, syscall_name};
+    use crate::mmu::Memory;
+
+    assert_eq!(syscall_name(114), Some("clock_getres"));
+    assert_eq!(syscall_name(59), Some("pipe2"));
+    assert_eq!(syscall_name(165), Some("getrusage"));
+    assert_eq!(syscall_name(179), Some("sysinfo"));
+    assert_eq!(syscall_name(233), Some("madvise"));
+    assert_eq!(syscall_name(280), Some("bpf"));
+    assert_eq!(syscall_name(293), Some("rseq"));
+    assert_eq!(syscall_name(0), None);
+
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    for (nr, name) in [
+        (114u64, "clock_getres"),
+        (59, "pipe2"),
+        (165, "getrusage"),
+        (179, "sysinfo"),
+    ] {
+        let Outcome::Unimplemented(msg) = proc.dispatch(nr, [1, 2, 3, 4, 5, 6], &mut mem, &mut out) else {
+            panic!("{name} must stay unimplemented");
+        };
+        let expect = format!("unimplemented Linux syscall {nr} ({name}); args x0..x5 = 0x1, 0x2, 0x3, 0x4, 0x5, 0x6");
+        assert_eq!(msg, expect);
+    }
+    let Outcome::Unimplemented(msg) = proc.dispatch(0, [0; 6], &mut mem, &mut out) else {
+        panic!("syscall 0 must stay unimplemented");
+    };
+    assert_eq!(
+        msg,
+        "unimplemented Linux syscall 0; args x0..x5 = 0x0, 0x0, 0x0, 0x0, 0x0, 0x0"
+    );
+}
+
 /// `RMIF x0, #0, #1` (FEAT_FlagM) is a valid encoding that executes on the Apple M3 but that ounce-core does not
 /// decode yet: an emulator gap, so it keeps stopping with the unimplemented-instruction diagnosis (not SIGILL).
 const RMIF: u32 = 0xBA00_0401;
