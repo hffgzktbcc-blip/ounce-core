@@ -53,8 +53,7 @@
       <h1>Ounce-Core checks how ARM64 programs behave</h1>
       <p class="lead">Ounce-Core runs supported ARM64 programs through three CPU engines, compares their outputs with results recorded on real hardware, and helps you investigate differences.</p>
       <p><a class="button" href="playground/">Try it in your browser</a></p>
-      <video class="demo" id="hero-video" muted loop playsinline autoplay preload="metadata" poster="../docs/media/ounce-core-poster.jpg" aria-label="A 90-second silent overview: one program, three engines, one hardware reference, and the bugs it found.">
-        <source src="../docs/media/ounce-core-main.mp4" type="video/mp4">
+      <video class="demo" id="hero-video" muted loop playsinline autoplay preload="metadata" poster="assets/ounce-core-poster.jpg" aria-label="A 90-second silent overview: one program, three engines, one reference, and the bugs it found.">
         <source src="assets/ounce-core-main.mp4" type="video/mp4">
       </video>
       <div class="badges">
@@ -89,11 +88,22 @@
       <h2 id="try">Try it</h2>
       <p><strong>In your browser.</strong> Step through ARM64 code one instruction at a time. Nothing to install.</p>
       <p><a class="button" href="playground/">Open the playground</a></p>
-      <p><strong>On your machine.</strong> You need Rust 1.89 or newer.</p>
-      <pre><code>git clone https://github.com/hffgzktbcc-blip/ounce-core.git &amp;&amp; cd ounce-core
-cargo build --release
-cargo run --release -- run-elf tests/linux-elf/bin/hello.elf</code></pre>
-      <p>The last command runs a small Linux ARM64 test program and prints <code>hello from aarch64 linux</code>. To check your own program against a host build, see <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/ADD_A_PROGRAM.md">Add a program</a>.</p>
+      <p><strong>On your machine, with Docker.</strong> A shallow clone gives you the bundled hello program. The published container runs on Linux x86_64 and arm64.</p>
+      <pre><code>git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core.git
+cd ounce-core
+docker run --rm -v "$PWD":/work -w /work \
+  ghcr.io/hffgzktbcc-blip/ounce-core:latest \
+  run-elf tests/linux-elf/bin/hello.elf</code></pre>
+      <p><strong>Or download a release binary</strong> for Linux x86-64, Linux arm64, macOS arm64 or Windows x86-64, verify its SHA-256, and run the same <code>hello.elf</code>. See <a href="https://github.com/hffgzktbcc-blip/ounce-core/releases/latest">Releases</a> and the <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/QUICKSTART.md">Quick Start</a>. There is no Intel macOS archive.</p>
+      <p><strong>From source.</strong> You need Rust 1.89 or newer.</p>
+      <pre><code>git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core.git &amp;&amp; cd ounce-core
+cargo build --release --locked
+cargo run --release --locked -- run-elf tests/linux-elf/bin/hello.elf</code></pre>
+      <p>A clean <code>hello.elf</code> run prints <code>hello from aarch64 linux</code> on stdout, a short <code>[run-elf] engine=Tier-3 ...</code> line on stderr, and exits 0. To check your own program against a host build, see <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/ADD_A_PROGRAM.md">Add a program</a>.</p>
+      <p><strong>In CI.</strong> The GitHub Action runs your AArch64 Linux ELF on the engines and fails if they disagree. It ships in v0.13.0 and is not listed on the Marketplace yet. Inputs, outputs and limits: <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/ACTION.md">GitHub Action</a>.</p>
+      <pre><code>- uses: hffgzktbcc-blip/ounce-core@v0.13.0
+  with:
+    programs: build/myprog</code></pre>
       <p><strong>Help out.</strong> Have an ARM64 machine? Run the test suite and <a href="https://github.com/hffgzktbcc-blip/ounce-core/issues/248">report the result</a>. Otherwise pick a <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/community/TRY_THIS_WEEK.md">no-code task</a> or a <a href="https://github.com/hffgzktbcc-blip/ounce-core/contribute">good first issue</a>. More on the <a href="contribute.html">contribute page</a>.</p>
     </section>
 
