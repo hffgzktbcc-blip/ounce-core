@@ -12,7 +12,7 @@ on:
       - '.github/workflows/action-selftest.yml'
       - 'docs/ACTION.md'
   push:
-    branches: [main]
+    branches: [main, agent/windows-action-selftest]
     paths:
       - 'action.yml'
       - '.github/workflows/action-selftest.yml'
@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -98,16 +98,27 @@ jobs:
           test "$ARGS_RESULT" = pass
           test "$NEGATIVE_OUTCOME" = failure
           test "$NEGATIVE_RESULT" = fail
-          test -s "$DIVERGE_REPORTS/tests_linux-elf_bin_hello.elf.diverge.json"
-          test -s "$RUNNER_TEMP/ounce-run/tests_linux-elf_bin_exitcode.elf.tier3.run.json"
-          python3 - <<'PY'
+          reports="$DIVERGE_REPORTS"
+          tmp="$RUNNER_TEMP"
+          if command -v cygpath >/dev/null 2>&1; then
+            reports=$(cygpath -u "$DIVERGE_REPORTS")
+            tmp=$(cygpath -u "$RUNNER_TEMP")
+          fi
+          test -s "$reports/tests_linux-elf_bin_hello.elf.diverge.json"
+          test -s "$tmp/ounce-run/tests_linux-elf_bin_exitcode.elf.tier3.run.json"
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" - <<'PY'
           import json, os, pathlib
           report = json.loads(pathlib.Path(os.environ['RUNNER_TEMP'], 'ounce-run', 'tests_linux-elf_bin_exitcode.elf.tier3.run.json').read_text())
           assert report['schema'] == 'ounce.run.v1' and report['guest_exit_status'] == 42, report
           PY
-          # The installed binary is on PATH for later steps.
-          command -v ounce-core
-          test "$(command -v ounce-core)" = "$BINARY_PATH"
+          # The installed binary is on PATH for later steps. Git Bash reports a Windows path with a Unix spelling.
+          found=$(command -v ounce-core || command -v ounce-core.exe)
+          if command -v cygpath >/dev/null 2>&1; then
+            found=$(cygpath -u "$found")
+            BINARY_PATH=$(cygpath -u "$BINARY_PATH")
+          fi
+          test "$found" = "$BINARY_PATH"
 
   source-build:
     name: Build from source (${{ matrix.os }})
@@ -116,7 +127,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -157,4 +168,6 @@ jobs:
           test "$DIVERGE_RESULT" = pass
           test "$RUN_RESULT" = pass
           test "$RUN_VERSION" = source
-          grep -q '"tier": "tier4"' "$RUNNER_TEMP/ounce-run/tests_linux-elf_bin_hello.elf.tier4.run.json"
+          tmp="$RUNNER_TEMP"
+          if command -v cygpath >/dev/null 2>&1; then tmp=$(cygpath -u "$RUNNER_TEMP"); fi
+          grep -q '"tier": "tier4"' "$tmp/ounce-run/tests_linux-elf_bin_hello.elf.tier4.run.json"
