@@ -111,6 +111,9 @@ const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
 const O_CLOEXEC: u32 = 0o2000000;
 
 pub const MAX_OPEN_FDS: usize = 64;
+/// One past the highest descriptor number. `install_fd`, `dup3`, `fcntl` and `ppoll` refuse a descriptor at or
+/// above this, and `getrlimit` / `prlimit64` report it as `RLIMIT_NOFILE`.
+const NOFILE_LIMIT: u32 = 1024;
 pub const MAX_SCRATCH_FILES: usize = 64;
 pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_TOTAL_SCRATCH_BYTES: usize = 64 * 1024 * 1024;
@@ -282,6 +285,15 @@ pub struct Process {
 }
 
 impl Process {
+    /// Soft and hard limit `getrlimit` / `prlimit64` report, or `None` when the resource stays `EINVAL`.
+    fn reported_rlimit(&self, resource: u64) -> Option<u64> {
+        match resource {
+            RLIMIT_STACK => Some(self.layout.stack_size),
+            RLIMIT_NOFILE => Some(u64::from(NOFILE_LIMIT)),
+            _ => None,
+        }
+    }
+
     pub fn new(brk_start: u64) -> Self {
         let mut std_files = BTreeMap::new();
         std_files.insert(
@@ -490,7 +502,9 @@ impl Process {
         if self.files.len() >= MAX_OPEN_FDS {
             return Err(-EMFILE);
         }
-        let fd = (min_fd..1024).find(|fd| !self.files.contains_key(fd)).ok_or(-EMFILE)?;
+        let fd = (min_fd..NOFILE_LIMIT)
+            .find(|fd| !self.files.contains_key(fd))
+            .ok_or(-EMFILE)?;
         self.files.insert(fd, Fd { desc, cloexec });
         Ok(fd)
     }
@@ -518,7 +532,7 @@ impl Process {
         if flags & !u64::from(O_CLOEXEC) != 0 || old == new {
             return -EINVAL;
         }
-        let Some(new32) = u32::try_from(new).ok().filter(|&fd| fd < 1024) else {
+        let Some(new32) = u32::try_from(new).ok().filter(|&fd| fd < NOFILE_LIMIT) else {
             return -EBADF;
         };
         let Some(slot) = u32::try_from(old).ok().and_then(|fd| self.files.get(&fd)).copied() else {
@@ -1050,32 +1064,26 @@ impl Process {
             }
             SYS_GETGID | SYS_GETEGID => GID as i64,
             278 => self.sys_getrandom(a[0], a[1], a[2], mmu),
+            // prlimit64(pid, resource, new_limit, old_limit): a read of the caps already enforced. A new
+            // limit is rejected, and only this guest (pid 0 or its own pid) can be queried.
             261 => {
                 if a[0] != 0 && a[0] != PID {
                     -ESRCH
-                } else if a[1] != 3 || a[2] != 0 {
+                } else if a[2] != 0 {
                     -EINVAL
-                } else if a[3] == 0 {
-                    0
-                } else if mmu.write_u64(a[3], self.layout.stack_size).is_err()
-                    || mmu.write_u64(a[3].saturating_add(8), self.layout.stack_size).is_err()
-                {
-                    -EFAULT
                 } else {
-                    0
+                    match self.reported_rlimit(a[1]) {
+                        Some(_) if a[3] == 0 => 0,
+                        Some(limit) => write_rlimit(a[3], limit, mmu),
+                        None => -EINVAL,
+                    }
                 }
             }
-            163 => {
-                if a[0] != 3 {
-                    -EINVAL
-                } else if mmu.write_u64(a[1], self.layout.stack_size).is_err()
-                    || mmu.write_u64(a[1].saturating_add(8), self.layout.stack_size).is_err()
-                {
-                    -EFAULT
-                } else {
-                    0
-                }
-            }
+            // getrlimit(resource, rlim)
+            163 => match self.reported_rlimit(a[0]) {
+                Some(limit) => write_rlimit(a[1], limit, mmu),
+                None => -EINVAL,
+            },
             SYS_CLOCK_GETTIME => self.sys_clock_gettime(a[0], a[1], mmu),
             SYS_UNAME => sys_uname(a[0], mmu),
             SYS_UMASK => std::mem::replace(&mut self.umask, a[0] as u32 & 0o777) as i64,
@@ -1632,7 +1640,7 @@ impl Process {
         };
         match cmd {
             // F_DUPFD and F_DUPFD_CLOEXEC: another descriptor for the same open file description
-            0 | 1030 if arg >= 1024 => -EINVAL,
+            0 | 1030 if arg >= u64::from(NOFILE_LIMIT) => -EINVAL,
             0 | 1030 => match self.install_fd(slot.desc, cmd == 1030, arg as u32) {
                 Ok(new_fd) => new_fd as i64,
                 Err(e) => e,
@@ -1682,7 +1690,7 @@ impl Process {
 
     fn sys_ppoll(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
         let (fds_ptr, nfds, tmo_ptr, sigmask_ptr, sigsetsize) = (a[0], a[1], a[2], a[3], a[4]);
-        if nfds > 1024 {
+        if nfds > u64::from(NOFILE_LIMIT) {
             return -EINVAL;
         }
         if sigmask_ptr != 0 {
@@ -2515,6 +2523,18 @@ fn sys_getcpu(cpu_ptr: u64, node_ptr: u64, _tcache: u64, mmu: &mut Memory) -> i6
         return -EFAULT;
     }
     0
+}
+
+const RLIMIT_STACK: u64 = 3;
+const RLIMIT_NOFILE: u64 = 7;
+
+/// Writes an `rlimit` / `rlimit64` (two `u64`s, current then maximum), both `limit`.
+fn write_rlimit(ptr: u64, limit: u64, mmu: &mut Memory) -> i64 {
+    if mmu.write_u64(ptr, limit).is_err() || mmu.write_u64(ptr.saturating_add(8), limit).is_err() {
+        -EFAULT
+    } else {
+        0
+    }
 }
 
 pub fn syscall_name(nr: u64) -> Option<&'static str> {

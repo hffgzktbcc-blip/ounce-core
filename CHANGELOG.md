@@ -15,6 +15,7 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 - Docs: the contribute page's "latest release" link points at [/releases/latest](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest), and its footer matches the homepage (#658).
 - Changed: `ounce-core help` lists `fuzz-replay`. The command already worked; it was missing from the short command list (#659).
 - Fixed: the GitHub Action runs on `windows-latest`. It downloads `ounce-core-windows-x86_64.zip` and checks the release SHA-256, and `version: source` builds the checkout there. The Action self-test covers Windows x86-64 along with Linux x86-64, Linux arm64 and macOS arm64. Windows cannot run the guest ELF natively, so there is no host comparison. The same limits as the other runners apply. On 30 Nov 2026 the self-test passed on GitHub's `windows-latest` ([run 46368833742](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/46368833742)): the v0.12.0 archive (interpreter and Tier-3) and a source build (interpreter, Tier-3 and Tier-4) (#640). [docs/ACTION.md](docs/ACTION.md).
+- Fixed: `getrlimit` and `prlimit64` of `RLIMIT_NOFILE` now report a soft and hard limit of 1024, the descriptor cap `run-elf` already enforces (descriptors above 1023 are refused). Before, any resource other than `RLIMIT_STACK` returned `EINVAL`. `RLIMIT_STACK` is unchanged. Another resource, or a `prlimit64` that passes a new limit, is still `EINVAL` (#661).
 
 ## 0.13.0 — 2026-12-01 (released)
 

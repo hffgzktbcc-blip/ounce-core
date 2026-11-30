@@ -893,6 +893,90 @@ fn identity_and_process_syscalls() {
     );
 }
 
+/// `getrlimit` and `prlimit64` report the caps the runner already enforces: `RLIMIT_NOFILE` is 1024 and
+/// `RLIMIT_STACK` is the guest stack. A new limit, another resource, or another pid is rejected.
+#[test]
+fn getrlimit_and_prlimit64_report_nofile_as_1024() {
+    const STACK_SIZE: u64 = super::layout::Layout::emulated().stack_size;
+    use super::syscalls::{EFAULT, EINVAL, ESRCH, Outcome, PID, Process};
+    use crate::mmu::{Memory, Permission};
+    const GETRLIMIT: u64 = 163;
+    const PRLIMIT64: u64 = 261;
+    const RLIMIT_STACK: u64 = 3;
+    const RLIMIT_NOFILE: u64 = 7;
+    const BUF: u64 = 0x2000;
+
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(
+        BUF,
+        4096,
+        Permission {
+            read: true,
+            write: true,
+            execute: false,
+        },
+    );
+    let mut out = Capture::default();
+    let pair = |mem: &Memory| (mem.read_u64(BUF).unwrap(), mem.read_u64(BUF + 8).unwrap());
+
+    assert_eq!(
+        proc.dispatch(GETRLIMIT, [RLIMIT_NOFILE, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(pair(&mem), (1024, 1024));
+
+    mem.write_u64(BUF, 0).unwrap();
+    mem.write_u64(BUF + 8, 0).unwrap();
+    assert_eq!(
+        proc.dispatch(GETRLIMIT, [RLIMIT_STACK, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(pair(&mem), (STACK_SIZE, STACK_SIZE));
+    assert_eq!(
+        proc.dispatch(GETRLIMIT, [9, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(GETRLIMIT, [RLIMIT_NOFILE, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+
+    for pid in [0, PID] {
+        assert_eq!(
+            proc.dispatch(PRLIMIT64, [pid, RLIMIT_NOFILE, 0, BUF, 0, 0], &mut mem, &mut out),
+            Outcome::Return(0),
+            "pid {pid}"
+        );
+        assert_eq!(pair(&mem), (1024, 1024));
+    }
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [PID, RLIMIT_STACK, 0, BUF, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(pair(&mem), (STACK_SIZE, STACK_SIZE));
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, BUF, BUF, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [0, 9, 0, BUF, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [PID + 1, RLIMIT_NOFILE, 0, BUF, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ESRCH)
+    );
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [PID, RLIMIT_STACK, 0, 0x9000_0000, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+}
+
 #[test]
 fn gettimeofday_writes_timeval_and_supports_deterministic_mode() {
     use super::syscalls::{EFAULT, Outcome, Process, SYS_GETTIMEOFDAY};
