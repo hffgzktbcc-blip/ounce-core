@@ -12,6 +12,7 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 - Fixed: `FCVT` to and from half precision, `FCVTN` and `FCVTL` now honour FPCR.AHP (alternative half precision) on the interpreter, Tier-3 and Tier-4: no infinities or NaNs, exponent 31 is a normal exponent (largest value 131008), a NaN input gives zero and an infinity or out-of-range value saturates, each with IOC. FP16 arithmetic still uses IEEE half precision. Checked against Apple M3 hardware with `fuzz_host.c` forced to set AHP: 0 mismatches on every engine for scalar FCVT (seeds 1 and 2), FCVTN and FCVTL (#738).
 - Added: `run-elf` advertises `HWCAP_CPUID` (`AT_HWCAP` is now `0x2e5ffb`) and emulates EL0 `MRS` of `MIDR_EL1`, `MPIDR_EL1`, `REVIDR_EL1` and the `ID_AA64*` space on the interpreter, Tier-3 and Tier-4, as Linux 4.11+ does. Before, those reads raised `SIGILL` (process status 132). Values are fixed, match `AT_HWCAP`/`AT_HWCAP2`, and are listed in [LIMITS](docs/LIMITS.md) (#639).
 - Docs: [docs/REAL_CRATES.md](docs/REAL_CRATES.md) and the README name all five recorded crates (memchr, regex-syntax, bytes, smallvec and miniz_oxide). The opening used to say three (#657).
+- Docs: the contribute page's "latest release" link points at [/releases/latest](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest), and its footer matches the homepage (#658).
 
 ## 0.13.0 — 2026-12-01 (released)
 
