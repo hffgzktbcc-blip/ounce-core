@@ -50,7 +50,7 @@ The script prints one JSON line with `failed` and the per-check results, and wri
 
 ## Report your result
 
-Post on the tracking issue ([Independent reproduction wanted](https://github.com/hffgzktbcc-blip/ounce-core/issues/248)) using this template.
+Open a [new issue](https://github.com/hffgzktbcc-blip/ounce-core/issues/new) using this template.
 
 ```
 Host: (CPU, OS and version, `uname -m`)

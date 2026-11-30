@@ -15,7 +15,7 @@ DeckStream is not an ARM64 emulator and does not depend on Ounce-Core's verifica
 
 ## Where to start
 
-- **Ounce-Core:** [See how it caught Lua returning a wrong mathematical result](community/LUA_FP_BUG_WALKTHROUGH.md). No install required to read the evidence. [Try a separate-hardware reproduction](https://github.com/hffgzktbcc-blip/ounce-core/issues/248) if you have the right equipment.
+- **Ounce-Core:** [See how it caught Lua returning a wrong mathematical result](community/LUA_FP_BUG_WALKTHROUGH.md). No install required to read the evidence. [Try a separate-hardware reproduction and report it in a new issue](https://github.com/hffgzktbcc-blip/ounce-core/issues/new) if you have the right equipment.
 - **DeckStream:** [Try the local demo](https://hffgzktbcc-blip.github.io/deckstream/) or [report a real Steam Deck and NAS/WebDAV setup](https://github.com/hffgzktbcc-blip/deckstream/issues/9).
 
 Release links: [Ounce-Core](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest) (MIT), [DeckStream](https://github.com/hffgzktbcc-blip/deckstream/releases/latest) (MIT; older tags may predate current own-storage work). The [public documentation contract](PUBLIC_DOCS_CONTRACT.md) says how each project keeps its explanation current; **measured results and historical release notes remain dated**.

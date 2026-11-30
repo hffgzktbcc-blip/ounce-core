@@ -49,7 +49,7 @@ This builds the pinned Lua harness for your host and as a static ARM64 Linux ELF
 
 Read `failed` and the per-check results in `<work>/report.json`. Record any difference, skipped check, error or unsupported case, not just the final exit code.
 
-**A fresh run on today's checkout is not a recreation of the original 8 November environment.** Note the exact commit, host, compilers and any changed inputs. To share your observation, use [independent reproduction issue #248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248), including failures.
+**A fresh run on today's checkout is not a recreation of the original 8 November environment.** Note the exact commit, host, compilers and any changed inputs. To share your observation, open [a new issue](https://github.com/hffgzktbcc-blip/ounce-core/issues/new), including failures.
 
 ## What this example does *not* prove
 

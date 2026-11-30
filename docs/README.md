@@ -15,7 +15,7 @@ Before starting any work run `scripts/done.sh <issue number or keyword>` (search
 | Evidence, architecture, commands, roadmap | [DETAILS.md](DETAILS.md) |
 | GitHub Action for CI | [ACTION.md](ACTION.md) |
 | Real Rust crates' test suites under `run-elf` | [REAL_CRATES.md](REAL_CRATES.md) |
-| Reproduce a published result | [REPRODUCE.md](REPRODUCE.md), then [issue #248](https://github.com/hffgzktbcc-blip/ounce-core/issues/248) |
+| Reproduce a published result | [REPRODUCE.md](REPRODUCE.md), then [open a new issue](https://github.com/hffgzktbcc-blip/ounce-core/issues/new) |
 | Why verification matters (no install) | [Lua wrong-answer case study](community/LUA_FP_BUG_WALKTHROUGH.md) |
 | Which Ounce project to use | [FAMILY.md](FAMILY.md) |
 | What shipped | [Latest published release](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest); [../CHANGELOG.md](../CHANGELOG.md); dated notes under [releases/](releases/) |
