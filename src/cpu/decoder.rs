@@ -296,9 +296,9 @@ pub fn decode(raw: u32) -> Instruction {
 
     // 7e. Conditional Select: CSEL, CSINC, CSINV, CSNEG
     // Pattern: sf op 0 11010100 Rm cond 0 o2 Rn Rd
-    if (raw & 0x1FE00800) == 0x1A800000 {
+    if (raw & 0x1FE00000) == 0x1A800000 {
         // S (bit 29) set or op2 (bits 11:10) >= 2 is unallocated.
-        if raw & (1 << 29) != 0 {
+        if raw & (1 << 29) != 0 || raw & (1 << 11) != 0 {
             return Instruction::Undefined { raw };
         }
         let is_64 = (raw & (1 << 31)) != 0;
@@ -4154,6 +4154,8 @@ mod undefined_integer_tests {
             0x0baf3841,    // ADD extended, imm3=6
             0x7a80f5a9,    // CSEL-class with S=1
             0x7a969596,    // CSEL-class with S=1
+            0x1a810820,    // CSEL-class with op2=10
+            0x9a810c20,    // CSEL-class with op2=11
         ] {
             assert!(
                 matches!(decode(raw), Instruction::Undefined { .. }),
