@@ -216,9 +216,41 @@ impl Cpu {
                 return Err(CpuError::BranchTarget { pc, btype });
             }
         }
-        let inst = self.jit.fetch_or_compile(pc, raw_inst, mmu);
+        let mut inst = self.jit.fetch_or_compile(pc, raw_inst, mmu);
+        if let Instruction::LoadStoreRcpc {
+            rt,
+            rn,
+            offset,
+            size_bytes,
+            is_load,
+            is_signed,
+            is_64_target,
+        } = inst
+        {
+            // Without HWCAP_USCAT these must be aligned to their size, as LDAR/STLR (SIGBUS, BUS_ADRALN).
+            let addr = (self.regs.read_x_or_sp(rn) as i64).wrapping_add(offset) as u64;
+            if addr & (size_bytes as u64 - 1) != 0 {
+                return Err(MemoryError::Misaligned {
+                    addr,
+                    size: size_bytes as usize,
+                }
+                .into());
+            }
+            inst = Instruction::LoadStoreImm {
+                rt,
+                rn,
+                offset,
+                size_bytes,
+                is_load,
+                is_signed,
+                is_64_target,
+                writeback: false,
+                post_index: false,
+            };
+        }
 
         match inst {
+            Instruction::LoadStoreRcpc { .. } => unreachable!("rewritten to LoadStoreImm above"),
             Instruction::Nop => {
                 self.regs.advance_pc();
                 Ok(StepResult::Continue)

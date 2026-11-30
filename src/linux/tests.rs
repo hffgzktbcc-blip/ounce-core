@@ -246,6 +246,27 @@ fn misaligned_exclusives_without_a_handler_end_in_sigbus_on_every_tier() {
     }
 }
 
+/// Issue #750 (Apple M3: SIGBUS, `si_addr` = buf+12, for all three): misaligned LDAPR/LDAPUR/STLUR end in
+/// SIGBUS like LDAR/STLR (the pre-LSE2 rule, as above).
+#[test]
+fn misaligned_rcpc_accesses_without_a_handler_end_in_sigbus_on_every_tier() {
+    let x8_sp_plus = |n: u32| 0x9100_03E8 | (n << 10); // add x8, sp, #n
+    for (name, code) in [
+        ("ldapr x8, [x8] at +12", vec![x8_sp_plus(12), 0xf8bf_c108]),
+        ("ldapur x8, [x8, #4] at +8", vec![x8_sp_plus(8), 0xd940_4108]),
+        ("stlur x9, [x8, #4] at +8", vec![x8_sp_plus(8), 0xd900_4109]),
+    ] {
+        for tier in TIERS {
+            let (r, _) = go(&tiny_elf(&code), &["bus"], tier);
+            let Stop::Failed { diagnosis, status } = &r.stop else {
+                panic!("{name} on {tier:?}: {r:?}")
+            };
+            assert_eq!(*status, 135, "{name} on {tier:?}: {diagnosis}");
+            assert!(diagnosis.contains("SIGBUS"), "{diagnosis}");
+        }
+    }
+}
+
 /// The local monitor tracks address and size. A store-exclusive of another size or to another address fails
 /// (architecturally CONSTRAINED UNPREDICTABLE; the Apple M3 lets both succeed). An ordinary store in between
 /// does not clear it (IMPLEMENTATION DEFINED; the M3 clears it for the same 16-byte granule): documented in LIMITS.md.
