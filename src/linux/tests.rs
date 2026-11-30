@@ -1269,6 +1269,85 @@ fn newfstatat_by_path_finds_nothing_but_fstat_of_a_descriptor_is_still_unimpleme
 }
 
 #[test]
+fn statx_reports_basic_stats_for_paths_descriptors_and_scratch() {
+    use super::syscalls::{EFAULT, ENOENT, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    const DATA: u64 = 0x1000;
+    const STATX: u64 = 291;
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const AT_EMPTY_PATH: u64 = 0x1000;
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(DATA, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    mem.write_bytes(DATA, b"random.py\0").unwrap();
+    mem.write_bytes(DATA + 0x100, b"\0").unwrap();
+    // a path that is not there is ENOENT
+    assert_eq!(
+        proc.dispatch(
+            STATX,
+            [AT_FDCWD, DATA, 0, 0xffff_ffff, DATA + 0x300, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(-ENOENT)
+    );
+    // a bad path pointer is EFAULT
+    assert_eq!(
+        proc.dispatch(
+            STATX,
+            [AT_FDCWD, 0x9000_0000, 0, 0xffff_ffff, DATA + 0x300, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(-EFAULT)
+    );
+    // statx of an empty path without AT_EMPTY_PATH is ENOENT
+    assert_eq!(
+        proc.dispatch(
+            STATX,
+            [AT_FDCWD, DATA + 0x100, 0, 0xffff_ffff, DATA + 0x300, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(-ENOENT)
+    );
+    // fstat(1, &st) as statx(1, "", AT_EMPTY_PATH): stdout reports a character device
+    assert_eq!(
+        proc.dispatch(
+            STATX,
+            [
+                1,
+                DATA + 0x100,
+                AT_EMPTY_PATH as i32 as u64,
+                0xffff_ffff,
+                DATA + 0x300,
+                0
+            ],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(0)
+    );
+    // stx_mask advertises STATX_BASIC_STATS and stx_mode is the character-device mode
+    assert_eq!(mem.read_u32(DATA + 0x300).unwrap(), 0x000f_ffff);
+    assert_eq!(mem.read_u32(DATA + 0x300 + 24).unwrap(), 0o20620);
+    // the scratch dir /tmp answers with a directory mode and a 4096 size through statx too
+    mem.write_bytes(DATA + 0x80, b"/tmp\0").unwrap();
+    assert_eq!(
+        proc.dispatch(
+            STATX,
+            [AT_FDCWD, DATA + 0x80, 0, 0xffff_ffff, DATA + 0x300, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u32(DATA + 0x300 + 24).unwrap(), 0o40777);
+    assert_eq!(mem.read_u64(DATA + 0x300 + 44).unwrap(), 4096);
+}
+
+#[test]
 fn hardware_fast_path_instructions_execute_across_all_tiers() {
     assert_eq!(
         crate::linux::elf::HWCAP_VALUE,

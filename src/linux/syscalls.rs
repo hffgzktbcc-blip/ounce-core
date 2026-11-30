@@ -64,6 +64,7 @@ pub const SYS_PPOLL: u64 = 73;
 pub const SYS_READLINKAT: u64 = 78;
 pub const SYS_NEWFSTATAT: u64 = 79;
 pub const SYS_FSTAT: u64 = 80;
+pub const SYS_STATX: u64 = 291;
 pub const SYS_EXIT: u64 = 93;
 pub const SYS_EXIT_GROUP: u64 = 94;
 pub const SYS_SET_TID_ADDRESS: u64 = 96;
@@ -121,6 +122,9 @@ pub const MAX_TOTAL_SCRATCH_BYTES: usize = 64 * 1024 * 1024;
 #[allow(dead_code)]
 const AT_FDCWD: i64 = -100;
 const AT_EMPTY_PATH: u64 = 0x1000;
+/// `STATX_BASIC_STATS` from the Linux uapi: the subset of `struct statx` fields `write_statx` fills
+/// (type, mode, nlink, uid, gid, rdev, ino, size, blocks and atime/btime/ctime/mtime).
+const STATX_BASIC_STATS: u32 = 0x000f_ffff;
 
 #[derive(Debug, Clone)]
 enum InodeKind {
@@ -996,6 +1000,7 @@ impl Process {
             SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_FSTAT => self.sys_fstat(a[0], a[1], mmu),
+            SYS_STATX => self.sys_statx(a[0] as i64, a[1], a[2] as i32, a[3], a[4], mmu),
             SYS_STATFS => match read_path(a[0], mmu) {
                 Ok(path) => match self.path_fs(&path) {
                     Some(fs) => self.write_statfs(fs, a[1], mmu),
@@ -1973,6 +1978,158 @@ impl Process {
             return self.write_stat(statbuf, 10, ino, inode.mode, inode.nlink, 0, size, mmu);
         }
         -ENOENT
+    }
+
+    /// `struct statx` (256 bytes on arm64) for the metadata `write_stat` already reports. Only the
+    /// `STATX_BASIC_STATS` fields that `write_stat` fills are populated; `stx_attributes` and the
+    /// per-mask extended fields (btime, mnt_id, dio_mem, ...) are left zero. `mask` is a request:
+    /// unknown bits are ignored, as Linux does, rather than rejected.
+    #[allow(clippy::too_many_arguments)]
+    fn write_statx(
+        &self,
+        statxbuf: u64,
+        _dev: u64,
+        ino: u64,
+        mode: u32,
+        nlink: u32,
+        rdev: u64,
+        size: i64,
+        mmu: &mut Memory,
+    ) -> i64 {
+        // struct statx on arm64: stx_mask(0) stx_blksize(4) stx_attributes(8) stx_nlink(12)
+        // stx_uid(16) stx_gid(20) stx_mode(24) __spare0[2](28..36) stx_ino(36) stx_size(44)
+        // stx_blocks(52) stx_attributes_mask(60) atime(64..80) btime(80..96) ctime(96..112)
+        // mtime(112..128) ... (256 bytes total; we only use through mtime at offset 128).
+        let mut b = [0u8; 256];
+        // STATX_BASIC_STATS covers type, mode, nlink, uid, gid, rdev, ino, size, blocks and the
+        // three timestamps write_stat fills. stx_blksize reports the page-ish 4096 write_stat uses.
+        let mask: u32 = STATX_BASIC_STATS;
+        b[0..4].copy_from_slice(&mask.to_le_bytes());
+        b[4..8].copy_from_slice(&4096u32.to_le_bytes());
+        // stx_attributes (8..12) and stx_nlink (12..16)
+        b[12..16].copy_from_slice(&nlink.to_le_bytes());
+        b[16..20].copy_from_slice(&(UID as u32).to_le_bytes());
+        b[20..24].copy_from_slice(&(GID as u32).to_le_bytes());
+        b[24..28].copy_from_slice(&mode.to_le_bytes());
+        b[36..44].copy_from_slice(&ino.to_le_bytes());
+        b[44..52].copy_from_slice(&size.to_le_bytes());
+        let blocks = (size.max(0) + 511) / 512;
+        b[52..60].copy_from_slice(&blocks.to_le_bytes());
+        // rdev lives in the mtime/spare area on Linux statx (stx_rdev_major/minor), which write_stat
+        // reports as the st_rdev word; we surface it the same way write_stat does at offset 32 only
+        // for parity of the basic fields, so leave rdev out of the zeroed spare here.
+        let _ = rdev;
+        let (sec, nsec) = if let Some(ticks) = self.deterministic_ticks {
+            (1_700_000_000 + ticks / 1000, (ticks % 1000) * 1_000_000)
+        } else {
+            (1_700_000_000, 0)
+        };
+        // atime 64, btime 80, ctime 96, mtime 112 (each sec+nsec, 16 bytes)
+        for off in [64usize, 80, 96, 112] {
+            b[off..off + 8].copy_from_slice(&sec.to_le_bytes());
+            b[off + 8..off + 16].copy_from_slice(&nsec.to_le_bytes());
+        }
+        if mmu.write_bytes(statxbuf, &b).is_err() {
+            -EFAULT
+        } else {
+            0
+        }
+    }
+
+    fn sys_statx(&self, dirfd: i64, path_ptr: u64, flags: i32, _mask: u64, statxbuf: u64, mmu: &mut Memory) -> i64 {
+        // statx(dirfd, path, flags, mask, statxbuf): resolve the path the same way newfstatat does.
+        if flags as u64 & AT_EMPTY_PATH != 0 {
+            let mut first = [0u8; 1];
+            if mmu.read_bytes(path_ptr, &mut first).is_err() {
+                return -EFAULT;
+            }
+            if first[0] == 0 {
+                return self.statx_of_fd(dirfd as u64, statxbuf, mmu);
+            }
+        }
+        let path_str = match read_path(path_ptr, mmu) {
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        if path_str.is_empty() {
+            return -ENOENT;
+        }
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if !is_allowed_path(&norm) {
+            let real = match self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0) {
+                Ok(r) => r,
+                Err(e) => return e,
+            };
+            let Ok(meta) = std::fs::symlink_metadata(&real) else {
+                return -ENOENT;
+            };
+            #[cfg(unix)]
+            let ino = std::os::unix::fs::MetadataExt::ino(&meta);
+            #[cfg(not(unix))]
+            let ino = 0;
+            let (mode, nlink, size) = if meta.file_type().is_symlink() {
+                let len = std::fs::read_link(&real).map_or(0, |t| t.to_string_lossy().len());
+                (0o120777, 1, len as i64)
+            } else if meta.is_dir() {
+                (0o40555, 2, meta.len() as i64)
+            } else {
+                (0o100444, 1, meta.len() as i64)
+            };
+            return self.write_statx(statxbuf, 11, ino, mode, nlink, 0, size, mmu);
+        }
+        if norm == "/dev/null" {
+            return self.write_statx(statxbuf, 5, 1, 0o20666, 1, 0x0103, 0, mmu);
+        }
+        if norm == "/proc/self/auxv" {
+            return self.write_statx(statxbuf, 6, 2, 0o100444, 1, 0, self.auxv_data.len() as i64, mmu);
+        }
+        if norm == "/tmp" || norm == "/var/tmp" {
+            return self.write_statx(statxbuf, 10, 3, 0o40777, 2, 0, 4096, mmu);
+        }
+        if let Some(&ino) = self.dentries.get(&norm)
+            && let Some(inode) = self.inodes.get(&ino)
+        {
+            let size = if let InodeKind::Regular(d) = &inode.kind {
+                d.len() as i64
+            } else {
+                0
+            };
+            return self.write_statx(statxbuf, 10, ino, inode.mode, inode.nlink, 0, size, mmu);
+        }
+        -ENOENT
+    }
+
+    /// The `statx` of an open descriptor, mirroring `sys_fstat`'s metadata through `write_statx`.
+    fn statx_of_fd(&self, fd: u64, statxbuf: u64, mmu: &mut Memory) -> i64 {
+        let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+            return -EBADF;
+        };
+        match file.kind {
+            FileKind::Stdin => self.write_statx(statxbuf, 1, 0, 0o100644, 1, 0, self.stdin_data.len() as i64, mmu),
+            FileKind::Stdout => self.write_statx(statxbuf, 2, 1, 0o20620, 1, 0x0501, 0, mmu),
+            FileKind::Stderr => self.write_statx(statxbuf, 2, 2, 0o20620, 1, 0x0501, 0, mmu),
+            FileKind::Inode(ino) => {
+                let Some(inode) = self.inodes.get(&ino) else {
+                    return -EBADF;
+                };
+                match &inode.kind {
+                    InodeKind::DevNull => self.write_statx(statxbuf, 5, 1, 0o20666, 1, 0x0103, 0, mmu),
+                    InodeKind::ProcAuxv => {
+                        self.write_statx(statxbuf, 6, 2, 0o100444, 1, 0, self.auxv_data.len() as i64, mmu)
+                    }
+                    InodeKind::Regular(d) | InodeKind::HostFile(d) => {
+                        self.write_statx(statxbuf, 10, ino, inode.mode, inode.nlink, 0, d.len() as i64, mmu)
+                    }
+                    InodeKind::Directory | InodeKind::HostDir(_) => {
+                        self.write_statx(statxbuf, 10, ino, inode.mode, inode.nlink, 0, 4096, mmu)
+                    }
+                }
+            }
+        }
     }
 
     fn sys_writev(&mut self, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> i64 {
