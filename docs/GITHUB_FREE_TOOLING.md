@@ -4,7 +4,7 @@ This document records the intended configuration. Workflow files alone do not en
 
 ## Already configured by proposed PR
 
-- Dependabot weekly Cargo and GitHub Actions version-update PRs; no auto-merge. Security alerts and security updates require GitHub security settings.
+- Dependabot version updates are off (30 Nov 2026): maintainers update Cargo and GitHub Actions dependencies by hand. Security alerts and security updates require GitHub security settings.
 - Dependency review on dependency-changing PRs; requires an enabled dependency graph. Fails on newly introduced **high** or **critical** known vulnerabilities.
 - Static GitHub Pages site from `site/`, deploying on relevant `main` updates once Pages is configured with **GitHub Actions** as source.
 - Release process: multi-platform artifacts with checksums, per-platform tests, and GitHub artifact attestations on new version tags (not retroactive to old releases).

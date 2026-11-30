@@ -12,7 +12,7 @@ Licences and legal notices stay in `LICENSE`, `THIRD_PARTY.md` and
   `docs/PROVENANCE.md` (and archived `docs/history/PROVENANCE_REMEDIATION_REPORT.md`).
 - **Claude** (Anthropic): workflow simplification, release work, multi-agent setup.
 - **GitHub Copilot** (coding agent and Autofix): assorted fixes and PRs.
-- **Dependabot**: dependency updates.
+- **Dependabot**: security alerts.
 
 ## External sources and people
 - **ITotalJustice**: reported libnx issue #685 and authored `audout-channel-test`,
