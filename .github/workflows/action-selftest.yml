@@ -98,27 +98,39 @@ jobs:
           test "$ARGS_RESULT" = pass
           test "$NEGATIVE_OUTCOME" = failure
           test "$NEGATIVE_RESULT" = fail
-          reports="$DIVERGE_REPORTS"
-          tmp="$RUNNER_TEMP"
-          if command -v cygpath >/dev/null 2>&1; then
-            reports=$(cygpath -u "$DIVERGE_REPORTS")
-            tmp=$(cygpath -u "$RUNNER_TEMP")
-          fi
-          test -s "$reports/tests_linux-elf_bin_hello.elf.diverge.json"
-          test -s "$tmp/ounce-run/tests_linux-elf_bin_exitcode.elf.tier3.run.json"
           if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
           "$py" - <<'PY'
-          import json, os, pathlib
-          report = json.loads(pathlib.Path(os.environ['RUNNER_TEMP'], 'ounce-run', 'tests_linux-elf_bin_exitcode.elf.tier3.run.json').read_text())
+          import json, os, pathlib, sys
+          reports = pathlib.Path(os.environ['DIVERGE_REPORTS'])
+          run = pathlib.Path(os.environ['RUNNER_TEMP'], 'ounce-run', 'tests_linux-elf_bin_exitcode.elf.tier3.run.json')
+          hello = reports / 'tests_linux-elf_bin_hello.elf.diverge.json'
+          missing = [str(path) for path in (hello, run) if not path.is_file() or path.stat().st_size == 0]
+          if missing:
+              print('missing reports:', missing, file=sys.stderr)
+              if reports.is_dir():
+                  print('report dir:', sorted(p.name for p in reports.iterdir()), file=sys.stderr)
+              sys.exit(1)
+          report = json.loads(run.read_text())
           assert report['schema'] == 'ounce.run.v1' and report['guest_exit_status'] == 42, report
           PY
-          # The installed binary is on PATH for later steps. Git Bash reports a Windows path with a Unix spelling.
+          # The installed binary is on PATH for later steps. Git Bash may spell the path differently and omit ".exe".
           found=$(command -v ounce-core || command -v ounce-core.exe)
-          if command -v cygpath >/dev/null 2>&1; then
-            found=$(cygpath -u "$found")
-            BINARY_PATH=$(cygpath -u "$BINARY_PATH")
+          normalize() {
+            p=$1
+            if command -v cygpath >/dev/null 2>&1; then
+              p=$(cygpath -m "$p")
+              case "$p" in *.exe|*.EXE) p=${p%????} ;; esac
+              printf '%s\n' "$p" | tr '[:upper:]' '[:lower:]'
+            else
+              printf '%s\n' "$p"
+            fi
+          }
+          found_n=$(normalize "$found")
+          bin_n=$(normalize "$BINARY_PATH")
+          if [ "$found_n" != "$bin_n" ]; then
+            echo "PATH lookup [$found] does not match binary-path [$BINARY_PATH]" >&2
+            exit 1
           fi
-          test "$found" = "$BINARY_PATH"
 
   source-build:
     name: Build from source (${{ matrix.os }})
@@ -168,6 +180,11 @@ jobs:
           test "$DIVERGE_RESULT" = pass
           test "$RUN_RESULT" = pass
           test "$RUN_VERSION" = source
-          tmp="$RUNNER_TEMP"
-          if command -v cygpath >/dev/null 2>&1; then tmp=$(cygpath -u "$RUNNER_TEMP"); fi
-          grep -q '"tier": "tier4"' "$tmp/ounce-run/tests_linux-elf_bin_hello.elf.tier4.run.json"
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" - <<'PY'
+          import os, pathlib, sys
+          report = pathlib.Path(os.environ['RUNNER_TEMP'], 'ounce-run', 'tests_linux-elf_bin_hello.elf.tier4.run.json')
+          if not report.is_file() or '"tier": "tier4"' not in report.read_text(encoding='utf-8'):
+              print(f'tier4 report missing or not tier4: {report}', file=sys.stderr)
+              sys.exit(1)
+          PY
