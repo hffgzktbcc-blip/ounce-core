@@ -119,6 +119,7 @@ fn sm4_gbt32907_example_1_all_tiers() {
 }
 
 #[test]
+#[ignore = "slow: 1,000,000 SM4 encryptions per tier (~13 s in debug); run with --ignored"]
 fn sm4_gbt32907_example_2_million_encryptions_all_tiers() {
     for &tier in tiers() {
         assert_eq!(
