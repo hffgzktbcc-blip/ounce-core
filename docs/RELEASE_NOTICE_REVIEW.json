@@ -2,7 +2,7 @@
   "schema_version": 1,
   "release_scope": "Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64 release binaries built with the native-jit feature (Tier-4). Other optional features excluded.",
   "cargo_lock_sha256": "00fb32774c78d201bd512d4ddcc21568ffe1ef7e5cdb0920e6166474370baa64",
-  "notices_sha256": "d0d7e8e8384c4a0d2496e9dc4367b467fbf39bfe6d1c44752a30cba471bee034",
+  "notices_sha256": "978ecbc51a9d398ab361a7d4b99d6b5941d14b2dda377d5304ad75a0f03343ff",
   "status": "REVIEWED",
   "reviewer": "Project owner \u2014 chat direction dated 2026-11-09; distribution choice delegated; native-jit licences accepted 2026-11-25",
   "decision_evidence": "docs/releases/v0.6.0-distribution-decision.md",
@@ -82,19 +82,19 @@
     },
     {
       "package": "block-buffer",
-      "version": "0.10.4",
+      "version": "0.12.1",
       "notice": "LICENSE-APACHE",
       "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
       "source_url": null,
-      "source_revision": "6d35952d3d3b124bc1049ad6fb406b42b1ce4bfe"
+      "source_revision": "cbd0963c685df025c42bed31f78c50d1bada3805"
     },
     {
       "package": "block-buffer",
-      "version": "0.10.4",
+      "version": "0.12.1",
       "notice": "LICENSE-MIT",
-      "sha256": "d5c22aa3118d240e877ad41c5d9fa232f9c77d757d4aac0c2f943afc0a95e0ef",
+      "sha256": "98181e7249d0c01737645ec982499ce99a0f07eb8f7d625b8840d799d10dbc01",
       "source_url": null,
-      "source_revision": "6d35952d3d3b124bc1049ad6fb406b42b1ce4bfe"
+      "source_revision": "cbd0963c685df025c42bed31f78c50d1bada3805"
     },
     {
       "package": "block2",
@@ -161,6 +161,22 @@
       "source_revision": "e069ce61e00fee423ac1dbe6a897f228f1774716"
     },
     {
+      "package": "const-oid",
+      "version": "0.10.3",
+      "notice": "LICENSE-APACHE",
+      "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+      "source_url": null,
+      "source_revision": "3c35e972cd4bbaf72c947364fdb964f8f95c3e9a"
+    },
+    {
+      "package": "const-oid",
+      "version": "0.10.3",
+      "notice": "LICENSE-MIT",
+      "sha256": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa",
+      "source_url": null,
+      "source_revision": "3c35e972cd4bbaf72c947364fdb964f8f95c3e9a"
+    },
+    {
       "package": "coreaudio-rs",
       "version": "0.14.2",
       "notice": "LICENSE-APACHE",
@@ -186,139 +202,139 @@
     },
     {
       "package": "cpufeatures",
-      "version": "0.2.17",
+      "version": "0.3.1",
       "notice": "LICENSE-APACHE",
       "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
       "source_url": null,
-      "source_revision": "9d92d5e95ab4c07c5d8bfd024bf2a17e96d20feb"
+      "source_revision": "e3ac92bfd33051e146025baa2d0ce79891b7fc73"
     },
     {
       "package": "cpufeatures",
-      "version": "0.2.17",
+      "version": "0.3.1",
       "notice": "LICENSE-MIT",
-      "sha256": "ae9baa7beea910273c2f384c2a6b721fb7bd02bda3436074a1072e4ee689f985",
+      "sha256": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa",
       "source_url": null,
-      "source_revision": "9d92d5e95ab4c07c5d8bfd024bf2a17e96d20feb"
+      "source_revision": "e3ac92bfd33051e146025baa2d0ce79891b7fc73"
     },
     {
       "package": "cranelift-assembler-x64",
-      "version": "0.137.3",
+      "version": "0.138.0",
       "notice": "LICENSE",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
-      "source_url": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/v50.0.3/LICENSE",
-      "source_revision": "9bbe3e2f859a0d67af6a51e614b77a4b97cdc907"
+      "source_url": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/v51.0.0/LICENSE",
+      "source_revision": "32656dc4873fcec5c8662aa937bd01acda3b2e85"
     },
     {
       "package": "cranelift-assembler-x64-meta",
-      "version": "0.137.3",
+      "version": "0.138.0",
       "notice": "LICENSE",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
-      "source_url": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/v50.0.3/LICENSE",
-      "source_revision": "9bbe3e2f859a0d67af6a51e614b77a4b97cdc907"
+      "source_url": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/v51.0.0/LICENSE",
+      "source_revision": "32656dc4873fcec5c8662aa937bd01acda3b2e85"
     },
     {
       "package": "cranelift-bforest",
-      "version": "0.137.3",
+      "version": "0.138.0",
       "notice": "LICENSE",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
       "source_url": null,
-      "source_revision": "9bbe3e2f859a0d67af6a51e614b77a4b97cdc907"
+      "source_revision": "32656dc4873fcec5c8662aa937bd01acda3b2e85"
     },
     {
       "package": "cranelift-bitset",
-      "version": "0.137.3",
+      "version": "0.138.0",
       "notice": "LICENSE",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
-      "source_url": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/v50.0.3/LICENSE",
-      "source_revision": "9bbe3e2f859a0d67af6a51e614b77a4b97cdc907"
+      "source_url": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/v51.0.0/LICENSE",
+      "source_revision": "32656dc4873fcec5c8662aa937bd01acda3b2e85"
     },
     {
       "package": "cranelift-codegen",
-      "version": "0.137.3",
+      "version": "0.138.0",
       "notice": "LICENSE",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
       "source_url": null,
-      "source_revision": "9bbe3e2f859a0d67af6a51e614b77a4b97cdc907"
+      "source_revision": "32656dc4873fcec5c8662aa937bd01acda3b2e85"
     },
     {
       "package": "cranelift-codegen-meta",
-      "version": "0.137.3",
+      "version": "0.138.0",
       "notice": "LICENSE",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
       "source_url": null,
-      "source_revision": "9bbe3e2f859a0d67af6a51e614b77a4b97cdc907"
+      "source_revision": "32656dc4873fcec5c8662aa937bd01acda3b2e85"
     },
     {
       "package": "cranelift-codegen-shared",
-      "version": "0.137.3",
+      "version": "0.138.0",
       "notice": "LICENSE",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
       "source_url": null,
-      "source_revision": "9bbe3e2f859a0d67af6a51e614b77a4b97cdc907"
+      "source_revision": "32656dc4873fcec5c8662aa937bd01acda3b2e85"
     },
     {
       "package": "cranelift-control",
-      "version": "0.137.3",
+      "version": "0.138.0",
       "notice": "LICENSE",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
       "source_url": null,
-      "source_revision": "9bbe3e2f859a0d67af6a51e614b77a4b97cdc907"
+      "source_revision": "32656dc4873fcec5c8662aa937bd01acda3b2e85"
     },
     {
       "package": "cranelift-entity",
-      "version": "0.137.3",
+      "version": "0.138.0",
       "notice": "LICENSE",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
       "source_url": null,
-      "source_revision": "9bbe3e2f859a0d67af6a51e614b77a4b97cdc907"
+      "source_revision": "32656dc4873fcec5c8662aa937bd01acda3b2e85"
     },
     {
       "package": "cranelift-frontend",
-      "version": "0.137.3",
+      "version": "0.138.0",
       "notice": "LICENSE",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
       "source_url": null,
-      "source_revision": "9bbe3e2f859a0d67af6a51e614b77a4b97cdc907"
+      "source_revision": "32656dc4873fcec5c8662aa937bd01acda3b2e85"
     },
     {
       "package": "cranelift-isle",
-      "version": "0.137.3",
+      "version": "0.138.0",
       "notice": "LICENSE",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
-      "source_url": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/v50.0.3/LICENSE",
-      "source_revision": "9bbe3e2f859a0d67af6a51e614b77a4b97cdc907"
+      "source_url": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/v51.0.0/LICENSE",
+      "source_revision": "32656dc4873fcec5c8662aa937bd01acda3b2e85"
     },
     {
       "package": "cranelift-native",
-      "version": "0.137.3",
+      "version": "0.138.0",
       "notice": "LICENSE",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
       "source_url": null,
-      "source_revision": "9bbe3e2f859a0d67af6a51e614b77a4b97cdc907"
+      "source_revision": "32656dc4873fcec5c8662aa937bd01acda3b2e85"
     },
     {
       "package": "cranelift-srcgen",
-      "version": "0.137.3",
+      "version": "0.138.0",
       "notice": "LICENSE",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
-      "source_url": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/v50.0.3/LICENSE",
-      "source_revision": "9bbe3e2f859a0d67af6a51e614b77a4b97cdc907"
+      "source_url": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/v51.0.0/LICENSE",
+      "source_revision": "32656dc4873fcec5c8662aa937bd01acda3b2e85"
     },
     {
       "package": "crypto-common",
-      "version": "0.1.7",
+      "version": "0.2.2",
       "notice": "LICENSE-APACHE",
       "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
       "source_url": null,
-      "source_revision": "66a997ccf5776ce873da5a48e2885a9908e940f6"
+      "source_revision": "93dee26c6bde3741a197f1c5f6b7baac277705f3"
     },
     {
       "package": "crypto-common",
-      "version": "0.1.7",
+      "version": "0.2.2",
       "notice": "LICENSE-MIT",
-      "sha256": "3521672491a3479422d5fe1aca6645dd2984090f85da6e5205abfb18fb7a6897",
+      "sha256": "d2e7ec5355c96eeade56b09187ceb48a6a30299da3ce7531a66d3d11405ab963",
       "source_url": null,
-      "source_revision": "66a997ccf5776ce873da5a48e2885a9908e940f6"
+      "source_revision": "93dee26c6bde3741a197f1c5f6b7baac277705f3"
     },
     {
       "package": "dasp_sample",
@@ -338,19 +354,19 @@
     },
     {
       "package": "digest",
-      "version": "0.10.7",
+      "version": "0.11.3",
       "notice": "LICENSE-APACHE",
       "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
       "source_url": null,
-      "source_revision": "344389411fd9718a0742435152e933a9e71461ee"
+      "source_revision": "2fb9ed8922e244117040bb037a7d141a6a2b8228"
     },
     {
       "package": "digest",
-      "version": "0.10.7",
+      "version": "0.11.3",
       "notice": "LICENSE-MIT",
-      "sha256": "9e0dfd2dd4173a530e238cb6adb37aa78c34c6bc7444e0e10c1ab5d8881f63ba",
+      "sha256": "af59cea35d7f5e2777a713b8d155d65efa2c339eb43f3c14e868c6ac8506edad",
       "source_url": null,
-      "source_revision": "344389411fd9718a0742435152e933a9e71461ee"
+      "source_revision": "2fb9ed8922e244117040bb037a7d141a6a2b8228"
     },
     {
       "package": "dispatch2",
@@ -455,14 +471,6 @@
       "sha256": "b1181a40b2a7b25cf66fd01481713bc1005df082c53ef73e851e55071b102744",
       "source_url": null,
       "source_revision": "8f878c636fda9c9e93384824ea45e06d03f009f5"
-    },
-    {
-      "package": "generic-array",
-      "version": "0.14.7",
-      "notice": "LICENSE",
-      "sha256": "c09aae9d3c77b531f56351a9947bc7446511d6b025b3255312d3e3442a9a7583",
-      "source_url": null,
-      "source_revision": "1397d2bb40c406901b7827161b73b34b056cbe3a"
     },
     {
       "package": "getrandom",
@@ -583,6 +591,22 @@
       "sha256": "7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0",
       "source_url": null,
       "source_revision": "070693322aee7c5c7fbee7c9964bf8d7d3a29c96"
+    },
+    {
+      "package": "hybrid-array",
+      "version": "0.4.15",
+      "notice": "LICENSE-APACHE",
+      "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+      "source_url": null,
+      "source_revision": "09310c55b75e2cd408951c7e2e86dba16c63fc68"
+    },
+    {
+      "package": "hybrid-array",
+      "version": "0.4.15",
+      "notice": "LICENSE-MIT",
+      "sha256": "70c9d40f1f9545c3f133b8a67206e89da850f6468eed072281bb3701514114a9",
+      "source_url": null,
+      "source_revision": "09310c55b75e2cd408951c7e2e86dba16c63fc68"
     },
     {
       "package": "indexmap",
@@ -1082,19 +1106,19 @@
     },
     {
       "package": "sha2",
-      "version": "0.10.9",
+      "version": "0.11.2",
       "notice": "LICENSE-APACHE",
       "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
       "source_url": null,
-      "source_revision": "82c36a428f8d6f05f3bfccdedb243e9d1f85359d"
+      "source_revision": "3ae6b7f0d93643ae33be3cd342556a847f9c8e15"
     },
     {
       "package": "sha2",
-      "version": "0.10.9",
+      "version": "0.11.2",
       "notice": "LICENSE-MIT",
-      "sha256": "b4eb00df6e2a4d22518fcaa6a2b4646f249b3a3c9814509b22bd2091f1392ff1",
+      "sha256": "831e0f43ad0bf014c1c4fec5767aae470434c1d66d6e671be2d823e729063e25",
       "source_url": null,
-      "source_revision": "82c36a428f8d6f05f3bfccdedb243e9d1f85359d"
+      "source_revision": "3ae6b7f0d93643ae33be3cd342556a847f9c8e15"
     },
     {
       "package": "shlex",
@@ -1329,28 +1353,12 @@
       "source_revision": "9509befa7bc96a7f8bd202cc472dc9ecc23be890"
     },
     {
-      "package": "version_check",
-      "version": "0.9.5",
-      "notice": "LICENSE-APACHE",
-      "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-      "source_url": null,
-      "source_revision": "d77ef9f27cc336719b2d839d09ee6635dd22f758"
-    },
-    {
-      "package": "version_check",
-      "version": "0.9.5",
-      "notice": "LICENSE-MIT",
-      "sha256": "b7e650f3fce5c53249d1cdc608b54df156a97edd636cf9d23498d0cfe7aec63e",
-      "source_url": null,
-      "source_revision": "d77ef9f27cc336719b2d839d09ee6635dd22f758"
-    },
-    {
       "package": "wasmtime-internal-core",
-      "version": "50.0.3",
+      "version": "51.0.0",
       "notice": "LICENSE",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
-      "source_url": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/v50.0.3/LICENSE",
-      "source_revision": "9bbe3e2f859a0d67af6a51e614b77a4b97cdc907"
+      "source_url": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/v51.0.0/LICENSE",
+      "source_revision": "32656dc4873fcec5c8662aa937bd01acda3b2e85"
     },
     {
       "package": "wayland-backend",
