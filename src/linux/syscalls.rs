@@ -1,7 +1,8 @@
 //! Minimal Linux AArch64 syscall layer: `SVC #0` with the number in x8 and arguments in x0..x5.
 //! Anything not handled here is reported as [`Outcome::Unimplemented`] so the runner can name it.
 
-use super::elf::{MMAP_BASE, PAGE, STACK_SIZE, STACK_TOP, align_up};
+use super::elf::{PAGE, align_up};
+use super::layout::Layout;
 use crate::mmu::{Memory, Permission};
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -276,6 +277,8 @@ pub struct Process {
     cwd: String,
     /// The file mode creation mask (`umask`); new scratch files get `mode & !umask`
     umask: u32,
+    /// Guest address-space layout (stack, mmap area, trampoline)
+    pub(super) layout: Layout,
 }
 
 impl Process {
@@ -350,7 +353,8 @@ impl Process {
             brk_start,
             brk_cur: brk_start,
             brk_mapped_end: brk_start,
-            mmap_next: MMAP_BASE,
+            mmap_next: Layout::emulated().mmap_base,
+            layout: Layout::emulated(),
             mmap_total: 0,
             mappings: Vec::new(),
             sigactions: [[0; 32]; 65],
@@ -1053,8 +1057,8 @@ impl Process {
                     -EINVAL
                 } else if a[3] == 0 {
                     0
-                } else if mmu.write_u64(a[3], STACK_SIZE).is_err()
-                    || mmu.write_u64(a[3].saturating_add(8), STACK_SIZE).is_err()
+                } else if mmu.write_u64(a[3], self.layout.stack_size).is_err()
+                    || mmu.write_u64(a[3].saturating_add(8), self.layout.stack_size).is_err()
                 {
                     -EFAULT
                 } else {
@@ -1064,8 +1068,8 @@ impl Process {
             163 => {
                 if a[0] != 3 {
                     -EINVAL
-                } else if mmu.write_u64(a[1], STACK_SIZE).is_err()
-                    || mmu.write_u64(a[1].saturating_add(8), STACK_SIZE).is_err()
+                } else if mmu.write_u64(a[1], self.layout.stack_size).is_err()
+                    || mmu.write_u64(a[1].saturating_add(8), self.layout.stack_size).is_err()
                 {
                     -EFAULT
                 } else {
@@ -2106,24 +2110,22 @@ impl Process {
             return Ok(-ENOMEM);
         }
         let base = if flags & MAP_FIXED != 0 {
-            if addr % PAGE != 0 || addr < PAGE || addr.checked_add(len).is_none_or(|e| e > STACK_TOP - STACK_SIZE) {
+            if addr % PAGE != 0 || addr < PAGE || addr.checked_add(len).is_none_or(|e| e > self.layout.stack_bottom()) {
                 return Ok(-EINVAL);
             }
             addr
         } else {
             // Hints are advisory. Never overlap a live reservation or a fixed mapping.
             let hint = addr & !(PAGE - 1);
-            let mut b = if hint >= MMAP_BASE
-                && hint
-                    .checked_add(len)
-                    .is_some_and(|e| e <= STACK_TOP - STACK_SIZE - (1 << 32))
+            let mut b = if hint >= self.layout.mmap_base
+                && hint.checked_add(len).is_some_and(|e| e <= self.layout.mmap_limit)
             {
                 hint
             } else {
                 self.mmap_next
             };
             loop {
-                let Some(end) = b.checked_add(len).filter(|&e| e <= STACK_TOP - STACK_SIZE - (1 << 32)) else {
+                let Some(end) = b.checked_add(len).filter(|&e| e <= self.layout.mmap_limit) else {
                     return Ok(-ENOMEM);
                 };
                 let overlap = self
@@ -2242,7 +2244,7 @@ impl Process {
             return -EINVAL;
         }
         let len = align_up(len);
-        if addr < PAGE || addr.checked_add(len).is_none_or(|e| e > STACK_TOP - STACK_SIZE) {
+        if addr < PAGE || addr.checked_add(len).is_none_or(|e| e > self.layout.stack_bottom()) {
             return -EINVAL;
         }
         let freed = self.accounted_bytes(mmu, addr, len);
@@ -2268,16 +2270,16 @@ impl Process {
         let (old_len, new_len) = (align_up(old_len), align_up(new_len));
         // musl pthread_getattr_np probes the main stack with a non-moving
         // growth request, stopping when it reaches an unmapped page.
-        if old >= STACK_TOP - STACK_SIZE
-            && old.checked_add(old_len).is_some_and(|e| e <= STACK_TOP)
+        if old >= self.layout.stack_bottom()
+            && old.checked_add(old_len).is_some_and(|e| e <= self.layout.stack_top)
             && flags == 0
             && new_len > old_len
             && Self::mapped_pages(mmu, old, old_len) * PAGE == old_len
         {
             return -ENOMEM;
         }
-        if old < MMAP_BASE
-            || old.checked_add(old_len).is_none_or(|e| e > STACK_TOP - STACK_SIZE)
+        if old < self.layout.mmap_base
+            || old.checked_add(old_len).is_none_or(|e| e > self.layout.stack_bottom())
             || Self::mapped_pages(mmu, old, old_len) * PAGE != old_len
         {
             return -EFAULT;
@@ -2299,7 +2301,7 @@ impl Process {
             return -ENOMEM;
         }
         let base = self.mmap_next;
-        if base + new_len > STACK_TOP - STACK_SIZE - (1 << 32) {
+        if base + new_len > self.layout.mmap_limit {
             return -ENOMEM;
         }
         let mut data = vec![0u8; old_len as usize];
