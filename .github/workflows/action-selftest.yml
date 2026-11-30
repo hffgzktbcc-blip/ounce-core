@@ -12,7 +12,7 @@ on:
       - '.github/workflows/action-selftest.yml'
       - 'docs/ACTION.md'
   push:
-    branches: [main, agent/windows-action-selftest]
+    branches: [main]
     paths:
       - 'action.yml'
       - '.github/workflows/action-selftest.yml'
