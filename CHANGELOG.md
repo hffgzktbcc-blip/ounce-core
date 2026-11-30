@@ -5,6 +5,7 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 ## Unreleased
 
 - Added: `run-elf` answers `set_robust_list` (returns 0; EINVAL unless the size is 24) and `rseq` (returns ENOSYS, as on a kernel without restartable sequences), so libc startup no longer stops there with process status 70. The robust list is not walked at thread exit and no rseq registration is kept; see LIMITS.md (#641).
+- Added: the FEAT_SM3 instructions `SM3SS1`, `SM3TT1A`, `SM3TT1B`, `SM3TT2A`, `SM3TT2B`, `SM3PARTW1` and `SM3PARTW2` decode and execute on the interpreter, Tier-3 and Tier-4 (Tier-4 falls back to Tier-3, as for the other crypto instructions). The Apple M3 has no FEAT_SM3, so there is no hardware trace: an SM3 compression built from these instructions (sequence written from the Arm ARM pseudocode and the GB/T 32905-2016 compression function) gives the GB/T 32905-2016 Appendix A digests for `abc` and `abcd`×16 on every engine (`src/cpu/sm3_tests.rs`). `AT_HWCAP` now also advertises `sm3` (`HWCAP_SM3`, bit 18: `0x2657fb`). FEAT_SM4 is still not implemented (#638).
 
 ## 0.13.0 — 2026-12-01 (released)
 

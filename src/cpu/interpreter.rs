@@ -2922,6 +2922,19 @@ impl Cpu {
                 Ok(StepResult::Continue)
             }
 
+            Instruction::Sm3 { rd, rn, rm, ra, op } => {
+                let r = super::simd_crypto::sm3(
+                    op,
+                    self.regs.read_q(rd),
+                    self.regs.read_q(rn),
+                    self.regs.read_q(rm),
+                    self.regs.read_q(ra),
+                );
+                self.regs.write_q(rd, r);
+                self.regs.advance_pc();
+                Ok(StepResult::Continue)
+            }
+
             Instruction::Crypto { rd, rn, rm, op } => {
                 let r =
                     super::simd_crypto::execute(op, self.regs.read_q(rd), self.regs.read_q(rn), self.regs.read_q(rm));

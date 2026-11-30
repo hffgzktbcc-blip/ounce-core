@@ -1,7 +1,7 @@
 //! FEAT_AES, FEAT_SHA1, FEAT_SHA2 and FEAT_SHA512 vector instructions, written from the Arm ARM
 //! pseudocode. Every function takes and returns whole 128-bit `V` registers (element 0 in the low
 //! bits) and is pure, so the interpreter and the tests share one definition.
-use super::instructions::CryptoOp;
+use super::instructions::{CryptoOp, Sm3Op};
 
 // ---------------------------------------------------------------- AES
 
@@ -298,6 +298,84 @@ pub fn execute(op: CryptoOp, d: u128, n: u128, m: u128) -> u128 {
         CryptoOp::Sha512h2 => sha512h2(d, n, m),
         CryptoOp::Sha512su0 => sha512su0(d, n),
         CryptoOp::Sha512su1 => sha512su1(d, n, m),
+    }
+}
+
+// ---------------------------------------------------------------- SM3 (Arm ARM pseudocode)
+
+/// Computes `Vd` for an SM3 instruction from the current `Vd`, `Vn`, `Vm` and (SM3SS1 only) `Va`.
+pub fn sm3(op: Sm3Op, d: u128, n: u128, m: u128, a: u128) -> u128 {
+    let w = |x: u128| [word(x, 0), word(x, 1), word(x, 2), word(x, 3)];
+    let (dw, nw, mw) = (w(d), w(n), w(m));
+    match op {
+        Sm3Op::Ss1 => {
+            let top = nw[3]
+                .rotate_left(12)
+                .wrapping_add(mw[3])
+                .wrapping_add(word(a, 3))
+                .rotate_left(7);
+            from_words([0, 0, 0, top])
+        }
+        Sm3Op::Tt1a(i) | Sm3Op::Tt1b(i) => {
+            let ss2 = nw[3] ^ dw[3].rotate_left(12);
+            let f = if matches!(op, Sm3Op::Tt1a(_)) {
+                dw[1] ^ dw[3] ^ dw[2]
+            } else {
+                (dw[3] & dw[1]) | (dw[3] & dw[2]) | (dw[1] & dw[2])
+            };
+            let tt1 = f.wrapping_add(dw[0]).wrapping_add(ss2).wrapping_add(mw[usize::from(i)]);
+            from_words([dw[1], dw[2].rotate_left(9), dw[3], tt1])
+        }
+        Sm3Op::Tt2a(i) | Sm3Op::Tt2b(i) => {
+            let g = if matches!(op, Sm3Op::Tt2a(_)) {
+                dw[1] ^ dw[3] ^ dw[2]
+            } else {
+                (dw[3] & dw[2]) | (!dw[3] & dw[1])
+            };
+            let tt2 = g
+                .wrapping_add(dw[0])
+                .wrapping_add(nw[3])
+                .wrapping_add(mw[usize::from(i)]);
+            let p0 = tt2 ^ tt2.rotate_left(9) ^ tt2.rotate_left(17);
+            from_words([dw[1], dw[2].rotate_left(19), dw[3], p0])
+        }
+        Sm3Op::Partw1 => {
+            let p1 = |x: u32| x ^ x.rotate_left(15) ^ x.rotate_left(23);
+            let mut r = [0u32; 4];
+            for i in 0..3 {
+                r[i] = p1(dw[i] ^ nw[i] ^ mw[i + 1].rotate_left(15));
+            }
+            r[3] = p1(dw[3] ^ nw[3] ^ r[0].rotate_left(15));
+            from_words(r)
+        }
+        Sm3Op::Partw2 => {
+            let t: [u32; 4] = std::array::from_fn(|i| nw[i] ^ mw[i].rotate_left(7));
+            let mut r: [u32; 4] = std::array::from_fn(|i| dw[i] ^ t[i]);
+            let t2 = t[0].rotate_left(15);
+            r[3] ^= t2 ^ t2.rotate_left(15) ^ t2.rotate_left(23);
+            from_words(r)
+        }
+    }
+}
+
+/// Decodes the FEAT_SM3 encodings (SM3SS1, SM3TT1A/B, SM3TT2A/B, SM3PARTW1/2).
+pub fn decode_sm3(raw: u32) -> Option<Sm3Op> {
+    if raw & 0xFFE0_8000 == 0xCE40_0000 {
+        return Some(Sm3Op::Ss1);
+    }
+    if raw & 0xFFE0_C000 == 0xCE40_8000 {
+        let i = ((raw >> 12) & 3) as u8;
+        return Some(match (raw >> 10) & 3 {
+            0 => Sm3Op::Tt1a(i),
+            1 => Sm3Op::Tt1b(i),
+            2 => Sm3Op::Tt2a(i),
+            _ => Sm3Op::Tt2b(i),
+        });
+    }
+    match raw & 0xFFE0_FC00 {
+        0xCE60_C000 => Some(Sm3Op::Partw1),
+        0xCE60_C400 => Some(Sm3Op::Partw2),
+        _ => None,
     }
 }
 
