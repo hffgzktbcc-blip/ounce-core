@@ -2,7 +2,7 @@
 
 `action.yml` at the root of this repository is a reusable GitHub Action. It installs a published Ounce-Core release, runs your static AArch64 Linux programs on the Ounce-Core engines, and fails the job when they disagree or do not finish. It writes an [`ounce.run.v1` report](OUNCE_RUN_V1_SCHEMA.md) (or a `diverge` report) per program and a job summary.
 
-**Status (29 November 2026):** the action is on `main` and is not in a tagged release yet. Use `@main` until a release tag contains `action.yml`, then pin that tag. It is not listed on the GitHub Marketplace yet; listing needs the owner to publish a release (see [Publishing](#publishing-maintainers)).
+**Status (29 November 2026):** the action ships in v0.13.0. Pin `uses: hffgzktbcc-blip/ounce-core@v0.13.0` (the tag resolves once it is pushed). It is not listed on the GitHub Marketplace yet; listing needs the owner to publish a release (see [Publishing](#publishing-maintainers)).
 
 ## What a pass means
 
@@ -25,7 +25,7 @@ jobs:
       - name: Build a static AArch64 Linux program
         run: ./build-aarch64.sh            # produces build/myprog
       - name: Compare Ounce-Core's engines on it
-        uses: hffgzktbcc-blip/ounce-core@main   # pin a release tag once one contains the action
+        uses: hffgzktbcc-blip/ounce-core@v0.13.0
         with:
           programs: build/myprog
           version: v0.12.0                 # pin the Ounce-Core release for repeatable CI
@@ -37,7 +37,7 @@ Check an exit status and keep the reports:
 
 ```yaml
       - id: ounce
-        uses: hffgzktbcc-blip/ounce-core@main
+        uses: hffgzktbcc-blip/ounce-core@v0.13.0
         with:
           mode: run                        # run each program on each engine in `engines`
           programs: |
