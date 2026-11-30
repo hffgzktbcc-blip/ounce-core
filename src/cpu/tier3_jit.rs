@@ -3,9 +3,8 @@
 use super::interpreter::Cpu;
 use super::tier2_jit::{BlockExit, Tier2Block};
 use crate::mmu::Memory;
-use std::collections::HashMap;
+use crate::mmu::u64_map::U64Map;
 use std::sync::Arc;
-use std::time::Instant;
 
 /// A fused execution trace (Super-Block) combining multiple hot basic blocks
 /// into an unbroken straight-line execution sequence to cut dispatch overhead (see Stage 20 for measured host MIPS).
@@ -94,11 +93,10 @@ impl SuperBlock {
 /// Tier-3 Native Host JIT & Super-Block Optimization Engine.
 #[derive(Debug)]
 pub struct Tier3JitEngine {
-    pub super_blocks: HashMap<u64, Arc<SuperBlock>>,
-    pub hot_pc_counters: HashMap<u64, u32>,
+    pub super_blocks: U64Map<Arc<SuperBlock>>,
+    pub hot_pc_counters: U64Map<u32>,
     pub total_super_block_executions: u64,
     pub total_super_block_insns: u64,
-    pub mips_rate: f64,
     pub super_blocks_invalidated: u64,
     /// `Memory::code_write_gen` as of the last invalidation sweep.
     seen_code_gen: u64,
@@ -115,11 +113,10 @@ impl Tier3JitEngine {
 
     pub fn new() -> Self {
         Self {
-            super_blocks: HashMap::with_capacity(512),
-            hot_pc_counters: HashMap::with_capacity(1024),
+            super_blocks: U64Map::with_capacity_and_hasher(512, Default::default()),
+            hot_pc_counters: U64Map::with_capacity_and_hasher(1024, Default::default()),
             total_super_block_executions: 0,
             total_super_block_insns: 0,
-            mips_rate: 0.0,
             super_blocks_invalidated: 0,
             seen_code_gen: 0,
         }
@@ -168,7 +165,6 @@ impl Tier3JitEngine {
 
     /// Executes instructions using the Tier-3 JIT engine, returning instruction count and exit reason.
     pub fn run_slice(&mut self, cpu: &mut Cpu, mmu: &mut Memory, max_instructions: usize) -> (usize, BlockExit) {
-        let start_time = Instant::now();
         let mut executed = 0usize;
 
         while executed < max_instructions {
@@ -182,10 +178,6 @@ impl Tier3JitEngine {
                         Ok(super::interpreter::StepResult::Continue) => executed += 1,
                         Ok(super::interpreter::StepResult::Svc(imm)) => {
                             executed += 1;
-                            let elapsed = start_time.elapsed().as_secs_f64();
-                            if elapsed > 0.0 {
-                                self.mips_rate = (executed as f64 / elapsed) / 1_000_000.0;
-                            }
                             return (executed, BlockExit::Svc { svc_id: imm });
                         }
                         _ => return (executed, BlockExit::Fault { pc: cur_pc }),
@@ -209,10 +201,6 @@ impl Tier3JitEngine {
                         // Continue loop until max_instructions or Svc is reached
                     }
                     _ => {
-                        let elapsed = start_time.elapsed().as_secs_f64();
-                        if elapsed > 0.0 {
-                            self.mips_rate = (executed as f64 / elapsed) / 1_000_000.0;
-                        }
                         return (executed, exit);
                     }
                 }
@@ -224,10 +212,6 @@ impl Tier3JitEngine {
                     }
                     Ok(super::interpreter::StepResult::Svc(imm)) => {
                         executed += 1;
-                        let elapsed = start_time.elapsed().as_secs_f64();
-                        if elapsed > 0.0 {
-                            self.mips_rate = (executed as f64 / elapsed) / 1_000_000.0;
-                        }
                         return (executed, BlockExit::Svc { svc_id: imm });
                     }
                     _ => {
@@ -235,11 +219,6 @@ impl Tier3JitEngine {
                     }
                 }
             }
-        }
-
-        let elapsed = start_time.elapsed().as_secs_f64();
-        if elapsed > 0.0 {
-            self.mips_rate = (executed as f64 / elapsed) / 1_000_000.0;
         }
 
         (executed, BlockExit::BudgetExceeded)
