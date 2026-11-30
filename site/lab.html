@@ -151,7 +151,7 @@
           <span class="text-[11px] text-[#708a7e]">B-tree cache · 14.2M insns match</span>
         </button>
 
-        <!-- Target 3: run-elf (Static Linux AArch64) -->
+        <!-- Target 3: run-elf (Linux AArch64: static, PIE, and dynamically linked musl) -->
         <button onclick="selectCase('runelf')" id="item-runelf" class="w-full text-left p-2.5 rounded-lg border border-transparent hover:border-[#355247] hover:bg-[#172c23]/60 text-[#b7c8bf] hover:text-[#f1f6ef] flex flex-col gap-1 transition-all">
           <div class="flex items-center justify-between">
             <span class="font-semibold font-mono text-xs flex items-center gap-1.5">
@@ -505,7 +505,7 @@
 
         <div class="flex-1 flex overflow-hidden">
           <div class="flex-1 overflow-y-auto p-4 font-mono text-xs text-[#f1f6ef] space-y-1 bg-[#0e1d18]">
-            <div class="text-[#708a7e]">// Target: wasm3 / SQLite (AArch64 Linux Static Binary)</div>
+            <div class="text-[#708a7e]">// Target: wasm3 / SQLite (AArch64 Linux ELF)</div>
             <div class="text-[#708a7e]">// Verified byte-for-byte against Apple Silicon reference</div>
             <div><span class="text-[#73b9ae]">0x00401a20:</span>  <span class="text-[#cc754f]">stp</span>    x29, x30, [sp, #-32]!</div>
             <div><span class="text-[#73b9ae]">0x00401a24:</span>  <span class="text-[#cc754f]">mov</span>    x29, sp</div>
@@ -599,8 +599,8 @@
         <div class="space-y-1.5 text-xs text-[#b7c8bf]">
           <div class="font-semibold text-[#f1f6ef]">Supported format guidelines:</div>
           <ul class="list-disc pl-5 space-y-1 text-[11px] text-[#708a7e]">
-            <li><strong>Static AArch64 Linux ELF</strong>: Run with <code class="text-[#9ad5ac]">run-elf</code> (19 Linux system calls modeled; see docs/verify/linux-elf/README.md).</li>
-            <li><strong>C / C++ Library test</strong>: Build with <code class="text-[#9ad5ac]">aarch64-linux-gnu-gcc -static</code>.</li>
+            <li><strong>AArch64 Linux ELF</strong>: Static, PIE, and dynamically linked musl programs (under <code class="text-[#9ad5ac]">--root</code>) run with <code class="text-[#9ad5ac]">run-elf</code>; the modeled syscall subset is listed in <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/verify/linux-elf/README.md" class="underline">docs/verify/linux-elf/README.md</a>.</li>
+            <li><strong>C / C++ Library test</strong>: Build with <code class="text-[#9ad5ac]">aarch64-linux-gnu-gcc -static</code> (or a static musl build).</li>
             <li><strong>Other files</strong>: Hashed and inspected in your browser only; they are not executed.</li>
           </ul>
         </div>
@@ -686,8 +686,8 @@
         explainer.innerText = `"The SQLite library runs identically on ARM64 and x86. B-tree balance operations, string collations, and 64-bit integer calculations computed identical memory states."`;
         setPillar('verify');
       } else if (id === 'runelf') {
-        heading.innerText = "run-elf: Static Linux AArch64 binary runner with deterministic syscall emulation";
-        body.innerHTML = "Executes unstripped Linux ARM64 executables without requiring a console SDK. Models the Linux system calls listed in the run-elf README (brk, mmap, write, writev, exit_group and others; anything else stops with a named unimplemented-syscall diagnosis) with actionable failure diagnosis.";
+        heading.innerText = "run-elf: Linux AArch64 binary runner (static, PIE, and dynamically linked musl) with deterministic syscall emulation";
+        body.innerHTML = "Executes Linux AArch64 executables — static, PIE, and dynamically linked musl programs (with their program interpreter and libraries under --root). Models the Linux system calls listed in the run-elf README (brk, mmap, write, writev, exit_group and others; anything else stops with a named unimplemented-syscall diagnosis) with actionable failure diagnosis.";
         metric.innerText = "PASS";
         metric.className = "text-3xl font-black text-[#73b9ae] font-mono";
         explainer.innerText = `"run-elf enables ordinary aarch64-linux binaries to be executed and debugged on Linux, macOS, and Windows. If a syscall is unimplemented, it exits with code 70 and an actionable diagnosis line."`;
@@ -751,7 +751,7 @@
         const is64Bit = bytes[4] === 2;
         const machine = bytes[18] | (bytes[19] << 8);
         if (machine === 0xB7) { // AArch64
-          format = "Linux AArch64 (ARM64) Static ELF";
+          format = "Linux AArch64 (ARM64) ELF";
           isArm64 = true;
           badgeEl.className = "text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-[#0e1d18] text-[#9ad5ac] border border-[#355247] font-mono";
           badgeEl.innerText = "SUPPORTED ARM64 ELF";
@@ -760,7 +760,7 @@
             <div><strong>Format:</strong> Linux ELF 64-bit (AArch64)</div>
             <div><strong>SHA-256:</strong> ${hashHex}</div>
             <div><strong>CLI Run Command:</strong> <span class="text-[#9ad5ac]">target/release/ounce-core run-elf "${file.name}"</span></div>
-            <div><strong>Syscall Subsystem:</strong> Evaluated against 19 modeled Linux system calls (brk, mmap, write, writev, exit_group and others).</div>
+            <div><strong>Syscall Subsystem:</strong> Evaluated against the modeled Linux syscall subset (brk, mmap, write, writev, exit_group and others; see docs/verify/linux-elf/README.md).</div>
           `;
         } else if (machine === 0x3E) { // x86_64
           format = "Linux x86_64 ELF";
@@ -770,7 +770,7 @@
           diagnosis = `
             <div><strong>Format:</strong> Linux ELF 64-bit (x86_64)</div>
             <div><strong>SHA-256:</strong> ${hashHex}</div>
-            <div><strong>Recommendation:</strong> Recompile with <code class="text-[#9ad5ac]">aarch64-linux-gnu-gcc -static test.c -o test_arm64</code> to verify on Ounce-Core.</div>
+            <div><strong>Recommendation:</strong> Recompile as an AArch64 Linux ELF (e.g. <code class="text-[#9ad5ac]">aarch64-linux-gnu-gcc -static test.c -o test_arm64</code>; a static musl build is one easy way) to verify on Ounce-Core.</div>
           `;
         } else {
           format = `ELF (Machine Type 0x${machine.toString(16)})`;
@@ -786,7 +786,7 @@
         diagnosis = `
           <div><strong>File Size:</strong> ${file.size} bytes</div>
           <div><strong>SHA-256:</strong> ${hashHex}</div>
-          <div><strong>Notice:</strong> Provide a static AArch64 ELF to perform differential execution checks.</div>
+          <div><strong>Notice:</strong> Provide an AArch64 Linux ELF (static, PIE, or dynamically linked musl under <code class="text-[#9ad5ac]">--root</code>) to perform differential execution checks.</div>
         `;
       }
 
