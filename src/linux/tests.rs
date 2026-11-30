@@ -2877,3 +2877,69 @@ fn set_robust_list_and_rseq_return_and_the_guest_continues() {
         Outcome::Return(0)
     );
 }
+
+const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
+
+/// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one
+/// syscall result; `done` is followed by `tgkill(SIGABRT)`, which ends the guest with status 134.
+fn run_guest(args: &[&str], tier: CpuTier, root: Option<std::path::PathBuf>) -> (Report, String, String) {
+    let argv: Vec<String> = args.iter().copied().map(str::to_string).collect();
+    let mut cap = Capture::default();
+    let opts = Options {
+        tier,
+        deterministic: true,
+        root,
+        ..Options::default()
+    };
+    let report = run(SYSCALLS_ELF, &argv, &opts, &mut cap, &mut |_| {});
+    (
+        report,
+        String::from_utf8_lossy(&cap.out).into_owned(),
+        String::from_utf8_lossy(&cap.err).into_owned(),
+    )
+}
+
+fn assert_guest_syscall_lines(report: &Report, out: &str, err: &str, checks: usize) {
+    assert_eq!(report.stop, Stop::Exited(134), "{:?}\n{out}\n{err}", report.stop);
+    assert!(
+        err.contains("clone flags 0x0") && err.contains("returned ENOSYS"),
+        "{err}"
+    );
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), checks + 1, "{out}");
+    assert_eq!(lines[checks], "done", "{out}");
+    for line in &lines[..checks] {
+        assert!(line.ends_with(": ok"), "{line}\n{out}");
+    }
+}
+
+/// Syscalls that no other guest fixture reaches. Each one is checked for its result and, where the
+/// emulator can fail the call, for one error. `getpid`/`getppid`/`getuid`/`geteuid`/`getgid`/
+/// `getegid`, `getgroups`, `sched_yield`, `set_tid_address` and `umask` have no failure return;
+/// `socket`, `sendfile` and `clone3` only fail, and that failure is the result.
+#[test]
+fn guest_syscall_suite_checks_results_and_errors() {
+    for tier in TIERS {
+        let (report, out, err) = run_guest(&["syscalls"], tier, None);
+        assert_guest_syscall_lines(&report, &out, &err, 168);
+    }
+}
+
+/// `readlinkat` of a real symlink, and the read-only `--root` errors (`EROFS`, `EACCES`).
+#[cfg(unix)]
+#[test]
+fn guest_syscall_suite_covers_root_symlink_and_read_only_errors() {
+    for tier in TIERS {
+        let dir = std::env::temp_dir().join(format!("ounce_syscall_root_{}_{tier:?}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("motd"), b"hi\n").unwrap();
+        std::os::unix::fs::symlink("inside", dir.join("link")).unwrap();
+        let (report, out, err) = run_guest(&["syscalls", "root"], tier, Some(dir.clone()));
+        assert_guest_syscall_lines(&report, &out, &err, 174);
+        assert!(out.contains("\nreadlinkat: ok\n"), "{out}");
+        assert!(out.contains("\nsetxattr EROFS: ok\n"), "{out}");
+        assert!(out.contains("\nfaccessat EROFS: ok\n"), "{out}");
+        assert!(out.contains("\nfaccessat EACCES: ok\n"), "{out}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
