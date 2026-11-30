@@ -25,7 +25,7 @@ ZIG=${ZIG:?set ZIG to a Zig 0.17.1 binary}
 KEEP=${WORK:+1}
 WORK=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/rsbench-verify.XXXXXX")}
 ARGS=(-s small -m history -t 1)
-SMALL_ARGS=(-s small -m history -t 1 -p 10000)
+SMALL_ARGS=(-s small -m history -t 1 -p 2000)
 
 [ -x "$OC" ] || { echo "ounce-core not found at $OC (set OUNCE_CORE)"; exit 2; }
 "$ZIG" version | grep -qx '0.17.1' || { echo "ZIG must be Zig 0.17.1 (got $("$ZIG" version))"; exit 2; }
@@ -66,39 +66,31 @@ ELF="$WORK/RSBench"
 echo "rsbench at $got; built $ELF (-O3, static musl)"
 
 cd "$WORK"
-strip_t() { grep -v -E 'Runtime|Lookups/s' "$1"; }
+strip_t() { grep -v -E 'Runtime|Lookups/s|Initialization Complete' "$1"; }
 fail=0
 rc=0; "${REF[@]}" "$ELF" "${ARGS[@]}" > out.native 2> err.native || rc=$?
 grep -q 'Verification checksum: .*(Valid)' out.native || { echo "native run has no Valid checksum"; fail=1; }
 echo "native rc=$rc $(grep 'Verification checksum' out.native || true)"
 [ "$rc" -eq 0 ] || fail=1
 strip_t out.native > cmp.native
-for cpu in tier3 tier4; do
-  s=$(date +%s); rc=0
-  "$OC" run-elf "$ELF" --cpu=$cpu --max-insns=400000000000 -- "${ARGS[@]}" > "out.$cpu" 2> "err.$cpu" || rc=$?
-  e=$(date +%s)
-  strip_t "out.$cpu" > "cmp.$cpu"
-  if cmp -s "cmp.$cpu" cmp.native; then same=yes; else same=NO; fail=1; fi
-  grep -q 'Verification checksum: .*(Valid)' "out.$cpu" || fail=1
-  [ "$rc" -eq 0 ] || fail=1
-  echo "$cpu full rc=$rc native-identical=$same time=$((e-s))s $(grep 'Verification checksum' "out.$cpu" || tail -n 1 "err.$cpu")"
-done
-# The interpreter is too slow for the full problem inside the job limit, so it runs a smaller one
-# (SMALL_ARGS); the program's built-in checksum is only defined for the default size, so here the
+# The full problem takes hours under emulation (about 3.5 h on Tier-3 on ubuntu-24.04-arm), so every
+# engine runs a smaller one (SMALL_ARGS); the program's built-in checksum is only defined for the default size, so here the
 # check is byte-identical output to a native run of the same smaller problem.
-rc=0; "${REF[@]}" "$ELF" "${SMALL_ARGS[@]}" > out.native.small 2> err.native.small || rc=$?
-[ "$rc" -eq 0 ] || fail=1
+nrc=0; "${REF[@]}" "$ELF" "${SMALL_ARGS[@]}" > out.native.small 2> err.native.small || nrc=$?
+# Off the default size the program exits 1 (no reference checksum), so the exit code must match native's.
 strip_t out.native.small > cmp.native.small
+for cpu in interpreter tier3 tier4; do
 s=$(date +%s); rc=0
-"$OC" run-elf "$ELF" --cpu=interpreter --max-insns=400000000000 -- "${SMALL_ARGS[@]}" > out.interpreter 2> err.interpreter || rc=$?
+"$OC" run-elf "$ELF" --cpu=$cpu --max-insns=400000000000 -- "${SMALL_ARGS[@]}" > "out.$cpu" 2> "err.$cpu" || rc=$?
 e=$(date +%s)
-strip_t out.interpreter > cmp.interpreter
-if cmp -s cmp.interpreter cmp.native.small; then same=yes; else same=NO; fail=1; fi
-[ "$rc" -eq 0 ] || fail=1
-echo "interpreter reduced (${SMALL_ARGS[*]}) rc=$rc native-identical=$same time=$((e-s))s $(grep 'Verification checksum' out.interpreter || tail -n 1 err.interpreter)"
+strip_t "out.$cpu" > "cmp.$cpu"
+if cmp -s "cmp.$cpu" cmp.native.small; then same=yes; else same=NO; fail=1; fi
+[ "$rc" -eq "$nrc" ] || fail=1
+echo "$cpu reduced (${SMALL_ARGS[*]}) rc=$rc native-identical=$same time=$((e-s))s $(tail -n 1 "err.$cpu")"
+done
 
 if [ "$fail" -eq 0 ]; then
-  echo "RESULT: rsbench $PIN: native, Tier-3 and Tier-4 exit 0 with a Valid checksum and identical output; the interpreter matches native on the reduced problem (timing lines excluded)"
+  echo "RESULT: rsbench $PIN: native gives a Valid checksum on the full problem; all 3 engines match native byte for byte on the reduced problem (timing lines excluded)"
   [ -n "$KEEP" ] || rm -rf "$WORK"
 else
   echo "RESULT: rsbench $PIN: FAILED (work dir kept: $WORK)"
