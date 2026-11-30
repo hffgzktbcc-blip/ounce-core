@@ -37,6 +37,8 @@ pub fn take_flags() -> u32 {
 pub const FPCR_FZ16: u32 = 1 << 19;
 pub const FPCR_FZ: u32 = 1 << 24;
 pub const FPCR_DN: u32 = 1 << 25;
+/// Alternative half-precision: conversions to and from half use the Arm AHP format (no infinities or NaNs).
+pub const FPCR_AHP: u32 = 1 << 26;
 pub const FPCR_RMODE_SHIFT: u32 = 22;
 /// FZ, DN and RMode: any of these set means the soft path is needed.
 pub const FPCR_ARITH_MASK: u32 = FPCR_FZ | FPCR_DN | (3 << FPCR_RMODE_SHIFT);
@@ -63,6 +65,8 @@ pub struct Env {
     pub round: Round,
     pub fz: bool,
     pub dn: bool,
+    /// FPCR.AHP. Only `convert` reads it; FP16 arithmetic always uses IEEE half precision.
+    pub ahp: bool,
 }
 
 impl Env {
@@ -70,6 +74,7 @@ impl Env {
         round: Round::Nearest,
         fz: false,
         dn: false,
+        ahp: false,
     };
 
     pub fn from_fpcr(fpcr: u32) -> Env {
@@ -83,6 +88,7 @@ impl Env {
             round,
             fz: fpcr & FPCR_FZ != 0,
             dn: fpcr & FPCR_DN != 0,
+            ahp: fpcr & FPCR_AHP != 0,
         }
     }
 
@@ -613,6 +619,12 @@ pub fn int_to_fp(f: Fmt, env: Env, neg: bool, mag: u64, fbits: u32) -> u64 {
 /// Per Arm ARM `FPConvert`, `FPCR.FZ` flushes single/double denormals, while half-precision inputs
 /// and outputs are never flushed by `FZ` or `FZ16`.
 pub fn convert(from: Fmt, to: Fmt, env: Env, a: u64) -> u64 {
+    if env.ahp && from == F16 && to != F16 {
+        return convert_from_ahp(to, a);
+    }
+    if env.ahp && to == F16 && from != F16 {
+        return convert_to_ahp(from, env, a);
+    }
     // hardware (and the reference) flush a single/double denormal input under FZ, never half
     let in_env = if from == F16 { Env { fz: false, ..env } } else { env };
     let a = flush_input(from, in_env, a);
@@ -643,6 +655,55 @@ pub fn convert(from: Fmt, to: Fmt, env: Env, a: u64) -> u64 {
     round_pack(to, out_env, x.sign, x.exp, x.mant as u128, false)
 }
 
+/// `FPConvert` from the Arm alternative half-precision format (FPCR.AHP): exponent 31 is an ordinary exponent,
+/// so every encoding is a finite number and the widening is exact. Subnormals are never flushed.
+fn convert_from_ahp(to: Fmt, a: u64) -> u64 {
+    let a = a & 0xFFFF;
+    if F16.is_zero(a) {
+        return to.zero(F16.sign(a));
+    }
+    let x = unpack(F16, a);
+    round_pack(to, Env::DEFAULT, x.sign, x.exp, x.mant as u128, false)
+}
+
+/// `FPConvert` to the Arm alternative half-precision format (FPCR.AHP). A NaN gives a signed zero and an infinity
+/// the largest value of its sign, both with IOC. A finite value rounds under `env`; one that rounds past 131008
+/// saturates to the largest value with IOC (and no OFC or IXC), whatever the rounding mode (`FPRoundBase`).
+fn convert_to_ahp(from: Fmt, env: Env, a: u64) -> u64 {
+    const MAX: u64 = 0x7FFF;
+    let a = flush_input(from, env, a);
+    let sign = if from.sign(a) { F16.sign_bit() } else { 0 };
+    if from.is_nan(a) {
+        raise(IOC);
+        return sign;
+    }
+    if from.is_inf(a) {
+        raise(IOC);
+        return sign | MAX;
+    }
+    if from.is_zero(a) {
+        return sign;
+    }
+    let x = unpack(from, a);
+    // AHP has one more exponent than IEEE half: round into a format with a 6-bit exponent field, then saturate
+    // anything whose exponent field reaches 32.
+    let wide = Fmt { ebits: 6, mbits: 10 };
+    let env = Env { fz: false, ..env };
+    // Scaling by 2^-16 maps the AHP exponents onto `wide` (bias 31) with the same subnormal step, so the result's
+    // exponent field equals the AHP one. A field of 32 or more (or a `wide` overflow) is out of AHP range.
+    let saved = take_flags();
+    let r = round_pack(wide, env, x.sign, x.exp - 16, x.mant as u128, false);
+    let flags = take_flags();
+    raise(saved);
+    let mag = r & (wide.sign_bit() - 1);
+    if wide.field(mag) >= 32 {
+        raise(IOC);
+        return sign | MAX;
+    }
+    raise(flags);
+    sign | mag
+}
+
 /// Widens an `F16` value to `F32` for `FMLAL`/`FMLSL` (FEAT_FHM), preserving a signalling NaN's quiet bit
 /// so `fma`'s `FPProcessNaNs` lets a half-precision sNaN take priority over a single-precision qNaN addend.
 pub fn widen_f16_preserve_snan(env: Env, a: u64) -> u64 {
@@ -650,7 +711,16 @@ pub fn widen_f16_preserve_snan(env: Env, a: u64) -> u64 {
         let frac = F16.frac(a) << (F32.mbits - F16.mbits);
         return (F32.max_field() << F32.mbits) | frac | F32.zero(F16.sign(a));
     }
-    convert(F16, F32, Env { fz: false, ..env }, a)
+    convert(
+        F16,
+        F32,
+        Env {
+            fz: false,
+            ahp: false,
+            ..env
+        },
+        a,
+    )
 }
 
 /// Flags of a float-to-integer conversion (`FPToFixed`). `exact` is the operand (times `2^fbits`) as an exact `f64`
@@ -935,6 +1005,7 @@ mod tests {
             round,
             fz: false,
             dn: false,
+            ahp: false,
         };
         let ordered = |x: u64, y: u64| -> bool {
             // x <= y as f64 values (finite)
@@ -1143,6 +1214,7 @@ mod tests {
             round: Round::Nearest,
             fz: true,
             dn: false,
+            ahp: false,
         };
         // FMUL S: 1.0 * denormal, FZ=1 -> +0 (and the denormal is flushed as an input)
         assert_eq!(binop(F32, fz, BinOp::Mul, 0x3f80_0000, 1), 0);
@@ -1151,6 +1223,7 @@ mod tests {
             round: Round::Nearest,
             fz: false,
             dn: true,
+            ahp: false,
         };
         assert_eq!(binop(F32, dn, BinOp::Add, 0, 0xffc0_0001), 0x7fc0_0000);
         // FADD S with RMode=RP: 1.0 + 2^-149 rounds up
@@ -1158,6 +1231,7 @@ mod tests {
             round: Round::Up,
             fz: false,
             dn: false,
+            ahp: false,
         };
         assert_eq!(binop(F32, rp, BinOp::Add, 0x3f80_0000, 1), 0x3f80_0001);
         // overflow honours the mode
@@ -1167,7 +1241,8 @@ mod tests {
                 Env {
                     round: Round::Zero,
                     fz: false,
-                    dn: false
+                    dn: false,
+                    ahp: false
                 },
                 BinOp::Mul,
                 0x7f7f_ffff,
@@ -1182,6 +1257,7 @@ mod tests {
             round: Round::Down,
             fz: false,
             dn: false,
+            ahp: false,
         };
         assert_eq!(binop(F32, rm, BinOp::Sub, 0x3f80_0000, 0x3f80_0000), 0x8000_0000);
         assert_eq!(binop(F32, rp, BinOp::Sub, 0x3f80_0000, 0x3f80_0000), 0);
@@ -1220,5 +1296,26 @@ mod tests {
         assert_eq!(take_flags(), IDC);
         assert_eq!(convert(F64, F16, Env::from_fpcr(FPCR_FZ), 0x0000_0000_0000_0001), 0);
         assert_eq!(take_flags(), IDC);
+    }
+
+    #[test]
+    fn fcvt_ahp_matches_apple_m3() {
+        // #738, values captured on Apple M3 via docs/verify/insn-fuzzer/fuzz_host.c with FPCR.AHP forced on
+        // fcvt h3, d19 with FPCR 0x04800000 (AHP, RZ): saturates to the largest AHP value, not 0x7bff
+        assert_eq!(
+            convert(F64, F16, Env::from_fpcr(0x0480_0000), 0x4e59_d583_1cd1_f4e0),
+            0x7fff
+        );
+        // fcvtl2 v16.4s, v14.8h with FPCR 0x07000000 (AHP, DN, FZ): 0xffff is -131008, not a NaN
+        let env = Env::from_fpcr_f16(0x0700_0000);
+        let lanes = [
+            (0x0000, 0x0000_0000),
+            (0xcf00, 0xc1e0_0000),
+            (0xffff, 0xc7ff_e000),
+            (0x807f, 0xb6fe_0000),
+        ];
+        for (h, s) in lanes {
+            assert_eq!(convert(F16, F32, env, h), s, "half {h:#06x}");
+        }
     }
 }

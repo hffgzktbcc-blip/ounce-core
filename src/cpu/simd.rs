@@ -1276,6 +1276,7 @@ pub fn bf_dot_add(acc: u64, n: [u64; 2], m: [u64; 2]) -> u64 {
         round: Round::Odd,
         fz: true,
         dn: true,
+        ahp: false,
     };
     // softfp's round to odd overflows to the largest finite value; BFRound overflows to infinity
     let bf_round = |r: u64| {
