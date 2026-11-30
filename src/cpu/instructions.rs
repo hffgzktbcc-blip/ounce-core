@@ -725,6 +725,9 @@ pub enum Instruction {
     /// FEAT_AES, FEAT_SHA1, FEAT_SHA2 and FEAT_SHA512 vector instructions; `rm` is used only by the three-register forms.
     Crypto { rd: u8, rn: u8, rm: u8, op: CryptoOp },
 
+    /// FEAT_SM3 and FEAT_SM4 vector instructions; `ra` is used only by SM3SS1 and `rm` not by SM4E.
+    Sm3 { rd: u8, rn: u8, rm: u8, ra: u8, op: Sm3Op },
+
     /// AdvSIMD three registers of the same type (integer and bitwise)
     SimdThreeSame {
         rd: u8,
@@ -1386,6 +1389,22 @@ pub enum CryptoOp {
     Sha512h2,
     Sha512su0,
     Sha512su1,
+}
+
+/// FEAT_SM3 and FEAT_SM4 operations. The `u8` of the `Tt*` forms is the `Vm.S[imm2]` lane index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sm3Op {
+    Ss1,
+    Tt1a(u8),
+    Tt1b(u8),
+    Tt2a(u8),
+    Tt2b(u8),
+    Partw1,
+    Partw2,
+    /// FEAT_SM4 `SM4E Vd.4S, Vn.4S`.
+    Sm4e,
+    /// FEAT_SM4 `SM4EKEY Vd.4S, Vn.4S, Vm.4S`.
+    Sm4ekey,
 }
 
 /// FEAT_SHA3 operations on a full 128-bit vector or independent 64-bit lanes.

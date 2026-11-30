@@ -2925,6 +2925,19 @@ impl Cpu {
                 Ok(StepResult::Continue)
             }
 
+            Instruction::Sm3 { rd, rn, rm, ra, op } => {
+                let r = super::simd_crypto::sm3(
+                    op,
+                    self.regs.read_q(rd),
+                    self.regs.read_q(rn),
+                    self.regs.read_q(rm),
+                    self.regs.read_q(ra),
+                );
+                self.regs.write_q(rd, r);
+                self.regs.advance_pc();
+                Ok(StepResult::Continue)
+            }
+
             Instruction::Crypto { rd, rn, rm, op } => {
                 let r =
                     super::simd_crypto::execute(op, self.regs.read_q(rd), self.regs.read_q(rn), self.regs.read_q(rm));
@@ -5691,8 +5704,9 @@ mod fuzz_scalar_nan {
 }
 
 /// ID_AA64ISAR0_EL1 as Linux shows it at EL0: AES+PMULL (2), SHA1 (1), SHA2+SHA512 (2), CRC32 (1),
-/// LSE atomics (2), RDM (1), SHA3 (1). Matches `AT_HWCAP`.
-pub const LINUX_ID_AA64ISAR0: u64 = 2 << 4 | 1 << 8 | 2 << 12 | 1 << 16 | 2 << 20 | 1 << 28 | 1 << 32;
+/// LSE atomics (2), RDM (1), SHA3 (1), SM3 (1), SM4 (1). Matches `AT_HWCAP`.
+pub const LINUX_ID_AA64ISAR0: u64 =
+    2 << 4 | 1 << 8 | 2 << 12 | 1 << 16 | 2 << 20 | 1 << 28 | 1 << 32 | 1 << 36 | 1 << 40;
 /// ID_AA64ISAR1_EL1: FCMA (1), BF16 (1), I8MM (1). Matches `AT_HWCAP`/`AT_HWCAP2`.
 pub const LINUX_ID_AA64ISAR1: u64 = 1 << 16 | 1 << 44 | 1 << 52;
 /// ID_AA64PFR0_EL1: EL0 and EL1 AArch64-only (1), FP with FP16 (1), AdvSIMD with FP16 (1).

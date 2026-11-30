@@ -57,6 +57,8 @@ pub const HWCAP_CPUID: u64 = 1 << 11;
 pub const HWCAP_ASIMDRDM: u64 = 1 << 12;
 pub const HWCAP_FCMA: u64 = 1 << 14;
 pub const HWCAP_SHA3: u64 = 1 << 17;
+pub const HWCAP_SM3: u64 = 1 << 18;
+pub const HWCAP_SM4: u64 = 1 << 19;
 pub const HWCAP_SHA512: u64 = 1 << 21;
 pub const HWCAP_VALUE: u64 = HWCAP_FP
     | HWCAP_ASIMD
@@ -72,6 +74,8 @@ pub const HWCAP_VALUE: u64 = HWCAP_FP
     | HWCAP_ASIMDRDM
     | HWCAP_FCMA
     | HWCAP_SHA3
+    | HWCAP_SM3
+    | HWCAP_SM4
     | HWCAP_SHA512;
 
 /// `AT_HWCAP2`: FEAT_I8MM (`USDOT`, `SUDOT`, `SMMLA`, `UMMLA`, `USMMLA`) and FEAT_BF16 (`BFCVT`, `BFCVTN{2}`,

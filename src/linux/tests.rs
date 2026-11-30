@@ -287,7 +287,7 @@ fn id_registers_read_stable_values_on_every_tier() {
         }
     }
     assert_eq!(LINUX_MIDR, 0x000f_0000);
-    assert_eq!(LINUX_ID_AA64ISAR0, 0x1_1021_2120);
+    assert_eq!(LINUX_ID_AA64ISAR0, 0x111_1021_2120);
     assert_eq!(LINUX_ID_AA64ISAR1, 0x0010_1000_0001_0000);
     assert_eq!(LINUX_ID_AA64PFR0, 0x0011_0011);
 }
@@ -1148,8 +1148,8 @@ fn newfstatat_by_path_finds_nothing_but_fstat_of_a_descriptor_is_still_unimpleme
 fn hardware_fast_path_instructions_execute_across_all_tiers() {
     assert_eq!(
         crate::linux::elf::HWCAP_VALUE,
-        0x225ffb,
-        "AT_HWCAP must expose verified bits: FP | ASIMD | AES | PMULL | SHA1 | SHA2 | CRC32 | ATOMICS | FPHP | ASIMDHP | CPUID | ASIMDRDM | FCMA | SHA3 | SHA512"
+        0x2e5ffb,
+        "AT_HWCAP must expose verified bits: FP | ASIMD | AES | PMULL | SHA1 | SHA2 | CRC32 | ATOMICS | FPHP | ASIMDHP | CPUID | ASIMDRDM | FCMA | SHA3 | SM3 | SM4 | SHA512"
     );
     assert_eq!(
         crate::linux::elf::HWCAP2_VALUE,
@@ -2846,5 +2846,34 @@ fn syscall_pointers_near_the_address_space_end_fail_cleanly() {
     assert_eq!(
         proc.dispatch(216, [0x1000, 0x1000, u64::MAX - 2, 1, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EINVAL)
+    );
+}
+
+/// libc startup calls `set_robust_list` (99) and glibc 2.35+ calls `rseq` (293). Both stopped `run-elf` as an
+/// unimplemented syscall (exit 70). Now `set_robust_list` succeeds (EINVAL for a wrong size, as on Linux) and
+/// `rseq` returns ENOSYS, as a kernel without CONFIG_RSEQ does, so libc carries on without it.
+#[test]
+fn set_robust_list_and_rseq_return_and_the_guest_continues() {
+    use super::syscalls::{EINVAL, ENOSYS, Outcome, Process};
+    use crate::mmu::Memory;
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    assert_eq!(
+        proc.dispatch(99, [0x2000, 24, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(99, [0x2000, 16, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(293, [0x3000, 32, 0, 0x5305_3053, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOSYS)
+    );
+    // the process keeps running: a later syscall still answers
+    assert_eq!(
+        proc.dispatch(99, [0, 24, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
     );
 }

@@ -42,3 +42,9 @@ mod sha3_tests;
 
 #[cfg(test)]
 mod crypto_tests;
+
+#[cfg(test)]
+mod sm3_tests;
+
+#[cfg(test)]
+mod sm4_tests;
