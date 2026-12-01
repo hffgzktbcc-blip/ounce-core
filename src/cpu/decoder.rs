@@ -550,8 +550,8 @@ pub fn decode(raw: u32) -> Instruction {
                 };
             }
             if opc3 == 4 && rs == 31 && (raw >> 22) & 3 == 2 {
-                // FEAT_LRCPC LDAPR{B,H,}: a plain load on this single-core emulator.
-                return Instruction::LoadStoreImm {
+                // FEAT_LRCPC LDAPR{B,H,}: a plain load on this single-core emulator, aligned like LDAR.
+                return Instruction::LoadStoreRcpc {
                     rt,
                     rn,
                     offset: 0,
@@ -559,8 +559,6 @@ pub fn decode(raw: u32) -> Instruction {
                     is_load: true,
                     is_signed: false,
                     is_64_target: size == 3,
-                    writeback: false,
-                    post_index: false,
                 };
             }
             return Instruction::Unimplemented { raw };
@@ -614,14 +612,14 @@ pub fn decode(raw: u32) -> Instruction {
     }
 
     // FEAT_LRCPC2: STLUR/LDAPUR, with an unscaled signed imm9 and no writeback.
-    // Reuse ordinary memory operations, as for LDAR/STLR in this single-core emulator.
+    // Ordinary memory operations with LDAR/STLR's alignment check, in this single-core emulator.
     if (raw & 0x3F200C00) == 0x19000000 {
         let size = ((raw >> 30) & 0x3) as u8;
         let opc = ((raw >> 22) & 0x3) as u8;
         if (size == 2 && opc == 3) || (size == 3 && opc >= 2) {
             return Instruction::Unimplemented { raw };
         }
-        return Instruction::LoadStoreImm {
+        return Instruction::LoadStoreRcpc {
             rt: (raw & 0x1F) as u8,
             rn: ((raw >> 5) & 0x1F) as u8,
             offset: sign_extend(((raw >> 12) & 0x1FF) as u64, 9),
@@ -629,8 +627,6 @@ pub fn decode(raw: u32) -> Instruction {
             is_load: opc != 0,
             is_signed: opc == 2 || opc == 3,
             is_64_target: size == 3 || opc == 2,
-            writeback: false,
-            post_index: false,
         };
     }
 

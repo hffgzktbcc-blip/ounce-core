@@ -452,6 +452,18 @@ pub enum Instruction {
     /// 128-bit NEON vector arithmetic on four single-precision lanes.
     SimdVec4S { rd: u8, rn: u8, rm: u8, op: FpOp2 },
 
+    /// FEAT_LRCPC `LDAPR` (offset 0) and FEAT_LRCPC2 `LDAPUR*` / `STLUR*`: a plain load/store at `[Xn, #offset]`
+    /// that, like `LDAR`/`STLR`, faults (SIGBUS) unless the address is aligned to the access size.
+    LoadStoreRcpc {
+        rt: u8,
+        rn: u8,
+        offset: i64,
+        size_bytes: u8,
+        is_load: bool,
+        is_signed: bool,
+        is_64_target: bool,
+    },
+
     /// Exclusive & Acquire/Release Load / Store (`LDXR`, `LDAXR`, `LDAR`, `STXR`, `STLXR`, `STLR`)
     LoadStoreExclusive {
         rt: u8,

@@ -200,12 +200,13 @@ impl Process {
         if sig == 7 {
             // esr_context after fpsimd_context (`setup_sigframe`: present whenever `fault_code` is set; SIGILL
             // from `arm64_notify_die` has none). The alignment-fault ESR: EC 0x24 (data abort from a lower EL),
-            // IL, DFSC 0x21, plus WnR (bit 6) when the instruction is a store-exclusive.
+            // IL, DFSC 0x21, plus WnR (bit 6) when the instruction is a store.
             let is_store = mmu.read_u32(pc).is_ok_and(|w| {
                 matches!(
                     crate::cpu::decoder::decode(w),
                     Instruction::LoadStoreExclusive { is_load: false, .. }
                         | Instruction::LoadStoreExclusivePair { is_load: false, .. }
+                        | Instruction::LoadStoreRcpc { is_load: false, .. }
                 )
             });
             let esr = 0x24u64 << 26 | 1 << 25 | (is_store as u64) << 6 | 0x21;
