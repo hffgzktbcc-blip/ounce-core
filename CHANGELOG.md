@@ -4,6 +4,7 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Added: `scripts/verify/xsbench.sh` runs ANL's XSBench proxy app (pinned, -O3, static musl, single-threaded) natively and on all three engines: Tier-3 and Tier-4 must give the Valid checksum and match native, and the interpreter must match native on a reduced problem; run it with `differential.yml -f target=xsbench`.
 - Added: `scripts/verify/rsbench.sh` runs ANL's RSBench proxy app (pinned, -O3, static musl, single-threaded): native must give the Valid checksum, and all three engines must match native byte for byte on a reduced problem; run it with `differential.yml -f target=rsbench`.
 - Changed: checksums use sha2 0.11.2, and the Tier-4 recompiler is pinned to Cranelift 0.138.0 (`cranelift-codegen`, `cranelift-frontend` and `cranelift-native` together). Checksum text is still lowercase hex.
 - Fixed: misaligned `LDAPR` (FEAT_LRCPC) and `LDAPUR*`/`STLUR*` (FEAT_LRCPC2) now raise `SIGBUS` (`BUS_ADRALN`, `si_addr` = the address) on the interpreter, Tier-3 and Tier-4, with the rule `LDAR`/`STLR` already use: the address must be aligned to the access size, because ounce-core does not advertise `HWCAP_USCAT`. Before, the access went through. The issue's `align.c` gives `SIGBUS` at buf+12 for `ldapr`, `ldapur` and `stlur` on Apple M3 and on every engine. Tier-4 now runs these instructions through its fallback instead of native code (#750).
