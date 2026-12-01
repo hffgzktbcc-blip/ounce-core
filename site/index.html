@@ -100,8 +100,8 @@ docker run --rm -v "$PWD":/work -w /work \
 cargo build --release --locked
 cargo run --release --locked -- run-elf tests/linux-elf/bin/hello.elf</code></pre>
       <p>A clean <code>hello.elf</code> run prints <code>hello from aarch64 linux</code> on stdout, a short <code>[run-elf] engine=Tier-3 ...</code> line on stderr, and exits 0. To check your own program against a host build, see <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/ADD_A_PROGRAM.md">Add a program</a>.</p>
-      <p><strong>In CI.</strong> The GitHub Action runs your AArch64 Linux ELF on the engines and fails if they disagree. It ships in v0.13.0 and is not listed on the Marketplace yet. Inputs, outputs and limits: <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/ACTION.md">GitHub Action</a>.</p>
-      <pre><code>- uses: hffgzktbcc-blip/ounce-core@v0.13.0
+      <p><strong>In CI.</strong> The GitHub Action runs your AArch64 Linux ELF on the engines and fails if they disagree. It ships in v0.13.0 and later and is listed on the GitHub Marketplace as Ounce-Core ARM64 Check. Inputs, outputs and limits: <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/ACTION.md">GitHub Action</a>.</p>
+      <pre><code>- uses: hffgzktbcc-blip/ounce-core@v0.13.1
   with:
     programs: build/myprog</code></pre>
       <p><strong>Help out.</strong> Have an ARM64 machine? Run the test suite and <a href="https://github.com/hffgzktbcc-blip/ounce-core/issues/248">report the result</a>. Otherwise pick a <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/community/TRY_THIS_WEEK.md">no-code task</a> or a <a href="https://github.com/hffgzktbcc-blip/ounce-core/contribute">good first issue</a>. More on the <a href="contribute.html">contribute page</a>.</p>
