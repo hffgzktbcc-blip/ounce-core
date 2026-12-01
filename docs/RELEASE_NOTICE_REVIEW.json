@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "release_scope": "Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64 release binaries built with the native-jit feature (Tier-4). Other optional features excluded.",
-  "cargo_lock_sha256": "39d29e650e48bee5cf5305812f1462c7e39abb706b35729ca1717d6acf6cf82a",
-  "notices_sha256": "978ecbc51a9d398ab361a7d4b99d6b5941d14b2dda377d5304ad75a0f03343ff",
+  "cargo_lock_sha256": "961a9f0353f937fae461ee3b5ff02cc6f628904a2bf2d184673beac968b40d96",
+  "notices_sha256": "53bcef4d696995e3bfbc51e0ce74d6a50f40df5e398ef8b1039fb342d7e0121a",
   "status": "REVIEWED",
   "reviewer": "Project owner \u2014 chat direction dated 2026-11-09; distribution choice delegated; native-jit licences accepted 2026-11-25",
   "decision_evidence": "docs/releases/v0.6.0-distribution-decision.md",
@@ -1658,7 +1658,7 @@
     }
   ],
   "serialization": "Aggregate normalizes line endings and trailing whitespace. Per-source hashes identify original notice bytes.",
-  "cargo_manifest_sha256": "bbf53cccf169f41b894d39d0c7cd8550307ee2b6346b01c18f3e575cf320859b",
+  "cargo_manifest_sha256": "74a7256ec52a33e9d7e52d248b6f97fcd9f57ae453288aa59d91e996e356f3ed",
   "notice_supplements": [
     {
       "path": "licenses/objc2-MIT.txt",
