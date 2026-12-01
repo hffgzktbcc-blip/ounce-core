@@ -159,8 +159,8 @@ A release ships only when:
 
 Only the newest patch of the newest minor is supported ([SECURITY.md](SECURITY.md)). `v1.0.0` follows the
 contract freeze in [#481](https://github.com/hffgzktbcc-blip/ounce-core/issues/481); from then on, versions follow
-[Semantic Versioning](https://semver.org/) strictly. The crate stays `publish = false` until the owner decides on
-crates.io. Release tags are annotated `vX.Y.Z` tags; no new component tags (such as the historical
+[Semantic Versioning](https://semver.org/) strictly. From v0.13.1, `ounce-core`, `ounce-nce` and `ounce-recompiler` are published
+on crates.io by the owner after the tag; `ounce-learn` stays `publish = false`. Release tags are annotated `vX.Y.Z` tags; no new component tags (such as the historical
 `diagnosis-v0.2.0`) are created.
 
 ## Sources and integrity

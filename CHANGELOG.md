@@ -2,6 +2,10 @@
 
 Notable changes to ounce-core. Evidence for each release lives under `docs/releases/`.
 
+## 0.13.1 — 2026-12-01 (released)
+
+- Changed: ounce-core is published on crates.io. `cargo install ounce-core` installs the `ounce-core` command, and `cargo add ounce-core` adds the library. The `ounce-nce` and `ounce-recompiler` crates that it depends on are published too. Its code is the same as in v0.13.0; only the package settings change. Media, screenshots and historical docs are left out of the crate to keep it under the crates.io 10 MiB limit, so they are on GitHub only.
+
 ## 0.13.0 — 2026-12-01 (released)
 
 - Fixed: `mremap` of a page created by `brk` moves the bytes, as on Linux, instead of panicking. A program break that reaches the mmap window was never charged to the mmap budget, so growing or shrinking it subtracted the length from a zero counter. Overflow-checked builds panicked (`attempt to subtract with overflow`); a release build wrapped the counter. The budget now changes only by the bytes that call had charged, and the moved block is placed where the following unmap cannot drop the copy. An ordinary `mmap` allocation still grows by moving, with its contents kept. (#765)

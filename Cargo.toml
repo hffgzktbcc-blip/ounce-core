@@ -1,6 +1,6 @@
 [package]
 name = "ounce-core"
-version = "0.13.0"
+version = "0.13.1"
 edition = "2024"
 # Default features support Rust 1.89+; --workspace / --features native-jit requires current stable Rust.
 rust-version = "1.89"
@@ -9,7 +9,8 @@ description = "ARM64 execution and verification lab: run programs on three CPU e
 repository = "https://github.com/hffgzktbcc-blip/ounce-core"
 homepage = "https://hffgzktbcc-blip.github.io/ounce-core/"
 readme = "README.md"
-publish = false
+# Keep the crates.io package under 10 MiB: media, screenshots and historical docs are not needed to build.
+exclude = ["docs/media/", "docs/mac-app-one-door/", "docs/history/", "docs/assets/", "assets/*.png", "docs/*.png", "site/"]
 
 # cargo-binstall: asset names must match the archive_name values in .github/workflows/release.yml.
 [package.metadata.binstall]
