@@ -2348,9 +2348,7 @@ impl Process {
         let old_end = old + old_len;
         let mut base = self.mmap_next;
         loop {
-            let end = base
-                .checked_add(new_len)
-                .filter(|&e| e <= self.layout.mmap_limit)?;
+            let end = base.checked_add(new_len).filter(|&e| e <= self.layout.mmap_limit)?;
             let reserved = self
                 .mappings
                 .iter()
