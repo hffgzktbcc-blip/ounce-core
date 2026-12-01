@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Tier-4 native recompiler for ounce-core. All unsafe code of the project lives in this crate's exec module."
 license = "MIT"
-publish = false
+repository = "https://github.com/hffgzktbcc-blip/ounce-core"
 
 [lints]
 workspace = true
