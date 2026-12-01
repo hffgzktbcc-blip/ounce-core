@@ -202,7 +202,12 @@ fn instruction_dossier_replay_checks_bytes_and_distinguishes_reproduction_from_c
     let unsupported = mov_trace(2).replace("d2800020", "00000000");
     std::fs::write(bundle.join("case.trace"), unsupported.as_bytes()).unwrap();
     manifest["word"] = "0x00000000".into();
-    manifest["case_sha256"] = format!("{:x}", Sha256::digest(unsupported.as_bytes())).into();
+    // sha2 0.11's digest array does not implement LowerHex; format the bytes directly.
+    let case_sha256: String = Sha256::digest(unsupported.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    manifest["case_sha256"] = case_sha256.into();
     std::fs::write(&file, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let stopped = replay();
     assert_eq!(stopped.status.code(), Some(1));
