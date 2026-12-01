@@ -2822,6 +2822,57 @@ fn madvise_is_a_documented_noop() {
 }
 
 #[test]
+fn fsync_and_fdatasync_succeed_on_an_open_descriptor() {
+    use super::syscalls::{EBADF, Outcome, Process, SYS_CLOSE, SYS_FDATASYNC, SYS_FSYNC, SYS_OPENAT};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x1000, Permission::READ_WRITE);
+    mem.write_bytes(0x10000, b"/tmp/sync.bin\0").unwrap();
+    let mut out = Capture::default();
+    // stdout (fd 1) and stdin (a read-only descriptor) are open
+    assert_eq!(
+        proc.dispatch(SYS_FSYNC, [1, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_FDATASYNC, [1, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_FSYNC, [0, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // a file opened in /tmp
+    let fd = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x10000, 0o102, 0o644, 0, 0], &mut mem, &mut out) {
+        Outcome::Return(fd) if fd >= 3 => fd as u64,
+        other => panic!("openat: {other:?}"),
+    };
+    assert_eq!(
+        proc.dispatch(SYS_FSYNC, [fd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_FDATASYNC, [fd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // a closed descriptor, and one that was never opened
+    assert_eq!(
+        proc.dispatch(SYS_CLOSE, [fd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_FSYNC, [fd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_FDATASYNC, [99, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+}
+
+#[test]
 fn nanosleep_moves_the_deterministic_clock_instead_of_waiting() {
     use super::syscalls::{EINVAL, Outcome, Process, SYS_CLOCK_NANOSLEEP, SYS_NANOSLEEP};
     use crate::mmu::{Memory, Permission};

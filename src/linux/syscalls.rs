@@ -64,6 +64,8 @@ pub const SYS_PPOLL: u64 = 73;
 pub const SYS_READLINKAT: u64 = 78;
 pub const SYS_NEWFSTATAT: u64 = 79;
 pub const SYS_FSTAT: u64 = 80;
+pub const SYS_FSYNC: u64 = 82;
+pub const SYS_FDATASYNC: u64 = 83;
 pub const SYS_EXIT: u64 = 93;
 pub const SYS_EXIT_GROUP: u64 = 94;
 pub const SYS_SET_TID_ADDRESS: u64 = 96;
@@ -996,6 +998,16 @@ impl Process {
             SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_FSTAT => self.sys_fstat(a[0], a[1], mmu),
+            // fsync/fdatasync: the scratch file system is already in memory, so there is nothing to flush.
+            // An open descriptor (stdio or a scratch inode) returns 0; a closed or unknown one is EBADF.
+            // A read-only descriptor is allowed, as on Linux; do not return EROFS.
+            SYS_FSYNC | SYS_FDATASYNC => {
+                if self.is_fd_open(a[0]) {
+                    0
+                } else {
+                    -EBADF
+                }
+            }
             SYS_STATFS => match read_path(a[0], mmu) {
                 Ok(path) => match self.path_fs(&path) {
                     Some(fs) => self.write_statfs(fs, a[1], mmu),
