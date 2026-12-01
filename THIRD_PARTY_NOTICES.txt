@@ -15259,7 +15259,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
-sha2 0.11.2
+sha2 0.11.3
 Declared licence MIT OR Apache-2.0
 Repository https://github.com/RustCrypto/hashes
 
