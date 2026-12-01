@@ -17,6 +17,7 @@ Licences and legal notices stay in `LICENSE`, `THIRD_PARTY.md` and
 ## External sources and people
 - **ITotalJustice**: reported libnx issue #685 and authored `audout-channel-test`,
   the input for the audio-channel case (`docs/verify/AUDIO_CHANNEL_CASE.md`). No endorsement implied.
+- **Beehtrix**: implemented `fsync` and `fdatasync` for `run-elf` (#773, fixing #728).
 - **switchbrew** (switch-examples, libnx, nx-hbmenu), **fincs** (hybrid_app),
   **Raufang** (switch-hello-world): corpus programs built unchanged in CI (`docs/PROVENANCE.md`).
 - **Mesa NAK** (Collabora, Valve, Mesa contributors), **envytools** contributors,
