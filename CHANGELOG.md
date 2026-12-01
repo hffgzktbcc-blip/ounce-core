@@ -4,6 +4,7 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Added: `scripts/verify/rsbench.sh` runs ANL's RSBench proxy app (pinned, -O3, static musl, single-threaded): native must give the Valid checksum, and all three engines must match native byte for byte on a reduced problem; run it with `differential.yml -f target=rsbench`.
 - Changed: checksums use sha2 0.11.2, and the Tier-4 recompiler is pinned to Cranelift 0.138.0 (`cranelift-codegen`, `cranelift-frontend` and `cranelift-native` together). Checksum text is still lowercase hex.
 - Fixed: misaligned `LDAPR` (FEAT_LRCPC) and `LDAPUR*`/`STLUR*` (FEAT_LRCPC2) now raise `SIGBUS` (`BUS_ADRALN`, `si_addr` = the address) on the interpreter, Tier-3 and Tier-4, with the rule `LDAR`/`STLR` already use: the address must be aligned to the access size, because ounce-core does not advertise `HWCAP_USCAT`. Before, the access went through. The issue's `align.c` gives `SIGBUS` at buf+12 for `ldapr`, `ldapur` and `stlur` on Apple M3 and on every engine. Tier-4 now runs these instructions through its fallback instead of native code (#750).
 - Fixed: the unprivileged loads and stores `LDTR`, `LDTRB`, `LDTRH`, `LDTRSB`, `LDTRSH`, `LDTRSW`, `STTR`, `STTRB` and `STTRH` now run on the interpreter, Tier-3 and Tier-4 as the matching `LDUR`/`STUR` access, as they do at EL0. Before, they stopped with "Unimplemented instruction". The issue's `ldtr.c` and a test of every form with signed and negative offsets print the same values on Apple M3 and on every engine (#751).
