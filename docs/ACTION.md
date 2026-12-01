@@ -2,7 +2,7 @@
 
 `action.yml` at the root of this repository is a reusable GitHub Action. It installs a published Ounce-Core release, runs your static AArch64 Linux programs on the Ounce-Core engines, and fails the job when they disagree or do not finish. It writes an [`ounce.run.v1` report](OUNCE_RUN_V1_SCHEMA.md) (or a `diverge` report) per program and a job summary.
 
-**Status (29 November 2026):** the action ships in v0.13.0. Pin `uses: hffgzktbcc-blip/ounce-core@v0.13.0` (the tag resolves once it is pushed). It is not listed on the GitHub Marketplace yet; listing needs the owner to publish a release (see [Publishing](#publishing-maintainers)).
+**Status (1 December 2026):** the action ships in v0.13.0 and later. Pin `uses: hffgzktbcc-blip/ounce-core@v0.13.1`, the newest release. The owner listed it on the GitHub Marketplace as **Ounce-Core ARM64 Check** on 1 December 2026.
 
 ## What a pass means
 
@@ -25,7 +25,7 @@ jobs:
       - name: Build a static AArch64 Linux program
         run: ./build-aarch64.sh            # produces build/myprog
       - name: Compare Ounce-Core's engines on it
-        uses: hffgzktbcc-blip/ounce-core@v0.13.0
+        uses: hffgzktbcc-blip/ounce-core@v0.13.1
         with:
           programs: build/myprog
           version: v0.12.0                 # pin the Ounce-Core release for repeatable CI
@@ -37,7 +37,7 @@ Check an exit status and keep the reports:
 
 ```yaml
       - id: ounce
-        uses: hffgzktbcc-blip/ounce-core@v0.13.0
+        uses: hffgzktbcc-blip/ounce-core@v0.13.1
         with:
           mode: run                        # run each program on each engine in `engines`
           programs: |
@@ -106,7 +106,7 @@ The action needs no token and no permissions beyond `contents: read` (for your o
 
 The repository's [`Action self-test`](../.github/workflows/action-selftest.yml) workflow runs the action on the small ELFs in `tests/linux-elf/bin` on Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64, both with the newest release binary and with a build from the checkout.
 
-To list the action on the GitHub Marketplace (not done yet):
+The action is listed on the GitHub Marketplace (1 December 2026). These steps were used; repeat step 3 to list a new release:
 
 1. The repository is public and has one `action.yml` at its root, with a `name`, `description`, `author` and `branding`. The `name` must not match an existing Marketplace action, a Marketplace category, or a GitHub user or organization other than the owner. `Ounce-Core ARM64 Check` had no Marketplace match when this was written; GitHub's Marketplace page does the final check when the release is drafted ("Everything looks good!").
 2. The repository owner accepts the GitHub Marketplace Developer Agreement. The "Publish this Action to the GitHub Marketplace" checkbox stays disabled until then.

@@ -4,6 +4,7 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Docs: the GitHub Action is listed on the GitHub Marketplace as Ounce-Core ARM64 Check, and the README, website and [docs/ACTION.md](docs/ACTION.md) examples pin `@v0.13.1`.
 - Changed: checksums use sha2 0.11.3. The repository's `Cargo.lock` was pinned to 0.11.2, which has been yanked on crates.io; `cargo install ounce-core` already picked 0.11.3. Checksum output is unchanged.
 
 ## 0.13.1 — 2026-12-01 (released)

@@ -63,7 +63,7 @@ The default build is the Interpreter and Tier-3. For the Tier-4 JIT, checksums, 
 ## Use it in your CI
 
 ```yaml
-      - uses: hffgzktbcc-blip/ounce-core@v0.13.0
+      - uses: hffgzktbcc-blip/ounce-core@v0.13.1
         with:
           programs: build/myprog                # an AArch64 Linux ELF
 ```
