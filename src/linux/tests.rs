@@ -3122,3 +3122,49 @@ fn guest_syscall_suite_covers_root_symlink_and_read_only_errors() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+/// A `brk` page in the mmap window was never charged. `mremap` used to subtract its
+/// length from a zero budget and panic. Linux moves that vma; the bytes move with it,
+/// and only bytes the mmap ledger charged are released.
+#[test]
+fn mremap_moves_a_brk_page_without_underflowing_the_budget() {
+    use super::elf::PAGE;
+    use super::layout::Layout;
+    use super::syscalls::{Outcome, Process, SYS_BRK, SYS_MMAP, SYS_MREMAP};
+    use crate::mmu::Memory;
+
+    let mmap_base = Layout::emulated().mmap_base;
+
+    let mut proc = Process::new(mmap_base);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    assert_eq!(
+        proc.dispatch(SYS_BRK, [mmap_base + 2 * PAGE, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return((mmap_base + 2 * PAGE) as i64)
+    );
+    mem.write_u8(mmap_base, 0xAB).unwrap();
+    mem.write_u8(mmap_base + PAGE, 0xCD).unwrap();
+    // Shrink in place: the kept byte stays, the tail page is released, the budget is untouched.
+    assert_eq!(
+        proc.dispatch(SYS_MREMAP, [mmap_base, 2 * PAGE, PAGE, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(mmap_base as i64)
+    );
+    assert_eq!(mem.read_u8(mmap_base).unwrap(), 0xAB);
+    assert!(!mem.is_mapped(mmap_base + PAGE));
+    // Grow with MAYMOVE. The old address is the mmap cursor, so the block has to move or the
+    // following unmap would drop the copy.
+    let Outcome::Return(moved) = proc.dispatch(SYS_MREMAP, [mmap_base, PAGE, 2 * PAGE, 1, 0, 0], &mut mem, &mut out)
+    else {
+        panic!("mremap of a brk page did not return an address")
+    };
+    let moved = moved as u64;
+    assert_ne!(moved, mmap_base);
+    assert_eq!(mem.read_u8(moved).unwrap(), 0xAB);
+    assert_eq!(mem.read_u8(moved + PAGE).unwrap(), 0);
+    assert!(!mem.is_mapped(mmap_base));
+    // The new block is charged at two pages, not a wrapped counter: a fresh mmap still fits.
+    let Outcome::Return(extra) = proc.dispatch(SYS_MMAP, [0, PAGE, 3, 0x22, u64::MAX, 0], &mut mem, &mut out) else {
+        panic!("mmap after mremap failed")
+    };
+    assert!(extra > 0);
+}

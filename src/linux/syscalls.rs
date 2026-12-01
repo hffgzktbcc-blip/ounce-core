@@ -2297,21 +2297,27 @@ impl Process {
         }
         if new_len < old_len {
             let freed = old_len - new_len;
+            // Give back only bytes this process charged. A `brk` page in the mmap window was
+            // never charged, so subtracting the whole tail would underflow the budget.
+            let charged = self.accounted_bytes(mmu, old + new_len, freed).min(self.mmap_total);
             mmu.unmap_range(old + new_len, freed as usize);
             self.forget_mapping(old + new_len, old + old_len);
-            self.mmap_total -= freed.min(self.mmap_total);
+            self.mmap_total -= charged;
             return old as i64;
         }
+        // Linux moves a `brk` vma with `MREMAP_MAYMOVE`. Those pages are not in the mmap ledger,
+        // so only the charged overlap is released; the moved block is then charged in full.
+        let charged = self.accounted_bytes(mmu, old, old_len).min(self.mmap_total);
+        let rest = self.mmap_total - charged;
         if flags & MREMAP_MAYMOVE == 0
             || new_len > MAX_MMAP_CALL
-            || self.mmap_total - old_len + new_len > MAX_MMAP_TOTAL
+            || rest.checked_add(new_len).is_none_or(|total| total > MAX_MMAP_TOTAL)
         {
             return -ENOMEM;
         }
-        let base = self.mmap_next;
-        if base + new_len > self.layout.mmap_limit {
+        let Some(base) = self.place_moved_mapping(old, old_len, new_len) else {
             return -ENOMEM;
-        }
+        };
         let mut data = vec![0u8; old_len as usize];
         if mmu.read_bytes(old, &mut data).is_err() {
             return -EFAULT;
@@ -2332,8 +2338,30 @@ impl Process {
             return -EFAULT;
         }
         mmu.unmap_range(old, old_len as usize);
-        self.mmap_total = self.mmap_total - old_len + new_len;
+        self.mmap_total = rest + new_len;
         base as i64
+    }
+
+    /// A free span of `new_len` bytes at or above `mmap_next`, not overlapping `old..old+old_len`
+    /// or an existing reservation. `old + old_len` is known not to wrap.
+    fn place_moved_mapping(&self, old: u64, old_len: u64, new_len: u64) -> Option<u64> {
+        let old_end = old + old_len;
+        let mut base = self.mmap_next;
+        loop {
+            let end = base.checked_add(new_len).filter(|&e| e <= self.layout.mmap_limit)?;
+            let reserved = self
+                .mappings
+                .iter()
+                .filter(|&&(s, e)| s < end && e > base)
+                .map(|&(_, e)| e)
+                .max();
+            let source = (old < end && old_end > base).then_some(old_end);
+            match reserved.into_iter().chain(source).max() {
+                Some(e) if e > base => base = e,
+                Some(_) => return None,
+                None => return Some(base),
+            }
+        }
     }
 
     /// The current time of clock `clk` (`CLOCK_REALTIME` 0, `MONOTONIC` 1, the CPU-time clocks 2 and 3,

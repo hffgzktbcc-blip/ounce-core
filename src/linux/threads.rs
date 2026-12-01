@@ -182,6 +182,12 @@ impl Threads {
         if self.list.len() >= MAX_LIVE_THREADS {
             return Step::Return(-EAGAIN);
         }
+        // Tids are handed out once and never reused. Past `u32::MAX` there is no new id;
+        // `next_tid += 1` would panic in an overflow-checked build after a guest had created
+        // that many threads (live threads stay under the cap because exited ones are removed).
+        let Some(next_tid) = self.next_tid.checked_add(1) else {
+            return Step::Return(-EAGAIN);
+        };
         let tid = self.next_tid;
         if flags & CLONE_PARENT_SETTID != 0 && mmu.write_u32(ptid, tid).is_err() {
             return Step::Return(-EFAULT);
@@ -189,7 +195,7 @@ impl Threads {
         if flags & CLONE_CHILD_SETTID != 0 && mmu.write_u32(ctid, tid).is_err() {
             return Step::Return(-EFAULT);
         }
-        self.next_tid += 1;
+        self.next_tid = next_tid;
         let mut regs = Box::new(cpu.regs.clone());
         regs.write_x(0, 0);
         if stack != 0 {
@@ -397,5 +403,27 @@ mod tests {
         }
         assert!(matches!(threads.syscall(SYS_CLONE, clone, &mut cpu, &mut mmu), Step::Return(v) if v == -EAGAIN));
         assert_eq!(threads.list.len(), MAX_LIVE_THREADS);
+    }
+
+    /// Creating threads without ever passing the live cap still exhausts the tid space.
+    /// The next id must be `EAGAIN`, not a host overflow panic.
+    #[test]
+    fn clone_is_eagain_when_tids_are_exhausted() {
+        let mut threads = Threads::new();
+        let mut cpu = Cpu::new();
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+        let clone = [THREAD_SHARE, 0, 0, 0, 0, 0];
+        threads.next_tid = u32::MAX - 1;
+        assert!(matches!(
+            threads.syscall(SYS_CLONE, clone, &mut cpu, &mut mmu),
+            Step::Return(t) if t == i64::from(u32::MAX - 1)
+        ));
+        assert_eq!(threads.next_tid, u32::MAX);
+        assert!(matches!(
+            threads.syscall(SYS_CLONE, clone, &mut cpu, &mut mmu),
+            Step::Return(v) if v == -EAGAIN
+        ));
+        assert_eq!(threads.list.len(), 2);
     }
 }

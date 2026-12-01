@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Fixed: `mremap` of a page created by `brk` moves the bytes, as on Linux, instead of panicking. A program break that reaches the mmap window was never charged to the mmap budget, so growing or shrinking it subtracted the length from a zero counter. Overflow-checked builds panicked (`attempt to subtract with overflow`); a release build wrapped the counter. The budget now changes only by the bytes that call had charged, and the moved block is placed where the following unmap cannot drop the copy. An ordinary `mmap` allocation still grows by moving, with its contents kept.
+- Fixed: `clone` returns `EAGAIN` once thread ids run out, at `u32::MAX`. Exited threads are removed, so a guest can pass the 4,096 live-thread cap by creating and exiting threads, and the next id then overflowed the counter. Overflow-checked builds panicked. The live-thread cap is unchanged.
 - Added: `scripts/verify/xsbench.sh` runs ANL's XSBench proxy app (pinned, -O3, static musl, single-threaded) natively and on all three engines: Tier-3 and Tier-4 must give the Valid checksum and match native, and the interpreter must match native on a reduced problem; run it with `differential.yml -f target=xsbench`.
 - Added: `scripts/verify/rsbench.sh` runs ANL's RSBench proxy app (pinned, -O3, static musl, single-threaded): native must give the Valid checksum, and all three engines must match native byte for byte on a reduced problem; run it with `differential.yml -f target=rsbench`.
 - Changed: checksums use sha2 0.11.2, and the Tier-4 recompiler is pinned to Cranelift 0.138.0 (`cranelift-codegen`, `cranelift-frontend` and `cranelift-native` together). Checksum text is still lowercase hex.
