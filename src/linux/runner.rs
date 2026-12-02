@@ -4,6 +4,7 @@ use super::elf::{self, ElfError};
 use super::layout::Layout;
 use super::signals::SyncFault;
 use super::syscalls::{Outcome, Output, Process};
+use super::threads::{SYS_TGKILL, SYS_TKILL, Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
 use crate::cpu::{Cpu, CpuEngine, CpuError, CpuTier, StepResult};
 use crate::mmu::Memory;
@@ -210,6 +211,179 @@ fn fail(
     }
 }
 
+/// Outcome of handling one `svc` trap from either the emulated engines or the native driver.
+pub(super) enum SvcAction {
+    Continue,
+    Stop(SvcStop),
+}
+
+/// Reason a guest `svc` trap ended the run.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SvcStop {
+    Exited { code: i32, pc: u64 },
+    UnhandledSvc { pc: u64, id: u16 },
+    Unimplemented { pc: u64, nr: u64, why: String },
+    BadSigreturn { pc: u64 },
+    Budget { pc: u64, why: String },
+    Panic { nr: u64, why: String },
+}
+
+/// Handles one `svc` trap: non-zero immediate check, `rt_sigreturn`, thread `tkill`/`tgkill` remap,
+/// `Threads::syscall`, and `Process::dispatch`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn handle_svc(
+    svc_id: u16,
+    cpu: &mut Cpu,
+    mmu: &mut Memory,
+    proc: &mut Process,
+    threads: &mut Threads,
+    out: &mut dyn Output,
+    syscalls: &mut u64,
+    mut trace: Option<&mut dyn FnMut(&str)>,
+) -> SvcAction {
+    let pc = cpu.regs.pc.wrapping_sub(4);
+    if svc_id != 0 {
+        return SvcAction::Stop(SvcStop::UnhandledSvc { pc, id: svc_id });
+    }
+    let nr = cpu.regs.read_x(8);
+    let mut args: [u64; 6] = std::array::from_fn(|i| cpu.regs.read_x(i as u8));
+    *syscalls += 1;
+    if nr == 139 {
+        return match proc.signal_return(cpu, mmu) {
+            Ok(()) => SvcAction::Continue,
+            Err(_) => SvcAction::Stop(SvcStop::BadSigreturn { pc }),
+        };
+    }
+    // signals are the process's: a tkill/tgkill aimed at any live thread goes to the process
+    if nr == SYS_TKILL && threads.is_live(args[0]) {
+        args[0] = super::syscalls::PID;
+    } else if nr == SYS_TGKILL && threads.is_live(args[1]) {
+        args[1] = super::syscalls::PID;
+    }
+    let step = match guarded(|| threads.syscall(nr, args, cpu, mmu)) {
+        Ok(s) => s,
+        Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
+    };
+    match step {
+        Step::NotMine => {}
+        step => {
+            if let Some(log) = trace.as_deref_mut() {
+                log(&format!("syscall {nr} {args:#x?} -> {step:?}"));
+            }
+            return match step {
+                Step::Return(v) => {
+                    cpu.regs.write_x(0, v as u64);
+                    SvcAction::Continue
+                }
+                Step::ProcessExit(code) => SvcAction::Stop(SvcStop::Exited { code, pc }),
+                // a deadlocked guest would run forever: report it as an exhausted budget
+                Step::Deadlock(why) => SvcAction::Stop(SvcStop::Budget { pc, why }),
+                Step::Switched | Step::NotMine => SvcAction::Continue,
+            };
+        }
+    }
+    let outcome = match guarded(|| proc.dispatch(nr, args, mmu, out)) {
+        Ok(o) => o,
+        Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
+    };
+    if let Some(log) = trace {
+        log(&format!("syscall {nr} {args:#x?} -> {outcome:?}"));
+    }
+    match outcome {
+        Outcome::Return(v) => {
+            cpu.regs.write_x(0, v as u64);
+            SvcAction::Continue
+        }
+        Outcome::Exit(code) => SvcAction::Stop(SvcStop::Exited { code, pc }),
+        Outcome::BudgetExhausted(why) => SvcAction::Stop(SvcStop::Budget { pc, why }),
+        Outcome::Unimplemented(why) => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
+    }
+}
+
+fn detail_at(stop_kind: &'static str, pc: u64, cpu: Option<&Cpu>) -> StopDetail {
+    match cpu {
+        Some(c) => StopDetail::at(stop_kind, c, pc),
+        None => StopDetail {
+            stop_kind,
+            pc: Some(pc),
+            ..StopDetail::default()
+        },
+    }
+}
+
+/// Maps a failing `SvcStop` (every variant except `Exited` and `Panic`) to `(exit_status, StopDetail, diagnosis)`.
+/// Shared by `run_traced` (`cpu = Some`) and `native_failure` (`cpu = None`) so `stop_kind`, `pc`, `svc_id`,
+/// and exit codes never drift between engines.
+fn svc_stop_failure(stop: &SvcStop, cpu: Option<&Cpu>) -> (i32, StopDetail, String) {
+    match stop {
+        SvcStop::UnhandledSvc { pc, id } => (
+            EXIT_UNIMPLEMENTED_SYSCALL,
+            StopDetail {
+                svc_id: Some(u32::from(*id)),
+                ..detail_at("unhandled_svc", *pc, cpu)
+            },
+            format!("SVC #{id:#x} at pc={pc:#x} is not a Linux syscall (Linux AArch64 uses SVC #0)"),
+        ),
+        SvcStop::Unimplemented { pc, nr, why } => (
+            EXIT_UNIMPLEMENTED_SYSCALL,
+            StopDetail {
+                svc_id: u32::try_from(*nr).ok(),
+                ..detail_at("unhandled_svc", *pc, cpu)
+            },
+            format!("{why} at pc={pc:#x}"),
+        ),
+        SvcStop::BadSigreturn { pc } => (
+            EXIT_FAULT,
+            detail_at("cpu_error", *pc, cpu),
+            format!("invalid rt_sigreturn frame at pc={pc:#x}"),
+        ),
+        SvcStop::Budget { pc, why } => (EXIT_BUDGET, detail_at("budget_exhausted", *pc, cpu), why.clone()),
+        SvcStop::Exited { .. } | SvcStop::Panic { .. } => {
+            unreachable!("svc_stop_failure only maps failing non-panic SvcStop variants")
+        }
+    }
+}
+
+fn svc_stop_report(
+    stop: SvcStop,
+    cpu: Option<&Cpu>,
+    mmu: Option<&Memory>,
+    engine: &'static str,
+    instructions: u64,
+    syscalls: u64,
+) -> Report {
+    match stop {
+        SvcStop::Exited { code, pc } => Report {
+            stop: Stop::Exited(code),
+            instructions,
+            syscalls,
+            engine,
+            detail: detail_at("clean_exit", pc, cpu),
+        },
+        SvcStop::Panic { nr, why } => {
+            let why = format!("{why} in syscall {nr}");
+            match (cpu, mmu) {
+                (Some(c), Some(m)) => internal_error(&why, "syscall", c, m, engine, instructions, syscalls),
+                _ => fail(
+                    format!("internal error in syscall {nr}: {why}"),
+                    EXIT_FAULT,
+                    StopDetail {
+                        stop_kind: "cpu_error",
+                        ..StopDetail::default()
+                    },
+                    engine,
+                    instructions,
+                    syscalls,
+                ),
+            }
+        }
+        other => {
+            let (status, detail, diagnosis) = svc_stop_failure(&other, cpu);
+            fail(diagnosis, status, detail, engine, instructions, syscalls)
+        }
+    }
+}
+
 /// Runs `f`, turning a host panic into `Err(panic message)`. The default panic hook still prints its own line
 /// (with the source location) to stderr, which is the crash report; this keeps the run's result structured.
 fn guarded<T>(f: impl FnOnce() -> T) -> Result<T, String> {
@@ -354,32 +528,72 @@ fn native_run(
 #[cfg(feature = "nce")]
 fn native_failure(e: &super::native::NativeError) -> (i32, StopDetail) {
     use super::native::NativeError as E;
-    let (status, stop_kind, pc, fault_addr, svc_id) = match *e {
-        E::Load(_) | E::Setup(_) => (EXIT_LOAD_ERROR, "loader_error", None, None, None),
+    match e {
+        E::UnhandledSvc { pc, id } => {
+            let (status, detail, _) = svc_stop_failure(&SvcStop::UnhandledSvc { pc: *pc, id: *id }, None);
+            (status, detail)
+        }
+        E::Unimplemented { pc, nr, why } => {
+            let (status, detail, _) = svc_stop_failure(
+                &SvcStop::Unimplemented {
+                    pc: *pc,
+                    nr: *nr,
+                    why: why.clone(),
+                },
+                None,
+            );
+            (status, detail)
+        }
+        E::BadSigreturn { pc } => {
+            let (status, detail, _) = svc_stop_failure(&SvcStop::BadSigreturn { pc: *pc }, None);
+            (status, detail)
+        }
+        E::Budget { pc, why } => {
+            let (status, detail, _) = svc_stop_failure(
+                &SvcStop::Budget {
+                    pc: *pc,
+                    why: why.clone(),
+                },
+                None,
+            );
+            (status, detail)
+        }
+        E::Load(_) | E::Setup(_) => (EXIT_LOAD_ERROR, StopDetail::not_started()),
         // SIGILL is an instruction the host CPU rejected; every other signal is a memory or alignment fault
-        E::Fault { pc, signal: 4, addr } => (EXIT_FAULT, "unimplemented_insn", Some(pc), Some(addr), None),
-        E::Fault { pc, addr, .. } => (EXIT_FAULT, "memory_fault", Some(pc), Some(addr), None),
-        E::Stalled { pc, .. } => (EXIT_BUDGET, "budget_exhausted", Some(pc), None, None),
-        E::Budget(_) => (EXIT_BUDGET, "budget_exhausted", None, None, None),
-        E::UnhandledSvc { pc, id } => (
-            EXIT_UNIMPLEMENTED_SYSCALL,
-            "unhandled_svc",
-            Some(pc),
-            None,
-            Some(u32::from(id)),
+        E::Fault { pc, signal: 4, addr } => (
+            EXIT_FAULT,
+            StopDetail {
+                stop_kind: "unimplemented_insn",
+                pc: Some(*pc),
+                fault_addr: Some(*addr),
+                ..StopDetail::default()
+            },
         ),
-        E::Unimplemented { pc, .. } => (EXIT_UNIMPLEMENTED_SYSCALL, "unhandled_svc", Some(pc), None, None),
-        E::BadSigreturn { pc } => (EXIT_FAULT, "cpu_error", Some(pc), None, None),
-        E::Engine(_) => (EXIT_FAULT, "cpu_error", None, None, None),
-    };
-    let detail = StopDetail {
-        stop_kind,
-        pc,
-        fault_addr,
-        svc_id,
-        ..StopDetail::default()
-    };
-    (status, detail)
+        E::Fault { pc, addr, .. } => (
+            EXIT_FAULT,
+            StopDetail {
+                stop_kind: "memory_fault",
+                pc: Some(*pc),
+                fault_addr: Some(*addr),
+                ..StopDetail::default()
+            },
+        ),
+        E::Stalled { pc, .. } => (
+            EXIT_BUDGET,
+            StopDetail {
+                stop_kind: "budget_exhausted",
+                pc: Some(*pc),
+                ..StopDetail::default()
+            },
+        ),
+        E::Engine(_) => (
+            EXIT_FAULT,
+            StopDetail {
+                stop_kind: "cpu_error",
+                ..StopDetail::default()
+            },
+        ),
+    }
 }
 
 fn run_traced(
@@ -526,121 +740,21 @@ fn run_traced(
         insns += n as u64;
         match exit {
             BlockExit::Svc { svc_id } => {
-                let svc_pc = cpu.regs.pc.wrapping_sub(4);
-                if svc_id != 0 {
-                    let detail = StopDetail {
-                        svc_id: Some(svc_id as u32),
-                        ..StopDetail::at("unhandled_svc", &cpu, svc_pc)
-                    };
-                    return fail(
-                        format!(
-                            "SVC #{svc_id:#x} at pc={svc_pc:#x} is not a Linux syscall (Linux AArch64 uses SVC #0)"
-                        ),
-                        EXIT_UNIMPLEMENTED_SYSCALL,
-                        detail,
-                        engine_name,
-                        insns,
-                        syscalls,
-                    );
-                }
-                let nr = cpu.regs.read_x(8);
-                let mut args: [u64; 6] = std::array::from_fn(|i| cpu.regs.read_x(i as u8));
-                syscalls += 1;
                 proc.set_retired_instructions(insns);
-                if nr == 139 {
-                    if proc.signal_return(&mut cpu, &mmu).is_err() {
-                        let detail = StopDetail::at("cpu_error", &cpu, svc_pc);
-                        return fail(
-                            "invalid rt_sigreturn frame".into(),
-                            EXIT_FAULT,
-                            detail,
-                            engine_name,
-                            insns,
-                            syscalls,
-                        );
-                    }
-                    continue;
-                }
-                // signals are the process's: a tkill/tgkill aimed at any live thread goes to the process
-                use super::threads::{SYS_TGKILL, SYS_TKILL, Step};
-                if nr == SYS_TKILL && threads.is_live(args[0]) {
-                    args[0] = super::syscalls::PID;
-                } else if nr == SYS_TGKILL && threads.is_live(args[1]) {
-                    args[1] = super::syscalls::PID;
-                }
-                let step = match guarded(|| threads.syscall(nr, args, &mut cpu, &mut mmu)) {
-                    Ok(s) => s,
-                    Err(why) => {
-                        let why = format!("{why} in syscall {nr}");
-                        return internal_error(&why, "syscall", &cpu, &mmu, engine_name, insns, syscalls);
-                    }
-                };
-                match step {
-                    Step::NotMine => {}
-                    step => {
-                        if opts.trace_syscalls {
-                            log(&format!("syscall {nr} {args:#x?} -> {step:?}"));
-                        }
-                        match step {
-                            Step::Return(v) => cpu.regs.write_x(0, v as u64),
-                            Step::ProcessExit(code) => {
-                                return Report {
-                                    stop: Stop::Exited(code),
-                                    instructions: insns,
-                                    syscalls,
-                                    engine: engine_name,
-                                    detail: StopDetail::at("clean_exit", &cpu, svc_pc),
-                                };
-                            }
-                            Step::Deadlock(why) => {
-                                // a deadlocked guest would run forever: report it as an exhausted budget
-                                let detail = StopDetail::at("budget_exhausted", &cpu, svc_pc);
-                                return fail(why, EXIT_BUDGET, detail, engine_name, insns, syscalls);
-                            }
-                            Step::Switched | Step::NotMine => {}
-                        }
-                        continue;
-                    }
-                }
-                let outcome = match guarded(|| proc.dispatch(nr, args, &mut mmu, out)) {
-                    Ok(o) => o,
-                    Err(why) => {
-                        let why = format!("{why} in syscall {nr}");
-                        return internal_error(&why, "syscall", &cpu, &mmu, engine_name, insns, syscalls);
-                    }
-                };
-                if opts.trace_syscalls {
-                    log(&format!("syscall {nr} {args:#x?} -> {outcome:?}"));
-                }
-                match outcome {
-                    Outcome::Return(v) => cpu.regs.write_x(0, v as u64),
-                    Outcome::Exit(code) => {
-                        let detail = StopDetail::at("clean_exit", &cpu, svc_pc);
-                        return Report {
-                            stop: Stop::Exited(code),
-                            instructions: insns,
-                            syscalls,
-                            engine: engine_name,
-                            detail,
-                        };
-                    }
-                    Outcome::BudgetExhausted(why) => {
-                        let detail = StopDetail::at("budget_exhausted", &cpu, svc_pc);
-                        return fail(why, EXIT_BUDGET, detail, engine_name, insns, syscalls);
-                    }
-                    Outcome::Unimplemented(why) => {
-                        let detail = StopDetail {
-                            svc_id: u32::try_from(nr).ok(),
-                            ..StopDetail::at("unhandled_svc", &cpu, svc_pc)
-                        };
-                        return fail(
-                            format!("{why} at pc={svc_pc:#x}"),
-                            EXIT_UNIMPLEMENTED_SYSCALL,
-                            detail,
-                            engine_name,
-                            insns,
-                            syscalls,
-                        );
+                let trace: Option<&mut dyn FnMut(&str)> = if opts.trace_syscalls { Some(log) } else { None };
+                match handle_svc(
+                    svc_id,
+                    &mut cpu,
+                    &mut mmu,
+                    &mut proc,
+                    &mut threads,
+                    out,
+                    &mut syscalls,
+                    trace,
+                ) {
+                    SvcAction::Continue => continue,
+                    SvcAction::Stop(stop) => {
+                        return svc_stop_report(stop, Some(&cpu), Some(&mmu), engine_name, insns, syscalls);
                     }
                 }
             }
@@ -936,7 +1050,14 @@ mod native_tests {
                 None,
                 None,
             ),
-            (E::Budget("x".into()), 73, "budget_exhausted", None, None, None),
+            (
+                E::Budget { pc: 8, why: "x".into() },
+                73,
+                "budget_exhausted",
+                Some(8),
+                None,
+                None,
+            ),
             (
                 E::UnhandledSvc { pc: 8, id: 5 },
                 70,
@@ -946,12 +1067,16 @@ mod native_tests {
                 Some(5),
             ),
             (
-                E::Unimplemented { pc: 8, why: "x".into() },
+                E::Unimplemented {
+                    pc: 8,
+                    nr: 9999,
+                    why: "x".into(),
+                },
                 70,
                 "unhandled_svc",
                 Some(8),
                 None,
-                None,
+                Some(9999),
             ),
             (E::BadSigreturn { pc: 8 }, 71, "cpu_error", Some(8), None, None),
             (E::Engine("x".into()), 71, "cpu_error", None, None, None),
@@ -964,6 +1089,44 @@ mod native_tests {
                 "{e:?}"
             );
             assert!(d.regs.is_none(), "{e:?}: the registers live in the engine");
+        }
+    }
+}
+
+#[cfg(test)]
+mod svc_stop_tests {
+    use super::*;
+
+    #[test]
+    fn svc_stop_report_matches_with_and_without_cpu_state() {
+        let cpu = Cpu::new();
+        let mmu = Memory::new();
+        let stops = [
+            SvcStop::UnhandledSvc { pc: 0x1000, id: 5 },
+            SvcStop::Unimplemented {
+                pc: 0x1004,
+                nr: 9999,
+                why: "missing".into(),
+            },
+            SvcStop::BadSigreturn { pc: 0x1008 },
+            SvcStop::Budget {
+                pc: 0x100c,
+                why: "deadlock".into(),
+            },
+        ];
+        for stop in stops {
+            let (s_with, d_with, diag_with) = svc_stop_failure(&stop, Some(&cpu));
+            let (s_none, d_none, diag_none) = svc_stop_failure(&stop, None);
+            assert_eq!(
+                (s_with, d_with.stop_kind, d_with.pc, d_with.svc_id, &diag_with),
+                (s_none, d_none.stop_kind, d_none.pc, d_none.svc_id, &diag_none),
+                "{stop:?}"
+            );
+            assert!(d_with.regs.is_some());
+            assert!(d_none.regs.is_none());
+            let r = svc_stop_report(stop, Some(&cpu), Some(&mmu), "Interpreter", 10, 2);
+            assert_eq!(r.exit_status(), s_with);
+            assert_eq!(r.detail, d_with);
         }
     }
 }

@@ -19,8 +19,9 @@
 //!   (`a_dynamically_linked_program_is_a_load_error`).
 
 use super::elf;
-use super::syscalls::{Outcome, Output, Process};
-use super::threads::{SYS_TGKILL, SYS_TKILL, Step, Threads};
+use super::runner::{SvcAction, SvcStop, handle_svc};
+use super::syscalls::{Output, Process};
+use super::threads::Threads;
 use crate::cpu::Cpu;
 use crate::cpu::nce::{NceEngine, NceExit};
 use crate::mmu::Memory;
@@ -54,11 +55,11 @@ pub enum NativeError {
     /// `svc #id` with a non-zero immediate: not a Linux syscall.
     UnhandledSvc { pc: u64, id: u16 },
     /// A syscall the layer does not implement, with its diagnosis.
-    Unimplemented { pc: u64, why: String },
+    Unimplemented { pc: u64, nr: u64, why: String },
     /// `rt_sigreturn` with an unreadable frame.
     BadSigreturn { pc: u64 },
     /// A sleep or deadlock limit of the syscall layer.
-    Budget(String),
+    Budget { pc: u64, why: String },
 }
 
 impl std::fmt::Display for NativeError {
@@ -81,9 +82,9 @@ impl std::fmt::Display for NativeError {
                     "SVC #{id:#x} at pc={pc:#x} is not a Linux syscall (Linux AArch64 uses SVC #0)"
                 )
             }
-            Self::Unimplemented { pc, why } => write!(f, "{why} at pc={pc:#x}"),
+            Self::Unimplemented { pc, why, .. } => write!(f, "{why} at pc={pc:#x}"),
             Self::BadSigreturn { pc } => write!(f, "invalid rt_sigreturn frame at pc={pc:#x}"),
-            Self::Budget(why) => f.write_str(why),
+            Self::Budget { why, .. } => f.write_str(why),
         }
     }
 }
@@ -158,39 +159,29 @@ fn drive(
         match engine.run(cpu, mmu, &tick) {
             NceExit::Svc(id) => {
                 last_svc = Instant::now();
-                let pc = cpu.regs.pc.wrapping_sub(4);
-                if id != 0 {
-                    return Err(NativeError::UnhandledSvc { pc, id });
-                }
-                let nr = cpu.regs.read_x(8);
-                let mut args: [u64; 6] = std::array::from_fn(|i| cpu.regs.read_x(i as u8));
-                syscalls += 1;
-                if nr == 139 {
-                    proc.signal_return(cpu, mmu)
-                        .map_err(|_| NativeError::BadSigreturn { pc })?;
-                    continue;
-                }
-                // signals are the process's: a tkill/tgkill aimed at any live thread goes to the process
-                if nr == SYS_TKILL && threads.is_live(args[0]) {
-                    args[0] = super::syscalls::PID;
-                } else if nr == SYS_TGKILL && threads.is_live(args[1]) {
-                    args[1] = super::syscalls::PID;
-                }
-                match threads.syscall(nr, args, cpu, mmu) {
-                    Step::NotMine => {}
-                    Step::Return(v) => {
-                        cpu.regs.write_x(0, v as u64);
-                        continue;
+                match handle_svc(id, cpu, mmu, proc, &mut threads, out, &mut syscalls, None) {
+                    SvcAction::Continue => {}
+                    SvcAction::Stop(SvcStop::Exited { code, .. }) => {
+                        return Ok(NativeRun {
+                            exit_code: code,
+                            syscalls,
+                        });
                     }
-                    Step::Switched => continue,
-                    Step::ProcessExit(exit_code) => return Ok(NativeRun { exit_code, syscalls }),
-                    Step::Deadlock(why) => return Err(NativeError::Budget(why)),
-                }
-                match proc.dispatch(nr, args, mmu, out) {
-                    Outcome::Return(v) => cpu.regs.write_x(0, v as u64),
-                    Outcome::Exit(exit_code) => return Ok(NativeRun { exit_code, syscalls }),
-                    Outcome::BudgetExhausted(why) => return Err(NativeError::Budget(why)),
-                    Outcome::Unimplemented(why) => return Err(NativeError::Unimplemented { pc, why }),
+                    SvcAction::Stop(SvcStop::UnhandledSvc { pc, id }) => {
+                        return Err(NativeError::UnhandledSvc { pc, id });
+                    }
+                    SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }) => {
+                        return Err(NativeError::Unimplemented { pc, nr, why });
+                    }
+                    SvcAction::Stop(SvcStop::BadSigreturn { pc }) => {
+                        return Err(NativeError::BadSigreturn { pc });
+                    }
+                    SvcAction::Stop(SvcStop::Budget { pc, why }) => {
+                        return Err(NativeError::Budget { pc, why });
+                    }
+                    SvcAction::Stop(SvcStop::Panic { nr, why }) => {
+                        return Err(NativeError::Engine(format!("internal error in syscall {nr}: {why}")));
+                    }
                 }
             }
             NceExit::Preempted => {
@@ -220,6 +211,7 @@ pub(crate) fn native_window_lock() -> std::sync::MutexGuard<'static, ()> {
 mod tests {
     use super::*;
     use crate::linux::layout::Layout;
+    use crate::linux::syscalls::Outcome;
     use crate::mmu::Permission;
 
     #[derive(Default)]
@@ -360,7 +352,17 @@ mod tests {
 
         let mut engine = Fake(|cpu: &mut Cpu, _: &mut Memory| svc(cpu, 9999, &[]));
         let e = run_fake(&mut engine, &mut Capture::default(), STALL_LIMIT).unwrap_err();
-        assert!(matches!(e, NativeError::Unimplemented { pc: 0x1000, .. }), "{e:?}");
+        assert!(
+            matches!(
+                e,
+                NativeError::Unimplemented {
+                    pc: 0x1000,
+                    nr: 9999,
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
     }
 
     /// The stack goes inside the native window, below `stack_top`, 16-byte aligned, with argv readable.
@@ -594,7 +596,7 @@ mod tests {
             let _guard = native_window_lock();
             let elf = tiny_elf(&HANDLER_CODE);
             let e = run_native(&elf, &["handler".into()], &[], &[], &mut Capture::default()).unwrap_err();
-            let NativeError::Unimplemented { pc, why } = &e else {
+            let NativeError::Unimplemented { pc, why, .. } = &e else {
                 panic!("expected Unimplemented, got {e:?}");
             };
             assert_eq!(*pc, TINY_ENTRY + 4 * 14, "the tgkill svc");
