@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Added: `scripts/verify/sgp4_ulp.py` reports how two SGP4 Big Tech outputs differ, in ulp and in metres, and [docs/verify/sgp4-bigtech/ulp-2026-12-02.log](docs/verify/sgp4-bigtech/ulp-2026-12-02.log) records a rerun on an x86-64 host (an agent rerun, not an independent one). The 260 differing numeric rows have a median of 2 ulp but a maximum of 765,293 ulp, on near-zero components; the largest absolute differences are 3.8 micrometres in position and 4.5e-8 mm/s in velocity, against the committed macOS-libm `expected.txt`. All six engine runs are byte-identical, as before.
+- Added: `tools/analogue-hawking/hawking_tw.py`, a one-file truncated-Wigner simulation of analogue Hawking radiation in a 1D BEC. It is a physics tool outside the ARM64 runtime; findings and limits are in its docstring.
 - Added: `run-elf` accepts `fsync` and `fdatasync` (syscalls 82 and 83). An open descriptor returns 0; a closed or unknown one returns `EBADF`. The scratch file system is in memory, so there is nothing to flush. (#728)
 - Docs: the GitHub Action is listed on the GitHub Marketplace as Ounce-Core ARM64 Check, and the README, website and [docs/ACTION.md](docs/ACTION.md) examples pin `@v0.13.1`.
 - Changed: checksums use sha2 0.11.3. The repository's `Cargo.lock` was pinned to 0.11.2, which has been yanked on crates.io; `cargo install ounce-core` already picked 0.11.3. Checksum output is unchanged.
