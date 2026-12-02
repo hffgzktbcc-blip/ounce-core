@@ -478,13 +478,13 @@ mod tests {
         #[test]
         fn a_null_dereference_is_a_sigsegv_error_and_the_test_process_survives() {
             let _guard = native_window_lock();
-            // mov x0, #0 ; ldr x1, [x0]
+            // 0x400078: mov x0, #0 ; 0x40007c: ldr x1, [x0] (faults)
             let elf = tiny_elf(&[0xD280_0000, 0xF940_0001]);
             let e = run_native(&elf, &["null".into()], &[], &mut Capture::default()).unwrap_err();
             assert_eq!(
                 e,
                 NativeError::Fault {
-                    pc: 0x40_0080,
+                    pc: 0x40_007c,
                     signal: 11,
                     addr: 0
                 },
