@@ -3,7 +3,20 @@
 //!
 //! `run-elf --cpu=native` calls this (see `runner::run_native_elf`); it is the only caller.
 //! The loop mirrors `runner::run_traced`: thread syscalls first (`Threads`), then `Process::dispatch`.
-//! Guest signals are not delivered here: a fault ends the run with [`NativeError::Fault`].
+//!
+//! Threads and signals, and the tests that pin them (the interpreter is the reference; they run on the
+//! `Native execution (ubuntu-24.04-arm)` CI job, `mod on_host` below):
+//! - Threads work: `clone(CLONE_THREAD)` green threads, preempted on the engine's 1 ms tick
+//!   (`threads_match_the_interpreter`, the `threads.elf` fixture).
+//! - `SIG_IGN` and a default action that terminates work: `tgkill(SIGABRT)` exits 134
+//!   (`sigabrt_without_a_handler_exits_134_like_the_interpreter`, `an_ignored_signal_is_dropped_like_the_interpreter`).
+//! - A guest signal handler is not supported: a raised signal that has one ends the run with
+//!   [`NativeError::Unimplemented`] (`a_raised_signal_with_a_guest_handler_is_unimplemented`).
+//! - A synchronous fault (SIGSEGV, SIGBUS, SIGILL) is not delivered to a guest handler either: it ends the run
+//!   with [`NativeError::Fault`] (`a_fault_with_a_guest_handler_is_not_delivered_natively`). The interpreter
+//!   supports both.
+//! - A dynamically linked program (`PT_INTERP`) is a [`NativeError::Load`]
+//!   (`a_dynamically_linked_program_is_a_load_error`).
 
 use super::elf;
 use super::syscalls::{Outcome, Output, Process};
@@ -395,6 +408,20 @@ mod tests {
         assert!(a >= emulated.mmap_base && a + 0x1000 <= emulated.mmap_limit, "{a:#x}");
     }
 
+    /// A program with a `PT_INTERP` is refused while loading, before any window is reserved, on every host.
+    #[test]
+    fn a_dynamically_linked_program_is_a_load_error() {
+        let dynmain = include_bytes!("../../tests/linux-elf/bin/dynmain.elf");
+        let e = run_native(dynmain, &["dynmain".into()], &[], &[], &mut Capture::default()).unwrap_err();
+        let NativeError::Load(why) = &e else {
+            panic!("expected Load, got {e:?}");
+        };
+        assert!(
+            why.contains("dynamically linked") && why.contains("PT_INTERP /lib/fake-ld.so"),
+            "{why}"
+        );
+    }
+
     #[cfg(not(all(target_arch = "aarch64", target_os = "linux")))]
     #[test]
     fn off_linux_aarch64_the_window_cannot_be_reserved() {
@@ -413,6 +440,31 @@ mod tests {
 
         const HELLO: &[u8] = include_bytes!("../../tests/linux-elf/bin/hello.elf");
         const EXITCODE: &[u8] = include_bytes!("../../tests/linux-elf/bin/exitcode.elf");
+
+        const THREADS: &[u8] = include_bytes!("../../tests/linux-elf/bin/threads.elf");
+        const FAULT_SIGNALS: &[u8] = include_bytes!("../../tests/linux-elf/bin/fault_signals.elf");
+
+        // The three programs below were assembled with `llvm-mc -triple=aarch64`.
+        /// `tgkill(1, 1, SIGABRT)`, then `exit_group(2)` if it returns.
+        #[rustfmt::skip]
+        const SIGABRT_CODE: [u32; 8] = [
+            0xd280_1068, 0xd280_0020, 0xd280_0021, 0xd280_00c2, 0xd400_0001, 0xd280_0bc8, 0xd280_0040, 0xd400_0001,
+        ];
+        /// `rt_sigaction(SIGUSR1, {SIG_IGN})`, `tgkill(1, 1, SIGUSR1)`, `exit_group(5)`.
+        #[rustfmt::skip]
+        const SIG_IGN_CODE: [u32; 18] = [
+            0xd100_83ff, 0xd280_0022, 0xa900_7fe2, 0xa901_7fff, 0xd280_0140, 0x9100_03e1, 0xd280_0002, 0xd280_0103,
+            0xd280_10c8, 0xd400_0001, 0xd280_1068, 0xd280_0020, 0xd280_0021, 0xd280_0142, 0xd400_0001, 0xd280_0bc8,
+            0xd280_00a0, 0xd400_0001,
+        ];
+        /// As [`SIG_IGN_CODE`] but the handler is the address of the `adr` (any value above 1), and the guest
+        /// would `exit_group(3)` if the signal were delivered and returned.
+        #[rustfmt::skip]
+        const HANDLER_CODE: [u32; 18] = [
+            0xd100_83ff, 0x1000_0002, 0xa900_7fe2, 0xa901_7fff, 0xd280_0140, 0x9100_03e1, 0xd280_0002, 0xd280_0103,
+            0xd280_10c8, 0xd400_0001, 0xd280_1068, 0xd280_0020, 0xd280_0021, 0xd280_0142, 0xd400_0001, 0xd280_0bc8,
+            0xd280_0060, 0xd400_0001,
+        ];
 
         /// Entry point of [`tiny_elf`]: the first instruction of its code.
         const TINY_ENTRY: u64 = 0x40_0078;
@@ -496,6 +548,74 @@ mod tests {
                 },
                 "{e}"
             );
+        }
+
+        /// `tests/linux-elf/src/threads.c`: two raw-`clone` threads, futex hand-off, 200,000 racing LDXR/STXR
+        /// increments and a join. The interpreter's run of the same file is the reference.
+        #[test]
+        fn threads_match_the_interpreter() {
+            let _guard = native_window_lock();
+            let (want_out, want_code) = interpreted(THREADS, "threads");
+            let (out, r) = native(THREADS, "threads");
+            assert_eq!(out, want_out);
+            assert_eq!(r.exit_code, want_code);
+            assert_eq!(r.exit_code, 0);
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains("counter=200000\n"), "{text}");
+            assert!(text.contains("joined\n") && text.contains("tls ok\n"), "{text}");
+        }
+
+        /// `tgkill(1, 1, SIGABRT)` with no handler: the default action ends the process with 128 + 6.
+        #[test]
+        fn sigabrt_without_a_handler_exits_134_like_the_interpreter() {
+            let _guard = native_window_lock();
+            let elf = tiny_elf(&SIGABRT_CODE);
+            let (_, want_code) = interpreted(&elf, "abort");
+            let (_, r) = native(&elf, "abort");
+            assert_eq!(want_code, 134);
+            assert_eq!(r.exit_code, 134);
+        }
+
+        /// `rt_sigaction(SIGUSR1, SIG_IGN)` then `tgkill(.., SIGUSR1)`: the signal is dropped and the guest goes on.
+        #[test]
+        fn an_ignored_signal_is_dropped_like_the_interpreter() {
+            let _guard = native_window_lock();
+            let elf = tiny_elf(&SIG_IGN_CODE);
+            let (_, want_code) = interpreted(&elf, "ign");
+            let (_, r) = native(&elf, "ign");
+            assert_eq!(want_code, 5);
+            assert_eq!(r.exit_code, 5);
+        }
+
+        /// A raised signal with a guest handler is not delivered natively: the run ends with the syscall
+        /// layer's `Unimplemented` diagnosis, at the `tgkill` (the 15th instruction, an `svc`).
+        #[test]
+        fn a_raised_signal_with_a_guest_handler_is_unimplemented() {
+            let _guard = native_window_lock();
+            let elf = tiny_elf(&HANDLER_CODE);
+            let e = run_native(&elf, &["handler".into()], &[], &[], &mut Capture::default()).unwrap_err();
+            let NativeError::Unimplemented { pc, why } = &e else {
+                panic!("expected Unimplemented, got {e:?}");
+            };
+            assert_eq!(*pc, TINY_ENTRY + 4 * 14, "the tgkill svc");
+            assert!(why.contains("guest handler") && why.contains("signal 10"), "{why}");
+            assert!(e.to_string().contains("guest handler"), "{e}");
+        }
+
+        /// `tests/linux-elf/src/fault_signals.c` installs SIGILL and SIGBUS handlers and then executes UDF. The
+        /// interpreter delivers it to the handler and the guest exits 0; natively the fault is not delivered
+        /// and ends the run with `NativeError::Fault`, before the guest printed anything.
+        #[test]
+        fn a_fault_with_a_guest_handler_is_not_delivered_natively() {
+            let _guard = native_window_lock();
+            let (want_out, want_code) = interpreted(FAULT_SIGNALS, "fault_signals");
+            assert_eq!(want_code, 0);
+            assert_eq!(want_out, b"SIGILL and SIGBUS delivery, siginfo and CLREX: ok\n");
+            let mut cap = Capture::default();
+            let e = run_native(FAULT_SIGNALS, &["fault_signals".into()], &[], &[], &mut cap).unwrap_err();
+            assert!(matches!(e, NativeError::Fault { signal: 4, .. }), "{e:?}");
+            assert!(e.to_string().contains("signal 4"), "{e}");
+            assert!(cap.out.is_empty());
         }
 
         #[test]
