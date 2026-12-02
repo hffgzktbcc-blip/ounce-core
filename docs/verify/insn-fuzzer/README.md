@@ -149,6 +149,53 @@ exits 2 before fuzzing. A masked or corpus run skips the host-less engine-vs-eng
 unchanged. Other hosts differ from Apple in implementation-defined ways, so a mismatch on `ubuntu-24.04-arm` fails the run and
 needs reading by hand; only the scheduled macOS run opens an issue.
 
+## TestFloat vectors (`--vectors`)
+`fuzz_host --vectors OP --rmode R` replays [Berkeley TestFloat](http://www.jhauser.us/arithmetic/TestFloat.html) 3e vectors
+on the host CPU. It reads `testfloat_gen` lines (`a [b [c]] result flags`, hex) on stdin, loads the operands into V0 to V2 (or
+X0), runs the matching instruction under the FPCR rounding mode (`--fz` also sets FPCR.FZ) and prints the usual trace, so
+`fuzz-replay` replays it unchanged. **The host CPU is the reference.** TestFloat's own result column is only compared for
+information: `fuzz_host` counts the lines where it differs from the host (value and exception flags) on stderr and prints the
+first ten as `X` lines. It never decides pass or fail, because TestFloat follows SoftFloat's ARM-VFPv2 rules, which can differ
+from a real CPU (flush-to-zero, NaN payloads, out-of-range conversions).
+
+```
+testfloat_gen -level 1 -rnear_even f32_add | fuzz_host --vectors f32_add --rmode near_even | ounce-core fuzz-replay --engine tier4 -
+```
+
+| TestFloat function | instruction | rounding modes |
+|---|---|---|
+| `f32/f64_add`, `_sub`, `_mul`, `_div`, `_sqrt`, `_mulAdd` | FADD FSUB FMUL FDIV FSQRT, FMADD (a*b+c) | `near_even` `minMag` `min` `max` via FPCR.RMode |
+| `f32_to_f64`, `f64_to_f32` | FCVT | same (`f32_to_f64` is exact) |
+| `f32/f64_to_i32/i64/ui32/ui64` | FCVT{N,Z,M,P,A}{S,U} | the instruction carries the mode, `near_maxMag` is FCVTA |
+| `i32/i64/ui32/ui64_to_f32/f64` | SCVTF, UCVTF | `near_even` `minMag` `min` `max` via FPCR.RMode |
+| `f32/f64_roundToInt` | FRINT{N,Z,M,P,A}; `--exact` (workflow op `_roundToInt_exact`) FRINTX | `near_maxMag` is FRINTA, not with `--exact` |
+| `f32/f64_eq`, `_lt`, `_le` (+ `_eq_signaling`, `_lt_quiet`, `_le_quiet`) | FCMP (eq, `_quiet`) or FCMPE, read from NZCV | none |
+
+Not covered: f16, f128/extF80, `rem`, round-to-odd and `near_maxMag` for arithmetic (FPCR has no such mode). The workflow
+generates with `-tininessbefore`, because AArch64 detects underflow before rounding; this changes only TestFloat's flags column.
+
+TestFloat is not in this repository. A manual run of the `Nightly instruction fuzz` workflow with `testfloat=true` downloads
+`TestFloat-3e.zip` and `SoftFloat-3e.zip` from jhauser.us, checks pinned sha256 sums, builds `testfloat_gen` in the runner's
+temp directory, and for every function and rounding mode replays `-level 1` vectors against Tier-3 and Tier-4. Level 1 has
+46,464 vectors for two-operand functions and 6,133,248 for `mulAdd`, so `mulAdd` keeps every 64th vector. A run stops
+starting new cases after 20 minutes and lists what it skipped; it records vector counts, mismatches and the CPU model.
+
+```
+gh workflow run nightly-fuzz.yml -f runner=ubuntu-24.04-arm -f testfloat=true
+gh workflow run nightly-fuzz.yml -f runner=macos-latest -f testfloat=true -f testfloat_ops=f32_add,f64_to_i32 -f testfloat_fz=true
+```
+
+Results, 2 Dec 2026, commit 4085b46, defaults (level 1, all 40 functions, 149 function/rounding-mode cases, 2,599,152
+vectors, `mulAdd` every 64th): the host executed every vector, and Tier-3 and Tier-4 matched the host exactly on every one
+(0 mismatches, 0 flag-only differences) on both hosts: [Linux AArch64, Neoverse-N2](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/46924818609)
+(374 s) and [Apple M1 VM](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/46924826693) (513 s). TestFloat's own result
+column differed from the host only for `f32_mulAdd` and `f64_mulAdd` (70 and 62 vectors per mode on Neoverse-N2, 77 and 56 on
+M1). In the first ten logged per case, both a product operand and the addend are NaNs: SoftFloat's ARM-VFPv2 rules return the
+product operand's NaN, the hardware returns the addend's (the remaining vectors were not read one by one). Exception flags never differed. FZ was not run.
+
+`testfloat_stride=N` keeps every Nth vector and `testfloat_fz=true` repeats every case with FPCR.FZ set. A mismatch against
+the host fails the run.
+
 ## Not covered (explicit)
 - Loads/stores, branches, system, integer scalar data-processing, SVE/SME, crypto, atomics.
 - Encoding classes the interpreter reports as unimplemented (BF16 and I8MM are implemented, so they are no longer on this list; top classes by count:

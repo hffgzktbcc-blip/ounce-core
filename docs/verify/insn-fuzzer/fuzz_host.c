@@ -5,6 +5,9 @@
 //
 //   cc -O1 -o fuzz_host fuzz_host.c && ./fuzz_host --seed 1 --count 150000 | ounce-core fuzz-replay -
 //
+// With `--vectors OP --rmode R` it reads Berkeley TestFloat vectors from stdin instead (README.md,
+// "TestFloat vectors"): testfloat_gen -level 1 -rnear_even f32_add | ./fuzz_host --vectors f32_add --rmode near_even
+//
 // Trace lines (hex, space separated):
 //   F missing=<csv>                            optional header when host lacks bf16 and/or i8mm
 //   U <word>                                   host raised SIGILL (UNDEFINED encoding)
@@ -372,6 +375,129 @@ static void edge_corpus(void) {
     }
 }
 
+// ---- Berkeley TestFloat vectors (--vectors OP) -------------------------------------------------------
+// Reads `testfloat_gen` lines on stdin (`a [b [c]] result flags`, hex), runs the matching scalar instruction on
+// THIS CPU with the operands in V0/V1/V2 (or X0), and prints the same trace lines as every other mode, so
+// `fuzz-replay` replays them. The host result is the reference. TestFloat's own result column is only
+// compared for information (counts and the first lines on stderr): it decides nothing, because it follows
+// SoftFloat's ARM-VFPv2 rules, which can differ from this CPU (denormal flushing, NaN payloads, saturation).
+typedef struct {
+    uint32_t word; uint64_t fpcr;
+    int nargs, esz;   // operands per line, FP lane width (32 or 64)
+    int kind;         // 0 FP result in V3, 1 integer result in X3, 2 FCMP/FCMPE flags
+    int cmp;          // kind 2: 0 eq (Z), 1 lt (N), 2 le (N or Z)
+    int rbits;        // result width in bits
+    int intsrc;       // operand 0 is an integer in X0
+} VOp;
+
+// Fills `v` for TestFloat function `op` under rounding mode `rm`. Returns 1 (after saying why) if unsupported.
+static int vec_op(const char *op, const char *rm, int exact, int fz, VOp *v) {
+    static const char *rms[] = {"near_even", "max", "min", "minMag", "near_maxMag"};   // FPCR.RMode 0 RN, 1 RP, 2 RM, 3 RZ
+    int rmi = -1, t, sf, u, fpcr_rm = 1;
+    memset(v, 0, sizeof *v);
+    for (int i = 0; i < 5; i++) if (!strcmp(rm, rms[i])) rmi = i;
+    if (rmi < 0) { fprintf(stderr, "unknown --rmode %s\n", rm); return 1; }
+    const char *tail = strchr(op, '_') ? strchr(op, '_') + 1 : "";
+    int fp_src = !strncmp(op, "f32_", 4) || !strncmp(op, "f64_", 4);
+    t = !strncmp(op, "f64", 3);
+    v->esz = v->rbits = t ? 64 : 32;
+    if (fp_src) {
+        static const char *two[] = {"mul", "div", "add", "sub"};   // FMUL FDIV FADD FSUB: opcode field 0..3
+        static const char *cmps[] = {"eq", "eq_signaling", "lt", "lt_quiet", "le", "le_quiet"};
+        int hit = 0;
+        for (int o = 0; o < 4; o++) if (!strcmp(tail, two[o])) {
+            v->word = 0x1E200800u | (uint32_t)t << 22 | (uint32_t)o << 12 | RM1 | RD3; v->nargs = 2; hit = 1;
+        }
+        if (!strcmp(tail, "sqrt")) { v->word = 0x1E204000u | (uint32_t)t << 22 | 3u << 15 | RD3; v->nargs = 1; hit = 1; }
+        if (!strcmp(tail, "mulAdd")) {   // FMADD Sd = Sa + Sn * Sm with n = a, m = b, a = c
+            v->word = 0x1F000000u | (uint32_t)t << 22 | RM1 | RA2 | RD3; v->nargs = 3; hit = 1;
+        }
+        if (!strcmp(tail, "roundToInt")) {   // FRINTN/P/M/Z/A, or with -exact FRINTX (uses FPCR.RMode, raises inexact)
+            static const uint32_t oc[] = {8, 9, 10, 11, 12};
+            if (exact && rmi == 4) { fprintf(stderr, "roundToInt -exact has no near_maxMag form (FRINTX uses FPCR.RMode)\n"); return 1; }
+            v->word = 0x1E204000u | (uint32_t)t << 22 | (exact ? 14u : oc[rmi]) << 15 | RD3; v->nargs = 1; hit = 1;
+            fpcr_rm = exact;
+        }
+        if (!strcmp(tail, "to_f64") || !strcmp(tail, "to_f32")) {   // FCVT between S and D
+            int dst64 = tail[4] == '6';
+            if (t == dst64) { fprintf(stderr, "unsupported op %s\n", op); return 1; }
+            v->word = (t ? 0x1E624000u : 0x1E22C000u) | RD3; v->nargs = 1; v->rbits = dst64 ? 64 : 32; hit = 1;
+        }
+        static const char *ints[] = {"to_i32", "to_i64", "to_ui32", "to_ui64"};
+        for (int k = 0; k < 4; k++) if (!strcmp(tail, ints[k])) {
+            // FCVT{N,P,M,Z}{S,U}: rmode field N 0, P 1, M 2, Z 3; FCVTA{S,U}: rmode 0, opcode 4/5
+            static const uint32_t rf[] = {0, 1, 2, 3, 0};
+            sf = k & 1; u = k >> 1;
+            v->word = 0x1E200000u | (uint32_t)sf << 31 | (uint32_t)t << 22 | rf[rmi] << 19 | ((rmi == 4 ? 4u : 0u) + (uint32_t)u) << 16 | RD3;
+            v->nargs = 1; v->kind = 1; v->rbits = sf ? 64 : 32; fpcr_rm = 0; hit = 1;
+        }
+        for (int k = 0; k < 6; k++) if (!strcmp(tail, cmps[k])) {   // eq and *_quiet are FCMP, eq_signaling/lt/le are FCMPE
+            int quiet = k == 0 || (k & 1);
+            v->word = 0x1E202000u | (uint32_t)t << 22 | RM1 | (quiet ? 0u : 2u << 3); v->nargs = 2; v->kind = 2;
+            v->cmp = k / 2; v->rbits = 1; fpcr_rm = 0; hit = 1;
+        }
+        if (!hit) { fprintf(stderr, "unsupported --vectors op %s\n", op); return 1; }
+    } else if ((!strncmp(op, "i32_", 4) || !strncmp(op, "i64_", 4) || !strncmp(op, "ui32_", 5) || !strncmp(op, "ui64_", 5)) &&
+               (!strcmp(tail, "to_f32") || !strcmp(tail, "to_f64"))) {   // SCVTF / UCVTF from X0
+        u = op[0] == 'u'; sf = op[u + 1] == '6'; t = tail[4] == '6';
+        v->rbits = t ? 64 : 32;
+        v->word = 0x1E200000u | (uint32_t)sf << 31 | (uint32_t)t << 22 | (uint32_t)(2 + u) << 16 | RD3;
+        v->nargs = 1; v->intsrc = 1;
+        v->esz = v->rbits;
+    } else { fprintf(stderr, "unsupported --vectors op %s\n", op); return 1; }
+    if (rmi == 4 && !(v->kind == 1 || (!strcmp(tail, "roundToInt") && !exact))) {
+        fprintf(stderr, "near_maxMag applies only to FCVTAS/FCVTAU and FRINTA (op %s)\n", op); return 1;
+    }
+    v->fpcr = (fpcr_rm ? (uint64_t)rmi << 22 : 0) | (fz ? 1ull << 24 : 0);
+    return 0;
+}
+
+static uint64_t vmask(int bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
+
+static int run_vectors(const char *op, const char *rm, int exact, int fz) {
+    VOp v;
+    if (vec_op(op, rm, exact, fz, &v)) return 2;
+    char line[512];
+    uint64_t lines = 0, bad_val = 0, bad_flags = 0;
+    while (fgets(line, sizeof line, stdin)) {
+        uint64_t f[6]; int n = 0;
+        for (char *p = strtok(line, " \t\r\n"); p && n < 6; p = strtok(NULL, " \t\r\n")) f[n++] = strtoull(p, 0, 16);
+        if (n == 0) continue;
+        if (n != v.nargs + 2) { fprintf(stderr, "vectors %s: expected %d fields, got %d on input line %llu\n", op, v.nargs + 2, n, (unsigned long long)lines + 1); return 2; }
+        lines++;
+        memset(&c, 0, sizeof c);
+        c.v[6] = c.v[7] = UINT64_C(0xdeadbeefcafef00d);   // destination starts as a known junk value
+        if (v.intsrc) c.x[0] = f[0];
+        else {
+            set_lane(0, 0, v.esz, f[0]);
+            if (v.nargs >= 2) set_lane(1, 0, v.esz, f[1]);
+            if (v.nargs == 3) set_lane(2, 0, v.esz, f[2]);
+        }
+        uint64_t before = nt;
+        run_case(v.word, v.fpcr);
+        if (nt == before) continue;   // SIGILL: already reported as a U line
+        uint64_t host, want = f[v.nargs] & vmask(v.rbits), fs = c.ofpsr;
+        if (v.kind == 0) host = c.ov[6] & vmask(v.rbits);
+        else if (v.kind == 1) host = c.ox[3] & vmask(v.rbits);
+        else {
+            uint64_t nz = c.onzcv >> 28, N = (nz >> 3) & 1, Z = (nz >> 2) & 1;
+            host = v.cmp == 0 ? Z : v.cmp == 1 ? N : (N | Z);
+        }
+        // FPSR IOC DZC OFC UFC IXC (bits 0..4) -> TestFloat invalid 16, infinite 8, overflow 4, underflow 2, inexact 1
+        uint64_t hf = ((fs & 1) << 4) | ((fs >> 1 & 1) << 3) | ((fs >> 2 & 1) << 2) | ((fs >> 3 & 1) << 1) | (fs >> 4 & 1);
+        int dv = host != want, df = hf != f[v.nargs + 1];
+        bad_val += dv; bad_flags += df;
+        if ((dv || df) && bad_val + bad_flags <= 10)
+            fprintf(stderr, "X %s %s%s in=%llx,%llx,%llx testfloat=%llx/%llx host=%llx/%llx\n", op, rm, fz ? " fz" : "",
+                    (unsigned long long)f[0], (unsigned long long)(v.nargs > 1 ? f[1] : 0), (unsigned long long)(v.nargs > 2 ? f[2] : 0),
+                    (unsigned long long)want, (unsigned long long)f[v.nargs + 1], (unsigned long long)host, (unsigned long long)hf);
+    }
+    fprintf(stderr, "fuzz_host vectors op=%s rmode=%s fz=%d exact=%d vectors=%llu executed=%llu undefined(SIGILL)=%llu"
+            " testfloat_result_differs=%llu testfloat_flags_differ=%llu (informational)\n", op, rm, fz, exact,
+            (unsigned long long)lines, (unsigned long long)nt, (unsigned long long)nu, (unsigned long long)bad_val, (unsigned long long)bad_flags);
+    return 0;
+}
+
 // Published v0.2.0 inputs: explicit register bits, no PRNG or expected outputs.
 // Keep these stable so hardware captures can be reproduced by case name.
 static int named_case(const char *name) {
@@ -409,14 +535,21 @@ static int named_case(const char *name) {
 
 int main(int argc, char **argv) {
     uint64_t sd = 1, count = 1000;
-    int edge = 0, list_words = 0, fpcr_mix = 0;
+    int edge = 0, list_words = 0, fpcr_mix = 0, vexact = 0, vfz = 0;
+    const char *vop = NULL, *vrm = "near_even";
     uint32_t wmask = 0, wval = 0;
     const char *case_name = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--list-words")) { list_words = 1; continue; }
         // --fpcr-mix: run each random case under one of 10 FPCR values (default, FZ, DN, FZ+DN, RP, RM, RZ, FZ+DN+RZ, FZ16, FZ+DN+FZ16+RZ)
         if (!strcmp(argv[i], "--fpcr-mix")) { fpcr_mix = 1; continue; }
+        // --exact / --fz (with --vectors): roundToInt via FRINTX (inexact raised) / FPCR.FZ set
+        if (!strcmp(argv[i], "--exact")) { vexact = 1; continue; }
+        if (!strcmp(argv[i], "--fz")) { vfz = 1; continue; }
         if (i + 1 >= argc) { fprintf(stderr, "options require values\n"); return 2; }
+        // --vectors OP --rmode near_even|minMag|min|max|near_maxMag: TestFloat function name and rounding mode
+        if (!strcmp(argv[i], "--vectors")) { vop = argv[++i]; continue; }
+        if (!strcmp(argv[i], "--rmode")) { vrm = argv[++i]; continue; }
         // --word-mask M --word-value V: force the bits in M to V in every generated word (target one encoding class)
         if (!strcmp(argv[i], "--word-mask")) wmask = (uint32_t)strtoull(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--word-value")) wval = (uint32_t)strtoull(argv[++i], 0, 0);
@@ -424,7 +557,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--count")) count = strtoull(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--case")) case_name = argv[++i];
         else if (!strcmp(argv[i], "--corpus") && !strcmp(argv[i + 1], "edge")) { edge = 1; i++; }
-        else { fprintf(stderr, "usage: fuzz_host [--seed N] [--count N] [--fpcr-mix] [--word-mask M --word-value V] [--case NAME (see conformance/arm64-v0.2.0/README.md)] | --corpus edge [--list-words]\n"); return 2; }
+        else { fprintf(stderr, "usage: fuzz_host [--seed N] [--count N] [--fpcr-mix] [--word-mask M --word-value V] [--case NAME (see conformance/arm64-v0.2.0/README.md)] | --corpus edge [--list-words] | --vectors OP [--rmode R] [--exact] [--fz] < testfloat_gen output\n"); return 2; }
     }
     if (list_words) {
         build_ops();
@@ -444,6 +577,10 @@ int main(int argc, char **argv) {
     JIT_WRITE(0);
     ICACHE(page, tlen);
     fn = (void (*)(ctx_t *))page;
+    if (vop) {
+        int rc = run_vectors(vop, vrm, vexact, vfz);
+        return rc;
+    }
     if (case_name) {
         if (!named_case(case_name)) { fprintf(stderr, "unknown case: %s\n", case_name); return 2; }
         fprintf(stderr, "fuzz_host case=%s executed=%llu undefined(SIGILL)=%llu\n", case_name,
