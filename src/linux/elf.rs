@@ -790,6 +790,7 @@ mod tests {
     #[cfg(all(feature = "nce", target_arch = "aarch64", target_os = "linux"))]
     #[test]
     fn load_native_places_segments_at_their_own_addresses() {
+        let _guard = crate::linux::native::native_window_lock();
         let p = load_native(HELLO).unwrap();
         assert_eq!(p.image.entry, 0x21013c);
         let arena = p.memory.arena().expect("native memory has an arena");
@@ -810,6 +811,7 @@ mod tests {
     #[cfg(all(feature = "nce", target_arch = "aarch64", target_os = "linux"))]
     #[test]
     fn load_native_refuses_an_address_that_is_taken() {
+        let _guard = crate::linux::native::native_window_lock();
         let first = load_native(HELLO).unwrap();
         let err = load_native(HELLO).err().unwrap();
         assert!(err.to_string().contains("cannot be placed"), "{err}");

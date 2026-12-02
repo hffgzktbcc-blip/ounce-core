@@ -6,6 +6,10 @@
 
 pub mod elf;
 pub mod layout;
+// Native driver: no command calls it until stage 4 wires `run-elf --engine nce`.
+#[cfg(feature = "nce")]
+#[allow(dead_code)]
+mod native;
 pub mod runner;
 mod signals;
 pub mod syscalls;

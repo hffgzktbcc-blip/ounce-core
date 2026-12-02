@@ -882,6 +882,17 @@ impl Process {
 
     /// Fixed virtual time for reproducible single-process experiments. Each successful
     /// clock read advances the shared clock by 1 ms; rejected reads do not advance it.
+    /// A process whose `brk`, `mmap`, `mremap` and stack bookkeeping follow `layout` instead of
+    /// [`Layout::emulated`] (native execution, where the whole guest sits in one host window).
+    #[cfg(feature = "nce")]
+    pub fn with_layout(brk_start: u64, layout: Layout) -> Self {
+        Self {
+            mmap_next: layout.mmap_base,
+            layout,
+            ..Self::new(brk_start)
+        }
+    }
+
     pub fn new_deterministic(brk_start: u64) -> Self {
         Self {
             deterministic_ticks: Some(0),
