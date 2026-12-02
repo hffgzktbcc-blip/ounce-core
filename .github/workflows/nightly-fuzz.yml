@@ -6,6 +6,9 @@ name: Nightly instruction fuzz
 # A manual run can pick `ubuntu-24.04-arm` (Linux AArch64) as the reference hardware instead. Only the
 # scheduled/Apple run opens issues: other hosts differ from Apple in implementation-defined ways
 # (docs/verify/README.md), so a mismatch there fails the run and needs reading by hand.
+# A manual run can also fuzz one encoding class (`word_mask` + `word_value`, forwarded to fuzz_host) or
+# replay the fixed floating-point edge-case corpus (`corpus: edge`); both skip the host-less
+# engine-vs-engine pass, which does not use the mask or the corpus.
 on:
   schedule:
     - cron: '23 3 * * *'
@@ -26,12 +29,28 @@ on:
         options:
           - macos-latest
           - ubuntu-24.04-arm
+      word_mask:
+        description: 'Optional: force these bits in every word (hex, e.g. 0x1f0003ff); needs word_value'
+        required: false
+        default: ''
+      word_value:
+        description: 'Optional: the value of the masked bits (hex, e.g. 0x11000064); needs word_mask'
+        required: false
+        default: ''
+      corpus:
+        description: 'Optional: edge = replay the fixed FP edge-case corpus instead of random words'
+        required: false
+        default: ''
+        type: choice
+        options:
+          - ''
+          - edge
 
 permissions:
   contents: read
 
 concurrency:
-  group: nightly-fuzz-${{ github.event.inputs.runner || 'macos-latest' }}
+  group: nightly-fuzz-${{ github.event.inputs.runner || 'macos-latest' }}-${{ github.event.inputs.word_mask }}-${{ github.event.inputs.corpus }}
   cancel-in-progress: false
 
 jobs:
@@ -59,12 +78,22 @@ jobs:
         env:
           SEED_INPUT: ${{ github.event.inputs.seed }}
           WORDS_INPUT: ${{ github.event.inputs.words }}
+          MASK_INPUT: ${{ github.event.inputs.word_mask }}
+          VALUE_INPUT: ${{ github.event.inputs.word_value }}
+          CORPUS_INPUT: ${{ github.event.inputs.corpus }}
         run: |
           set -uo pipefail
           case "$(uname -m)" in arm64|aarch64) ;; *) echo "not an AArch64 host: $(uname -m)"; exit 2;; esac
           seed="${SEED_INPUT:-$(date -u +%Y%m%d)}"
           words="${WORDS_INPUT:-1000000}"
           case "$seed$words" in *[!0-9]*) echo "seed and words must be numbers"; exit 2;; esac
+          mask="${MASK_INPUT:-}"; value="${VALUE_INPUT:-}"; corpus="${CORPUS_INPUT:-}"
+          if [ -n "$mask$value" ]; then
+            [ -n "$mask" ] && [ -n "$value" ] || { echo "word_mask and word_value must be given together"; exit 2; }
+            [ -z "$corpus" ] || { echo "word_mask does not apply to corpus=$corpus"; exit 2; }
+            [[ "$mask" =~ ^0[xX][0-9a-fA-F]{1,8}$ && "$value" =~ ^0[xX][0-9a-fA-F]{1,8}$ ]] || { echo "word_mask and word_value must be 0x followed by 1 to 8 hex digits"; exit 2; }
+          fi
+          case "$corpus" in ""|edge) ;; *) echo "corpus must be empty or edge"; exit 2;; esac
           echo "seed=$seed" >> "$GITHUB_OUTPUT"
           echo "words=$words" >> "$GITHUB_OUTPUT"
           mkdir -p fuzz-results
@@ -72,23 +101,31 @@ jobs:
           bin=target/release/ounce-core
           rc=0
           {
-            echo "seed=$seed words=$words host=$(uname -sm)"
+            echo "seed=$seed words=$words host=$(uname -sm)${mask:+ word_mask=$mask word_value=$value}${corpus:+ corpus=$corpus}"
             { grep -m1 -i 'model name' /proc/cpuinfo || true; grep -m1 'CPU part' /proc/cpuinfo || true; sysctl -n machdep.cpu.brand_string 2>/dev/null || true; } | sed 's/^/cpu: /'
-            "$bin" fuzz-replay --engine-vs-engine --seed "$seed" --count "$words" --show 10 || rc=1
+            if [ -z "$mask$corpus" ]; then
+              "$bin" fuzz-replay --engine-vs-engine --seed "$seed" --count "$words" --show 10 || rc=1
+            fi
+            if [ -n "$corpus" ]; then
+              host_args=(--corpus "$corpus")
+            else
+              host_args=(--seed "$seed" --count "$words")
+              [ -z "$mask" ] || host_args+=(--word-mask "$mask" --word-value "$value")
+            fi
             for engine in tier3 tier4; do
               echo "== host vs $engine"
-              fuzz-results/fuzz_host --seed "$seed" --count "$words" | "$bin" fuzz-replay --engine "$engine" --show 10 - || rc=1
+              fuzz-results/fuzz_host "${host_args[@]}" | "$bin" fuzz-replay --engine "$engine" --show 10 - || rc=1
             done
           } > fuzz-results/run.log 2>&1
           tail -n 60 fuzz-results/run.log
           # A long encoding-class histogram can push the summary lines out of the tail above, so
           # print the counts on their own, and repeat them on the run summary page.
-          summary=$(grep -E '^(seed=|== host vs |fuzz_host seed=|--- fuzz-replay|engine: |words generated:|interpreter unimplemented|compared: |  tier[34] vs interp MISMATCH|host executed|host UNDEFINED|emulator unimplemented|emulator other errors|emulator executed|  exact match|  MISMATCH: |emulator runs a word)' fuzz-results/run.log || true)
+          summary=$(grep -E '^(seed=|== host vs |fuzz_host seed=|fuzz_host corpus=|--- fuzz-replay|engine: |words generated:|interpreter unimplemented|compared: |  tier[34] vs interp MISMATCH|host executed|host UNDEFINED|emulator unimplemented|emulator other errors|emulator executed|  exact match|  MISMATCH: |emulator runs a word)' fuzz-results/run.log || true)
           echo "::group::Fuzz summary counts"
           echo "$summary"
           echo "::endgroup::"
           {
-            echo "### Nightly fuzz summary (seed $seed, words $words)"
+            echo "### Nightly fuzz summary (seed $seed, words $words${mask:+, word_mask $mask, word_value $value}${corpus:+, corpus $corpus})"
             echo '```'
             echo "$summary"
             echo '```'
