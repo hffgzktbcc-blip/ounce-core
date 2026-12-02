@@ -163,6 +163,7 @@ jobs:
           FZ_INPUT: ${{ github.event.inputs.testfloat_fz }}
         run: |
           set -uo pipefail
+          set +e   # the runner's bash -e would stop at the first failing replay; failures are counted in rc
           case "$(uname -m)" in arm64|aarch64) ;; *) echo "not an AArch64 host: $(uname -m)"; exit 2;; esac
           stride="${STRIDE_INPUT:-1}"
           case "$stride" in ""|*[!0-9]*|0) echo "testfloat_stride must be a positive number"; exit 2;; esac
@@ -205,7 +206,7 @@ jobs:
           trace="$tf/trace.txt"
           {
             echo "TestFloat 3e (ARM-VFPv2 specialization) level 1, stride $stride, host=$(uname -sm), reference = this CPU"
-            { grep -m1 -i 'model name' /proc/cpuinfo || true; grep -m1 'CPU part' /proc/cpuinfo || true; sysctl -n machdep.cpu.brand_string 2>/dev/null || true; } | sed 's/^/cpu: /'
+            { lscpu 2>/dev/null | grep -m1 -i 'model name' || true; grep -m1 -i 'model name' /proc/cpuinfo || true; grep -m1 'CPU part' /proc/cpuinfo || true; sysctl -n machdep.cpu.brand_string 2>/dev/null || true; } | sed 's/^/cpu: /'
             for fz in $fzs; do for op in $ops; do for rm in $(modes_for "$op"); do
               if [ $((SECONDS - start)) -ge "$budget" ]; then skipped="$skipped $op/$rm/fz$fz"; continue; fi
               base="${op%_exact}"; genflags=""; hostflags="--rmode $rm"
