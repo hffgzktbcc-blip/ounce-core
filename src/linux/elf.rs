@@ -529,7 +529,6 @@ fn apply(bytes: &[u8], plan: LoadPlan, mmu: &mut Memory) -> Result<Image, ElfErr
 
 /// A static ELF loaded for native execution, with the host window it lives in.
 #[cfg(feature = "nce")]
-#[allow(dead_code)] // the run-elf native path reads these in a later step
 pub struct NativeProgram {
     /// Guest memory backed by the reserved window; only the image is mapped so far.
     pub memory: Memory,
@@ -551,7 +550,6 @@ pub struct NativeProgram {
 /// (below `vm.mmap_min_addr`, or occupied). Off Linux AArch64 the arena is a stub and this returns
 /// that same refusal.
 #[cfg(feature = "nce")]
-#[allow(dead_code)] // the run-elf native path calls this in a later step
 pub fn load_native(bytes: &[u8]) -> Result<NativeProgram, ElfError> {
     let emulated = Layout::emulated();
     let plan = plan(bytes, emulated.pie_base, &emulated)?;

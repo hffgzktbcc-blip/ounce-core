@@ -48,7 +48,7 @@ Once a contract item is frozen:
 Schema doc: [OUNCE_RUN_V1_SCHEMA.md](OUNCE_RUN_V1_SCHEMA.md). Written by `run-elf` with
 `--report-json=<path>`. Pinned by `run_v1_keys_and_json_types_are_pinned` against
 [`tests/contract/run-v1-keys.json`](../tests/contract/run-v1-keys.json): the key set is exact, each value has one of
-the listed types, and each listed type occurs in at least one of 8 representative `run-elf` runs. Every key is kept;
+the listed types, and each listed type occurs in at least one of 8 representative `run-elf` runs (a native run only exists on an AArch64 Linux host with `--features nce`, so no representative run reports `insns_counted` `false`; `tests/native_cli.rs` checks that on the arm CI job). Every key is kept;
 the keys only the Switch runtime filled (`sm_service`, `cmif_cmd_id`, `break_result`, `framebuffer_hash`,
 `audio_hash`) are now always null, and `frames_presented` and `audio_frames_mixed` are always 0.
 
@@ -57,6 +57,7 @@ the keys only the Switch runtime filled (`sm_service`, `cmif_cmd_id`, `break_res
 | `schema`, `engine`, `engine_version`, `tier`, `stop_kind`, `message` | string (`message`: string or null) | v0.9.0 |
 | `silent_fallback` | bool | v0.9.0 |
 | `exit_code`, `insns_executed` | number | v0.9.0 |
+| `insns_counted` | bool (`false` only for tier `nce`, where `insns_executed` is `0` and not a count) | Unreleased |
 | `pc`, `opcode`, `fault_addr`, `svc_id` | number or null | v0.9.0 |
 | `break_result` | null (was number or null) | v0.9.0 |
 | `frames_presented` | number (always 0) | v0.10.0 (#460) |

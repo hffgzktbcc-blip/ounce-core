@@ -1,7 +1,7 @@
 //! Native driver (stage 3b of the `ounce-nce` port): runs a static Linux ELF on the host CPU and routes
 //! every `svc` it makes through the same syscall layer `run-elf` uses on the interpreter.
 //!
-//! Library level only. No command constructs the engine yet; `run-elf --cpu=native` still refuses.
+//! `run-elf --cpu=native` calls this (see `runner::run_native_elf`); it is the only caller.
 //! The loop mirrors `runner::run_traced`: thread syscalls first (`Threads`), then `Process::dispatch`.
 //! Guest signals are not delivered here: a fault ends the run with [`NativeError::Fault`].
 
@@ -96,15 +96,17 @@ pub fn run_native(
     bytes: &[u8],
     args: &[String],
     env: &[String],
+    stdin: &[u8],
     out: &mut dyn Output,
 ) -> Result<NativeRun, NativeError> {
-    run_native_with(bytes, args, env, out, STALL_LIMIT)
+    run_native_with(bytes, args, env, stdin, out, STALL_LIMIT)
 }
 
 fn run_native_with(
     bytes: &[u8],
     args: &[String],
     env: &[String],
+    stdin: &[u8],
     out: &mut dyn Output,
     stall: Duration,
 ) -> Result<NativeRun, NativeError> {
@@ -120,6 +122,7 @@ fn run_native_with(
     cpu.regs.sp = sp;
     let mut proc = Process::with_layout(program.image.brk_start, program.layout);
     proc.set_auxv(auxv);
+    proc.set_stdin(stdin.to_vec());
     drive(&mut engine, &mut cpu, &mut program.memory, &mut proc, out, stall)
 }
 
@@ -397,7 +400,7 @@ mod tests {
     fn off_linux_aarch64_the_window_cannot_be_reserved() {
         let _guard = native_window_lock();
         let hello = include_bytes!("../../tests/linux-elf/bin/hello.elf");
-        let e = run_native(hello, &["hello".into()], &[], &mut Capture::default()).unwrap_err();
+        let e = run_native(hello, &["hello".into()], &[], &[], &mut Capture::default()).unwrap_err();
         assert!(matches!(e, NativeError::Load(_)), "{e:?}");
     }
 
@@ -453,7 +456,7 @@ mod tests {
 
         fn native(elf: &[u8], name: &str) -> (Vec<u8>, NativeRun) {
             let mut cap = Capture::default();
-            let r = run_native(elf, &[name.to_string()], &[], &mut cap).unwrap();
+            let r = run_native(elf, &[name.to_string()], &[], &[], &mut cap).unwrap();
             (cap.out, r)
         }
 
@@ -483,7 +486,7 @@ mod tests {
             let _guard = native_window_lock();
             // mov x0, #0 ; ldr x1, [x0]
             let elf = tiny_elf(&[0xD280_0000, 0xF940_0001]);
-            let e = run_native(&elf, &["null".into()], &[], &mut Capture::default()).unwrap_err();
+            let e = run_native(&elf, &["null".into()], &[], &[], &mut Capture::default()).unwrap_err();
             assert_eq!(
                 e,
                 NativeError::Fault {
@@ -503,6 +506,7 @@ mod tests {
             let e = run_native_with(
                 &elf,
                 &["spin".into()],
+                &[],
                 &[],
                 &mut Capture::default(),
                 Duration::from_millis(300),

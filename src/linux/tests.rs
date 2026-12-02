@@ -3219,3 +3219,88 @@ fn mremap_moves_a_brk_page_without_underflowing_the_budget() {
     };
     assert!(extra > 0);
 }
+
+/// A native request that cannot run here (no `nce` feature, or not an AArch64 Linux host) fails and says why.
+/// It never runs on another engine.
+#[cfg(not(all(feature = "nce", target_arch = "aarch64", target_os = "linux")))]
+#[test]
+fn a_native_request_that_cannot_run_here_is_refused_not_run_elsewhere() {
+    let (r, out) = go(HELLO, &["hello"], CpuTier::Native);
+    assert_eq!(out, "", "nothing ran");
+    assert_eq!((r.exit_status(), r.engine, r.instructions), (72, "none", 0));
+    let Stop::Failed { diagnosis, .. } = &r.stop else {
+        panic!("a refused native run must fail: {:?}", r.stop)
+    };
+    let expected = if cfg!(feature = "nce") {
+        "runs only on AArch64 Linux hosts"
+    } else {
+        "needs a build with --features nce"
+    };
+    assert!(diagnosis.contains(expected), "{diagnosis}");
+    let report = r.to_run_report(CpuTier::Native);
+    assert_eq!(
+        (report.tier, report.silent_fallback, report.stop_kind, report.exit_code),
+        ("nce", false, "loader_error", 17)
+    );
+    assert!(!report.insns_counted);
+    assert_eq!(report.guest_exit_status, None);
+}
+
+#[test]
+fn native_options_that_need_the_emulated_runtime_are_refused() {
+    for opts in [
+        Options {
+            tier: CpuTier::Native,
+            deterministic: true,
+            ..Options::default()
+        },
+        Options {
+            tier: CpuTier::Native,
+            trace_syscalls: true,
+            ..Options::default()
+        },
+        Options {
+            tier: CpuTier::Native,
+            root: Some(std::path::PathBuf::from(".")),
+            ..Options::default()
+        },
+    ] {
+        let r = run(HELLO, &["hello".into()], &opts, &mut Capture::default(), &mut |_| {});
+        let Stop::Failed { diagnosis, .. } = &r.stop else {
+            panic!("expected a refusal: {:?}", r.stop)
+        };
+        assert!(diagnosis.contains("--cpu=native does not support"), "{diagnosis}");
+        assert_eq!(r.exit_status(), 72);
+    }
+}
+
+#[test]
+fn a_native_run_reports_tier_nce_and_no_instruction_count() {
+    let native = Report {
+        stop: Stop::Exited(7),
+        instructions: 0,
+        syscalls: 3,
+        engine: "Native",
+        detail: super::runner::StopDetail {
+            stop_kind: "clean_exit",
+            ..Default::default()
+        },
+    };
+    let report = native.to_run_report(CpuTier::Native);
+    assert_eq!(
+        (
+            report.tier,
+            report.silent_fallback,
+            report.guest_exit_status,
+            report.exit_code
+        ),
+        ("nce", false, Some(7), 0)
+    );
+    assert!(!report.insns_counted);
+    assert_eq!(report.to_json()["insns_counted"], false);
+    // a native request answered by another engine is a fallback, and says so
+    let (r, _) = go(EXITCODE, &["exitcode"], CpuTier::Interpreter);
+    let fallback = r.to_run_report(CpuTier::Native);
+    assert_eq!((fallback.tier, fallback.silent_fallback), ("interpreter", true));
+    assert!(fallback.insns_counted);
+}

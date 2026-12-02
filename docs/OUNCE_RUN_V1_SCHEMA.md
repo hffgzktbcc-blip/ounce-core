@@ -4,7 +4,7 @@
 
 Using an out-of-band report file keeps the guest's own output on `stdout` separate from engine diagnostics.
 
-On ounce-core, `run-elf` writes the file (the Switch homebrew commands `run` and `run-nro` also wrote it until they were removed). `silent_fallback` is `true` when the requested engine could not run (Tier-4 without `native-jit` or on an unsupported host); `tier` then names the engine that ran, and stderr carries a one-line warning. Historical reports from archived `ounce-runtime` also contain `frames_presented` and `framebuffer_hash`; the two implementations did not use the same `stop_kind` for every fault.
+On ounce-core, `run-elf` writes the file (the Switch homebrew commands `run` and `run-nro` also wrote it until they were removed). `silent_fallback` is `true` when the requested engine could not run (Tier-4 without `native-jit` or on an unsupported host; a `--cpu=native` request that cannot run stops with `loader_error` instead of falling back); `tier` then names the engine that ran, and stderr carries a one-line warning. Historical reports from archived `ounce-runtime` also contain `frames_presented` and `framebuffer_hash`; the two implementations did not use the same `stop_kind` for every fault.
 
 Every field is a flat scalar or `null`, preserving compatibility with the published schema and saved reports. New fields are additive: consumers must ignore fields they do not know. `src/run_report.rs` tests that the emitted fields equal the table below and that the `exit_code` mapping matches the second table.
 
@@ -18,7 +18,7 @@ Every field is a flat scalar or `null`, preserving compatibility with the publis
 | `engine` | `string` | `"ounce-core"` or `"ounce-runtime"` |
 | `engine_version` | `string` | Semver from `CARGO_PKG_VERSION` |
 | `tier` | `string` | `"interpreter"` \| `"tier3"` \| `"tier4"` \| `"nce"` |
-| `silent_fallback` | `bool` | `true` if a requested tier (`tier4`/`nce`) fell back to a lower tier |
+| `silent_fallback` | `bool` | `true` if a requested tier (`tier4`/`nce`) fell back to a lower tier. `run-elf --cpu=native` never falls back: it runs natively (tier `nce`) or stops with `loader_error` |
 | `stop_kind` | `string` | Canonical stop reason (see table below) |
 | `exit_code` | `integer` | Stable schema exit code (`0`, `10`–`17`) |
 | `pc` | `u64 \| null` | Faulting or stopping program counter |
@@ -33,6 +33,7 @@ Every field is a flat scalar or `null`, preserving compatibility with the publis
 | `cmif_cmd_id` | `null` | Always `null`. The removed Switch runtime wrote the last dispatched CMIF command ID on `unhandled_svc` (#475) |
 | `break_result` | `null` | Always `null`. The removed Switch runtime wrote the `Result` code passed to `svcBreak` |
 | `insns_executed` | `u64` | Total guest instructions executed. An instruction that faults did not complete and is not counted, but the ones before it in the same run are: a fault at the fourth instruction reports 3 (before this was fixed, the removed `run` / `run-nro` reported only the instructions of earlier slices, often 0). With `--deterministic` it is the same on every run, host and CPU tier for a single-threaded program; a `run-elf` program with several guest threads switches threads at different instructions on different engines, so its counts differ between engines |
+| `insns_counted` | `bool` | `true` when `insns_executed` is a count of executed instructions; `false` for tier `nce` (`run-elf --cpu=native`), which does not count them and reports `insns_executed` `0`. Do not read that `0` as a count. Added after v0.13.1 (additive, [CONTRACT_V1](CONTRACT_V1.md)) |
 | `frames_presented` | `u64` | Always `0`: `run-elf` has no display. The removed Switch runtime counted presented frames here. Additive field |
 | `framebuffer_hash` | `null` | Always `null`. The removed Switch runtime wrote an FNV-1a 64 hash of the last presented frame (#460, #486) |
 | `audio_frames_mixed` | `integer` | Always `0`. The removed Switch runtime counted mixed stereo audio frames (#478) |

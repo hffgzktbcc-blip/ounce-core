@@ -119,7 +119,9 @@ impl CpuEngine {
                 }
             }
             CpuTier::Native => {
-                eprintln!("[CPU] Native execution runs whole programs (`run`), not single blocks; running Tier-3.");
+                eprintln!(
+                    "[CPU] Native execution runs whole programs (`run-elf --cpu=native`), not single blocks; running Tier-3."
+                );
                 CpuEngine::Tier3(Tier3JitEngine::new())
             }
             #[cfg(not(feature = "native-jit"))]
