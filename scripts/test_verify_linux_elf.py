@@ -2,8 +2,11 @@
 import json
 import unittest
 from verify_linux_elf import (
+    checks_failed,
     diverge_verdict,
     execution_verdict,
+    native_host_supported,
+    native_refusal,
     normalize_elf_build_flags,
     normalize_host_build_flags,
     opt_flags,
@@ -52,6 +55,60 @@ class ExecutionVerdictTests(unittest.TestCase):
         self.assertEqual(execution_verdict(b'ok', b'ok', 0,
                                           '[run-elf] engine=Tier-4 instructions=10 syscalls=1', 'tier4'),
                          'identical')
+
+
+NATIVE_OK = '[run-elf] engine=Native instructions=n/a syscalls=7'
+
+
+class NativeVerdictTests(unittest.TestCase):
+    def test_na_summary_is_accepted_only_for_native(self):
+        self.assertEqual(execution_verdict(b'ok', b'ok', 0, NATIVE_OK, 'native'), 'identical')
+        for engine in ('interpreter', 'tier3', 'tier4'):
+            self.assertEqual(execution_verdict(b'ok', b'ok', 0,
+                                              '[run-elf] engine=Interpreter instructions=n/a syscalls=1', engine),
+                             'engine-not-confirmed')
+
+    def test_native_needs_the_native_summary(self):
+        self.assertEqual(execution_verdict(b'ok', b'ok', 0, '', 'native'), 'engine-not-confirmed')
+        for line in ('[run-elf] engine=Interpreter instructions=10 syscalls=1',
+                     '[run-elf] engine=Interpreter instructions=n/a syscalls=1',
+                     '[run-elf] engine=Native instructions=10 syscalls=1'):
+            self.assertEqual(execution_verdict(b'ok', b'ok', 0, line, 'native'), 'engine-not-confirmed')
+
+    def test_native_output_difference_still_fails(self):
+        self.assertEqual(execution_verdict(b'right', b'wrong', 0, NATIVE_OK, 'native'), 'different')
+
+    def test_known_refusals_are_skipped_unsupported(self):
+        for msg in ('run-elf: DIAGNOSIS: unimplemented Linux syscall 220 (clone); args x0..x5 = 0x0 at pc=0x1000',
+                    'run-elf: DIAGNOSIS: delivery of signal 6 to a guest handler (tgkill) at pc=0x4000',
+                    'run-elf: DIAGNOSIS: dynamically linked: its program interpreter /lib/ld.so must come from --root=DIR'):
+            self.assertEqual(execution_verdict(b'ok', b'', 70, f'[run-elf] engine=Native instructions=n/a syscalls=2\n{msg}\n', 'native'),
+                             'skipped-unsupported', msg)
+            self.assertIsNotNone(native_refusal(msg))
+
+    def test_native_faults_stalls_and_bare_failures_still_fail(self):
+        for rc, msg in ((71, 'run-elf: DIAGNOSIS: guest faulted with signal 11 at pc=0x1000, address 0x0'),
+                        (73, 'run-elf: DIAGNOSIS: guest made no syscall for 5000 ms (pc=0x1000); stopped it as a spin loop'),
+                        (72, 'run-elf: DIAGNOSIS: --cpu=native needs a build with --features nce'),
+                        (1, '')):
+            self.assertEqual(execution_verdict(b'ok', b'ok', rc, msg, 'native'), 'execution-failed', msg)
+
+    def test_other_engines_never_skip(self):
+        self.assertEqual(execution_verdict(b'ok', b'', 70, 'unimplemented Linux syscall 1', 'tier3'), 'execution-failed')
+
+    def test_skips_are_neither_pass_nor_failure(self):
+        self.assertFalse(checks_failed({'interpreter': 'identical', 'native': 'skipped-host'}))
+        self.assertFalse(checks_failed({'interpreter': 'identical', 'native': 'skipped-unsupported'}))
+        self.assertTrue(checks_failed({'interpreter': 'identical', 'native': 'different'}))
+        self.assertTrue(checks_failed({'interpreter': 'different', 'native': 'skipped-host'}))
+        self.assertTrue(checks_failed({'native': 'execution-failed'}))
+
+    def test_native_host_is_aarch64_linux_only(self):
+        self.assertTrue(native_host_supported('Linux', 'aarch64'))
+        self.assertTrue(native_host_supported('Linux', 'arm64'))
+        self.assertFalse(native_host_supported('Linux', 'x86_64'))
+        self.assertFalse(native_host_supported('Darwin', 'arm64'))
+        self.assertFalse(native_host_supported('Windows', 'ARM64'))
 
 
 class OptMatrixTests(unittest.TestCase):

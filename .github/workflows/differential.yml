@@ -51,7 +51,9 @@ on:
         options: [linux-arm, macos-arm, windows, all]
         default: linux-arm
       engines:
-        description: Harness targets only. Space-separated engines.
+        description: >-
+          Harness targets only. Space-separated engines: interpreter, tier3, tier4, native. "native" (run-elf --cpu=native,
+          compared on exit code and stdout only) needs runners=linux-arm.
         type: string
         default: interpreter tier3 tier4
       opt:
@@ -290,6 +292,7 @@ jobs:
     env:
       TARGET: ${{ inputs.target }}
       ENGINES: ${{ inputs.engines }}
+      RUNNERS: ${{ inputs.runners }}
       OPT: ${{ inputs.opt }}
       SGP4_TLE_URL: ${{ inputs.target == 'sgp4' && inputs.sgp4_tle_url || '' }}
       SGP4_TLE_SHA256: ${{ inputs.target == 'sgp4' && inputs.sgp4_tle_sha256 || '' }}
@@ -321,7 +324,13 @@ jobs:
             echo "::error::unknown target '$TARGET': not scripts/verify/$TARGET.sh and not a harness in docs/verify/differential.json"; exit 1
           fi
           for e in $ENGINES; do
-            case "$e" in interpreter|tier3|tier4) ;; *) echo "::error::unknown engine '$e'"; exit 1;; esac
+            case "$e" in
+              interpreter|tier3|tier4) ;;
+              native)
+                if [ "$RUNNERS" != linux-arm ]; then echo "::error::engine 'native' runs only on an AArch64 Linux host; set runners=linux-arm (got '$RUNNERS')"; exit 1; fi
+                echo "NATIVE=1" >> "$GITHUB_ENV";;
+              *) echo "::error::unknown engine '$e'"; exit 1;;
+            esac
           done
           evidence="$RUNNER_TEMP/ounce-dispatch-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -p "$evidence"
@@ -355,9 +364,13 @@ jobs:
             sudo apt-get update -q
             sudo apt-get install -y -q clang qemu-user
           fi
-      - name: Build ounce-core with Tier-4
+      - name: Build ounce-core with Tier-4 (and the native engine when requested)
         if: env.UNSUPPORTED == ''
-        run: cargo build --release --locked --features native-jit
+        run: |
+          set -euo pipefail
+          features=native-jit
+          if [ "${NATIVE:-}" = 1 ]; then features="nce native-jit"; fi
+          cargo build --release --locked --features "$features"
       - name: Run ${{ inputs.target }}
         if: env.UNSUPPORTED == ''
         run: |

@@ -132,6 +132,23 @@ per class, host vs interpreter, all FPCR values of the mix (`fuzz_host.c` uses 1
 | FRECPS/FRSQRTS scalar S/D (`0xff20fc00:0x5e20fc00`) | 3,200,000 | 0 | 0 |
 | FRINT32Z/32X/64Z/64X scalar (`0xff3e7c00:0x1e284000`) | 1,801,223 | 0 | 0 |
 
+### Targeted classes and the edge corpus in the nightly workflow
+A manual run of the `Nightly instruction fuzz` workflow takes the same inputs on Apple Silicon or Linux AArch64 hardware
+(`runner`), compares the host with Tier-3 and Tier-4, and writes the extras into the log header and the run summary:
+
+```
+# one encoding class (both inputs, hex; the seed and words are as before)
+gh workflow run nightly-fuzz.yml -f runner=ubuntu-24.04-arm -f seed=20261202 -f words=100000 \
+  -f word_mask=0x1f0003ff -f word_value=0x11000064
+# the fixed floating-point edge-case corpus (see ../fp-edge/README.md); seed and words are ignored
+gh workflow run nightly-fuzz.yml -f runner=ubuntu-24.04-arm -f corpus=edge
+```
+
+`word_mask` and `word_value` must be given together as `0x` plus 1 to 8 hex digits, and not with `corpus`; otherwise the run
+exits 2 before fuzzing. A masked or corpus run skips the host-less engine-vs-engine pass, which uses neither. The schedule is
+unchanged. Other hosts differ from Apple in implementation-defined ways, so a mismatch on `ubuntu-24.04-arm` fails the run and
+needs reading by hand; only the scheduled macOS run opens an issue.
+
 ## Not covered (explicit)
 - Loads/stores, branches, system, integer scalar data-processing, SVE/SME, crypto, atomics.
 - Encoding classes the interpreter reports as unimplemented (BF16 and I8MM are implemented, so they are no longer on this list; top classes by count:

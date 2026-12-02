@@ -82,11 +82,40 @@ def parse_opt_matrix(opt, opt_matrix):
     return levels
 
 
+NATIVE_NOTE = 'exit+stdout only; no insn budget, no syscall trace'
+# Messages of `run-elf --cpu=native` for programs it cannot run yet (lower-cased before matching).
+NATIVE_REFUSALS = ('unimplemented', 'guest handler', 'dynamically linked', 'pt_interp')
+
+
+def checks_failed(checks):
+    """Only `identical` passes. `skipped-*` is neither a pass nor a failure; every other verdict fails."""
+    return any(v != 'identical' and not v.startswith('skipped') for v in checks.values())
+
+
+def native_host_supported(system=None, machine=None):
+    """`run-elf --cpu=native` runs only on an AArch64 Linux host."""
+    return (system or platform.system()) == 'Linux' and (machine or platform.machine()).lower() in ('aarch64', 'arm64')
+
+
+def native_refusal(stderr):
+    """The first stderr line naming a known native-engine refusal, or None."""
+    for line in stderr.splitlines():
+        if any(k in line.lower() for k in NATIVE_REFUSALS):
+            return line.strip()
+    return None
+
+
 def execution_verdict(expected, actual, returncode, stderr, engine):
+    """`skipped-unsupported` (native only) is neither a pass nor a failure: the program is outside what the
+    native engine supports yet. Faults, stalls and output differences are still failures."""
     if returncode != 0:
+        if engine == 'native' and native_refusal(stderr):
+            return 'skipped-unsupported'
         return 'execution-failed'
-    selected = {'interpreter': 'Interpreter', 'tier3': 'Tier-3', 'tier4': 'Tier-4'}[engine]
-    summaries = re.findall(r'^\[run-elf\] engine=(\S+) instructions=\d+ syscalls=\d+$', stderr, re.M)
+    selected = {'interpreter': 'Interpreter', 'tier3': 'Tier-3', 'tier4': 'Tier-4', 'native': 'Native'}[engine]
+    # only the native engine reports no instruction count; for the others `n/a` is not a confirmation
+    count = 'n/a' if engine == 'native' else r'\d+'
+    summaries = re.findall(rf'^\[run-elf\] engine=(\S+) instructions={count} syscalls=\d+$', stderr, re.M)
     if summaries != [selected]:
         return 'engine-not-confirmed'
     return 'identical' if expected == actual else 'different'
@@ -277,16 +306,36 @@ def run_single_opt(a, h, compilers, ounce, work, opt, upstream_root=None):
                 report['host_vs_qemu_note'] = 'host and qemu outputs ' + ('match' if q.stdout == reference.stdout else 'differ (architecture-dependent results; engines compared with qemu)')
         elif qemu_reference:
             raise RuntimeError('this harness is compared with qemu-user output; pass --qemu')
+        skipped = {}
         for engine in a.engines:
-            r = step(engine, [str(ounce), 'run-elf', str(work / elf), f'--cpu={engine}', f'--max-insns={a.budget}', '--trace-syscalls', *run_args])
-            report['checks'][engine] = execution_verdict(expected, r.stdout, r.returncode,
-                                                         r.stderr.decode('utf-8', 'replace'), engine)
+            if engine == 'native':
+                report.setdefault('notes', {})['native'] = NATIVE_NOTE
+                why = None
+                if not native_host_supported():
+                    report['checks'][engine] = 'skipped-host'
+                    why = f'--cpu=native needs an AArch64 Linux host (this host: {platform.system()} {platform.machine()})'
+                elif h.get('root'):
+                    report['checks'][engine] = 'skipped-unsupported'
+                    why = 'this harness needs --root, which --cpu=native refuses'
+                if why:
+                    skipped[engine] = why
+                    continue
+                # native refuses --max-insns and --trace-syscalls
+                r = step(engine, [str(ounce), 'run-elf', str(work / elf), '--cpu=native'])
+            else:
+                r = step(engine, [str(ounce), 'run-elf', str(work / elf), f'--cpu={engine}', f'--max-insns={a.budget}', '--trace-syscalls', *run_args])
+            err = r.stderr.decode('utf-8', 'replace')
+            report['checks'][engine] = execution_verdict(expected, r.stdout, r.returncode, err, engine)
+            if report['checks'][engine].startswith('skipped'):
+                skipped[engine] = native_refusal(err)
+        if skipped:
+            report['skipped'] = skipped
         if a.diverge:
             div_json_path = work / 'diverge.json'
             r = step('diverge', [str(ounce), 'diverge', str(work / elf), '--budget', str(a.budget), '--json', str(div_json_path)])
             div_data = div_json_path.read_text() if div_json_path.is_file() else None
             report['checks']['diverge'] = diverge_verdict(r.returncode, div_data)
-        report['failed'] = any(v != 'identical' for v in report['checks'].values())
+        report['failed'] = checks_failed(report['checks'])
     except (OSError, RuntimeError, subprocess.SubprocessError, SystemExit) as e:
         report['error'] = str(e)
     finally:
@@ -302,7 +351,8 @@ def main():
     ap.add_argument('--ounce', type=Path, default=REPO / 'target/release' / ('ounce-core.exe' if sys.platform == 'win32' else 'ounce-core'))
     ap.add_argument('--harness', default='lz4', help='harness name in docs/verify/differential.json')
     ap.add_argument('--upstream-dir', type=Path, help='optional clean checkout at the manifest commit')
-    ap.add_argument('--engines', nargs='+', choices=['interpreter', 'tier3', 'tier4'], default=['tier3', 'tier4'])
+    ap.add_argument('--engines', nargs='+', choices=['interpreter', 'tier3', 'tier4', 'native'], default=['tier3', 'tier4'],
+                    help='native = run-elf --cpu=native: AArch64 Linux host and a --features nce build only; compared on exit code and stdout')
     ap.add_argument('--opt', choices=OPT_CHOICES, default='O1', help='optimization level for host and ELF builds (default: O1)')
     ap.add_argument('--opt-matrix', help='comma-separated optimization levels (e.g. O1,O2,O3_M1); runs each in <work>/<opt>/ and aggregates <work>/report.json')
     ap.add_argument('--diverge', action='store_true', help='also run ounce-core diverge on the built ELF across interpreter, tier3, and tier4')
@@ -339,8 +389,8 @@ def main():
     ounce = a.ounce.resolve()
     if a.opt_matrix is None:
         report = run_single_opt(a, h, compilers, ounce, work, levels[0])
-        print(json.dumps({'failed': report['failed'], 'checks': report['checks'], 'error': report.get('error'),
-                          'report': str(work / 'report.json')}))
+        print(json.dumps({'failed': report['failed'], 'checks': report['checks'], 'skipped': report.get('skipped', {}),
+                          'error': report.get('error'), 'report': str(work / 'report.json')}))
         return 1 if report['failed'] else 0
 
     report = {
@@ -362,18 +412,21 @@ def main():
                 'checks': sub['checks'],
                 'host_sha256': sub.get('host_sha256'),
                 'elf_sha256': sub.get('elf_sha256'),
+                'skipped': sub.get('skipped', {}),
                 'error': sub.get('error'),
                 'report': str(sub_work / 'report.json'),
             }
             for k, v in sub['checks'].items():
                 report['checks'][f'{opt}:{k}'] = v
+            for k, v in sub.get('skipped', {}).items():
+                report.setdefault('skipped', {})[f'{opt}:{k}'] = v
         report['failed'] = any(sub['failed'] for sub in report['runs'].values())
     except (OSError, RuntimeError, subprocess.SubprocessError, SystemExit) as e:
         report['error'] = str(e)
     finally:
         (work / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
-    print(json.dumps({'failed': report['failed'], 'checks': report['checks'], 'error': report.get('error'),
-                      'report': str(work / 'report.json')}))
+    print(json.dumps({'failed': report['failed'], 'checks': report['checks'], 'skipped': report.get('skipped', {}),
+                      'error': report.get('error'), 'report': str(work / 'report.json')}))
     return 1 if report['failed'] else 0
 
 
