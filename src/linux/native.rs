@@ -670,9 +670,47 @@ mod tests {
             let (want_out, want_code) = interpreted(FAULT_SIGNALS, "fault_signals");
             assert_eq!(want_code, 0);
             assert_eq!(want_out, b"SIGILL and SIGBUS delivery, siginfo and CLREX: ok\n");
-            let (got_out, r) = native(FAULT_SIGNALS, "fault_signals");
-            assert_eq!(r.exit_code, want_code);
-            assert_eq!(got_out, want_out);
+            struct TraceFaults<'a>(&'a mut NceEngine, Vec<(u64, i32, u64)>);
+            impl Engine for TraceFaults<'_> {
+                fn run(&mut self, cpu: &mut Cpu, mmu: &mut Memory, tick: &dyn Fn() -> u64) -> NceExit {
+                    let exit = self.0.run(cpu, mmu, tick);
+                    if let NceExit::Fault { pc, signal, addr } = exit {
+                        self.1.push((pc, signal, addr));
+                    }
+                    exit
+                }
+            }
+            let mut program = elf::load_native(FAULT_SIGNALS).unwrap();
+            let args = ["fault_signals".to_string()];
+            let (sp, auxv) = elf::build_stack_with_auxv(
+                &mut program.memory,
+                &program.layout,
+                &program.image,
+                &args,
+                &[],
+                "fault_signals",
+            )
+            .unwrap();
+            let mut inner = NceEngine::new(&mut program.memory, program.ctx_va, vec![]).unwrap();
+            let mut cpu = Cpu::new();
+            cpu.set_linux_counter(false);
+            cpu.regs.pc = program.image.entry;
+            cpu.regs.sp = sp;
+            let mut proc = Process::with_layout(program.image.brk_start, program.layout);
+            proc.set_auxv(auxv);
+            let mut cap = Capture::default();
+            let mut traced = TraceFaults(&mut inner, Vec::new());
+            let r = drive(
+                &mut traced,
+                &mut cpu,
+                &mut program.memory,
+                &mut proc,
+                &mut cap,
+                STALL_LIMIT,
+            )
+            .unwrap();
+            assert_eq!(r.exit_code, want_code, "faults={:#x?}", traced.1);
+            assert_eq!(cap.out, want_out);
         }
 
         #[test]
