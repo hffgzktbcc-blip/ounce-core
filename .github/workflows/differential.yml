@@ -59,6 +59,14 @@ on:
         type: choice
         options: [O1, O2, O3, O3_M1]
         default: O1
+      sgp4_tle_url:
+        description: target=sgp4 only. Optional https URL of a TLE file used instead of the pinned SGP4-VER.TLE (needs sgp4_tle_sha256).
+        type: string
+        default: ''
+      sgp4_tle_sha256:
+        description: target=sgp4 only. sha256 the downloaded TLE file must have.
+        type: string
+        default: ''
   schedule:
     - cron: '17 4 * * 1'
 
@@ -283,6 +291,8 @@ jobs:
       TARGET: ${{ inputs.target }}
       ENGINES: ${{ inputs.engines }}
       OPT: ${{ inputs.opt }}
+      SGP4_TLE_URL: ${{ inputs.target == 'sgp4' && inputs.sgp4_tle_url || '' }}
+      SGP4_TLE_SHA256: ${{ inputs.target == 'sgp4' && inputs.sgp4_tle_sha256 || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
