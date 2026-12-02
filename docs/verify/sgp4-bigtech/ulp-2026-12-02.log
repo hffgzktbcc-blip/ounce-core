@@ -1,0 +1,30 @@
+# SGP4 guest vs committed oracle, classified in ulp and physical units (2 Dec 2026)
+# Agent rerun on Linux x86_64 (no AArch64 hardware); NOT an independent reproduction.
+# ounce-core: 61904a5 (release build, --features native-jit); zig 0.17.1
+# sgp4 pin b915de601a4af0a9c1c61c54efaafb168ba3defb; SGP4-VER.TLE sha256 42566494ca3b11313570dbf2c493a2dd13a93f86aa8f03d57a54e46d9db72c01
+# Reference file: docs/verify/sgp4-bigtech/expected.txt (native build against macOS libm).
+# Guest: static aarch64-linux-musl ELFs built with the commands in docs/verify/bigtech/run_sgp4.sh (musl libm).
+
+sgp4_O2 interpreter: engine=Interpreter instructions=23302943 syscalls=155 md5=f0657198f0bde3ff1f6147343b7cc3d5
+sgp4_O2 tier3: engine=Tier-3 instructions=23302943 syscalls=155 md5=f0657198f0bde3ff1f6147343b7cc3d5
+sgp4_O2 tier4: engine=Tier-4 instructions=23302943 syscalls=155 md5=f0657198f0bde3ff1f6147343b7cc3d5
+sgp4_O3 interpreter: engine=Interpreter instructions=24011089 syscalls=155 md5=f0657198f0bde3ff1f6147343b7cc3d5
+sgp4_O3 tier3: engine=Tier-3 instructions=24011089 syscalls=155 md5=f0657198f0bde3ff1f6147343b7cc3d5
+sgp4_O3 tier4: engine=Tier-4 instructions=24011089 syscalls=155 md5=f0657198f0bde3ff1f6147343b7cc3d5
+
+# python3 scripts/verify/sgp4_ulp.py docs/verify/sgp4-bigtech/expected.txt out.sgp4_O2.interpreter   (all six outputs have the same md5)
+lines: 1222; non-numeric lines differing: 0
+numeric rows: 1075; rows with any difference: 260; identical numeric rows: 815
+components compared in differing rows: 1560; differing components: 831
+ulp distance of differing components: median 2, p95 17, max 765293
+largest position difference: 3.840e-06 m (sat 26 t=4200 min)
+largest velocity difference: 4.471e-08 mm/s (sat 14 t=0 min)
+
+# Reading: the median is 2 ulp but the maximum is 765,293 ulp. The 10 components above 100 ulp (of 831
+# differing) all have |value| <= 119 (km or km/s), small next to the ~7,000 km orbit radius, so
+# an absolute difference of 7e-14 to 4e-12 km (the six largest by ulp; nanometres) is a large ulp count. The largest absolute differences over the 1,075 valid test points are 3.8 micrometres in
+# position and 4.5e-8 mm/s in velocity. The five largest ulp counts are all at t=0 minutes.
+# Cause: the differences are attributed to musl versus macOS libm on the strength of CHANGELOG #675
+# (run 46293039631: on real AArch64 hardware the native musl ELF equals all six engine runs). This
+# rerun did not repeat that native comparison (x86-64 host). SGP4 model error against real
+# orbits is a separate question this log does not address.
