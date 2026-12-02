@@ -148,6 +148,20 @@ impl Process {
             Err(CpuError::Undefined { .. } | CpuError::IllegalSystemRegister { .. }) => (4, pc, 1), // ILL_ILLOPC
             _ => return SyncFault::NotDelivered,
         };
+        self.deliver_classified_fault(sig, code, addr, pc, cpu, mmu)
+    }
+
+    /// Delivers an already-classified synchronous fault `(sig, code, addr)` at `pc` to a guest signal
+    /// handler by building the UAPI `rt_sigframe` on the guest stack and redirecting `cpu` to the handler.
+    pub(super) fn deliver_classified_fault(
+        &mut self,
+        sig: u64,
+        code: u32,
+        addr: u64,
+        pc: u64,
+        cpu: &mut Cpu,
+        mmu: &mut Memory,
+    ) -> SyncFault {
         let action = self.sigactions[sig as usize];
         let handler = u64::from_le_bytes(action[0..8].try_into().unwrap());
         let bit = 1u64 << (sig - 1);
@@ -271,5 +285,90 @@ impl Process {
         self.signal_mask = mmu.read_u64(frame + 128 + 40)? & !(1 << 8 | 1 << 18);
         cpu.regs = regs;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set_sigaction(proc: &mut Process, sig: usize, handler: u64, flags: u64, restorer: u64, mask: u64) {
+        let mut entry = [0u8; 32];
+        entry[0..8].copy_from_slice(&handler.to_le_bytes());
+        entry[8..16].copy_from_slice(&flags.to_le_bytes());
+        entry[16..24].copy_from_slice(&restorer.to_le_bytes());
+        entry[24..32].copy_from_slice(&mask.to_le_bytes());
+        proc.sigactions[sig] = entry;
+    }
+
+    #[test]
+    fn classified_fault_round_trips_through_signal_return() {
+        let mut proc = Process::new(0x20_0000);
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_0000, 0x8000, Permission::READ_WRITE);
+        let mut cpu = Cpu::new();
+        cpu.regs.sp = 0x10_8000;
+        cpu.regs.x[5] = 0x1234_5678_9abc_def0;
+        cpu.regs.x[29] = 0x10_7f00;
+        cpu.regs.x[30] = 0x40_1000;
+        cpu.regs.pc = 0x40_2000;
+        proc.signal_mask = 0b10;
+
+        // SA_SIGINFO (4) with sa_mask = 0b100; no SA_RESTORER so trampoline is used.
+        set_sigaction(&mut proc, 11, 0x40_8000, 4, 0, 0b100);
+        let result = proc.deliver_classified_fault(11, 1, 0xdead_beef, 0x40_2000, &mut cpu, &mut mmu);
+        assert!(matches!(result, SyncFault::Delivered));
+        assert_eq!(cpu.regs.pc, 0x40_8000);
+        assert_eq!(cpu.regs.x[0], 11);
+        assert_eq!(cpu.regs.x[1], cpu.regs.sp);
+        assert_eq!(cpu.regs.x[2], cpu.regs.sp + 128);
+        assert_eq!(cpu.regs.x[30], proc.layout.trampoline);
+        assert_eq!(proc.signal_mask, 0b10 | 0b100 | (1 << 10));
+
+        proc.signal_return(&mut cpu, &mmu).unwrap();
+        assert_eq!(cpu.regs.pc, 0x40_2000);
+        assert_eq!(cpu.regs.sp, 0x10_8000);
+        assert_eq!(cpu.regs.x[5], 0x1234_5678_9abc_def0);
+        assert_eq!(cpu.regs.x[29], 0x10_7f00);
+        assert_eq!(cpu.regs.x[30], 0x40_1000);
+        assert_eq!(proc.signal_mask, 0b10);
+    }
+
+    #[test]
+    fn missing_handler_returns_fatal_for_sigill_sigbus_and_not_delivered_for_sigsegv() {
+        let mut proc = Process::new(0x20_0000);
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_0000, 0x8000, Permission::READ_WRITE);
+        let mut cpu = Cpu::new();
+        cpu.regs.sp = 0x10_8000;
+
+        assert!(matches!(
+            proc.deliver_classified_fault(4, 1, 0x40_1000, 0x40_1000, &mut cpu, &mut mmu),
+            SyncFault::Fatal(4)
+        ));
+        assert!(matches!(
+            proc.deliver_classified_fault(7, 1, 0x10_0001, 0x40_1004, &mut cpu, &mut mmu),
+            SyncFault::Fatal(7)
+        ));
+        assert!(matches!(
+            proc.deliver_classified_fault(11, 1, 0, 0x40_1008, &mut cpu, &mut mmu),
+            SyncFault::NotDelivered
+        ));
+    }
+
+    #[test]
+    fn sa_resethand_clears_handler_after_delivery() {
+        let mut proc = Process::new(0x20_0000);
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_0000, 0x8000, Permission::READ_WRITE);
+        let mut cpu = Cpu::new();
+        cpu.regs.sp = 0x10_8000;
+
+        set_sigaction(&mut proc, 4, 0x40_8000, 0x8000_0000, 0, 0);
+        assert!(matches!(
+            proc.deliver_classified_fault(4, 1, 0x40_1000, 0x40_1000, &mut cpu, &mut mmu),
+            SyncFault::Delivered
+        ));
+        assert_eq!(proc.sigactions[4], [0u8; 32]);
     }
 }
