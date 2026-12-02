@@ -336,6 +336,11 @@ impl NceEngine {
         Ok(())
     }
 
+    /// Original unrewritten instruction word at `guest_pc` if it was replaced by an `x18` stub.
+    pub fn original_word(&self, guest_pc: u64) -> Option<u32> {
+        self.patcher.original_word(guest_pc)
+    }
+
     /// Runs the current guest thread natively until it calls an SVC or faults. Timer reads are
     /// answered here without leaving this call: `CNTFRQ_EL0` with `cpu.counter_hz`, the counters
     /// with `tick()`.
@@ -486,6 +491,23 @@ impl NceEngine {
             r.tpidrro_el0 = ctx.tpidrro;
             r.fpcr = ctx.fpcr as u32;
             r.fpsr = ctx.fpsr as u32 & super::registers::FPSR_MASK;
+            if let NceExit::Fault { pc, signal, addr } = result
+                && let Some(f) = self.patcher.x18_fault(pc)
+            {
+                let base = r.sp.wrapping_add_signed(f.save as i64);
+                if let Ok(saved_s) = mmu.read_u64(base) {
+                    r.write_x(f.s, saved_s);
+                }
+                if let Ok(saved_t) = mmu.read_u64(base.wrapping_add(8)) {
+                    r.write_x(f.t, saved_t);
+                }
+                r.pc = f.guest_pc;
+                return Ok(NceExit::Fault {
+                    pc: f.guest_pc,
+                    signal,
+                    addr,
+                });
+            }
             return Ok(result);
         }
     }

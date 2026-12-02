@@ -12,14 +12,15 @@
 //!   (`sigabrt_without_a_handler_exits_134_like_the_interpreter`, `an_ignored_signal_is_dropped_like_the_interpreter`).
 //! - A guest signal handler is not supported: a raised signal that has one ends the run with
 //!   [`NativeError::Unimplemented`] (`a_raised_signal_with_a_guest_handler_is_unimplemented`).
-//! - A synchronous fault (SIGSEGV, SIGBUS, SIGILL) is not delivered to a guest handler either: it ends the run
-//!   with [`NativeError::Fault`] (`a_fault_with_a_guest_handler_is_not_delivered_natively`). The interpreter
-//!   supports both.
+//! - A synchronous `SIGILL` or `SIGBUS` fault reaches a registered guest handler (`sigill_and_sigbus_handlers_match_the_interpreter`,
+//!   the `fault_signals.elf` fixture). `SIGSEGV` is not delivered natively yet and still ends the run with
+//!   [`NativeError::Fault`].
 //! - A dynamically linked program (`PT_INTERP`) is a [`NativeError::Load`]
 //!   (`a_dynamically_linked_program_is_a_load_error`).
 
 use super::elf;
 use super::runner::{SvcAction, SvcStop, handle_svc};
+use super::signals::SyncFault;
 use super::syscalls::{Output, Process};
 use super::threads::Threads;
 use crate::cpu::Cpu;
@@ -94,11 +95,18 @@ impl std::error::Error for NativeError {}
 /// What the driver needs from an engine: run the current thread until it needs the host.
 trait Engine {
     fn run(&mut self, cpu: &mut Cpu, mmu: &mut Memory, tick: &dyn Fn() -> u64) -> NceExit;
+    fn original_word(&self, _pc: u64) -> Option<u32> {
+        None
+    }
 }
 
 impl Engine for NceEngine {
     fn run(&mut self, cpu: &mut Cpu, mmu: &mut Memory, tick: &dyn Fn() -> u64) -> NceExit {
         NceEngine::run(self, cpu, mmu, tick)
+    }
+
+    fn original_word(&self, pc: u64) -> Option<u32> {
+        NceEngine::original_word(self, pc)
     }
 }
 
@@ -193,7 +201,19 @@ fn drive(
                 }
                 threads.preempt(cpu);
             }
-            NceExit::Fault { pc, signal, addr } => return Err(NativeError::Fault { pc, signal, addr }),
+            NceExit::Fault { pc, signal, addr } => {
+                // Deliver synchronous SIGILL (4) and SIGBUS (7) to registered guest handlers.
+                // SIGSEGV (11) stays an error until guarded against patch-stub and guard-page faults.
+                let delivered = match signal {
+                    4 => Some(proc.deliver_classified_fault(4, 1, pc, pc, engine.original_word(pc), cpu, mmu)),
+                    7 => Some(proc.deliver_classified_fault(7, 1, addr, pc, engine.original_word(pc), cpu, mmu)),
+                    _ => None,
+                };
+                if matches!(delivered, Some(SyncFault::Delivered)) {
+                    continue;
+                }
+                return Err(NativeError::Fault { pc, signal, addr });
+            }
             NceExit::Error(e) => return Err(NativeError::Engine(e)),
         }
     }
@@ -295,6 +315,51 @@ mod tests {
             }
         );
         assert!(e.to_string().contains("signal 11"), "{e}");
+    }
+
+    #[test]
+    fn sigill_with_a_guest_handler_delivers_frame_and_returns_via_sigreturn() {
+        let mut step = 0;
+        let mut engine = Fake(|cpu: &mut Cpu, mmu: &mut Memory| {
+            step += 1;
+            match step {
+                1 => {
+                    // Register a SIGILL (4) handler at 0x2000 with SA_SIGINFO (4) via rt_sigaction (134).
+                    mmu.map_range(0x1_0000, 0x8000, Permission::READ_WRITE);
+                    cpu.regs.sp = 0x1_8000;
+                    mmu.write_u64(0x8000, 0x2000).unwrap();
+                    mmu.write_u64(0x8008, 4).unwrap();
+                    mmu.write_u64(0x8010, 0).unwrap();
+                    mmu.write_u64(0x8018, 0).unwrap();
+                    svc(cpu, 134, &[4, 0x8000, 0, 8])
+                }
+                2 => {
+                    cpu.regs.x[5] = 0xcafe_babe;
+                    NceExit::Fault {
+                        pc: 0x1004,
+                        signal: 4,
+                        addr: 0x1004,
+                    }
+                }
+                3 => {
+                    assert_eq!(cpu.regs.pc, 0x2000, "jumped to SIGILL handler");
+                    assert_eq!(cpu.regs.read_x(0), 4, "x0 = SIGILL");
+                    // Advance faulting PC past UDF before rt_sigreturn.
+                    let frame = cpu.regs.sp;
+                    mmu.write_u64(frame + 128 + 176 + 264, 0x1008).unwrap();
+                    svc(cpu, 139, &[])
+                }
+                4 => {
+                    assert_eq!(cpu.regs.pc, 0x1008, "resumed at updated PC");
+                    assert_eq!(cpu.regs.read_x(5), 0xcafe_babe, "x5 preserved across sigreturn");
+                    svc(cpu, 94, &[0])
+                }
+                _ => unreachable!(),
+            }
+        });
+        let r = run_fake(&mut engine, &mut Capture::default(), STALL_LIMIT).unwrap();
+        assert_eq!(r.exit_code, 0);
+        assert_eq!(r.syscalls, 3);
     }
 
     #[test]
@@ -604,20 +669,17 @@ mod tests {
             assert!(e.to_string().contains("guest handler"), "{e}");
         }
 
-        /// `tests/linux-elf/src/fault_signals.c` installs SIGILL and SIGBUS handlers and then executes UDF. The
-        /// interpreter delivers it to the handler and the guest exits 0; natively the fault is not delivered
-        /// and ends the run with `NativeError::Fault`, before the guest printed anything.
+        /// `tests/linux-elf/src/fault_signals.c` installs SIGILL and SIGBUS handlers and then executes UDF and
+        /// a misaligned LDXR. Natively both reach the guest handlers and match the interpreter.
         #[test]
-        fn a_fault_with_a_guest_handler_is_not_delivered_natively() {
+        fn sigill_and_sigbus_handlers_match_the_interpreter() {
             let _guard = native_window_lock();
             let (want_out, want_code) = interpreted(FAULT_SIGNALS, "fault_signals");
             assert_eq!(want_code, 0);
             assert_eq!(want_out, b"SIGILL and SIGBUS delivery, siginfo and CLREX: ok\n");
-            let mut cap = Capture::default();
-            let e = run_native(FAULT_SIGNALS, &["fault_signals".into()], &[], &[], &mut cap).unwrap_err();
-            assert!(matches!(e, NativeError::Fault { signal: 4, .. }), "{e:?}");
-            assert!(e.to_string().contains("signal 4"), "{e}");
-            assert!(cap.out.is_empty());
+            let (got_out, r) = native(FAULT_SIGNALS, "fault_signals");
+            assert_eq!(r.exit_code, want_code);
+            assert_eq!(got_out, want_out);
         }
 
         #[test]

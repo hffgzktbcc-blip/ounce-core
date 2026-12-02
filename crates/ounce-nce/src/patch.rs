@@ -44,6 +44,17 @@ pub struct Site {
     pub resume: u64,
 }
 
+/// Fault-unwinding metadata for an `x18`-using guest instruction executed inside a `site_plain` stub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct X18Fault {
+    pub stub_pc: u64,
+    pub guest_pc: u64,
+    pub word: u32,
+    pub s: u8,
+    pub t: u8,
+    pub save: i32,
+}
+
 /// What a [`Patcher::rewrite`] call changed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -383,6 +394,7 @@ pub struct Patcher {
     common_exit: u64,
     sites: Vec<Site>,
     resume_by_pc: HashMap<u64, u64>,
+    x18_faults: Vec<X18Fault>,
 }
 
 impl Patcher {
@@ -396,6 +408,7 @@ impl Patcher {
             common_exit: 0,
             sites: Vec::new(),
             resume_by_pc: HashMap::new(),
+            x18_faults: Vec::new(),
         };
         p.add_area(ctx + CONTEXT_AREA, capacity);
         p.emit_common_exit()?;
@@ -437,6 +450,14 @@ impl Patcher {
     /// The resume stub for a guest `pc` right after a trampoline site, if there is one.
     pub fn resume_for(&self, pc: u64) -> Option<u64> {
         self.resume_by_pc.get(&pc).copied()
+    }
+    /// Metadata for a fault at `stub_pc` inside an `x18` stub.
+    pub fn x18_fault(&self, stub_pc: u64) -> Option<X18Fault> {
+        self.x18_faults.iter().find(|f| f.stub_pc == stub_pc).copied()
+    }
+    /// Original unrewritten instruction word at `guest_pc` if it was replaced by an `x18` stub.
+    pub fn original_word(&self, guest_pc: u64) -> Option<u32> {
+        self.x18_faults.iter().find(|f| f.guest_pc == guest_pc).map(|f| f.word)
     }
 
     /// `ldp x16, x17, [sp, #-16]; b target`, for the launch slot at `slot`.
@@ -615,6 +636,14 @@ impl Patcher {
         let start = self.here();
         self.emit(stp_x(s, t, 31, save));
         self.load18(s, t)?;
+        self.x18_faults.push(X18Fault {
+            stub_pc: self.here(),
+            guest_pc: at,
+            word: w,
+            s: s as u8,
+            t: t as u8,
+            save,
+        });
         self.emit(subst(w, u, s));
         self.emit(str_x(s, t, off::X + 18 * 8));
         self.emit(ldp_x(s, t, 31, save - dlt as i32));
@@ -906,5 +935,29 @@ mod tests {
         p.rewrite(far, &mut w).unwrap();
         assert_eq!(p.areas()[1].code[2..4], [0xA93F47F0, 0xD2800000 | 2 << 5 | 16]);
         assert_eq!(p.areas()[1].code[4], 0x5800_0051);
+    }
+
+    #[test]
+    fn x18_stub_records_fault_unwinding_metadata() {
+        let mut p = Patcher::new(0x10_0000, 0x1_0000).unwrap();
+        let code = 0x20_0000;
+        let ldxr_x18 = 0xC85F_7E40u32; // ldxr x0, [x18]
+        let mut words = [ldxr_x18];
+        p.rewrite(code, &mut words).unwrap();
+        assert_eq!(p.original_word(code), Some(ldxr_x18));
+        let branch_off = ((words[0] & 0x03FF_FFFF) as i32) << 6 >> 4;
+        let stub_start = (code as i64 + branch_off as i64) as u64;
+        // Find the recorded X18Fault inside the emitted stub.
+        let mut found = None;
+        for off in (0..32).step_by(4) {
+            if let Some(f) = p.x18_fault(stub_start + off) {
+                found = Some(f);
+                break;
+            }
+        }
+        let f = found.expect("x18_fault recorded");
+        assert_eq!(f.guest_pc, code);
+        assert_eq!(f.word, ldxr_x18);
+        assert!(f.save <= -16);
     }
 }
