@@ -40,6 +40,12 @@ seed 2026; every number is from this script's own output, reference = Bogoliubov
   |x| >= 20 are unexplained. The pre-set window statistic gave only 3.1 sigma because the
   window is wide. So: ridge location and cutoff agree with the dispersion kinematics; this is
   not a precision test of the dispersion curve.
+Archive (not in git, 79 MB): analogue-hawking-2026-12-02.tar.gz, sha256
+352a3ea3e27582d1f3b7de5722dcfe5d827321fbdb103ac938af13574be64536. It holds the three raw .npz data
+files, the 220 dpi figure, summary.json, selftest.log and a MANIFEST with per-file sha256, commands
+and versions. It is NOT uploaded yet: attaching it to a release needs the owner (STATUS.md). The
+default run was done twice with the same seed on one machine (Linux x86-64, Python 3.13.18, numpy
+2.5.3, scipy 1.18.1) and gave byte-identical .npz files; other CPUs or numpy/FFT builds may not.
 Limits: the initial state is the Bogoliubov vacuum of each homogeneous half, not the exact
 "in" vacuum, so a quench transient from the cut at x=0 exists (controls share it, with a
 weaker cut). At n=100 the TWA heats the low-k vacuum by 30%+ over t=50, so n=1000 is used;
