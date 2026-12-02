@@ -9,6 +9,9 @@ name: Nightly instruction fuzz
 # A manual run can also fuzz one encoding class (`word_mask` + `word_value`, forwarded to fuzz_host) or
 # replay the fixed floating-point edge-case corpus (`corpus: edge`); both skip the host-less
 # engine-vs-engine pass, which does not use the mask or the corpus.
+# A manual run with `testfloat: true` runs Berkeley TestFloat 3e vectors on this hardware instead of random
+# words (docs/verify/insn-fuzzer/README.md, "TestFloat vectors"). TestFloat is downloaded and built at run
+# time from the pinned archives below and is never committed. This hardware is the reference.
 on:
   schedule:
     - cron: '23 3 * * *'
@@ -45,12 +48,30 @@ on:
         options:
           - ''
           - edge
+      testfloat:
+        description: 'Optional: run Berkeley TestFloat 3e vectors (level 1) against this hardware instead of random words'
+        required: false
+        default: false
+        type: boolean
+      testfloat_ops:
+        description: 'Optional, with testfloat: all, or a comma list of TestFloat functions (e.g. f32_add,f64_to_i32,f32_roundToInt_exact)'
+        required: false
+        default: 'all'
+      testfloat_stride:
+        description: 'Optional, with testfloat: keep every Nth vector (default 1; f32/f64_mulAdd always keep every 64th times N)'
+        required: false
+        default: '1'
+      testfloat_fz:
+        description: 'Optional, with testfloat: also run every case a second time with FPCR.FZ set'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: nightly-fuzz-${{ github.event.inputs.runner || 'macos-latest' }}-${{ github.event.inputs.word_mask }}-${{ github.event.inputs.corpus }}
+  group: nightly-fuzz-${{ github.event.inputs.runner || 'macos-latest' }}-${{ github.event.inputs.word_mask }}-${{ github.event.inputs.corpus }}-${{ github.event.inputs.testfloat }}
   cancel-in-progress: false
 
 jobs:
@@ -74,6 +95,7 @@ jobs:
         run: cargo build --release --locked --features native-jit
       - name: Compare the engines with each other and with this hardware
         id: fuzz
+        if: github.event.inputs.testfloat != 'true'
         shell: bash
         env:
           SEED_INPUT: ${{ github.event.inputs.seed }}
@@ -131,8 +153,106 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+      - name: TestFloat 3e vectors against this hardware
+        id: testfloat
+        if: github.event.inputs.testfloat == 'true'
+        shell: bash
+        env:
+          OPS_INPUT: ${{ github.event.inputs.testfloat_ops }}
+          STRIDE_INPUT: ${{ github.event.inputs.testfloat_stride }}
+          FZ_INPUT: ${{ github.event.inputs.testfloat_fz }}
+        run: |
+          set -uo pipefail
+          case "$(uname -m)" in arm64|aarch64) ;; *) echo "not an AArch64 host: $(uname -m)"; exit 2;; esac
+          stride="${STRIDE_INPUT:-1}"
+          case "$stride" in ""|*[!0-9]*|0) echo "testfloat_stride must be a positive number"; exit 2;; esac
+          ops="${OPS_INPUT:-all}"
+          case "$ops" in *[!A-Za-z0-9_,]*) echo "testfloat_ops: letters, digits, _ and , only"; exit 2;; esac
+          tf="$RUNNER_TEMP/testfloat"; mkdir -p "$tf" fuzz-results
+          # Pinned sources from the TestFloat author's site (sha256 computed from the downloads on 2 Dec 2026).
+          fetch() {
+            curl -fsSL --retry 3 -o "$tf/$1.zip" "https://www.jhauser.us/arithmetic/$1.zip" || exit 2
+            echo "$2  $tf/$1.zip" | shasum -a 256 -c - || exit 2
+            unzip -q -o "$tf/$1.zip" -d "$tf"
+          }
+          fetch TestFloat-3e 6d4bdf0096b48a653aa59fc203a9e5fe18b5a58d7a1b715107c7146776a0aad6
+          fetch SoftFloat-3e 21130ce885d35c1fe73fc1e1bf2244178167e05c6747cad5f450cc991714c746
+          # The Linux-x86_64-GCC build directory is plain C (GCC builtins, __int128) and builds on AArch64
+          # Linux and macOS; ARM-VFPv2 selects the Arm NaN rules for TestFloat's own result column.
+          jobs=$(getconf _NPROCESSORS_ONLN)
+          make -s -C "$tf/SoftFloat-3e/build/Linux-x86_64-GCC" SPECIALIZE_TYPE=ARM-VFPv2 -j"$jobs" || exit 2
+          make -s -C "$tf/TestFloat-3e/build/Linux-x86_64-GCC" -j"$jobs" testfloat_gen \
+            TESTFLOAT_OPTS="-DFLOAT16 -DFLOAT64 -DEXTFLOAT80 -DFLOAT128 -DFLOAT_ROUND_ODD" || exit 2
+          gen="$tf/TestFloat-3e/build/Linux-x86_64-GCC/testfloat_gen"
+          cc -O1 -Wall -o fuzz-results/fuzz_host docs/verify/insn-fuzzer/fuzz_host.c || exit 2
+          bin=target/release/ounce-core
+          all="f32_add f32_sub f32_mul f32_div f32_sqrt f32_mulAdd f64_add f64_sub f64_mul f64_div f64_sqrt f64_mulAdd
+            f32_to_f64 f64_to_f32 f32_roundToInt f64_roundToInt f32_roundToInt_exact f64_roundToInt_exact
+            f32_to_i32 f32_to_i64 f32_to_ui32 f32_to_ui64 f64_to_i32 f64_to_i64 f64_to_ui32 f64_to_ui64
+            i32_to_f32 i64_to_f32 ui32_to_f32 ui64_to_f32 i32_to_f64 i64_to_f64 ui32_to_f64 ui64_to_f64
+            f32_eq f32_lt f32_le f64_eq f64_lt f64_le"
+          [ "$ops" = all ] && ops="$all" || ops="${ops//,/ }"
+          fzs="0"; [ "${FZ_INPUT:-false}" = true ] && fzs="0 1"
+          modes_for() {
+            case "$1" in
+              f32_to_f64|*_eq*|*_lt*|*_le*) echo near_even;;
+              f??_to_i??|f??_to_ui??) echo near_even minMag min max near_maxMag;;
+              *_roundToInt) echo near_even minMag min max near_maxMag;;
+              *) echo near_even minMag min max;;
+            esac
+          }
+          budget=1200; start=$SECONDS; rc=0; skipped=""; rows="$tf/rows.txt"; : > "$rows"
+          trace="$tf/trace.txt"
+          {
+            echo "TestFloat 3e (ARM-VFPv2 specialization) level 1, stride $stride, host=$(uname -sm), reference = this CPU"
+            { grep -m1 -i 'model name' /proc/cpuinfo || true; grep -m1 'CPU part' /proc/cpuinfo || true; sysctl -n machdep.cpu.brand_string 2>/dev/null || true; } | sed 's/^/cpu: /'
+            for fz in $fzs; do for op in $ops; do for rm in $(modes_for "$op"); do
+              if [ $((SECONDS - start)) -ge "$budget" ]; then skipped="$skipped $op/$rm/fz$fz"; continue; fi
+              base="${op%_exact}"; genflags=""; hostflags="--rmode $rm"
+              case "$op" in *_roundToInt_exact) genflags="-exact"; hostflags="$hostflags --exact";; esac
+              case "$op" in f??_to_i??|f??_to_ui??) genflags="-exact";; esac
+              [ "$fz" = 1 ] && hostflags="$hostflags --fz"
+              s=$stride; case "$op" in *_mulAdd) s=$((stride * 64));; esac
+              echo "== $op rmode=$rm fz=$fz stride=$s"
+              # genflags and hostflags hold whole flags and are split on purpose
+              # shellcheck disable=SC2086
+              { "$gen" -level 1 -r"$rm" $genflags "$base" | awk -v s="$s" 's == 1 || NR % s == 1'; } \
+                | fuzz-results/fuzz_host --vectors "$base" $hostflags > "$trace" || { echo "fuzz_host failed for $op $rm"; rc=1; continue; }
+              vectors=$(grep -c . "$trace" || true)
+              for engine in tier3 tier4; do
+                out=$("$bin" fuzz-replay --engine "$engine" --show 5 "$trace" 2>&1); r=$?
+                echo "$out" | grep -E '^(MISMATCH|    |UNIMPL|ERROR)' | head -n 40
+                [ "$r" = 0 ] || rc=1
+                executed=$(echo "$out" | sed -n 's/^emulator executed: *//p')
+                mism=$(echo "$out" | sed -n 's/^  MISMATCH: *\([0-9]*\).*/\1/p')
+                flags=$(echo "$out" | sed -n 's/^  FPSR exception flags.*results: *//p')
+                printf '%s rmode=%s fz=%s %s trace_lines=%s executed=%s MISMATCH=%s flag_only_diffs=%s exit=%s\n' \
+                  "$op" "$rm" "$fz" "$engine" "$vectors" "${executed:-?}" "${mism:-?}" "${flags:-?}" "$r" | tee -a "$rows"
+              done
+              rm -f "$trace"
+            done; done; done
+            echo "elapsed: $((SECONDS - start))s of ${budget}s budget"
+            [ -z "$skipped" ] || echo "SKIPPED (time budget, not tested):$skipped"
+          } > fuzz-results/testfloat.log 2>&1
+          tail -n 40 fuzz-results/testfloat.log
+          {
+            echo "### TestFloat 3e level 1 vs this hardware (stride $stride, rc $rc)"
+            echo '```'
+            grep -E '^(cpu: |TestFloat |elapsed|SKIPPED)' fuzz-results/testfloat.log
+            grep -E '^fuzz_host vectors' fuzz-results/testfloat.log | sed 's/ undefined.*informational)//'
+            cat "$rows"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && github.event.inputs.testfloat == 'true'
+        with:
+          name: testfloat-vs-hardware-${{ github.event.inputs.runner || 'macos-latest' }}
+          path: fuzz-results/testfloat.log
+          if-no-files-found: warn
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && github.event.inputs.testfloat != 'true'
         with:
           name: nightly-fuzz-${{ steps.fuzz.outputs.seed }}
           path: fuzz-results/run.log
