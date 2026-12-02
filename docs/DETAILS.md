@@ -18,7 +18,7 @@ Implemented code paths are not universal compatibility proof. Source links ident
 
 | Layer | Current implementation | Important boundary | Source |
 | :--- | :--- | :--- | :--- |
-| **CPU execution** | AArch64 interpreter, cached/decoded/fused block paths (Tier 1–3) and an optional Tier-4 native JIT | Instruction coverage is partial; Tier-4 is separate from the Interpreter/Tier-3 headline oracle count. The native-execution crate (ounce-nce) is kept but not yet wired to run-elf. | [interpreter.rs](../src/cpu/interpreter.rs), [tier3_jit.rs](../src/cpu/tier3_jit.rs) |
+| **CPU execution** | AArch64 interpreter, cached/decoded/fused block paths (Tier 1–3) and an optional Tier-4 native JIT | Instruction coverage is partial; Tier-4 is separate from the Interpreter/Tier-3 headline oracle count. The native-execution crate (ounce-nce) runs static Linux ELF as `run-elf --cpu=native` on AArch64 Linux hosts only. | [interpreter.rs](../src/cpu/interpreter.rs), [tier3_jit.rs](../src/cpu/tier3_jit.rs) |
 | **Memory and Linux process** | 4 KiB paged guest memory with access permissions; run-elf's Linux AArch64 process model: ELF and dynamic loading, syscalls, threads, signals and a read-only --root view | A subset of Linux semantics, not hardware timing or a security sandbox. | [memory.rs](../src/mmu/memory.rs), [runner.rs](../src/linux/runner.rs) |
 | **Execution evidence** | Differential runs of pinned Linux libraries against a host reference, the Linux ARM64 ELF matrix and conformance suites | Passing local unit tests or CI does not certify general compatibility, provenance or an independent rerun. | [verify_linux_elf.py](../scripts/verify_linux_elf.py), [run_linux_arm64_matrix.py](../scripts/run_linux_arm64_matrix.py) |
 
@@ -127,7 +127,7 @@ The runtime in `src/` is one crate with `#![forbid(unsafe_code)]` at its root ([
 - **Native code generation.** [`crates/ounce-recompiler`](../crates/ounce-recompiler/src/lib.rs), the optional Tier-4 recompiler behind `native-jit`, denies `unsafe` crate-wide and allows it only in its `exec` module (W^X executable memory and calls into generated code).
 - **Native execution, ported from MIT code.** [`crates/ounce-nce`](../crates/ounce-nce/src/lib.rs), behind the `nce` feature, runs ARM64 code directly on an AArch64 host after rewriting its `svc`, `TPIDR_EL0` and timer instructions into trampolines (rules ported from nxnative, MIT; see [`THIRD_PARTY.md`](../THIRD_PARTY.md)). The rewriter is safe Rust; `unsafe` is denied crate-wide and allowed only in `arena` (guest memory at guest address == host address) and `exec` (entering guest code, trampoline exits, fault signals).
 
-No command uses `ounce-nce` today: it ran Switch homebrew, which was removed, and is kept for a planned port to `run-elf`. Until then `run-elf --cpu=native` exits 72 ([`runner.rs`](../src/linux/runner.rs)).
+`run-elf --cpu=native` is the one command that uses `ounce-nce` (it once ran Switch homebrew, which was removed). It needs a build with `--features nce` on an AArch64 Linux host; anything else exits 72 ([`runner.rs`](../src/linux/runner.rs)). Limits: [LIMITS.md](LIMITS.md#native-execution---cpunative).
 
 Determinism is opt-in. With `--deterministic` the guest clock is fixed (real time starts at 1700000000 and advances by one millisecond per clock call); without it the guest reads the host's real-time and monotonic clocks, so a run need not repeat.
 
