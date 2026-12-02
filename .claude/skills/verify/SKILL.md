@@ -18,13 +18,13 @@ python3 scripts/verify_linux_elf.py --harness lz4 --work target/repro/lz4 \
   --host-cc 'python3 -m ziglang cc' --elf-cc 'python3 -m ziglang cc -target aarch64-linux-musl'
 ```
 
-- `--harness` takes a name from `docs/verify/differential.json`. `--work` must be a new directory. `--qemu qemu-aarch64` adds an independent reference. `--opt`, `--budget` as in REPRODUCE.md.
+- `--harness` takes a name from `docs/verify/differential.json`. `--work` must be a new directory. `--qemu qemu-aarch64` adds an independent reference. `--engines native` (AArch64 Linux, build with `--features "nce native-jit"`) compares `run-elf --cpu=native` on exit code and stdout only; `skipped-*` verdicts are not passes. `--opt`, `--budget` as in REPRODUCE.md.
 - Named suites: `scripts/verify/{blake3,crates,libwebp,s2n-bignum,secp256k1,sgp4,simdjson}.sh`. Each header comment lists its env vars (for example `ZIG`, `OUNCE_CORE`).
 - Real crates (memchr, regex-syntax, bytes, smallvec, miniz_oxide): `scripts/verify/crates.sh`; results in [docs/REAL_CRATES.md](../../../docs/REAL_CRATES.md).
 
 ## Dispatch on GitHub
 
-`differential.yml` has `workflow_dispatch` inputs `target`, `runners` (`linux-arm`, `macos-arm`, `windows`, `all`), `engines`, `opt` (`O1`, `O2`, `O3`, `O3_M1`). Use REST; `gh` porcelain and GraphQL may be blocked in cloud sessions:
+`differential.yml` has `workflow_dispatch` inputs `target`, `runners` (`linux-arm`, `macos-arm`, `windows`, `all`), `engines` (`interpreter tier3 tier4 native`; `native` needs `runners=linux-arm`), `opt` (`O1`, `O2`, `O3`, `O3_M1`). Use REST; `gh` porcelain and GraphQL may be blocked in cloud sessions:
 
 ```sh
 gh api -X POST repos/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/dispatches \

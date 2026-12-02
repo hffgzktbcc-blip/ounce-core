@@ -6,6 +6,9 @@
 
 pub mod elf;
 pub mod layout;
+// Native driver: `run-elf --cpu=native` (feature `nce`).
+#[cfg(feature = "nce")]
+mod native;
 pub mod runner;
 mod signals;
 pub mod syscalls;

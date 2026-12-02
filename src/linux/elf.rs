@@ -283,8 +283,49 @@ pub fn load(bytes: &[u8], mmu: &mut Memory, layout: &Layout) -> Result<Image, El
     load_at(bytes, mmu, layout.pie_base, layout)
 }
 
+/// One `PT_LOAD` segment with its load bias already applied.
+#[derive(Debug)]
+struct Seg {
+    offset: u64,
+    vaddr: u64,
+    filesz: u64,
+    memsz: u64,
+    exec: bool,
+}
+
+/// Everything `load_at` learns from the headers before it touches memory. Building it maps nothing,
+/// so native loading can size its host window first.
+#[derive(Debug)]
+struct LoadPlan {
+    segs: Vec<Seg>,
+    /// 4 KiB page address -> whether any segment touching the page is executable.
+    pages: BTreeMap<u64, bool>,
+    entry: u64,
+    base: u64,
+    interp: Option<String>,
+    phoff: u64,
+    phnum: u64,
+    phentsize: u64,
+}
+
+impl LoadPlan {
+    /// The pages the image occupies as `[first, end)`.
+    #[cfg_attr(not(any(test, feature = "nce")), allow(dead_code))]
+    fn span(&self) -> (u64, u64) {
+        let lo = *self.pages.keys().next().expect("a plan has at least one page");
+        let hi = *self.pages.keys().next_back().expect("a plan has at least one page") + PAGE;
+        (lo, hi)
+    }
+}
+
 /// `load`, with an ET_DYN image placed at `dyn_base` (ET_EXEC images keep their own addresses).
 pub fn load_at(bytes: &[u8], mmu: &mut Memory, dyn_base: u64, layout: &Layout) -> Result<Image, ElfError> {
+    let plan = plan(bytes, dyn_base, layout)?;
+    apply(bytes, plan, mmu)
+}
+
+/// Parses and validates the headers of `bytes`. Does not touch memory.
+fn plan(bytes: &[u8], dyn_base: u64, layout: &Layout) -> Result<LoadPlan, ElfError> {
     if bytes.len() < 64 || &bytes[0..4] != b"\x7fELF" {
         return Err(ElfError::NotElf);
     }
@@ -316,13 +357,6 @@ pub fn load_at(bytes: &[u8], mmu: &mut Memory, dyn_base: u64, layout: &Layout) -
     }
     if phnum == 0 || phnum > 128 {
         return Err(ElfError::Malformed(format!("e_phnum {phnum} out of range 1..=128")));
-    }
-    struct Seg {
-        offset: u64,
-        vaddr: u64,
-        filesz: u64,
-        memsz: u64,
-        exec: bool,
     }
     let mut segs = Vec::new();
     for i in 0..phnum {
@@ -428,6 +462,31 @@ pub fn load_at(bytes: &[u8], mmu: &mut Memory, dyn_base: u64, layout: &Layout) -
             "entry point {entry:#x} is not inside an executable segment"
         )));
     }
+    Ok(LoadPlan {
+        segs,
+        pages,
+        entry,
+        base,
+        interp,
+        phoff,
+        phnum,
+        phentsize,
+    })
+}
+
+/// Maps the planned pages into `mmu`, copies the file bytes and builds the `Image`.
+fn apply(bytes: &[u8], plan: LoadPlan, mmu: &mut Memory) -> Result<Image, ElfError> {
+    let LoadPlan {
+        segs,
+        pages,
+        entry,
+        base,
+        interp,
+        phoff,
+        phnum,
+        phentsize,
+    } = plan;
+    let loaded_bytes = pages.len() as u64 * PAGE;
     for (&p, &exec) in &pages {
         mmu.map_range(
             p,
@@ -465,6 +524,55 @@ pub fn load_at(bytes: &[u8], mmu: &mut Memory, dyn_base: u64, layout: &Layout) -
         phentsize,
         loaded_bytes,
         symbols: SymbolTable::parse(bytes),
+    })
+}
+
+/// A static ELF loaded for native execution, with the host window it lives in.
+#[cfg(feature = "nce")]
+pub struct NativeProgram {
+    /// Guest memory backed by the reserved window; only the image is mapped so far.
+    pub memory: Memory,
+    pub image: Image,
+    /// Where the stack, `mmap` area and trampoline page go inside the window.
+    pub layout: Layout,
+    /// Guest address of the patch area's context page (pass it to `NceEngine::new`).
+    pub ctx_va: u64,
+}
+
+/// Loads a static ELF for native execution (`--features nce`, Linux AArch64): reserves one host
+/// window and places every `PT_LOAD` segment at its own address, so guest address == host address.
+/// The window holds, low to high, the patch area, the image, room for `brk`, the `mmap` area and the
+/// stack (see `Layout::native`); only the image is mapped here, the rest is `PROT_NONE` reservation
+/// that costs nothing until pages are committed.
+///
+/// Refuses what cannot be placed: a dynamically linked program (`PT_INTERP`), an image the patch
+/// area cannot reach, and any range the host has already taken or the kernel will not map there
+/// (below `vm.mmap_min_addr`, or occupied). Off Linux AArch64 the arena is a stub and this returns
+/// that same refusal.
+#[cfg(feature = "nce")]
+pub fn load_native(bytes: &[u8]) -> Result<NativeProgram, ElfError> {
+    let emulated = Layout::emulated();
+    let plan = plan(bytes, emulated.pie_base, &emulated)?;
+    if let Some(interp) = &plan.interp {
+        return Err(ElfError::Unsupported(format!(
+            "native execution does not support dynamically linked programs yet (PT_INTERP {interp})"
+        )));
+    }
+    let (lo, hi) = plan.span();
+    let (layout, window) = Layout::native(lo, hi).map_err(ElfError::Unsupported)?;
+    let arena = ounce_nce::Arena::reserve_at(window.lo, window.hi - window.lo).map_err(|e| {
+        ElfError::Unsupported(format!(
+            "window {:#x}..{:#x} for segments {lo:#x}..{hi:#x} cannot be placed at its own address on this host: {e}",
+            window.lo, window.hi
+        ))
+    })?;
+    let mut memory = Memory::with_arena(arena);
+    let image = apply(bytes, plan, &mut memory)?;
+    Ok(NativeProgram {
+        memory,
+        image,
+        layout,
+        ctx_va: window.ctx_va,
     })
 }
 
@@ -562,4 +670,149 @@ pub fn build_stack_with_auxv(
             .map_err(|e| ElfError::Malformed(format!("stack write: {e}")))?;
     }
     Ok((new_sp, auxv_bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HELLO: &[u8] = include_bytes!("../../tests/linux-elf/bin/hello.elf");
+    const GUARDED: &[u8] = include_bytes!("../../tests/linux-elf/bin/guarded_memory.elf");
+    const PIE: &[u8] = include_bytes!("../../tests/linux-elf/bin/pie.elf");
+    const DYNMAIN: &[u8] = include_bytes!("../../tests/linux-elf/bin/dynmain.elf");
+
+    fn page_list(p: &LoadPlan) -> Vec<(u64, bool)> {
+        p.pages.iter().map(|(&a, &x)| (a, x)).collect()
+    }
+
+    #[test]
+    fn plan_static_exec_keeps_its_own_addresses() {
+        let layout = Layout::emulated();
+        let p = plan(HELLO, layout.pie_base, &layout).unwrap();
+        assert_eq!(p.base, 0);
+        assert_eq!(p.entry, 0x21013c);
+        assert_eq!(page_list(&p), vec![(0x200000, false), (0x210000, true)]);
+        assert_eq!(p.span(), (0x200000, 0x211000));
+        assert!(p.interp.is_none());
+    }
+
+    #[test]
+    fn plan_counts_bss_pages() {
+        let layout = Layout::emulated();
+        let p = plan(GUARDED, layout.pie_base, &layout).unwrap();
+        // the RW segment has p_filesz 0 and p_memsz 0x4008 at 0x220610: pages 0x220000..=0x224000
+        let rw: Vec<u64> = p.pages.keys().copied().filter(|&a| a >= 0x220000).collect();
+        assert_eq!(rw, vec![0x220000, 0x221000, 0x222000, 0x223000, 0x224000]);
+        assert_eq!(p.span().1, 0x225000);
+    }
+
+    #[test]
+    fn plan_static_pie_moves_to_the_requested_base() {
+        let layout = Layout::emulated();
+        let p = plan(PIE, layout.pie_base, &layout).unwrap();
+        assert_eq!(p.base, layout.pie_base);
+        assert_eq!(p.entry, layout.pie_base + 0x10208);
+        assert_eq!(p.span().0, layout.pie_base);
+    }
+
+    #[test]
+    fn plan_reports_the_interpreter() {
+        let layout = Layout::emulated();
+        let p = plan(DYNMAIN, layout.pie_base, &layout).unwrap();
+        assert!(p.interp.is_some());
+    }
+
+    #[test]
+    fn plan_rejects_malformed_input() {
+        let layout = Layout::emulated();
+        assert!(matches!(plan(b"nope", 0, &layout), Err(ElfError::NotElf)));
+        assert!(plan(&HELLO[..100], 0, &layout).is_err());
+    }
+
+    #[test]
+    fn load_at_still_maps_the_planned_pages() {
+        let layout = Layout::emulated();
+        let mut mmu = Memory::new();
+        let image = load_at(HELLO, &mut mmu, layout.pie_base, &layout).unwrap();
+        assert_eq!(image.entry, 0x21013c);
+        assert_eq!(image.brk_start, 0x211000);
+        let mut b = [0u8; 4];
+        mmu.read_bytes(0x200000, &mut b).unwrap();
+        assert_eq!(&b, b"\x7fELF");
+    }
+
+    /// Every `svc` in a fixture's executable segments is rewritten and none is left: an unrewritten `svc`
+    /// would be a real host syscall once the pages run natively.
+    #[cfg(feature = "nce")]
+    #[test]
+    fn rewriting_removes_every_svc_from_the_fixtures() {
+        use ounce_nce::patch::{CONTEXT_AREA, Patcher};
+        let is_svc = |w: u32| w & 0xFFE0_001F == 0xD400_0001;
+        let layout = Layout::emulated();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/linux-elf/bin");
+        let mut checked = 0;
+        for name in ["hello", "exitcode", "threads", "syscalls", "memory", "fault_signals"] {
+            let bytes = std::fs::read(dir.join(format!("{name}.elf"))).unwrap();
+            let plan = plan(&bytes, layout.pie_base, &layout).unwrap();
+            let (lo, _) = plan.span();
+            let ctx = lo - CONTEXT_AREA - 0x10_0000;
+            let mut patcher = Patcher::new(ctx, 0x10_0000).unwrap();
+            let mut svcs = 0usize;
+            let mut rewritten = 0usize;
+            for seg in plan.segs.iter().filter(|s| s.exec) {
+                let data = &bytes[seg.offset as usize..(seg.offset + seg.filesz) as usize];
+                let mut words: Vec<u32> = data
+                    .chunks_exact(4)
+                    .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                    .collect();
+                svcs += words.iter().filter(|&&w| is_svc(w)).count();
+                let stats = patcher.rewrite(seg.vaddr, &mut words).unwrap();
+                rewritten += stats.svc as usize;
+                assert!(!words.iter().any(|&w| is_svc(w)), "{name}: an svc survived the rewrite");
+            }
+            assert_eq!(svcs, rewritten, "{name}: every svc site is counted");
+            checked += svcs;
+        }
+        assert!(checked > 0, "the fixtures contain svc instructions");
+    }
+
+    #[cfg(feature = "nce")]
+    #[test]
+    fn load_native_refuses_a_dynamic_program() {
+        let err = load_native(DYNMAIN).err().unwrap();
+        assert!(err.to_string().contains("PT_INTERP"), "{err}");
+    }
+
+    /// Only a Linux AArch64 host can reserve the image's own addresses: this proves guest address ==
+    /// host address by reading the bytes back through the host pointer.
+    #[cfg(all(feature = "nce", target_arch = "aarch64", target_os = "linux"))]
+    #[test]
+    fn load_native_places_segments_at_their_own_addresses() {
+        let _guard = crate::linux::native::native_window_lock();
+        let p = load_native(HELLO).unwrap();
+        assert_eq!(p.image.entry, 0x21013c);
+        let arena = p.memory.arena().expect("native memory has an arena");
+        let mut b = [0u8; 4];
+        arena.read(0x200000, &mut b).unwrap();
+        assert_eq!(&b, b"\x7fELF");
+        // the window covers patch area, image, brk room, mmap area and stack
+        assert_eq!(arena.base(), p.ctx_va);
+        assert_eq!(arena.base() + arena.size(), p.layout.stack_top);
+        drop(p);
+        let p = load_native(GUARDED).unwrap();
+        let mut bss = [0xffu8; 16];
+        p.memory.arena().unwrap().read(0x220610, &mut bss).unwrap();
+        assert_eq!(bss, [0u8; 16], "bss is zero");
+    }
+
+    /// A second load of the same fixed addresses must fail cleanly while the first window is alive.
+    #[cfg(all(feature = "nce", target_arch = "aarch64", target_os = "linux"))]
+    #[test]
+    fn load_native_refuses_an_address_that_is_taken() {
+        let _guard = crate::linux::native::native_window_lock();
+        let first = load_native(HELLO).unwrap();
+        let err = load_native(HELLO).err().unwrap();
+        assert!(err.to_string().contains("cannot be placed"), "{err}");
+        drop(first);
+    }
 }

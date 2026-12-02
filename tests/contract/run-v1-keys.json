@@ -21,6 +21,7 @@
     "cmif_cmd_id": ["null"],
     "break_result": ["null"],
     "insns_executed": ["number"],
+    "insns_counted": ["bool"],
     "frames_presented": ["number"],
     "framebuffer_hash": ["null"],
     "audio_frames_mixed": ["number"],

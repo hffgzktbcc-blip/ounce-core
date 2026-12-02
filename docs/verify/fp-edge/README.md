@@ -19,8 +19,7 @@ fused multiply-add, min/max)? This tests a bounded corpus. It says nothing about
 
 `run.sh OUTDIR` does all of it and keeps the evidence: `trace.gz` (the hardware trace, sha256 in `meta.json`),
 `results-<engine>.tsv`, `<engine>.stdout`, `summary.json`/`summary.md`, and `meta.json` (CPU, OS, ounce-core SHA, rustc, compiler,
-commands). `.github/workflows/fp-edge.yml` runs it on `ubuntu-24.04-arm` and `macos-latest` (Apple Silicon) and uploads the
-directory as an artifact. Exit status 1 means the gate failed: a value mismatch at FPCR=0 on an engine that ran.
+commands). No workflow runs it today (the `fp-edge.yml` job was removed in #548); run it by hand on AArch64 hardware. Set `OUNCE_BIN` if the binary is not at `target/release/ounce-core`. Exit status 1 means the gate failed: a value mismatch at FPCR=0 on an engine that ran.
 
 The comparison is X0-X30 (not x18), V0-V31, NZCV and the FPSR exception flags (IOC, DZC, OFC, UFC, IXC, IDC). A case
 whose values match but whose flags differ is counted separately (`fpsr_exception_flags_differ_on_matching_results`) and
@@ -32,10 +31,7 @@ without IXC and a flushed input raises IDC; half-precision flushes raise nothing
   and trace format work. Only the interpreter/Tier-3/Tier-4 columns are claims about Ounce-Core.
 - Under qemu-user the reference is qemu's softfloat, not silicon. Use it to debug the harness, not as evidence of hardware
   agreement. Run it with `HOST_CC='python3 -m ziglang cc -target aarch64-linux-musl' HOST_RUN=qemu-aarch64 run.sh OUT`.
-- The committed `summary.json` records unsupported words from its dated run; several have since been implemented, including
-  scalar half-precision arithmetic. `FRECPX`, scalar `FMULX`, scalar and vector `FADDP`, vector `FRINT*`, vector
-  `FCVT{N,M,A,P}{S,U}`, and some `FCVT` to/from half forms remain gaps. The recorded list is
-  `words_always_unsupported` in `summary.json`; regenerate it for the live list.
+- A run on 2 Dec 2026 on an Apple M3 (ounce-core `7a70d74`) compared all 389,556 cases on the interpreter, Tier-3 and Tier-4 with no mismatch, no unsupported word and no FPSR-flag difference; `words_always_unsupported` in its `summary.json` was empty for all three engines. The summary and metadata are in https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/insn-fuzz/2026-12-02 (`FP_EDGE_M3.md`). The `summary.json` that `run.sh` writes lists the live `words_always_unsupported`; regenerate it to check a different commit.
 - FPCR RMode, FZ and DN are modelled for scalar and vector add/sub/mul/div/fused multiply-add/sqrt, FRINT*, FCVT between
   single and double, SCVTF/UCVTF/FCVTZ*, and compares (`src/cpu/softfp.rs`, #363), and the exception flags of all of
   those plus FMAX/FMIN/FMAXNM/FMINNM (also the pairwise, reduction and half-precision forms). A mismatch at any FPCR

@@ -4,11 +4,11 @@
 
 Run this loop without waiting to be asked. Only stop for an owner-gated action (below).
 
-1. Read **Next up** in [STATUS.md](STATUS.md) and the open PRs.
+1. Read **Next up** in [STATUS.md](STATUS.md), the open PRs and `git log -20 origin/main`. Large data and saved results live in the separate repository [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts) (its README lists each folder); look there before regenerating anything.
 2. Take the top item that nobody has claimed. Claim it in STATUS.md (your agent name and the time) or with `scripts/handoff.sh claim <task>`. Run `scripts/done.sh <keyword>` first so you do not redo shipped work.
 3. Do it on a topic branch in one small PR. Use the guides in [`.claude/skills/`](.claude/skills/): `architecture`, `verify`, `pr-rules`, `release` and `triage`.
 4. Merge your own PR when CI is green on its head commit (squash, with the head SHA pinned). Never merge with red or pending checks.
-5. Update STATUS.md: remove the item from Next up, and add it to Landed today with the PR link.
+5. Update STATUS.md only if **Next up**, **In flight** or the owner decisions changed (remove the finished item). Do not log merged PRs there: merged PRs, the CHANGELOG and `scripts/done.sh` are the record.
 6. Go back to step 1.
 
 When Next up is empty, find work in this order: red CI on `main`, a failing differential target, then stale or wrong docs. Fix the cause in a small PR and add a line to Next up for anything you cannot finish.
@@ -73,7 +73,7 @@ Build useful end-to-end results. The current request sets scope; STATUS.md and l
 
 Usage can run out at any moment, so make your state recoverable before you need to:
 - At session start: `scripts/handoff.sh resume` (see where earlier agents stopped; `--apply NAME` restores their unsaved work on a new branch) and `scripts/handoff.sh claim <task>` (claims expire after 4h on their own, so a dead agent never blocks the task).
-- Run `scripts/handoff.sh watch --push &` once. It snapshots staged, unstaged and untracked work every minute to `refs/handoff/*` without touching your branch or index. `scripts/gate.sh` checkpoints and submits snapshot automatically.
+- Optional, for long unattended work: `scripts/handoff.sh watch --push &`. It snapshots staged, unstaged and untracked work every minute to `refs/handoff/*` without touching your branch or index. `scripts/gate.sh` checkpoints and submits snapshot automatically. No agent had pushed a snapshot in the six days before 2 Dec 2026, so skip it for ordinary work.
 - Before a long step, `scripts/handoff.sh save --note "doing X" --next "then Y" --push`.
 - Record anything the next agent must not rediscover: `scripts/handoff.sh log "one sentence"`; read the shared memory with `scripts/handoff.sh journal`. Phone/hub workflow: docs/AGENT_HUB.md.
 - Finished or switching task: `scripts/handoff.sh release <task>`.
@@ -84,3 +84,4 @@ Proceed autonomously on routine, reversible work. Escalate new scope with materi
 - Do NOT add new GitHub workflows, bots, scripts, top-level docs, or process trackers unless explicitly asked.
 - Keep PRs small and single-purpose; prefer deleting or simplifying over adding wrappers.
 - Never add AI `Co-authored-by:` commit trailers.
+- Process budget: add a process rule only by removing one. A PR that changes only STATUS.md or other tracking files is allowed only when no script can do it. Once a quarter, delete whatever in AGENTS.md, STATUS.md and the handoff tooling nobody used. Rules about evidence (never fabricate, name the reference, merge only on green CI for the head SHA) are not process and stay.

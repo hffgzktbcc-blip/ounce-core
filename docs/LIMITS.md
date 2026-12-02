@@ -36,6 +36,17 @@ These are verified against the source at `main` (`68d2c28`, 1 Dec 2026, v0.13.0,
 
 Not established at all: running arbitrary ARM64 or Linux applications, and automatic root-cause finding.
 
+## Native execution (`--cpu=native`)
+
+`run-elf --cpu=native` runs the program's own instructions on the host CPU. It needs a build with `--features nce` on an AArch64 Linux host; anything else stops with exit status 72 and never runs the program on another engine. What it does not do or show:
+
+- **Static executables only.** A dynamically linked program (one with `PT_INTERP`), which needs `--root`, is refused with a load error (`a_dynamically_linked_program_is_a_load_error`). `--root`, `--deterministic`, `--max-insns`, `--trace-syscalls`, `--dump-regs` and `OUNCE_TRACE_SUMMARY` are refused with exit status 2.
+- **No instruction count.** `instructions=n/a` on stderr, and `insns_counted` is `false` in the report with `insns_executed` `0`.
+- **Guest signal handlers and delivered faults are unsupported.** A raised signal (`tgkill`, `tkill`) that has a guest handler ends the run with an `Unimplemented` diagnosis naming "delivery of signal N to a guest handler" (exit status 70, `a_raised_signal_with_a_guest_handler_is_unimplemented`). A fault (memory, alignment, illegal instruction) is not delivered to a guest handler either: it ends the run with exit status 71 (`a_fault_with_a_guest_handler_is_not_delivered_natively`, the `fault_signals.elf` fixture). The interpreter supports both. `SIG_IGN` and a default action that terminates work: `tgkill(SIGABRT)` exits 134 like the interpreter (`sigabrt_without_a_handler_exits_134_like_the_interpreter`, `an_ignored_signal_is_dropped_like_the_interpreter`).
+- **A 5 second stall bound is the only limit.** A program that makes no system call for 5 seconds is stopped with exit status 73. There is no instruction budget and no deterministic clock.
+- **Threads are tested on one program.** `clone(CLONE_THREAD)` threads are green threads preempted on a 1 ms tick, as in the interpreter. `threads.elf` (two threads, futex hand-off, 200,000 racing LDXR/STXR increments, a join) gives the same output and exit status as the interpreter (`threads_match_the_interpreter`). Nothing else exercises them natively, and the program shares one host thread, so it says nothing about parallel speed-up.
+- **Evidence is thin.** The reference is the interpreter, not hardware, on two small programs (`hello.elf`, `exitcode.elf`) plus an argument check and a standard input check, run by the `Native execution (ubuntu-24.04-arm)` CI job. Nothing here says native results match hardware, are faster, or are deterministic.
+
 ## Maturity labels and where each claim sits
 
 | Label | Meaning |
