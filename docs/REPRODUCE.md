@@ -37,7 +37,7 @@ python3 scripts/verify_linux_elf.py --harness lz4 --work target/repro/lz4 \
   --host-cc 'python3 -m ziglang cc' --elf-cc 'python3 -m ziglang cc -target aarch64-linux-musl'
 ```
 
-Useful options: `--harness NAME` picks another entry of `docs/verify/differential.json`; `--qemu qemu-aarch64` adds the independent reference; `--opt O2` (or `--opt-matrix O1,O2,O3_M1`) changes the optimization level; `--budget N` raises the instruction budget for large harnesses (CI uses `2000000000` for zlib); `--diverge` also runs `ounce-core diverge` on the built ELF. `--work` must be a new directory, so earlier evidence is never overwritten. Without `--features native-jit`, leave `tier4` out of `--engines`.
+Useful options: `--harness NAME` picks another entry of `docs/verify/differential.json`; `--qemu qemu-aarch64` adds the independent reference; `--opt O2` (or `--opt-matrix O1,O2,O3_M1`) changes the optimization level; `--budget N` raises the instruction budget for large harnesses (CI uses `2000000000` for zlib); `--diverge` also runs `ounce-core diverge` on the built ELF. `--work` must be a new directory, so earlier evidence is never overwritten. Without `--features native-jit`, leave `tier4` out of `--engines`. `--engines native` (`run-elf --cpu=native`) needs an AArch64 Linux host and a `--features nce` build; it is compared on exit code and stdout only, and is recorded as skipped (never as a pass) on another host or for a program the native engine refuses.
 
 ## Reading the result
 
