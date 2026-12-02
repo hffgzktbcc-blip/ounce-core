@@ -6,8 +6,8 @@
 //! silently as another one. The run prints a one-line `[CPU]`/`[Tier-4]` warning on stderr, `ounce.run.v1` reports the
 //! engine that ran in `tier` and sets `silent_fallback` to true. Tier-4 needs the `native-jit` feature (and a host the
 //! recompiler supports); without it Tier-3 runs.
-//! `native` (native execution, `--features nce`, AArch64 hosts) runs whole homebrew programs on the
-//! host CPU (`run` and the corpus oracles); block-engine callers get Tier-3 for it.
+//! `native` (native execution, `--features nce`, Linux AArch64 hosts) is being ported to `run-elf`: the loader
+//! and the engine exist, but no command runs it yet, so block-engine callers get Tier-3 for it.
 
 use super::interpreter::Cpu;
 use super::tier2_jit::BlockExit;

@@ -527,35 +527,55 @@ fn apply(bytes: &[u8], plan: LoadPlan, mmu: &mut Memory) -> Result<Image, ElfErr
     })
 }
 
-/// Loads a static ELF for native execution (`--features nce`, Linux AArch64): reserves a host window
-/// that covers the image and places every `PT_LOAD` segment at its own address, so guest address ==
-/// host address. The window holds the image only; the stack, heap and `mmap` area come in later steps.
+/// A static ELF loaded for native execution, with the host window it lives in.
+#[cfg(feature = "nce")]
+#[allow(dead_code)] // the run-elf native path reads these in a later step
+pub struct NativeProgram {
+    /// Guest memory backed by the reserved window; only the image is mapped so far.
+    pub memory: Memory,
+    pub image: Image,
+    /// Where the stack, `mmap` area and trampoline page go inside the window.
+    pub layout: Layout,
+    /// Guest address of the patch area's context page (pass it to `NceEngine::new`).
+    pub ctx_va: u64,
+}
+
+/// Loads a static ELF for native execution (`--features nce`, Linux AArch64): reserves one host
+/// window and places every `PT_LOAD` segment at its own address, so guest address == host address.
+/// The window holds, low to high, the patch area, the image, room for `brk`, the `mmap` area and the
+/// stack (see `Layout::native`); only the image is mapped here, the rest is `PROT_NONE` reservation
+/// that costs nothing until pages are committed.
 ///
-/// Refuses what cannot be placed: a dynamically linked program (`PT_INTERP`), and any range the host
-/// has already taken or the kernel will not map there (below `vm.mmap_min_addr`, or occupied). Off
-/// Linux AArch64 the arena is a stub and this returns that same refusal.
+/// Refuses what cannot be placed: a dynamically linked program (`PT_INTERP`), an image the patch
+/// area cannot reach, and any range the host has already taken or the kernel will not map there
+/// (below `vm.mmap_min_addr`, or occupied). Off Linux AArch64 the arena is a stub and this returns
+/// that same refusal.
 #[cfg(feature = "nce")]
 #[allow(dead_code)] // the run-elf native path calls this in a later step
-pub fn load_native(bytes: &[u8], layout: &Layout) -> Result<(Memory, Image), ElfError> {
-    // The largest host page size in use on AArch64 Linux, so one window fits 4, 16 and 64 KiB hosts.
-    const HOST_PAGE_MAX: u64 = 0x1_0000;
-    let plan = plan(bytes, layout.pie_base, layout)?;
+pub fn load_native(bytes: &[u8]) -> Result<NativeProgram, ElfError> {
+    let emulated = Layout::emulated();
+    let plan = plan(bytes, emulated.pie_base, &emulated)?;
     if let Some(interp) = &plan.interp {
         return Err(ElfError::Unsupported(format!(
             "native execution does not support dynamically linked programs yet (PT_INTERP {interp})"
         )));
     }
     let (lo, hi) = plan.span();
-    let base = lo & !(HOST_PAGE_MAX - 1);
-    let end = hi.next_multiple_of(HOST_PAGE_MAX);
-    let arena = ounce_nce::Arena::reserve_at(base, end - base).map_err(|e| {
+    let (layout, window) = Layout::native(lo, hi).map_err(ElfError::Unsupported)?;
+    let arena = ounce_nce::Arena::reserve_at(window.lo, window.hi - window.lo).map_err(|e| {
         ElfError::Unsupported(format!(
-            "segments {lo:#x}..{hi:#x} cannot be placed at their own addresses on this host: {e}"
+            "window {:#x}..{:#x} for segments {lo:#x}..{hi:#x} cannot be placed at its own address on this host: {e}",
+            window.lo, window.hi
         ))
     })?;
-    let mut mmu = Memory::with_arena(arena);
-    let image = apply(bytes, plan, &mut mmu)?;
-    Ok((mmu, image))
+    let mut memory = Memory::with_arena(arena);
+    let image = apply(bytes, plan, &mut memory)?;
+    Ok(NativeProgram {
+        memory,
+        image,
+        layout,
+        ctx_va: window.ctx_va,
+    })
 }
 
 /// Maps the stack and builds argc/argv/envp/auxv. Returns the initial `sp` (16-byte aligned).
@@ -723,11 +743,45 @@ mod tests {
         assert_eq!(&b, b"\x7fELF");
     }
 
+    /// Every `svc` in a fixture's executable segments is rewritten and none is left: an unrewritten `svc`
+    /// would be a real host syscall once the pages run natively.
+    #[cfg(feature = "nce")]
+    #[test]
+    fn rewriting_removes_every_svc_from_the_fixtures() {
+        use ounce_nce::patch::{CONTEXT_AREA, Patcher};
+        let is_svc = |w: u32| w & 0xFFE0_001F == 0xD400_0001;
+        let layout = Layout::emulated();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/linux-elf/bin");
+        let mut checked = 0;
+        for name in ["hello", "exitcode", "threads", "syscalls", "memory", "fault_signals"] {
+            let bytes = std::fs::read(dir.join(format!("{name}.elf"))).unwrap();
+            let plan = plan(&bytes, layout.pie_base, &layout).unwrap();
+            let (lo, _) = plan.span();
+            let ctx = lo - CONTEXT_AREA - 0x10_0000;
+            let mut patcher = Patcher::new(ctx, 0x10_0000).unwrap();
+            let mut svcs = 0usize;
+            let mut rewritten = 0usize;
+            for seg in plan.segs.iter().filter(|s| s.exec) {
+                let data = &bytes[seg.offset as usize..(seg.offset + seg.filesz) as usize];
+                let mut words: Vec<u32> = data
+                    .chunks_exact(4)
+                    .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                    .collect();
+                svcs += words.iter().filter(|&&w| is_svc(w)).count();
+                let stats = patcher.rewrite(seg.vaddr, &mut words).unwrap();
+                rewritten += stats.svc as usize;
+                assert!(!words.iter().any(|&w| is_svc(w)), "{name}: an svc survived the rewrite");
+            }
+            assert_eq!(svcs, rewritten, "{name}: every svc site is counted");
+            checked += svcs;
+        }
+        assert!(checked > 0, "the fixtures contain svc instructions");
+    }
+
     #[cfg(feature = "nce")]
     #[test]
     fn load_native_refuses_a_dynamic_program() {
-        let layout = Layout::emulated();
-        let err = load_native(DYNMAIN, &layout).unwrap_err();
+        let err = load_native(DYNMAIN).err().unwrap();
         assert!(err.to_string().contains("PT_INTERP"), "{err}");
     }
 
@@ -736,18 +790,19 @@ mod tests {
     #[cfg(all(feature = "nce", target_arch = "aarch64", target_os = "linux"))]
     #[test]
     fn load_native_places_segments_at_their_own_addresses() {
-        let layout = Layout::emulated();
-        let (mmu, image) = load_native(HELLO, &layout).unwrap();
-        assert_eq!(image.entry, 0x21013c);
-        let arena = mmu.arena().expect("native memory has an arena");
+        let p = load_native(HELLO).unwrap();
+        assert_eq!(p.image.entry, 0x21013c);
+        let arena = p.memory.arena().expect("native memory has an arena");
         let mut b = [0u8; 4];
         arena.read(0x200000, &mut b).unwrap();
         assert_eq!(&b, b"\x7fELF");
-        drop(mmu);
-        let (mmu, _) = load_native(GUARDED, &layout).unwrap();
-        let arena = mmu.arena().unwrap();
+        // the window covers patch area, image, brk room, mmap area and stack
+        assert_eq!(arena.base(), p.ctx_va);
+        assert_eq!(arena.base() + arena.size(), p.layout.stack_top);
+        drop(p);
+        let p = load_native(GUARDED).unwrap();
         let mut bss = [0xffu8; 16];
-        arena.read(0x220610, &mut bss).unwrap();
+        p.memory.arena().unwrap().read(0x220610, &mut bss).unwrap();
         assert_eq!(bss, [0u8; 16], "bss is zero");
     }
 
@@ -755,9 +810,8 @@ mod tests {
     #[cfg(all(feature = "nce", target_arch = "aarch64", target_os = "linux"))]
     #[test]
     fn load_native_refuses_an_address_that_is_taken() {
-        let layout = Layout::emulated();
-        let first = load_native(HELLO, &layout).unwrap();
-        let err = load_native(HELLO, &layout).unwrap_err();
+        let first = load_native(HELLO).unwrap();
+        let err = load_native(HELLO).err().unwrap();
         assert!(err.to_string().contains("cannot be placed"), "{err}");
         drop(first);
     }

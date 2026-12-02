@@ -1,19 +1,19 @@
-//! Native execution engine (`--cpu=native`): guest AArch64 code runs directly on
-//! an AArch64 host CPU. `ounce-nce` holds the `unsafe` parts (the host window, entering guest code,
-//! fault signals) and the rewriter ported from nxnative; this side keeps it in step with the guest:
+//! Native execution engine (`--cpu=native`): guest AArch64 code runs directly on an AArch64 Linux
+//! host CPU. `ounce-nce` holds the `unsafe` parts (the host window, entering guest code, fault
+//! signals) and the rewriter ported from nxnative; this side keeps it in step with the guest:
 //!
-//! - Guest memory is a [`Memory`] backed by an `ounce_nce::Arena` at [`WINDOW_BASE`], and the
-//!   kernel's code, heap and alias regions move into that window (`HorizonKernel::set_addr_base`), so
-//!   guest pointers are host pointers.
+//! - Guest memory is a [`Memory`] backed by an `ounce_nce::Arena` that the loader reserves at the
+//!   guest's own addresses (`linux::elf::load_native`), so guest pointers are host pointers.
 //! - Before each entry, executable pages mapped since the last one are rewritten (`svc`, thread
-//!   registers, timers, `x18`) and sealed read+execute. The stubs live in a patch area just below the
-//!   usual code base, plus satellite areas next to code beyond branch range of it.
-//! - A trampoline exit hands the guest registers back as a [`Cpu`]: SVCs go to the same kernel
-//!   dispatcher the other engines use, timer reads are answered here.
-//! - Host pages can be larger than Horizon's (16 KiB on Apple Silicon). Code that shares a host page
-//!   with writable guest data cannot be sealed read+execute, so it stays unrewritten and runs on the
-//!   interpreter: native code that branches there faults on instruction fetch, the interpreter takes
-//!   over until control leaves those pages, then native execution resumes.
+//!   registers, timers, `x18`) and sealed read+execute. The stubs live in a patch area the caller
+//!   places just below the image (`Layout::native`), plus satellite areas next to code beyond branch
+//!   range of it.
+//! - A trampoline exit hands the guest registers back as a [`Cpu`]: an `svc` comes back as
+//!   [`NceExit::Svc`] for the run-elf syscall layer, timer reads are answered here.
+//! - Host pages can be larger than 4 KiB. Code that shares a host page with writable guest data
+//!   cannot be sealed read+execute, so it stays unrewritten and runs on the interpreter: native code
+//!   that branches there faults on instruction fetch, the interpreter takes over until control leaves
+//!   those pages, then native execution resumes.
 
 use super::interpreter::Cpu;
 use crate::mmu::{Memory, Permission};
@@ -29,30 +29,13 @@ fn libc_sigbus() -> i32 {
     if cfg!(target_os = "macos") { 10 } else { 7 }
 }
 
-/// The host window guest memory lives in: the top 64 GiB of Horizon's 39-bit address space. Guest
-/// addresses must stay below 2^39 (HIPC buffer descriptors carry 39 bits), and macOS on Apple Silicon
-/// keeps everything else below it for itself (its executable and dyld cache under 16 GiB, a reserved
-/// range from 64 to 448 GiB).
-pub const WINDOW_BASE: u64 = 0x70_0000_0000;
-pub const WINDOW_SIZE: u64 = 0x10_0000_0000;
-/// AliasRegionSize inside the window (the usual 64 GiB does not fit next to the stack region).
-pub const ALIAS_SIZE: u64 = 0x8_0000_0000;
-
-/// Reserves the native window.
-pub fn reserve_window() -> Result<ounce_nce::Arena, String> {
-    ounce_nce::Arena::reserve_at(WINDOW_BASE, WINDOW_SIZE).map_err(err)
-}
-/// Patch area offset in the layout: 64 MiB below the usual code base (`0x8000_0000`), so code up to
-/// 64 MiB long is within `B` range of its stubs.
-const PATCH_AREA: u64 = 0x7C00_0000;
+/// Bytes of stubs in the main patch area.
 const STUB_CAPACITY: u64 = 0x10_0000;
 const SATELLITE_CAPACITY: u64 = 0x1_0000;
 /// Alignment and clearance of patch areas, so they never share a host page with guest data.
 const HOST_PAGE_MAX: u64 = 0x1_0000;
 /// Time slice before a guest thread that makes no SVC is preempted.
 const SLICE: std::time::Duration = std::time::Duration::from_millis(1);
-/// Horizon's timer frequency (`CNTFRQ_EL0`).
-const TIMER_HZ: u64 = 19_200_000;
 
 #[cfg(test)]
 mod budget_tests {
@@ -67,7 +50,7 @@ mod budget_tests {
             let mut memory = Memory::with_arena(arena);
             memory.map_range(code, 0x1_0000, Permission::READ_WRITE_EXECUTE);
             memory.write_u32(code, 0xD400_00E1).unwrap();
-            let mut engine = NceEngine::new(&mut memory, base, vec![]).unwrap();
+            let mut engine = NceEngine::new(&mut memory, base + 0x7C00_0000, vec![]).unwrap();
             engine.sync_code(&mut memory).unwrap();
             match change {
                 0 => memory.map_range(code, 0x1000, Permission::READ_WRITE_EXECUTE),
@@ -177,7 +160,7 @@ pub struct NceEngine {
     pub interpreted_steps: u64,
     exec_gen: u64,
     code_gen: u64,
-    /// Ranges never rewritten (the NRO header, which is data).
+    /// Ranges never rewritten (data).
     skip: Vec<(u64, u64)>,
     pub stats: Stats,
     pub entries: u64,
@@ -188,13 +171,13 @@ fn err(e: NceError) -> String {
 }
 
 impl NceEngine {
-    /// Sets up the patch area for a guest whose layout starts at `base` (`HorizonKernel::addr_base`).
-    /// `mmu` must be arena-backed.
-    pub fn new(mmu: &mut Memory, base: u64, skip: Vec<(u64, u64)>) -> Result<Self, String> {
+    /// Sets up the patch area with its context page at `ctx` (inside the arena, 64 KiB aligned,
+    /// within branch range below or above the code: see `Layout::native`). `skip` lists ranges that
+    /// are data and never rewritten. `mmu` must be arena-backed.
+    pub fn new(mmu: &mut Memory, ctx: u64, skip: Vec<(u64, u64)>) -> Result<Self, String> {
         if mmu.arena().is_none() {
             return Err("native execution needs arena-backed guest memory".into());
         }
-        let ctx = base + PATCH_AREA;
         let patcher = Patcher::new(ctx, STUB_CAPACITY).map_err(err)?;
         mmu.map_range(ctx, CONTEXT_AREA as usize, Permission::READ_WRITE);
         let code = patcher.code_base();
@@ -354,7 +337,8 @@ impl NceEngine {
     }
 
     /// Runs the current guest thread natively until it calls an SVC or faults. Timer reads are
-    /// answered with `tick()` (19.2 MHz) without leaving this call.
+    /// answered here without leaving this call: `CNTFRQ_EL0` with `cpu.counter_hz`, the counters
+    /// with `tick()`.
     pub fn run(&mut self, cpu: &mut Cpu, mmu: &mut Memory, tick: &dyn Fn() -> u64) -> NceExit {
         match self.run_inner(cpu, mmu, tick) {
             Ok(exit) => exit,
@@ -438,6 +422,8 @@ impl NceEngine {
             ctx.v = r.v;
             ctx.tpidr = r.tpidr_el0;
             ctx.tpidrro = r.tpidrro_el0;
+            ctx.fpcr = r.fpcr as u64;
+            ctx.fpsr = r.fpsr as u64;
         }
         let pc = cpu.regs.pc;
         let mut target = match self.patcher.resume_for(pc) {
@@ -467,7 +453,11 @@ impl NceEngine {
                     match site.kind {
                         SiteKind::ReadTimer { rt, sysreg } => {
                             if rt != 31 {
-                                ctx.x[rt as usize] = if sysreg == SYSREG_CNTFRQ_EL0 { TIMER_HZ } else { tick() };
+                                ctx.x[rt as usize] = if sysreg == SYSREG_CNTFRQ_EL0 {
+                                    cpu.counter_hz
+                                } else {
+                                    tick()
+                                };
                             }
                             if std::time::Instant::now() >= deadline {
                                 ctx.pc = site.at + 4;
@@ -494,6 +484,8 @@ impl NceEngine {
             r.v = ctx.v;
             r.tpidr_el0 = ctx.tpidr;
             r.tpidrro_el0 = ctx.tpidrro;
+            r.fpcr = ctx.fpcr as u32;
+            r.fpsr = ctx.fpsr as u32 & super::registers::FPSR_MASK;
             return Ok(result);
         }
     }

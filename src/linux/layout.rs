@@ -25,6 +25,33 @@ pub struct Layout {
     pub trampoline: u64,
 }
 
+/// Host alignment of every native region: the largest host page size in use on AArch64 Linux.
+#[cfg(any(feature = "nce", test))]
+const NATIVE_ALIGN: u64 = 0x1_0000;
+/// The context page plus 1 MiB of rewrite stubs (see `ounce_nce::patch::CONTEXT_AREA`).
+#[cfg(any(feature = "nce", test))]
+const NATIVE_PATCH_BYTES: u64 = 0x1_0000 + 0x10_0000;
+/// Longest image the main stub area can reach (a `B` branch spans +-128 MiB; keep some slack).
+#[cfg(any(feature = "nce", test))]
+const NATIVE_MAX_IMAGE: u64 = 120 << 20;
+#[cfg(any(feature = "nce", test))]
+const NATIVE_BRK_ROOM: u64 = 512 << 20;
+#[cfg(any(feature = "nce", test))]
+const NATIVE_MMAP_ROOM: u64 = 1 << 30;
+#[cfg(any(feature = "nce", test))]
+const NATIVE_GUARD: u64 = 1 << 20;
+#[cfg(any(feature = "nce", test))]
+const NATIVE_STACK: u64 = 2 << 20;
+
+#[cfg(any(feature = "nce", test))]
+/// The host window a native guest lives in: `[lo, hi)`, with the patch area's context page at `ctx_va`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeWindow {
+    pub lo: u64,
+    pub hi: u64,
+    pub ctx_va: u64,
+}
+
 impl Layout {
     /// The layout used by the interpreter, Tier-3 and Tier-4.
     pub const fn emulated() -> Self {
@@ -40,6 +67,51 @@ impl Layout {
             interp_base: 0x0000_3f00_0000_0000,
             trampoline: MMAP_BASE - PAGE,
         }
+    }
+
+    /// Layout for native execution, where guest address == host address and everything must sit in
+    /// one contiguous host window (`ounce_nce::Arena` is a single range). From the low end: the patch
+    /// area (context page, then rewrite stubs), the image, room for `brk`, the `rt_sigreturn`
+    /// trampoline page, the `mmap` area, a guard gap and the stack.
+    ///
+    /// `image_lo..image_hi` is the page range the image occupies. The stubs must be within `B` range
+    /// (+-128 MiB) of the code they replace, so the patch area sits right below the image and the
+    /// image may span at most `NATIVE_MAX_IMAGE` bytes. Pure arithmetic: nothing is reserved or mapped.
+    #[cfg(any(feature = "nce", test))]
+    pub fn native(image_lo: u64, image_hi: u64) -> Result<(Self, NativeWindow), String> {
+        let ctx_va = image_lo
+            .checked_sub(NATIVE_PATCH_BYTES)
+            .map(|v| v & !(NATIVE_ALIGN - 1))
+            .filter(|&v| v >= NATIVE_ALIGN)
+            .ok_or_else(|| format!("image at {image_lo:#x} leaves no room for the patch area below it"))?;
+        if image_hi <= image_lo || image_hi - ctx_va > NATIVE_MAX_IMAGE + NATIVE_PATCH_BYTES {
+            return Err(format!(
+                "image {image_lo:#x}..{image_hi:#x} is empty or longer than the {} MiB native limit",
+                NATIVE_MAX_IMAGE >> 20
+            ));
+        }
+        let brk_end = image_hi.next_multiple_of(NATIVE_ALIGN) + NATIVE_BRK_ROOM;
+        let mmap_base = brk_end + NATIVE_ALIGN;
+        let mmap_limit = mmap_base + NATIVE_MMAP_ROOM;
+        let stack_bottom = mmap_limit + NATIVE_GUARD;
+        let stack_top = stack_bottom + NATIVE_STACK;
+        let layout = Self {
+            stack_top,
+            stack_size: NATIVE_STACK,
+            mmap_base,
+            mmap_limit,
+            pie_base: image_lo,
+            interp_base: mmap_base,
+            trampoline: mmap_base - PAGE,
+        };
+        Ok((
+            layout,
+            NativeWindow {
+                lo: ctx_va,
+                hi: stack_top,
+                ctx_va,
+            },
+        ))
     }
 
     /// Lowest address of the mapped user stack.
@@ -63,5 +135,38 @@ mod tests {
         assert_eq!(l.pie_base, 0x0000_0055_5555_0000);
         assert_eq!(l.interp_base, 0x0000_3f00_0000_0000);
         assert_eq!(l.trampoline, 0x0000_3fff_ffff_f000);
+    }
+
+    #[test]
+    fn native_layout_orders_the_regions_inside_one_window() {
+        let (l, w) = Layout::native(0x20_0000, 0x21_1000).unwrap();
+        assert_eq!(w.ctx_va, 0xF_0000);
+        assert_eq!(w.lo, w.ctx_va);
+        assert!(
+            w.ctx_va + NATIVE_PATCH_BYTES <= 0x20_0000,
+            "patch area ends below the image"
+        );
+        assert!(
+            0x21_1000 + NATIVE_BRK_ROOM <= l.trampoline,
+            "brk room before the trampoline"
+        );
+        assert_eq!(l.trampoline + PAGE, l.mmap_base);
+        assert_eq!(l.mmap_limit - l.mmap_base, NATIVE_MMAP_ROOM);
+        assert!(l.stack_bottom() > l.mmap_limit, "guard gap between mmap and stack");
+        assert_eq!(l.stack_top, w.hi);
+        for v in [w.lo, w.hi, w.ctx_va, l.mmap_base, l.stack_bottom()] {
+            assert_eq!(v % NATIVE_ALIGN, 0, "{v:#x} is 64 KiB aligned");
+        }
+    }
+
+    #[test]
+    fn native_layout_refuses_what_the_stubs_cannot_reach() {
+        assert!(Layout::native(0x1000, 0x2000).is_err(), "no room for the patch area");
+        assert!(Layout::native(0x20_0000, 0x20_0000).is_err(), "empty image");
+        assert!(
+            Layout::native(0x20_0000, 0x20_0000 + (121 << 20)).is_err(),
+            "image too long"
+        );
+        assert!(Layout::native(0x20_0000, 0x20_0000 + (100 << 20)).is_ok());
     }
 }
