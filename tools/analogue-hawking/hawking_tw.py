@@ -40,10 +40,10 @@ seed 2026; every number is from this script's own output, reference = Bogoliubov
   |x| >= 20 are unexplained. The pre-set window statistic gave only 3.1 sigma because the
   window is wide. So: ridge location and cutoff agree with the dispersion kinematics; this is
   not a precision test of the dispersion curve.
-Archive (not in git, 79 MB): analogue-hawking-2026-12-02.tar.gz, sha256
-352a3ea3e27582d1f3b7de5722dcfe5d827321fbdb103ac938af13574be64536. It holds the three raw .npz data
-files, the 220 dpi figure, summary.json, selftest.log and a MANIFEST with per-file sha256, commands
-and versions. It is NOT uploaded yet: attaching it to a release needs the owner (STATUS.md). The
+Archive (not in git, 76 MB): https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/analogue-hawking/2026-12-02
+(commit 7f5e80f). It holds the three raw .npz data files, the 220 dpi figure, summary.json,
+selftest.log and a MANIFEST.txt with the sha256 of every file, the commands and library versions
+(MANIFEST.txt itself: f087d9b18a308a9f4167a47de396e97768041b13addc311f3a061d9873a8b1b9). The
 default run was done twice with the same seed on one machine (Linux x86-64, Python 3.13.18, numpy
 2.5.3, scipy 1.18.1) and gave byte-identical .npz files; other CPUs or numpy/FFT builds may not.
 Limits: the initial state is the Bogoliubov vacuum of each homogeneous half, not the exact
