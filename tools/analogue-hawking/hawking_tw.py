@@ -370,6 +370,7 @@ def main_run(args):
         if args.reuse and os.path.exists(path):
             z = np.load(path)
             res[name] = {q: z[q] for q in z.files}
+            cases[name]["tmax"] = float(res[name]["times"][-1])  # not the --tmax default
             print(f"reusing {path}")
             continue
         print(f"== {name}: cR={cfg['cR']}, v={cfg['v']:.4f}, samples={args.samples}", flush=True)
@@ -416,37 +417,43 @@ def make_figure(out_dir, res, cases, st, rc, win, kin, wmax, prof, uc, rho_hydro
     dx, block = cfg["dx"], cfg["block"]
     Nb = cfg["N"] // block
     xb = -cfg["L"] / 2 + dx * block * (np.arange(Nb) + 0.5)
-    sel = (xb > -60) & (xb < 80)
     fig, ax = plt.subplots(2, 3, figsize=(16, 9.5))
 
-    def gmap(r):
+    # A raw G(x,x') map cannot show the ridge: per-pixel sampling noise (~2e-5) is as large as the
+    # ridge (~3e-5), and pairs across the periodic wrap set a far larger scale. Average in ray
+    # coordinates instead: mean G over pairs binned by rho = x'/|x| and |x|; the ridge is a band.
+    def ru_map(r):
         d = r["dens"][-1]
         cov = np.cov(d, rowvar=False)
         nbar = d.mean(0) - 1 / (2 * dx)
-        G = cov / np.outer(nbar, nbar)
-        np.fill_diagonal(G, 0)
-        return G
+        ii = np.where((xb < -4) & (xb > -56))[0]
+        jj = np.where((xb > 2) & (xb < 75))[0]
+        I, J = np.meshgrid(ii, jj, indexing="ij")
+        I, J = I.ravel(), J.ravel()
+        u = -xb[I]
+        rho = xb[J] / u
+        G = cov[I, J] / (nbar[I] * nbar[J])
+        ue, re = np.arange(4, 57, 4.0), np.arange(0.3, 2.41, 0.1)
+        tot, _, _ = np.histogram2d(u, rho, bins=[ue, re], weights=G)
+        cnt, _, _ = np.histogram2d(u, rho, bins=[ue, re])
+        return tot / np.maximum(cnt, 1), ue, re
 
-    Gs = {n: gmap(res[n]) for n in res}
-    # colour scale from the ridge region only (|x|, x' > 8): near-horizon structure would saturate it
-    cross = Gs["horizon"][np.ix_(xb < -8, xb > 8)]
-    vmax = np.percentile(np.abs(cross), 99.5)
+    maps = {n: ru_map(res[n]) for n in res}
+    vmax = np.percentile(np.abs(maps["horizon"][0]), 99)
     for a, n, ttl in ((ax[0, 0], "horizon", f"horizon (c_R={cases['horizon']['cR']}, v={cfg['v']:.2f}, c_L=1)"),
                       (ax[0, 1], "control_step", f"no-horizon control (c_R={cases['control_step']['cR']}, subsonic)")):
-        G = Gs[n][np.ix_(sel, sel)]
-        e = [xb[sel][0], xb[sel][-1]] * 2
-        im = a.imshow(G.T, origin="lower", extent=e, cmap="RdBu_r", vmin=-vmax, vmax=vmax)
-        xs = np.linspace(-60, 0, 2)  # rays x' = -rho x
-        a.plot(xs, -rho_hydro * xs, "k--", lw=1, label=f"hydro ray rho={rho_hydro:.2f}")
-        a.plot(xs, -win[0] * xs, "k:", lw=1)
-        a.plot(xs, -win[1] * xs, "k:", lw=1, label="dispersion window")
-        a.set_xlim(-50, 0)
-        a.set_ylim(0, 75)
-        a.set_xlabel("x  (Hawking side, subsonic) [xi_L]")
-        a.set_ylabel("x'  (partner side, supersonic) [xi_L]")
-        a.set_title(f"G(x,x') at t={res[n]['times'][-1]:.0f}: {ttl}", fontsize=9)
-        plt.colorbar(im, ax=a, label="G = Cov(n,n')/(n n')")
-    ax[0, 0].legend(loc="upper right", fontsize=8)
+        m, ue, re = maps[n]
+        im = a.imshow(m, origin="lower", aspect="auto", extent=[re[0], re[-1], ue[0], ue[-1]],
+                      cmap="RdBu_r", vmin=-vmax, vmax=vmax)
+        a.axvline(rho_hydro, color="k", ls="--", lw=1, label=f"hydro ray rho={rho_hydro:.2f}")
+        a.axvspan(*win, color="none", ec="k", ls=":", lw=1, label="dispersion window")
+        a.axhline((cfg["cL"] - cfg["v"]) * res[n]["times"][-1], color="g", lw=1,
+                  label="|x| = (c_L - v) t  (ridge front)")
+        a.set_xlabel("rho = x'/|x|")
+        a.set_ylabel("|x|  (Hawking side) [xi_L]")
+        a.set_title(f"mean G in (rho, |x|) bins at t={res[n]['times'][-1]:.0f}: {ttl}", fontsize=9)
+        plt.colorbar(im, ax=a, label="mean G = Cov(n,n')/(n n')")
+    ax[0, 0].legend(loc="upper right", fontsize=7)
 
     a = ax[0, 2]
     for n, col in (("horizon", "C3"), ("control_step", "C0"), ("control_uniform", "C2")):
