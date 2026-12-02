@@ -404,10 +404,10 @@ def main_run(args):
     with open(os.path.join(args.out_dir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=2)
     print(json.dumps(summary, indent=2))
-    make_figure(args.out_dir, res, cases, st, rc, win, kin, wmax, prof, uc, rho_hydro)
+    make_figure(args.out_dir, res, cases, st, rc, win, kin, wmax, prof, uc, rho_hydro, args.dpi)
 
 
-def make_figure(out_dir, res, cases, st, rc, win, kin, wmax, prof, uc, rho_hydro):
+def make_figure(out_dir, res, cases, st, rc, win, kin, wmax, prof, uc, rho_hydro, dpi=130):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -496,7 +496,7 @@ def make_figure(out_dir, res, cases, st, rc, win, kin, wmax, prof, uc, rho_hydro
         a.axis("off")
     fig.tight_layout()
     path = os.path.join(out_dir, "hawking_tw.png")
-    fig.savefig(path, dpi=130)
+    fig.savefig(path, dpi=dpi)
     print("figure:", path)
 
 
@@ -508,6 +508,7 @@ def main():
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--nboot", type=int, default=200)
     ap.add_argument("--seed", type=int, default=2026)
+    ap.add_argument("--dpi", type=int, default=130, help="figure resolution")
     ap.add_argument("--reuse", action="store_true", help="reuse saved .npz from --out-dir")
     ap.add_argument("--out-dir", default=os.path.dirname(os.path.abspath(__file__)))
     args = ap.parse_args()
