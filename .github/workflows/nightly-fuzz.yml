@@ -209,9 +209,10 @@ jobs:
             { lscpu 2>/dev/null | grep -m1 -i 'model name' || true; grep -m1 -i 'model name' /proc/cpuinfo || true; grep -m1 'CPU part' /proc/cpuinfo || true; sysctl -n machdep.cpu.brand_string 2>/dev/null || true; } | sed 's/^/cpu: /'
             for fz in $fzs; do for op in $ops; do for rm in $(modes_for "$op"); do
               if [ $((SECONDS - start)) -ge "$budget" ]; then skipped="$skipped $op/$rm/fz$fz"; continue; fi
-              base="${op%_exact}"; genflags=""; hostflags="--rmode $rm"
-              case "$op" in *_roundToInt_exact) genflags="-exact"; hostflags="$hostflags --exact";; esac
-              case "$op" in f??_to_i??|f??_to_ui??) genflags="-exact";; esac
+              # -tininessbefore: AArch64 detects underflow before rounding (matters only for the flags column)
+              base="${op%_exact}"; genflags="-tininessbefore"; hostflags="--rmode $rm"
+              case "$op" in *_roundToInt_exact) genflags="$genflags -exact"; hostflags="$hostflags --exact";; esac
+              case "$op" in f??_to_i??|f??_to_ui??) genflags="$genflags -exact";; esac
               [ "$fz" = 1 ] && hostflags="$hostflags --fz"
               s=$stride; case "$op" in *_mulAdd) s=$((stride * 64));; esac
               echo "== $op rmode=$rm fz=$fz stride=$s"

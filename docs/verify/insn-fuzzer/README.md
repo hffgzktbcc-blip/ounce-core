@@ -171,8 +171,8 @@ testfloat_gen -level 1 -rnear_even f32_add | fuzz_host --vectors f32_add --rmode
 | `f32/f64_roundToInt` | FRINT{N,Z,M,P,A}; `--exact` (workflow op `_roundToInt_exact`) FRINTX | `near_maxMag` is FRINTA, not with `--exact` |
 | `f32/f64_eq`, `_lt`, `_le` (+ `_eq_signaling`, `_lt_quiet`, `_le_quiet`) | FCMP (eq, `_quiet`) or FCMPE, read from NZCV | none |
 
-Not covered: f16, f128/extF80, `rem`, round-to-odd, `near_maxMag` for arithmetic (FPCR has no such mode), and tininess
-before rounding (Arm detects it after rounding).
+Not covered: f16, f128/extF80, `rem`, round-to-odd and `near_maxMag` for arithmetic (FPCR has no such mode). The workflow
+generates with `-tininessbefore`, because AArch64 detects underflow before rounding; this changes only TestFloat's flags column.
 
 TestFloat is not in this repository. A manual run of the `Nightly instruction fuzz` workflow with `testfloat=true` downloads
 `TestFloat-3e.zip` and `SoftFloat-3e.zip` from jhauser.us, checks pinned sha256 sums, builds `testfloat_gen` in the runner's
