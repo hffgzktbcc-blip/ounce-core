@@ -74,8 +74,11 @@ on:
 
 concurrency:
   # On-demand runs get their own group so they never cancel push/PR runs or each other.
-  group: differential-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.target != 'default' && github.run_id || 'auto' }}
-  cancel-in-progress: true
+  # A push to main also gets its own group, so every main commit ends with a real
+  # verdict instead of "cancelled" when the next merge lands. Only a newer pull
+  # request update cancels an older one.
+  group: differential-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.target != 'default' && github.run_id || (github.event_name == 'push' && github.sha) || 'auto' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
