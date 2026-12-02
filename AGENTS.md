@@ -18,7 +18,7 @@ When Next up is empty, find work in this order: red CI on `main`, a failing diff
 ounce-core is a safe-Rust ARM64 execution and verification tool. The **v1.0 goal** is a zero-config, deterministic ARM64 test runner for `cargo test` and CI, shipped as a GitHub Action named **Ounce-Core ARM64 Check**. It is not a console-emulator product.
 
 - **Switch homebrew / NRO support was removed** (owner decision, 29 Nov 2026). The runtime, corpus/fixtures and public guides are gone ([#620](https://github.com/hffgzktbcc-blip/ounce-core/pull/620), [#621](https://github.com/hffgzktbcc-blip/ounce-core/pull/621), [#622](https://github.com/hffgzktbcc-blip/ounce-core/pull/622)). Do not add NRO or Horizon code back.
-- **Keep `ounce-nce` (the native engine).** It is not being removed with Switch support. The planned path is to port it to static Linux ELF (`run-elf`). Do not delete the crate, the `nce` feature, or `src/cpu/nce.rs`. Until that port lands, no command constructs the engine.
+- **Keep `ounce-nce` (the native engine).** It is not being removed with Switch support. It now runs static Linux ELF as `run-elf --cpu=native` (AArch64 Linux hosts, `--features nce`). Do not delete the crate, the `nce` feature, or `src/cpu/nce.rs`.
 - **Later, not the v1.0 headline:** a safe-Rust Unicorn replacement on crates.io, once [#481](https://github.com/hffgzktbcc-blip/ounce-core/issues/481) and [#483](https://github.com/hffgzktbcc-blip/ounce-core/issues/483) close. Native JIT block linking is a later speed improvement.
 - **Do not build** a hosted hardware-checking API or an MCP server. Stay on the command-line tool, the Action, and saved conformance traces.
 
