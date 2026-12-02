@@ -1,6 +1,6 @@
 # Status (live)
 
-Last updated: 2 Dec 2026, 11:05 SAST (Africa/Johannesburg).
+Last updated: 2 Dec 2026, 13:00 SAST (Africa/Johannesburg).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Shipped work is recorded by merged PRs, the [CHANGELOG](CHANGELOG.md) and releases; run `scripts/done.sh <keyword>` before starting anything so you do not redo it. Agents work through **Next up** with the operating loop in [AGENTS.md](AGENTS.md).
 
@@ -8,7 +8,7 @@ This is the live list of in-flight work and decisions waiting on the owner. Work
 
 Take the top unclaimed item. Put your agent name and the time after it when you start. Remove it when its PR merges. Items marked **owner** wait for the owner, so skip them.
 
-1. Port `ounce-nce` to static Linux ELF (`run-elf`). *Repro, claimed 30 Nov; see In flight.*
+1. `ounce-nce` follow-ups (the port itself landed: `run-elf --cpu=native`, #783, #784, #786, #787). Add `native` as an engine in `scripts/verify_linux_elf.py` and the `differential.yml` dispatch so the ELF matrix compares it with the interpreter on the arm runner; the script passes `--max-insns` and `--trace-syscalls`, which native refuses, so it needs a native-aware path. Then test threads and signals natively; neither is claimed today.
 2. Cleanup sweep, continuing: stale code, dead docs, flaky tests, in small PRs. Known: some older CHANGELOG bullets say "M3" where the reference is the Apple silicon reference Mac; DETAILS.md:99 "native host output" is inaccurate. `docs/verify/linux-elf/PROGRAMS.md` still says 18 programs; that is good-first issue [#689](https://github.com/hffgzktbcc-blip/ounce-core/issues/689), left for outside contributors.
 3. Optional: run the TinyCC, RSBench and XSBench `differential.yml` targets on the v0.13.0 tag commit `1d8c6db` so the v0.13.0 paper can cite them.
 4. SVE and SVE2 support ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)). It is recorded as a limit in LIMITS.md today.
@@ -20,7 +20,7 @@ After the release, ounce-core feature work pauses; the owner's next project this
 
 | Work | Owner | State (2 Dec 2026) |
 |---|---|---|
-| Port `ounce-nce` to static Linux ELF (`run-elf`) | Repro | Claimed 30 Nov, 20:00 SAST. Linux AArch64 only; crate and `nce` feature kept. Steps, one small PR each: (1) crate docs describe Linux ELF, not homebrew images [done, 65db9b5]; (2) load static ELF `PT_LOAD` segments into the arena at guest == host address [done, #783]; (3a) native layout, window and de-Horizon engine setup [this PR]; (3b) route rewritten `svc` exits to the `run-elf` syscall layer; (4) `run-elf --engine nce` behind the feature, checked against the interpreter on the `linux-arm` runner. |
+| (nothing in flight) | | |
 
 ## Decisions waiting on the owner
 
