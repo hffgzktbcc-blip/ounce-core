@@ -1065,6 +1065,15 @@
      "reldir": ".."
     }
    }
+  },
+  {
+   "name": "robertson",
+   "dir": "robertson-harness",
+   "files": [],
+   "host_main": "robertson.c",
+   "cflags": "-ffp-contract=off",
+   "linux_elf_only": true,
+   "provenance": "original: written for ounce-core, MIT, no third-party source (Robertson 1966 and Bank et al. 1985 cited only)"
   }
  ]
 }
