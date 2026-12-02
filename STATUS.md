@@ -18,9 +18,9 @@ After the release, ounce-core feature work pauses; the owner's next project this
 
 ## In flight
 
-| Work | Owner | State (1 Dec 2026) |
+| Work | Owner | State (2 Dec 2026) |
 |---|---|---|
-| Port `ounce-nce` to static Linux ELF (`run-elf`) | Repro | Claimed 30 Nov, 20:00 SAST. Linux AArch64 only; crate and `nce` feature kept. Steps, one small PR each: (1) crate docs describe Linux ELF, not homebrew images; (2) load static ELF `PT_LOAD` segments into the arena at guest == host address; (3) route rewritten `svc` exits to the `run-elf` syscall layer; (4) `run-elf --engine nce` behind the feature, checked against the interpreter on the `linux-arm` runner. |
+| Port `ounce-nce` to static Linux ELF (`run-elf`) | Repro | Claimed 30 Nov, 20:00 SAST. Linux AArch64 only; crate and `nce` feature kept. Steps, one small PR each: (1) crate docs describe Linux ELF, not homebrew images [done, 65db9b5]; (2) load static ELF `PT_LOAD` segments into the arena at guest == host address [done, #783]; (3a) native layout, window and de-Horizon engine setup [this PR]; (3b) route rewritten `svc` exits to the `run-elf` syscall layer; (4) `run-elf --engine nce` behind the feature, checked against the interpreter on the `linux-arm` runner. |
 
 ## Decisions waiting on the owner
 
@@ -30,7 +30,6 @@ After the release, ounce-core feature work pauses; the owner's next project this
 - **Native mode on macOS** for `ounce-nce` once it can run Linux ELF (Linux ARM64-only vs also macOS, which needs a PIE/low-address plan). The native Mac app itself was removed in #625; that decision is closed.
 - **Community growth scoreboard** — there is no issue #534 in this repository. The scoreboard lives on [#357](https://github.com/hffgzktbcc-blip/ounce-core/issues/357), which was closed as `not_planned` on 22 Nov 2026. Weeks after 17 Nov were never filled. Decide whether to resume it.
 - **[#481](https://github.com/hffgzktbcc-blip/ounce-core/issues/481)** (v1.0 contract freeze) and **[#483](https://github.com/hffgzktbcc-blip/ounce-core/issues/483)** (provenance and legal closure before v1.0). Closing issues needs the owner's OK. A later Unicorn-replacement library waits on both.
-- **`refs/handoff/` cleanup** — the owner approved deleting snapshot refs older than 14 days (45 of 56, 2 Dec 2026; the journal, claims and the newest snapshots stay). The agent proxy refuses ref deletes, so the owner runs the deletion. Ref names may include personal names; do not print them.
 
 ## Open issues (for context, not a backlog)
 
