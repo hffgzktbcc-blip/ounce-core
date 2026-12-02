@@ -9,8 +9,8 @@ description = "ARM64 execution and verification lab: run programs on three CPU e
 repository = "https://github.com/hffgzktbcc-blip/ounce-core"
 homepage = "https://hffgzktbcc-blip.github.io/ounce-core/"
 readme = "README.md"
-# Keep the crates.io package under 10 MiB: media, screenshots and historical docs are not needed to build.
-exclude = ["docs/media/", "docs/mac-app-one-door/", "docs/history/", "docs/assets/", "assets/*.png", "docs/*.png", "site/"]
+# Keep the crates.io package under 10 MiB: media and historical docs are not needed to build.
+exclude = ["docs/media/", "docs/history/", "assets/*.png", "docs/*.png", "site/"]
 
 # cargo-binstall: asset names must match the archive_name values in .github/workflows/release.yml.
 [package.metadata.binstall]
@@ -49,7 +49,7 @@ workspace = true
 [features]
 # Tier-4 native recompiler (M4, docs/design/m4-native-jit.md). Off by default.
 native-jit = ["dep:ounce-recompiler"]
-# Native execution on AArch64 hosts. Off by default. Kept for the planned port to run-elf; no command uses it yet.
+# Native execution on AArch64 Linux hosts (run-elf --cpu=native). Off by default.
 nce = ["dep:ounce-nce"]
 
 [dependencies]
