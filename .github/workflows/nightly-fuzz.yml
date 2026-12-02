@@ -3,6 +3,9 @@ name: Nightly instruction fuzz
 # The weekly differential job replays fixed seeds (1, 2, 3), so it can only re-find known problems.
 # This job draws a new seed every day (the UTC date, YYYYMMDD) and checks more instructions, so it
 # keeps exploring. A mismatch opens one issue with the seed, which reproduces the exact words.
+# A manual run can pick `ubuntu-24.04-arm` (Linux AArch64) as the reference hardware instead. Only the
+# scheduled/Apple run opens issues: other hosts differ from Apple in implementation-defined ways
+# (docs/verify/README.md), so a mismatch there fails the run and needs reading by hand.
 on:
   schedule:
     - cron: '23 3 * * *'
@@ -15,19 +18,27 @@ on:
         description: 'Words to generate (default 1000000)'
         required: false
         default: '1000000'
+      runner:
+        description: 'Runner (default macos-latest = Apple Silicon; ubuntu-24.04-arm = Linux AArch64)'
+        required: false
+        default: 'macos-latest'
+        type: choice
+        options:
+          - macos-latest
+          - ubuntu-24.04-arm
 
 permissions:
   contents: read
 
 concurrency:
-  group: nightly-fuzz
+  group: nightly-fuzz-${{ github.event.inputs.runner || 'macos-latest' }}
   cancel-in-progress: false
 
 jobs:
   fuzz:
-    name: Fresh-seed fuzz (Apple Silicon)
+    name: Fresh-seed fuzz (${{ github.event.inputs.runner || 'macos-latest' }})
     if: github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core'
-    runs-on: macos-latest
+    runs-on: ${{ github.event.inputs.runner || 'macos-latest' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -50,7 +61,7 @@ jobs:
           WORDS_INPUT: ${{ github.event.inputs.words }}
         run: |
           set -uo pipefail
-          test "$(uname -m)" = arm64
+          case "$(uname -m)" in arm64|aarch64) ;; *) echo "not an AArch64 host: $(uname -m)"; exit 2;; esac
           seed="${SEED_INPUT:-$(date -u +%Y%m%d)}"
           words="${WORDS_INPUT:-1000000}"
           case "$seed$words" in *[!0-9]*) echo "seed and words must be numbers"; exit 2;; esac
@@ -61,7 +72,8 @@ jobs:
           bin=target/release/ounce-core
           rc=0
           {
-            echo "seed=$seed words=$words"
+            echo "seed=$seed words=$words host=$(uname -sm)"
+            { grep -m1 -i 'model name' /proc/cpuinfo || true; grep -m1 'CPU part' /proc/cpuinfo || true; sysctl -n machdep.cpu.brand_string 2>/dev/null || true; } | sed 's/^/cpu: /'
             "$bin" fuzz-replay --engine-vs-engine --seed "$seed" --count "$words" --show 10 || rc=1
             for engine in tier3 tier4; do
               echo "== host vs $engine"
@@ -90,7 +102,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
       - name: Open an issue for a mismatch
-        if: failure() && steps.fuzz.outputs.seed != ''
+        if: failure() && steps.fuzz.outputs.seed != '' && (github.event.inputs.runner || 'macos-latest') == 'macos-latest'
         env:
           GH_TOKEN: ${{ github.token }}
           SEED: ${{ steps.fuzz.outputs.seed }}
