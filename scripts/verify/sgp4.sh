@@ -20,6 +20,14 @@
 #   ZIG=/path/to/zig-0.17.1/zig OUNCE_CORE=target/release/ounce-core scripts/verify/sgp4.sh
 #
 # OUNCE_CORE must be built with `cargo build --release --features native-jit` (Tier-4).
+#
+# Optional: run the same checks on a downloaded TLE file instead of SGP4-VER.TLE.
+#   SGP4_TLE_URL     https:// URL of the TLE file (file:// is accepted for local tests only)
+#   SGP4_TLE_SHA256  sha256 the downloaded file must have (required with SGP4_TLE_URL; fails closed)
+# With a custom TLE the expected.txt / macOS-oracle comparison is skipped (it covers SGP4-VER.TLE
+# only). The pass/fail rule is otherwise the same: every run exits 0, all six outputs are
+# byte-identical, and on Linux AArch64 each engine's output is byte-identical to the same ELF run
+# natively. Off AArch64 that last check cannot run, and the RESULT line says so.
 # WORK (optional) is the scratch directory; by default a new temporary one, removed on success.
 set -euo pipefail
 
@@ -40,6 +48,15 @@ sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -
 echo "host: $(uname -sm); zig: $("$ZIG" version); work: $WORK"
 
 mkdir -p "$WORK"
+CUSTOM=""
+if [ -n "${SGP4_TLE_URL:-}" ]; then
+  [ -n "${SGP4_TLE_SHA256:-}" ] || { echo "SGP4_TLE_URL needs SGP4_TLE_SHA256"; exit 2; }
+  case "$SGP4_TLE_URL" in https://*|file://*) ;; *) echo "SGP4_TLE_URL must start with https:// (file:// is for local tests)"; exit 2;; esac
+  TLE="$WORK/input.tle"; CUSTOM=1
+  curl -fsSL --retry 3 --max-time 120 -o "$TLE" "$SGP4_TLE_URL" || { echo "download of $SGP4_TLE_URL failed"; exit 1; }
+  [ "$(sha256 "$TLE")" = "$SGP4_TLE_SHA256" ] || { echo "TLE sha256 differs from SGP4_TLE_SHA256"; exit 1; }
+  echo "custom TLE: $SGP4_TLE_URL sha256 $SGP4_TLE_SHA256 ($(wc -l < "$TLE" | tr -d ' ') lines)"
+fi
 if [ ! -d "$WORK/sgp4/.git" ]; then
   git init -q "$WORK/sgp4"
   git -C "$WORK/sgp4" fetch -q --depth 1 "$URL" "$PIN"
@@ -47,9 +64,13 @@ if [ ! -d "$WORK/sgp4/.git" ]; then
 fi
 got=$(git -C "$WORK/sgp4" rev-parse HEAD)
 [ "$got" = "$PIN" ] || { echo "sgp4 checkout is $got, expected $PIN"; exit 1; }
-TLE="$WORK/sgp4/SGP4-VER.TLE"
-[ "$(sha256 "$TLE")" = "$TLE_SHA256" ] || { echo "SGP4-VER.TLE sha256 differs from the pin"; exit 1; }
-echo "sgp4 at $got; SGP4-VER.TLE sha256 $TLE_SHA256 ($(wc -l < "$TLE" | tr -d ' ') lines)"
+if [ -z "$CUSTOM" ]; then
+  TLE="$WORK/sgp4/SGP4-VER.TLE"
+  [ "$(sha256 "$TLE")" = "$TLE_SHA256" ] || { echo "SGP4-VER.TLE sha256 differs from the pin"; exit 1; }
+  echo "sgp4 at $got; SGP4-VER.TLE sha256 $TLE_SHA256 ($(wc -l < "$TLE" | tr -d ' ') lines)"
+else
+  echo "sgp4 at $got"
+fi
 
 rm -rf "$WORK/h"; cp -R "$ROOT/docs/verify/bigtech" "$WORK/h"
 BT="$WORK" ZIG="$ZIG" bash "$WORK/h/run_sgp4.sh"
@@ -58,7 +79,9 @@ cd "$WORK/h"
 fail=0
 hw=""
 case "$(uname -sm)" in "Linux aarch64"|"Linux arm64") hw=1;; esac
-if cmp -s sgp4.ref "$EXPECTED"; then
+if [ -n "$CUSTOM" ]; then
+  echo "native oracle comparison skipped: expected.txt covers SGP4-VER.TLE only"
+elif cmp -s sgp4.ref "$EXPECTED"; then
   echo "native oracle: $(wc -l < sgp4.ref | tr -d ' ') lines, identical to expected.txt"
 elif [ -n "$hw" ]; then
   same_ref=$(comm -12 <(sort "$EXPECTED") <(sort sgp4.ref) | wc -l | tr -d ' ')
@@ -80,7 +103,12 @@ for elf in sgp4_O2 sgp4_O3; do
     out="out.$elf.$cpu"; s=$(date +%s); rc=0
     "$OC" run-elf "$elf" --cpu=$cpu --max-insns=400000000000 --stdin="$TLE" > "$out" 2> "err.$elf.$cpu" || rc=$?
     e=$(date +%s)
-    same=$(comm -12 <(sort "$EXPECTED") <(sort "$out") | wc -l | tr -d ' ')
+    if [ -n "$CUSTOM" ]; then
+      oracle="oracle-identical=n/a"
+    else
+      same=$(comm -12 <(sort "$EXPECTED") <(sort "$out") | wc -l | tr -d ' ')
+      oracle="oracle-identical=$same/$total"
+    fi
     [ -n "$first" ] || first="$out"
     if cmp -s "$out" "$first"; then agree=yes; else agree=NO; fail=1; fi
     native=""
@@ -88,15 +116,21 @@ for elf in sgp4_O2 sgp4_O3; do
       if cmp -s "$out" "out.$elf.native"; then native=" native-elf-identical=yes"; else native=" native-elf-identical=NO"; fail=1; fi
     fi
     [ "$rc" -eq 0 ] || fail=1
-    [ "$same" -ge "$MIN" ] || fail=1
-    echo "$elf $cpu rc=$rc oracle-identical=$same/$total same-as-$first=$agree$native time=$((e-s))s $(tail -n 1 "err.$elf.$cpu")"
+    [ -n "$CUSTOM" ] || [ "$same" -ge "$MIN" ] || fail=1
+    echo "$elf $cpu rc=$rc $oracle same-as-$first=$agree$native time=$((e-s))s $(tail -n 1 "err.$elf.$cpu")"
   done
 done
 
 if [ "$fail" -eq 0 ]; then
   hwnote=""
   [ -z "$hw" ] || hwnote=" and to each ELF run natively on this host"
-  echo "RESULT: sgp4 $PIN: all 6 runs (2 builds x 3 engines) exit 0 and are byte-identical to each other$hwnote; $same/$total lines identical to the macOS-libm oracle"
+  if [ -n "$CUSTOM" ]; then
+    echo "output sha256: $(sha256 "$first")"
+    if [ -n "$hw" ]; then hwnote=" and to each ELF run natively on this host ($(uname -sm))"; else hwnote="; NO native AArch64 run on this host, so this is an engine-agreement check only"; fi
+    echo "RESULT: sgp4 $PIN on custom TLE sha256 $SGP4_TLE_SHA256: all 6 runs (2 builds x 3 engines) exit 0 and are byte-identical to each other$hwnote; no comparison with the macOS-libm oracle (expected.txt covers SGP4-VER.TLE only)"
+  else
+    echo "RESULT: sgp4 $PIN: all 6 runs (2 builds x 3 engines) exit 0 and are byte-identical to each other$hwnote; $same/$total lines identical to the macOS-libm oracle"
+  fi
   [ -n "$KEEP" ] || rm -rf "$WORK"
 else
   echo "RESULT: sgp4 $PIN: FAILED (work dir kept: $WORK)"
