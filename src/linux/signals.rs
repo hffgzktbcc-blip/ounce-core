@@ -148,17 +148,19 @@ impl Process {
             Err(CpuError::Undefined { .. } | CpuError::IllegalSystemRegister { .. }) => (4, pc, 1), // ILL_ILLOPC
             _ => return SyncFault::NotDelivered,
         };
-        self.deliver_classified_fault(sig, code, addr, pc, cpu, mmu)
+        self.deliver_classified_fault(sig, code, addr, pc, None, cpu, mmu)
     }
 
     /// Delivers an already-classified synchronous fault `(sig, code, addr)` at `pc` to a guest signal
     /// handler by building the UAPI `rt_sigframe` on the guest stack and redirecting `cpu` to the handler.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn deliver_classified_fault(
         &mut self,
         sig: u64,
         code: u32,
         addr: u64,
         pc: u64,
+        insn_word: Option<u32>,
         cpu: &mut Cpu,
         mmu: &mut Memory,
     ) -> SyncFault {
@@ -215,7 +217,7 @@ impl Process {
             // esr_context after fpsimd_context (`setup_sigframe`: present whenever `fault_code` is set; SIGILL
             // from `arm64_notify_die` has none). The alignment-fault ESR: EC 0x24 (data abort from a lower EL),
             // IL, DFSC 0x21, plus WnR (bit 6) when the instruction is a store.
-            let is_store = mmu.read_u32(pc).is_ok_and(|w| {
+            let is_store = insn_word.or_else(|| mmu.read_u32(pc).ok()).is_some_and(|w| {
                 matches!(
                     crate::cpu::decoder::decode(w),
                     Instruction::LoadStoreExclusive { is_load: false, .. }
@@ -316,7 +318,7 @@ mod tests {
 
         // SA_SIGINFO (4) with sa_mask = 0b100; no SA_RESTORER so trampoline is used.
         set_sigaction(&mut proc, 11, 0x40_8000, 4, 0, 0b100);
-        let result = proc.deliver_classified_fault(11, 1, 0xdead_beef, 0x40_2000, &mut cpu, &mut mmu);
+        let result = proc.deliver_classified_fault(11, 1, 0xdead_beef, 0x40_2000, None, &mut cpu, &mut mmu);
         assert!(matches!(result, SyncFault::Delivered));
         assert_eq!(cpu.regs.pc, 0x40_8000);
         assert_eq!(cpu.regs.x[0], 11);
@@ -343,15 +345,15 @@ mod tests {
         cpu.regs.sp = 0x10_8000;
 
         assert!(matches!(
-            proc.deliver_classified_fault(4, 1, 0x40_1000, 0x40_1000, &mut cpu, &mut mmu),
+            proc.deliver_classified_fault(4, 1, 0x40_1000, 0x40_1000, None, &mut cpu, &mut mmu),
             SyncFault::Fatal(4)
         ));
         assert!(matches!(
-            proc.deliver_classified_fault(7, 1, 0x10_0001, 0x40_1004, &mut cpu, &mut mmu),
+            proc.deliver_classified_fault(7, 1, 0x10_0001, 0x40_1004, None, &mut cpu, &mut mmu),
             SyncFault::Fatal(7)
         ));
         assert!(matches!(
-            proc.deliver_classified_fault(11, 1, 0, 0x40_1008, &mut cpu, &mut mmu),
+            proc.deliver_classified_fault(11, 1, 0, 0x40_1008, None, &mut cpu, &mut mmu),
             SyncFault::NotDelivered
         ));
     }
@@ -366,7 +368,7 @@ mod tests {
 
         set_sigaction(&mut proc, 4, 0x40_8000, 0x8000_0000, 0, 0);
         assert!(matches!(
-            proc.deliver_classified_fault(4, 1, 0x40_1000, 0x40_1000, &mut cpu, &mut mmu),
+            proc.deliver_classified_fault(4, 1, 0x40_1000, 0x40_1000, None, &mut cpu, &mut mmu),
             SyncFault::Delivered
         ));
         assert_eq!(proc.sigactions[4], [0u8; 32]);
