@@ -36,6 +36,17 @@ These are verified against the source at `main` (`68d2c28`, 1 Dec 2026, v0.13.0,
 
 Not established at all: running arbitrary ARM64 or Linux applications, and automatic root-cause finding.
 
+## Native execution (`--cpu=native`)
+
+`run-elf --cpu=native` runs the program's own instructions on the host CPU. It needs a build with `--features nce` on an AArch64 Linux host; anything else stops with exit status 72 and never runs the program on another engine. What it does not do or show:
+
+- **Static executables only.** A dynamically linked program, which needs `--root`, is refused. `--root`, `--deterministic`, `--max-insns`, `--trace-syscalls`, `--dump-regs` and `OUNCE_TRACE_SUMMARY` are refused with exit status 2.
+- **No instruction count.** `instructions=n/a` on stderr, and `insns_counted` is `false` in the report with `insns_executed` `0`.
+- **No signal delivery.** A fault (memory, alignment, illegal instruction) ends the run with exit status 71. Guest signal handlers do not run.
+- **A 5 second stall bound is the only limit.** A program that makes no system call for 5 seconds is stopped with exit status 73. There is no instruction budget and no deterministic clock.
+- **Threads are untested natively.** They are allowed, and no result claims they work.
+- **Evidence is thin.** The reference is the interpreter, not hardware, on two small programs (`hello.elf`, `exitcode.elf`) plus an argument check and a standard input check, run by the `Native execution (ubuntu-24.04-arm)` CI job. Nothing here says native results match hardware, are faster, or are deterministic.
+
 ## Maturity labels and where each claim sits
 
 | Label | Meaning |

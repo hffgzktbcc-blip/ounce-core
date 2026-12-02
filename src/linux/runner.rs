@@ -113,6 +113,9 @@ impl StopDetail {
     }
 }
 
+/// `Report::engine` for a run on the host CPU (`--cpu=native`).
+const NATIVE_ENGINE: &str = "Native";
+
 #[derive(Debug)]
 pub struct Report {
     pub stop: Stop,
@@ -137,6 +140,7 @@ impl Report {
             "Interpreter" => "interpreter",
             "Tier-3" => "tier3",
             "Tier-4" => "tier4",
+            "Native" => "nce",
             _ => requested.report_label(),
         };
         RunReport {
@@ -156,6 +160,8 @@ impl Report {
             cmif_cmd_id: None,
             break_result: None,
             insns_executed: self.instructions,
+            // the native engine does not count instructions: `insns_executed` is 0 there, not a count
+            insns_counted: tier != "nce",
             frames_presented: 0,
             framebuffer_hash: None,
             audio_frames_mixed: 0,
@@ -289,6 +295,93 @@ pub fn run_with_stdin(
     report
 }
 
+/// `--cpu=native`: runs a static ELF on the host CPU (`ounce-nce`). Fails, never falls back, when the build or
+/// the host cannot do that, or when an option needs something the native engine does not provide.
+fn run_native_elf(elf_bytes: &[u8], argv: &[String], opts: &Options, stdin: &[u8], out: &mut dyn Output) -> Report {
+    let not_started = |why: String| fail(why, EXIT_LOAD_ERROR, StopDetail::not_started(), "none", 0, 0);
+    for (flag, given) in [
+        ("--root", opts.root.is_some()),
+        ("--deterministic", opts.deterministic),
+        ("--trace-syscalls", opts.trace_syscalls),
+    ] {
+        if given {
+            return not_started(format!("--cpu=native does not support {flag}"));
+        }
+    }
+    native_run(elf_bytes, argv, stdin, out, not_started)
+}
+
+#[cfg(not(feature = "nce"))]
+fn native_run(_: &[u8], _: &[String], _: &[u8], _: &mut dyn Output, not_started: impl Fn(String) -> Report) -> Report {
+    not_started("--cpu=native needs a build with --features nce".into())
+}
+
+#[cfg(feature = "nce")]
+fn native_run(
+    elf_bytes: &[u8],
+    argv: &[String],
+    stdin: &[u8],
+    out: &mut dyn Output,
+    not_started: impl Fn(String) -> Report,
+) -> Report {
+    if !cfg!(all(target_arch = "aarch64", target_os = "linux")) {
+        return not_started(format!(
+            "--cpu=native runs only on AArch64 Linux hosts (this host: {}-{})",
+            std::env::consts::ARCH,
+            std::env::consts::OS
+        ));
+    }
+    match super::native::run_native(elf_bytes, argv, &[], stdin, out) {
+        Ok(run) => Report {
+            stop: Stop::Exited(run.exit_code),
+            instructions: 0,
+            syscalls: run.syscalls,
+            engine: NATIVE_ENGINE,
+            detail: StopDetail {
+                stop_kind: "clean_exit",
+                ..StopDetail::default()
+            },
+        },
+        Err(e) => {
+            let (status, detail) = native_failure(&e);
+            fail(e.to_string(), status, detail, NATIVE_ENGINE, 0, 0)
+        }
+    }
+}
+
+/// The exit status and `ounce.run.v1` facts for a native run that stopped without the guest exiting. The engine
+/// holds the guest's registers, so `regs` stays `None`.
+#[cfg(feature = "nce")]
+fn native_failure(e: &super::native::NativeError) -> (i32, StopDetail) {
+    use super::native::NativeError as E;
+    let (status, stop_kind, pc, fault_addr, svc_id) = match *e {
+        E::Load(_) | E::Setup(_) => (EXIT_LOAD_ERROR, "loader_error", None, None, None),
+        // SIGILL is an instruction the host CPU rejected; every other signal is a memory or alignment fault
+        E::Fault { pc, signal: 4, addr } => (EXIT_FAULT, "unimplemented_insn", Some(pc), Some(addr), None),
+        E::Fault { pc, addr, .. } => (EXIT_FAULT, "memory_fault", Some(pc), Some(addr), None),
+        E::Stalled { pc, .. } => (EXIT_BUDGET, "budget_exhausted", Some(pc), None, None),
+        E::Budget(_) => (EXIT_BUDGET, "budget_exhausted", None, None, None),
+        E::UnhandledSvc { pc, id } => (
+            EXIT_UNIMPLEMENTED_SYSCALL,
+            "unhandled_svc",
+            Some(pc),
+            None,
+            Some(u32::from(id)),
+        ),
+        E::Unimplemented { pc, .. } => (EXIT_UNIMPLEMENTED_SYSCALL, "unhandled_svc", Some(pc), None, None),
+        E::BadSigreturn { pc } => (EXIT_FAULT, "cpu_error", Some(pc), None, None),
+        E::Engine(_) => (EXIT_FAULT, "cpu_error", None, None, None),
+    };
+    let detail = StopDetail {
+        stop_kind,
+        pc,
+        fault_addr,
+        svc_id,
+        ..StopDetail::default()
+    };
+    (status, detail)
+}
+
 fn run_traced(
     elf_bytes: &[u8],
     argv: &[String],
@@ -298,6 +391,10 @@ fn run_traced(
     log: &mut dyn FnMut(&str),
     mut recorder: Option<&mut crate::trace_summary::Recorder>,
 ) -> Report {
+    // a native request never runs on another engine: it takes this path or fails
+    if opts.tier == CpuTier::Native {
+        return run_native_elf(elf_bytes, argv, opts, stdin, out);
+    }
     let mut mmu = Memory::new();
     let layout = Layout::emulated();
     let mut image = match elf::load(elf_bytes, &mut mmu, &layout) {
@@ -353,10 +450,6 @@ fn run_traced(
             );
         }
     };
-    if opts.tier == CpuTier::Native {
-        let why = "--cpu=native is not supported by run-elf (valid for run-elf: interpreter (alias interp, tier1), tier3 (alias 3), tier4 (alias 4))".into();
-        return fail(why, EXIT_LOAD_ERROR, StopDetail::not_started(), "none", 0, 0);
-    }
     let mut engine = CpuEngine::new(opts.tier);
     let engine_name = engine.name();
     let mut cpu = Cpu::new();
@@ -645,7 +738,7 @@ impl Output for HostOutput {
     }
 }
 
-const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4] [--max-insns=N] [--trace-syscalls] [--deterministic] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [-- args...]";
+const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [-- args...]";
 
 /// CLI entry: `args` are everything after `run-elf`. Returns the process exit status.
 pub fn cli(args: &[String]) -> i32 {
@@ -654,6 +747,7 @@ pub fn cli(args: &[String]) -> i32 {
         ..Options::default()
     };
     let mut dump_regs = false;
+    let mut max_insns_given = false;
     let mut stdin_bytes = Vec::new();
     let mut path: Option<&String> = None;
     let mut guest: Vec<String> = Vec::new();
@@ -673,7 +767,10 @@ pub fn cli(args: &[String]) -> i32 {
             }
         } else if let Some(v) = a.strip_prefix("--max-insns=") {
             match v.replace('_', "").parse() {
-                Ok(n) => opts.max_instructions = n,
+                Ok(n) => {
+                    opts.max_instructions = n;
+                    max_insns_given = true;
+                }
                 Err(_) => {
                     eprintln!("run-elf: bad --max-insns value '{v}'");
                     return 2;
@@ -728,6 +825,23 @@ pub fn cli(args: &[String]) -> i32 {
         eprintln!("{RUN_ELF_USAGE}");
         return 2;
     };
+    if opts.tier == CpuTier::Native {
+        // the native engine counts no instructions and has no deterministic clock, root or tracing
+        let trace_summary = std::env::var("OUNCE_TRACE_SUMMARY").is_ok_and(|v| !v.is_empty());
+        for (flag, given) in [
+            ("--root", opts.root.is_some()),
+            ("--deterministic", opts.deterministic),
+            ("--max-insns", max_insns_given),
+            ("--trace-syscalls", opts.trace_syscalls),
+            ("--dump-regs", dump_regs),
+            ("OUNCE_TRACE_SUMMARY", trace_summary),
+        ] {
+            if given {
+                eprintln!("run-elf: --cpu=native does not support {flag}");
+                return 2;
+            }
+        }
+    }
     let report = match std::fs::read(path) {
         Ok(bytes) => {
             let mut argv = vec![path.clone()];
@@ -745,9 +859,14 @@ pub fn cli(args: &[String]) -> i32 {
             0,
         ),
     };
+    let instructions = if report.engine == NATIVE_ENGINE {
+        "n/a".to_string()
+    } else {
+        report.instructions.to_string()
+    };
     eprintln!(
-        "[run-elf] engine={} instructions={} syscalls={}",
-        report.engine, report.instructions, report.syscalls
+        "[run-elf] engine={} instructions={instructions} syscalls={}",
+        report.engine, report.syscalls
     );
     if let Stop::Failed { diagnosis, .. } = &report.stop {
         eprintln!("run-elf: DIAGNOSIS: {diagnosis}");
@@ -757,4 +876,94 @@ pub fn cli(args: &[String]) -> i32 {
     }
     run_report::write_if_configured(&report.to_run_report(opts.tier));
     report.exit_status()
+}
+
+#[cfg(all(test, feature = "nce"))]
+mod native_tests {
+    use super::super::native::NativeError as E;
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn native_errors_map_to_the_stop_kinds_and_statuses_of_the_other_engines() {
+        let cases = [
+            (E::Load("x".into()), 72, "loader_error", None, None, None),
+            (E::Setup("x".into()), 72, "loader_error", None, None, None),
+            (
+                E::Fault {
+                    pc: 8,
+                    signal: 11,
+                    addr: 16,
+                },
+                71,
+                "memory_fault",
+                Some(8),
+                Some(16),
+                None,
+            ),
+            (
+                E::Fault {
+                    pc: 8,
+                    signal: 7,
+                    addr: 16,
+                },
+                71,
+                "memory_fault",
+                Some(8),
+                Some(16),
+                None,
+            ),
+            (
+                E::Fault {
+                    pc: 8,
+                    signal: 4,
+                    addr: 8,
+                },
+                71,
+                "unimplemented_insn",
+                Some(8),
+                Some(8),
+                None,
+            ),
+            (
+                E::Stalled {
+                    pc: 8,
+                    after: Duration::from_secs(5),
+                },
+                73,
+                "budget_exhausted",
+                Some(8),
+                None,
+                None,
+            ),
+            (E::Budget("x".into()), 73, "budget_exhausted", None, None, None),
+            (
+                E::UnhandledSvc { pc: 8, id: 5 },
+                70,
+                "unhandled_svc",
+                Some(8),
+                None,
+                Some(5),
+            ),
+            (
+                E::Unimplemented { pc: 8, why: "x".into() },
+                70,
+                "unhandled_svc",
+                Some(8),
+                None,
+                None,
+            ),
+            (E::BadSigreturn { pc: 8 }, 71, "cpu_error", Some(8), None, None),
+            (E::Engine("x".into()), 71, "cpu_error", None, None, None),
+        ];
+        for (e, status, kind, pc, fault_addr, svc_id) in cases {
+            let (got, d) = native_failure(&e);
+            assert_eq!(
+                (got, d.stop_kind, d.pc, d.fault_addr, d.svc_id),
+                (status, kind, pc, fault_addr, svc_id),
+                "{e:?}"
+            );
+            assert!(d.regs.is_none(), "{e:?}: the registers live in the engine");
+        }
+    }
 }

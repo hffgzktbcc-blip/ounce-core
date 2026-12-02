@@ -38,7 +38,10 @@ pub struct RunReport {
     /// Last dispatched CMIF command ID (or unimplemented HIPC command ID) on `unhandled_svc` (exit 14) (#475).
     pub cmif_cmd_id: Option<u32>,
     pub break_result: Option<u32>,
+    /// Guest instructions executed. Meaningful only when `insns_counted` is true; `0` otherwise.
     pub insns_executed: u64,
+    /// `false` when the engine does not count instructions (tier `nce`), so `insns_executed` is not a count.
+    pub insns_counted: bool,
     pub frames_presented: u64,
     pub framebuffer_hash: Option<String>,
     /// Stereo frames of audio the guest mixed (audout and audren), counted as they are mixed, so a headless run and a
@@ -89,6 +92,7 @@ pub fn to_json(report: &RunReport) -> serde_json::Value {
         "cmif_cmd_id": report.cmif_cmd_id,
         "break_result": report.break_result,
         "insns_executed": report.insns_executed,
+        "insns_counted": report.insns_counted,
         "frames_presented": report.frames_presented,
         "framebuffer_hash": report.framebuffer_hash,
         "audio_frames_mixed": report.audio_frames_mixed,
@@ -194,6 +198,7 @@ mod tests {
             cmif_cmd_id: None,
             break_result: None,
             insns_executed: 42,
+            insns_counted: true,
             frames_presented: 3,
             framebuffer_hash: Some("fnv1a64:0123456789abcdef".to_string()),
             audio_frames_mixed: 480,
@@ -232,6 +237,7 @@ mod tests {
         assert_eq!(json["pc"], 0x8000_0100u64);
         assert_eq!(json["opcode"], 0xDEAD_BEEFu32);
         assert_eq!(json["insns_executed"], 42);
+        assert_eq!(json["insns_counted"], true);
         assert_eq!(json["frames_presented"], 3);
         assert!(json["fault_addr"].is_null() && json["guest_exit_status"].is_null());
     }

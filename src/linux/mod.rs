@@ -6,9 +6,8 @@
 
 pub mod elf;
 pub mod layout;
-// Native driver: no command calls it until stage 4 wires `run-elf --engine nce`.
+// Native driver: `run-elf --cpu=native` (feature `nce`).
 #[cfg(feature = "nce")]
-#[allow(dead_code)]
 mod native;
 pub mod runner;
 mod signals;
