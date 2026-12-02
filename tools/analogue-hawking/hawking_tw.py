@@ -41,7 +41,7 @@ seed 2026; every number is from this script's own output, reference = Bogoliubov
   window is wide. So: ridge location and cutoff agree with the dispersion kinematics; this is
   not a precision test of the dispersion curve.
 Archive (not in git, 76 MB): https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/analogue-hawking/2026-12-02
-(commit 7f5e80f). It holds the three raw .npz data files, the 220 dpi figure, summary.json,
+(commit 7bad2df). It holds the three raw .npz data files, the 220 dpi figure, summary.json,
 selftest.log and a MANIFEST.txt with the sha256 of every file, the commands and library versions
 (MANIFEST.txt itself: f087d9b18a308a9f4167a47de396e97768041b13addc311f3a061d9873a8b1b9). The
 default run was done twice with the same seed on one machine (Linux x86-64, Python 3.13.18, numpy
