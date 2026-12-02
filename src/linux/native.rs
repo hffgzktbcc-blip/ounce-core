@@ -411,6 +411,9 @@ mod tests {
         const HELLO: &[u8] = include_bytes!("../../tests/linux-elf/bin/hello.elf");
         const EXITCODE: &[u8] = include_bytes!("../../tests/linux-elf/bin/exitcode.elf");
 
+        /// Entry point of [`tiny_elf`]: the first instruction of its code.
+        const TINY_ENTRY: u64 = 0x40_0078;
+
         /// A static ET_EXEC with one R+X `PT_LOAD` at 0x400000 whose entry (0x400078) is `code`.
         fn tiny_elf(code: &[u32]) -> Vec<u8> {
             let text: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -478,13 +481,13 @@ mod tests {
         #[test]
         fn a_null_dereference_is_a_sigsegv_error_and_the_test_process_survives() {
             let _guard = native_window_lock();
-            // 0x400078: mov x0, #0 ; 0x40007c: ldr x1, [x0] (faults)
+            // mov x0, #0 ; ldr x1, [x0]
             let elf = tiny_elf(&[0xD280_0000, 0xF940_0001]);
             let e = run_native(&elf, &["null".into()], &[], &mut Capture::default()).unwrap_err();
             assert_eq!(
                 e,
                 NativeError::Fault {
-                    pc: 0x40_007c,
+                    pc: TINY_ENTRY + 4, // the ldr is the second instruction
                     signal: 11,
                     addr: 0
                 },
@@ -505,7 +508,7 @@ mod tests {
                 Duration::from_millis(300),
             )
             .unwrap_err();
-            assert!(matches!(e, NativeError::Stalled { pc: 0x40_0078, .. }), "{e:?}");
+            assert!(matches!(e, NativeError::Stalled { pc: TINY_ENTRY, .. }), "{e:?}");
             assert!(t.elapsed() >= Duration::from_millis(300), "gave up only at the bound");
         }
     }
