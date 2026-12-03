@@ -552,22 +552,62 @@ pub struct NativeProgram {
 #[cfg(feature = "nce")]
 pub fn load_native(bytes: &[u8]) -> Result<NativeProgram, ElfError> {
     let emulated = Layout::emulated();
-    let plan = plan(bytes, emulated.pie_base, &emulated)?;
-    if let Some(interp) = &plan.interp {
+    let initial_plan = plan(bytes, emulated.pie_base, &emulated)?;
+    if let Some(interp) = &initial_plan.interp {
         return Err(ElfError::Unsupported(format!(
             "native execution does not support dynamically linked programs yet (PT_INTERP {interp})"
         )));
     }
-    let (lo, hi) = plan.span();
-    let (layout, window) = Layout::native(lo, hi).map_err(ElfError::Unsupported)?;
-    let arena = ounce_nce::Arena::reserve_at(window.lo, window.hi - window.lo).map_err(|e| {
-        ElfError::Unsupported(format!(
-            "window {:#x}..{:#x} for segments {lo:#x}..{hi:#x} cannot be placed at its own address on this host: {e}",
-            window.lo, window.hi
-        ))
-    })?;
+    let is_pie = initial_plan.base != 0;
+    let (lo, hi) = initial_plan.span();
+    let (mut layout, mut window) = Layout::native(lo, hi).map_err(ElfError::Unsupported)?;
+    let window_size = window.hi - window.lo;
+    let (arena, final_plan) = match ounce_nce::Arena::reserve_at(window.lo, window_size) {
+        Ok(arena) => (arena, initial_plan),
+        Err(e) if !is_pie => {
+            let hint = if cfg!(target_os = "macos") && window.lo < 0x1_0000_0000 {
+                " (macOS reserves addresses below 4 GiB for __PAGEZERO; build with -static-pie or link above 0x100000000)"
+            } else {
+                ""
+            };
+            return Err(ElfError::Unsupported(format!(
+                "window {:#x}..{:#x} for segments {lo:#x}..{hi:#x} cannot be placed at its own address on this host: {e}{hint}",
+                window.lo, window.hi
+            )));
+        }
+        Err(_) => {
+            let arena = ounce_nce::Arena::reserve(window_size).map_err(|e| {
+                ElfError::Unsupported(format!(
+                    "could not reserve {window_size:#x}-byte native window for PIE image: {e}"
+                ))
+            })?;
+            let min_rel_vaddr = lo - emulated.pie_base;
+            let raw_base = (arena.base() + super::layout::NATIVE_PATCH_BYTES)
+                .checked_sub(min_rel_vaddr)
+                .ok_or_else(|| ElfError::Unsupported("PIE image base underflow in native arena".into()))?;
+            let align = super::layout::NATIVE_ALIGN;
+            let chosen_pie_base = raw_base.next_multiple_of(align);
+            let mut unbounded = emulated;
+            unbounded.mmap_base = u64::MAX;
+            let relocated = plan(bytes, chosen_pie_base, &unbounded)?;
+            let (new_lo, new_hi) = relocated.span();
+            let (new_layout, new_window) = Layout::native(new_lo, new_hi).map_err(ElfError::Unsupported)?;
+            if new_window.lo < arena.base() || new_window.hi > arena.base() + arena.size() {
+                return Err(ElfError::Unsupported(format!(
+                    "relocated PIE window {:#x}..{:#x} exceeds reserved arena {:#x}..{:#x}",
+                    new_window.lo,
+                    new_window.hi,
+                    arena.base(),
+                    arena.base() + arena.size()
+                )));
+            }
+            layout = new_layout;
+            window = new_window;
+            (arena, relocated)
+        }
+    };
     let mut memory = Memory::with_arena(arena);
-    let image = apply(bytes, plan, &mut memory)?;
+    let image = apply(bytes, final_plan, &mut memory)?;
     Ok(NativeProgram {
         memory,
         image,

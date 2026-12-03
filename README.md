@@ -76,7 +76,7 @@ The job fails if the engines disagree, a run does not finish, or Tier-4 falls ba
 ## What works today
 
 - **Runs:** static, PIE, and dynamically linked musl Linux ARM64 ELFs (`run-elf`, with `--root` for dynamic programs).
-- **Engines:** Interpreter, Tier-3 (a decoded-instruction block cache; the name is historical), and Tier-4 (Cranelift JIT, `--features native-jit`). `run-elf --cpu=native` (build with `--features nce`, AArch64 Linux host only) runs a static ELF on the host CPU, including synchronous `SIGILL`, `SIGBUS`, and guarded `SIGSEGV` fault delivery to guest handlers ([limits](docs/LIMITS.md#native-execution---cpunative)).
+- **Engines:** Interpreter, Tier-3 (a decoded-instruction block cache; the name is historical), and Tier-4 (Cranelift JIT, `--features native-jit`). `run-elf --cpu=native` (`--features nce`, AArch64 Linux and macOS `-static-pie`) runs on the host CPU with synchronous `SIGILL`/`SIGBUS`/guarded `SIGSEGV` delivery ([limits](docs/LIMITS.md#native-execution---cpunative)).
 - **Checked workloads:** real C libraries and VMs (Lua, SQLite, libpng, LZ4, and others) plus paper-check programs. Counts and references live in the [evidence table](docs/DETAILS.md#where-each-headline-number-comes-from). Caveats live in [LIMITS](docs/LIMITS.md).
 - **Not yet:** SVE, SME or MTE; true parallel threads; arbitrary Linux applications; automatic root-cause finding. No outside reproduction is recorded yet ([how to rerun a result](docs/REPRODUCE.md)).
 

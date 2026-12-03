@@ -3286,9 +3286,13 @@ fn mremap_moves_a_brk_page_without_underflowing_the_budget() {
     assert!(extra > 0);
 }
 
-/// A native request that cannot run here (no `nce` feature, or not an AArch64 Linux host) fails and says why.
+/// A native request that cannot run here (no `nce` feature, or not an AArch64 Linux/macOS host) fails and says why.
 /// It never runs on another engine.
-#[cfg(not(all(feature = "nce", target_arch = "aarch64", target_os = "linux")))]
+#[cfg(not(all(
+    feature = "nce",
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "macos")
+)))]
 #[test]
 fn a_native_request_that_cannot_run_here_is_refused_not_run_elsewhere() {
     let (r, out) = go(HELLO, &["hello"], CpuTier::Native);
@@ -3298,7 +3302,7 @@ fn a_native_request_that_cannot_run_here_is_refused_not_run_elsewhere() {
         panic!("a refused native run must fail: {:?}", r.stop)
     };
     let expected = if cfg!(feature = "nce") {
-        "runs only on AArch64 Linux hosts"
+        "runs only on AArch64 Linux and macOS hosts"
     } else {
         "needs a build with --features nce"
     };

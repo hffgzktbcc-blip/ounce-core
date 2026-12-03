@@ -75,7 +75,11 @@ fn native_with_an_option_it_does_not_support_is_a_usage_error_naming_the_option(
 
 /// Without the `nce` feature, or off AArch64 Linux, a native request stops with exit 72. It does not run on the
 /// interpreter: stdout stays empty and the report says tier `nce`, `loader_error`, no fallback.
-#[cfg(not(all(feature = "nce", target_arch = "aarch64", target_os = "linux")))]
+#[cfg(not(all(
+    feature = "nce",
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "macos")
+)))]
 #[test]
 fn native_that_cannot_run_here_exits_72_and_never_runs_another_engine() {
     let hello = bin("hello");
@@ -88,7 +92,7 @@ fn native_that_cannot_run_here_exits_72_and_never_runs_another_engine() {
         assert_eq!(out.status.code(), Some(72), "{err}");
         assert!(out.stdout.is_empty(), "the guest must not have run");
         let expected = if cfg!(feature = "nce") {
-            "--cpu=native runs only on AArch64 Linux hosts (this host: "
+            "--cpu=native runs only on AArch64 Linux and macOS hosts (this host: "
         } else {
             "--cpu=native needs a build with --features nce"
         };
@@ -104,6 +108,14 @@ fn native_that_cannot_run_here_exits_72_and_never_runs_another_engine() {
 
 /// `read(0, sp, 4)` then `write(1, sp, n)` then `exit(5)`, as one executable segment.
 fn echo_stdin_elf() -> Vec<u8> {
+    echo_stdin_elf_with_type(2, 0x40_0000)
+}
+
+fn pie_echo_stdin_elf() -> Vec<u8> {
+    echo_stdin_elf_with_type(3, 0)
+}
+
+fn echo_stdin_elf_with_type(e_type: u16, base: u64) -> Vec<u8> {
     let code: [u32; 14] = [
         0xD10043FF, // sub sp, sp, #16
         0xD2800000, // mov x0, #0
@@ -124,10 +136,10 @@ fn echo_stdin_elf() -> Vec<u8> {
     let total = (0x78 + text.len()) as u64;
     let mut b = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0];
     b.extend_from_slice(&[0u8; 8]);
-    b.extend_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+    b.extend_from_slice(&e_type.to_le_bytes());
     b.extend_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
     b.extend_from_slice(&1u32.to_le_bytes());
-    b.extend_from_slice(&0x40_0078u64.to_le_bytes()); // entry
+    b.extend_from_slice(&(base + 0x78).to_le_bytes()); // entry
     b.extend_from_slice(&64u64.to_le_bytes()); // phoff
     b.extend_from_slice(&0u64.to_le_bytes()); // shoff
     b.extend_from_slice(&0u32.to_le_bytes()); // flags
@@ -136,7 +148,7 @@ fn echo_stdin_elf() -> Vec<u8> {
     }
     b.extend_from_slice(&1u32.to_le_bytes()); // PT_LOAD
     b.extend_from_slice(&5u32.to_le_bytes()); // R+X
-    for v in [0u64, 0x40_0000, 0x40_0000, total, total, 0x1000] {
+    for v in [0u64, base, base, total, total, 0x1000] {
         b.extend_from_slice(&v.to_le_bytes()); // offset, vaddr, paddr, filesz, memsz, align
     }
     b.extend_from_slice(&text);
@@ -214,5 +226,47 @@ mod on_the_host_cpu {
         std::fs::remove_file(&elf).unwrap();
         assert_eq!(out.stdout, b"ping");
         assert_eq!(out.status.code(), Some(5));
+    }
+}
+
+#[cfg(all(
+    feature = "nce",
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "macos")
+))]
+mod on_the_host_cpu_pie {
+    use super::*;
+
+    #[test]
+    fn pie_stdin_reaches_the_guest() {
+        let elf = tmp("echo_pie_native.elf");
+        std::fs::write(&elf, pie_echo_stdin_elf()).unwrap();
+        let (n, nj) = run_with(&[elf.to_str().unwrap(), "--cpu=native", "--stdin"], &[], b"ping!");
+        let (i, ij) = run_with(&[elf.to_str().unwrap(), "--cpu=interpreter", "--stdin"], &[], b"ping!");
+        std::fs::remove_file(&elf).unwrap();
+        let nj = nj.expect("native report");
+        let ij = ij.expect("interpreter report");
+        assert_eq!(n.stdout, i.stdout);
+        assert_eq!(n.stdout, b"ping");
+        assert_eq!(n.status.code(), i.status.code());
+        assert_eq!(n.status.code(), Some(5));
+        assert_eq!(nj["tier"], "nce");
+        assert_eq!(nj["stop_kind"], ij["stop_kind"]);
+        assert_eq!(nj["insns_counted"], false);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn low_address_exec_refused_with_pagezero_hint_on_macos() {
+        let hello = bin("hello");
+        let (out, json) = run_with(&[hello.as_str(), "--cpu=native"], &[], b"");
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(72), "{err}");
+        assert!(out.stdout.is_empty(), "nothing ran");
+        assert!(err.contains("__PAGEZERO") && err.contains("-static-pie"), "{err}");
+        let json = json.expect("report written");
+        assert_eq!(json["tier"], "nce");
+        assert_eq!(json["stop_kind"], "loader_error");
+        assert_eq!(json["silent_fallback"], false);
     }
 }

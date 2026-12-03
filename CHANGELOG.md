@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Added: `run-elf --cpu=native` (`--features nce`) now supports AArch64 macOS hosts for static-PIE (`ET_DYN`, `-static-pie`) and high-address (`>= 0x100000000`) AArch64 Linux ELFs, translating macOS `SIGBUS` (10) to guest `SIGBUS` (7) and refusing low-address non-PIE `ET_EXEC` binaries with a `__PAGEZERO` / `-static-pie` hint.
+
 - Added: PR 1 for [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648) — fixed 128-bit VL unpredicated SVE auto-vectorisation subset (`RDVL`, `CNTB`/`CNTH`/`CNTW`/`CNTD`, `LDR`/`STR Zt`, unpredicated `ADD`/`SUB`, and unpredicated `FADD`/`FSUB`/`FMUL` via `softfp`) on the interpreter, Tier-3, and Tier-4 (via Tier-3 fallback). Predicated SVE, SVE2, SME, and MTE remain unimplemented, and `AT_HWCAP` does not advertise SVE yet.
 
 - Verify: a `robertson` harness joins the Linux ARM64 ELF matrix (53 harnesses). It integrates Robertson's stiff chemical-kinetics ODE with an L-stable TR-BDF2 scheme, calls no libm function, and prints the solution at 13 checkpoints as IEEE-754 hex bit patterns plus a FNV-1a hash; it is built with `-ffp-contract=off` and compared with the native host build. Dispatch it with `differential.yml` `target=robertson`. No AArch64 result is recorded yet. On the `ubuntu-24.04-arm` runner (ounce-core runs 46933615258 and 46933616729, 2 Dec 2026, one run each) the interpreter, Tier-3, Tier-4 and the native engine each printed exactly the host build's output, and so did `qemu-aarch64`; that is one program and one runner.
