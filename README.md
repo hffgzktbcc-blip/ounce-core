@@ -41,32 +41,16 @@ It has caught real bugs that way. In one recorded case, Lua's `math.sin(1)` retu
 
 ```bash
 # Install from crates.io (or prebuilt binary via cargo-binstall):
-cargo install ounce-core
-# or: cargo binstall ounce-core
+cargo install ounce-core            # or: cargo binstall ounce-core
 
 # Linux container (x86_64 and arm64) with the bundled hello program:
-git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core.git
-cd ounce-core
+git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core.git && cd ounce-core
 docker run --rm -v "$PWD":/work -w /work \
   ghcr.io/hffgzktbcc-blip/ounce-core:latest \
   run-elf tests/linux-elf/bin/hello.elf
 ```
 
-### Verify your download
-
-Every tagged release publishes `.sha256` files, a combined `SHA256SUMS` file, SPDX 2.3 SBOMs (`ounce-core-<target>.spdx.json`), and GitHub build-provenance attestations:
-
-```bash
-# 1. Check SHA-256 (macOS / Linux / Windows PowerShell):
-shasum -a 256 -c ounce-core-macos-arm64.tar.gz.sha256
-sha256sum -c ounce-core-linux-arm64.tar.gz.sha256
-# Windows: (Get-FileHash -Algorithm SHA256 ounce-core-windows-x86_64.zip).Hash.ToLower()
-
-# 2. Verify cryptographic GitHub build provenance:
-gh attestation verify ounce-core-linux-arm64.tar.gz --repo hffgzktbcc-blip/ounce-core
-```
-
-See the [Quick Start](docs/QUICKSTART.md) for `SHA256SUMS`, SBOM details, and `cargo test` runner setup.
+**Verify your download:** every release ships `.sha256` files, `SHA256SUMS`, SPDX 2.3 SBOMs (`ounce-core-<target>.spdx.json`), and GitHub build provenance attestations (`shasum -a 256 -c` / `sha256sum -c` / `Get-FileHash`, plus `gh attestation verify ounce-core-<platform>.tar.gz --repo hffgzktbcc-blip/ounce-core`; [details](docs/QUICKSTART.md#verify-your-download)).
 
 Or, from a checkout with Rust 1.89 or newer:
 
