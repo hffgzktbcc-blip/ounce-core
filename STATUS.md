@@ -1,6 +1,6 @@
 # Status (live)
 
-Last updated: 2 Dec 2026, 23:00 SAST (Africa/Johannesburg).
+Last updated: 3 Dec 2026, 08:00 SAST (Africa/Johannesburg).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Shipped work is recorded by merged PRs, the [CHANGELOG](CHANGELOG.md) and releases; run `scripts/done.sh <keyword>` before starting anything so you do not redo it. Agents work through **Next up** with the operating loop in [AGENTS.md](AGENTS.md).
 
@@ -8,11 +8,10 @@ This is the live list of in-flight work and decisions waiting on the owner. Work
 
 Take the top unclaimed item. Put your agent name and the time after it when you start. Remove it when its PR merges. Items marked **owner** wait for the owner, so skip them.
 
-1. `ounce-nce` follow-up (PR 3): deliver `SIGSEGV` faults to guest handlers under `run-elf --cpu=native`, guarded so faults inside patch stubs and guard pages remain errors (`SIGILL` and `SIGBUS` are delivered natively; `Mmu::fault_snapshot()` still returns `None` for arena memory). Raised signals (`tgkill`) with a guest handler are unimplemented on both engines. Needs an AArch64 Linux host to test; nobody has claimed it.
-2. Cleanup sweep, continuing: stale code, dead docs, flaky tests, in small PRs. Known: some older CHANGELOG bullets say "M3" where the reference is the Apple silicon reference Mac; `docs/verify/linux-elf/PROGRAMS.md` still says 18 programs; that is good-first issue [#689](https://github.com/hffgzktbcc-blip/ounce-core/issues/689), left for outside contributors.
-3. Optional: run the TinyCC, RSBench and XSBench `differential.yml` targets on the v0.13.0 tag commit `1d8c6db` so the v0.13.0 paper can cite them.
-4. SVE and SVE2 support ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)). It is recorded as a limit in LIMITS.md today.
-5. Later: `MADV_DONTNEED` zero-fill. On Linux, private anonymous pages read back as zeros after `MADV_DONTNEED`, but `run-elf` keeps their contents (the documented limit from #660/#672). Model it once mappings record whether they are anonymous or file-backed.
+1. Cleanup sweep, continuing: stale code, dead docs, flaky tests, in small PRs. Known: some older CHANGELOG bullets say "M3" where the reference is the Apple silicon reference Mac; `docs/verify/linux-elf/PROGRAMS.md` still says 18 programs; that is good-first issue [#689](https://github.com/hffgzktbcc-blip/ounce-core/issues/689), left for outside contributors.
+2. Optional: run the TinyCC, RSBench and XSBench `differential.yml` targets on the v0.13.0 tag commit `1d8c6db` so the v0.13.0 paper can cite them.
+3. SVE and SVE2 support ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)). It is recorded as a limit in LIMITS.md today.
+4. Later: `MADV_DONTNEED` zero-fill. On Linux, private anonymous pages read back as zeros after `MADV_DONTNEED`, but `run-elf` keeps their contents (the documented limit from #660/#672). Model it once mappings record whether they are anonymous or file-backed.
 
 ## In flight
 
