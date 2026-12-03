@@ -38,7 +38,10 @@ fn sign_extend(val: u32, bits: u32) -> i32 {
 pub fn decode(raw: u32) -> Option<SveOp> {
     if (raw & 0xFFFF_F800) == 0x04BF_5000 {
         let imm6 = sign_extend((raw >> 5) & 0x3F, 6) as i8;
-        return Some(SveOp::Rdvl { rd: (raw & 31) as u8, imm6 });
+        return Some(SveOp::Rdvl {
+            rd: (raw & 31) as u8,
+            imm6,
+        });
     }
     if (raw & 0xFF30_FC00) == 0x0420_E000 {
         return Some(SveOp::Cnt {
@@ -97,7 +100,11 @@ pub fn decode_pred_count(pattern: u8, elements: u64) -> u64 {
             if elements >= k { k } else { 0 }
         }
         9 => {
-            if elements >= 16 { 16 } else { 0 }
+            if elements >= 16 {
+                16
+            } else {
+                0
+            }
         }
         10..=13 => 0, // VL32..VL256 exceed 128-bit VL
         29 => elements - (elements % 4),
@@ -154,7 +161,12 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 cpu.regs.write_x(rd, (i64::from(imm6) * VL_BYTES as i64) as u64);
             }
         }
-        SveOp::Cnt { rd, esize, pattern, mul } => {
+        SveOp::Cnt {
+            rd,
+            esize,
+            pattern,
+            mul,
+        } => {
             if rd != 31 {
                 let elements = VL_BYTES >> esize;
                 let count = decode_pred_count(pattern, elements) * u64::from(mul);
@@ -162,13 +174,19 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             }
         }
         SveOp::LdrZ { zt, rn, simm9 } => {
-            let addr = cpu.regs.read_x_or_sp(rn).wrapping_add((i64::from(simm9) * VL_BYTES as i64) as u64);
+            let addr = cpu
+                .regs
+                .read_x_or_sp(rn)
+                .wrapping_add((i64::from(simm9) * VL_BYTES as i64) as u64);
             let lo = u128::from(mem.read_u64(addr)?);
             let hi = u128::from(mem.read_u64(addr.wrapping_add(8))?);
             cpu.regs.write_q(zt, lo | (hi << 64));
         }
         SveOp::StrZ { zt, rn, simm9 } => {
-            let addr = cpu.regs.read_x_or_sp(rn).wrapping_add((i64::from(simm9) * VL_BYTES as i64) as u64);
+            let addr = cpu
+                .regs
+                .read_x_or_sp(rn)
+                .wrapping_add((i64::from(simm9) * VL_BYTES as i64) as u64);
             let q = cpu.regs.read_q(zt);
             mem.write_u64(addr, q as u64)?;
             mem.write_u64(addr.wrapping_add(8), (q >> 64) as u64)?;

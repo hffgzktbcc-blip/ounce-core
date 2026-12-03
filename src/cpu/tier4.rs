@@ -1111,7 +1111,7 @@ impl Lowerer {
             // FEAT_SHA3, the other crypto forms, FEAT_SM3, and SVE use the decoded Tier-3 implementation on every
             // host. Returning before emitting IR preserves all source registers when Vd/Zd aliases a source.
             Instruction::Sha3 { .. } | Instruction::Crypto { .. } | Instruction::Sm3 { .. } | Instruction::Sve(_) => {
-                return Err(())
+                return Err(());
             }
 
             // System registers, exclusives, and untranslated encodings stay on Tier-3.

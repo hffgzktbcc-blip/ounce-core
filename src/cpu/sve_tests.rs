@@ -58,23 +58,46 @@ fn sve_decode_and_unimplemented_neighbours() {
     );
     assert_eq!(
         decoder::decode(0x0460_E3EA),
-        Instruction::Sve(SveOp::Cnt { rd: 10, esize: 1, pattern: 31, mul: 1 })
+        Instruction::Sve(SveOp::Cnt {
+            rd: 10,
+            esize: 1,
+            pattern: 31,
+            mul: 1
+        })
     );
     assert_eq!(
         decoder::decode(0x8580_4582),
-        Instruction::Sve(SveOp::LdrZ { zt: 2, rn: 12, simm9: 1 })
+        Instruction::Sve(SveOp::LdrZ {
+            zt: 2,
+            rn: 12,
+            simm9: 1
+        })
     );
     assert_eq!(
         decoder::decode(0xE580_41A0),
-        Instruction::Sve(SveOp::StrZ { zt: 0, rn: 13, simm9: 0 })
+        Instruction::Sve(SveOp::StrZ {
+            zt: 0,
+            rn: 13,
+            simm9: 0
+        })
     );
     assert_eq!(
         decoder::decode(0x04A0_0020),
-        Instruction::Sve(SveOp::Add { zd: 0, zn: 1, zm: 0, esize: 2 })
+        Instruction::Sve(SveOp::Add {
+            zd: 0,
+            zn: 1,
+            zm: 0,
+            esize: 2
+        })
     );
     assert_eq!(
         decoder::decode(0x6581_0000),
-        Instruction::Sve(SveOp::Fadd { zd: 0, zn: 0, zm: 1, esize: 2 })
+        Instruction::Sve(SveOp::Fadd {
+            zd: 0,
+            zn: 0,
+            zm: 1,
+            esize: 2
+        })
     );
 
     // Neighbouring unimplemented SVE/SME encodings must remain Unimplemented.
@@ -198,10 +221,8 @@ fn sve_fp_fadd_fsub_fmul_all_tiers() {
         assert_eq!(cpu.regs.v[4], want_fmul_s, "fmul.s tier {tier}");
         // Verify fadd.d on exact f64 lane values and fmul.h on exact f16 lane values.
         let (cpu_dh, _) = run_program(tier, &[0x65C1_0005, 0x6541_0806, 0xD400_0001], |cpu, _| {
-            cpu.regs.v[0] = u128::from(1.5f64.to_bits())
-                | (u128::from((-2.25f64).to_bits()) << 64);
-            cpu.regs.v[1] = u128::from(2.5f64.to_bits())
-                | (u128::from(4.75f64.to_bits()) << 64);
+            cpu.regs.v[0] = u128::from(1.5f64.to_bits()) | (u128::from((-2.25f64).to_bits()) << 64);
+            cpu.regs.v[1] = u128::from(2.5f64.to_bits()) | (u128::from(4.75f64.to_bits()) << 64);
         });
         assert_eq!(
             cpu_dh.regs.v[5],
@@ -215,8 +236,7 @@ fn sve_fp_fadd_fsub_fmul_all_tiers() {
         });
         // 1.0 * 3.0 = 3.0 (0x4200) in lane 0; 1.5 * 2.0 = 3.0 (0x4200) in lane 7
         assert_eq!(
-            cpu_h.regs.v[6],
-            0x4200_0000_0000_0000_0000_0000_0000_4200,
+            cpu_h.regs.v[6], 0x4200_0000_0000_0000_0000_0000_0000_4200,
             "fmul.h tier {tier}"
         );
     }
