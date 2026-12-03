@@ -2788,29 +2788,95 @@ fn short_real_nanosleep_waits_and_counts_toward_the_limit() {
 }
 
 #[test]
-fn madvise_is_a_documented_noop() {
-    use super::syscalls::{EINVAL, Outcome, Process};
+fn madvise_dontneed_zeroes_private_anonymous_pages_and_preserves_other_mappings() {
+    use super::syscalls::{EINVAL, Outcome, Process, SYS_BRK, SYS_CLOSE, SYS_MADVISE, SYS_MMAP, SYS_OPENAT, SYS_WRITE};
     use crate::mmu::{Memory, Permission};
-    // syscall 233 is madvise on AArch64; the literal keeps this test compiling on a base without SYS_MADVISE
-    const SYS_MADVISE: u64 = 233;
+    const AT_FDCWD: u64 = -100i64 as u64;
     const MADV_DONTNEED: u64 = 4;
-    let mut proc = Process::new_deterministic(0x1000);
+    const PROT_RW: u64 = 3;
+    const MAP_PRIVATE_ANON: u64 = 0x22;
+    const MAP_PRIVATE_FILE: u64 = 0x02;
+    let mut proc = Process::new_deterministic(0x10_0000);
     let mut mem = Memory::new();
-    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
-    mem.write_u64(0x1000, 0xDEAD_BEEF).unwrap();
+    mem.map_range(0x1_0000, 0x1000, Permission::READ_WRITE);
     let mut out = Capture::default();
-    // "don't need these pages" is accepted and ignored: the call returns 0 and the contents survive
+
+    // 1. MAP_PRIVATE | MAP_ANONYMOUS: non-DONTNEED advice leaves bytes intact; MADV_DONTNEED zeroes them.
+    let Outcome::Return(anon_addr) = proc.dispatch(
+        SYS_MMAP,
+        [0, 0x2000, PROT_RW, MAP_PRIVATE_ANON, u64::MAX, 0],
+        &mut mem,
+        &mut out,
+    ) else {
+        panic!("anon mmap failed");
+    };
+    let anon = anon_addr as u64;
+    mem.write_u64(anon, 0xDEAD_BEEF).unwrap();
+    mem.write_u64(anon + 0x1000, 0xCAFE_BABE).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_MADVISE, [anon, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u64(anon).unwrap(), 0xDEAD_BEEF);
+    assert_eq!(
+        proc.dispatch(SYS_MADVISE, [anon, 0x1000, MADV_DONTNEED, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u64(anon).unwrap(), 0);
+    assert_eq!(mem.read_u64(anon + 0x1000).unwrap(), 0xCAFE_BABE);
+
+    // 2. brk heap page: MADV_DONTNEED zeroes it.
+    assert_eq!(
+        proc.dispatch(SYS_BRK, [0x10_1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0x10_1000)
+    );
+    mem.write_u64(0x10_0000, 0x1122_3344_5566_7788).unwrap();
     assert_eq!(
         proc.dispatch(
             SYS_MADVISE,
-            [0x1000, 0x1000, MADV_DONTNEED, 0, 0, 0],
+            [0x10_0000, 0x1000, MADV_DONTNEED, 0, 0, 0],
             &mut mem,
             &mut out
         ),
         Outcome::Return(0)
     );
-    assert_eq!(mem.read_u64(0x1000).unwrap(), 0xDEAD_BEEF);
-    // an unaligned address, or a length that overflows the address, is EINVAL
+    assert_eq!(mem.read_u64(0x10_0000).unwrap(), 0);
+
+    // 3. File-backed mmap: MADV_DONTNEED preserves its contents.
+    mem.write_bytes(0x1_0000, b"/tmp/madv.bin\0").unwrap();
+    let Outcome::Return(fd) = proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1_0000, 0o102, 0o644, 0, 0], &mut mem, &mut out)
+    else {
+        panic!("openat failed");
+    };
+    mem.write_u64(0x1_0100, 0xA1B2_C3D4_E5F6_0718).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_WRITE, [fd as u64, 0x1_0100, 8, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(8)
+    );
+    let Outcome::Return(file_addr) = proc.dispatch(
+        SYS_MMAP,
+        [0, 0x1000, PROT_RW, MAP_PRIVATE_FILE, fd as u64, 0],
+        &mut mem,
+        &mut out,
+    ) else {
+        panic!("file mmap failed");
+    };
+    assert_eq!(
+        proc.dispatch(
+            SYS_MADVISE,
+            [file_addr as u64, 0x1000, MADV_DONTNEED, 0, 0, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u64(file_addr as u64).unwrap(), 0xA1B2_C3D4_E5F6_0718);
+    assert_eq!(
+        proc.dispatch(SYS_CLOSE, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    // 4. Unaligned address or overflowing length returns EINVAL.
     assert_eq!(
         proc.dispatch(SYS_MADVISE, [0x1001, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EINVAL)

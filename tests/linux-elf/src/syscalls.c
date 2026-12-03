@@ -291,7 +291,7 @@ static void memory_checks(void) {
     check("mremap moved", ((u8 *)grown)[4096] == 0x11);
     check_eq("mremap EINVAL", sys6(SYS_mremap, (u64)grown, 8192, 16384, 2, 0, 0), -EINVAL);
     check_eq("madvise", sys6(SYS_madvise, (u64)grown, 4096, MADV_DONTNEED, 0, 0, 0), 0);
-    check("madvise keeps", ((u8 *)grown)[0] == 0x5a);
+    check("madvise zeroes", ((u8 *)grown)[0] == 0 && ((u8 *)grown)[4096] == 0x11);
     check_eq("madvise EINVAL", sys6(SYS_madvise, (u64)grown + 1, 4096, 0, 0, 0, 0), -EINVAL);
 }
 
