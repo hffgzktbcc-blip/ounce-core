@@ -205,6 +205,7 @@ fn desc_mut<'a>(
 
 const MREMAP_MAYMOVE: u64 = 1;
 const MAP_SHARED: u64 = 1;
+const MADV_DONTNEED: u64 = 4;
 const MAP_PRIVATE: u64 = 2;
 const MAP_SHARED_VALIDATE: u64 = 3;
 const MAP_TYPE: u64 = 0xf;
@@ -246,6 +247,13 @@ pub enum Outcome {
 /// sleep that would pass it stops the run before sleeping, so a stray `sleep(UINT_MAX)` cannot hang CI.
 pub const MAX_REAL_SLEEP_NS: u128 = 3_600 * 1_000_000_000;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Mapping {
+    start: u64,
+    end: u64,
+    private_anon: bool,
+}
+
 pub struct Process {
     pub brk_start: u64,
     pub brk_cur: u64,
@@ -253,7 +261,7 @@ pub struct Process {
     mmap_next: u64,
     mmap_total: u64,
     /// Virtual mappings (anonymous and file-backed), including unbacked PROT_NONE reservations.
-    mappings: Vec<(u64, u64)>,
+    mappings: Vec<Mapping>,
     pub(super) signal_mask: u64,
     /// Signals raised with `tgkill` while blocked, waiting for `rt_sigprocmask` to unblock them (bit `n - 1`).
     pub(super) signal_pending: u64,
@@ -1079,12 +1087,8 @@ impl Process {
             // sendfile(2) is not offered; EINVAL is what Linux returns for descriptors it cannot splice, and callers
             // such as busybox then copy with read/write
             71 => -EINVAL,
-            // madvise(2) is accepted and ignored: no advice (MADV_DONTNEED included) discards or changes pages. Only
-            // the arguments Linux rejects outright are EINVAL: an unaligned address or a length that overflows it.
-            SYS_MADVISE => {
-                let end_ok = a[1].checked_add(0xfff).and_then(|len| a[0].checked_add(len)).is_some();
-                if a[0] & 0xfff != 0 || !end_ok { -EINVAL } else { 0 }
-            }
+            // madvise(2): MADV_DONTNEED zeroes private anonymous pages; other advice values are no-ops.
+            SYS_MADVISE => self.sys_madvise(a[0], a[1], a[2], mmu),
             SYS_GETGID | SYS_GETEGID => GID as i64,
             278 => self.sys_getrandom(a[0], a[1], a[2], mmu),
             // prlimit64(pid, resource, new_limit, old_limit): a read of the caps already enforced. A new
@@ -2062,15 +2066,23 @@ impl Process {
 
     fn forget_mapping(&mut self, start: u64, end: u64) {
         let mut ranges = Vec::new();
-        for &(s, e) in &self.mappings {
-            if e <= start || s >= end {
-                ranges.push((s, e));
+        for &m in &self.mappings {
+            if m.end <= start || m.start >= end {
+                ranges.push(m);
             } else {
-                if s < start {
-                    ranges.push((s, start));
+                if m.start < start {
+                    ranges.push(Mapping {
+                        start: m.start,
+                        end: start,
+                        private_anon: m.private_anon,
+                    });
                 }
-                if e > end {
-                    ranges.push((end, e));
+                if m.end > end {
+                    ranges.push(Mapping {
+                        start: end,
+                        end: m.end,
+                        private_anon: m.private_anon,
+                    });
                 }
             }
         }
@@ -2078,7 +2090,7 @@ impl Process {
     }
 
     pub(super) fn covered(&self, start: u64, end: u64, mmu: &Memory) -> bool {
-        let mut ranges = self.mappings.clone();
+        let mut ranges: Vec<(u64, u64)> = self.mappings.iter().map(|m| (m.start, m.end)).collect();
         ranges.extend(mmu.regions().into_iter().map(|(s, e, _)| (s, e)));
         ranges.sort_unstable();
         let mut next = start;
@@ -2097,9 +2109,9 @@ impl Process {
     fn accounted_bytes(&self, mmu: &Memory, start: u64, len: u64) -> u64 {
         self.mappings
             .iter()
-            .map(|&(s, e)| {
-                let lo = s.max(start);
-                let hi = e.min(start + len);
+            .map(|m| {
+                let lo = m.start.max(start);
+                let hi = m.end.min(start + len);
                 if hi > lo {
                     Self::mapped_pages(mmu, lo, hi - lo) * PAGE
                 } else {
@@ -2162,8 +2174,8 @@ impl Process {
                 let overlap = self
                     .mappings
                     .iter()
-                    .filter(|&&(s, e)| s < end && e > b)
-                    .map(|&(_, e)| e)
+                    .filter(|m| m.start < end && m.end > b)
+                    .map(|m| m.end)
                     .max();
                 match overlap {
                     Some(e) => b = e,
@@ -2182,7 +2194,11 @@ impl Process {
         }
         mmu.unmap_range(base, len as usize);
         self.forget_mapping(base, base + len);
-        self.mappings.push((base, base + len));
+        self.mappings.push(Mapping {
+            start: base,
+            end: base + len,
+            private_anon: file_map.is_none() && flags & MAP_SHARED == 0,
+        });
         if let Some((ino, start, end, false)) = file_map {
             let bytes = match self.inodes.get(&ino).map(|inode| &inode.kind) {
                 Some(InodeKind::Regular(data) | InodeKind::HostFile(data)) => &data[start..end],
@@ -2346,7 +2362,11 @@ impl Process {
             return -EFAULT;
         }
         self.forget_mapping(old, old + old_len);
-        self.mappings.push((base, base + new_len));
+        self.mappings.push(Mapping {
+            start: base,
+            end: base + new_len,
+            private_anon: true,
+        });
         self.mmap_next = base + new_len;
         mmu.map_range(
             base,
@@ -2375,8 +2395,8 @@ impl Process {
             let reserved = self
                 .mappings
                 .iter()
-                .filter(|&&(s, e)| s < end && e > base)
-                .map(|&(_, e)| e)
+                .filter(|m| m.start < end && m.end > base)
+                .map(|m| m.end)
                 .max();
             let source = (old < end && old_end > base).then_some(old_end);
             match reserved.into_iter().chain(source).max() {
@@ -2385,6 +2405,57 @@ impl Process {
                 None => return Some(base),
             }
         }
+    }
+
+    /// `madvise(addr, len, advice)`: `MADV_DONTNEED` zeroes private anonymous pages (`MAP_PRIVATE |
+    /// MAP_ANONYMOUS` and the `brk` heap); file-backed/shared mappings and other advice values are left intact.
+    fn sys_madvise(&mut self, addr: u64, len: u64, advice: u64, mmu: &mut Memory) -> i64 {
+        if !addr.is_multiple_of(PAGE) || len > u64::MAX - (PAGE - 1) {
+            return -EINVAL;
+        }
+        let aligned = align_up(len);
+        let Some(end) = addr.checked_add(aligned) else {
+            return -EINVAL;
+        };
+        if advice != MADV_DONTNEED || aligned == 0 {
+            return 0;
+        }
+        let mut ranges: Vec<(u64, u64)> = self
+            .mappings
+            .iter()
+            .filter(|m| m.private_anon && m.start < end && m.end > addr)
+            .map(|m| (m.start.max(addr), m.end.min(end)))
+            .collect();
+        if self.brk_mapped_end > self.brk_start && self.brk_start < end && self.brk_mapped_end > addr {
+            ranges.push((self.brk_start.max(addr), self.brk_mapped_end.min(end)));
+        }
+        if ranges.is_empty() {
+            return 0;
+        }
+        let regions = mmu.regions();
+        let zero = [0u8; PAGE as usize];
+        for (lo, hi) in ranges {
+            for &(rs, re, perm) in &regions {
+                let ms = lo.max(rs);
+                let me = hi.min(re);
+                if ms >= me {
+                    continue;
+                }
+                if !perm.write {
+                    mmu.protect_range(ms, (me - ms) as usize, Permission::READ_WRITE);
+                }
+                let mut cur = ms;
+                while cur < me {
+                    let chunk = (me - cur).min(PAGE) as usize;
+                    let _ = mmu.write_bytes(cur, &zero[..chunk]);
+                    cur += chunk as u64;
+                }
+                if !perm.write {
+                    mmu.protect_range(ms, (me - ms) as usize, perm);
+                }
+            }
+        }
+        0
     }
 
     /// The current time of clock `clk` (`CLOCK_REALTIME` 0, `MONOTONIC` 1, the CPU-time clocks 2 and 3,
