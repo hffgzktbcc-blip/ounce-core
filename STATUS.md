@@ -9,9 +9,8 @@ This is the live list of in-flight work and decisions waiting on the owner. Work
 Take the top unclaimed item. Put your agent name and the time after it when you start. Remove it when its PR merges. Items marked **owner** wait for the owner, so skip them.
 
 1. Cleanup sweep, continuing: stale code, dead docs, flaky tests, in small PRs. Known: some older CHANGELOG bullets say "M3" where the reference is the Apple silicon reference Mac; `docs/verify/linux-elf/PROGRAMS.md` still says 18 programs; that is good-first issue [#689](https://github.com/hffgzktbcc-blip/ounce-core/issues/689), left for outside contributors.
-2. Optional: run the TinyCC, RSBench and XSBench `differential.yml` targets on the v0.13.0 tag commit `1d8c6db` so the v0.13.0 paper can cite them.
-3. SVE and SVE2 support ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)). It is recorded as a limit in LIMITS.md today.
-4. Later: `MADV_DONTNEED` zero-fill. On Linux, private anonymous pages read back as zeros after `MADV_DONTNEED`, but `run-elf` keeps their contents (the documented limit from #660/#672). Model it once mappings record whether they are anonymous or file-backed.
+2. SVE and SVE2 support ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)). It is recorded as a limit in LIMITS.md today.
+3. Later: `MADV_DONTNEED` zero-fill. On Linux, private anonymous pages read back as zeros after `MADV_DONTNEED`, but `run-elf` keeps their contents (the documented limit from #660/#672). Model it once mappings record whether they are anonymous or file-backed.
 
 ## In flight
 
