@@ -111,6 +111,11 @@ fn echo_stdin_elf() -> Vec<u8> {
     echo_stdin_elf_with_type(2, 0x40_0000)
 }
 
+#[cfg(all(
+    feature = "nce",
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "macos")
+))]
 fn pie_echo_stdin_elf() -> Vec<u8> {
     echo_stdin_elf_with_type(3, 0)
 }
