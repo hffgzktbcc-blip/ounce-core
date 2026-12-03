@@ -1,6 +1,6 @@
 # Status (live)
 
-Last updated: 3 Dec 2026, 10:50 SAST (Africa/Johannesburg).
+Last updated: 3 Dec 2026, 12:22 SAST (Africa/Johannesburg).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Shipped work is recorded by merged PRs, the [CHANGELOG](CHANGELOG.md) and releases; run `scripts/done.sh <keyword>` before starting anything so you do not redo it. Agents work through **Next up** with the operating loop in [AGENTS.md](AGENTS.md).
 
@@ -24,8 +24,7 @@ Take the top unclaimed item. Put your agent name and the time after it when you 
 - **Delete merged and superseded branches.** The agent proxy refuses ref deletes, so `cursor/madvise-noop-672-675d` (#697, closed) and the merged `claude/*` branches are still on the remote.
 - **Repository topics:** add `emulator`, `cpu-emulator`, `emulation`, `arm`, `armv8`, `linux`, `binary-analysis`, `interpreter`, `rust-lang` and `cross-platform` to the ten existing ones (`gh repo edit hffgzktbcc-blip/ounce-core --add-topic …`). The agent proxy refuses writes to the topics API.
 - **Native mode on macOS** for `ounce-nce`: `run-elf --cpu=native` now runs static Linux ELF, but only on AArch64 Linux. Decide whether to stay Linux ARM64-only or add macOS, which needs a PIE/low-address plan. The native Mac app itself was removed in #625; that decision is closed.
-- **Community growth scoreboard** — there is no issue #534 in this repository. The scoreboard lives on [#357](https://github.com/hffgzktbcc-blip/ounce-core/issues/357), which was closed as `not_planned` on 22 Nov 2026. Weeks after 17 Nov were never filled. Decide whether to resume it.
-- **[#481](https://github.com/hffgzktbcc-blip/ounce-core/issues/481)** (v1.0 contract freeze) and **[#483](https://github.com/hffgzktbcc-blip/ounce-core/issues/483)** (provenance and legal closure before v1.0). Closing issues needs the owner's OK. A later Unicorn-replacement library waits on both.
+- **[#481](https://github.com/hffgzktbcc-blip/ounce-core/issues/481)** (v1.0 contract freeze). Closing issues needs the owner's OK. A later Unicorn-replacement library waits on this. (#483 provenance/legal closure was closed on 3 Dec 2026 with owner approval; only the GitHub Support ticket for `refs/pull/1/head` remains external. #357 community growth scoreboard was retired by the owner on 3 Dec 2026.)
 
 ## Open issues (for context, not a backlog)
 
