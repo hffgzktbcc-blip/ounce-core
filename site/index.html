@@ -78,7 +78,7 @@
       <h2 id="results">What it has done</h2>
       <ul class="results">
         <li><strong>It found real bugs.</strong> In one week of running unmodified open-source programs (LZ4, xxHash, SQLite, Lua) against an Apple Silicon Mac, it found a prefetch instruction that corrupted registers, two floating-point instructions with the wrong sign, and many missing vector instructions. All were fixed, each with a test.</li>
-        <li><strong>It checks real programs against hardware references.</strong> Recorded tests of LZ4, xxHash, SQLite 3.50.4, Lua 5.4.7 and floating-point workloads produced matching output on the tested engines and native execution. The <a href="https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/44746386566/job/136322674982">51-harness Linux ARM64 matrix passed on the v0.10.0 tagged commit</a>. These tests do not establish general ARM64 app compatibility.</li>
+        <li><strong>It checks real programs against hardware references.</strong> Recorded tests of LZ4, xxHash, SQLite 3.50.4, Lua 5.4.7, TinyCC self-compilation, five Rust crates (1,433 tests across <code>memchr</code>, <code>regex-syntax</code>, <code>bytes</code>, <code>smallvec</code> and <code>miniz_oxide</code>), and TestFloat 3e (2,599,152 vectors on Neoverse-N2 and Apple M1) matched native execution on the tested engines. In <a href="https://github.com/hffgzktbcc-blip/ounce-core/releases/tag/v0.13.1">v0.13.1</a> and current <code>main</code>, the <a href="https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml">Linux ARM64 ELF matrix</a> covers 54 harnesses; see the <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/DETAILS.md#where-each-headline-number-comes-from">evidence table</a>. These tests do not establish general ARM64 app compatibility.</li>
         <li><strong>It is safe Rust.</strong> The runtime forbids <code>unsafe</code> code, and the compiler enforces it. The two small crates that need it are kept apart, and CI checks the boundary.</li>
       </ul>
       <p class="limit"><strong>Limit:</strong> this is a testing tool, not a fast emulator. It does not run arbitrary programs, instruction coverage is partial, and a match is evidence for the inputs tested, not proof. <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/LIMITS.md">Read the limits</a>.</p>
@@ -94,7 +94,19 @@ cd ounce-core
 docker run --rm -v "$PWD":/work -w /work \
   ghcr.io/hffgzktbcc-blip/ounce-core:latest \
   run-elf tests/linux-elf/bin/hello.elf</code></pre>
-      <p><strong>Or download a release binary</strong> for Linux x86-64, Linux arm64, macOS arm64 or Windows x86-64, verify its SHA-256, and run the same <code>hello.elf</code>. See <a href="https://github.com/hffgzktbcc-blip/ounce-core/releases/latest">Releases</a> and the <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/QUICKSTART.md">Quick Start</a>. There is no Intel macOS archive.</p>
+      <p><strong>Or install from crates.io, or download a release binary</strong> for Linux x86-64, Linux arm64, macOS arm64 or Windows x86-64. There is no Intel macOS archive.</p>
+      <pre><code>cargo install ounce-core
+# or prebuilt release binary via cargo-binstall:
+cargo binstall ounce-core</code></pre>
+      <p><strong>Verify your download.</strong> Every <a href="https://github.com/hffgzktbcc-blip/ounce-core/releases/latest">release</a> ships <code>.sha256</code> files, a combined <code>SHA256SUMS</code> file, SPDX 2.3 SBOMs (<code>ounce-core-&lt;target&gt;.spdx.json</code>), and GitHub build provenance attestations. Check both the SHA-256 hash and cryptographic build provenance before running a downloaded archive:</p>
+      <pre><code># 1. Verify SHA-256 (macOS / Linux / Windows PowerShell):
+shasum -a 256 -c ounce-core-macos-arm64.tar.gz.sha256
+sha256sum -c ounce-core-linux-arm64.tar.gz.sha256
+# Windows: (Get-FileHash -Algorithm SHA256 ounce-core-windows-x86_64.zip).Hash.ToLower()
+
+# 2. Verify cryptographic GitHub build provenance:
+gh attestation verify ounce-core-linux-arm64.tar.gz --repo hffgzktbcc-blip/ounce-core</code></pre>
+      <p>See the <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/QUICKSTART.md#verify-your-download">Quick Start</a> for <code>SHA256SUMS</code>, SBOMs and <code>cargo test</code> runner setup.</p>
       <p><strong>From source.</strong> You need Rust 1.89 or newer.</p>
       <pre><code>git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core.git &amp;&amp; cd ounce-core
 cargo build --release --locked
@@ -104,7 +116,7 @@ cargo run --release --locked -- run-elf tests/linux-elf/bin/hello.elf</code></pr
       <pre><code>- uses: hffgzktbcc-blip/ounce-core@v0.13.1
   with:
     programs: build/myprog</code></pre>
-      <p><strong>Help out.</strong> Have an ARM64 machine? Run the test suite and <a href="https://github.com/hffgzktbcc-blip/ounce-core/issues/248">report the result</a>. Otherwise pick a <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/community/TRY_THIS_WEEK.md">no-code task</a> or a <a href="https://github.com/hffgzktbcc-blip/ounce-core/contribute">good first issue</a>. More on the <a href="contribute.html">contribute page</a>.</p>
+      <p><strong>Help out.</strong> Have an ARM64 machine? Follow the <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/REPRODUCE.md">reproduction guide</a> and <a href="https://github.com/hffgzktbcc-blip/ounce-core/issues/new">open an issue</a> with the result. Otherwise pick a <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/community/TRY_THIS_WEEK.md">no-code task</a> or a <a href="https://github.com/hffgzktbcc-blip/ounce-core/contribute">good first issue</a>. More on the <a href="contribute.html">contribute page</a>.</p>
     </section>
 
     <section aria-labelledby="more">
