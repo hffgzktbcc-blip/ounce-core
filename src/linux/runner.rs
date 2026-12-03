@@ -498,9 +498,12 @@ fn native_run(
     out: &mut dyn Output,
     not_started: impl Fn(String) -> Report,
 ) -> Report {
-    if !cfg!(all(target_arch = "aarch64", target_os = "linux")) {
+    if !cfg!(all(
+        target_arch = "aarch64",
+        any(target_os = "linux", target_os = "macos")
+    )) {
         return not_started(format!(
-            "--cpu=native runs only on AArch64 Linux hosts (this host: {}-{})",
+            "--cpu=native runs only on AArch64 Linux and macOS hosts (this host: {}-{})",
             std::env::consts::ARCH,
             std::env::consts::OS
         ));

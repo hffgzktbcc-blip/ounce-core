@@ -38,7 +38,7 @@ Not established at all: running arbitrary ARM64 or Linux applications, and autom
 
 ## Native execution (`--cpu=native`)
 
-`run-elf --cpu=native` runs the program's own instructions on the host CPU. It needs a build with `--features nce` on an AArch64 Linux host; anything else stops with exit status 72 and never runs the program on another engine. What it does not do or show:
+`run-elf --cpu=native` runs the program's own instructions on the host CPU. It needs a build with `--features nce` on an AArch64 Linux or AArch64 macOS host; anything else stops with exit status 72 and never runs the program on another engine. On macOS, `__PAGEZERO` reserves `0x0..0x100000000`, so static-PIE (`ET_DYN`, `-static-pie`) or `ET_EXEC` linked above 4 GiB run natively, while low-address non-PIE `ET_EXEC` binaries (e.g. `0x400000`) stop with exit status 72. What it does not do or show:
 
 - **Static executables only.** A dynamically linked program (one with `PT_INTERP`), which needs `--root`, is refused with a load error (`a_dynamically_linked_program_is_a_load_error`). `--root`, `--deterministic`, `--max-insns`, `--trace-syscalls`, `--dump-regs` and `OUNCE_TRACE_SUMMARY` are refused with exit status 2.
 - **No instruction count.** `instructions=n/a` on stderr, and `insns_counted` is `false` in the report with `insns_executed` `0`.

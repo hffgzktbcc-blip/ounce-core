@@ -27,10 +27,10 @@ pub struct Layout {
 
 /// Host alignment of every native region: the largest host page size in use on AArch64 Linux.
 #[cfg(any(feature = "nce", test))]
-const NATIVE_ALIGN: u64 = 0x1_0000;
+pub(crate) const NATIVE_ALIGN: u64 = 0x1_0000;
 /// The context page plus 1 MiB of rewrite stubs (see `ounce_nce::patch::CONTEXT_AREA`).
 #[cfg(any(feature = "nce", test))]
-const NATIVE_PATCH_BYTES: u64 = 0x1_0000 + 0x10_0000;
+pub(crate) const NATIVE_PATCH_BYTES: u64 = 0x1_0000 + 0x10_0000;
 /// Longest image the main stub area can reach (a `B` branch spans +-128 MiB; keep some slack).
 #[cfg(any(feature = "nce", test))]
 const NATIVE_MAX_IMAGE: u64 = 120 << 20;
