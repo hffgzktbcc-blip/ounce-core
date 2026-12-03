@@ -13,6 +13,7 @@ pub mod registers;
 pub mod simd;
 pub mod simd_crypto;
 pub mod softfp;
+pub mod sve;
 pub mod tier2_jit;
 pub mod tier3_jit;
 #[cfg(feature = "native-jit")]
@@ -48,3 +49,6 @@ mod sm3_tests;
 
 #[cfg(test)]
 mod sm4_tests;
+
+#[cfg(test)]
+mod sve_tests;

@@ -2978,6 +2978,12 @@ impl Cpu {
                 Ok(StepResult::Continue)
             }
 
+            Instruction::Sve(op) => {
+                super::sve::exec(self, mmu, op)?;
+                self.regs.advance_pc();
+                Ok(StepResult::Continue)
+            }
+
             Instruction::SimdThreeSame {
                 rd,
                 rn,
