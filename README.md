@@ -37,17 +37,20 @@ It has caught real bugs that way. In one recorded case, Lua's `math.sin(1)` retu
 
 **In your browser**, no install: [open the playground](https://hffgzktbcc-blip.github.io/ounce-core/playground/).
 
-**On your machine**, the short path is a release binary or the Linux container, plus the bundled hello program. Verify a downloaded archive against its SHA-256 first ([how](docs/QUICKSTART.md)). Archives exist for Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64. There is no Intel macOS archive.
+**On your machine**, install from [crates.io](https://crates.io/crates/ounce-core) (`cargo install ounce-core` or `cargo binstall ounce-core`), pull the Linux container, or download a release archive from [Releases](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest) (Linux x86-64, Linux arm64, macOS arm64, Windows x86-64; no Intel macOS archive).
 
 ```bash
-git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core.git
-cd ounce-core
+# Install from crates.io (or prebuilt binary via cargo-binstall):
+cargo install ounce-core            # or: cargo binstall ounce-core
 
-# Linux container (x86_64 and arm64):
+# Linux container (x86_64 and arm64) with the bundled hello program:
+git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core.git && cd ounce-core
 docker run --rm -v "$PWD":/work -w /work \
   ghcr.io/hffgzktbcc-blip/ounce-core:latest \
   run-elf tests/linux-elf/bin/hello.elf
 ```
+
+**Verify your download:** every release ships `.sha256` files, `SHA256SUMS`, SPDX 2.3 SBOMs (`ounce-core-<target>.spdx.json`), and GitHub build provenance attestations (`shasum -a 256 -c` / `sha256sum -c` / `Get-FileHash`, plus `gh attestation verify ounce-core-<platform>.tar.gz --repo hffgzktbcc-blip/ounce-core`; [details](docs/QUICKSTART.md#verify-your-download)).
 
 Or, from a checkout with Rust 1.89 or newer:
 
@@ -58,7 +61,7 @@ cargo run --release --locked -- run-elf tests/linux-elf/bin/hello.elf
 
 A clean `hello.elf` run prints `hello from aarch64 linux` on stdout, a short `[run-elf] engine=Tier-3 ...` line on stderr, and exits 0.
 
-The default build is the Interpreter and Tier-3. For the Tier-4 JIT, checksums, `--report-json`, and using Ounce-Core as a `cargo test` runner, see the [Quick Start](docs/QUICKSTART.md). To build from source without a checkout: `cargo install --git https://github.com/hffgzktbcc-blip/ounce-core --locked`.
+The default build is the Interpreter and Tier-3. Release binaries and `cargo install ounce-core` include Tier-4; for `--report-json` and `cargo test` runner usage, see the [Quick Start](docs/QUICKSTART.md).
 
 ## Use it in your CI
 
@@ -73,7 +76,7 @@ The job fails if the engines disagree, a run does not finish, or Tier-4 falls ba
 ## What works today
 
 - **Runs:** static, PIE, and dynamically linked musl Linux ARM64 ELFs (`run-elf`, with `--root` for dynamic programs).
-- **Engines:** Interpreter, Tier-3 (a decoded-instruction block cache; the name is historical), and Tier-4 (Cranelift JIT, `--features native-jit`). `run-elf --cpu=native` (build with `--features nce`, AArch64 Linux host only) runs a static ELF on the host CPU; it has been compared with the interpreter on two small programs only ([limits](docs/LIMITS.md#native-execution---cpunative)).
+- **Engines:** Interpreter, Tier-3 (a decoded-instruction block cache; the name is historical), and Tier-4 (Cranelift JIT, `--features native-jit`). `run-elf --cpu=native` (build with `--features nce`, AArch64 Linux host only) runs a static ELF on the host CPU, including synchronous `SIGILL`, `SIGBUS`, and guarded `SIGSEGV` fault delivery to guest handlers ([limits](docs/LIMITS.md#native-execution---cpunative)).
 - **Checked workloads:** real C libraries and VMs (Lua, SQLite, libpng, LZ4, and others) plus paper-check programs. Counts and references live in the [evidence table](docs/DETAILS.md#where-each-headline-number-comes-from). Caveats live in [LIMITS](docs/LIMITS.md).
 - **Not yet:** SVE, SME or MTE; true parallel threads; arbitrary Linux applications; automatic root-cause finding. No outside reproduction is recorded yet ([how to rerun a result](docs/REPRODUCE.md)).
 

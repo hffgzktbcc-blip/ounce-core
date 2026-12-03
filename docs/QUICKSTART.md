@@ -6,10 +6,12 @@ Run one Linux ARM64 program and, if you want a machine-readable result, write an
 
 You need Rust 1.89 or newer (edition 2024). The default build needs no C system libraries.
 
-If downloading a prebuilt archive from [Releases](https://github.com/hffgzktbcc-blip/ounce-core/releases) instead of building from source, verify its SHA-256 checksum first:
+## Verify your download
+
+If downloading a prebuilt archive from [Releases](https://github.com/hffgzktbcc-blip/ounce-core/releases) instead of building from source, verify both its SHA-256 checksum and its GitHub build provenance before running it:
 
 ```sh
-# Single asset verification:
+# Single-archive SHA-256 verification:
 shasum -a 256 -c ounce-core-macos-arm64.tar.gz.sha256    # macOS
 sha256sum -c ounce-core-linux-arm64.tar.gz.sha256        # Linux
 
@@ -18,10 +20,29 @@ shasum -a 256 --ignore-missing -c SHA256SUMS             # macOS
 sha256sum --ignore-missing -c SHA256SUMS                 # Linux
 ```
 
-Or, with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), install the prebuilt release binary for your platform (Linux x86-64 or arm64, macOS arm64, Windows x86-64). It fetches the release whose version matches `Cargo.toml` on `main`; if that release has no archive for your platform yet, cargo-binstall builds from source instead:
+On Windows (PowerShell), compare the archive hash against its `.sha256` file:
+
+```powershell
+(Get-FileHash -Algorithm SHA256 ounce-core-windows-x86_64.zip).Hash.ToLower()
+Get-Content ounce-core-windows-x86_64.zip.sha256
+```
+
+To cryptographically verify that a release archive was built by GitHub Actions from this repository (Sigstore / GitHub build provenance attestation):
 
 ```sh
-cargo binstall --git https://github.com/hffgzktbcc-blip/ounce-core ounce-core
+gh attestation verify ounce-core-linux-arm64.tar.gz --repo hffgzktbcc-blip/ounce-core
+```
+
+Every release also ships per-target SPDX 2.3 SBOMs (`ounce-core-<target>.spdx.json`) listing the exact Rust dependency graph.
+
+## Install from crates.io, container, or source
+
+From `v0.13.1` onward, Ounce-Core is published on [crates.io](https://crates.io/crates/ounce-core). Install from source with Cargo or fetch the prebuilt release binary for your platform (Linux x86-64 or arm64, macOS arm64, Windows x86-64) with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall):
+
+```sh
+cargo install ounce-core
+# or prebuilt release binary:
+cargo binstall ounce-core
 ```
 
 Or pull the Linux container (x86_64 and arm64) published to GitHub Container Registry with each tagged release:
@@ -44,7 +65,7 @@ stderr, and exits 0. The default engine is Tier-3. `--cpu=interpreter` is one in
 Guest arguments go after `--`, for example `ounce-core run-elf tests/linux-elf/bin/args.elf -- --verbose x`; before `--`,
 an unknown option is refused with exit status 2 rather than dropped (`ounce-core run-elf --help`).
 `--cpu=tier4` works in release downloads from v0.13.0 on; v0.12.0 downloads and source builds without the feature print "Not available: rebuild with `--features native-jit`; running Tier-3" and report `silent_fallback` true, so use `cargo build --release --features native-jit` there. On macOS the binary is ad-hoc signed by the linker with no hardened runtime, so Tier-4 needs no entitlement; if you re-sign it with `codesign --options runtime`, add `com.apple.security.cs.allow-jit`.
-`--cpu=native` runs a static AArch64 Linux ELF on the host CPU. It works only in a build with `--features nce` (`cargo build --release --features nce`), on an AArch64 Linux machine, and the other builds and hosts stop with exit status 72 and a diagnosis; they never run the program on another engine. Native runs report tier `nce` and no instruction count (`instructions=n/a`), and `run-elf` refuses `--root`, `--deterministic`, `--max-insns`, `--trace-syscalls`, `--dump-regs` and `OUNCE_TRACE_SUMMARY` with it (exit status 2). It does not deliver signals, and it stops a program that makes no system call for 5 seconds. See [LIMITS](LIMITS.md#native-execution---cpunative).
+`--cpu=native` runs a static AArch64 Linux ELF on the host CPU. It works only in a build with `--features nce` (`cargo build --release --features nce`), on an AArch64 Linux machine, and the other builds and hosts stop with exit status 72 and a diagnosis; they never run the program on another engine. Native runs report tier `nce` and no instruction count (`instructions=n/a`), and `run-elf` refuses `--root`, `--deterministic`, `--max-insns`, `--trace-syscalls`, `--dump-regs` and `OUNCE_TRACE_SUMMARY` with it (exit status 2). Synchronous `SIGILL`, `SIGBUS`, and guarded `SIGSEGV` faults reach guest handlers natively (matching the interpreter), while raised `tgkill`/`tkill` signal handlers remain unimplemented on both engines, and it stops a program that makes no system call for 5 seconds. See [LIMITS](LIMITS.md#native-execution---cpunative).
 An unknown `--cpu` or `OUNCE_CPU` value (`--cpu=interp3`) is a usage error: exit status 2, with the valid names listed. Every command accepts
 the same names and aliases: `interpreter` (`interp`, `tier1`), `tier3` (`3`), `tier4` (`4`), and `native` (`nce`), which only `run-elf` accepts, as above.
 Check `silent_fallback` before you trust a comparison between engines.
