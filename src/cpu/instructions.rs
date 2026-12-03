@@ -734,6 +734,9 @@ pub enum Instruction {
     /// FEAT_SHA3 bitwise operations; `ra` is used only by EOR3/BCAX.
     Sha3 { rd: u8, rn: u8, rm: u8, ra: u8, op: Sha3Op },
 
+    /// SVE auto-vectorisation subset (fixed 128-bit VL).
+    Sve(super::sve::SveOp),
+
     /// FEAT_AES, FEAT_SHA1, FEAT_SHA2 and FEAT_SHA512 vector instructions; `rm` is used only by the three-register forms.
     Crypto { rd: u8, rn: u8, rm: u8, op: CryptoOp },
 
