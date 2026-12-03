@@ -12,9 +12,9 @@
 //!   (`sigabrt_without_a_handler_exits_134_like_the_interpreter`, `an_ignored_signal_is_dropped_like_the_interpreter`).
 //! - A guest signal handler is not supported: a raised signal that has one ends the run with
 //!   [`NativeError::Unimplemented`] (`a_raised_signal_with_a_guest_handler_is_unimplemented`).
-//! - A synchronous `SIGILL` or `SIGBUS` fault reaches a registered guest handler (`sigill_and_sigbus_handlers_match_the_interpreter`,
-//!   the `fault_signals.elf` fixture). `SIGSEGV` is not delivered natively yet and still ends the run with
-//!   [`NativeError::Fault`].
+//! - Synchronous `SIGILL`, `SIGBUS`, and guarded `SIGSEGV` faults reach registered guest handlers
+//!   (`sigill_and_sigbus_handlers_match_the_interpreter`, `sigsegv_with_a_guest_handler_matches_the_interpreter`).
+//!   `SIGSEGV` faults inside engine patch/context areas or the stack guard gap stay [`NativeError::Fault`].
 //! - A dynamically linked program (`PT_INTERP`) is a [`NativeError::Load`]
 //!   (`a_dynamically_linked_program_is_a_load_error`).
 
@@ -98,6 +98,9 @@ trait Engine {
     fn original_word(&self, _pc: u64) -> Option<u32> {
         None
     }
+    fn is_engine_addr(&self, _va: u64) -> bool {
+        false
+    }
 }
 
 impl Engine for NceEngine {
@@ -107,6 +110,10 @@ impl Engine for NceEngine {
 
     fn original_word(&self, pc: u64) -> Option<u32> {
         NceEngine::original_word(self, pc)
+    }
+
+    fn is_engine_addr(&self, va: u64) -> bool {
+        NceEngine::is_engine_addr(self, va)
     }
 }
 
@@ -202,11 +209,22 @@ fn drive(
                 threads.preempt(cpu);
             }
             NceExit::Fault { pc, signal, addr } => {
-                // Deliver synchronous SIGILL (4) and SIGBUS (7) to registered guest handlers.
-                // SIGSEGV (11) stays an error until guarded against patch-stub and guard-page faults.
+                // Deliver synchronous SIGILL (4), SIGBUS (7), and guarded SIGSEGV (11) to registered guest handlers.
+                // Faults inside engine context/patch areas or the stack guard gap stay fatal host errors.
                 let delivered = match signal {
                     4 => Some(proc.deliver_classified_fault(4, 1, pc, pc, engine.original_word(pc), cpu, mmu)),
                     7 => Some(proc.deliver_classified_fault(7, 1, addr, pc, engine.original_word(pc), cpu, mmu)),
+                    11 if !engine.is_engine_addr(pc)
+                        && !engine.is_engine_addr(addr)
+                        && !(addr >= proc.layout.mmap_limit && addr < proc.layout.stack_bottom()) =>
+                    {
+                        let code = if proc.covered(addr, addr.saturating_add(1), mmu) {
+                            2
+                        } else {
+                            1
+                        };
+                        Some(proc.deliver_classified_fault(11, code, addr, pc, engine.original_word(pc), cpu, mmu))
+                    }
                     _ => None,
                 };
                 if matches!(delivered, Some(SyncFault::Delivered)) {
@@ -360,6 +378,152 @@ mod tests {
         let r = run_fake(&mut engine, &mut Capture::default(), STALL_LIMIT).unwrap();
         assert_eq!(r.exit_code, 0);
         assert_eq!(r.syscalls, 3);
+    }
+
+    #[test]
+    fn sigsegv_with_a_guest_handler_delivers_frame_and_returns_via_sigreturn() {
+        let mut step = 0;
+        let mut engine = Fake(|cpu: &mut Cpu, mmu: &mut Memory| {
+            step += 1;
+            match step {
+                1 => {
+                    mmu.map_range(0x1_0000, 0x8000, Permission::READ_WRITE);
+                    cpu.regs.sp = 0x1_8000;
+                    mmu.write_u64(0x8000, 0x3000).unwrap();
+                    mmu.write_u64(0x8008, 4).unwrap(); // SA_SIGINFO
+                    mmu.write_u64(0x8010, 0).unwrap();
+                    mmu.write_u64(0x8018, 0).unwrap();
+                    svc(cpu, 134, &[11, 0x8000, 0, 8])
+                }
+                2 => {
+                    cpu.regs.x[6] = 0xfeed_face;
+                    NceExit::Fault {
+                        pc: 0x1004,
+                        signal: 11,
+                        addr: 0,
+                    }
+                }
+                3 => {
+                    assert_eq!(cpu.regs.pc, 0x3000, "jumped to SIGSEGV handler");
+                    assert_eq!(cpu.regs.read_x(0), 11, "x0 = SIGSEGV");
+                    let frame = cpu.regs.sp;
+                    assert_eq!(mmu.read_u32(frame + 8).unwrap(), 1, "SEGV_MAPERR");
+                    assert_eq!(mmu.read_u64(frame + 16).unwrap(), 0, "si_addr");
+                    mmu.write_u64(frame + 128 + 176 + 264, 0x1008).unwrap();
+                    svc(cpu, 139, &[])
+                }
+                4 => {
+                    assert_eq!(cpu.regs.pc, 0x1008, "resumed after fault");
+                    assert_eq!(cpu.regs.read_x(6), 0xfeed_face, "x6 preserved");
+                    svc(cpu, 94, &[0])
+                }
+                _ => unreachable!(),
+            }
+        });
+        let r = run_fake(&mut engine, &mut Capture::default(), STALL_LIMIT).unwrap();
+        assert_eq!(r.exit_code, 0);
+        assert_eq!(r.syscalls, 3);
+    }
+
+    #[test]
+    fn sigsegv_in_guard_gap_or_engine_area_stays_a_fault_error() {
+        struct GuardedFake<F: FnMut(&mut Cpu, &mut Memory) -> NceExit>(F, u64);
+        impl<F: FnMut(&mut Cpu, &mut Memory) -> NceExit> Engine for GuardedFake<F> {
+            fn run(&mut self, cpu: &mut Cpu, mmu: &mut Memory, _tick: &dyn Fn() -> u64) -> NceExit {
+                (self.0)(cpu, mmu)
+            }
+            fn is_engine_addr(&self, va: u64) -> bool {
+                va == self.1
+            }
+        }
+
+        // Guard gap fault: addr in mmap_limit..stack_bottom stays NativeError::Fault even with handler.
+        let layout = Layout::emulated();
+        let guard_addr = layout.mmap_limit;
+        let mut step = 0;
+        let mut engine = GuardedFake(
+            |cpu: &mut Cpu, mmu: &mut Memory| {
+                step += 1;
+                match step {
+                    1 => {
+                        mmu.map_range(0x1_0000, 0x8000, Permission::READ_WRITE);
+                        cpu.regs.sp = 0x1_8000;
+                        mmu.write_u64(0x8000, 0x3000).unwrap();
+                        mmu.write_u64(0x8008, 4).unwrap();
+                        svc(cpu, 134, &[11, 0x8000, 0, 8])
+                    }
+                    _ => NceExit::Fault {
+                        pc: 0x1004,
+                        signal: 11,
+                        addr: guard_addr,
+                    },
+                }
+            },
+            0x9000,
+        );
+        let mut mmu = Memory::new();
+        mmu.map_range(0x8000, 0x1000, Permission::READ_WRITE);
+        let mut proc = Process::new(0x20_0000);
+        let err = drive(
+            &mut engine,
+            &mut Cpu::new(),
+            &mut mmu,
+            &mut proc,
+            &mut Capture::default(),
+            STALL_LIMIT,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            NativeError::Fault {
+                pc: 0x1004,
+                signal: 11,
+                addr: guard_addr,
+            }
+        );
+
+        // Engine area fault: pc at engine address stays NativeError::Fault.
+        let mut step = 0;
+        let mut engine = GuardedFake(
+            |cpu: &mut Cpu, mmu: &mut Memory| {
+                step += 1;
+                match step {
+                    1 => {
+                        mmu.map_range(0x1_0000, 0x8000, Permission::READ_WRITE);
+                        cpu.regs.sp = 0x1_8000;
+                        mmu.write_u64(0x8000, 0x3000).unwrap();
+                        mmu.write_u64(0x8008, 4).unwrap();
+                        svc(cpu, 134, &[11, 0x8000, 0, 8])
+                    }
+                    _ => NceExit::Fault {
+                        pc: 0x9000,
+                        signal: 11,
+                        addr: 0,
+                    },
+                }
+            },
+            0x9000,
+        );
+        let mut mmu = Memory::new();
+        mmu.map_range(0x8000, 0x1000, Permission::READ_WRITE);
+        let mut proc = Process::new(0x20_0000);
+        let err = drive(
+            &mut engine,
+            &mut Cpu::new(),
+            &mut mmu,
+            &mut proc,
+            &mut Capture::default(),
+            STALL_LIMIT,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            NativeError::Fault {
+                pc: 0x9000,
+                signal: 11,
+                addr: 0,
+            }
+        );
     }
 
     #[test]
@@ -680,6 +844,44 @@ mod tests {
             let (got_out, r) = native(FAULT_SIGNALS, "fault_signals");
             assert_eq!(r.exit_code, want_code);
             assert_eq!(got_out, want_out);
+        }
+
+        /// Registers a `SIGSEGV` handler (`SA_SIGINFO`), faults on `ldr x0, [xzr]`, skips the instruction
+        /// in the handler and sets saved `x0 = 42`, then exits with `x0`.
+        #[test]
+        fn sigsegv_with_a_guest_handler_matches_the_interpreter() {
+            let _guard = native_window_lock();
+            #[rustfmt::skip]
+            const CODE: [u32; 22] = [
+                0xd100_83ff, // sub sp, sp, #32
+                0x1000_01e2, // adr x2, handler ([16])
+                0xd280_0083, // mov x3, #4 (SA_SIGINFO)
+                0xa900_0fe2, // stp x2, x3, [sp, #0]
+                0xa901_7fff, // stp xzr, xzr, [sp, #16]
+                0xd280_0160, // mov x0, #11 (SIGSEGV)
+                0x9100_03e1, // mov x1, sp
+                0xd280_0002, // mov x2, #0
+                0xd280_0103, // mov x3, #8
+                0xd280_10c8, // mov x8, #134 (rt_sigaction)
+                0xd400_0001, // svc #0
+                0xd280_0000, // mov x0, #0
+                0xf940_0000, // ldr x0, [x0] (SIGSEGV at addr 0)
+                0xd280_0bc8, // mov x8, #94 (exit_group)
+                0xd400_0001, // svc #0
+                0x1400_0000, // b .
+                // handler ([16]):
+                0xd280_0549, // mov x9, #42
+                0xf900_5c49, // str x9, [x2, #184] (ucontext->uc_mcontext.regs[0] = 42)
+                0xf940_dc49, // ldr x9, [x2, #440] (ucontext->uc_mcontext.pc)
+                0x9100_1129, // add x9, x9, #4
+                0xf900_dc49, // str x9, [x2, #440]
+                0xd65f_03c0, // ret
+            ];
+            let elf = tiny_elf(&CODE);
+            let (_, want_code) = interpreted(&elf, "sigsegv");
+            let (_, r) = native(&elf, "sigsegv");
+            assert_eq!(want_code, 42);
+            assert_eq!(r.exit_code, 42);
         }
 
         #[test]

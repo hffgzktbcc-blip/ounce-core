@@ -341,6 +341,12 @@ impl NceEngine {
         self.patcher.original_word(guest_pc)
     }
 
+    /// True if `va` falls inside the engine's context page or any patch-stub area.
+    pub fn is_engine_addr(&self, va: u64) -> bool {
+        let ctx_va = self.patcher.context();
+        (va >= ctx_va && va < ctx_va + CONTEXT_AREA) || self.areas.iter().any(|&(a, b)| va >= a && va < b)
+    }
+
     /// Runs the current guest thread natively until it calls an SVC or faults. Timer reads are
     /// answered here without leaving this call: `CNTFRQ_EL0` with `cpu.counter_hz`, the counters
     /// with `tick()`.
