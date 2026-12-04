@@ -1,11 +1,10 @@
-//! DRAFT v1.0 compatibility tests (issue #481, docs/CONTRACT_V1.md). They run the real binary and pin what a
-//! caller can depend on today: the exact `ounce.run.v1` and `ounce.trace.v1` keys and JSON types, the meaning of the
-//! `exit_code` field, the process exit statuses of `run-elf`, `diverge` and `trace-diff`, and the CLI flags
+//! v1.0 Stage 1 compatibility tests (issue #481, docs/CONTRACT_V1.md). They run the real binary and pin the
+//! Stage 1 frozen `ounce.run.v1` contract (19 keys including `insns_counted`, `--report-json`, reachable
+//! `stop_kind` -> `exit_code` mappings, `diverge`/`trace-diff` `0`/`1`/`2`), alongside still-unfrozen `ounce.trace.v1`,
 //! `--timeout` and `--json`.
 //!
-//! The key sets live in `tests/contract/*.json`. These tests are the *gate*, not the freeze: whether any of this
-//! is frozen is an owner decision (docs/CONTRACT_V1.md, "Owner questions"). Changing a baseline file is how a
-//! contract change is made on purpose; a test failing without a baseline change is a regression.
+//! The key sets live in `tests/contract/*.json`. Changing a baseline file is how an additive contract change is made
+//! on purpose; a test failing without a baseline change is a regression.
 //!
 //! Programs are tiny ELFs assembled in this file (one PT_LOAD), plus the in-repo fixtures. Nothing needs a C compiler.
 use serde_json::Value;

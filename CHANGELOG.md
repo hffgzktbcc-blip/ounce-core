@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Changed (pre-v1.0): removed the 7 dead Switch-only keys (`sm_service`, `cmif_cmd_id`, `break_result`, `framebuffer_hash`, `audio_hash`, `frames_presented`, `audio_frames_mixed`) from `ounce.run.v1`, confirmed `insns_counted` (`#787`), and froze **Stage 1** of the progressive v1.0 contract ([`docs/CONTRACT_V1.md`](docs/CONTRACT_V1.md), `#481`: 19-key `ounce.run.v1`, additive-only rule, reachable `stop_kind` -> `exit_code`, `--report-json`, and `diverge`/`trace-diff` `0`/`1`/`2`). Stage 2 (CLI flags & Rust library API) and Stage 3 (`v1.0.0` tag) remain open on `#481`.
+
 - Added: `run-elf --cpu=native` (`--features nce`) now supports AArch64 macOS hosts for static-PIE (`ET_DYN`, `-static-pie`) and high-address (`>= 0x100000000`) AArch64 Linux ELFs, translating macOS `SIGBUS` (10) to guest `SIGBUS` (7) and refusing low-address non-PIE `ET_EXEC` binaries with a `__PAGEZERO` / `-static-pie` hint.
 
 - Added: PR 1 for [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648) — fixed 128-bit VL unpredicated SVE auto-vectorisation subset (`RDVL`, `CNTB`/`CNTH`/`CNTW`/`CNTD`, `LDR`/`STR Zt`, unpredicated `ADD`/`SUB`, and unpredicated `FADD`/`FSUB`/`FMUL` via `softfp`) on the interpreter, Tier-3, and Tier-4 (via Tier-3 fallback). Predicated SVE, SVE2, SME, and MTE remain unimplemented, and `AT_HWCAP` does not advertise SVE yet.

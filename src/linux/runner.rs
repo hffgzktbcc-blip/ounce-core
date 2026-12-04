@@ -157,16 +157,9 @@ impl Report {
             fault_symbol: self.detail.fault_symbol.clone(),
             backtrace: self.detail.backtrace.clone(),
             svc_id: self.detail.svc_id,
-            sm_service: None,
-            cmif_cmd_id: None,
-            break_result: None,
             insns_executed: self.instructions,
             // the native engine does not count instructions: `insns_executed` is 0 there, not a count
             insns_counted: tier != "nce",
-            frames_presented: 0,
-            framebuffer_hash: None,
-            audio_frames_mixed: 0,
-            audio_hash: None,
             guest_exit_status: match self.stop {
                 Stop::Exited(code) => Some(code & 0xff),
                 Stop::Failed { .. } => None,

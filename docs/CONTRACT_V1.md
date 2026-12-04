@@ -1,10 +1,17 @@
-# v1.0 contract: what callers can depend on (DRAFT)
+# v1.0 contract: what callers can depend on (Stage 1 Frozen — Progressive Freeze)
 
-> **DRAFT. Nothing in this file is frozen.** Issue #481 asks for the v1.0 freeze of `ounce.run.v1`,
-> `ounce.repro.v1`, `ounce.trace.v1`, the exit codes and the DX flags. The freeze is an **owner decision**. This file
-> and `tests/contract_v1.rs` are the material for that decision: the initial snapshot at commit
-> `9cac0d4`, updated for the v0.10.0 release, plus compatibility tests that would enforce it. Until the owner records a decision (see
-> [Owner questions](#owner-questions)), the schema docs and the code stay free to change.
+> **Progressive Freeze (#481).** Rather than locking everything at once, v1.0 freezes in three stages.
+> **Stage 1 is FROZEN (owner decision 2026-12-04):** the 19-key `ounce.run.v1` JSON report schema (with the 7 dead
+> Switch-only keys removed and `insns_counted` confirmed), the additive-only rule, reachable `stop_kind` ->
+> `exit_code` mappings, `--report-json` on `run-elf`, and `0`/`1`/`2` exit semantics on `diverge`/`trace-diff`.
+> **Stage 2** (core CLI flags `--cpu`/`--deterministic`/`--max-insns`/`--root`/`--stdin`, the public Rust library API,
+> and `ounce.trace.v1`) and **Stage 3** (`v1.0.0` tag) remain open.
+
+| Stage | Status | Scope |
+|---|---|---|
+| **Stage 1** | **FROZEN (2026-12-04)** | `ounce.run.v1` (19 keys including `insns_counted`, 7 dead Switch keys removed), additive-only rule, reachable `stop_kind` -> `exit_code` (`0`, `10`, `11`, `12`, `14`, `16`, `17`), open enums (`tier`, `stop_kind`), `--report-json` on `run-elf`, `diverge`/`trace-diff` `0`/`1`/`2` |
+| **Stage 2** | **OPEN (unfrozen)** | Core `run-elf` CLI flags (`--cpu`, `--deterministic`, `--max-insns`, `--root`, `--stdin`), public Rust library API (`src/lib.rs`), and `ounce.trace.v1` (pending a second active consumer) |
+| **Stage 3** | **OPEN (not yet tagged)** | `v1.0.0` release tag and `Cargo.toml` version bump |
 
 > **Switch homebrew removed (2026-11-29).** The `run` and `run-nro` commands, their flags (`--max-frames`, `--sdmc`,
 > `--present`, `--press`) and the NRO test programs were removed with the Switch runtime (#620). This draft now
@@ -43,38 +50,26 @@ Once a contract item is frozen:
 | Flag `--json` | Not an option of `run-elf`. `--json <path>` exists on `diverge` and `trace-diff`; `census --json` is a boolean switch. The run report flag is `--report-json=<path>` (or `OUNCE_REPORT_JSON`). | Owner decides whether `--report-json` joins the frozen flags. |
 | `ounce.repro.v1` | No definition or manifest exists in this repository (the NRO repro manifests under `tests/repro/` were removed with the Switch runtime); the historical plan assigned the contract to now-archived `ounce-hb`. | Nothing here can freeze it. |
 
-## `ounce.run.v1`
+## `ounce.run.v1` (Stage 1 Frozen)
 
 Schema doc: [OUNCE_RUN_V1_SCHEMA.md](OUNCE_RUN_V1_SCHEMA.md). Written by `run-elf` with
 `--report-json=<path>`. Pinned by `run_v1_keys_and_json_types_are_pinned` against
-[`tests/contract/run-v1-keys.json`](../tests/contract/run-v1-keys.json): the key set is exact, each value has one of
-the listed types, and each listed type occurs in at least one of 8 representative `run-elf` runs (a native run only exists on an AArch64 Linux host with `--features nce`, so no representative run reports `insns_counted` `false`; `tests/native_cli.rs` checks that on the arm CI job). Every key is kept;
-the keys only the Switch runtime filled (`sm_service`, `cmif_cmd_id`, `break_result`, `framebuffer_hash`,
-`audio_hash`) are now always null, and `frames_presented` and `audio_frames_mixed` are always 0.
+[`tests/contract/run-v1-keys.json`](../tests/contract/run-v1-keys.json): the 19-key set is exact, each value has one of
+the listed types, and each listed type occurs in at least one of 8 representative `run-elf` runs (`tests/native_cli.rs` checks `insns_counted == false` on `--cpu=native`). The 7 Switch-only keys (`sm_service`, `cmif_cmd_id`, `break_result`, `framebuffer_hash`, `audio_hash`, `frames_presented`, `audio_frames_mixed`) were removed before the Stage 1 freeze.
 
 | Key | JSON type | First released |
 |---|---|---|
 | `schema`, `engine`, `engine_version`, `tier`, `stop_kind`, `message` | string (`message`: string or null) | v0.9.0 |
 | `silent_fallback` | bool | v0.9.0 |
 | `exit_code`, `insns_executed` | number | v0.9.0 |
-| `insns_counted` | bool (`false` only for tier `nce`, where `insns_executed` is `0` and not a count) | Unreleased |
+| `insns_counted` | bool (`false` only for tier `nce`, where `insns_executed` is `0` and not a count) | Stage 1 Frozen (#787, #481) |
 | `pc`, `opcode`, `fault_addr`, `svc_id` | number or null | v0.9.0 |
-| `break_result` | null (was number or null) | v0.9.0 |
-| `frames_presented` | number (always 0) | v0.10.0 (#460) |
-| `framebuffer_hash` | null (was string `fnv1a64:<16 hex>` or null) | v0.10.0 (#460, #486) |
 | `lr`, `sp` | number or null (set exactly when `pc` is) | v0.10.0 (#475, #513) |
 | `fault_symbol` | string or null (resolved ELF `.symtab` symbol at `pc` on faults) | v0.11.0 (#475) |
 | `backtrace` | string or null (bounded `X29`/`LR` frame chain on faults/`svc_break`) | v0.11.0 (#475) |
-| `sm_service` | null (was string or null) | v0.10.0 (#475, #513) |
-| `cmif_cmd_id` | null (was number or null) | v0.10.0 (#475, #513) |
-| `audio_frames_mixed` | number (always 0) | v0.10.0 (#478) |
-| `audio_hash` | null (was string `fnv1a64:<16 hex>` or null) | v0.10.0 (#478) |
 | `guest_exit_status` | number or null (`run-elf` clean exit only) | v0.10.0 (#473) |
 
-v0.9.0 (`d3380a0`) had 14 keys; nine additional fields shipped in v0.10.0 (`ae13734`) and two (`fault_symbol`, `backtrace`) shipped in v0.11.0, for 25 keys in v0.11.0 and v0.12.0. Shipping those fields does **not** freeze this proposed v1.0 contract. Changes to published fields should be deliberate, documented and tested; see the owner decisions below. `tier` is `interpreter`, `tier3` or `tier4`; only `interpreter` and `tier3` are exercised by the tests, because
-`tier4` needs a cargo feature. Details pinned beyond the key set (`run_v1_stop_details_follow_the_stop`): a fault's
-`fault_addr`, `fault_symbol` and `backtrace`, `guest_exit_status` 42 with `exit_code` 0 for a guest that calls
-`exit(42)`, `svc_id` 280 for an unknown syscall, and a `message` on a loader error.
+v0.9.0 (`d3380a0`) had 14 keys; the 19 keys above (removing the 7 dead Switch-only fields and confirming `insns_counted`) are **Stage 1 Frozen** as of 2026-12-04. `tier` is `interpreter`, `tier3`, `tier4`, or `nce` (open set). Details pinned beyond the key set (`run_v1_stop_details_follow_the_stop`): a fault's `fault_addr`, `fault_symbol` and `backtrace`, `guest_exit_status` 42 with `exit_code` 0 for a guest that calls `exit(42)`, `svc_id` 280 for an unknown syscall, and a `message` on a loader error.
 
 ## Exit codes
 
@@ -181,23 +176,20 @@ the flags the issue names and are not frozen by this draft.
 10. **Versioning.** Does the freeze coincide with a release tag (v1.0.0), and is the `schema` string the only version
     marker, or should `engine_version` ranges be stated?
 
-## Proposed answers (not yet accepted)
+## Stage 1 Owner Decisions (2026-12-04)
 
-These are the maintainers' working picks for the ten questions above, written so the owner can accept, change or
-reject them in one pass. **Nothing here is frozen.** The freeze happens only when the owner records a decision.
-
-| # | Proposed answer |
+| # | Decision |
 |---|---|
-| 1 | Freeze `0`, `1` and `2` with the meanings the per-command table above gives. `run-elf` exits with the program's own status, so `2` there is either a usage error or the program's own status (the number alone cannot tell them apart), and `diverge` uses `2` for "could not run". Statuses `70`-`73` are an implementation detail and may change. The historical proposal put `2`-`5` in now-archived `ounce-hb`, not here. |
-| 2 | Freeze `--report-json` for ounce-core. The historical proposal assigned `--timeout` and `--json` to now-archived `ounce-hb`; they need a new active owner before a freeze. |
-| 3 | Freeze `guest_exit_status` now. Keep the Switch-only keys at their fixed values until question 4 is decided. Wait on `lr` and `sp` (they only mean "at the stop") until real use settles them. |
-| 4 | Keep them in `ounce.run.v1` with fixed values; drop them only in a future `ounce.run.v2`. |
-| 5 | Drop `cpu_halted` / `15` from the table: nothing can produce it. |
-| 6 | The historical proposal assigned `ounce.repro.v1` to now-archived `ounce-hb`; it needs a new active owner before a freeze. |
-| 7 | Do not freeze `ounce.trace.v1` until an active second implementation has been checked against it; the named candidates, `ounce-runtime` and `ounce-hb diff-trace`, are archived. |
-| 8 | Keep statuses `70`-`73` as they are, unfrozen (see question 1). Engine stops are already reported in the report's `stop_kind`. |
-| 9 | Yes: `tier` and `stop_kind` are open sets, so additions are allowed. |
-| 10 | The freeze coincides with the `v1.0.0` tag. The `schema` string is the version marker. |
+| 1 | **Stage 1 Frozen:** `0`, `1`, and `2` on `diverge` / `trace-diff` (and `2` for usage errors on `run-elf`). Statuses `70`–`73` stay unfrozen implementation details; callers read `stop_kind` in `ounce.run.v1`. |
+| 2 | **Stage 1 Frozen:** `--report-json` on `run-elf`. `--timeout` and `--json` stay outside Stage 1; core CLI flags (`--cpu`, `--deterministic`, `--max-insns`, `--root`, `--stdin`) wait for Stage 2. |
+| 3 | **Stage 1 Frozen:** `ounce.run.v1` freezes with 19 flat keys (`lr`, `sp`, `fault_symbol`, `backtrace`, `guest_exit_status`, and confirmed `insns_counted` `#787`). |
+| 4 | **Stage 1 Decision:** Removed the 7 dead Switch-only keys (`sm_service`, `cmif_cmd_id`, `break_result`, `framebuffer_hash`, `audio_hash`, `frames_presented`, `audio_frames_mixed`) pre-v1.0 rather than freezing dead fields. |
+| 5 | **Stage 1 Frozen:** Only reachable `stop_kind` -> `exit_code` mappings (`0`, `10`, `11`, `12`, `14`, `16`, `17`) are frozen; `cpu_halted` / `15` and removed Switch `stop_kind`s are not part of the frozen guarantee. |
+| 6 | **Dropped:** `ounce.repro.v1` belonged to archived `ounce-hb` and is dropped from the v1.0 freeze. |
+| 7 | **Unfrozen (Stage 2):** `ounce.trace.v1` remains unfrozen until a second active implementation/consumer exists. |
+| 8 | **Unfrozen:** `run-elf` statuses `70`–`73` remain an implementation detail. |
+| 9 | **Stage 1 Frozen:** `tier` and `stop_kind` are open enumerations (additive values allowed). |
+| 10 | **Stage 3:** Progressive freeze: Stage 1 is frozen now while still `v0.x`; Stage 2 freezes CLI flags and Rust library API; Stage 3 tags `v1.0.0`. Issue `#481` stays open as the Stage 1 -> 2 -> 3 tracker. |
 
 **Historical sibling check (2026-11-19).** Before it was archived, `ounce-runtime` wrote `lr`, `sp` and `guest_exit_status` (its PR #25) and
 `audio_frames_mixed` and `audio_hash` (its PR #26). Running both tools on the 11 shared programs, every program agrees on
