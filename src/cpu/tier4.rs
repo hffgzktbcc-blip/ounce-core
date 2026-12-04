@@ -889,6 +889,64 @@ impl Lowerer {
                 self.b.set(Reg::VHi(rd), zero);
             }
 
+            Instruction::FpData1 { rd, rn, op, esize } => {
+                let (mask, abs_mask, neg_bit) = match esize {
+                    16 => (0xFFFFu64, 0x7FFFu64, 0x8000u64),
+                    32 => (0xFFFF_FFFFu64, 0x7FFF_FFFFu64, 0x8000_0000u64),
+                    64 => (u64::MAX, 0x7FFF_FFFF_FFFF_FFFFu64, 0x8000_0000_0000_0000u64),
+                    _ => return Err(()),
+                };
+                let src = self.b.get(Reg::VLo(rn));
+                let res = match op {
+                    0 => {
+                        if esize == 64 {
+                            src
+                        } else {
+                            self.b.bin_imm(BinOp::And, Width::W64, src, mask)
+                        }
+                    }
+                    1 => self.b.bin_imm(BinOp::And, Width::W64, src, abs_mask),
+                    2 => {
+                        let clipped = if esize == 64 {
+                            src
+                        } else {
+                            self.b.bin_imm(BinOp::And, Width::W64, src, mask)
+                        };
+                        self.b.bin_imm(BinOp::Xor, Width::W64, clipped, neg_bit)
+                    }
+                    _ => return Err(()),
+                };
+                let zero = self.k(0);
+                self.b.set(Reg::VLo(rd), res);
+                self.b.set(Reg::VHi(rd), zero);
+            }
+
+            Instruction::FpCondSelect {
+                rd,
+                rn,
+                rm,
+                cond,
+                esize,
+            } => {
+                let mask = match esize {
+                    16 => Some(0xFFFFu64),
+                    32 => Some(0xFFFF_FFFFu64),
+                    64 => None,
+                    _ => return Err(()),
+                };
+                let c = self.cond(cond);
+                let n = self.b.get(Reg::VLo(rn));
+                let m = self.b.get(Reg::VLo(rm));
+                let sel = self.b.push(Op::Select(c, n, m));
+                let res = match mask {
+                    Some(mask) => self.b.bin_imm(BinOp::And, Width::W64, sel, mask),
+                    None => sel,
+                };
+                let zero = self.k(0);
+                self.b.set(Reg::VLo(rd), res);
+                self.b.set(Reg::VHi(rd), zero);
+            }
+
             Instruction::FpCompare {
                 rn, rm, is_zero, esize, ..
             } => {
@@ -2955,5 +3013,41 @@ mod tests {
             median(off),
             median(on)
         );
+    }
+
+    #[test]
+    fn fp_data1_and_fcsel_match_interpreter_with_zero_fallback() {
+        // fmov d2, d0; fabs d3, d0; fneg d4, d0; fmov s5, s1; fabs s6, s1; fneg s7, s1;
+        // fcmp d0, #0.0; fcsel d8, d2, d3, lt; fcsel s9, s6, s7, eq; svc #0
+        let words = [
+            0x1e60_4002u32, // fmov d2, d0
+            0x1e60_c003,    // fabs d3, d0
+            0x1e61_4004,    // fneg d4, d0
+            0x1e20_4025,    // fmov s5, s1
+            0x1e20_c026,    // fabs s6, s1
+            0x1e21_4027,    // fneg s7, s1
+            0x1e60_2008,    // fcmp d0, #0.0
+            0x1e63_bc48,    // fcsel d8, d2, d3, lt
+            0x1e27_0cc9,    // fcsel s9, s6, s7, eq
+            0xd400_0001,    // svc #0
+        ];
+        for (d0_bits, s1_bits) in [
+            ((-3.5f64).to_bits(), (-1.25f32).to_bits() as u64 | 0xdead_beef_0000_0000),
+            (0.0f64.to_bits(), 2.5f32.to_bits() as u64 | 0x1234_5678_0000_0000),
+            ((-0.0f64).to_bits(), (-0.0f32).to_bits() as u64),
+        ] {
+            let (mut cpu, mmu) = setup(&words);
+            cpu.regs.v[0] = (0xaaaa_bbbb_cccc_ddddu128 << 64) | d0_bits as u128;
+            cpu.regs.v[1] = (0x1111_2222_3333_4444u128 << 64) | s1_bits as u128;
+            for r in 2..=9 {
+                cpu.regs.v[r] = u128::MAX;
+            }
+            let (c, m) = clone(&cpu, &mmu);
+            let reference = run_interp(c, m, 100);
+            let mut e = Tier4JitEngine::with_threshold(1);
+            let out = run_engine(|c, m, n| e.run_slice(c, m, n), cpu, mmu, 100);
+            assert_eq!(out, reference, "d0={d0_bits:#x} s1={s1_bits:#x}");
+            assert_eq!(e.fallback_insns, 0, "expected 0 fallback insns");
+        }
     }
 }
