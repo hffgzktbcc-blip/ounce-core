@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Added: `fadvise64` (`223`) in the Linux syscall layer (`0` on valid non-pipe fds, `-ESPIPE` on pipes, `-EBADF`/`-EINVAL` validation) and `ubuntu-24.04-arm` CI coverage running Ubuntu 24.04 dynamically linked `/bin/cat`, `tr`, `wc`, `base64`, and `sha256sum` under `--root=/` across all three emulated engines.
+
 - Verify: added `byteorder` `1.5.0` (`680/680` tests passing on Tier-4 vs native `arm64`, `0` differences) to `scripts/verify/crates.sh` and [`docs/REAL_CRATES.md`](docs/REAL_CRATES.md) ([#662](https://github.com/hffgzktbcc-blip/ounce-core/issues/662)).
 
 - Added: `pipe2` (`59`, [#726](https://github.com/hffgzktbcc-blip/ounce-core/issues/726)) in the Linux syscall layer with a 64 KiB in-memory buffer sharing the scratch file/fd limits (`O_CLOEXEC`/`O_NONBLOCK`, `EAGAIN` on empty pipe with open writer, EOF on last writer close, `EPIPE` on last reader close, `ESPIPE` on `lseek`/`pread64`/`pwrite64`).

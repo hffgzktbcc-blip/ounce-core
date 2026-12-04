@@ -121,6 +121,7 @@ pub const SYS_MREMAP: u64 = 216;
 pub const SYS_STATX: u64 = 291;
 pub const SYS_CLONE: u64 = 220;
 pub const SYS_MMAP: u64 = 222;
+pub const SYS_FADVISE64: u64 = 223;
 pub const SYS_MPROTECT: u64 = 226;
 pub const SYS_CLONE3: u64 = 435;
 pub const CLONE_THREAD: u64 = 0x0001_0000;
@@ -1139,6 +1140,7 @@ impl Process {
             71 => -EINVAL,
             // madvise(2): MADV_DONTNEED zeroes private anonymous pages; other advice values are no-ops.
             SYS_MADVISE => self.sys_madvise(a[0], a[1], a[2], mmu),
+            SYS_FADVISE64 => self.sys_fadvise64(a[0], a[1], a[2], a[3]),
             SYS_GETGID | SYS_GETEGID => GID as i64,
             278 => self.sys_getrandom(a[0], a[1], a[2], mmu),
             // prlimit64(pid, resource, new_limit, old_limit): a read of the caps already enforced. A new
@@ -1747,6 +1749,22 @@ impl Process {
                 }
             }
         }
+    }
+
+    fn sys_fadvise64(&self, fd: u64, _offset: u64, len: u64, advice: u64) -> i64 {
+        let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+            return -EBADF;
+        };
+        if let FileKind::Inode(ino) = file.kind
+            && matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Pipe(_)))
+        {
+            return -ESPIPE;
+        }
+        if (len as i64) < 0 || (advice as u32) > 5 {
+            return -EINVAL;
+        }
+        0
     }
 
     fn sys_lseek(&mut self, fd: u64, offset: i64, whence: u64) -> i64 {

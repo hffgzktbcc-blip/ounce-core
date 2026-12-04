@@ -3662,6 +3662,56 @@ fn pipe2_transfers_bytes_and_handles_close_flags_and_faults() {
     );
 }
 
+#[test]
+fn fadvise64_validates_fd_pipe_and_advice() {
+    use super::syscalls::{EBADF, EINVAL, ESPIPE, Outcome, Process, SYS_CLOSE, SYS_FADVISE64, SYS_PIPE2};
+    use crate::mmu::{Memory, Permission};
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    // Open fd (stdin = 0) with POSIX_FADV_SEQUENTIAL (2) -> 0
+    assert_eq!(
+        proc.dispatch(SYS_FADVISE64, [0, 0, 0, 2, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // Closed fd -> EBADF
+    assert_eq!(
+        proc.dispatch(SYS_FADVISE64, [99, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+    // Negative length or bad advice (> 5) -> EINVAL
+    assert_eq!(
+        proc.dispatch(SYS_FADVISE64, [0, 0, (-1i64) as u64, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_FADVISE64, [0, 0, 0, 6, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    // Pipe fd -> ESPIPE
+    assert_eq!(
+        proc.dispatch(SYS_PIPE2, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let rfd = mem.read_u32(0x1000).unwrap() as u64;
+    let wfd = mem.read_u32(0x1004).unwrap() as u64;
+    assert_eq!(
+        proc.dispatch(SYS_FADVISE64, [rfd, 0, 0, 2, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ESPIPE)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_CLOSE, [rfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_CLOSE, [wfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+}
+
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 #[test]
 fn ubuntu_glibc_dynamic_binary_runs_under_root() {
@@ -3687,5 +3737,60 @@ fn ubuntu_glibc_dynamic_binary_runs_under_root() {
         );
         assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
         assert_eq!(String::from_utf8_lossy(&cap.out), "hello glibc\n", "{tier:?}");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn ubuntu_glibc_dynamic_coreutils_run_under_root() {
+    if !std::path::Path::new("/lib/ld-linux-aarch64.so.1").exists() {
+        return;
+    }
+    let cases: &[(&str, &[&str], &[u8], &str, bool)] = &[
+        ("/bin/cat", &["cat"], b"hello from cat\n", "hello from cat\n", true),
+        (
+            "/usr/bin/tr",
+            &["tr", "a-z", "A-Z"],
+            b"ounce-core\n",
+            "OUNCE-CORE\n",
+            true,
+        ),
+        ("/usr/bin/wc", &["wc", "-c"], b"1234567890", "10", false),
+        (
+            "/usr/bin/base64",
+            &["base64"],
+            b"ounce-core",
+            "b3VuY2UtY29yZQ==\n",
+            true,
+        ),
+        (
+            "/usr/bin/sha256sum",
+            &["sha256sum"],
+            b"abc",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            false,
+        ),
+    ];
+    for &(path, args, stdin, expected, exact) in cases {
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        let argv: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        for tier in TIERS {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                root: Some(std::path::PathBuf::from("/")),
+                ..Options::default()
+            };
+            let r = super::runner::run_with_stdin(&bytes, &argv, &opts, stdin, &mut cap, &mut |_| {});
+            assert_eq!(r.stop, Stop::Exited(0), "{path} on {tier:?}: {r:?}");
+            let got = String::from_utf8_lossy(&cap.out);
+            if exact {
+                assert_eq!(got, expected, "{path} on {tier:?}");
+            } else {
+                assert!(got.trim().starts_with(expected), "{path} on {tier:?}: got {got:?}");
+            }
+        }
     }
 }
