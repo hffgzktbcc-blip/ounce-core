@@ -1,0 +1,3 @@
+PASS graphcast-m0-chord: ok
+PASS graphcast-m1-mesh: v=42 f=80 e=240
+PASS graphcast-digest: 896717598fb6f59e

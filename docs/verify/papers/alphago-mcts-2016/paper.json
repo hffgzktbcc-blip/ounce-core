@@ -1,0 +1,50 @@
+{
+  "schema": "ounce.paper-check.v0",
+  "paper": {
+    "title": "Mastering the game of Go with deep neural networks and tree search",
+    "authors": [
+      "David Silver",
+      "Aja Huang",
+      "Chris J. Maddison",
+      "Arthur Guez",
+      "Laurent Sifre",
+      "George van den Driessche",
+      "Julian Schrittwieser",
+      "Ioannis Antonoglou",
+      "Vedavyas Panneershelvam",
+      "Marc Lanctot",
+      "Sander Dieleman",
+      "Dominik Grewe",
+      "John Nham",
+      "Nal Kalchbrenner",
+      "Ilya Sutskever",
+      "Timothy Lillicrap",
+      "Madeleine Leach",
+      "Koray Kavukcuoglu",
+      "Thore Graepel",
+      "Demis Hassabis"
+    ],
+    "venue": "Nature 529, 484-489",
+    "year": 2016,
+    "doi": "10.1038/nature16961",
+    "metadata_verified_via": "OpenAlex (2026-12-04)"
+  },
+  "program": {
+    "source": "alphago_mcts.c",
+    "how": "freestanding zero-libm C implementation of AlphaGo's PUCT MCTS selection, value backup, Zobrist board hashing, liberty/capture rules, and Tromp-Taylor area scoring",
+    "target": "static freestanding aarch64 Linux ELF, run with `ounce-core run-elf --cpu=tier3`; also built natively (-DHOST) for bit-for-bit comparison"
+  },
+  "claims_checked": [
+    "5x5 Go capture detection, suicide legality rejection, and incremental vs full Zobrist hash equivalence",
+    "400-simulation 9x9 PUCT MCTS search with IEEE-754 double Q+U scoring, fsqrt exploration bonus, and Tromp-Taylor rollout backup",
+    "Bit-for-bit FNV-1a digest of all 81 action visit counts and IEEE-754 value sums matching native host"
+  ],
+  "expected_values_source": {
+    "what": "native clang -O1 -ffp-contract=off execution of alphago_mcts.c",
+    "tolerance": "exact bit-identical integer and IEEE-754 output between native and ounce-core"
+  },
+  "not_checked": [
+    "CNN policy/value network weights or distributed asynchronous GPU evaluation"
+  ],
+  "what_a_pass_means": "ounce-core executes AlphaGo's PUCT fsqrt/double arithmetic, Zobrist hashing, and Go capture/scoring logic identically to native hardware."
+}

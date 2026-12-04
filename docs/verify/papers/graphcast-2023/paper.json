@@ -1,0 +1,48 @@
+{
+  "schema": "ounce.paper-check.v0",
+  "paper": {
+    "title": "Learning skillful medium-range global weather forecasting",
+    "authors": [
+      "Rémi Lam",
+      "Álvaro Sánchez‐González",
+      "Matthew Willson",
+      "Peter Wirnsberger",
+      "Meire Fortunato",
+      "Ferran Alet",
+      "Suman V. Ravuri",
+      "Timo Ewalds",
+      "Zach Eaton-Rosen",
+      "Weihua Hu",
+      "Alexander Merose",
+      "Stephan Hoyer",
+      "George Holland",
+      "Oriol Vinyals",
+      "Jacklynn Stott",
+      "Alexander Pritzel",
+      "Shakir Mohamed",
+      "Peter Battaglia"
+    ],
+    "venue": "Science 382, 1416-1421",
+    "year": 2023,
+    "doi": "10.1126/science.adi2336",
+    "metadata_verified_via": "OpenAlex (2026-12-04)"
+  },
+  "program": {
+    "source": "graphcast.c",
+    "how": "freestanding zero-libm C implementation of GraphCast's icosahedral multi-mesh (M0->M1 geodesic subdivision on S^2), 3D spatial edge geometry, SiLU edge message passing, and LayerNorm residual updates",
+    "target": "static freestanding aarch64 Linux ELF, run with `ounce-core run-elf --cpu=tier3`; also built natively (-DHOST) for bit-for-bit comparison"
+  },
+  "claims_checked": [
+    "Regular icosahedron M0 vertices lie on S^2 with exact chord length 2 / sqrt(1 + phi^2) within 1e-12",
+    "1-step geodesic subdivision M0->M1 produces exact Euler topology (V=42, F=80, directed E=240)",
+    "2 rounds of SiLU edge message passing + LayerNorm residual updates produce bit-identical FNV-1a IEEE-754 digest vs native hardware"
+  ],
+  "expected_values_source": {
+    "what": "native clang -O1 -ffp-contract=off execution of graphcast.c",
+    "tolerance": "exact bit-identical integer and IEEE-754 output between native and ounce-core"
+  },
+  "not_checked": [
+    "Trained ERA5 multi-level weights or 6-mesh M0..M6 resolution"
+  ],
+  "what_a_pass_means": "ounce-core executes GraphCast's 3D spherical geometry, fsqrt normalization, SiLU exponentials, and LayerNorm updates identically to native hardware."
+}
