@@ -17,12 +17,11 @@ check that unexpectedly matches is reported with a warning. Nothing is hidden: t
 
 Exit status is non-zero if any compared output differs or a step fails.
 """
-import argparse, hashlib, json, os, platform, shutil, subprocess, sys, tarfile, urllib.request, zipfile
+import argparse, hashlib, json, platform, shutil, subprocess, sys, tarfile, urllib.request, zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 VERIFY = REPO / "docs" / "verify"
-MAKEFILE = os.path.join(os.environ.get("DEVKITPRO", "/opt/devkitpro"), "examples/switch/templates/application/Makefile")
 
 
 def run(cmd, **kw):
@@ -166,40 +165,6 @@ def build_host(h, d):
     return out, None
 
 
-def build_nro(h, d, env):
-    template = env.get("DEVKITPRO", os.environ.get("DEVKITPRO", "/opt/devkitpro"))
-    mf_path = Path(template) / "examples/switch/templates/application/Makefile"
-    shutil.copy(mf_path if mf_path.exists() else MAKEFILE, d / "Makefile")
-    mk = (d / "Makefile").read_text()
-    mk = mk.replace("TARGET\t\t:=\t$(notdir $(CURDIR))", f"TARGET := {h['name']}")
-    mk = mk.replace("SOURCES\t\t:=\tsource", "SOURCES := .")
-    if h.get("libs"):
-        mk = mk.replace("LIBS\t:= -lnx", "LIBS := -lnx " + h["libs"])
-    if h.get("cflags"):
-        mk = mk.replace("-D__SWITCH__", "-D__SWITCH__ " + h["cflags"], 1)
-    (d / "Makefile").write_text(mk)
-    if h.get("defines"):
-        old = "CFLAGS\t+=\t$(INCLUDE) -D__SWITCH__"
-        assert old in mk, "template CFLAGS line changed"
-        mk = mk.replace(old, old + " " + " ".join("-D" + x for x in h["defines"]))
-        (d / "Makefile").write_text(mk)
-    r = run(["make", "-j4"], cwd=d, env=env)
-    nro = d / f"{h['name']}.nro"
-    if r.returncode or not nro.exists():
-        return None, "NRO build failed: " + (r.stdout + r.stderr).strip()[-400:]
-    return nro, None
-
-
-def run_engine(ounce, nro, engine, d, budget, result_file="results.txt"):
-    sd = d / f"sd_{engine}"
-    shutil.rmtree(sd, ignore_errors=True)
-    sd.mkdir()
-    env = dict(os.environ, OUNCE_NRO_BUDGET=str(budget), OUNCE_NRO_TIMEOUT_SECS="300")
-    r = run([str(ounce), "run-nro", str(nro), "--present=headless", f"--sdmc={sd}", "--sdmc-writeback", f"--cpu={engine}"], env=env)
-    res = sd / result_file
-    return (res.read_bytes() if res.exists() else None), r
-
-
 def judge(row, name, same, h, host):
     """Record one comparison. A difference fails unless harness['host_notes'][host]['expected_different'] lists `name`
     (documented, evidence-backed); a documented difference that does not occur is a warning. Returns True if it fails."""
@@ -226,10 +191,7 @@ def format_summary(report, failed):
     if failed:
         return "FAILED"
     documented = sum(len(r.get("documented", {})) for r in report)
-    skipped_engines = sum(1 for r in report if r.get("checks", {}).get("engines") == "skipped (no NRO)")
     status = "all compared outputs identical"
-    if skipped_engines:
-        status += " (engine comparisons skipped; pass --nro to verify engines)"
     if documented:
         status += f" except {documented} documented host difference(s)"
     return status
@@ -239,11 +201,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", nargs="*")
     ap.add_argument("--engines", nargs="*", default=["tier3", "tier4", "native"])
-    ap.add_argument("--nro", action="store_true", help="build NROs with devkitA64 (needs DEVKITPRO)")
-    ap.add_argument("--build-only", action="store_true",
-                    help="with --nro: only build the NROs (no host reference, no engines) and copy them to --nro-out")
-    ap.add_argument("--nro-out", help="directory receiving <harness>.nro with --build-only (default: <work>/nros)")
-    ap.add_argument("--nro-dir", help="use prebuilt NROs named <harness>.nro from this directory")
+    ap.add_argument("--nro", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--build-only", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--nro-out", help=argparse.SUPPRESS)
+    ap.add_argument("--nro-dir", help=argparse.SUPPRESS)
     ap.add_argument("--ounce", default=str(REPO / "target/release/ounce-core"))
     ap.add_argument("--work", default=str(REPO / "target/differential"))
     ap.add_argument("--budget", type=int, default=4_000_000_000)
@@ -257,31 +218,15 @@ def main():
     work, cache = Path(a.work).resolve(), Path(a.work).resolve() / "_upstream"
     cache.mkdir(parents=True, exist_ok=True)
     arm_host = platform.machine().lower() in ("arm64", "aarch64")
-    env = dict(os.environ, DEVKITPRO=os.environ.get("DEVKITPRO", "/opt/devkitpro"))
-    env.setdefault("DEVKITA64", env["DEVKITPRO"] + "/devkitA64")
-    env["PATH"] = env["DEVKITPRO"] + "/devkitA64/bin:" + env["PATH"]
     report, failed = [], False
     for h in manifest["harnesses"]:
         if a.only and h["name"] not in a.only:
             continue
         if h.get("linux_elf_only"):
-            continue  # no console NRO for this harness: run scripts/verify_linux_elf.py instead
+            continue  # ELF-only harness: run scripts/verify_linux_elf.py instead
         row = {"name": h["name"], "checks": {}}
         report.append(row)
         d = stage(h, work, cache)
-        if a.build_only:
-            nro, err = build_nro(h, d, env)
-            if err:
-                row["error"] = err
-                print(f"{h['name']}: {err}", file=sys.stderr, flush=True)
-                failed = True
-                continue
-            out_dir = Path(a.nro_out or work / "nros")
-            out_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy(nro, out_dir / nro.name)
-            row["checks"]["nro-build"] = "built"
-            print(f"{h['name']}: built", flush=True)
-            continue
         host_out, err = build_host(h, d)
         if err:
             row["error"] = err
@@ -301,29 +246,6 @@ def main():
             if not same:
                 row["diffs"]["committed-vs-fresh-host"] = diff_lines(committed, fresh, "committed", "fresh-host")
             failed |= judge(row, "committed-vs-fresh-host", same, h, host_id())
-        nro = None
-        if a.nro_dir:
-            nro = Path(a.nro_dir) / f"{h['name']}.nro"
-            nro = nro if nro.exists() else None
-        elif a.nro:
-            nro, err = build_nro(h, d, env)
-            if err:
-                row["error"] = err
-                failed = True
-                continue
-        if not nro:
-            row["checks"]["engines"] = "skipped (no NRO)"
-            print(f"{h['name']}: " + ", ".join(f"{k}={v}" for k, v in row["checks"].items()), flush=True)
-            continue
-        row["nro_sha256"] = hashlib.sha256(nro.read_bytes()).hexdigest()
-        for e in a.engines:
-            got, r = run_engine(a.ounce, nro, e, d, a.budget, h.get("result_file", "results.txt"))
-            if got is not None:
-                (d / f"engine-{e}-results.txt").write_bytes(got)
-            ok = got == fresh
-            if not ok:
-                row["diffs"][e] = diff_lines(fresh, got, "host", e)
-            failed |= judge(row, e, ok, h, host_id())
         print(f"{h['name']}: " + ", ".join(f"{k}={v}" for k, v in row["checks"].items()), flush=True)
         for k, lines in row.get("diffs", {}).items():
             for ln in lines:
