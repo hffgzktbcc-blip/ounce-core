@@ -130,8 +130,8 @@ const SYMBOLICATED_FAULT_CODE: [u32; 8] = [
 
 // Hand-assembled A64 words (the encodings are listed in docs/CONTRACT_V1.md).
 const UDF_0: u32 = 0x0000_0000;
-/// `RMIF x0, #0, #1`: a valid FEAT_FlagM encoding that ounce-core does not decode yet.
-const RMIF: u32 = 0xBA00_0401;
+/// `ZERO {ZA}`: a valid FEAT_SME encoding that ounce-core does not decode yet.
+const SME_ZERO: u32 = 0xC008_00FF;
 const B_SELF: u32 = 0x1400_0000;
 /// `movz x1,#0x10; ldr x0,[x1]`: a load from unmapped memory.
 const LOAD_UNMAPPED: [u32; 2] = [0xD280_0201, 0xF940_0020];
@@ -262,7 +262,7 @@ fn cases() -> &'static [Case] {
             "run-elf unimplemented insn",
             71,
             ("unimplemented_insn", 10),
-            run_bytes("e71b", "run-elf", &elf(&[RMIF]), &elf_args, &[]),
+            run_bytes("e71b", "run-elf", &elf(&[SME_ZERO]), &elf_args, &[]),
         );
         // UDF is architecturally UNDEFINED: with no handler the Linux guest dies of SIGILL (128 + 4).
         add(
@@ -952,7 +952,7 @@ fn run_without_cpu_flag_executes_on_tier3() {
 
 #[test]
 fn block_engine_unimplemented_instruction_stop_matches_the_interpreter() {
-    // `RMIF` is a valid encoding ounce-core does not decode. Every engine must stop the same way: `unimplemented_insn`,
+    // `ZERO {ZA}` is a valid encoding ounce-core does not decode. Every engine must stop the same way: `unimplemented_insn`,
     // exit code 10, the opcode and the faulting pc filled in.
     let stops: Vec<_> = ["interpreter", "tier3", "tier4"]
         .iter()
@@ -961,7 +961,7 @@ fn block_engine_unimplemented_instruction_stop_matches_the_interpreter() {
             let out = run_bytes(
                 "rmif_engines",
                 "run-elf",
-                &elf(&[RMIF]),
+                &elf(&[SME_ZERO]),
                 &["--deterministic", &flag],
                 &[],
             );
@@ -976,7 +976,7 @@ fn block_engine_unimplemented_instruction_stop_matches_the_interpreter() {
             *status, stops[0].1,
             "--cpu={cpu}: same process status as the interpreter"
         );
-        assert_eq!(report["opcode"], RMIF, "--cpu={cpu}: opcode is filled in");
+        assert_eq!(report["opcode"], SME_ZERO, "--cpu={cpu}: opcode is filled in");
         assert_eq!(
             report["pc"], stops[0].2["pc"],
             "--cpu={cpu}: same faulting pc as the interpreter"
