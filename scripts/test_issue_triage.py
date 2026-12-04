@@ -10,6 +10,7 @@ from issue_triage import (
     format_triage_comment,
     parse_issue_form_sections,
     rule_based_label_suggestions,
+    should_skip_repro_nag,
 )
 
 
@@ -131,6 +132,25 @@ class TestIssueTriage(unittest.TestCase):
             # Emoji unicode blocks
             code = ord(char)
             self.assertFalse(0x1F300 <= code <= 0x1FAD6 or 0x1F600 <= code <= 0x1F64F)
+
+    def test_skip_repro_nag_for_docs_and_good_first_issue(self):
+        docs_form_body = (
+            "### What is this?\n\nDocumentation\n\n"
+            "### What should change?\n\nUpdate PROGRAMS.md\n"
+        )
+        self.assertTrue(should_skip_repro_nag(docs_form_body, []))
+        self.assertTrue(should_skip_repro_nag("Plain body", ["good first issue"]))
+        self.assertTrue(should_skip_repro_nag("Plain body", ["documentation"]))
+        self.assertFalse(should_skip_repro_nag("### Program and version\n\nfoo\n", ["bug"]))
+
+        comment = format_triage_comment(
+            missing_fields=[],
+            suggested_labels=["documentation"],
+            duplicates=[],
+            skip_repro=True,
+        )
+        self.assertNotIn("Missing reproduction details", comment)
+        self.assertNotIn("All expected reproduction fields", comment)
 
 
 if __name__ == "__main__":
