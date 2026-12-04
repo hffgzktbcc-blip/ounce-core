@@ -106,6 +106,10 @@ pub enum Op {
     IntToFp(Width, bool, FpWidth, Value),
     /// IEEE-754 float to saturating integer (round-toward-zero, NaN -> 0); returns raw bits in I64 (W32 zero-extended).
     FpToIntSat(FpWidth, Width, bool, Value),
+    /// IEEE-754 square root (`F32` zero-extended to `I64`, or `F64`).
+    FpSqrt(FpWidth, Value),
+    /// IEEE-754 float width conversion (`F32 <-> F64`); returns raw bits in `I64` (`F32` zero-extended).
+    FpCvt(FpWidth, FpWidth, Value),
     /// Reads `size` (1, 2, 4, 8) bytes through the memory bus, zero-extended.
     Load(u8, Value, FaultSite),
     /// Writes the low `size` bytes of the value. No result.
@@ -131,7 +135,9 @@ impl Op {
             | Op::IsZero(_, v)
             | Op::Load(_, v, _)
             | Op::IntToFp(_, _, _, v)
-            | Op::FpToIntSat(_, _, _, v) => vec![v],
+            | Op::FpToIntSat(_, _, _, v)
+            | Op::FpSqrt(_, v)
+            | Op::FpCvt(_, _, v) => vec![v],
             Op::Bin(_, _, a, b)
             | Op::AddFlags(_, a, b)
             | Op::SubFlags(_, a, b)

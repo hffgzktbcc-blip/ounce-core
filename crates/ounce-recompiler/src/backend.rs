@@ -875,6 +875,55 @@ impl Lowering<'_> {
                     }
                 }
             }
+            Op::FpSqrt(w, v) => {
+                let va = self.v(v);
+                match w {
+                    FpWidth::F32 => {
+                        let a32 = self.b.ins().ireduce(types::I32, va);
+                        let fa = self.b.ins().bitcast(types::F32, Self::bitcast_flags(), a32);
+                        let fres = self.b.ins().sqrt(fa);
+                        let ires32 = self.b.ins().bitcast(types::I32, Self::bitcast_flags(), fres);
+                        let ires32 = if !cfg!(target_arch = "aarch64") {
+                            arm_nan(&mut self.b, a32, a32, ires32, types::I32, 1 << 22, 0x7fc0_0000)
+                        } else {
+                            ires32
+                        };
+                        self.b.ins().uextend(types::I64, ires32)
+                    }
+                    FpWidth::F64 => {
+                        let fa = self.b.ins().bitcast(types::F64, Self::bitcast_flags(), va);
+                        let fres = self.b.ins().sqrt(fa);
+                        let ires = self.b.ins().bitcast(types::I64, Self::bitcast_flags(), fres);
+                        if !cfg!(target_arch = "aarch64") {
+                            arm_nan(&mut self.b, va, va, ires, types::I64, 1 << 51, 0x7ff8_0000_0000_0000)
+                        } else {
+                            ires
+                        }
+                    }
+                }
+            }
+            Op::FpCvt(from, to, v) => {
+                let va = self.v(v);
+                match (from, to) {
+                    (FpWidth::F32, FpWidth::F64) => {
+                        let a32 = self.b.ins().ireduce(types::I32, va);
+                        let fa = self.b.ins().bitcast(types::F32, Self::bitcast_flags(), a32);
+                        let fd = self.b.ins().fpromote(types::F64, fa);
+                        self.b.ins().bitcast(types::I64, Self::bitcast_flags(), fd)
+                    }
+                    (FpWidth::F64, FpWidth::F32) => {
+                        let fa = self.b.ins().bitcast(types::F64, Self::bitcast_flags(), va);
+                        let fs = self.b.ins().fdemote(types::F32, fa);
+                        let ires32 = self.b.ins().bitcast(types::I32, Self::bitcast_flags(), fs);
+                        self.b.ins().uextend(types::I64, ires32)
+                    }
+                    (FpWidth::F32, FpWidth::F32) => {
+                        let a32 = self.b.ins().ireduce(types::I32, va);
+                        self.b.ins().uextend(types::I64, a32)
+                    }
+                    (FpWidth::F64, FpWidth::F64) => va,
+                }
+            }
             Op::Load(size, addr, site) => {
                 let addr = self.v(addr);
                 let out = self.b.ins().stack_addr(types::I64, self.slot, 0);

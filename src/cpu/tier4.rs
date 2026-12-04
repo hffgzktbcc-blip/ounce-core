@@ -890,35 +890,50 @@ impl Lowerer {
             }
 
             Instruction::FpData1 { rd, rn, op, esize } => {
-                let (mask, abs_mask, neg_bit) = match esize {
-                    16 => (0xFFFFu64, 0x7FFFu64, 0x8000u64),
-                    32 => (0xFFFF_FFFFu64, 0x7FFF_FFFFu64, 0x8000_0000u64),
-                    64 => (u64::MAX, 0x7FFF_FFFF_FFFF_FFFFu64, 0x8000_0000_0000_0000u64),
-                    _ => return Err(()),
-                };
                 let src = self.b.get(Reg::VLo(rn));
-                let res = match op {
-                    0 => {
-                        if esize == 64 {
-                            src
-                        } else {
-                            self.b.bin_imm(BinOp::And, Width::W64, src, mask)
+                if op == 3 && !self.exact_fp && (esize == 32 || esize == 64) {
+                    let w = if esize == 64 { FpWidth::F64 } else { FpWidth::F32 };
+                    let res = self.b.push(Op::FpSqrt(w, src));
+                    let zero = self.k(0);
+                    self.b.set(Reg::VLo(rd), res);
+                    self.b.set(Reg::VHi(rd), zero);
+                } else if matches!(op, 4 | 5) && !self.exact_fp && (esize == 32 || esize == 64) {
+                    let from = if esize == 64 { FpWidth::F64 } else { FpWidth::F32 };
+                    let to = if op == 5 { FpWidth::F64 } else { FpWidth::F32 };
+                    let res = self.b.push(Op::FpCvt(from, to, src));
+                    let zero = self.k(0);
+                    self.b.set(Reg::VLo(rd), res);
+                    self.b.set(Reg::VHi(rd), zero);
+                } else {
+                    let (mask, abs_mask, neg_bit) = match esize {
+                        16 => (0xFFFFu64, 0x7FFFu64, 0x8000u64),
+                        32 => (0xFFFF_FFFFu64, 0x7FFF_FFFFu64, 0x8000_0000u64),
+                        64 => (u64::MAX, 0x7FFF_FFFF_FFFF_FFFFu64, 0x8000_0000_0000_0000u64),
+                        _ => return Err(()),
+                    };
+                    let res = match op {
+                        0 => {
+                            if esize == 64 {
+                                src
+                            } else {
+                                self.b.bin_imm(BinOp::And, Width::W64, src, mask)
+                            }
                         }
-                    }
-                    1 => self.b.bin_imm(BinOp::And, Width::W64, src, abs_mask),
-                    2 => {
-                        let clipped = if esize == 64 {
-                            src
-                        } else {
-                            self.b.bin_imm(BinOp::And, Width::W64, src, mask)
-                        };
-                        self.b.bin_imm(BinOp::Xor, Width::W64, clipped, neg_bit)
-                    }
-                    _ => return Err(()),
-                };
-                let zero = self.k(0);
-                self.b.set(Reg::VLo(rd), res);
-                self.b.set(Reg::VHi(rd), zero);
+                        1 => self.b.bin_imm(BinOp::And, Width::W64, src, abs_mask),
+                        2 => {
+                            let clipped = if esize == 64 {
+                                src
+                            } else {
+                                self.b.bin_imm(BinOp::And, Width::W64, src, mask)
+                            };
+                            self.b.bin_imm(BinOp::Xor, Width::W64, clipped, neg_bit)
+                        }
+                        _ => return Err(()),
+                    };
+                    let zero = self.k(0);
+                    self.b.set(Reg::VLo(rd), res);
+                    self.b.set(Reg::VHi(rd), zero);
+                }
             }
 
             Instruction::FpCondSelect {
@@ -3116,6 +3131,32 @@ mod tests {
             let mut e = Tier4JitEngine::with_threshold(1);
             let out = run_engine(|c, m, n| e.run_slice(c, m, n), cpu, mmu, 100);
             assert_eq!(out, reference, "x0={x0:#x} x1={x1:#x} d4={d4} s5={s5}");
+            assert_eq!(e.fallback_insns, 0, "expected 0 fallback insns");
+        }
+    }
+
+    #[test]
+    fn fp_sqrt_and_fcvt_match_interpreter_with_zero_fallback() {
+        // fsqrt d2, d0; fsqrt s3, s1; fcvt s4, d0; fcvt d5, s1; svc #0
+        let words = [
+            0x1e61_c002u32, // fsqrt d2, d0
+            0x1e21_c023,    // fsqrt s3, s1
+            0x1e62_4004,    // fcvt s4, d0
+            0x1e22_c025,    // fcvt d5, s1
+            0xd400_0001,    // svc #0
+        ];
+        for (d0, s1) in [(2.0f64, 9.0f32), (-0.0f64, -4.0f32), (f64::INFINITY, 1.2345679f32)] {
+            let (mut cpu, mmu) = setup(&words);
+            cpu.regs.v[0] = (0xaaaa_bbbb_cccc_ddddu128 << 64) | d0.to_bits() as u128;
+            cpu.regs.v[1] = (0x1111_2222_3333_4444u128 << 64) | s1.to_bits() as u128;
+            for r in 2..=5 {
+                cpu.regs.v[r] = u128::MAX;
+            }
+            let (c, m) = clone(&cpu, &mmu);
+            let reference = run_interp(c, m, 100);
+            let mut e = Tier4JitEngine::with_threshold(1);
+            let out = run_engine(|c, m, n| e.run_slice(c, m, n), cpu, mmu, 100);
+            assert_eq!(out, reference, "d0={d0} s1={s1}");
             assert_eq!(e.fallback_insns, 0, "expected 0 fallback insns");
         }
     }
