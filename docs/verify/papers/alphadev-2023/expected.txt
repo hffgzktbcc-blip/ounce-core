@@ -1,0 +1,2 @@
+alphadev_perms=150 zero_one=56 fuzz=10000
+alphadev_ok=1 fnv1a=5b5b5c9ff6dee676
