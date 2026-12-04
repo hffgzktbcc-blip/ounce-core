@@ -129,6 +129,11 @@ impl Cpu {
         self.counter_ticks = 0;
         self.counter_hz = 1_000_000_000;
         self.linux_user = true;
+        // Linux user mode uses 48-bit VAs and does not advertise HWCAP_PACA (nor APA/API in
+        // LINUX_ID_AA64ISAR1), so EL0 PAC keys are disabled (HINT forms like PACIASP/AUTIASP
+        // behave as NOPs) and XPAC* preserves all 48-bit user VAs.
+        self.pauth.va_bits = 48;
+        self.pauth.enabled = [false; 4];
         self.counter_started = (!deterministic).then(Instant::now);
     }
 

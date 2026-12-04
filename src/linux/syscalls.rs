@@ -69,7 +69,31 @@ pub const SYS_FDATASYNC: u64 = 83;
 pub const SYS_EXIT: u64 = 93;
 pub const SYS_EXIT_GROUP: u64 = 94;
 pub const SYS_SET_TID_ADDRESS: u64 = 96;
+#[derive(Clone, Copy)]
+struct StatMeta {
+    dev: u64,
+    ino: u64,
+    mode: u32,
+    nlink: u32,
+    rdev: u64,
+    size: i64,
+}
+
+impl StatMeta {
+    const fn new(dev: u64, ino: u64, mode: u32, nlink: u32, rdev: u64, size: i64) -> Self {
+        Self {
+            dev,
+            ino,
+            mode,
+            nlink,
+            rdev,
+            size,
+        }
+    }
+}
+
 pub const SYS_CLOCK_GETTIME: u64 = 113;
+pub const SYS_CLOCK_GETRES: u64 = 114;
 pub const SYS_SCHED_SETAFFINITY: u64 = 122;
 pub const SYS_SCHED_GETAFFINITY: u64 = 123;
 pub const SYS_SCHED_YIELD: u64 = 124;
@@ -91,6 +115,7 @@ pub const SYS_GETTID: u64 = 178;
 pub const SYS_BRK: u64 = 214;
 pub const SYS_MUNMAP: u64 = 215;
 pub const SYS_MREMAP: u64 = 216;
+pub const SYS_STATX: u64 = 291;
 pub const SYS_CLONE: u64 = 220;
 pub const SYS_MMAP: u64 = 222;
 pub const SYS_MPROTECT: u64 = 226;
@@ -1017,6 +1042,7 @@ impl Process {
             SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_FSTAT => self.sys_fstat(a[0], a[1], mmu),
+            SYS_STATX => self.sys_statx(a[0] as i64, a[1], a[2] as i32, a[3] as u32, a[4], mmu),
             // fsync/fdatasync: the scratch file system is already in memory, so there is nothing to flush.
             // An open descriptor (stdio or a scratch inode) returns 0; a closed or unknown one is EBADF.
             // A read-only descriptor is allowed, as on Linux; do not return EROFS.
@@ -1112,6 +1138,7 @@ impl Process {
                 None => -EINVAL,
             },
             SYS_CLOCK_GETTIME => self.sys_clock_gettime(a[0], a[1], mmu),
+            SYS_CLOCK_GETRES => self.sys_clock_getres(a[0], a[1], mmu),
             SYS_UNAME => sys_uname(a[0], mmu),
             SYS_UMASK => std::mem::replace(&mut self.umask, a[0] as u32 & 0o777) as i64,
             SYS_SCHED_SETAFFINITY => sys_sched_setaffinity(a[0], a[1], a[2], mmu),
@@ -1777,34 +1804,28 @@ impl Process {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn write_stat(
-        &self,
-        statbuf: u64,
-        dev: u64,
-        ino: u64,
-        mode: u32,
-        nlink: u32,
-        rdev: u64,
-        size: i64,
-        mmu: &mut Memory,
-    ) -> i64 {
-        let mut b = [0u8; 128];
-        b[0..8].copy_from_slice(&dev.to_le_bytes());
-        b[8..16].copy_from_slice(&ino.to_le_bytes());
-        b[16..20].copy_from_slice(&mode.to_le_bytes());
-        b[20..24].copy_from_slice(&nlink.to_le_bytes());
-        b[24..28].copy_from_slice(&(UID as u32).to_le_bytes());
-        b[28..32].copy_from_slice(&(GID as u32).to_le_bytes());
-        b[32..40].copy_from_slice(&rdev.to_le_bytes());
-        b[48..56].copy_from_slice(&size.to_le_bytes());
-        b[56..60].copy_from_slice(&4096i32.to_le_bytes());
-        let blocks = (size.max(0) + 511) / 512;
-        b[64..72].copy_from_slice(&blocks.to_le_bytes());
-        let (sec, nsec) = if let Some(ticks) = self.deterministic_ticks {
+    fn stat_timestamps(&self) -> (u64, u64) {
+        if let Some(ticks) = self.deterministic_ticks {
             (1_700_000_000 + ticks / 1000, (ticks % 1000) * 1_000_000)
         } else {
             (1_700_000_000, 0)
-        };
+        }
+    }
+
+    fn write_stat_meta(&self, statbuf: u64, m: StatMeta, mmu: &mut Memory) -> i64 {
+        let mut b = [0u8; 128];
+        b[0..8].copy_from_slice(&m.dev.to_le_bytes());
+        b[8..16].copy_from_slice(&m.ino.to_le_bytes());
+        b[16..20].copy_from_slice(&m.mode.to_le_bytes());
+        b[20..24].copy_from_slice(&m.nlink.to_le_bytes());
+        b[24..28].copy_from_slice(&(UID as u32).to_le_bytes());
+        b[28..32].copy_from_slice(&(GID as u32).to_le_bytes());
+        b[32..40].copy_from_slice(&m.rdev.to_le_bytes());
+        b[48..56].copy_from_slice(&m.size.to_le_bytes());
+        b[56..60].copy_from_slice(&4096i32.to_le_bytes());
+        let blocks = (m.size.max(0) + 511) / 512;
+        b[64..72].copy_from_slice(&blocks.to_le_bytes());
+        let (sec, nsec) = self.stat_timestamps();
         b[72..80].copy_from_slice(&sec.to_le_bytes());
         b[80..88].copy_from_slice(&nsec.to_le_bytes());
         b[88..96].copy_from_slice(&sec.to_le_bytes());
@@ -1812,6 +1833,34 @@ impl Process {
         b[104..112].copy_from_slice(&sec.to_le_bytes());
         b[112..120].copy_from_slice(&nsec.to_le_bytes());
         if mmu.write_bytes(statbuf, &b).is_err() {
+            -EFAULT
+        } else {
+            0
+        }
+    }
+
+    fn write_statx_meta(&self, statxbuf: u64, m: StatMeta, mmu: &mut Memory) -> i64 {
+        let mut b = [0u8; 256];
+        let size_u64 = m.size.max(0) as u64;
+        let blocks = size_u64.div_ceil(512);
+        let (sec, nsec) = self.stat_timestamps();
+        b[0x00..0x04].copy_from_slice(&0x07ffu32.to_le_bytes()); // STATX_BASIC_STATS
+        b[0x04..0x08].copy_from_slice(&4096u32.to_le_bytes()); // stx_blksize
+        b[0x10..0x14].copy_from_slice(&m.nlink.to_le_bytes());
+        b[0x14..0x18].copy_from_slice(&(UID as u32).to_le_bytes());
+        b[0x18..0x1c].copy_from_slice(&(GID as u32).to_le_bytes());
+        b[0x1c..0x1e].copy_from_slice(&(m.mode as u16).to_le_bytes());
+        b[0x20..0x28].copy_from_slice(&m.ino.to_le_bytes());
+        b[0x28..0x30].copy_from_slice(&size_u64.to_le_bytes());
+        b[0x30..0x38].copy_from_slice(&blocks.to_le_bytes());
+        for off in [0x40usize, 0x60, 0x70] {
+            b[off..off + 8].copy_from_slice(&(sec as i64).to_le_bytes());
+            b[off + 8..off + 12].copy_from_slice(&(nsec as u32).to_le_bytes());
+        }
+        b[0x80..0x84].copy_from_slice(&(((m.rdev >> 8) & 0xfff) as u32).to_le_bytes());
+        b[0x84..0x88].copy_from_slice(&((m.rdev & 0xff) as u32).to_le_bytes());
+        b[0x8c..0x90].copy_from_slice(&(m.dev as u32).to_le_bytes());
+        if mmu.write_bytes(statxbuf, &b).is_err() {
             -EFAULT
         } else {
             0
@@ -1908,63 +1957,54 @@ impl Process {
         }
     }
 
-    fn sys_fstat(&self, fd: u64, statbuf: u64, mmu: &mut Memory) -> i64 {
-        let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
+    fn stat_fd_meta(&self, fd: u64) -> Result<StatMeta, i64> {
+        let Ok(fd32) = u32::try_from(fd) else {
+            return Err(-EBADF);
+        };
         let Some(file) = desc(&self.files, &self.descs, fd32) else {
-            return -EBADF;
+            return Err(-EBADF);
         };
         match file.kind {
-            FileKind::Stdin => self.write_stat(statbuf, 1, 0, 0o100644, 1, 0, self.stdin_data.len() as i64, mmu),
-            FileKind::Stdout => self.write_stat(statbuf, 2, 1, 0o20620, 1, 0x0501, 0, mmu),
-            FileKind::Stderr => self.write_stat(statbuf, 2, 2, 0o20620, 1, 0x0501, 0, mmu),
+            FileKind::Stdin => Ok(StatMeta::new(1, 0, 0o100644, 1, 0, self.stdin_data.len() as i64)),
+            FileKind::Stdout => Ok(StatMeta::new(2, 1, 0o20620, 1, 0x0501, 0)),
+            FileKind::Stderr => Ok(StatMeta::new(2, 2, 0o20620, 1, 0x0501, 0)),
             FileKind::Inode(ino) => {
                 let Some(inode) = self.inodes.get(&ino) else {
-                    return -EBADF;
+                    return Err(-EBADF);
                 };
                 match &inode.kind {
-                    InodeKind::DevNull => self.write_stat(statbuf, 5, 1, 0o20666, 1, 0x0103, 0, mmu),
-                    InodeKind::ProcAuxv => {
-                        self.write_stat(statbuf, 6, 2, 0o100444, 1, 0, self.auxv_data.len() as i64, mmu)
-                    }
+                    InodeKind::DevNull => Ok(StatMeta::new(5, 1, 0o20666, 1, 0x0103, 0)),
+                    InodeKind::ProcAuxv => Ok(StatMeta::new(6, 2, 0o100444, 1, 0, self.auxv_data.len() as i64)),
                     InodeKind::Regular(d) | InodeKind::HostFile(d) => {
-                        self.write_stat(statbuf, 10, ino, inode.mode, inode.nlink, 0, d.len() as i64, mmu)
+                        Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, d.len() as i64))
                     }
                     InodeKind::Directory | InodeKind::HostDir(_) => {
-                        self.write_stat(statbuf, 10, ino, inode.mode, inode.nlink, 0, 4096, mmu)
+                        Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, 4096))
                     }
                 }
             }
         }
     }
 
-    fn sys_newfstatat(&self, dirfd: i64, path_ptr: u64, statbuf: u64, flags: i32, mmu: &mut Memory) -> i64 {
+    fn stat_at_meta(&self, dirfd: i64, path_ptr: u64, flags: i32, mmu: &mut Memory) -> Result<StatMeta, i64> {
         if flags as u64 & AT_EMPTY_PATH != 0 {
             let mut first = [0u8; 1];
             if mmu.read_bytes(path_ptr, &mut first).is_err() {
-                return -EFAULT;
+                return Err(-EFAULT);
             }
             if first[0] == 0 {
-                return self.sys_fstat(dirfd as u64, statbuf, mmu);
+                return self.stat_fd_meta(dirfd as u64);
             }
         }
-        let path_str = match read_path(path_ptr, mmu) {
-            Ok(p) => p,
-            Err(e) => return e,
-        };
+        let path_str = read_path(path_ptr, mmu)?;
         if path_str.is_empty() {
-            return -ENOENT;
+            return Err(-ENOENT);
         }
-        let norm = match self.resolve(dirfd, &path_str) {
-            Ok(n) => n,
-            Err(e) => return e,
-        };
+        let norm = self.resolve(dirfd, &path_str)?;
         if !is_allowed_path(&norm) {
-            let real = match self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0) {
-                Ok(r) => r,
-                Err(e) => return e,
-            };
+            let real = self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0)?;
             let Ok(meta) = std::fs::symlink_metadata(&real) else {
-                return -ENOENT;
+                return Err(-ENOENT);
             };
             #[cfg(unix)]
             let ino = std::os::unix::fs::MetadataExt::ino(&meta);
@@ -1978,16 +2018,16 @@ impl Process {
             } else {
                 (0o100444, 1, meta.len() as i64)
             };
-            return self.write_stat(statbuf, 11, ino, mode, nlink, 0, size, mmu);
+            return Ok(StatMeta::new(11, ino, mode, nlink, 0, size));
         }
         if norm == "/dev/null" {
-            return self.write_stat(statbuf, 5, 1, 0o20666, 1, 0x0103, 0, mmu);
+            return Ok(StatMeta::new(5, 1, 0o20666, 1, 0x0103, 0));
         }
         if norm == "/proc/self/auxv" {
-            return self.write_stat(statbuf, 6, 2, 0o100444, 1, 0, self.auxv_data.len() as i64, mmu);
+            return Ok(StatMeta::new(6, 2, 0o100444, 1, 0, self.auxv_data.len() as i64));
         }
         if norm == "/tmp" || norm == "/var/tmp" {
-            return self.write_stat(statbuf, 10, 3, 0o40777, 2, 0, 4096, mmu);
+            return Ok(StatMeta::new(10, 3, 0o40777, 2, 0, 4096));
         }
         if let Some(&ino) = self.dentries.get(&norm)
             && let Some(inode) = self.inodes.get(&ino)
@@ -1997,9 +2037,30 @@ impl Process {
             } else {
                 0
             };
-            return self.write_stat(statbuf, 10, ino, inode.mode, inode.nlink, 0, size, mmu);
+            return Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, size));
         }
-        -ENOENT
+        Err(-ENOENT)
+    }
+
+    fn sys_fstat(&self, fd: u64, statbuf: u64, mmu: &mut Memory) -> i64 {
+        match self.stat_fd_meta(fd) {
+            Ok(m) => self.write_stat_meta(statbuf, m, mmu),
+            Err(e) => e,
+        }
+    }
+
+    fn sys_newfstatat(&self, dirfd: i64, path_ptr: u64, statbuf: u64, flags: i32, mmu: &mut Memory) -> i64 {
+        match self.stat_at_meta(dirfd, path_ptr, flags, mmu) {
+            Ok(m) => self.write_stat_meta(statbuf, m, mmu),
+            Err(e) => e,
+        }
+    }
+
+    fn sys_statx(&self, dirfd: i64, path_ptr: u64, flags: i32, _mask: u32, statxbuf: u64, mmu: &mut Memory) -> i64 {
+        match self.stat_at_meta(dirfd, path_ptr, flags, mmu) {
+            Ok(m) => self.write_statx_meta(statxbuf, m, mmu),
+            Err(e) => e,
+        }
     }
 
     fn sys_writev(&mut self, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> i64 {
@@ -2510,6 +2571,22 @@ impl Process {
             {
                 *ticks = ticks.saturating_add(1);
             }
+            0
+        }
+    }
+
+    fn sys_clock_getres(&mut self, clk: u64, res: u64, mmu: &mut Memory) -> i64 {
+        if self.clock_now(clk).is_none() {
+            return -EINVAL;
+        }
+        if res == 0 {
+            return 0;
+        }
+        let mut buf = [0u8; 16];
+        buf[8..].copy_from_slice(&1u64.to_le_bytes()); // 1 ns resolution
+        if mmu.write_bytes(res, &buf).is_err() {
+            -EFAULT
+        } else {
             0
         }
     }

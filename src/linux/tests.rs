@@ -125,12 +125,7 @@ fn syscall_name_is_included_in_the_unimplemented_diagnosis() {
     let mut proc = Process::new(0x1000);
     let mut mem = Memory::new();
     let mut out = Capture::default();
-    for (nr, name) in [
-        (114u64, "clock_getres"),
-        (59, "pipe2"),
-        (165, "getrusage"),
-        (179, "sysinfo"),
-    ] {
+    for (nr, name) in [(59u64, "pipe2"), (165, "getrusage"), (179, "sysinfo"), (280, "bpf")] {
         let Outcome::Unimplemented(msg) = proc.dispatch(nr, [1, 2, 3, 4, 5, 6], &mut mem, &mut out) else {
             panic!("{name} must stay unimplemented");
         };
@@ -3401,4 +3396,126 @@ fn a_native_run_reports_tier_nce_and_no_instruction_count() {
     let fallback = r.to_run_report(CpuTier::Native);
     assert_eq!((fallback.tier, fallback.silent_fallback), ("interpreter", true));
     assert!(fallback.insns_counted);
+}
+
+#[test]
+fn clock_getres_matches_supported_clocks_and_rejects_bad_clock() {
+    use super::syscalls::{EFAULT, EINVAL, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+
+    let mut proc = Process::new_deterministic(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    for clk in [0u64, 1, 2, 3, 4, 7] {
+        assert_eq!(
+            proc.dispatch(114, [clk, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(0)
+        );
+        assert_eq!(mem.read_u64(0x1000).unwrap(), 0);
+        assert_eq!(mem.read_u64(0x1008).unwrap(), 1);
+    }
+    // NULL res validates clock_id without writing
+    assert_eq!(
+        proc.dispatch(114, [1, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // Unsupported clock_id -> -EINVAL
+    assert_eq!(
+        proc.dispatch(114, [999, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    // Unmapped res -> -EFAULT
+    assert_eq!(
+        proc.dispatch(114, [0, 0x9000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+}
+
+#[test]
+fn statx_reports_scratch_and_fd_metadata() {
+    use super::syscalls::{ENOENT, Outcome, Process, SYS_OPENAT, SYS_WRITE};
+    use crate::mmu::{Memory, Permission};
+
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    mem.write_bytes(0x1000, b"/tmp/stx.txt\0").unwrap();
+    mem.write_bytes(0x1100, b"hello").unwrap();
+    mem.write_bytes(0x1200, b"\0").unwrap();
+    mem.write_bytes(0x1300, b"/tmp/missing.txt\0").unwrap();
+
+    // openat(AT_FDCWD=-100, "/tmp/stx.txt", O_CREAT|O_RDWR=0o102, 0o644)
+    let Outcome::Return(fd) = proc.dispatch(
+        SYS_OPENAT,
+        [(-100i64) as u64, 0x1000, 0o102, 0o644, 0, 0],
+        &mut mem,
+        &mut out,
+    ) else {
+        panic!("openat failed");
+    };
+    assert!(fd >= 3);
+    assert_eq!(
+        proc.dispatch(SYS_WRITE, [fd as u64, 0x1100, 5, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(5)
+    );
+
+    // statx(AT_FDCWD, "/tmp/stx.txt", 0, 0x7ff, 0x2000)
+    assert_eq!(
+        proc.dispatch(291, [(-100i64) as u64, 0x1000, 0, 0x7ff, 0x2000, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u32(0x2000).unwrap(), 0x7ff); // stx_mask
+    assert_eq!(mem.read_u32(0x2004).unwrap(), 4096); // stx_blksize
+    assert_eq!(mem.read_u32(0x2014).unwrap(), 1000); // stx_uid
+    assert_eq!(mem.read_u32(0x2018).unwrap(), 1000); // stx_gid
+    assert_eq!(mem.read_u16(0x201c).unwrap() & 0o170000, 0o100000); // S_IFREG
+    let ino = mem.read_u64(0x2020).unwrap();
+    assert_eq!(mem.read_u64(0x2028).unwrap(), 5); // stx_size
+    assert_eq!(mem.read_u64(0x2030).unwrap(), 1); // stx_blocks
+
+    // statx(fd, "", AT_EMPTY_PATH=0x1000, 0x7ff, 0x2200)
+    assert_eq!(
+        proc.dispatch(291, [fd as u64, 0x1200, 0x1000, 0x7ff, 0x2200, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u64(0x2220).unwrap(), ino);
+    assert_eq!(mem.read_u64(0x2228).unwrap(), 5);
+
+    // Missing path -> -ENOENT
+    assert_eq!(
+        proc.dispatch(291, [(-100i64) as u64, 0x1300, 0, 0x7ff, 0x2400, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn ubuntu_glibc_dynamic_binary_runs_under_root() {
+    let Ok(bytes) = std::fs::read("/bin/echo") else {
+        return;
+    };
+    if !std::path::Path::new("/lib/ld-linux-aarch64.so.1").exists() {
+        return;
+    }
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            root: Some(std::path::PathBuf::from("/")),
+            ..Options::default()
+        };
+        let r = run(
+            &bytes,
+            &["echo".into(), "hello".into(), "glibc".into()],
+            &opts,
+            &mut cap,
+            &mut |_| {},
+        );
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(String::from_utf8_lossy(&cap.out), "hello glibc\n", "{tier:?}");
+    }
 }

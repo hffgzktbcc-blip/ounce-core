@@ -561,4 +561,16 @@ mod tests {
         let (_, exit) = Tier2Block::compile(CODE2, &mmu).unwrap().execute(&mut cpu, &mut mmu);
         assert_eq!(exit, BlockExit::Return { target: CODE + 4 });
     }
+
+    #[test]
+    fn linux_user_mode_treats_pac_hints_as_nops_and_preserves_48bit_vas() {
+        let (mut cpu, mut mmu) = setup(&[0xD503_233F, 0xD503_23BF, 0xD503_20FF]); // paciasp; autiasp; xpaclri
+        cpu.set_linux_counter(true);
+        let lr = 0x0000_3f00_0000_4b14u64;
+        cpu.regs.write_x(30, lr);
+        for step in ["paciasp", "autiasp", "xpaclri"] {
+            cpu.step(&mut mmu).unwrap();
+            assert_eq!(cpu.regs.read_x(30), lr, "after {step}");
+        }
+    }
 }
