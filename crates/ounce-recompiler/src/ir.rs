@@ -102,6 +102,10 @@ pub enum Op {
     FpBin(FpBinOp, FpWidth, Value, Value),
     /// NZCV (bits 31..28) of float compare `a vs b`.
     FpCompare(FpWidth, Value, Value),
+    /// Integer to IEEE-754 float (round-to-nearest-even); returns raw bits in I64 (F32 zero-extended).
+    IntToFp(Width, bool, FpWidth, Value),
+    /// IEEE-754 float to saturating integer (round-toward-zero, NaN -> 0); returns raw bits in I64 (W32 zero-extended).
+    FpToIntSat(FpWidth, Width, bool, Value),
     /// Reads `size` (1, 2, 4, 8) bytes through the memory bus, zero-extended.
     Load(u8, Value, FaultSite),
     /// Writes the low `size` bytes of the value. No result.
@@ -123,7 +127,11 @@ impl Op {
         match *self {
             Op::Const(_) | Op::GetReg(_) | Op::EndInsn { .. } => vec![],
             Op::SetReg(_, v) | Op::Not(_, v) | Op::Sext(_, v) | Op::Zext(_, v) | Op::LogicFlags(_, v) => vec![v],
-            Op::Cond(_, v) | Op::IsZero(_, v) | Op::Load(_, v, _) => vec![v],
+            Op::Cond(_, v)
+            | Op::IsZero(_, v)
+            | Op::Load(_, v, _)
+            | Op::IntToFp(_, _, _, v)
+            | Op::FpToIntSat(_, _, _, v) => vec![v],
             Op::Bin(_, _, a, b)
             | Op::AddFlags(_, a, b)
             | Op::SubFlags(_, a, b)

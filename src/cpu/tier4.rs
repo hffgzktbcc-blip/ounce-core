@@ -947,6 +947,38 @@ impl Lowerer {
                 self.b.set(Reg::VHi(rd), zero);
             }
 
+            Instruction::FpIntConv {
+                rd,
+                rn,
+                opcode,
+                rmode,
+                is_64,
+                is_double,
+            } => {
+                if self.exact_fp {
+                    return Err(());
+                }
+                let int_w = if is_64 { Width::W64 } else { Width::W32 };
+                let fp_w = if is_double { FpWidth::F64 } else { FpWidth::F32 };
+                match (opcode, rmode) {
+                    (2 | 3, 0) => {
+                        let is_signed = opcode == 2;
+                        let src = self.x(rn);
+                        let res = self.b.push(Op::IntToFp(int_w, is_signed, fp_w, src));
+                        let zero = self.k(0);
+                        self.b.set(Reg::VLo(rd), res);
+                        self.b.set(Reg::VHi(rd), zero);
+                    }
+                    (0 | 1, 3) => {
+                        let is_signed = opcode == 0;
+                        let src = self.b.get(Reg::VLo(rn));
+                        let res = self.b.push(Op::FpToIntSat(fp_w, int_w, is_signed, src));
+                        self.set_x(rd, res);
+                    }
+                    _ => return Err(()),
+                }
+            }
+
             Instruction::FpCompare {
                 rn, rm, is_zero, esize, ..
             } => {
@@ -3047,6 +3079,43 @@ mod tests {
             let mut e = Tier4JitEngine::with_threshold(1);
             let out = run_engine(|c, m, n| e.run_slice(c, m, n), cpu, mmu, 100);
             assert_eq!(out, reference, "d0={d0_bits:#x} s1={s1_bits:#x}");
+            assert_eq!(e.fallback_insns, 0, "expected 0 fallback insns");
+        }
+    }
+
+    #[test]
+    fn fp_int_conv_matches_interpreter_with_zero_fallback() {
+        // scvtf d0, x0; ucvtf d1, x1; scvtf s2, w0; ucvtf s3, w1;
+        // fcvtzs x2, d4; fcvtzu x3, d4; fcvtzs w4, s5; fcvtzu w5, s5; svc #0
+        let words = [
+            0x9e62_0000u32, // scvtf d0, x0
+            0x9e63_0021,    // ucvtf d1, x1
+            0x1e22_0002,    // scvtf s2, w0
+            0x1e23_0023,    // ucvtf s3, w1
+            0x9e78_0082,    // fcvtzs x2, d4
+            0x9e79_0083,    // fcvtzu x3, d4
+            0x1e38_00a4,    // fcvtzs w4, s5
+            0x1e39_00a5,    // fcvtzu w5, s5
+            0xd400_0001,    // svc #0
+        ];
+        for (x0, x1, d4, s5) in [
+            ((-42i64) as u64, u64::MAX, -123.75f64, 99.9f32),
+            (i64::MIN as u64, 0, f64::NAN, f32::INFINITY),
+            (i64::MAX as u64, 1 << 40, -1e30, -1e20f32),
+        ] {
+            let (mut cpu, mmu) = setup(&words);
+            cpu.regs.x[0] = x0;
+            cpu.regs.x[1] = x1;
+            cpu.regs.v[4] = d4.to_bits() as u128;
+            cpu.regs.v[5] = s5.to_bits() as u128;
+            for r in 0..=3 {
+                cpu.regs.v[r] = u128::MAX;
+            }
+            let (c, m) = clone(&cpu, &mmu);
+            let reference = run_interp(c, m, 100);
+            let mut e = Tier4JitEngine::with_threshold(1);
+            let out = run_engine(|c, m, n| e.run_slice(c, m, n), cpu, mmu, 100);
+            assert_eq!(out, reference, "x0={x0:#x} x1={x1:#x} d4={d4} s5={s5}");
             assert_eq!(e.fallback_insns, 0, "expected 0 fallback insns");
         }
     }
