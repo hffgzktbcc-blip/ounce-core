@@ -1,0 +1,30 @@
+{
+  "schema": "ounce.paper-check.v0",
+  "paper": {
+    "title": "Discovering faster matrix multiplication algorithms with reinforcement learning",
+    "authors": ["Alhussein Fawzi", "Matej Balog", "Aja Huang", "Thomas Hubert", "Bernardino Romera-Paredes", "Mohammadamin Barekatain", "Alexander Novikov", "Francisco J. R. Ruiz", "Julian Schrittwieser", "Grzegorz Swirszcz", "David Silver", "Demis Hassabis", "Pushmeet Kohli"],
+    "venue": "Nature 610, 47-53",
+    "year": 2022,
+    "doi": "10.1038/s41586-022-05172-4",
+    "metadata_verified_via": "OpenAlex (2026-12-04)",
+    "algorithm_tables_source": "https://github.com/google-deepmind/alphatensor (CC BY 4.0)"
+  },
+  "program": {
+    "source": "alphatensor.c",
+    "how": "freestanding zero-libm C proof of AlphaTensor's rank-47 4x4 F_2 tensor factorization and rank-23 3x3 Z tensor factorization plus 2,000 randomized matrix multiplication checks against naive O(n^3)",
+    "target": "static freestanding aarch64 Linux ELF, run with `ounce-core run-elf --cpu=tier3`; also built natively (-DHOST) for bit-for-bit comparison"
+  },
+  "claims_checked": [
+    "Complete 4,096-entry tensor identity for 4x4 matrix multiplication over F_2 in 47 multiplications (beating Strassen's 49)",
+    "Complete 729-entry tensor identity for 3x3 matrix multiplication over Z in 23 multiplications (beating naive 27)",
+    "1,000 random 4x4 F_2 matmuls and 1,000 random 3x3 int64_t + exact IEEE-754 double matmuls match naive O(n^3) identically"
+  ],
+  "expected_values_source": {
+    "what": "complete algebraic tensor identities (4,096/4,096 and 729/729) and native clang -O1 -ffp-contract=off FNV-1a digest",
+    "tolerance": "exact bit-identical integer and IEEE-754 output between native and Tier-3"
+  },
+  "not_checked": [
+    "Larger 5x5 or non-square rectangular AlphaTensor factorizations"
+  ],
+  "what_a_pass_means": "ounce-core executes AlphaTensor's bilinear tensor contractions over F_2, 64-bit integers, and exact IEEE-754 doubles identically to native hardware."
+}

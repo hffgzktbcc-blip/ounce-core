@@ -1,0 +1,29 @@
+{
+  "schema": "ounce.paper-check.v0",
+  "paper": {
+    "title": "Faster sorting algorithms discovered using deep reinforcement learning",
+    "authors": ["Daniel J. Mankowitz", "Andrea Michi", "Anton Zhernov", "Marco Gelmi", "Marco Selvi", "Cosmin Paduraru", "Edouard Leurent", "Shariq Iqbal", "Jean-Baptiste Lespiau", "Alex Ahern", "Thomas Koppe", "Kevin Millikin", "Stephen Gaffney", "Sophie Elster", "Jackson Bryant", "Gabriel Dulac-Arnold", "David Silver", "Demis Hassabis", "Oriol Vinyals"],
+    "venue": "Nature 618, 257-263",
+    "year": 2023,
+    "doi": "10.1038/s41586-023-06004-9",
+    "metadata_verified_via": "OpenAlex (2026-12-04)"
+  },
+  "program": {
+    "source": "alphadev.c",
+    "how": "freestanding zero-libm C implementation of AlphaDev's branchless conditional-swap sorting networks for N=3 (3 comparators), N=4 (5 comparators), and N=5 (9 comparators, merged into LLVM libc++)",
+    "target": "static freestanding aarch64 Linux ELF, run with `ounce-core run-elf --cpu=tier3`; also built natively (-DHOST) for bit-for-bit comparison"
+  },
+  "claims_checked": [
+    "All 3! + 4! + 5! = 150 permutations of distinct int64_t values sort strictly non-decreasing with exact multiset preservation",
+    "Knuth Zero-One Principle completeness proof across all 2^3 + 2^4 + 2^5 = 56 binary strings",
+    "Adversarial int64_t boundary values (INT64_MIN, INT64_MAX, duplicates), IEEE-754 double subnormals, and 10,000 deterministic SplitMix64 fuzz arrays"
+  ],
+  "expected_values_source": {
+    "what": "exhaustive permutation, Zero-One Principle, and native clang -O1 -ffp-contract=off FNV-1a digest",
+    "tolerance": "exact bit-identical integer and IEEE-754 output between native and Tier-3"
+  },
+  "not_checked": [
+    "Variable-length sort6..sort8 dispatch or assembly-level cycle latency on physical cores"
+  ],
+  "what_a_pass_means": "ounce-core executes AlphaDev's branchless conditional-select/swap codegen and 64-bit integer + IEEE-754 comparisons identically to native hardware across all exhaustive and fuzz inputs."
+}

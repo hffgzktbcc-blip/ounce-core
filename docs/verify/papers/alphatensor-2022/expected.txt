@@ -1,0 +1,2 @@
+alphatensor_f2_4x4_r47=4096/4096 r3_3x3_r23=729/729 matmul_tests=2000
+alphatensor_ok=1 fnv1a=282a9873f6d95601
