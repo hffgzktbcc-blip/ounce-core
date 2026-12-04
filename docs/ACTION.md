@@ -2,7 +2,7 @@
 
 `action.yml` at the root of this repository is a reusable GitHub Action. It installs a published Ounce-Core release, runs your static AArch64 Linux programs on the Ounce-Core engines, and fails the job when they disagree or do not finish. It writes an [`ounce.run.v1` report](OUNCE_RUN_V1_SCHEMA.md) (or a `diverge` report) per program and a job summary.
 
-**Status (1 December 2026):** the action ships in v0.13.0 and later. Pin `uses: hffgzktbcc-blip/ounce-core@v0.13.1`, the newest release. The owner listed it on the GitHub Marketplace as **Ounce-Core ARM64 Check** on 1 December 2026.
+**Status (1 December 2026):** the action ships in v0.13.0 and later. Pin `uses: hffgzktbcc-blip/ounce-core@v0.13.1`, the newest release. The owner listed it on the GitHub Marketplace as [**Ounce-Core ARM64 Check**](https://github.com/marketplace/actions/ounce-core-arm64-check) on 1 December 2026.
 
 ## What a pass means
 
