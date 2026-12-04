@@ -125,7 +125,7 @@ fn syscall_name_is_included_in_the_unimplemented_diagnosis() {
     let mut proc = Process::new(0x1000);
     let mut mem = Memory::new();
     let mut out = Capture::default();
-    for (nr, name) in [(59u64, "pipe2"), (165, "getrusage"), (179, "sysinfo"), (280, "bpf")] {
+    for (nr, name) in [(165u64, "getrusage"), (179, "sysinfo"), (280, "bpf")] {
         let Outcome::Unimplemented(msg) = proc.dispatch(nr, [1, 2, 3, 4, 5, 6], &mut mem, &mut out) else {
             panic!("{name} must stay unimplemented");
         };
@@ -3539,6 +3539,126 @@ fn statx_reports_scratch_and_fd_metadata() {
     assert_eq!(
         proc.dispatch(291, [(-100i64) as u64, 0x1300, 0, 0x7ff, 0x2400, 0], &mut mem, &mut out),
         Outcome::Return(-ENOENT)
+    );
+}
+
+#[test]
+fn pipe2_transfers_bytes_and_handles_close_flags_and_faults() {
+    use super::syscalls::{
+        EAGAIN, EBADF, EFAULT, EINVAL, EPIPE, ESPIPE, Outcome, Process, SYS_CLOSE, SYS_DUP, SYS_LSEEK, SYS_PIPE2,
+        SYS_READ, SYS_WRITE,
+    };
+    use crate::mmu::{Memory, Permission};
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    // Unknown flag -> EINVAL, bad pointer -> EFAULT
+    assert_eq!(
+        proc.dispatch(SYS_PIPE2, [0x1000, 1, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_PIPE2, [0x9000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+
+    // Create pipe with O_CLOEXEC | O_NONBLOCK
+    assert_eq!(
+        proc.dispatch(SYS_PIPE2, [0x1000, 0o2004000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let rfd = mem.read_u32(0x1000).unwrap() as u64;
+    let wfd = mem.read_u32(0x1004).unwrap() as u64;
+    assert_ne!(rfd, wfd);
+    assert!(proc.is_fd_writable(wfd));
+    assert!(!proc.is_fd_readable(rfd)); // empty with writer open
+
+    // Empty pipe with open write end returns EAGAIN; lseek returns ESPIPE.
+    assert_eq!(
+        proc.dispatch(SYS_READ, [rfd, 0x2000, 16, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EAGAIN)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_LSEEK, [rfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ESPIPE)
+    );
+
+    // Write bytes on wfd, read them back in chunks on rfd.
+    mem.write_bytes(0x1100, b"hello pipe!").unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_WRITE, [wfd, 0x1100, 11, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(11)
+    );
+    assert!(proc.is_fd_readable(rfd));
+    assert_eq!(
+        proc.dispatch(SYS_READ, [rfd, 0x2000, 5, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(5)
+    );
+    let mut head = [0u8; 5];
+    mem.read_bytes(0x2000, &mut head).unwrap();
+    assert_eq!(&head, b"hello");
+    assert_eq!(
+        proc.dispatch(SYS_READ, [rfd, 0x2005, 16, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(6)
+    );
+    let mut tail = [0u8; 6];
+    mem.read_bytes(0x2005, &mut tail).unwrap();
+    assert_eq!(&tail, b" pipe!");
+
+    // Duplicating write end keeps pipe open until both write fds close; then read returns 0 (EOF).
+    let Outcome::Return(wfd2) = proc.dispatch(SYS_DUP, [wfd, 0, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("dup failed");
+    };
+    assert_eq!(
+        proc.dispatch(SYS_CLOSE, [wfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_READ, [rfd, 0x2000, 8, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EAGAIN)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_CLOSE, [wfd2 as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_READ, [rfd, 0x2000, 8, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_WRITE, [wfd, 0x1100, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_CLOSE, [rfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_READ, [rfd, 0x2000, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+
+    // Closing the read end makes writes fail with EPIPE.
+    assert_eq!(
+        proc.dispatch(SYS_PIPE2, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let rfd2 = mem.read_u32(0x1000).unwrap() as u64;
+    let wfd3 = mem.read_u32(0x1004).unwrap() as u64;
+    assert_eq!(
+        proc.dispatch(SYS_CLOSE, [rfd2, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_WRITE, [wfd3, 0x1100, 4, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EPIPE)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_CLOSE, [wfd3, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
     );
 }
 

@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Added: `pipe2` (`59`, [#726](https://github.com/hffgzktbcc-blip/ounce-core/issues/726)) in the Linux syscall layer with a 64 KiB in-memory buffer sharing the scratch file/fd limits (`O_CLOEXEC`/`O_NONBLOCK`, `EAGAIN` on empty pipe with open writer, EOF on last writer close, `EPIPE` on last reader close, `ESPIPE` on `lseek`/`pread64`/`pwrite64`).
+
 - Added: `FEAT_FlagM` (`CFINV`, `SETF8`, `SETF16`, `RMIF`) on Interpreter, Tier-3, and Tier-4 (via Tier-3 fallback), verified against Apple M3 hardware vectors, and narrowed the `0xD500_0000` NOP catch-all so unimplemented PSTATE immediates (`AXFLAG`/`XAFLAG`) stop as unimplemented instead of silent NOPs ([#731](https://github.com/hffgzktbcc-blip/ounce-core/issues/731)); `HWCAP_FLAGM` stays off in `AT_HWCAP` for now.
 
 - Fixed: `LDXP`/`LDAXP` with `Rt == Rt2` (including `XZR, XZR`) now decodes as `Instruction::Undefined` and raises `SIGILL` (`ILL_ILLOPC`, status 132) on Linux guests across Interpreter, Tier-3, and Tier-4 instead of stopping as unimplemented ([#730](https://github.com/hffgzktbcc-blip/ounce-core/issues/730)).

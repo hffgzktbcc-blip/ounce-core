@@ -4,7 +4,7 @@
 use super::elf::{PAGE, align_up};
 use super::layout::Layout;
 use crate::mmu::{Memory, Permission};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
 pub const EPERM: i64 = 1;
@@ -12,6 +12,7 @@ pub const EAFNOSUPPORT: i64 = 97;
 pub const ENOENT: i64 = 2;
 pub const ESRCH: i64 = 3;
 pub const EBADF: i64 = 9;
+pub const EAGAIN: i64 = 11;
 pub const ENOMEM: i64 = 12;
 pub const EACCES: i64 = 13;
 pub const EFAULT: i64 = 14;
@@ -27,6 +28,7 @@ pub const EFBIG: i64 = 27;
 pub const EROFS: i64 = 30;
 pub const ENOSPC: i64 = 28;
 pub const ESPIPE: i64 = 29;
+pub const EPIPE: i64 = 32;
 pub const ENAMETOOLONG: i64 = 36;
 pub const ELOOP: i64 = 40;
 pub const ENOSYS: i64 = 38;
@@ -44,6 +46,7 @@ pub const SYS_STATFS: u64 = 43;
 pub const SYS_FSTATFS: u64 = 44;
 pub const SYS_FTRUNCATE: u64 = 46;
 pub const SYS_OPENAT: u64 = 56;
+pub const SYS_PIPE2: u64 = 59;
 pub const SYS_GETDENTS64: u64 = 61;
 pub const SYS_GETCWD: u64 = 17;
 pub const SYS_FACCESSAT: u64 = 48;
@@ -135,6 +138,7 @@ const O_DIRECTORY: u32 = 0o40000;
 /// arm64's value, like `O_DIRECTORY`
 const O_NOFOLLOW: u32 = 0o100000;
 const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
+const O_NONBLOCK: u32 = 0o4000;
 const O_CLOEXEC: u32 = 0o2000000;
 
 pub const MAX_OPEN_FDS: usize = 64;
@@ -143,6 +147,7 @@ pub const MAX_OPEN_FDS: usize = 64;
 const NOFILE_LIMIT: u32 = 1024;
 pub const MAX_SCRATCH_FILES: usize = 64;
 pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_PIPE_BYTES: usize = 64 * 1024;
 pub const MAX_TOTAL_SCRATCH_BYTES: usize = 64 * 1024 * 1024;
 
 #[allow(dead_code)]
@@ -152,6 +157,7 @@ const AT_EMPTY_PATH: u64 = 0x1000;
 #[derive(Debug, Clone)]
 enum InodeKind {
     Regular(Vec<u8>),
+    Pipe(VecDeque<u8>),
     DevNull,
     ProcAuxv,
     Directory,
@@ -470,6 +476,9 @@ impl Process {
                     match &inode.kind {
                         InodeKind::DevNull | InodeKind::ProcAuxv => true,
                         InodeKind::Regular(_) => f.flags & O_ACCMODE != O_WRONLY,
+                        InodeKind::Pipe(buf) => {
+                            f.flags & O_ACCMODE != O_WRONLY && (!buf.is_empty() || !self.pipe_has_writers(ino))
+                        }
                         InodeKind::Directory | InodeKind::HostDir(_) => false,
                         InodeKind::HostFile(_) => true,
                     }
@@ -496,6 +505,10 @@ impl Process {
                             false
                         }
                         InodeKind::Regular(_) => f.flags & O_ACCMODE != O_RDONLY,
+                        InodeKind::Pipe(buf) => {
+                            f.flags & O_ACCMODE != O_RDONLY
+                                && (buf.len() < MAX_PIPE_BYTES || !self.pipe_has_readers(ino))
+                        }
                     }
                 } else {
                     false
@@ -600,12 +613,10 @@ impl Process {
     fn total_scratch_bytes(&self) -> usize {
         self.inodes
             .values()
-            .map(|i| {
-                if let InodeKind::Regular(data) = &i.kind {
-                    data.len()
-                } else {
-                    0
-                }
+            .map(|i| match &i.kind {
+                InodeKind::Regular(data) => data.len(),
+                InodeKind::Pipe(buf) => buf.len(),
+                _ => 0,
             })
             .sum()
     }
@@ -613,8 +624,20 @@ impl Process {
     fn regular_file_count(&self) -> usize {
         self.inodes
             .values()
-            .filter(|i| matches!(i.kind, InodeKind::Regular(_)))
+            .filter(|i| matches!(i.kind, InodeKind::Regular(_) | InodeKind::Pipe(_)))
             .count()
+    }
+
+    fn pipe_has_writers(&self, ino: u64) -> bool {
+        self.descs
+            .values()
+            .any(|f| f.kind == FileKind::Inode(ino) && (f.flags & O_ACCMODE) != O_RDONLY)
+    }
+
+    fn pipe_has_readers(&self, ino: u64) -> bool {
+        self.descs
+            .values()
+            .any(|f| f.kind == FileKind::Inode(ino) && (f.flags & O_ACCMODE) != O_WRONLY)
     }
 
     /// `--root=DIR`: expose the host directory `dir` read-only as the guest's file system outside the scratch
@@ -1033,6 +1056,7 @@ impl Process {
             SYS_UNLINKAT => self.sys_unlinkat(a[0] as i64, a[1], a[2] as i32, mmu),
             SYS_FTRUNCATE => self.sys_ftruncate(a[0], a[1]),
             SYS_OPENAT => self.sys_openat(a, mmu),
+            SYS_PIPE2 => self.sys_pipe2(a[0], a[1], mmu),
             SYS_LSEEK => self.sys_lseek(a[0], a[1] as i64, a[2]),
             SYS_READ => self.sys_read(a[0], a[1], a[2], mmu),
             SYS_READV => self.sys_readv(a[0], a[1], a[2], mmu),
@@ -1317,6 +1341,72 @@ impl Process {
         }
     }
 
+    fn sys_pipe2(&mut self, pipefd_ptr: u64, flags: u64, mmu: &mut Memory) -> i64 {
+        if flags & !u64::from(O_CLOEXEC | O_NONBLOCK) != 0 {
+            return -EINVAL;
+        }
+        if self.regular_file_count() >= MAX_SCRATCH_FILES {
+            return -ENOSPC;
+        }
+        if self.files.len() + 2 > MAX_OPEN_FDS {
+            return -EMFILE;
+        }
+        let ino = self.next_ino;
+        self.next_ino += 1;
+        self.inodes.insert(
+            ino,
+            Inode {
+                kind: InodeKind::Pipe(VecDeque::new()),
+                ino,
+                mode: 0o010600,
+                nlink: 0,
+            },
+        );
+        let cloexec = (flags & u64::from(O_CLOEXEC)) != 0;
+        let nonblock = (flags as u32) & O_NONBLOCK;
+        let rfd = match self.alloc_fd(
+            OpenFile {
+                kind: FileKind::Inode(ino),
+                offset: 0,
+                flags: O_RDONLY | nonblock,
+                dir: None,
+            },
+            cloexec,
+            0,
+        ) {
+            Ok(fd) => fd,
+            Err(e) => {
+                self.cleanup_inode(ino);
+                return e;
+            }
+        };
+        let wfd = match self.alloc_fd(
+            OpenFile {
+                kind: FileKind::Inode(ino),
+                offset: 0,
+                flags: O_WRONLY | nonblock,
+                dir: None,
+            },
+            cloexec,
+            0,
+        ) {
+            Ok(fd) => fd,
+            Err(e) => {
+                self.close_fd(rfd);
+                return e;
+            }
+        };
+        let mut bytes = [0u8; 8];
+        bytes[..4].copy_from_slice(&(rfd as i32).to_le_bytes());
+        bytes[4..].copy_from_slice(&(wfd as i32).to_le_bytes());
+        if mmu.write_bytes(pipefd_ptr, &bytes).is_err() {
+            self.close_fd(rfd);
+            self.close_fd(wfd);
+            return -EFAULT;
+        }
+        0
+    }
+
     fn sys_unlinkat(&mut self, dirfd: i64, path_ptr: u64, _flags: i32, mmu: &Memory) -> i64 {
         let path_str = match read_path(path_ptr, mmu) {
             Ok(p) => p,
@@ -1345,16 +1435,18 @@ impl Process {
 
     fn sys_read(&mut self, fd: u64, buf: u64, count: u64, mmu: &mut Memory) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = desc_mut(&self.files, &mut self.descs, fd32) else {
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_WRONLY {
             return -EBADF;
         }
+        let file_kind = file.kind;
+        let file_offset = file.offset;
         let count = count.min(MAX_IO_CALL) as usize;
-        match file.kind {
+        match file_kind {
             FileKind::Stdin => {
-                let off = file.offset as usize;
+                let off = file_offset as usize;
                 if off >= self.stdin_data.len() {
                     return 0;
                 }
@@ -1362,18 +1454,19 @@ impl Process {
                 if mmu.write_bytes(buf, &self.stdin_data[off..off + avail]).is_err() {
                     return -EFAULT;
                 }
-                file.offset += avail as u64;
+                desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset += avail as u64;
                 avail as i64
             }
             FileKind::Stdout | FileKind::Stderr => -EBADF,
             FileKind::Inode(ino) => {
-                let Some(inode) = self.inodes.get(&ino) else {
+                let has_writers = self.pipe_has_writers(ino);
+                let Some(inode) = self.inodes.get_mut(&ino) else {
                     return -EBADF;
                 };
-                match &inode.kind {
+                match &mut inode.kind {
                     InodeKind::DevNull => 0,
                     InodeKind::ProcAuxv => {
-                        let off = file.offset as usize;
+                        let off = file_offset as usize;
                         if off >= self.auxv_data.len() {
                             return 0;
                         }
@@ -1381,11 +1474,11 @@ impl Process {
                         if mmu.write_bytes(buf, &self.auxv_data[off..off + avail]).is_err() {
                             return -EFAULT;
                         }
-                        file.offset += avail as u64;
+                        desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset += avail as u64;
                         avail as i64
                     }
                     InodeKind::Regular(data) | InodeKind::HostFile(data) => {
-                        let off = file.offset as usize;
+                        let off = file_offset as usize;
                         if off >= data.len() {
                             return 0;
                         }
@@ -1393,8 +1486,23 @@ impl Process {
                         if mmu.write_bytes(buf, &data[off..off + avail]).is_err() {
                             return -EFAULT;
                         }
-                        file.offset += avail as u64;
+                        desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset += avail as u64;
                         avail as i64
+                    }
+                    InodeKind::Pipe(pipe_buf) => {
+                        if count == 0 {
+                            return 0;
+                        }
+                        if pipe_buf.is_empty() {
+                            return if has_writers { -EAGAIN } else { 0 };
+                        }
+                        let n = count.min(pipe_buf.len());
+                        let chunk: Vec<u8> = pipe_buf.iter().take(n).copied().collect();
+                        if mmu.write_bytes(buf, &chunk).is_err() {
+                            return -EFAULT;
+                        }
+                        pipe_buf.drain(..n);
+                        n as i64
                     }
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
                 }
@@ -1453,6 +1561,7 @@ impl Process {
                         }
                         avail as i64
                     }
+                    InodeKind::Pipe(_) => -ESPIPE,
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
                 }
             }
@@ -1527,6 +1636,7 @@ impl Process {
                 let is_append = file.flags & O_APPEND != 0;
                 let cur_offset = file.offset;
                 let total_scratch = self.total_scratch_bytes();
+                let has_readers = self.pipe_has_readers(ino);
                 let Some(inode) = self.inodes.get_mut(&ino) else {
                     return -EBADF;
                 };
@@ -1535,6 +1645,24 @@ impl Process {
                     InodeKind::ProcAuxv => -EACCES,
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
                     InodeKind::HostFile(_) => -EBADF,
+                    InodeKind::Pipe(pipe_buf) => {
+                        if !has_readers {
+                            return -EPIPE;
+                        }
+                        if data.is_empty() {
+                            return 0;
+                        }
+                        let avail = MAX_PIPE_BYTES.saturating_sub(pipe_buf.len());
+                        if avail == 0 {
+                            return -EAGAIN;
+                        }
+                        let n = data.len().min(avail);
+                        if total_scratch + n > MAX_TOTAL_SCRATCH_BYTES {
+                            return -ENOSPC;
+                        }
+                        pipe_buf.extend(&data[..n]);
+                        n as i64
+                    }
                     InodeKind::Regular(content) => {
                         let write_at = if is_append { content.len() as u64 } else { cur_offset };
                         let Some(new_end) = write_at.checked_add(count) else {
@@ -1593,6 +1721,7 @@ impl Process {
                     InodeKind::ProcAuxv => -EACCES,
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
                     InodeKind::HostFile(_) => -EBADF,
+                    InodeKind::Pipe(_) => -ESPIPE,
                     InodeKind::Regular(content) => {
                         let write_at = offset;
                         let Some(new_end) = write_at.checked_add(count) else {
@@ -1635,6 +1764,7 @@ impl Process {
                 };
                 match &inode.kind {
                     InodeKind::DevNull => 0,
+                    InodeKind::Pipe(_) => return -ESPIPE,
                     InodeKind::ProcAuxv => self.auxv_data.len() as i64,
                     InodeKind::Regular(d) | InodeKind::HostFile(d) => d.len() as i64,
                     InodeKind::Directory | InodeKind::HostDir(_) => 4096,
@@ -1893,7 +2023,9 @@ impl Process {
             FileKind::Inode(ino) => match self.inodes.get(&ino)?.kind {
                 InodeKind::ProcAuxv => GuestFs::Proc,
                 InodeKind::HostFile(_) | InodeKind::HostDir(_) => GuestFs::Root,
-                InodeKind::Regular(_) | InodeKind::DevNull | InodeKind::Directory => GuestFs::Scratch,
+                InodeKind::Regular(_) | InodeKind::Pipe(_) | InodeKind::DevNull | InodeKind::Directory => {
+                    GuestFs::Scratch
+                }
             },
         })
     }
@@ -1978,6 +2110,7 @@ impl Process {
                     InodeKind::Regular(d) | InodeKind::HostFile(d) => {
                         Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, d.len() as i64))
                     }
+                    InodeKind::Pipe(buf) => Ok(StatMeta::new(1, ino, inode.mode, 1, 0, buf.len() as i64)),
                     InodeKind::Directory | InodeKind::HostDir(_) => {
                         Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, 4096))
                     }

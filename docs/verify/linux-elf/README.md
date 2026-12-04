@@ -23,7 +23,7 @@ Maturity: the runner implements static, PIE and dynamically linked musl AArch64 
   `brk`, `mmap` (anonymous including sparse reservations and `MAP_FIXED`, plus file-backed `MAP_PRIVATE` and read-only `MAP_SHARED`; writable `MAP_SHARED` file mappings stop as unsupported), `mprotect`, `munmap`, `mremap` (anonymous mappings; shrink in place, grow only with `MREMAP_MAYMOVE`), `umask`, `ioctl` (returns
   ENOTTY), `set_tid_address`, `rt_sigaction`/`rt_sigprocmask`, `sigaltstack`, `rt_sigreturn`, `getpid`/`gettid`,
   `getrlimit`/`prlimit64` (read-only `RLIMIT_STACK`, and `RLIMIT_NOFILE` of 1024), `ppoll`, `getrandom` (fixed deterministic stream),
-  `read`/`readv`/`pread64`/`pwrite64`/`lseek`/`fstat`/`newfstatat` (also `AT_EMPTY_PATH`)/`statfs`/`fstatfs`/`unlinkat`/`ftruncate`/`fcntl`, `fsync`/`fdatasync` (return 0 on an open descriptor; EBADF otherwise),
+  `read`/`readv`/`pread64`/`pwrite64`/`lseek`/`fstat`/`newfstatat` (also `AT_EMPTY_PATH`)/`statx`/`statfs`/`fstatfs`/`unlinkat`/`ftruncate`/`fcntl`, `pipe2` (in-memory 64 KiB buffer, `O_CLOEXEC`/`O_NONBLOCK`; reading an empty pipe with an open write end returns `EAGAIN`, closing the last write end gives EOF, closing the last read end gives `EPIPE` on write), `fsync`/`fdatasync` (return 0 on an open descriptor; EBADF otherwise),
   `clock_gettime` (realtime, monotonic), `uname`, `openat` on a bounded in-memory scratch file system (`/tmp`, `/var/tmp`, `/dev/null`, `/proc/self/auxv`; other paths ENOENT), `readlinkat` (always ENOENT),
   `sched_getaffinity` (one CPU: an 8-byte mask with CPU 0 set), `sched_setaffinity` and `getcpu` (the same single CPU),
   `clone` with thread flags, `futex`, `gettid`, `set_tid_address`, `prctl(PR_SET_NAME/PR_GET_NAME)`, `nanosleep` and
