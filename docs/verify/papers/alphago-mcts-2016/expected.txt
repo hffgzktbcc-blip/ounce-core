@@ -1,0 +1,4 @@
+PASS alphago-capture-zobrist: 1
+PASS alphago-puct-sims: 400
+PASS alphago-best-move: 63 visits=400
+PASS alphago-digest: 5053c4c42cc39337

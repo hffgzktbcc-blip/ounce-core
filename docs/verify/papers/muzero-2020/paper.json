@@ -1,0 +1,42 @@
+{
+  "schema": "ounce.paper-check.v0",
+  "paper": {
+    "title": "Mastering Atari, Go, chess and shogi by planning with a learned model",
+    "authors": [
+      "Julian Schrittwieser",
+      "Ioannis Antonoglou",
+      "Thomas Hubert",
+      "Karen Simonyan",
+      "Laurent Sifre",
+      "Simon Schmitt",
+      "Arthur Guez",
+      "Edward Lockhart",
+      "Demis Hassabis",
+      "Thore Graepel",
+      "Timothy Lillicrap",
+      "David Silver"
+    ],
+    "venue": "Nature 588, 604-609",
+    "year": 2020,
+    "doi": "10.1038/s41586-020-03051-4",
+    "metadata_verified_via": "OpenAlex (2026-12-04)"
+  },
+  "program": {
+    "source": "muzero.c",
+    "how": "freestanding zero-libm C implementation of MuZero's invertible value transform h(x)/h^-1(y), two-hot categorical support projection, MinMax Q-value normalization, and n-step bootstrapped return calculation",
+    "target": "static freestanding aarch64 Linux ELF, run with `ounce-core run-elf --cpu=tier3`; also built natively (-DHOST) for bit-for-bit comparison"
+  },
+  "claims_checked": [
+    "Invertible scalar value transform h^-1(h(x)) round-trips to within 1e-9 across 201 inputs in [-90, 90]",
+    "Two-hot categorical support projection onto [-10, 10] preserves probability sum = 1.0 and scalar expectation within 1e-12 across 191 inputs",
+    "MinMax Q-value normalization and n-step discounted return PUCT scoring across 256 trajectories match native hardware bit-for-bit"
+  ],
+  "expected_values_source": {
+    "what": "native clang -O1 -ffp-contract=off execution of muzero.c",
+    "tolerance": "exact bit-identical integer and IEEE-754 output between native and ounce-core"
+  },
+  "not_checked": [
+    "Learned representation/dynamics neural network training or Atari/board-game environment wrappers"
+  ],
+  "what_a_pass_means": "ounce-core executes MuZero's IEEE-754 fsqrt value transforms, categorical projections, and MinMax Q-normalization identically to native hardware."
+}
