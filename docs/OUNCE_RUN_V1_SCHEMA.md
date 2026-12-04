@@ -1,4 +1,6 @@
-# `ounce.run.v1` — Machine-Readable Run Report Contract
+# `ounce.run.v1` — Machine-Readable Run Report Contract (Stage 1 Frozen)
+
+> **Stage 1 Frozen (2026-12-04, #481):** The 19 keys, their JSON types, and the reachable `stop_kind` -> `exit_code` mappings below are frozen under the additive-only rule ([CONTRACT_V1.md](CONTRACT_V1.md)). Pre-freeze `v0.9`–`v0.13` reports also included seven Switch-only keys (`sm_service`, `cmif_cmd_id`, `break_result`, `frames_presented`, `framebuffer_hash`, `audio_frames_mixed`, `audio_hash`) that were removed before the Stage 1 freeze.
 
 `ounce.run.v1` is a **data-only** JSON contract emitted by `ounce-core` when invoked with `--report-json=<path>` (or `--report-json <path>`). `OUNCE_REPORT_JSON` sets the same path. The flag landed on `main` on 14 Nov 2026 (`#439`). It ships in ounce-core v0.9.0 and later. The archived `ounce-runtime` repository also emitted the schema historically; its name remains an allowed `engine` value for compatibility with saved reports.
 
@@ -29,15 +31,8 @@ Every field is a flat scalar or `null`, preserving compatibility with the publis
 | `fault_symbol` | `string \| null` | Resolved ELF `.symtab` symbol (`name` or `name+0xoffset`) for `pc` on fault stops (`run-elf` with unstripped `.symtab`); `null` when stripped or on non-fault stops. Additive field (#475) |
 | `backtrace` | `string \| null` | Bounded AArch64 `X29`/`LR` frame-pointer chain (up to 16 frames, formatted as `0x<addr> (<sym>) <- ...`) on fault stops; `null` on non-fault stops. Additive field (#475) |
 | `svc_id` | `u32 \| null` | Supervisor call number for `unhandled_svc`. `run-elf`: the Linux syscall number (`x8`) of an unimplemented syscall, or the immediate of a non-zero `SVC #imm` |
-| `sm_service` | `null` | Always `null`. The removed Switch runtime wrote the last requested `sm` service name on `unhandled_svc`. Kept so saved reports and consumers stay valid (#475) |
-| `cmif_cmd_id` | `null` | Always `null`. The removed Switch runtime wrote the last dispatched CMIF command ID on `unhandled_svc` (#475) |
-| `break_result` | `null` | Always `null`. The removed Switch runtime wrote the `Result` code passed to `svcBreak` |
 | `insns_executed` | `u64` | Total guest instructions executed. An instruction that faults did not complete and is not counted, but the ones before it in the same run are: a fault at the fourth instruction reports 3 (before this was fixed, the removed `run` / `run-nro` reported only the instructions of earlier slices, often 0). With `--deterministic` it is the same on every run, host and CPU tier for a single-threaded program; a `run-elf` program with several guest threads switches threads at different instructions on different engines, so its counts differ between engines |
-| `insns_counted` | `bool` | `true` when `insns_executed` is a count of executed instructions; `false` for tier `nce` (`run-elf --cpu=native`), which does not count them and reports `insns_executed` `0`. Do not read that `0` as a count. Added after v0.13.1 (additive, [CONTRACT_V1](CONTRACT_V1.md)) |
-| `frames_presented` | `u64` | Always `0`: `run-elf` has no display. The removed Switch runtime counted presented frames here. Additive field |
-| `framebuffer_hash` | `null` | Always `null`. The removed Switch runtime wrote an FNV-1a 64 hash of the last presented frame (#460, #486) |
-| `audio_frames_mixed` | `integer` | Always `0`. The removed Switch runtime counted mixed stereo audio frames (#478) |
-| `audio_hash` | `null` | Always `null`. The removed Switch runtime wrote an FNV-1a 64 hash of the mixed audio (#478) |
+| `insns_counted` | `bool` | `true` when `insns_executed` is a count of executed instructions; `false` for tier `nce` (`run-elf --cpu=native`), which does not count them and reports `insns_executed` `0`. Do not read that `0` as a count. Added after v0.13.1 and frozen in Stage 1 ([CONTRACT_V1](CONTRACT_V1.md)) |
 | `guest_exit_status` | `i32 \| null` | Status the guest passed to `exit` / `exit_group` (low 8 bits). `null` for any stop other than `clean_exit`. `exit_code` says how the engine stopped (`0` for every clean exit); this field is the program's own pass/fail. Additive field |
 | `message` | `string \| null` | Optional human-readable error/halt detail |
 
