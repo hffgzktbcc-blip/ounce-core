@@ -644,7 +644,7 @@ pub fn decode(raw: u32) -> Instruction {
             if size >= 2 && (raw & (1 << 23)) == 0 {
                 // LDXP/LDAXP with Rt == Rt2 (including XZR, XZR) raise SIGILL on the Apple M3.
                 if (raw & (1 << 22)) != 0 && (raw & 0x1F) == (raw >> 10) & 0x1F {
-                    return Instruction::Unimplemented { raw };
+                    return Instruction::Undefined { raw };
                 }
                 return Instruction::LoadStoreExclusivePair {
                     rt: (raw & 0x1F) as u8,

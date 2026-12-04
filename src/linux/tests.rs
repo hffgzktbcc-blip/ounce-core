@@ -1452,18 +1452,41 @@ fn exclusive_pair_undefined_and_misaligned_forms_stop() {
     let mov_x0_sp = 0x9100_03E0u32;
     let add_x0_sp_8 = 0x9100_23E0u32;
     let ldxp_x1_x1 = 0xC87F_0401u32; // ldxp x1, x1, [x0]
+    let ldaxp_w1_w1 = 0x887F_8401u32; // ldaxp w1, w1, [x0]
+    let ldxp_xzr_xzr = 0xC87F_7C1Fu32; // ldxp xzr, xzr, [x0]
     let ldxp_x1_x2 = 0xC87F_0801u32; // ldxp x1, x2, [x0]
     let ldaxp_w1_w2 = 0x887F_8801u32; // ldaxp w1, w2, [x0]
     let stxp_w3_x1_x2 = 0xC823_0801u32; // stxp w3, x1, x2, [x0]
+    for (name, word) in [
+        ("ldxp x1, x1", ldxp_x1_x1),
+        ("ldaxp w1, w1", ldaxp_w1_w1),
+        ("ldxp xzr, xzr", ldxp_xzr_xzr),
+    ] {
+        for tier in TIERS {
+            let (r, _) = go(&tiny_elf(&[mov_x0_sp, word]), &["pair"], tier);
+            let Stop::Failed { diagnosis, status } = r.stop else {
+                panic!("expected failure for {name} on {tier:?}: {r:?}")
+            };
+            assert_eq!(status, 132, "{name} on {tier:?}: {diagnosis}");
+            assert!(diagnosis.contains("SIGILL"), "{name} on {tier:?}: {diagnosis}");
+            assert!(
+                diagnosis.contains(&format!("instruction word {word:#010x}")),
+                "{name} on {tier:?}: {diagnosis}"
+            );
+        }
+    }
     for (name, code) in [
-        ("ldxp x1, x1", vec![mov_x0_sp, ldxp_x1_x1]),
         ("ldxp x, misaligned by 8", vec![add_x0_sp_8, ldxp_x1_x2]),
         ("stxp x, misaligned by 8", vec![add_x0_sp_8, stxp_w3_x1_x2]),
         ("ldaxp w, misaligned by 4", vec![0x9100_13E0, ldaxp_w1_w2]),
     ] {
         for tier in TIERS {
             let (r, _) = go(&tiny_elf(&code), &["pair"], tier);
-            assert!(matches!(r.stop, Stop::Failed { .. }), "{name} on {tier:?}: {r:?}");
+            let Stop::Failed { diagnosis, status } = r.stop else {
+                panic!("expected failure for {name} on {tier:?}: {r:?}")
+            };
+            assert_eq!(status, 135, "{name} on {tier:?}: {diagnosis}");
+            assert!(diagnosis.contains("SIGBUS"), "{name} on {tier:?}: {diagnosis}");
         }
     }
     // The aligned forms of the same instructions run.
