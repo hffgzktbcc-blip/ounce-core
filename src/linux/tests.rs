@@ -3662,6 +3662,56 @@ fn pipe2_transfers_bytes_and_handles_close_flags_and_faults() {
     );
 }
 
+#[test]
+fn fadvise64_validates_fd_pipe_and_advice() {
+    use super::syscalls::{EBADF, EINVAL, ESPIPE, Outcome, Process, SYS_CLOSE, SYS_FADVISE64, SYS_PIPE2};
+    use crate::mmu::{Memory, Permission};
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    // Open fd (stdin = 0) with POSIX_FADV_SEQUENTIAL (2) -> 0
+    assert_eq!(
+        proc.dispatch(SYS_FADVISE64, [0, 0, 0, 2, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // Closed fd -> EBADF
+    assert_eq!(
+        proc.dispatch(SYS_FADVISE64, [99, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+    // Negative length or bad advice (> 5) -> EINVAL
+    assert_eq!(
+        proc.dispatch(SYS_FADVISE64, [0, 0, (-1i64) as u64, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_FADVISE64, [0, 0, 0, 6, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    // Pipe fd -> ESPIPE
+    assert_eq!(
+        proc.dispatch(SYS_PIPE2, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let rfd = mem.read_u32(0x1000).unwrap() as u64;
+    let wfd = mem.read_u32(0x1004).unwrap() as u64;
+    assert_eq!(
+        proc.dispatch(SYS_FADVISE64, [rfd, 0, 0, 2, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ESPIPE)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_CLOSE, [rfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_CLOSE, [wfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+}
+
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 #[test]
 fn ubuntu_glibc_dynamic_binary_runs_under_root() {
