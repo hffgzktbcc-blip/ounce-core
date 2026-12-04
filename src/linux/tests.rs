@@ -3689,3 +3689,58 @@ fn ubuntu_glibc_dynamic_binary_runs_under_root() {
         assert_eq!(String::from_utf8_lossy(&cap.out), "hello glibc\n", "{tier:?}");
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn ubuntu_glibc_dynamic_coreutils_run_under_root() {
+    if !std::path::Path::new("/lib/ld-linux-aarch64.so.1").exists() {
+        return;
+    }
+    let cases: &[(&str, &[&str], &[u8], &str, bool)] = &[
+        ("/bin/cat", &["cat"], b"hello from cat\n", "hello from cat\n", true),
+        (
+            "/usr/bin/tr",
+            &["tr", "a-z", "A-Z"],
+            b"ounce-core\n",
+            "OUNCE-CORE\n",
+            true,
+        ),
+        ("/usr/bin/wc", &["wc", "-c"], b"1234567890", "10", false),
+        (
+            "/usr/bin/base64",
+            &["base64"],
+            b"ounce-core",
+            "b3VuY2UtY29yZQ==\n",
+            true,
+        ),
+        (
+            "/usr/bin/sha256sum",
+            &["sha256sum"],
+            b"abc",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            false,
+        ),
+    ];
+    for &(path, args, stdin, expected, exact) in cases {
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        let argv: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        for tier in TIERS {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                root: Some(std::path::PathBuf::from("/")),
+                ..Options::default()
+            };
+            let r = super::runner::run_with_stdin(&bytes, &argv, &opts, stdin, &mut cap, &mut |_| {});
+            assert_eq!(r.stop, Stop::Exited(0), "{path} on {tier:?}: {r:?}");
+            let got = String::from_utf8_lossy(&cap.out);
+            if exact {
+                assert_eq!(got, expected, "{path} on {tier:?}");
+            } else {
+                assert!(got.trim().starts_with(expected), "{path} on {tier:?}: got {got:?}");
+            }
+        }
+    }
+}
