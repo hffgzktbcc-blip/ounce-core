@@ -1,10 +1,15 @@
-//! SVE auto-vectorisation subset (fixed 128-bit VL = 16 bytes, `Z0..Z31` aliasing `V0..V31`).
+//! SVE auto-vectorisation subset (fixed 128-bit VL = 16 bytes, `Z0..Z31` aliasing `V0..V31`,
+//! `P0..P15` with 16 predicate bits).
 //!
-//! Implements the unpredicated SVE instructions from #648:
-//! - `RDVL`, `CNTB`/`CNTH`/`CNTW`/`CNTD`
+//! Implements the PR 1 unpredicated + PR 2 predicated SVE instructions from #648:
+//! - `RDVL`, `CNTB`/`CNTH`/`CNTW`/`CNTD`, `ADDVL`, `ADDPL`
+//! - `PTRUE`/`PTRUES`, `WHILELT`/`WHILELO`/`WHILELE`/`WHILELS`
+//! - `DUP Zd.<T>, Zn.<T>[imm]` and `DUP Zd.<T>, Rn`
 //! - `LDR Zt, [Xn|SP, #simm9, MUL VL]`, `STR Zt, [Xn|SP, #simm9, MUL VL]`
-//! - Unpredicated `ADD`/`SUB Zd.<T>, Zn.<T>, Zm.<T>`
-//! - Unpredicated `FADD`/`FSUB`/`FMUL Zd.<T>, Zn.<T>, Zm.<T>`
+//! - `LD1B`/`LD1H`/`LD1W`/`LD1D` and `ST1B`/`ST1H`/`ST1W`/`ST1D` (`Pg/Z` and `Pg`)
+//! - Unpredicated and predicated (`Pg/M`) `ADD`/`SUB`/`MUL`/`MLA`/`MLS`/`MAD`/`MSB`
+//! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL` and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB`
+//! - `UADDV` / `SADDV`
 
 use crate::mmu::Memory;
 
@@ -15,23 +20,191 @@ use super::softfp::{self, BinOp, Env, Fmt};
 /// Fixed SVE vector length in bytes for this implementation (`VL = 128 bits = 16 bytes`).
 const VL_BYTES: u64 = 16;
 
-/// Decoded SVE instruction in the PR-1 auto-vectorisation subset.
+/// Predicated integer binary operation kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PredIntOp {
+    Add,
+    Sub,
+    Mul,
+}
+
+/// Decoded SVE instruction in the PR 1 + PR 2 auto-vectorisation subset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SveOp {
-    Rdvl { rd: u8, imm6: i8 },
-    Cnt { rd: u8, esize: u8, pattern: u8, mul: u8 },
-    LdrZ { zt: u8, rn: u8, simm9: i16 },
-    StrZ { zt: u8, rn: u8, simm9: i16 },
-    Add { zd: u8, zn: u8, zm: u8, esize: u8 },
-    Sub { zd: u8, zn: u8, zm: u8, esize: u8 },
-    Fadd { zd: u8, zn: u8, zm: u8, esize: u8 },
-    Fsub { zd: u8, zn: u8, zm: u8, esize: u8 },
-    Fmul { zd: u8, zn: u8, zm: u8, esize: u8 },
+    Rdvl {
+        rd: u8,
+        imm6: i8,
+    },
+    Cnt {
+        rd: u8,
+        esize: u8,
+        pattern: u8,
+        mul: u8,
+    },
+    Addvl {
+        rd: u8,
+        rn: u8,
+        imm6: i8,
+        pl: bool,
+    },
+    Ptrue {
+        pd: u8,
+        esize: u8,
+        pattern: u8,
+        set_flags: bool,
+    },
+    While {
+        pd: u8,
+        rn: u8,
+        rm: u8,
+        esize: u8,
+        sf: bool,
+        unsigned: bool,
+        eq: bool,
+    },
+    DupElem {
+        zd: u8,
+        zn: u8,
+        esize: u8,
+        index: u8,
+    },
+    DupGpr {
+        zd: u8,
+        rn: u8,
+        esize: u8,
+    },
+    LdrZ {
+        zt: u8,
+        rn: u8,
+        simm9: i16,
+    },
+    StrZ {
+        zt: u8,
+        rn: u8,
+        simm9: i16,
+    },
+    Ld1Reg {
+        zt: u8,
+        pg: u8,
+        rn: u8,
+        rm: u8,
+        esize: u8,
+    },
+    St1Reg {
+        zt: u8,
+        pg: u8,
+        rn: u8,
+        rm: u8,
+        esize: u8,
+    },
+    Ld1Imm {
+        zt: u8,
+        pg: u8,
+        rn: u8,
+        simm4: i8,
+        esize: u8,
+    },
+    St1Imm {
+        zt: u8,
+        pg: u8,
+        rn: u8,
+        simm4: i8,
+        esize: u8,
+    },
+    Add {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+    },
+    Sub {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+    },
+    PredInt {
+        zdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+        op: PredIntOp,
+    },
+    PredIntMla {
+        zda: u8,
+        pg: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        mad: bool,
+        sub: bool,
+    },
+    Addv {
+        vd: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+        unsigned: bool,
+    },
+    Fadd {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+    },
+    Fsub {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+    },
+    Fmul {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+    },
+    PredFp {
+        zdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+        op: BinOp,
+    },
+    PredFma {
+        zda: u8,
+        pg: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        mad: bool,
+        neg: bool,
+        sub: bool,
+    },
 }
 
 fn sign_extend(val: u32, bits: u32) -> i32 {
     let shift = 32 - bits;
     ((val << shift) as i32) >> shift
+}
+
+fn sign_extend_u64(val: u64, bits: u32) -> i64 {
+    let shift = 64 - bits;
+    ((val << shift) as i64) >> shift
+}
+
+fn lane_mask(bits: u32) -> u64 {
+    if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 }
+}
+
+fn esize_from_dtype(dtype: u32) -> Option<u8> {
+    match dtype {
+        0 => Some(0),
+        5 => Some(1),
+        10 => Some(2),
+        15 => Some(3),
+        _ => None,
+    }
 }
 
 /// Decode a 32-bit instruction word into an [`SveOp`] if it belongs to the implemented subset.
@@ -51,6 +224,55 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             mul: (((raw >> 16) & 15) + 1) as u8,
         });
     }
+    if (raw & 0xFFE0_F800) == 0x0420_5000 || (raw & 0xFFE0_F800) == 0x0460_5000 {
+        return Some(SveOp::Addvl {
+            rd: (raw & 31) as u8,
+            rn: ((raw >> 16) & 31) as u8,
+            imm6: sign_extend((raw >> 5) & 0x3F, 6) as i8,
+            pl: ((raw >> 22) & 1) != 0,
+        });
+    }
+    if (raw & 0xFF3E_FC10) == 0x2518_E000 {
+        return Some(SveOp::Ptrue {
+            pd: (raw & 15) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            pattern: ((raw >> 5) & 31) as u8,
+            set_flags: ((raw >> 16) & 1) != 0,
+        });
+    }
+    if (raw & 0xFF20_E400) == 0x2520_0400 {
+        return Some(SveOp::While {
+            pd: (raw & 15) as u8,
+            rn: ((raw >> 5) & 31) as u8,
+            rm: ((raw >> 16) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            sf: ((raw >> 12) & 1) != 0,
+            unsigned: ((raw >> 11) & 1) != 0,
+            eq: ((raw >> 4) & 1) != 0,
+        });
+    }
+    if (raw & 0xFF20_FC00) == 0x0520_2000 {
+        let imm7 = (((raw >> 22) & 3) << 5) | ((raw >> 16) & 0x1F);
+        if imm7 != 0 {
+            let esize = imm7.trailing_zeros() as u8;
+            if esize <= 4 {
+                return Some(SveOp::DupElem {
+                    zd: (raw & 31) as u8,
+                    zn: ((raw >> 5) & 31) as u8,
+                    esize,
+                    index: (imm7 >> (esize + 1)) as u8,
+                });
+            }
+        }
+        return None;
+    }
+    if (raw & 0xFF3F_FC00) == 0x0520_3800 {
+        return Some(SveOp::DupGpr {
+            zd: (raw & 31) as u8,
+            rn: ((raw >> 5) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+        });
+    }
     if (raw & 0xFFC0_E000) == 0x8580_4000 || (raw & 0xFFC0_E000) == 0xE580_4000 {
         let imm6h = (raw >> 16) & 0x3F;
         let imm3l = (raw >> 10) & 7;
@@ -61,6 +283,45 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             SveOp::LdrZ { zt, rn, simm9 }
         } else {
             SveOp::StrZ { zt, rn, simm9 }
+        });
+    }
+    if (raw & 0xFE00_E000) == 0xA400_4000 || (raw & 0xFE00_E000) == 0xE400_4000 {
+        let esize = esize_from_dtype((raw >> 21) & 0xF)?;
+        let rm = ((raw >> 16) & 31) as u8;
+        if rm == 31 {
+            return None;
+        }
+        let pg = ((raw >> 10) & 7) as u8;
+        let rn = ((raw >> 5) & 31) as u8;
+        let zt = (raw & 31) as u8;
+        return Some(if (raw >> 30) & 1 == 0 {
+            SveOp::Ld1Reg { zt, pg, rn, rm, esize }
+        } else {
+            SveOp::St1Reg { zt, pg, rn, rm, esize }
+        });
+    }
+    if (raw & 0xFE10_E000) == 0xA400_A000 || (raw & 0xFE10_E000) == 0xE400_E000 {
+        let esize = esize_from_dtype((raw >> 21) & 0xF)?;
+        let simm4 = sign_extend((raw >> 16) & 0xF, 4) as i8;
+        let pg = ((raw >> 10) & 7) as u8;
+        let rn = ((raw >> 5) & 31) as u8;
+        let zt = (raw & 31) as u8;
+        return Some(if (raw >> 30) & 1 == 0 {
+            SveOp::Ld1Imm {
+                zt,
+                pg,
+                rn,
+                simm4,
+                esize,
+            }
+        } else {
+            SveOp::St1Imm {
+                zt,
+                pg,
+                rn,
+                simm4,
+                esize,
+            }
         });
     }
     if (raw & 0xFF20_FC00) == 0x0420_0000 || (raw & 0xFF20_FC00) == 0x0420_0400 {
@@ -74,6 +335,46 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             SveOp::Sub { zd, zn, zm, esize }
         });
     }
+    if (raw & 0xFF20_E000) == 0x0400_0000 {
+        let op = match (raw >> 16) & 0x1F {
+            0 => PredIntOp::Add,
+            1 => PredIntOp::Sub,
+            16 => PredIntOp::Mul,
+            _ => return None,
+        };
+        return Some(SveOp::PredInt {
+            zdn: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zm: ((raw >> 5) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            op,
+        });
+    }
+    if (raw & 0xFF20_4000) == 0x0400_4000 {
+        return Some(SveOp::PredIntMla {
+            zda: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            mad: ((raw >> 15) & 1) != 0,
+            sub: ((raw >> 13) & 1) != 0,
+        });
+    }
+    if (raw & 0xFF3E_E000) == 0x0400_2000 {
+        let esize = ((raw >> 22) & 3) as u8;
+        let unsigned = ((raw >> 16) & 1) != 0;
+        if esize == 3 && !unsigned {
+            return None;
+        }
+        return Some(SveOp::Addv {
+            vd: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            esize,
+            unsigned,
+        });
+    }
     if (raw & 0xFF20_F000) == 0x6500_0000 {
         let esize = ((raw >> 22) & 3) as u8;
         let opc = (raw >> 10) & 3;
@@ -85,6 +386,39 @@ pub fn decode(raw: u32) -> Option<SveOp> {
                 0 => SveOp::Fadd { zd, zn, zm, esize },
                 1 => SveOp::Fsub { zd, zn, zm, esize },
                 _ => SveOp::Fmul { zd, zn, zm, esize },
+            });
+        }
+    }
+    if (raw & 0xFF3C_E000) == 0x6500_8000 {
+        let esize = ((raw >> 22) & 3) as u8;
+        let opc = (raw >> 16) & 3;
+        if (1..=3).contains(&esize) && opc < 3 {
+            let op = match opc {
+                0 => BinOp::Add,
+                1 => BinOp::Sub,
+                _ => BinOp::Mul,
+            };
+            return Some(SveOp::PredFp {
+                zdn: (raw & 31) as u8,
+                pg: ((raw >> 10) & 7) as u8,
+                zm: ((raw >> 5) & 31) as u8,
+                esize,
+                op,
+            });
+        }
+    }
+    if (raw & 0xFF20_0000) == 0x6520_0000 {
+        let esize = ((raw >> 22) & 3) as u8;
+        if (1..=3).contains(&esize) {
+            return Some(SveOp::PredFma {
+                zda: (raw & 31) as u8,
+                pg: ((raw >> 10) & 7) as u8,
+                zn: ((raw >> 5) & 31) as u8,
+                zm: ((raw >> 16) & 31) as u8,
+                esize,
+                mad: ((raw >> 15) & 1) != 0,
+                neg: ((raw >> 14) & 1) != 0,
+                sub: ((raw >> 13) & 1) != 0,
             });
         }
     }
@@ -114,10 +448,56 @@ pub fn decode_pred_count(pattern: u8, elements: u64) -> u64 {
     }
 }
 
+fn lane_active(pred: u16, lane: u32, esize: u8) -> bool {
+    ((pred >> (lane << esize)) & 1) != 0
+}
+
+fn pred_from_count(count: u64, esize: u8) -> u16 {
+    let mut pred = 0u16;
+    for lane in 0..count {
+        pred |= 1u16 << (lane << esize);
+    }
+    pred
+}
+
+fn pred_test_all_mask(cpu: &mut Cpu, res: u16, esize: u8) {
+    let elements = (VL_BYTES >> esize) as u32;
+    let mut n = false;
+    let mut z = true;
+    let mut c = true;
+    for lane in 0..elements {
+        if lane_active(res, lane, esize) {
+            if lane == 0 {
+                n = true;
+            }
+            z = false;
+            c = false;
+        } else {
+            c = true;
+        }
+    }
+    cpu.regs.pstate.n = n;
+    cpu.regs.pstate.z = z;
+    cpu.regs.pstate.c = c;
+    cpu.regs.pstate.v = false;
+}
+
+fn broadcast_u64(val: u64, esize: u8) -> u128 {
+    let bits = 8u32 << esize;
+    let mask = lane_mask(bits);
+    let elem = val & mask;
+    let lanes = 128 / bits;
+    let mut out = 0u128;
+    for i in 0..lanes {
+        out |= u128::from(elem) << (i * bits);
+    }
+    out
+}
+
 fn lane_int_op(n: u128, m: u128, esize: u8, sub: bool) -> u128 {
     let bits = 8u32 << esize;
     let lanes = 128 / bits;
-    let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+    let mask = lane_mask(bits);
     let mut out = 0u128;
     for i in 0..lanes {
         let shift = i * bits;
@@ -129,7 +509,7 @@ fn lane_int_op(n: u128, m: u128, esize: u8, sub: bool) -> u128 {
     out
 }
 
-fn lane_fp_op(cpu: &mut Cpu, zd: u8, zn: u8, zm: u8, esize: u8, op: BinOp) {
+fn lane_fp_op(cpu: &mut Cpu, zd: u8, zn: u8, zm: u8, esize: u8, op: BinOp, pg: Option<u8>) {
     let bits = 8u32 << esize;
     let f = Fmt::from_esize(bits);
     let env = if esize == 1 {
@@ -138,19 +518,68 @@ fn lane_fp_op(cpu: &mut Cpu, zd: u8, zn: u8, zm: u8, esize: u8, op: BinOp) {
         Env::from_fpcr(cpu.regs.fpcr)
     };
     let lanes = 128 / bits;
-    let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+    let mask = lane_mask(bits);
     let (n, m) = (cpu.regs.read_q(zn), cpu.regs.read_q(zm));
+    let pred = pg.map(|p| cpu.regs.p[p as usize]);
     let _ = softfp::take_flags();
     let mut out = 0u128;
     for i in 0..lanes {
         let shift = i * bits;
         let a = ((n >> shift) as u64) & mask;
-        let b = ((m >> shift) as u64) & mask;
-        let r = softfp::binop(f, env, op, a, b) & mask;
+        let r = if pred.is_none_or(|p| lane_active(p, i, esize)) {
+            let b = ((m >> shift) as u64) & mask;
+            softfp::binop(f, env, op, a, b) & mask
+        } else {
+            a
+        };
         out |= u128::from(r) << shift;
     }
     cpu.regs.fpsr = (cpu.regs.fpsr | softfp::take_flags()) & FPSR_MASK;
     cpu.regs.write_q(zd, out);
+}
+
+fn exec_ld1(cpu: &mut Cpu, mem: &mut Memory, zt: u8, pg: u8, base: u64, esize: u8) -> Result<(), CpuError> {
+    let pred = cpu.regs.p[pg as usize];
+    let bytes = 1u64 << esize;
+    let bits = 8u32 << esize;
+    let lanes = (VL_BYTES >> esize) as u32;
+    let mut out = 0u128;
+    for i in 0..lanes {
+        if lane_active(pred, i, esize) {
+            let addr = base.wrapping_add(u64::from(i) * bytes);
+            let val = match esize {
+                0 => u64::from(mem.read_u8(addr)?),
+                1 => u64::from(mem.read_u16(addr)?),
+                2 => u64::from(mem.read_u32(addr)?),
+                _ => mem.read_u64(addr)?,
+            };
+            out |= u128::from(val) << (i * bits);
+        }
+    }
+    cpu.regs.write_q(zt, out);
+    Ok(())
+}
+
+fn exec_st1(cpu: &Cpu, mem: &mut Memory, zt: u8, pg: u8, base: u64, esize: u8) -> Result<(), CpuError> {
+    let pred = cpu.regs.p[pg as usize];
+    let bytes = 1u64 << esize;
+    let bits = 8u32 << esize;
+    let mask = lane_mask(bits);
+    let lanes = (VL_BYTES >> esize) as u32;
+    let src = cpu.regs.read_q(zt);
+    for i in 0..lanes {
+        if lane_active(pred, i, esize) {
+            let addr = base.wrapping_add(u64::from(i) * bytes);
+            let val = ((src >> (i * bits)) as u64) & mask;
+            match esize {
+                0 => mem.write_u8(addr, val as u8)?,
+                1 => mem.write_u16(addr, val as u16)?,
+                2 => mem.write_u32(addr, val as u32)?,
+                _ => mem.write_u64(addr, val)?,
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Execute a decoded [`SveOp`] on `cpu` and `mem`.
@@ -173,6 +602,79 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 cpu.regs.write_x(rd, count);
             }
         }
+        SveOp::Addvl { rd, rn, imm6, pl } => {
+            let step = if pl { 2i64 } else { VL_BYTES as i64 };
+            let val = cpu.regs.read_x_or_sp(rn).wrapping_add((i64::from(imm6) * step) as u64);
+            cpu.regs.write_x_or_sp(rd, val);
+        }
+        SveOp::Ptrue {
+            pd,
+            esize,
+            pattern,
+            set_flags,
+        } => {
+            let count = decode_pred_count(pattern, VL_BYTES >> esize);
+            let pred = pred_from_count(count, esize);
+            cpu.regs.p[pd as usize] = pred;
+            if set_flags {
+                pred_test_all_mask(cpu, pred, esize);
+            }
+        }
+        SveOp::While {
+            pd,
+            rn,
+            rm,
+            esize,
+            sf,
+            unsigned,
+            eq,
+        } => {
+            let elements = VL_BYTES >> esize;
+            let raw_n = cpu.regs.read_x(rn);
+            let raw_m = cpu.regs.read_x(rm);
+            let mut count = 0u64;
+            if unsigned {
+                let op1 = u128::from(if sf { raw_n } else { raw_n as u32 as u64 });
+                let op2 = u128::from(if sf { raw_m } else { raw_m as u32 as u64 });
+                for lane in 0..elements {
+                    let cur = op1 + u128::from(lane);
+                    if if eq { cur <= op2 } else { cur < op2 } {
+                        count += 1;
+                    } else {
+                        break;
+                    }
+                }
+            } else {
+                let op1 = i128::from(if sf { raw_n as i64 } else { i64::from(raw_n as i32) });
+                let op2 = i128::from(if sf { raw_m as i64 } else { i64::from(raw_m as i32) });
+                for lane in 0..elements {
+                    let cur = op1 + i128::from(lane);
+                    if if eq { cur <= op2 } else { cur < op2 } {
+                        count += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let pred = pred_from_count(count, esize);
+            cpu.regs.p[pd as usize] = pred;
+            pred_test_all_mask(cpu, pred, esize);
+        }
+        SveOp::DupElem { zd, zn, esize, index } => {
+            let q = cpu.regs.read_q(zn);
+            if esize == 4 {
+                cpu.regs.write_q(zd, if index == 0 { q } else { 0 });
+            } else {
+                let bits = 8u32 << esize;
+                let shift = u32::from(index) * bits;
+                let elem = if shift < 128 { (q >> shift) as u64 } else { 0 };
+                cpu.regs.write_q(zd, broadcast_u64(elem, esize));
+            }
+        }
+        SveOp::DupGpr { zd, rn, esize } => {
+            let val = cpu.regs.read_x_or_sp(rn);
+            cpu.regs.write_q(zd, broadcast_u64(val, esize));
+        }
         SveOp::LdrZ { zt, rn, simm9 } => {
             let addr = cpu
                 .regs
@@ -191,6 +693,40 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             mem.write_u64(addr, q as u64)?;
             mem.write_u64(addr.wrapping_add(8), (q >> 64) as u64)?;
         }
+        SveOp::Ld1Reg { zt, pg, rn, rm, esize } => {
+            let base = cpu.regs.read_x_or_sp(rn).wrapping_add(cpu.regs.read_x(rm) << esize);
+            exec_ld1(cpu, mem, zt, pg, base, esize)?;
+        }
+        SveOp::St1Reg { zt, pg, rn, rm, esize } => {
+            let base = cpu.regs.read_x_or_sp(rn).wrapping_add(cpu.regs.read_x(rm) << esize);
+            exec_st1(cpu, mem, zt, pg, base, esize)?;
+        }
+        SveOp::Ld1Imm {
+            zt,
+            pg,
+            rn,
+            simm4,
+            esize,
+        } => {
+            let base = cpu
+                .regs
+                .read_x_or_sp(rn)
+                .wrapping_add((i64::from(simm4) * VL_BYTES as i64) as u64);
+            exec_ld1(cpu, mem, zt, pg, base, esize)?;
+        }
+        SveOp::St1Imm {
+            zt,
+            pg,
+            rn,
+            simm4,
+            esize,
+        } => {
+            let base = cpu
+                .regs
+                .read_x_or_sp(rn)
+                .wrapping_add((i64::from(simm4) * VL_BYTES as i64) as u64);
+            exec_st1(cpu, mem, zt, pg, base, esize)?;
+        }
         SveOp::Add { zd, zn, zm, esize } => {
             let r = lane_int_op(cpu.regs.read_q(zn), cpu.regs.read_q(zm), esize, false);
             cpu.regs.write_q(zd, r);
@@ -199,9 +735,148 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             let r = lane_int_op(cpu.regs.read_q(zn), cpu.regs.read_q(zm), esize, true);
             cpu.regs.write_q(zd, r);
         }
-        SveOp::Fadd { zd, zn, zm, esize } => lane_fp_op(cpu, zd, zn, zm, esize, BinOp::Add),
-        SveOp::Fsub { zd, zn, zm, esize } => lane_fp_op(cpu, zd, zn, zm, esize, BinOp::Sub),
-        SveOp::Fmul { zd, zn, zm, esize } => lane_fp_op(cpu, zd, zn, zm, esize, BinOp::Mul),
+        SveOp::PredInt { zdn, pg, zm, esize, op } => {
+            let bits = 8u32 << esize;
+            let lanes = 128 / bits;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let (dn, m) = (cpu.regs.read_q(zdn), cpu.regs.read_q(zm));
+            let mut out = 0u128;
+            for i in 0..lanes {
+                let shift = i * bits;
+                let a = ((dn >> shift) as u64) & mask;
+                let r = if lane_active(pred, i, esize) {
+                    let b = ((m >> shift) as u64) & mask;
+                    match op {
+                        PredIntOp::Add => a.wrapping_add(b) & mask,
+                        PredIntOp::Sub => a.wrapping_sub(b) & mask,
+                        PredIntOp::Mul => a.wrapping_mul(b) & mask,
+                    }
+                } else {
+                    a
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zdn, out);
+        }
+        SveOp::PredIntMla {
+            zda,
+            pg,
+            zn,
+            zm,
+            esize,
+            mad,
+            sub,
+        } => {
+            let bits = 8u32 << esize;
+            let lanes = 128 / bits;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let (da, n, m) = (cpu.regs.read_q(zda), cpu.regs.read_q(zn), cpu.regs.read_q(zm));
+            let mut out = 0u128;
+            for i in 0..lanes {
+                let shift = i * bits;
+                let da_lane = ((da >> shift) as u64) & mask;
+                let r = if lane_active(pred, i, esize) {
+                    let n_lane = ((n >> shift) as u64) & mask;
+                    let m_lane = ((m >> shift) as u64) & mask;
+                    let (mul_lhs, mul_rhs, acc) = if mad {
+                        (da_lane, m_lane, n_lane)
+                    } else {
+                        (n_lane, m_lane, da_lane)
+                    };
+                    let prod = mul_lhs.wrapping_mul(mul_rhs);
+                    if sub {
+                        acc.wrapping_sub(prod) & mask
+                    } else {
+                        acc.wrapping_add(prod) & mask
+                    }
+                } else {
+                    da_lane
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zda, out);
+        }
+        SveOp::Addv {
+            vd,
+            pg,
+            zn,
+            esize,
+            unsigned,
+        } => {
+            let bits = 8u32 << esize;
+            let lanes = 128 / bits;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let n = cpu.regs.read_q(zn);
+            let mut sum = 0u64;
+            for i in 0..lanes {
+                if lane_active(pred, i, esize) {
+                    let raw = ((n >> (i * bits)) as u64) & mask;
+                    let term = if unsigned {
+                        raw
+                    } else {
+                        sign_extend_u64(raw, bits) as u64
+                    };
+                    sum = sum.wrapping_add(term);
+                }
+            }
+            cpu.regs.write_q(vd, u128::from(sum));
+        }
+        SveOp::Fadd { zd, zn, zm, esize } => lane_fp_op(cpu, zd, zn, zm, esize, BinOp::Add, None),
+        SveOp::Fsub { zd, zn, zm, esize } => lane_fp_op(cpu, zd, zn, zm, esize, BinOp::Sub, None),
+        SveOp::Fmul { zd, zn, zm, esize } => lane_fp_op(cpu, zd, zn, zm, esize, BinOp::Mul, None),
+        SveOp::PredFp { zdn, pg, zm, esize, op } => lane_fp_op(cpu, zdn, zdn, zm, esize, op, Some(pg)),
+        SveOp::PredFma {
+            zda,
+            pg,
+            zn,
+            zm,
+            esize,
+            mad,
+            neg,
+            sub,
+        } => {
+            let bits = 8u32 << esize;
+            let f = Fmt::from_esize(bits);
+            let env = if esize == 1 {
+                Env::from_fpcr_f16(cpu.regs.fpcr)
+            } else {
+                Env::from_fpcr(cpu.regs.fpcr)
+            };
+            let lanes = 128 / bits;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let (da, n, m) = (cpu.regs.read_q(zda), cpu.regs.read_q(zn), cpu.regs.read_q(zm));
+            let _ = softfp::take_flags();
+            let mut out = 0u128;
+            for i in 0..lanes {
+                let shift = i * bits;
+                let da_lane = ((da >> shift) as u64) & mask;
+                let r = if lane_active(pred, i, esize) {
+                    let n_lane = ((n >> shift) as u64) & mask;
+                    let m_lane = ((m >> shift) as u64) & mask;
+                    let (mut op1, op2, mut addend) = if mad {
+                        (da_lane, n_lane, m_lane)
+                    } else {
+                        (n_lane, m_lane, da_lane)
+                    };
+                    if neg {
+                        addend = f.neg(addend);
+                    }
+                    if neg != sub {
+                        op1 = f.neg(op1);
+                    }
+                    softfp::fma(f, env, op1, op2, addend) & mask
+                } else {
+                    da_lane
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.fpsr = (cpu.regs.fpsr | softfp::take_flags()) & FPSR_MASK;
+            cpu.regs.write_q(zda, out);
+        }
     }
     Ok(())
 }
