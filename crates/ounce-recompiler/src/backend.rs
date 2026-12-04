@@ -822,6 +822,59 @@ impl Lowering<'_> {
                 let r2 = self.b.ins().select(is_eq, c_eq, r1);
                 self.b.ins().select(is_un, c_un, r2)
             }
+            Op::IntToFp(w, is_signed, to, v) => {
+                let val = self.v(v);
+                let iv = match w {
+                    Width::W32 => self.b.ins().ireduce(types::I32, val),
+                    Width::W64 => val,
+                };
+                match to {
+                    FpWidth::F32 => {
+                        let f = if is_signed {
+                            self.b.ins().fcvt_from_sint(types::F32, iv)
+                        } else {
+                            self.b.ins().fcvt_from_uint(types::F32, iv)
+                        };
+                        let bits = self.b.ins().bitcast(types::I32, Self::bitcast_flags(), f);
+                        self.b.ins().uextend(types::I64, bits)
+                    }
+                    FpWidth::F64 => {
+                        let f = if is_signed {
+                            self.b.ins().fcvt_from_sint(types::F64, iv)
+                        } else {
+                            self.b.ins().fcvt_from_uint(types::F64, iv)
+                        };
+                        self.b.ins().bitcast(types::I64, Self::bitcast_flags(), f)
+                    }
+                }
+            }
+            Op::FpToIntSat(from, w, is_signed, v) => {
+                let val = self.v(v);
+                let f = match from {
+                    FpWidth::F32 => {
+                        let bits = self.b.ins().ireduce(types::I32, val);
+                        self.b.ins().bitcast(types::F32, Self::bitcast_flags(), bits)
+                    }
+                    FpWidth::F64 => self.b.ins().bitcast(types::F64, Self::bitcast_flags(), val),
+                };
+                match w {
+                    Width::W32 => {
+                        let iv = if is_signed {
+                            self.b.ins().fcvt_to_sint_sat(types::I32, f)
+                        } else {
+                            self.b.ins().fcvt_to_uint_sat(types::I32, f)
+                        };
+                        self.b.ins().uextend(types::I64, iv)
+                    }
+                    Width::W64 => {
+                        if is_signed {
+                            self.b.ins().fcvt_to_sint_sat(types::I64, f)
+                        } else {
+                            self.b.ins().fcvt_to_uint_sat(types::I64, f)
+                        }
+                    }
+                }
+            }
             Op::Load(size, addr, site) => {
                 let addr = self.v(addr);
                 let out = self.b.ins().stack_addr(types::I64, self.slot, 0);
