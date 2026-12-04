@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const DEFAULT_BUDGET: u64 = 3_000_000;
-const USAGE: &str = "usage: ounce-core diverge <program.elf> [--budget N] [--engine interpreter,tier3,tier4] [--json out.json] [-- program_args...]";
+const ROOT_CAUSE_CHUNK: u64 = 16_384;
+const USAGE: &str = "usage: ounce-core diverge <program.elf> [--budget N] [--engine interpreter,tier3,tier4] [--root-cause] [--json out.json] [-- program_args...]";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
@@ -16,6 +17,7 @@ struct Options {
     budget: u64,
     json: Option<PathBuf>,
     engines: Vec<Engine>,
+    root_cause: bool,
     program_args: Vec<String>,
 }
 
@@ -88,6 +90,7 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
     let mut budget = DEFAULT_BUDGET;
     let mut json = None;
     let mut engines = vec![Engine::Interpreter, Engine::Tier3, Engine::Tier4];
+    let mut root_cause = false;
     let mut program_args = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -106,6 +109,7 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
             "--help" => return Ok(None),
             "-h" if program.is_none() => return Ok(None),
             "--engine" => engines = parse_engines(it.next().ok_or("--engine needs a value")?)?,
+            "--root-cause" => root_cause = true,
             "--json" => json = Some(PathBuf::from(it.next().ok_or("--json needs a path")?)),
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             other if program.is_none() => program = Some(PathBuf::from(other)),
@@ -117,6 +121,7 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
         budget,
         json,
         engines,
+        root_cause,
         program_args,
     }))
 }
@@ -539,6 +544,100 @@ fn try_run_native_elf(options: &Options) -> Result<NativeRun, String> {
     })
 }
 
+fn probe_trace_window(
+    options: &Options,
+    exe: &Path,
+    engine: Engine,
+    skip: u64,
+    steps: u64,
+    dir: &Path,
+    tag: &str,
+) -> Result<(Option<String>, crate::trace_summary::Trace), String> {
+    let trace_path = dir.join(format!("{tag}.trace.json"));
+    let state_path = dir.join(format!("{tag}.state"));
+    let _ = std::fs::remove_file(&trace_path);
+    let _ = std::fs::remove_file(&state_path);
+    let args = build_elf_command_args(options, engine);
+    let mut child = Command::new(exe)
+        .args(&args)
+        .env("OUNCE_TRACE_SUMMARY", &trace_path)
+        .env("OUNCE_TRACE_STEPS", steps.to_string())
+        .env("OUNCE_TRACE_SKIP", skip.to_string())
+        .env("OUNCE_TRACE_STATE_FILE", &state_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("failed to start {}: {e}", exe.display()))?;
+    let _ = child.wait().map_err(|e| format!("wait failed: {e}"))?;
+    let state = std::fs::read_to_string(&state_path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let trace = crate::trace_summary::load_trace(&trace_path)?;
+    Ok((state, trace))
+}
+
+fn bisect_root_cause(
+    options: &Options,
+    exe: &Path,
+    expected_engine: Engine,
+    actual_engine: Engine,
+    total_insns: u64,
+) -> Result<Option<(crate::trace_summary::Comparison, u32)>, String> {
+    let dir = std::env::temp_dir().join(format!("ounce-root-cause-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let res = bisect_in_dir(options, exe, expected_engine, actual_engine, total_insns, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    res
+}
+
+fn bisect_in_dir(
+    options: &Options,
+    exe: &Path,
+    expected_engine: Engine,
+    actual_engine: Engine,
+    total_insns: u64,
+    dir: &Path,
+) -> Result<Option<(crate::trace_summary::Comparison, u32)>, String> {
+    let mut lo = 0u64;
+    let mut hi = total_insns.max(1);
+    let mut probes = 0u32;
+
+    while hi.saturating_sub(lo) > ROOT_CAUSE_CHUNK {
+        let mid = lo + (hi - lo) / 2;
+        probes += 1;
+        let (s_exp, t_exp) = probe_trace_window(options, exe, expected_engine, mid, ROOT_CAUSE_CHUNK, dir, "exp")?;
+        let (s_act, t_act) = probe_trace_window(options, exe, actual_engine, mid, ROOT_CAUSE_CHUNK, dir, "act")?;
+        let state_differs = match (&s_exp, &s_act) {
+            (Some(a), Some(b)) => a != b,
+            (None, None) => true,
+            _ => true,
+        };
+        if state_differs {
+            hi = mid;
+            continue;
+        }
+        let mut cmp = crate::trace_summary::compare(&t_exp, &t_act, crate::trace_summary::DEFAULT_WINDOW);
+        if cmp.divergence.is_some() {
+            cmp.shift_steps(mid);
+            return Ok(Some((cmp, probes)));
+        }
+        lo = mid + ROOT_CAUSE_CHUNK;
+    }
+
+    probes += 1;
+    let (_, t_exp) = probe_trace_window(options, exe, expected_engine, lo, ROOT_CAUSE_CHUNK, dir, "exp")?;
+    let (_, t_act) = probe_trace_window(options, exe, actual_engine, lo, ROOT_CAUSE_CHUNK, dir, "act")?;
+    let mut cmp = crate::trace_summary::compare(&t_exp, &t_act, crate::trace_summary::DEFAULT_WINDOW);
+    if cmp.divergence.is_some() {
+        cmp.shift_steps(lo);
+        return Ok(Some((cmp, probes)));
+    }
+    Ok(None)
+}
+
 fn diverge_elf(options: &Options, exe: &Path) -> Result<i32, String> {
     let explicit = options.engines.len() < 3;
     let mut runs = Vec::new();
@@ -597,6 +696,31 @@ fn diverge_elf(options: &Options, exe: &Path) -> Result<i32, String> {
     }
 
     let ref_run = &runs[0];
+    let mut root_cause_json: Option<Value> = None;
+    if options.root_cause
+        && report.mismatched > 0
+        && let Some((actual_run, _)) = runs
+            .iter()
+            .zip(report.per_engine_mismatches.iter())
+            .skip(1)
+            .find(|(_, (_, ms))| !ms.is_empty())
+    {
+        let total_insns = ref_run.instructions.max(actual_run.instructions).min(options.budget);
+        if let Some((cmp, probes)) = bisect_root_cause(options, exe, ref_run.engine, actual_run.engine, total_insns)? {
+            let symbols = std::fs::read(options.program.as_path())
+                .ok()
+                .map(|b| crate::linux::elf::SymbolTable::parse(&b));
+            println!("\nRoot cause ({probes} probe(s)): {}", cmp.describe());
+            for line in cmp.readout(symbols.as_ref()) {
+                println!("{line}");
+            }
+            root_cause_json = Some(match &symbols {
+                Some(t) => cmp.to_json_with_readout(t),
+                None => cmp.to_json(),
+            });
+        }
+    }
+
     let engines_json: Vec<Value> = runs
         .iter()
         .zip(report.per_engine_mismatches.iter())
@@ -614,7 +738,7 @@ fn diverge_elf(options: &Options, exe: &Path) -> Result<i32, String> {
             })
         })
         .collect();
-    let json = serde_json::json!({
+    let mut json = serde_json::json!({
         "mode": "elf",
         "checked": report.checked,
         "mismatched": report.mismatched,
@@ -628,6 +752,9 @@ fn diverge_elf(options: &Options, exe: &Path) -> Result<i32, String> {
         "engines": engines_json,
         "not_checked": skipped.iter().map(|(e, why)| serde_json::json!({"engine": e, "reason": why})).collect::<Vec<_>>(),
     });
+    if let Some(rc) = root_cause_json {
+        json["root_cause"] = rc;
+    }
     write_json_report(options.json.as_deref(), &json)?;
 
     if report.mismatched == 0 {
@@ -805,5 +932,16 @@ mod tests {
         let diff_nat = compare_elf_runs(&[r0], Some(&nat));
         assert_eq!((diff_nat.checked, diff_nat.mismatched), (1, 1));
         assert_eq!(diff_nat.mismatches[0].reference, "host (Linux AArch64)");
+    }
+
+    #[test]
+    fn parse_accepts_root_cause_flag() {
+        let args: Vec<String> = ["prog.elf", "--root-cause", "--budget", "5000"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let opts = parse(&args).unwrap().unwrap();
+        assert!(opts.root_cause);
+        assert_eq!(opts.budget, 5000);
     }
 }

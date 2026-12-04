@@ -701,6 +701,10 @@ fn run_traced(
             cpu.counter_ticks = cpu.counter_ticks.max(insns);
         }
         let slice = threads.slice(opts.max_instructions - insns);
+        let slice = match recorder.as_ref().and_then(|r| r.skip_remaining()) {
+            Some(rem) => slice.min(rem.min(usize::MAX as u64) as usize),
+            None => slice,
+        };
         let tracing = recorder.as_ref().is_some_and(|r| r.recording());
         let (n, exit) = if let Some(rec) = recorder.as_deref_mut().filter(|_| tracing) {
             let pending = rec.pre(&cpu, &mmu);

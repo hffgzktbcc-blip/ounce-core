@@ -74,6 +74,16 @@ fn static_elf_forwards_program_args_and_rejects_bad_format() {
     assert_eq!(bad_out.status.code(), Some(2));
 }
 
+#[test]
+fn diverge_root_cause_succeeds_on_matching_elf() {
+    let elf = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/basic_math.elf");
+    let out = Command::new(env!("CARGO_BIN_EXE_ounce-core"))
+        .args(["diverge", elf, "--root-cause"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+}
+
 /// `trace-diff --elf` prints the actionable readout: step, `symbol+0xoff`, decoded instruction, the registers that
 /// differ side by side and the NZCV/FPCR split. The traces are real `_start` addresses and opcodes of
 /// `basic_math.elf`; the "actual" side is perturbed in step 2 (x0, nzcv and fpcr).
