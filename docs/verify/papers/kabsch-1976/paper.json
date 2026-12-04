@@ -1,0 +1,30 @@
+{
+  "schema": "ounce.paper-check.v0",
+  "paper": {
+    "title": "A solution for the best rotation to relate two sets of vectors",
+    "authors": ["Wolfgang Kabsch"],
+    "venue": "Acta Crystallographica Section A 32(5), 922-923; followed by 34(5), 827-828",
+    "year": 1976,
+    "doi": "10.1107/s0567739476001873",
+    "follow_up_doi": "10.1107/s0567739478001680",
+    "metadata_verified_via": "OpenAlex (2026-12-04)"
+  },
+  "program": {
+    "source": "kabsch.c",
+    "how": "freestanding zero-libm C implementation of Kabsch's 3x3 covariance + symmetric Jacobi eigendecomposition + det(U)=+1 reflection correction",
+    "target": "static freestanding aarch64 Linux ELF, run with `ounce-core run-elf --cpu=tier3`; also built natively (-DHOST) for bit-for-bit comparison"
+  },
+  "claims_checked": [
+    "Exact recovery of analytical 90-deg, 120-deg, 180-deg, and general Rodrigues 3D rotations (RMSD <= 1e-12, |det(U)-1| < 1e-12, ||U^T U - I||_F < 1e-12)",
+    "Kabsch (1978) mirror-reflection case (det(R) < 0): proper-rotation constraint det(U) = +1 holds and beats local 3D axis perturbations"
+  ],
+  "expected_values_source": {
+    "what": "analytical known-zero-RMSD rotations and Kabsch (1978) proper-rotation optimality bound, verified bit-for-bit against native clang -O1 -ffp-contract=off",
+    "tolerance": "1e-12 on analytical rotations; bit-identical IEEE-754 hex output between native and Tier-3"
+  },
+  "not_checked": [
+    "weights w_k != 1 and degenerate rank <= 1 collinear point clouds",
+    "Tier-4 and native ARM64 execution in this script"
+  ],
+  "what_a_pass_means": "ounce-core's IEEE-754 scalar floating-point arithmetic reproduces Kabsch's 3x3 eigendecomposition and proper-rotation reflection correction bit-for-bit against the native host build."
+}
