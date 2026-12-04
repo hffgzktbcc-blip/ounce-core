@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Fixed: `LDXP`/`LDAXP` with `Rt == Rt2` (including `XZR, XZR`) now decodes as `Instruction::Undefined` and raises `SIGILL` (`ILL_ILLOPC`, status 132) on Linux guests across Interpreter, Tier-3, and Tier-4 instead of stopping as unimplemented ([#730](https://github.com/hffgzktbcc-blip/ounce-core/issues/730)).
+
 - Added: `clock_getres` (`114`, [#725](https://github.com/hffgzktbcc-blip/ounce-core/issues/725)) and `statx` (`291`, [#727](https://github.com/hffgzktbcc-blip/ounce-core/issues/727)) in the Linux syscall layer, sharing metadata resolution with `fstat`/`newfstatat`, plus an `aarch64-linux` test running `/bin/echo` (glibc dynamic binary) under `--root=/`.
 
 - Fixed: unaligned PC fetch now raises `SIGBUS` (`BUS_ADRALN`, `si_addr` = PC) across Interpreter, Tier-3, and Tier-4 instead of fetching an unaligned instruction word, and Linux EL0 `MRS` emulation now exposes `ID_AA64MMFR0_EL1` (`0x00000111ff000000`) while raising `SIGILL` for AArch32 `CRm=1..3` and reserved `CRm=8..15` (matching QEMU `tests/tcg/aarch64` `pcalign-a64` and `sysregs`).
