@@ -304,62 +304,67 @@ struct Lowering<'a> {
 /// Arm `FPProcessNaNs` / `FPDefaultNaN` on the integer bit patterns `a`, `b` of the operands and the host result `r`:
 /// a signalling NaN operand wins (quieted), then a quiet NaN operand (`a` first); with no NaN operand an invalid
 /// operation gives the positive default NaN.
+fn arm_nan_slice(
+    builder: &mut FunctionBuilder<'_>,
+    inputs: &[cranelift_codegen::ir::Value],
+    r: cranelift_codegen::ir::Value,
+    ty: cranelift_codegen::ir::Type,
+    quiet: u64,
+    default_nan: u64,
+) -> cranelift_codegen::ir::Value {
+    let q = builder.ins().iconst(ty, quiet as i64);
+    let zero = builder.ins().iconst(ty, 0);
+    let (abs_mask, inf) = if ty == types::I32 {
+        (0x7fff_ffffi64, 0x7f80_0000i64)
+    } else {
+        (0x7fff_ffff_ffff_ffffi64, 0x7ff0_0000_0000_0000i64)
+    };
+    let m = builder.ins().iconst(ty, abs_mask);
+    let ic = builder.ins().iconst(ty, inf);
+    let is_nan = |builder: &mut FunctionBuilder<'_>, x: cranelift_codegen::ir::Value| {
+        let ax = builder.ins().band(x, m);
+        builder.ins().icmp(IntCC::UnsignedGreaterThan, ax, ic)
+    };
+    let mut nans = Vec::with_capacity(inputs.len());
+    let mut snans = Vec::with_capacity(inputs.len());
+    let mut quieted = Vec::with_capacity(inputs.len());
+    let mut any_in = builder.ins().icmp(IntCC::NotEqual, zero, zero);
+    for &x in inputs {
+        let nx = is_nan(builder, x);
+        let qx = builder.ins().band(x, q);
+        let is_q = builder.ins().icmp(IntCC::NotEqual, qx, zero);
+        let not_q = builder.ins().bnot(is_q);
+        let sx = builder.ins().band(nx, not_q);
+        let xq = builder.ins().bor(x, q);
+        any_in = builder.ins().bor(any_in, nx);
+        nans.push(nx);
+        snans.push(sx);
+        quieted.push(xq);
+    }
+    let dn = builder.ins().iconst(ty, default_nan as i64);
+    let r_nan = is_nan(builder, r);
+    let not_in = builder.ins().bnot(any_in);
+    let invalid = builder.ins().band(r_nan, not_in);
+    let mut v = builder.ins().select(invalid, dn, r);
+    for (&nx, &x) in nans.iter().zip(inputs.iter()).rev() {
+        v = builder.ins().select(nx, x, v);
+    }
+    for (&sx, &xq) in snans.iter().zip(quieted.iter()).rev() {
+        v = builder.ins().select(sx, xq, v);
+    }
+    v
+}
+
 fn arm_nan(
     builder: &mut FunctionBuilder<'_>,
     a: cranelift_codegen::ir::Value,
     b: cranelift_codegen::ir::Value,
     r: cranelift_codegen::ir::Value,
-    ty: types::Type,
+    ty: cranelift_codegen::ir::Type,
     quiet: u64,
     default_nan: u64,
 ) -> cranelift_codegen::ir::Value {
-    let q = builder.ins().iconst(ty, quiet as i64);
-    let is_nan = |builder: &mut FunctionBuilder<'_>, x: cranelift_codegen::ir::Value| {
-        // exponent all ones and a non-zero fraction: |x| > inf in unsigned compare once the sign is dropped
-        let (abs_mask, inf) = if ty == types::I32 {
-            (0x7fff_ffffi64, 0x7f80_0000i64)
-        } else {
-            (0x7fff_ffff_ffff_ffffi64, 0x7ff0_0000_0000_0000i64)
-        };
-        let m = builder.ins().iconst(ty, abs_mask);
-        let ax = builder.ins().band(x, m);
-        let ic = builder.ins().iconst(ty, inf);
-        builder.ins().icmp(IntCC::UnsignedGreaterThan, ax, ic)
-    };
-    let na = is_nan(builder, a);
-    let nb = is_nan(builder, b);
-    let qa = builder.ins().band(a, q);
-    let qb = builder.ins().band(b, q);
-    let zero = builder.ins().iconst(ty, 0);
-    let a_quiet = builder.ins().icmp(IntCC::NotEqual, qa, zero);
-    let b_quiet = builder.ins().icmp(IntCC::NotEqual, qb, zero);
-    let not_aq = builder.ins().bnot(a_quiet);
-    let not_bq = builder.ins().bnot(b_quiet);
-    let sa = builder.ins().band(na, not_aq);
-    let sb = builder.ins().band(nb, not_bq);
-    let aq = builder.ins().bor(a, q);
-    let bq = builder.ins().bor(b, q);
-    // priority from lowest to highest: invalid-op default, b quiet, a quiet, b signalling, a signalling
-    let dn = builder.ins().iconst(ty, default_nan as i64);
-    let r_nan = {
-        let (abs_mask, inf) = if ty == types::I32 {
-            (0x7fff_ffffi64, 0x7f80_0000i64)
-        } else {
-            (0x7fff_ffff_ffff_ffffi64, 0x7ff0_0000_0000_0000i64)
-        };
-        let m = builder.ins().iconst(ty, abs_mask);
-        let ar = builder.ins().band(r, m);
-        let ic = builder.ins().iconst(ty, inf);
-        builder.ins().icmp(IntCC::UnsignedGreaterThan, ar, ic)
-    };
-    let any_in = builder.ins().bor(na, nb);
-    let not_in = builder.ins().bnot(any_in);
-    let invalid = builder.ins().band(r_nan, not_in);
-    let mut v = builder.ins().select(invalid, dn, r);
-    v = builder.ins().select(nb, b, v);
-    v = builder.ins().select(na, a, v);
-    v = builder.ins().select(sb, bq, v);
-    builder.ins().select(sa, aq, v)
+    arm_nan_slice(builder, &[a, b], r, ty, quiet, default_nan)
 }
 
 impl Lowering<'_> {
@@ -922,6 +927,48 @@ impl Lowering<'_> {
                         self.b.ins().uextend(types::I64, a32)
                     }
                     (FpWidth::F64, FpWidth::F64) => va,
+                }
+            }
+            Op::FpFma(w, n, m, a) => {
+                let vn = self.v(n);
+                let vm = self.v(m);
+                let va = self.v(a);
+                match w {
+                    FpWidth::F32 => {
+                        let n32 = self.b.ins().ireduce(types::I32, vn);
+                        let m32 = self.b.ins().ireduce(types::I32, vm);
+                        let a32 = self.b.ins().ireduce(types::I32, va);
+                        let fn_ = self.b.ins().bitcast(types::F32, Self::bitcast_flags(), n32);
+                        let fm = self.b.ins().bitcast(types::F32, Self::bitcast_flags(), m32);
+                        let fa = self.b.ins().bitcast(types::F32, Self::bitcast_flags(), a32);
+                        let fres = self.b.ins().fma(fn_, fm, fa);
+                        let ires32 = self.b.ins().bitcast(types::I32, Self::bitcast_flags(), fres);
+                        let ires32 = if !cfg!(target_arch = "aarch64") {
+                            arm_nan_slice(&mut self.b, &[a32, n32, m32], ires32, types::I32, 1 << 22, 0x7fc0_0000)
+                        } else {
+                            ires32
+                        };
+                        self.b.ins().uextend(types::I64, ires32)
+                    }
+                    FpWidth::F64 => {
+                        let fn_ = self.b.ins().bitcast(types::F64, Self::bitcast_flags(), vn);
+                        let fm = self.b.ins().bitcast(types::F64, Self::bitcast_flags(), vm);
+                        let fa = self.b.ins().bitcast(types::F64, Self::bitcast_flags(), va);
+                        let fres = self.b.ins().fma(fn_, fm, fa);
+                        let ires = self.b.ins().bitcast(types::I64, Self::bitcast_flags(), fres);
+                        if !cfg!(target_arch = "aarch64") {
+                            arm_nan_slice(
+                                &mut self.b,
+                                &[va, vn, vm],
+                                ires,
+                                types::I64,
+                                1 << 51,
+                                0x7ff8_0000_0000_0000,
+                            )
+                        } else {
+                            ires
+                        }
+                    }
                 }
             }
             Op::Load(size, addr, site) => {
