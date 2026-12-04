@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Hermetic tests for scripts/verify_differential.py."""
 import json
-import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,40 +13,12 @@ import verify_differential
 
 
 class VerifyDifferentialTests(unittest.TestCase):
-    def test_makefile_honours_devkitpro_env(self):
-        custom_dkp = "/custom/devkitpro/path"
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                "import os, verify_differential; print(verify_differential.MAKEFILE)",
-            ],
-            cwd=REPO / "scripts",
-            env=dict(os.environ, DEVKITPRO=custom_dkp),
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        expected = os.path.join(custom_dkp, "examples/switch/templates/application/Makefile")
-        self.assertEqual(proc.stdout.strip(), expected)
-
-    def test_format_summary_reports_skipped_engines(self):
-        report = [
-            {
-                "name": "qc-flag",
-                "checks": {
-                    "committed-vs-fresh-host": "identical",
-                    "engines": "skipped (no NRO)",
-                },
-            }
-        ]
-        summary = verify_differential.format_summary(report, failed=False)
-        self.assertIn("all compared outputs identical", summary)
-        self.assertIn("engine comparisons skipped; pass --nro to verify engines", summary)
-        self.assertEqual(
-            summary,
-            "all compared outputs identical (engine comparisons skipped; pass --nro to verify engines)",
-        )
+    def test_retired_nro_flags_fail_closed(self):
+        for flag in ("--nro", "--build-only", "--nro-dir=/tmp/out"):
+            with mock.patch("sys.argv", ["verify_differential.py", flag]):
+                with self.assertRaises(SystemExit) as ctx:
+                    verify_differential.main()
+                self.assertEqual(ctx.exception.code, 2, flag)
 
     def test_format_summary_without_skips(self):
         report = [
@@ -56,7 +26,6 @@ class VerifyDifferentialTests(unittest.TestCase):
                 "name": "qc-flag",
                 "checks": {
                     "committed-vs-fresh-host": "identical",
-                    "tier3": "identical",
                 },
             }
         ]
@@ -69,7 +38,6 @@ class VerifyDifferentialTests(unittest.TestCase):
                 "name": "qc-flag",
                 "checks": {
                     "committed-vs-fresh-host": "expected-different (documented)",
-                    "engines": "skipped (no NRO)",
                 },
                 "documented": {
                     "committed-vs-fresh-host": {"reason": "test diff", "evidence": "doc"}
@@ -79,7 +47,7 @@ class VerifyDifferentialTests(unittest.TestCase):
         summary = verify_differential.format_summary(report, failed=False)
         self.assertEqual(
             summary,
-            "all compared outputs identical (engine comparisons skipped; pass --nro to verify engines) except 1 documented host difference(s)",
+            "all compared outputs identical except 1 documented host difference(s)",
         )
 
     def test_format_summary_failed(self):
@@ -96,7 +64,7 @@ class VerifyDifferentialTests(unittest.TestCase):
 
     @mock.patch("verify_differential.build_host")
     @mock.patch("verify_differential.stage")
-    def test_main_without_nro_stubbed(self, mock_stage, mock_build_host):
+    def test_main_host_comparison_stubbed(self, mock_stage, mock_build_host):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             expected_file = REPO / "docs" / "verify" / "qc-flag" / "expected-host.txt"
@@ -113,7 +81,7 @@ class VerifyDifferentialTests(unittest.TestCase):
             self.assertFalse(data["failed"])
             self.assertEqual(len(data["harnesses"]), 1)
             self.assertEqual(data["harnesses"][0]["name"], "qc-flag")
-            self.assertEqual(data["harnesses"][0]["checks"].get("engines"), "skipped (no NRO)")
+            self.assertNotIn("engines", data["harnesses"][0]["checks"])
 
 
 if __name__ == "__main__":
