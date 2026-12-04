@@ -5,7 +5,7 @@ Ounce-Core's only GUI; the native Mac app that used to embed it was removed on 2
 
 ## The flow
 
-1. **Choose a program.** A static Linux ARM64 program (`.elf` or no extension); the drop zone says "Linux ARM64 program". The server checks the content (ELF64 little-endian with machine AArch64); a name with any other extension is refused before upload. A drop zone that is also a button; once a program is chosen it becomes the file name, its size and
+1. **Choose a program.** A Linux ARM64 ELF program (`.elf` or no extension); the drop zone says "Linux ARM64 program". The server checks the content (ELF64 little-endian with machine AArch64); a name with any other extension is refused before upload. A drop zone that is also a button; once a program is chosen it becomes the file name, its size and
    a "Choose another" link. One line says the file stays on this computer.
    A short "What happens next" list shows until the first check has been made.
 2. **Pick how to check it.** A one-sentence summary of the standard check, and one **Advanced** section:
@@ -29,7 +29,7 @@ Ounce-Core's only GUI; the native Mac app that used to embed it was removed on 2
 
 | Field (`id`) | What is filled in |
 |---|---|
-| `program` | file name, kind (static AArch64 Linux program), size, SHA-256, which engines ran and the step limit. The source, commit or release stays for the person to add. |
+| `program` | file name, kind (AArch64 Linux program), size, SHA-256, which engines ran and the step limit. The source, commit or release stays for the person to add. |
 | `engine` | an exact dropdown label: the engine that stopped the run (`Tier-3 interpreter (default)`, `Tier-4 recompiler (--cpu=tier4)`), `Tier-3 and Tier-4 (both)` when both fault or differ, else `Not sure`. |
 | `expected` | what was compared (*engine vs engine*, *engine vs this computer*, or the *recorded reference* with its harness and line count) and the expected output SHA-256: the recorded reference's (`expected_sha256` from the server), else the output of the run that finished, else "none". |
 | `observed` | the result and headline, how each engine ended (an unimplemented instruction keeps its word and address), the first difference, the recorded-reference difference, the instruction-check mismatch and the last log lines of the failing engine. |

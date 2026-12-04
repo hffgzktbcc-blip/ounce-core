@@ -1,12 +1,12 @@
 # Ounce-Core ARM64 Check: a GitHub Action
 
-`action.yml` at the root of this repository is a reusable GitHub Action. It installs a published Ounce-Core release, runs your static AArch64 Linux programs on the Ounce-Core engines, and fails the job when they disagree or do not finish. It writes an [`ounce.run.v1` report](OUNCE_RUN_V1_SCHEMA.md) (or a `diverge` report) per program and a job summary.
+`action.yml` at the root of this repository is a reusable GitHub Action. It installs a published Ounce-Core release, runs your bounded AArch64 Linux programs (static, PIE, or dynamically linked with `--root`) on the Ounce-Core engines, and fails the job when they disagree or do not finish. It writes an [`ounce.run.v1` report](OUNCE_RUN_V1_SCHEMA.md) (or a `diverge` report) per program and a job summary.
 
 **Status (1 December 2026):** the action ships in v0.13.0 and later. Pin `uses: hffgzktbcc-blip/ounce-core@v0.13.1`, the newest release. The owner listed it on the GitHub Marketplace as [**Ounce-Core ARM64 Check**](https://github.com/marketplace/actions/ounce-core-arm64-check) on 1 December 2026.
 
 ## What a pass means
 
-A pass means the engines (interpreter, Tier-3 and, when available, Tier-4) produced the same exit status, output and stop reason for the inputs you gave them. On an `ubuntu-24.04-arm` runner, `diverge` also runs the program natively and compares that too. A pass is evidence for those inputs. It is not proof that your program is correct on real ARM64 hardware, and Ounce-Core runs bounded static programs, not arbitrary ones. Read [LIMITS.md](LIMITS.md) first, in particular [what the Linux ELF runner supports](LIMITS.md#known-gaps-in-what-the-linux-elf-runner-and-cpu-models-execute): static, PIE and dynamically linked programs (a dynamic program needs `--root` for its interpreter and libraries); no `fork`; threads run one at a time; no SVE, SME or MTE. No outside developer has independently reproduced the project's published results yet.
+A pass means the engines (interpreter, Tier-3 and, when available, Tier-4) produced the same exit status, output and stop reason for the inputs you gave them. On an `ubuntu-24.04-arm` runner, `diverge` also runs the program natively and compares that too. A pass is evidence for those inputs. It is not proof that your program is correct on real ARM64 hardware, and Ounce-Core runs bounded AArch64 Linux programs, not arbitrary Linux applications. Read [LIMITS.md](LIMITS.md) first, in particular [what the Linux ELF runner supports](LIMITS.md#known-gaps-in-what-the-linux-elf-runner-and-cpu-models-execute): static, PIE and dynamically linked programs (a dynamic program needs `--root` for its interpreter and libraries); no `fork`; threads run one at a time; no SVE, SME or MTE. No outside developer has independently reproduced the project's published results yet.
 
 ## Use it
 
