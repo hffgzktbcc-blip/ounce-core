@@ -315,14 +315,25 @@ pub struct Pending {
 /// Collects a bounded [`Trace`] from the run loop and writes it with [`Recorder::finish`].
 pub struct Recorder {
     path: PathBuf,
+    skip: u64,
+    state_file: Option<PathBuf>,
+    state_written: bool,
     trace: Trace,
     broken: bool,
 }
 
 impl Recorder {
+    #[cfg(test)]
     pub fn new(path: PathBuf, step_limit: u64) -> Recorder {
+        Self::with_skip(path, step_limit, 0, None)
+    }
+
+    pub fn with_skip(path: PathBuf, step_limit: u64, skip: u64, state_file: Option<PathBuf>) -> Recorder {
         Recorder {
             path,
+            skip,
+            state_file,
+            state_written: false,
             trace: Trace {
                 engine: "ounce-core".into(),
                 engine_version: env!("CARGO_PKG_VERSION").into(),
@@ -335,7 +346,9 @@ impl Recorder {
         }
     }
 
-    /// `OUNCE_TRACE_SUMMARY=<path>` enables recording; `OUNCE_TRACE_STEPS=<n>` sets the bound (clamped to the maximum).
+    /// `OUNCE_TRACE_SUMMARY=<path>` enables recording; `OUNCE_TRACE_STEPS=<n>` sets the bound (clamped to the
+    /// maximum); `OUNCE_TRACE_SKIP=<n>` skips `n` instructions before recording; `OUNCE_TRACE_STATE_FILE=<path>`
+    /// writes the 64-bit register-state hash at step `skip`.
     pub fn from_env() -> Option<Recorder> {
         let path = std::env::var("OUNCE_TRACE_SUMMARY").ok().filter(|p| !p.is_empty())?;
         let limit = match std::env::var("OUNCE_TRACE_STEPS").ok().filter(|v| !v.is_empty()) {
@@ -348,12 +361,30 @@ impl Recorder {
                 }
             },
         };
-        Some(Recorder::new(PathBuf::from(path), limit))
+        let skip = std::env::var("OUNCE_TRACE_SKIP")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        let state_file = std::env::var("OUNCE_TRACE_STATE_FILE")
+            .ok()
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from);
+        Some(Recorder::with_skip(PathBuf::from(path), limit, skip, state_file))
+    }
+
+    /// Remaining instructions to skip before recording starts (`None` once recording or finished).
+    pub fn skip_remaining(&self) -> Option<u64> {
+        if !self.broken && self.trace.steps_executed < self.skip {
+            Some(self.skip - self.trace.steps_executed)
+        } else {
+            None
+        }
     }
 
     /// Whether the next step would still be recorded.
     pub fn recording(&self) -> bool {
-        !self.full()
+        !self.full() && self.trace.steps_executed >= self.skip
     }
 
     fn full(&self) -> bool {
@@ -362,16 +393,20 @@ impl Recorder {
 
     /// Call before executing one instruction. `None` once the bound is reached (or recording was abandoned).
     pub fn pre(&mut self, cpu: &Cpu, mmu: &Memory) -> Option<Pending> {
-        if self.full() {
+        if self.full() || self.trace.steps_executed < self.skip {
             return None;
         }
         let pc = cpu.regs.pc;
         let opcode = mmu.read_u32(pc).ok()?;
-        Some(Pending {
-            pc,
-            opcode,
-            pre: State::capture(cpu),
-        })
+        let pre = State::capture(cpu);
+        if !self.state_written {
+            self.state_written = true;
+            if let Some(ref path) = self.state_file {
+                let h = state_hash(pc, &pre);
+                let _ = std::fs::write(path, format!("{h:016x}\n"));
+            }
+        }
+        Some(Pending { pc, opcode, pre })
     }
 
     /// Call after an instruction retired, with what `pre` returned. Instructions past the bound are counted only.
@@ -398,7 +433,7 @@ impl Recorder {
         });
     }
 
-    /// `n` instructions ran after the bound was reached: they are counted, not recorded.
+    /// `n` instructions ran after the bound was reached (or while skipping): counted, not recorded.
     pub fn count_unrecorded(&mut self, n: u64) {
         if n > 0 {
             self.trace.steps_executed += n;
@@ -761,7 +796,7 @@ impl Comparison {
         doc
     }
 
-    fn describe(&self) -> String {
+    pub fn describe(&self) -> String {
         let Some(d) = &self.divergence else {
             let note = if self.truncated {
                 " (a trace was truncated: only the compared steps are covered)"
@@ -790,6 +825,33 @@ impl Comparison {
             self.actual_engine
         )
     }
+
+    /// Shifts recorded step indices by `offset` (for windowed traces started at `OUNCE_TRACE_SKIP=offset`).
+    pub fn shift_steps(&mut self, offset: u64) {
+        if offset == 0 {
+            return;
+        }
+        if let Some(ref mut d) = self.divergence {
+            d.step += offset;
+        }
+        for (step, _, _) in &mut self.window {
+            *step += offset;
+        }
+    }
+}
+
+fn state_hash(pc: u64, s: &State) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in pc.to_le_bytes().into_iter().chain(s.0.iter().copied()) {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+pub fn load_trace(path: &std::path::Path) -> Result<Trace, String> {
+    let s = path.to_string_lossy();
+    load(&s)
 }
 
 fn load(path: &str) -> Result<Trace, String> {
@@ -1330,5 +1392,28 @@ mod tests {
         assert_eq!(t.engine, "ounce-core");
         assert_eq!(t.engine_version, env!("CARGO_PKG_VERSION"));
         assert_eq!(t.steps.len(), 1);
+    }
+
+    #[test]
+    fn recorder_skip_windows_steps_and_writes_state_hash() {
+        let (mut cpu, mut mem) = machine(&[ADD_X0_X1_X2, ADD_X0_X1_X2, ADD_X0_X1_X2]);
+        let path = tmp("rec_skip.json");
+        let state_path = tmp("rec_skip.state");
+        let mut rec = Recorder::with_skip(path.clone(), 8, 2, Some(state_path.clone()));
+        assert_eq!(rec.skip_remaining(), Some(2));
+        assert!(!rec.recording());
+        cpu.step(&mut mem).unwrap();
+        cpu.step(&mut mem).unwrap();
+        rec.count_unrecorded(2);
+        assert_eq!(rec.skip_remaining(), None);
+        assert!(rec.recording());
+        record(&mut rec, &mut cpu, &mut mem);
+        rec.finish();
+        let state = std::fs::read_to_string(&state_path).unwrap();
+        assert_eq!(state.trim().len(), 16);
+        let t = load_trace(&path).unwrap();
+        assert_eq!(t.steps_executed, 3);
+        assert_eq!(t.steps.len(), 1);
+        assert!(t.truncated);
     }
 }
