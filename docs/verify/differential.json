@@ -1083,6 +1083,15 @@
    "cflags": "-ffp-contract=off",
    "linux_elf_only": true,
    "provenance": "original: written for ounce-core, MIT, no third-party source"
+  },
+  {
+   "name": "chem-rdkit",
+   "dir": "chem-rdkit-harness",
+   "files": [],
+   "host_main": "chem_rdkit.c",
+   "cflags": "-ffp-contract=off",
+   "linux_elf_only": true,
+   "provenance": "original: written for ounce-core, MIT, no third-party source (PubChem PUG REST CIDs and RDKit oracle data cited)"
   }
  ]
 }
