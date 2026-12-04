@@ -255,26 +255,47 @@ def rule_based_label_suggestions(title, body, existing_labels):
     return sorted([label for label in suggested if label in existing_labels])
 
 
-def format_triage_comment(missing_fields, suggested_labels, duplicates, problem_summary=None, likely_code_area=None):
+def should_skip_repro_nag(body, issue_labels=None):
+    """Return True for documentation/good-first issues or docs/feature forms."""
+    labels = {str(l).strip().lower() for l in (issue_labels or ()) if str(l).strip()}
+    if 'documentation' in labels or 'good first issue' in labels:
+        return True
+    sections = parse_issue_form_sections(body or '')
+    for key in sections:
+        kl = key.lower()
+        if 'what is this' in kl or 'what should change' in kl:
+            return True
+    return False
+
+
+def format_triage_comment(
+    missing_fields,
+    suggested_labels,
+    duplicates,
+    problem_summary=None,
+    likely_code_area=None,
+    skip_repro=False,
+):
     """Format a single polite triage comment in a plain professional tone with no emoji."""
     lines = [TRIAGE_MARKER, 'Thank you for opening this issue.', '']
 
-    if missing_fields:
-        lines.append('### Missing reproduction details')
-        lines.append('To help reproduce and investigate this issue, please provide the following missing fields:')
-        descriptions = {
-            'program': '**Program**: The name of the open-source program, binary, or test workload.',
-            'version': '**Version**: The commit hash, release tag, or version of the program and Ounce-Core.',
-            'command': '**Command**: The exact command line used to run it (for example, `ounce-core run-elf ...`).',
-            'output': '**Output**: The observed console output, error message, or `[VM Error]` line.',
-        }
-        for field in missing_fields:
-            if field in descriptions:
-                lines.append(f'- {descriptions[field]}')
-        lines.append('')
-    else:
-        lines.append('All expected reproduction fields (program, version, command, output) appear to be present.')
-        lines.append('')
+    if not skip_repro:
+        if missing_fields:
+            lines.append('### Missing reproduction details')
+            lines.append('To help reproduce and investigate this issue, please provide the following missing fields:')
+            descriptions = {
+                'program': '**Program**: The name of the open-source program, binary, or test workload.',
+                'version': '**Version**: The commit hash, release tag, or version of the program and Ounce-Core.',
+                'command': '**Command**: The exact command line used to run it (for example, `ounce-core run-elf ...`).',
+                'output': '**Output**: The observed console output, error message, or `[VM Error]` line.',
+            }
+            for field in missing_fields:
+                if field in descriptions:
+                    lines.append(f'- {descriptions[field]}')
+            lines.append('')
+        else:
+            lines.append('All expected reproduction fields (program, version, command, output) appear to be present.')
+            lines.append('')
 
     if problem_summary:
         lines.append('### Problem report summary')
@@ -352,8 +373,29 @@ def main():
     except Exception as exc:
         print(f'Warning: Failed to fetch open issues: {exc}', file=sys.stderr)
 
+    # Fetch issue's own labels (env JSON first, API fallback)
+    issue_labels = []
+    env_labels = os.environ.get('ISSUE_LABELS', '').strip()
+    if env_labels:
+        try:
+            parsed = json.loads(env_labels)
+            if isinstance(parsed, list):
+                issue_labels = [str(l) for l in parsed]
+        except Exception:
+            pass
+    if not issue_labels:
+        try:
+            il_raw = subprocess.check_output(
+                ['gh', 'api', f'repos/{repo}/issues/{issue_number}/labels', '--jq', '.[].name'],
+                text=True
+            )
+            issue_labels = [line.strip() for line in il_raw.splitlines() if line.strip()]
+        except subprocess.CalledProcessError as exc:
+            print(f'Warning: Failed to fetch issue labels: {exc}', file=sys.stderr)
+
     # 1. Deterministic field and problem report detection
-    missing_fields, _ = check_issue_fields(title, body)
+    skip_repro = should_skip_repro_nag(body, issue_labels)
+    missing_fields = [] if skip_repro else check_issue_fields(title, body)[0]
     has_problem = detect_problem_report(body)
     heuristic_duplicates = find_possible_duplicates(title, body, open_issues, current_number=issue_number, limit=3)
     suggested_labels = rule_based_label_suggestions(title, body, existing_labels)
@@ -366,7 +408,7 @@ def main():
     if model_data:
         # Reconcile missing fields (union with model if model found missing)
         model_missing = model_data.get('missing_fields')
-        if isinstance(model_missing, list):
+        if not skip_repro and isinstance(model_missing, list):
             valid_fields = {'program', 'version', 'command', 'output'}
             for f in model_missing:
                 if f in valid_fields and f not in missing_fields:
@@ -394,14 +436,15 @@ def main():
 
     if has_problem and not problem_summary:
         problem_summary = 'The issue body contains a crash or diagnostic report.'
-        likely_code_area = 'src/kernel/svc.rs or src/cpu/'
+        likely_code_area = 'src/linux/ or src/cpu/'
 
     comment = format_triage_comment(
         missing_fields=missing_fields,
         suggested_labels=suggested_labels,
         duplicates=heuristic_duplicates,
         problem_summary=problem_summary,
-        likely_code_area=likely_code_area
+        likely_code_area=likely_code_area,
+        skip_repro=skip_repro,
     )
 
     # Post ONE polite comment
