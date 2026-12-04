@@ -81,6 +81,9 @@ impl Tier2Block {
         let mut static_target = None;
 
         for _ in 0..128 {
+            if (cur_pc & 3) != 0 {
+                break;
+            }
             let Ok(raw) = mmu.read_u32(cur_pc) else {
                 break;
             };
