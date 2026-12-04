@@ -62,6 +62,8 @@ pub struct CpuRegisters {
     pub tpidrro_el0: u64,
     /// 32 128-bit SIMD / Floating-Point registers (V0 to V31)
     pub v: [u128; 32],
+    /// 16 SVE predicate registers (P0 to P15), 16 bits each for fixed 128-bit VL (1 bit per byte).
+    pub p: [u16; 16],
     /// FPSR: the cumulative `QC` bit (27, see [`FPSR_QC`]) and the floating-point exception flags IOC DZC OFC UFC
     /// IXC IDC, which the interpreter and Tier-3 set as the Arm pseudocode does (`softfp`). Tier-4 compiled FP
     /// does not set them until the program touches FPSR (`Cpu::fp_flags_tracked`).
@@ -92,6 +94,7 @@ impl CpuRegisters {
             tpidr_el0: 0,
             tpidrro_el0: 0,
             v: [0; 32],
+            p: [0; 16],
             fpsr: 0,
             fpcr: 0,
         }
