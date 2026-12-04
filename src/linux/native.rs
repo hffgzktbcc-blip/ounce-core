@@ -167,13 +167,27 @@ fn drive(
     let started = Instant::now();
     // `set_linux_counter(false)` makes the counter 1 GHz: one tick is one nanosecond
     let tick = move || started.elapsed().as_nanos() as u64;
+    drive_with_clock(engine, cpu, mmu, proc, out, stall, tick, move || started.elapsed())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drive_with_clock(
+    engine: &mut impl Engine,
+    cpu: &mut Cpu,
+    mmu: &mut Memory,
+    proc: &mut Process,
+    out: &mut dyn Output,
+    stall: Duration,
+    tick: impl Fn() -> u64,
+    mut elapsed: impl FnMut() -> Duration,
+) -> Result<NativeRun, NativeError> {
     let mut threads = Threads::new();
     let mut syscalls = 0u64;
-    let mut last_svc = Instant::now();
+    let mut last_svc = elapsed();
     loop {
         match engine.run(cpu, mmu, &tick) {
             NceExit::Svc(id) => {
-                last_svc = Instant::now();
+                last_svc = elapsed();
                 match handle_svc(id, cpu, mmu, proc, &mut threads, out, &mut syscalls, None) {
                     SvcAction::Continue => {}
                     SvcAction::Stop(SvcStop::Exited { code, .. }) => {
@@ -200,7 +214,7 @@ fn drive(
                 }
             }
             NceExit::Preempted => {
-                if last_svc.elapsed() >= stall {
+                if elapsed().saturating_sub(last_svc) >= stall {
                     return Err(NativeError::Stalled {
                         pc: cpu.regs.pc,
                         after: stall,
@@ -291,6 +305,19 @@ mod tests {
         mmu.write_bytes(0x8000, b"hi").unwrap();
         let mut proc = Process::new(0x20_0000);
         drive(engine, &mut Cpu::new(), &mut mmu, &mut proc, out, stall)
+    }
+
+    fn run_fake_with_clock(
+        engine: &mut impl Engine,
+        out: &mut Capture,
+        stall: Duration,
+        elapsed: impl FnMut() -> Duration,
+    ) -> Result<NativeRun, NativeError> {
+        let mut mmu = Memory::new();
+        mmu.map_range(0x8000, 0x1000, Permission::READ_WRITE);
+        mmu.write_bytes(0x8000, b"hi").unwrap();
+        let mut proc = Process::new(0x20_0000);
+        drive_with_clock(engine, &mut Cpu::new(), &mut mmu, &mut proc, out, stall, || 0, elapsed)
     }
 
     #[test]
@@ -532,42 +559,50 @@ mod tests {
 
     #[test]
     fn a_guest_that_never_makes_a_syscall_stops_at_the_bound() {
+        let clock = std::cell::Cell::new(Duration::ZERO);
         let mut preempts = 0u64;
         let mut engine = Fake(|_: &mut Cpu, _: &mut Memory| {
             preempts += 1;
-            std::thread::sleep(Duration::from_millis(1));
+            clock.set(clock.get() + Duration::from_millis(100));
             NceExit::Preempted
         });
-        let t = Instant::now();
-        let e = run_fake(&mut engine, &mut Capture::default(), Duration::from_millis(300)).unwrap_err();
+        let e = run_fake_with_clock(&mut engine, &mut Capture::default(), Duration::from_millis(300), || {
+            clock.get()
+        })
+        .unwrap_err();
         assert!(matches!(e, NativeError::Stalled { .. }), "{e:?}");
-        assert!(t.elapsed() >= Duration::from_millis(300), "gave up only at the bound");
-        assert!(preempts > 1, "re-entered after a preemption before giving up");
+        assert_eq!(clock.get(), Duration::from_millis(300), "gave up only at the bound");
+        assert_eq!(preempts, 3, "re-entered after a preemption before giving up");
     }
 
     #[test]
     fn a_syscall_restarts_the_stall_clock() {
+        let clock = std::cell::Cell::new(Duration::ZERO);
         let mut step = 0;
         let mut engine = Fake(|cpu: &mut Cpu, _: &mut Memory| {
             step += 1;
             match step {
                 1..=2 => {
-                    std::thread::sleep(Duration::from_millis(100));
+                    clock.set(clock.get() + Duration::from_millis(100));
                     NceExit::Preempted
                 }
                 // 200 ms in: inside the 300 ms bound
                 3 => svc(cpu, 172, &[]),
                 // another 200 ms: past 300 ms counted from the start, inside it counted from the svc
                 4..=5 => {
-                    std::thread::sleep(Duration::from_millis(100));
+                    clock.set(clock.get() + Duration::from_millis(100));
                     NceExit::Preempted
                 }
                 _ => svc(cpu, 94, &[0]),
             }
         });
-        let r = run_fake(&mut engine, &mut Capture::default(), Duration::from_millis(300)).unwrap();
+        let r = run_fake_with_clock(&mut engine, &mut Capture::default(), Duration::from_millis(300), || {
+            clock.get()
+        })
+        .unwrap();
         assert_eq!(r.exit_code, 0);
         assert_eq!(r.syscalls, 2);
+        assert_eq!(clock.get(), Duration::from_millis(400));
     }
 
     #[test]
