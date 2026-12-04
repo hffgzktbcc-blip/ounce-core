@@ -54,8 +54,33 @@ pub fn decode(raw: u32) -> Instruction {
     if (raw & 0xFFFF_F0FF) == 0xD503_305F {
         return Instruction::Clrex;
     }
-    if (raw & 0xFFFF_F01F) == 0xD503_201F || (raw & 0xFFFF_F000) == 0xD503_3000 || (raw & 0xFFF0_0000) == 0xD500_0000 {
+    // FEAT_FlagM: CFINV inverts PSTATE.C.
+    if raw == 0xD500_401F {
+        return Instruction::Cfinv;
+    }
+    // Narrow NOP catch-all to HINTs (0xD5032xxx), barriers (0xD5033xxx), and IC/DC cache ops (0xD5087xxx / 0xD50B7xxx)
+    // so unimplemented PSTATE immediates (e.g. AXFLAG / XAFLAG) stop as unimplemented rather than silent NOPs.
+    if (raw & 0xFFFF_F01F) == 0xD503_201F
+        || (raw & 0xFFFF_F000) == 0xD503_3000
+        || (raw & 0xFFFF_F000) == 0xD508_7000
+        || (raw & 0xFFFF_F000) == 0xD50B_7000
+    {
         return Instruction::Nop;
+    }
+    // FEAT_FlagM: SETF8 Wn (0x3A00_080D) / SETF16 Wn (0x3A00_480D)
+    if (raw & 0xFFFF_BC1F) == 0x3A00_080D {
+        return Instruction::Setf {
+            rn: ((raw >> 5) & 0x1F) as u8,
+            is_16: (raw & (1 << 14)) != 0,
+        };
+    }
+    // FEAT_FlagM: RMIF Xn, #imm6, #mask (0xBA00_0400)
+    if (raw & 0xFFE0_7C10) == 0xBA00_0400 {
+        return Instruction::Rmif {
+            rn: ((raw >> 5) & 0x1F) as u8,
+            shift: ((raw >> 15) & 0x3F) as u8,
+            mask: (raw & 0xF) as u8,
+        };
     }
 
     // 2. Supervisor Call: SVC #imm16

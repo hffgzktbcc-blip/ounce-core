@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Added: `FEAT_FlagM` (`CFINV`, `SETF8`, `SETF16`, `RMIF`) on Interpreter, Tier-3, and Tier-4 (via Tier-3 fallback), verified against Apple M3 hardware vectors, and narrowed the `0xD500_0000` NOP catch-all so unimplemented PSTATE immediates (`AXFLAG`/`XAFLAG`) stop as unimplemented instead of silent NOPs ([#731](https://github.com/hffgzktbcc-blip/ounce-core/issues/731)); `HWCAP_FLAGM` stays off in `AT_HWCAP` for now.
+
 - Fixed: `LDXP`/`LDAXP` with `Rt == Rt2` (including `XZR, XZR`) now decodes as `Instruction::Undefined` and raises `SIGILL` (`ILL_ILLOPC`, status 132) on Linux guests across Interpreter, Tier-3, and Tier-4 instead of stopping as unimplemented ([#730](https://github.com/hffgzktbcc-blip/ounce-core/issues/730)).
 
 - Added: `clock_getres` (`114`, [#725](https://github.com/hffgzktbcc-blip/ounce-core/issues/725)) and `statx` (`291`, [#727](https://github.com/hffgzktbcc-blip/ounce-core/issues/727)) in the Linux syscall layer, sharing metadata resolution with `fstat`/`newfstatat`, plus an `aarch64-linux` test running `/bin/echo` (glibc dynamic binary) under `--root=/`.
