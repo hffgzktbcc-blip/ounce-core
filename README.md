@@ -71,7 +71,7 @@ The default build is the Interpreter and Tier-3. Release binaries and `cargo ins
           programs: build/myprog                # an AArch64 Linux ELF
 ```
 
-The job fails if the engines disagree, a run does not finish, or Tier-4 falls back. The Action is self-tested on Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64. Inputs, outputs and limits: [GitHub Action](docs/ACTION.md).
+The job fails if the engines disagree, a run does not finish, or Tier-4 falls back. The Action is self-tested on Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64. Listed on [GitHub Marketplace](https://github.com/marketplace/actions/ounce-core-arm64-check); inputs, outputs and limits: [GitHub Action](docs/ACTION.md).
 
 ## What works today
 
