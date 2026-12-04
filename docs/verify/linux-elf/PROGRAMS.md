@@ -1,5 +1,7 @@
 # Real programs run through Ounce-Core as Linux ELFs
 
+> **Dated snapshot (2026-11-10):** This page records the initial 18-program expansion on 2026-11-10. For the live suite list, see [differential.json](../differential.json) (64 configured harnesses) and [run_linux_arm64_matrix.py](../../../scripts/run_linux_arm64_matrix.py) (`select_harnesses` selects **57** Linux ELF harnesses on current `main`).
+
 Result of widening the Linux ELF differential check (2026-11-10). Each program is built twice from
 its pinned upstream source, with its test cases unchanged between builds: once for the host and
 once as a static AArch64 Linux ELF (Zig 0.17.1, `aarch64-linux-musl`, `-O1`). The ELF is then run on
@@ -10,13 +12,12 @@ Method and flags: [README.md](README.md).
 
 ## What was actually run
 
-On Linux x86-64 in the development sandbox, for all 18 programs in the table: host build, qemu-user, Tier-3 and
+On Linux x86-64 in the development sandbox, for the 18 programs in the 2026-11-10 snapshot table below: host build, qemu-user, Tier-3 and
 Tier-4 outputs are byte-identical (KISS FFT is compared with qemu only; it also matched its host build).
-`run-elf` has only Tier-3 and Tier-4 engines, so there is no separate interpreter run for ELFs. Host builds of
+In that 2026-11-10 run, `run-elf` had only Tier-3 and Tier-4 recorded here. Host builds of
 eight of the new programs (all except CoreMark and KISS FFT) also ran clean under AddressSanitizer; UBSan reported only
 benign misaligned loads (FastLZ) and a signed shift (SHA-1). Native (`--cpu=native`, ARM64 hosts only), macOS and
-Windows were **not** run for these programs. A new Linux-only CI step runs them on every PR; macOS and Windows stay
-covered only for LZ4, xxHash, cJSON and zlib. The Linux CI step has since run: the Differential verification workflow succeeded on main at `52a4175` ([run 42897000107](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/42897000107)).
+Windows were **not** run for these programs. In [differential.yml](../../../.github/workflows/differential.yml), pull requests run a fast subset (`lz4`, `xxhash`, `lua`), while the full Linux ELF matrix runs on schedule and `workflow_dispatch`. The original 2026-11-10 workflow run succeeded on `52a4175` ([run 42897000107](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/42897000107)).
 
 | Program (pinned) | Licence | Instructions (Tier-3) | Checked against |
 |---|---|---|---|
