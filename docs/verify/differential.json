@@ -1101,6 +1101,15 @@
    "cflags": "-ffp-contract=off",
    "linux_elf_only": true,
    "provenance": "original: written for ounce-core, MIT, no third-party source (Jumper et al. Nature 2021 Algorithm 21/28, AlphaFold DB AF-P69905-F1, and RCSB PDB 4HHB cited)"
+  },
+  {
+   "name": "alphagenome-avi",
+   "dir": "alphagenome-harness",
+   "files": [],
+   "host_main": "alphagenome_avi.c",
+   "cflags": "-ffp-contract=off",
+   "linux_elf_only": true,
+   "provenance": "original: written for ounce-core, MIT, no third-party source (Google DeepMind AlphaGenome Atlas AVI oracle values cited)"
   }
  ]
 }
