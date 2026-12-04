@@ -1,0 +1,7 @@
+PASS rot90_z rmsd_bits=3cc47b7280a97d94 det_bits=3ff0000000000000
+PASS rot120_xyz rmsd_bits=3cc6885373bd0918 det_bits=3ff0000000000004
+PASS rot180_x rmsd_bits=3cda855319ac61ef det_bits=3ff0000000000000
+PASS rot_rodrigues rmsd_bits=3cc4cdfd57208c07 det_bits=3ff0000000000000
+PASS kabsch1978_reflection rmsd_bits=3ff532547bf26096 det_bits=3ff0000000000002
+fnv1a=92c9277339507c90
+PASS
