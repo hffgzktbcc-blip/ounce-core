@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Added: `clock_getres` (`114`, [#725](https://github.com/hffgzktbcc-blip/ounce-core/issues/725)) and `statx` (`291`, [#727](https://github.com/hffgzktbcc-blip/ounce-core/issues/727)) in the Linux syscall layer, sharing metadata resolution with `fstat`/`newfstatat`, plus an `aarch64-linux` test running `/bin/echo` (glibc dynamic binary) under `--root=/`.
+
 - Fixed: unaligned PC fetch now raises `SIGBUS` (`BUS_ADRALN`, `si_addr` = PC) across Interpreter, Tier-3, and Tier-4 instead of fetching an unaligned instruction word, and Linux EL0 `MRS` emulation now exposes `ID_AA64MMFR0_EL1` (`0x00000111ff000000`) while raising `SIGILL` for AArch32 `CRm=1..3` and reserved `CRm=8..15` (matching QEMU `tests/tcg/aarch64` `pcalign-a64` and `sysregs`).
 
 - Added: PR 2 for [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648) — fixed 128-bit VL predicated SVE subset (`P0..P15`, `PTRUE`/`PTRUES`, `WHILELT`/`WHILELO`/`WHILELE`/`WHILELS`, `ADDVL`/`ADDPL`, `DUP` indexed/GPR, contiguous `LD1{B,H,W,D}`/`ST1{B,H,W,D}`, predicated `ADD`/`SUB`/`MUL`/`MLA`/`MLS`/`MAD`/`MSB`, `UADDV`/`SADDV`, and predicated `FADD`/`FSUB`/`FMUL`/`FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`) on the interpreter, Tier-3, and Tier-4 (via Tier-3 fallback). `AT_HWCAP` does not advertise SVE yet.
