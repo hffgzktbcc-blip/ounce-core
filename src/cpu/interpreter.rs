@@ -3432,6 +3432,41 @@ impl Cpu {
                 Ok(StepResult::Continue)
             }
 
+            Instruction::Cfinv => {
+                self.regs.pstate.c = !self.regs.pstate.c;
+                self.regs.advance_pc();
+                Ok(StepResult::Continue)
+            }
+
+            Instruction::Setf { rn, is_16 } => {
+                let val = self.regs.read_w(rn);
+                let msb = if is_16 { 15 } else { 7 };
+                let low_mask = (1u32 << (msb + 1)) - 1;
+                self.regs.pstate.n = ((val >> msb) & 1) != 0;
+                self.regs.pstate.z = (val & low_mask) == 0;
+                self.regs.pstate.v = (((val >> (msb + 1)) ^ (val >> msb)) & 1) != 0;
+                self.regs.advance_pc();
+                Ok(StepResult::Continue)
+            }
+
+            Instruction::Rmif { rn, shift, mask } => {
+                let val = self.regs.read_x(rn).rotate_right(shift as u32);
+                if (mask & 0b1000) != 0 {
+                    self.regs.pstate.n = ((val >> 3) & 1) != 0;
+                }
+                if (mask & 0b0100) != 0 {
+                    self.regs.pstate.z = ((val >> 2) & 1) != 0;
+                }
+                if (mask & 0b0010) != 0 {
+                    self.regs.pstate.c = ((val >> 1) & 1) != 0;
+                }
+                if (mask & 0b0001) != 0 {
+                    self.regs.pstate.v = (val & 1) != 0;
+                }
+                self.regs.advance_pc();
+                Ok(StepResult::Continue)
+            }
+
             // Top-level decode "Reserved" (bit 31 = 0, bits 28:25 = 0000: UDF and its unallocated
             // neighbours) is permanently UNDEFINED, so Linux raises SIGILL. Every other word the decoder
             // does not know is a valid encoding ounce-core has not implemented. Only Linux guests get the

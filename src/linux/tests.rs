@@ -141,21 +141,48 @@ fn syscall_name_is_included_in_the_unimplemented_diagnosis() {
     );
 }
 
-/// `RMIF x0, #0, #1` (FEAT_FlagM) is a valid encoding that executes on the Apple M3 but that ounce-core does not
-/// decode yet: an emulator gap, so it keeps stopping with the unimplemented-instruction diagnosis (not SIGILL).
-const RMIF: u32 = 0xBA00_0401;
+/// `ZERO {ZA}` (FEAT_SME) is a valid encoding that ounce-core does not decode yet: an emulator gap,
+/// so it keeps stopping with the unimplemented-instruction diagnosis (not SIGILL).
+const SME_ZERO: u32 = 0xC008_00FF;
 
 #[test]
 fn unimplemented_instruction_is_diagnosed_by_word() {
-    let elf = tiny_elf(&[RMIF]);
+    let elf = tiny_elf(&[SME_ZERO]);
     for tier in TIERS {
-        let (r, _) = go(&elf, &["rmif"], tier);
+        let (r, _) = go(&elf, &["sme_zero"], tier);
         let Stop::Failed { diagnosis, status } = r.stop else {
             panic!("expected failure: {r:?}")
         };
         assert_eq!(status, 71, "{tier:?}");
-        assert!(diagnosis.contains("instruction word 0xba000401"), "{diagnosis}");
+        assert!(diagnosis.contains("instruction word 0xc00800ff"), "{diagnosis}");
         assert!(diagnosis.contains("Unimplemented instruction"), "{diagnosis}");
+    }
+}
+
+#[test]
+fn flagm_instructions_execute_across_all_tiers() {
+    // Exercise RMIF, SETF8, SETF16, and CFINV in one guest program and return NZCV>>28 via exit().
+    // x0 = 0x0000_00F0 -> rmif x0, #4, #15 sets NZCV=0xF;
+    // x1 = 0x0000_0100 -> setf8 w1 sets N=0, Z=1, V=1, preserves C=1 (NZCV=0x7);
+    // x2 = 0x0000_8000 -> setf16 w2 sets N=1, Z=0, V=1, preserves C=1 (NZCV=0xB);
+    // cfinv toggles C=1->0 (NZCV=0x9); mrs x0, nzcv; lsr x0, x0, #28; exit(x0) -> status 9.
+    let code = [
+        0xD280_1E00, // mov x0, #0xf0
+        0xBA02_040F, // rmif x0, #4, #15
+        0xD280_2001, // mov x1, #0x100
+        0x3A00_082D, // setf8 w1
+        0xD290_0002, // mov x2, #0x8000
+        0x3A00_484D, // setf16 w2
+        0xD500_401F, // cfinv
+        0xD53B_4200, // mrs x0, nzcv
+        0xD35C_FC00, // lsr x0, x0, #28
+        0xD280_0BA8, // mov x8, #93 (SYS_exit)
+        0xD400_0001, // svc #0
+    ];
+    let elf = tiny_elf(&code);
+    for tier in TIERS {
+        let (r, _) = go(&elf, &["flagm"], tier);
+        assert_eq!(r.stop, Stop::Exited(9), "flagm on {tier:?}: {r:?}");
     }
 }
 
@@ -902,11 +929,11 @@ fn non_linux_svc_reports_its_immediate_as_svc_id() {
 
 #[test]
 fn unimplemented_instruction_reports_its_opcode() {
-    let r = go_t3(&tiny_elf(&[RMIF]));
+    let r = go_t3(&tiny_elf(&[SME_ZERO]));
     let report = r.to_run_report(CpuTier::Tier3);
     assert_eq!(
         (report.stop_kind, report.exit_code, report.opcode),
-        ("unimplemented_insn", 10, Some(RMIF))
+        ("unimplemented_insn", 10, Some(SME_ZERO))
     );
     assert_eq!(report.pc, Some(r.detail.regs.unwrap().pc));
 }
