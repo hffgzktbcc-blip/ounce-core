@@ -994,6 +994,36 @@ impl Lowerer {
                 }
             }
 
+            Instruction::FpData3 {
+                rd,
+                rn,
+                rm,
+                ra,
+                o1,
+                o0,
+                esize,
+            } => {
+                if self.exact_fp || esize == 16 {
+                    return Err(());
+                }
+                let is_double = esize == 64;
+                let w = if is_double { FpWidth::F64 } else { FpWidth::F32 };
+                let sign_bit = if is_double { 1u64 << 63 } else { 1u64 << 31 };
+                let mut n = self.b.get(Reg::VLo(rn));
+                let m = self.b.get(Reg::VLo(rm));
+                let mut a = self.b.get(Reg::VLo(ra));
+                if o0 != o1 {
+                    n = self.b.bin_imm(BinOp::Xor, Width::W64, n, sign_bit);
+                }
+                if o1 {
+                    a = self.b.bin_imm(BinOp::Xor, Width::W64, a, sign_bit);
+                }
+                let res = self.b.push(Op::FpFma(w, n, m, a));
+                let zero = self.k(0);
+                self.b.set(Reg::VLo(rd), res);
+                self.b.set(Reg::VHi(rd), zero);
+            }
+
             Instruction::FpCompare {
                 rn, rm, is_zero, esize, ..
             } => {
@@ -3157,6 +3187,32 @@ mod tests {
             let mut e = Tier4JitEngine::with_threshold(1);
             let out = run_engine(|c, m, n| e.run_slice(c, m, n), cpu, mmu, 100);
             assert_eq!(out, reference, "d0={d0} s1={s1}");
+            assert_eq!(e.fallback_insns, 0, "expected 0 fallback insns");
+        }
+    }
+
+    #[test]
+    fn fp_fma_matches_interpreter_with_zero_fallback() {
+        // fmadd d3, d0, d1, d2; fmsub d4, d0, d1, d2; fnmadd d5, d0, d1, d2; fnmsub d6, d0, d1, d2;
+        // fmadd s7, s0, s1, s2; svc #0
+        let words = [
+            0x1f41_0803u32, // fmadd d3, d0, d1, d2
+            0x1f41_8804,    // fmsub d4, d0, d1, d2
+            0x1f61_0805,    // fnmadd d5, d0, d1, d2
+            0x1f61_8806,    // fnmsub d6, d0, d1, d2
+            0x1f01_0807,    // fmadd s7, s0, s1, s2
+            0xd400_0001,    // svc #0
+        ];
+        for (d0, d1, d2) in [(1.5f64, -2.25f64, 0.375f64), (1e16, 1.0, -1e16), (-0.0, 0.0, -0.0)] {
+            let (mut cpu, mmu) = setup(&words);
+            cpu.regs.v[0] = d0.to_bits() as u128;
+            cpu.regs.v[1] = d1.to_bits() as u128;
+            cpu.regs.v[2] = d2.to_bits() as u128;
+            let (c, m) = clone(&cpu, &mmu);
+            let reference = run_interp(c, m, 100);
+            let mut e = Tier4JitEngine::with_threshold(1);
+            let out = run_engine(|c, m, n| e.run_slice(c, m, n), cpu, mmu, 100);
+            assert_eq!(out, reference, "d0={d0} d1={d1} d2={d2}");
             assert_eq!(e.fallback_insns, 0, "expected 0 fallback insns");
         }
     }
