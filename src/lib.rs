@@ -66,7 +66,8 @@ impl From<EngineKind> for cpu::CpuTier {
     }
 }
 
-/// Configuration for running a static Linux AArch64 ELF via the library API.
+/// Configuration for running a static or static-PIE (`ET_DYN` without a program interpreter) Linux
+/// AArch64 ELF via the library API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunOptions {
     pub engine: EngineKind,
@@ -131,7 +132,9 @@ impl StopReport {
     }
 }
 
-/// Runs a static Linux AArch64 ELF image in memory and returns its `ounce.run.v1` [`StopReport`].
+/// Runs a static or static-PIE (`ET_DYN` without a program interpreter) Linux AArch64 ELF image in
+/// memory and returns its `ounce.run.v1` [`StopReport`]. Dynamically linked programs (`PT_INTERP`)
+/// are not supported by this helper because no `--root` directory is attached.
 pub fn run_elf(bytes: &[u8], options: &RunOptions) -> StopReport {
     struct NullOutput;
     impl linux::syscalls::Output for NullOutput {
