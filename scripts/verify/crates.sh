@@ -20,7 +20,8 @@ CRATES="memchr 2.8.3 cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b875
 regex-syntax 0.8.12 d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6
 bytes 1.12.2 776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c
 smallvec 1.16.6 3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59
-miniz_oxide 0.9.1 b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
+miniz_oxide 0.9.1 b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c
+byteorder 1.5.0 1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
 TARGET=aarch64-unknown-linux-musl
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OC=${OUNCE_CORE:-$ROOT/target/release/ounce-core}
@@ -84,8 +85,9 @@ for name in "${names[@]}"; do
   [ -d "$d/$name-$ver" ] || tar -xzf "$d/$name-$ver.crate" -C "$d"
   cd "$d/$name-$ver"
   echo "== $name $ver (sha256 $sum)"
+  [ -f Cargo.lock ] && lock=--locked || lock=
   RUSTFLAGS="-C linker=rust-lld -C target-feature=+crt-static -C relocation-model=static" \
-    cargo test --locked --no-run --target "$TARGET" --target-dir "$WORK/target-arm" --message-format=json > "$d/arm.json" 2> "$d/arm.log" \
+    cargo test $lock --no-run --target "$TARGET" --target-dir "$WORK/target-arm" --message-format=json > "$d/arm.json" 2> "$d/arm.log" \
     || { tail -n 20 "$d/arm.log"; echo "$name: AArch64 test build failed"; fail=1; continue; }
   cargo test --locked --no-run --target-dir "$WORK/target-native" --message-format=json > "$d/native.json" 2> "$d/native.log" \
     || { tail -n 20 "$d/native.log"; echo "$name: native test build failed"; fail=1; continue; }

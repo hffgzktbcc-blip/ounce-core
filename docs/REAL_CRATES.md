@@ -1,6 +1,6 @@
 # Real crates' test suites under `run-elf`
 
-**Five popular pure-Rust crates' own unit and integration tests pass under `ounce-core run-elf`, with the same per-test results as a native run: memchr, regex-syntax, bytes, smallvec and miniz_oxide.** An agent cross-compiled each crate's tests as static AArch64 Linux (musl) executables with `cargo test --no-run`, ran every test binary under `run-elf` on Tier-4, and compared each test's `ok`/`FAILED`/`ignored` line with the same tests built for the x86-64 host and run natively. Run on 29 Nov 2026; nothing was changed in Ounce-Core or in the crates to make them pass.
+**Six popular pure-Rust crates' own unit and integration tests pass under `ounce-core run-elf`, with the same per-test results as a native run: memchr, regex-syntax, bytes, smallvec, miniz_oxide and byteorder.** An agent cross-compiled each crate's tests as static AArch64 Linux (musl) executables with `cargo test --no-run`, ran every test binary under `run-elf` on Tier-4, and compared each test's `ok`/`FAILED`/`ignored` line with the same tests built for the x86-64 host and run natively. Run on 29 Nov 2026; nothing was changed in Ounce-Core or in the crates to make them pass.
 
 | Crate | Version | Test binaries | Tests passed under `run-elf` | Native | Differences |
 |---|---|---|---|---|---|
@@ -8,7 +8,7 @@
 | [regex-syntax](https://crates.io/crates/regex-syntax) | 0.8.12 | 1 | 149 / 149 | 149 / 149 | none |
 | [bytes](https://crates.io/crates/bytes) | 1.12.2 | 14 | 1,080 / 1,080 | 1,080 / 1,080 | none |
 
-Two more crates were run the same way and also match: [smallvec](https://crates.io/crates/smallvec) 1.16.6 (63/63) and [miniz_oxide](https://crates.io/crates/miniz_oxide) 0.9.1 (29/29). No test failed or was ignored on either side, no test was missing except memchr's architecture-specific ones (explained below), and no run hit an unsupported system call or instruction.
+Two more crates were run the same way and also match: [smallvec](https://crates.io/crates/smallvec) 1.16.6 (63/63) and [miniz_oxide](https://crates.io/crates/miniz_oxide) 0.9.1 (29/29). [byteorder](https://crates.io/crates/byteorder) 1.5.0 was added later on macOS ARM64 via `scripts/verify/crates.sh byteorder` and passed 680/680 tests identically to native (`rc=0`, `differences 0`). No test failed or was ignored on either side, no test was missing except memchr's architecture-specific ones (explained below), and no run hit an unsupported system call or instruction.
 
 ## Why these five
 
@@ -44,6 +44,7 @@ Every run printed libtest's `test result: ok` and ended with `run-elf`'s `engine
 | bytes `test_writer` | 6 | 0.6 | 216,713 | 164 |
 | smallvec (lib) | 63 | 5.5 | 16,328,584 | 1,335 |
 | miniz_oxide (lib) | 29 | 3.6 | 12,059,306 | 733 |
+| byteorder (lib, macOS ARM64 rerun) | 680 | — | — | — |
 
 `test_serde` runs no tests in either build, because its tests need the crate's `serde` feature, which the default build leaves off.
 
@@ -88,6 +89,7 @@ Each crate ships a `Cargo.lock`, so `--locked` builds the same dependency versio
 | bytes-1.12.2.crate | `776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c` |
 | smallvec-1.16.6.crate | `3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59` |
 | miniz_oxide-0.9.1.crate | `b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c` |
+| byteorder-1.5.0.crate | `1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b` |
 
 `--max-insns` must be raised: the default budget of 2 billion instructions stops memchr, regex-syntax and `test_bytes` before they finish. `run-elf` reports one CPU, so libtest runs one test at a time.
 
