@@ -359,7 +359,9 @@ fn el0_system_register_access_is_explicitly_diagnosed_on_every_tier() {
 
 #[test]
 fn id_registers_read_stable_values_on_every_tier() {
-    use crate::cpu::interpreter::{LINUX_ID_AA64ISAR0, LINUX_ID_AA64ISAR1, LINUX_ID_AA64PFR0, LINUX_MIDR, LINUX_MPIDR};
+    use crate::cpu::interpreter::{
+        LINUX_ID_AA64ISAR0, LINUX_ID_AA64ISAR1, LINUX_ID_AA64MMFR0, LINUX_ID_AA64PFR0, LINUX_MIDR, LINUX_MPIDR,
+    };
     // MRS x0, <reg>; LSR x0, x0, #shift; exit(x0). Exit status keeps the low 8 bits.
     for (name, mrs, shift, value) in [
         ("MIDR_EL1", 0xd538_0000, 16, LINUX_MIDR),
@@ -368,7 +370,7 @@ fn id_registers_read_stable_values_on_every_tier() {
         ("ID_AA64PFR0_EL1", 0xd538_0400, 0, LINUX_ID_AA64PFR0),
         ("ID_AA64ISAR0_EL1", 0xd538_0600, 20, LINUX_ID_AA64ISAR0),
         ("ID_AA64ISAR1_EL1", 0xd538_0620, 16, LINUX_ID_AA64ISAR1),
-        ("ID_AA64MMFR0_EL1", 0xd538_0700, 0, 0),
+        ("ID_AA64MMFR0_EL1", 0xd538_0700, 24, LINUX_ID_AA64MMFR0),
     ] {
         let lsr = 0xd340_fc00 | (shift << 16); // UBFM x0, x0, #shift, #63
         let elf = tiny_elf(&[mrs, lsr, 0xd280_0ba8, 0xd400_0001]);
@@ -385,6 +387,32 @@ fn id_registers_read_stable_values_on_every_tier() {
     assert_eq!(LINUX_ID_AA64ISAR0, 0x111_1021_2120);
     assert_eq!(LINUX_ID_AA64ISAR1, 0x0010_1000_0001_0000);
     assert_eq!(LINUX_ID_AA64PFR0, 0x0011_0011);
+    assert_eq!(LINUX_ID_AA64MMFR0, 0x0000_0111_ff00_0000);
+
+    // AArch32 ID space (CRm=1..3) and reserved CRm=8..15 must raise SIGILL at EL0.
+    for (name, mrs) in [("MVFR0_EL1", 0xd538_0300u32), ("S3_0_C0_C8_0", 0xd538_0800u32)] {
+        let elf = tiny_elf(&[mrs, 0xd280_0ba8, 0xd400_0001]);
+        for tier in TIERS {
+            let (r, _) = go(&elf, &["cpuid"], tier);
+            let Stop::Failed { status: 132, diagnosis } = &r.stop else {
+                panic!("{name} on {tier:?}: {r:?}");
+            };
+            assert!(diagnosis.contains("SIGILL"), "{name} on {tier:?}: {diagnosis}");
+        }
+    }
+}
+
+#[test]
+fn unaligned_pc_raises_sigbus_across_all_tiers() {
+    // ADR X0, #5 (sets X0 = PC + 5, unaligned); BR X0; exit(0)
+    let elf = tiny_elf(&[0x3000_0020, 0xD61F_0000, 0xD280_0BA8, 0xD400_0001]);
+    for tier in TIERS {
+        let (r, _) = go(&elf, &["pcalign"], tier);
+        let Stop::Failed { status: 135, diagnosis } = &r.stop else {
+            panic!("{tier:?}: {r:?}");
+        };
+        assert!(diagnosis.contains("SIGBUS"), "{tier:?}: {diagnosis}");
+    }
 }
 
 #[test]

@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Fixed: unaligned PC fetch now raises `SIGBUS` (`BUS_ADRALN`, `si_addr` = PC) across Interpreter, Tier-3, and Tier-4 instead of fetching an unaligned instruction word, and Linux EL0 `MRS` emulation now exposes `ID_AA64MMFR0_EL1` (`0x00000111ff000000`) while raising `SIGILL` for AArch32 `CRm=1..3` and reserved `CRm=8..15` (matching QEMU `tests/tcg/aarch64` `pcalign-a64` and `sysregs`).
+
 - Added: PR 2 for [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648) — fixed 128-bit VL predicated SVE subset (`P0..P15`, `PTRUE`/`PTRUES`, `WHILELT`/`WHILELO`/`WHILELE`/`WHILELS`, `ADDVL`/`ADDPL`, `DUP` indexed/GPR, contiguous `LD1{B,H,W,D}`/`ST1{B,H,W,D}`, predicated `ADD`/`SUB`/`MUL`/`MLA`/`MLS`/`MAD`/`MSB`, `UADDV`/`SADDV`, and predicated `FADD`/`FSUB`/`FMUL`/`FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`) on the interpreter, Tier-3, and Tier-4 (via Tier-3 fallback). `AT_HWCAP` does not advertise SVE yet.
 
 - Changed (pre-v1.0): removed the 7 dead Switch-only keys (`sm_service`, `cmif_cmd_id`, `break_result`, `framebuffer_hash`, `audio_hash`, `frames_presented`, `audio_frames_mixed`) from `ounce.run.v1`, confirmed `insns_counted` (`#787`), and froze **Stage 1** of the progressive v1.0 contract ([`docs/CONTRACT_V1.md`](docs/CONTRACT_V1.md), `#481`: 19-key `ounce.run.v1`, additive-only rule, reachable `stop_kind` -> `exit_code`, `--report-json`, and `diverge`/`trace-diff` `0`/`1`/`2`). Stage 2 (CLI flags & Rust library API) and Stage 3 (`v1.0.0` tag) remain open on `#481`.

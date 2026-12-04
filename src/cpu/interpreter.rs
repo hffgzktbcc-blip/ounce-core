@@ -152,6 +152,11 @@ impl Cpu {
             return Ok(());
         }
         let pc = self.regs.pc;
+        if (pc & 3) != 0 {
+            let err = CpuError::Memory(MemoryError::Misaligned { addr: pc, size: 4 });
+            self.last_error = Some(err.to_string());
+            return Err(err);
+        }
         let raw = mmu.read_u32(pc).map_err(|e| {
             let err = CpuError::Memory(e);
             self.last_error = Some(err.to_string());
@@ -209,6 +214,9 @@ impl Cpu {
 
     fn step_inner(&mut self, mmu: &mut Memory) -> Result<StepResult, CpuError> {
         let pc = self.regs.pc;
+        if (pc & 3) != 0 {
+            return Err(CpuError::Memory(MemoryError::Misaligned { addr: pc, size: 4 }));
+        }
         let raw_inst = mmu.read_u32(pc)?;
         if self.regs.pstate.btype != 0 {
             let btype = std::mem::take(&mut self.regs.pstate.btype);
@@ -5748,6 +5756,8 @@ pub const LINUX_ID_AA64ISAR0: u64 =
     2 << 4 | 1 << 8 | 2 << 12 | 1 << 16 | 2 << 20 | 1 << 28 | 1 << 32 | 1 << 36 | 1 << 40;
 /// ID_AA64ISAR1_EL1: FCMA (1), BF16 (1), I8MM (1). Matches `AT_HWCAP`/`AT_HWCAP2`.
 pub const LINUX_ID_AA64ISAR1: u64 = 1 << 16 | 1 << 44 | 1 << 52;
+/// ID_AA64MMFR0_EL1: Linux `emulate_id_reg` fixed-field view (`0x0000_0111_ff00_0000`).
+pub const LINUX_ID_AA64MMFR0: u64 = 0x0000_0111_ff00_0000;
 /// ID_AA64PFR0_EL1: EL0 and EL1 AArch64-only (1), FP with FP16 (1), AdvSIMD with FP16 (1).
 pub const LINUX_ID_AA64PFR0: u64 = 1 | 1 << 4 | 1 << 16 | 1 << 20;
 /// MIDR_EL1: implementer 0x00 (reserved for software use), architecture 0xF, part 0, revision 0.
@@ -5757,8 +5767,8 @@ pub const LINUX_MIDR: u64 = 0xF << 16;
 pub const LINUX_MPIDR: u64 = 1 << 31;
 
 /// Linux `emulate_id_reg` view (`arch/arm64/kernel/cpufeature.c`): `MIDR_EL1`, `MPIDR_EL1`,
-/// `REVIDR_EL1`, and every register with op0=3, op1=0, CRn=0, CRm=2..7, whose hidden fields read 0.
-/// Anything else in CRm=0/1 is not emulated (`None` = SIGILL).
+/// `REVIDR_EL1`, and every register with op0=3, op1=0, CRn=0, CRm=4..7 (`ID_AA64*`), whose
+/// hidden fields read 0. AArch32 `CRm=1..3` and reserved `CRm=8..15` are not emulated (`None` = SIGILL).
 fn linux_id_register(sysreg: u16) -> Option<u64> {
     if sysreg & 0x7F80 != 0x4000 {
         return None;
@@ -5769,10 +5779,11 @@ fn linux_id_register(sysreg: u16) -> Option<u64> {
         (0, 0) => Some(LINUX_MIDR),
         (0, 5) => Some(LINUX_MPIDR),
         (0, 6) => Some(0), // REVIDR_EL1
-        (0 | 1, _) => None,
         (4, 0) => Some(LINUX_ID_AA64PFR0),
         (6, 0) => Some(LINUX_ID_AA64ISAR0),
         (6, 1) => Some(LINUX_ID_AA64ISAR1),
-        _ => Some(0),
+        (7, 0) => Some(LINUX_ID_AA64MMFR0),
+        (4..=7, _) => Some(0),
+        _ => None,
     }
 }
