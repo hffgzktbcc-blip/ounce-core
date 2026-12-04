@@ -467,7 +467,7 @@ fn pred_test_all_mask(cpu: &mut Cpu, res: u16, esize: u8) {
     let mut c = true;
     for lane in 0..elements {
         if lane_active(res, lane, esize) {
-            if z {
+            if lane == 0 {
                 n = true;
             }
             z = false;
@@ -672,7 +672,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             }
         }
         SveOp::DupGpr { zd, rn, esize } => {
-            let val = cpu.regs.read_x(rn);
+            let val = cpu.regs.read_x_or_sp(rn);
             cpu.regs.write_q(zd, broadcast_u64(val, esize));
         }
         SveOp::LdrZ { zt, rn, simm9 } => {
@@ -781,7 +781,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                     let n_lane = ((n >> shift) as u64) & mask;
                     let m_lane = ((m >> shift) as u64) & mask;
                     let (mul_lhs, mul_rhs, acc) = if mad {
-                        (da_lane, n_lane, m_lane)
+                        (da_lane, m_lane, n_lane)
                     } else {
                         (n_lane, m_lane, da_lane)
                     };

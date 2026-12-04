@@ -371,7 +371,7 @@ fn sve_addvl_addpl_and_dup_all_tiers() {
     // mov z1.s, s0 (0x0524_2001); dup z2.s, z3.s[3] (0x053c_2062); dup z4.d, z5.d[1] (0x0538_20a4);
     // dup z6.b, z7.b[15] (0x053f_20e6); dup z8.h, z9.h[7] (0x053e_2128);
     // dup z10.b, w1 (0x0520_382a); dup z11.h, w2 (0x0560_384b); dup z12.s, w3 (0x05a0_386c);
-    // dup z13.d, x4 (0x05e0_388d); dup z14.s, wzr (0x05a0_3fe0 | 14 = 0x05a0_3fee)
+    // dup z13.d, x4 (0x05e0_388d); dup z14.s, wsp (0x05a0_3bee)
     let code = [
         0x043F_57DF,
         0x0421_5060,
@@ -429,7 +429,12 @@ fn sve_addvl_addpl_and_dup_all_tiers() {
         assert_eq!(cpu.regs.v[12], w3 | (w3 << 32) | (w3 << 64) | (w3 << 96));
         let d4 = u128::from(0x1122_3344_5566_7788u64);
         assert_eq!(cpu.regs.v[13], d4 | (d4 << 64));
-        assert_eq!(cpu.regs.v[14], 0, "dup wzr reads 0, not sp");
+        let sp_w = u128::from(0x3FDEu32);
+        assert_eq!(
+            cpu.regs.v[14],
+            sp_w | (sp_w << 32) | (sp_w << 64) | (sp_w << 96),
+            "dup wsp reads sp"
+        );
     }
 }
 
@@ -538,15 +543,15 @@ fn sve_predicated_fp_fma_and_inactive_fpsr_all_tiers() {
 fn sve_predicated_int_mla_mad_and_uaddv_saddv_all_tiers() {
     // add z0.s, p0/m, z0.s, z1.s (0x0480_0020)
     // mla z2.s, p0/m, z4.s, z3.s (0x0483_4082) -> z2 = z2 + z4 * z3
-    // mad z5.s, p0/m, z4.s, z3.s (0x0483_c085) -> z5 = z5 * z4 + z3
-    // msb z6.s, p0/m, z4.s, z3.s (0x0483_e086) -> z6 = z3 - z6 * z4
+    // mad z5.s, p0/m, z4.s, z3.s (0x0484_c065) -> z5 = z5 * z4 + z3
+    // msb z6.s, p0/m, z4.s, z3.s (0x0484_e066) -> z6 = z3 - z6 * z4
     // uaddv d8, p1, z7.b (0x0401_24e8)
     // saddv d9, p1, z7.b (0x0400_24e9)
     let code = [
         0x0480_0020,
         0x0483_4082,
-        0x0483_C085,
-        0x0483_E086,
+        0x0484_C065,
+        0x0484_E066,
         0x0401_24E8,
         0x0400_24E9,
         0xD400_0001,
