@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Added: PR 4 for [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648) — fixed 128-bit VL SVE predicate save/restore (`LDR`/`STR Pt`), immediate `DUP`/`CPY`, predicated integer `ABS`/`NEG`/`SMAX`/`UMAX`/`SMIN`/`UMIN`, predicated FP `FABS`/`FNEG`/`FSQRT`/`FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and horizontal `SMAXV`/`UMAXV`/`SMINV`/`UMINV` on the interpreter, Tier-3, and Tier-4 (via Tier-3 fallback). `AT_HWCAP` does not advertise SVE yet.
+
 - Tested: expanded `ubuntu-24.04-arm` CI coverage (`ubuntu_glibc_dynamic_cli_tools_run_under_root`) to run Ubuntu 24.04 `/usr/bin/python3 -S` with `json`, `hashlib`, and `math`, `/usr/bin/diff`, and `/bin/tar --version` under `--root=/` across `Interpreter`, `Tier3`, and `Tier4`.
 
 - Added: PR 3 for [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648) — fixed 128-bit VL SVE control, logic, shift, and compare instructions (`INCB`/`INCH`/`INCW`/`INCD`, `DECB`/`DECH`/`DECW`/`DECD`, `INDEX`, `SEL`, `MOVPRFX` unpredicated and `/M`/`/Z`, `AND`/`ORR`/`EOR`/`BIC` unpredicated and predicated, predicated `LSL`/`LSR`/`ASR` `#imm`, `PFALSE`, `PTEST`, predicate `AND`/`BIC`/`EOR`/`ORR`/`NAND`/`NOR`/`ORN` (`S`), `CMP{EQ,NE,GT,GE,HI,HS}` reg/imm, and `FCM{EQ,NE,GT,GE}` via `softfp`) on the interpreter, Tier-3, and Tier-4 (via Tier-3 fallback). `AT_HWCAP` does not advertise SVE yet.

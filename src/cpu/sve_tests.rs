@@ -743,3 +743,73 @@ fn sve_pr3_pred_logic_ptest_and_int_fp_compares_match_across_tiers() {
         assert!(!cpu.regs.pstate.v, "ptest V");
     }
 }
+
+#[test]
+fn sve_pr4_predicate_save_restore_immediates_minmax_and_reduce_all_tiers() {
+    // Tests LDR/STR Pt, DUP/CPY imm, ABS/NEG/SMAX/UMAX/SMIN/UMIN,
+    // FABS/FNEG/FSQRT/FMAX/FMIN/FMAXNM/FMINNM, and SMAXV/UMAXV/SMINV/UMINV.
+    let code = [
+        0xE580_0400, // str p0, [x0, #1, mul vl] (x0 + 2)
+        0x8580_0402, // ldr p2, [x0, #1, mul vl]
+        0x25B8_DF60, // dup z0.s, #-5 -> [-5, -5, -5, -5]
+        0x0590_40E1, // cpy z1.s, p0/m, #7 (lanes masked by p0)
+        0x0496_A003, // abs z3.s, p0/m, z0.s -> [5, 5, 5, 5] on active lanes
+        0x0497_A064, // neg z4.s, p0/m, z3.s -> [-5, ...]
+        0x0488_0023, // smax z3.s, p0/m, z3.s, z1.s -> max(5, 7) = 7
+        0x048A_0083, // smin z3.s, p0/m, z3.s, z4.s -> min(7, -5) = -5
+        0x0488_20A9, // smaxv s9, p0, z5.s (z5.s = [-10, 42, -3, 19])
+        0x048A_20AA, // sminv s10, p0, z5.s
+        0x0489_20AB, // umaxv s11, p0, z5.s
+        0x048B_20AC, // uminv s12, p0, z5.s
+        0x049C_A0C6, // fabs z6.s, p0/m, z6.s (z6.s = [-4.0, 9.0, NaN, -0.0])
+        0x658D_A0C7, // fsqrt z7.s, p0/m, z6.s -> [2.0, 3.0, NaN, +0.0]
+        0x6584_8107, // fmaxnm z7.s, p0/m, z7.s, z8.s (z8.s = [1.0, 5.0, 11.0, -0.0])
+        0x6587_8107, // fmin z7.s, p0/m, z7.s, z8.s (z7 lane2 becomes 11.0, then fmin with 11.0 -> 11.0)
+        0xD400_0001, // svc #0
+    ];
+    for &tier in tiers() {
+        let (cpu, mem) = run_program(tier, &code, |cpu, mem| {
+            cpu.regs.x[0] = 0x2000;
+            mem.write_u64(0x2000, 0).unwrap();
+            cpu.regs.p[0] = 0x1111; // all 4 .s lanes active
+            let z5 = u128::from((-10i32) as u32)
+                | (u128::from(42u32) << 32)
+                | (u128::from((-3i32) as u32) << 64)
+                | (u128::from(19u32) << 96);
+            cpu.regs.write_q(5, z5);
+            let qnan = 0x7fc0_0000u32;
+            let z6 = u128::from((-4.0f32).to_bits())
+                | (u128::from(9.0f32.to_bits()) << 32)
+                | (u128::from(qnan) << 64)
+                | (u128::from((-0.0f32).to_bits()) << 96);
+            cpu.regs.write_q(6, z6);
+            let z8 = u128::from(1.0f32.to_bits())
+                | (u128::from(5.0f32.to_bits()) << 32)
+                | (u128::from(11.0f32.to_bits()) << 64)
+                | (u128::from((-0.0f32).to_bits()) << 96);
+            cpu.regs.write_q(8, z8);
+        });
+        assert_eq!(mem.read_u16(0x2002).unwrap(), 0x1111, "str p0 tier {tier}");
+        assert_eq!(cpu.regs.p[2], 0x1111, "ldr p2 tier {tier}");
+        assert_eq!(cpu.regs.read_q(0) as u32, (-5i32) as u32, "dup imm tier {tier}");
+        assert_eq!(cpu.regs.read_q(1) as u32, 7, "cpy imm tier {tier}");
+        assert_eq!(cpu.regs.read_q(3) as u32, (-5i32) as u32, "smax/smin tier {tier}");
+        assert_eq!(cpu.regs.v[9] as u32, 42, "smaxv tier {tier}");
+        assert_eq!(cpu.regs.v[10] as u32, (-10i32) as u32, "sminv tier {tier}");
+        assert_eq!(cpu.regs.v[11] as u32, (-3i32) as u32, "umaxv tier {tier}");
+        assert_eq!(cpu.regs.v[12] as u32, 19, "uminv tier {tier}");
+        let z7 = cpu.regs.read_q(7);
+        assert_eq!(f32::from_bits(z7 as u32), 1.0, "tier {tier}");
+        assert_eq!(f32::from_bits((z7 >> 32) as u32), 5.0, "tier {tier}");
+        assert_eq!(
+            f32::from_bits((z7 >> 64) as u32),
+            11.0,
+            "fmaxnm(qNaN, 11.0)=11.0 tier {tier}"
+        );
+        assert_eq!(
+            (z7 >> 96) as u32,
+            (-0.0f32).to_bits(),
+            "fmin(+0.0, -0.0)=-0.0 tier {tier}"
+        );
+    }
+}

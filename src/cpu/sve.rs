@@ -1,15 +1,15 @@
 //! SVE auto-vectorisation subset (fixed 128-bit VL = 16 bytes, `Z0..Z31` aliasing `V0..V31`,
 //! `P0..P15` with 16 predicate bits).
 //!
-//! Implements the PR 1 + PR 2 + PR 3 SVE instructions from #648:
+//! Implements the PR 1 + PR 2 + PR 3 + PR 4 SVE instructions from #648:
 //! - `RDVL`, `CNTB`/`CNTH`/`CNTW`/`CNTD`, `INCB`/`INCH`/`INCW`/`INCD`, `DECB`/`DECH`/`DECW`/`DECD`, `ADDVL`, `ADDPL`
 //! - `PTRUE`/`PTRUES`, `PFALSE`, `PTEST`, `AND`/`BIC`/`EOR`/`ORR`/`NAND`/`NOR`/`ORN` (`S`) on predicates, `WHILELT`/`WHILELO`/`WHILELE`/`WHILELS`
-//! - `INDEX`, `SEL`, `MOVPRFX` (unpredicated and `/M`/`/Z`), `DUP` element/GPR
-//! - `LDR`/`STR Zt`, `LD1{B,H,W,D}`/`ST1{B,H,W,D}` (`Pg/Z` and `Pg`)
-//! - Unpredicated and predicated (`Pg/M`) `ADD`/`SUB`/`MUL`/`MLA`/`MLS`/`MAD`/`MSB`, `AND`/`ORR`/`EOR`/`BIC`, `LSL`/`LSR`/`ASR` `#imm`
+//! - `INDEX`, `SEL`, `MOVPRFX` (unpredicated and `/M`/`/Z`), `DUP` element/GPR/imm, `CPY` (`Pg/{M,Z}`, imm)
+//! - `LDR`/`STR Zt`, `LDR`/`STR Pt`, `LD1{B,H,W,D}`/`ST1{B,H,W,D}` (`Pg/Z` and `Pg`)
+//! - Unpredicated and predicated (`Pg/M`) `ADD`/`SUB`/`MUL`/`MLA`/`MLS`/`MAD`/`MSB`, `ABS`/`NEG`/`SMAX`/`UMAX`/`SMIN`/`UMIN`, `AND`/`ORR`/`EOR`/`BIC`, `LSL`/`LSR`/`ASR` `#imm`
 //! - `CMP{EQ,NE,GT,GE,HI,HS}` (vector-vector and vector-imm), `FCM{EQ,NE,GT,GE}`
-//! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL` and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB`
-//! - `UADDV` / `SADDV`
+//! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
+//! - `UADDV` / `SADDV`, `SMAXV` / `UMAXV` / `SMINV` / `UMINV`
 
 use crate::mmu::Memory;
 
@@ -26,6 +26,28 @@ pub enum PredIntOp {
     Add,
     Sub,
     Mul,
+    Smax,
+    Umax,
+    Smin,
+    Umin,
+}
+
+/// Predicated integer horizontal min/max reduction kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntReduceKind {
+    Smax,
+    Umax,
+    Smin,
+    Umin,
+}
+
+/// Predicated floating-point min/max kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FpMinMaxKind {
+    Fmaxnm,
+    Fminnm,
+    Fmax,
+    Fmin,
 }
 
 /// Vector bitwise operation kind.
@@ -322,6 +344,62 @@ pub enum SveOp {
         esize: u8,
         op: FpCmpOp,
     },
+    LdrP {
+        pt: u8,
+        rn: u8,
+        simm9: i16,
+    },
+    StrP {
+        pt: u8,
+        rn: u8,
+        simm9: i16,
+    },
+    DupImm {
+        zd: u8,
+        esize: u8,
+        imm: i32,
+    },
+    CpyImm {
+        zd: u8,
+        pg: u8,
+        esize: u8,
+        imm: i32,
+        merging: bool,
+    },
+    PredIntUnary {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+        neg: bool,
+    },
+    PredFpUnary {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+        neg: bool,
+    },
+    PredFpSqrt {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+    },
+    PredFpMinMax {
+        zdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+        kind: FpMinMaxKind,
+    },
+    IntReduce {
+        vd: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+        kind: IntReduceKind,
+    },
 }
 
 fn sign_extend(val: u32, bits: u32) -> i32 {
@@ -480,6 +558,10 @@ pub fn decode(raw: u32) -> Option<SveOp> {
         let op = match (raw >> 16) & 0x1F {
             0 => PredIntOp::Add,
             1 => PredIntOp::Sub,
+            8 => PredIntOp::Smax,
+            9 => PredIntOp::Umax,
+            10 => PredIntOp::Smin,
+            11 => PredIntOp::Umin,
             16 => PredIntOp::Mul,
             _ => return None,
         };
@@ -767,6 +849,109 @@ pub fn decode(raw: u32) -> Option<SveOp> {
                 op,
             });
         }
+    }
+    if (raw & 0xFFC0_E010) == 0x8580_0000 || (raw & 0xFFC0_E010) == 0xE580_0000 {
+        let imm6h = (raw >> 16) & 0x3F;
+        let imm3l = (raw >> 10) & 7;
+        let simm9 = sign_extend((imm6h << 3) | imm3l, 9) as i16;
+        let rn = ((raw >> 5) & 31) as u8;
+        let pt = (raw & 15) as u8;
+        return Some(if (raw >> 30) & 1 == 0 {
+            SveOp::LdrP { pt, rn, simm9 }
+        } else {
+            SveOp::StrP { pt, rn, simm9 }
+        });
+    }
+    if (raw & 0xFF3F_C000) == 0x2538_C000 {
+        let esize = ((raw >> 22) & 3) as u8;
+        let sh = ((raw >> 13) & 1) != 0;
+        if !(esize == 0 && sh) {
+            let imm8 = sign_extend((raw >> 5) & 0xFF, 8);
+            return Some(SveOp::DupImm {
+                zd: (raw & 31) as u8,
+                esize,
+                imm: if sh { imm8 << 8 } else { imm8 },
+            });
+        }
+    }
+    if (raw & 0xFF30_8000) == 0x0510_0000 {
+        let esize = ((raw >> 22) & 3) as u8;
+        let sh = ((raw >> 13) & 1) != 0;
+        if !(esize == 0 && sh) {
+            let imm8 = sign_extend((raw >> 5) & 0xFF, 8);
+            return Some(SveOp::CpyImm {
+                zd: (raw & 31) as u8,
+                pg: ((raw >> 16) & 15) as u8,
+                esize,
+                imm: if sh { imm8 << 8 } else { imm8 },
+                merging: ((raw >> 14) & 1) != 0,
+            });
+        }
+    }
+    if (raw & 0xFF3E_E000) == 0x0416_A000 {
+        return Some(SveOp::PredIntUnary {
+            zd: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            neg: ((raw >> 16) & 1) != 0,
+        });
+    }
+    if (raw & 0xFF3E_E000) == 0x041C_A000 {
+        let esize = ((raw >> 22) & 3) as u8;
+        if (1..=3).contains(&esize) {
+            return Some(SveOp::PredFpUnary {
+                zd: (raw & 31) as u8,
+                pg: ((raw >> 10) & 7) as u8,
+                zn: ((raw >> 5) & 31) as u8,
+                esize,
+                neg: ((raw >> 16) & 1) != 0,
+            });
+        }
+    }
+    if (raw & 0xFF3F_E000) == 0x650D_A000 {
+        let esize = ((raw >> 22) & 3) as u8;
+        if (1..=3).contains(&esize) {
+            return Some(SveOp::PredFpSqrt {
+                zd: (raw & 31) as u8,
+                pg: ((raw >> 10) & 7) as u8,
+                zn: ((raw >> 5) & 31) as u8,
+                esize,
+            });
+        }
+    }
+    if (raw & 0xFF3C_E000) == 0x6504_8000 {
+        let esize = ((raw >> 22) & 3) as u8;
+        if (1..=3).contains(&esize) {
+            let kind = match (raw >> 16) & 3 {
+                0 => FpMinMaxKind::Fmaxnm,
+                1 => FpMinMaxKind::Fminnm,
+                2 => FpMinMaxKind::Fmax,
+                _ => FpMinMaxKind::Fmin,
+            };
+            return Some(SveOp::PredFpMinMax {
+                zdn: (raw & 31) as u8,
+                pg: ((raw >> 10) & 7) as u8,
+                zm: ((raw >> 5) & 31) as u8,
+                esize,
+                kind,
+            });
+        }
+    }
+    if (raw & 0xFF3C_E000) == 0x0408_2000 {
+        let kind = match (raw >> 16) & 3 {
+            0 => IntReduceKind::Smax,
+            1 => IntReduceKind::Umax,
+            2 => IntReduceKind::Smin,
+            _ => IntReduceKind::Umin,
+        };
+        return Some(SveOp::IntReduce {
+            vd: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            kind,
+        });
     }
     None
 }
@@ -1097,6 +1282,18 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                         PredIntOp::Add => a.wrapping_add(b) & mask,
                         PredIntOp::Sub => a.wrapping_sub(b) & mask,
                         PredIntOp::Mul => a.wrapping_mul(b) & mask,
+                        PredIntOp::Smax => {
+                            let sa = sign_extend_u64(a, bits);
+                            let sb = sign_extend_u64(b, bits);
+                            (sa.max(sb) as u64) & mask
+                        }
+                        PredIntOp::Umax => a.max(b) & mask,
+                        PredIntOp::Smin => {
+                            let sa = sign_extend_u64(a, bits);
+                            let sb = sign_extend_u64(b, bits);
+                            (sa.min(sb) as u64) & mask
+                        }
+                        PredIntOp::Umin => a.min(b) & mask,
                     }
                 } else {
                     a
@@ -1583,6 +1780,256 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             cpu.regs.p[pd as usize] = out;
             pred_test_all_mask(cpu, out, esize);
         }
+        SveOp::LdrP { pt, rn, simm9 } => {
+            let addr = cpu
+                .regs
+                .read_x_or_sp(rn)
+                .wrapping_add((i64::from(simm9) * (VL_BYTES as i64 / 8)) as u64);
+            cpu.regs.p[pt as usize] = mem.read_u16(addr)?;
+        }
+        SveOp::StrP { pt, rn, simm9 } => {
+            let addr = cpu
+                .regs
+                .read_x_or_sp(rn)
+                .wrapping_add((i64::from(simm9) * (VL_BYTES as i64 / 8)) as u64);
+            mem.write_u16(addr, cpu.regs.p[pt as usize])?;
+        }
+        SveOp::DupImm { zd, esize, imm } => {
+            cpu.regs.write_q(zd, broadcast_u64(i64::from(imm) as u64, esize));
+        }
+        SveOp::CpyImm {
+            zd,
+            pg,
+            esize,
+            imm,
+            merging,
+        } => {
+            let bits = 8u32 << esize;
+            let lanes = 128 / bits;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let d = if merging { cpu.regs.read_q(zd) } else { 0 };
+            let imm_lane = (i64::from(imm) as u64) & mask;
+            let mut out = 0u128;
+            for i in 0..lanes {
+                let shift = i * bits;
+                let lane = if lane_active(pred, i, esize) {
+                    imm_lane
+                } else {
+                    ((d >> shift) as u64) & mask
+                };
+                out |= u128::from(lane) << shift;
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::PredIntUnary { zd, pg, zn, esize, neg } => {
+            let bits = 8u32 << esize;
+            let lanes = 128 / bits;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let (d, n) = (cpu.regs.read_q(zd), cpu.regs.read_q(zn));
+            let mut out = 0u128;
+            for i in 0..lanes {
+                let shift = i * bits;
+                let r = if lane_active(pred, i, esize) {
+                    let s = sign_extend_u64(((n >> shift) as u64) & mask, bits);
+                    let res = if neg { s.wrapping_neg() } else { s.wrapping_abs() };
+                    (res as u64) & mask
+                } else {
+                    ((d >> shift) as u64) & mask
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::PredFpUnary { zd, pg, zn, esize, neg } => {
+            let bits = 8u32 << esize;
+            let lanes = 128 / bits;
+            let mask = lane_mask(bits);
+            let sign_bit = 1u64 << (bits - 1);
+            let pred = cpu.regs.p[pg as usize];
+            let (d, n) = (cpu.regs.read_q(zd), cpu.regs.read_q(zn));
+            let mut out = 0u128;
+            for i in 0..lanes {
+                let shift = i * bits;
+                let r = if lane_active(pred, i, esize) {
+                    let v = ((n >> shift) as u64) & mask;
+                    if neg { v ^ sign_bit } else { v & !sign_bit }
+                } else {
+                    ((d >> shift) as u64) & mask
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::PredFpSqrt { zd, pg, zn, esize } => {
+            let bits = 8u32 << esize;
+            let lanes = 128 / bits;
+            let mask = lane_mask(bits);
+            let f = match esize {
+                1 => softfp::F16,
+                2 => softfp::F32,
+                _ => softfp::F64,
+            };
+            let env = Env::from_fpcr(cpu.regs.fpcr);
+            let pred = cpu.regs.p[pg as usize];
+            let (d, n) = (cpu.regs.read_q(zd), cpu.regs.read_q(zn));
+            let _ = softfp::take_flags();
+            let mut out = 0u128;
+            for i in 0..lanes {
+                let shift = i * bits;
+                let r = if lane_active(pred, i, esize) {
+                    softfp::sqrt(f, env, ((n >> shift) as u64) & mask) & mask
+                } else {
+                    ((d >> shift) as u64) & mask
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.fpsr = (cpu.regs.fpsr | softfp::take_flags()) & FPSR_MASK;
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::PredFpMinMax {
+            zdn,
+            pg,
+            zm,
+            esize,
+            kind,
+        } => {
+            let bits = 8u32 << esize;
+            let lanes = 128 / bits;
+            let mask = lane_mask(bits);
+            let f = match esize {
+                1 => softfp::F16,
+                2 => softfp::F32,
+                _ => softfp::F64,
+            };
+            let env = Env::from_fpcr(cpu.regs.fpcr);
+            let pred = cpu.regs.p[pg as usize];
+            let (dn, m) = (cpu.regs.read_q(zdn), cpu.regs.read_q(zm));
+            let is_min = matches!(kind, FpMinMaxKind::Fmin | FpMinMaxKind::Fminnm);
+            let numeric = matches!(kind, FpMinMaxKind::Fmaxnm | FpMinMaxKind::Fminnm);
+            let _ = softfp::take_flags();
+            let mut out = 0u128;
+            for i in 0..lanes {
+                let shift = i * bits;
+                let a_raw = ((dn >> shift) as u64) & mask;
+                let r = if lane_active(pred, i, esize) {
+                    let b_raw = ((m >> shift) as u64) & mask;
+                    sve_fp_minmax(f, env, a_raw, b_raw, bits, is_min, numeric) & mask
+                } else {
+                    a_raw
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.fpsr = (cpu.regs.fpsr | softfp::take_flags()) & FPSR_MASK;
+            cpu.regs.write_q(zdn, out);
+        }
+        SveOp::IntReduce {
+            vd,
+            pg,
+            zn,
+            esize,
+            kind,
+        } => {
+            let bits = 8u32 << esize;
+            let lanes = 128 / bits;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let n = cpu.regs.read_q(zn);
+            let mut any = false;
+            let mut acc_s = 0i64;
+            let mut acc_u = 0u64;
+            for i in 0..lanes {
+                if lane_active(pred, i, esize) {
+                    let raw_lane = ((n >> (i * bits)) as u64) & mask;
+                    let s = sign_extend_u64(raw_lane, bits);
+                    if !any {
+                        acc_s = s;
+                        acc_u = raw_lane;
+                        any = true;
+                    } else {
+                        acc_s = match kind {
+                            IntReduceKind::Smax => acc_s.max(s),
+                            IntReduceKind::Smin => acc_s.min(s),
+                            _ => acc_s,
+                        };
+                        acc_u = match kind {
+                            IntReduceKind::Umax => acc_u.max(raw_lane),
+                            IntReduceKind::Umin => acc_u.min(raw_lane),
+                            _ => acc_u,
+                        };
+                    }
+                }
+            }
+            let res = if !any {
+                match kind {
+                    IntReduceKind::Smax => (1u64 << (bits - 1)) & mask,
+                    IntReduceKind::Smin => (mask >> 1) & mask,
+                    IntReduceKind::Umax => 0,
+                    IntReduceKind::Umin => mask,
+                }
+            } else {
+                match kind {
+                    IntReduceKind::Smax | IntReduceKind::Smin => (acc_s as u64) & mask,
+                    IntReduceKind::Umax | IntReduceKind::Umin => acc_u & mask,
+                }
+            };
+            cpu.regs.write_q(vd, u128::from(res));
+        }
     }
     Ok(())
+}
+
+fn sve_fp_minmax(f: Fmt, env: Env, mut a: u64, mut b: u64, bits: u32, is_min: bool, numeric: bool) -> u64 {
+    let sign_bit = 1u64 << (bits - 1);
+    let qbit = match bits {
+        16 => 1u64 << 9,
+        32 => 1u64 << 22,
+        _ => 1u64 << 51,
+    };
+    if env.fz && f.is_denormal(a) {
+        a &= sign_bit;
+    }
+    if env.fz && f.is_denormal(b) {
+        b &= sign_bit;
+    }
+    if f.is_snan(a) {
+        softfp::raise(softfp::IOC);
+        return if env.dn { f.default_nan() } else { a | qbit };
+    }
+    if f.is_snan(b) {
+        softfp::raise(softfp::IOC);
+        return if env.dn { f.default_nan() } else { b | qbit };
+    }
+    if f.is_nan(a) || f.is_nan(b) {
+        if numeric {
+            if f.is_nan(a) && !f.is_nan(b) {
+                return b;
+            }
+            if f.is_nan(b) && !f.is_nan(a) {
+                return a;
+            }
+        }
+        let nan = if f.is_nan(a) { a } else { b };
+        return if env.dn { f.default_nan() } else { nan | qbit };
+    }
+    if f.is_zero(a) && f.is_zero(b) {
+        let a_neg = (a & sign_bit) != 0;
+        return if is_min {
+            if a_neg { a } else { b }
+        } else if !a_neg {
+            a
+        } else {
+            b
+        };
+    }
+    let a_lt_b = match bits {
+        16 => {
+            let (n, _, _, _) = softfp::compare_f16_nzcv(a, b);
+            n
+        }
+        32 => f32::from_bits(a as u32) < f32::from_bits(b as u32),
+        _ => f64::from_bits(a) < f64::from_bits(b),
+    };
+    if is_min == a_lt_b { a } else { b }
 }
