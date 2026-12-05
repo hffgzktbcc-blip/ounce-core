@@ -1554,3 +1554,490 @@ fn sve_pr6_zip_uzp_trn_ext_tbl_rev_all_tiers() {
         }
     }
 }
+
+// ---- PR 7: SCVTF / UCVTF / FCVTZS / FCVTZU / FCVT ---------------------------------------------------
+
+fn pr7_enc(byte: u32, zd: u32, pg: u32, zn: u32) -> u32 {
+    0x6500_A000 | (byte << 16) | (pg << 10) | (zn << 5) | zd
+}
+
+/// (bits[23:16], kind, destination size, source size), sizes as log2 bytes (1 = half, 2 = single, 3 = double).
+/// Written from the encodings that `clang -march=armv9-a+f64mm` and `llvm-objdump` print, not from the decoder.
+fn pr7_table() -> Vec<(u32, super::sve::CvtKind, u8, u8)> {
+    use super::sve::CvtKind::{Fcvt, Fcvtzs, Fcvtzu, Scvtf, Ucvtf};
+    vec![
+        (0x52, Scvtf, 1, 1),
+        (0x54, Scvtf, 1, 2),
+        (0x56, Scvtf, 1, 3),
+        (0x94, Scvtf, 2, 2),
+        (0xD0, Scvtf, 3, 2),
+        (0xD4, Scvtf, 2, 3),
+        (0xD6, Scvtf, 3, 3),
+        (0x53, Ucvtf, 1, 1),
+        (0x55, Ucvtf, 1, 2),
+        (0x57, Ucvtf, 1, 3),
+        (0x95, Ucvtf, 2, 2),
+        (0xD1, Ucvtf, 3, 2),
+        (0xD5, Ucvtf, 2, 3),
+        (0xD7, Ucvtf, 3, 3),
+        (0x5A, Fcvtzs, 1, 1),
+        (0x5C, Fcvtzs, 2, 1),
+        (0x5E, Fcvtzs, 3, 1),
+        (0x9C, Fcvtzs, 2, 2),
+        (0xDC, Fcvtzs, 3, 2),
+        (0xD8, Fcvtzs, 2, 3),
+        (0xDE, Fcvtzs, 3, 3),
+        (0x5B, Fcvtzu, 1, 1),
+        (0x5D, Fcvtzu, 2, 1),
+        (0x5F, Fcvtzu, 3, 1),
+        (0x9D, Fcvtzu, 2, 2),
+        (0xDD, Fcvtzu, 3, 2),
+        (0xD9, Fcvtzu, 2, 3),
+        (0xDF, Fcvtzu, 3, 3),
+        (0x88, Fcvt, 1, 2),
+        (0x89, Fcvt, 2, 1),
+        (0xC8, Fcvt, 1, 3),
+        (0xC9, Fcvt, 3, 1),
+        (0xCA, Fcvt, 2, 3),
+        (0xCB, Fcvt, 3, 2),
+    ]
+}
+
+#[test]
+fn sve_pr7_conversion_decode_and_exact_encoding_space() {
+    use super::sve::CvtKind::{Fcvt, Fcvtzs, Scvtf, Ucvtf};
+    // Literal words from `clang -march=armv9-a+f64mm` and `llvm-objdump`, Zd=0, Pg=1, Zn=2.
+    for (raw, kind, dst, src) in [
+        (0x6552_A440u32, Scvtf, 1u8, 1u8), // scvtf z0.h, p1/m, z2.h
+        (0x65D0_A440, Scvtf, 3, 2),        // scvtf z0.d, p1/m, z2.s
+        (0x65D4_A440, Scvtf, 2, 3),        // scvtf z0.s, p1/m, z2.d
+        (0x6557_A440, Ucvtf, 1, 3),        // ucvtf z0.h, p1/m, z2.d
+        (0x65DC_A440, Fcvtzs, 3, 2),       // fcvtzs z0.d, p1/m, z2.s
+        (0x65D8_A440, Fcvtzs, 2, 3),       // fcvtzs z0.s, p1/m, z2.d
+        (0x6588_A440, Fcvt, 1, 2),         // fcvt z0.h, p1/m, z2.s
+        (0x65C9_A440, Fcvt, 3, 1),         // fcvt z0.d, p1/m, z2.h
+        (0x65CA_A440, Fcvt, 2, 3),         // fcvt z0.s, p1/m, z2.d
+    ] {
+        assert_eq!(
+            decoder::decode(raw),
+            Instruction::Sve(SveOp::Cvt {
+                zd: 0,
+                pg: 1,
+                zn: 2,
+                kind,
+                dst,
+                src
+            }),
+            "{raw:08x}"
+        );
+    }
+    // Every value of bits[23:16] with several register/predicate patterns: exactly the 34 table entries
+    // decode (as the right instruction with the right fields) and no other byte is a conversion.
+    // The neighbours below stay Unimplemented: BFCVT (0x658A_A440), FCVTX (SVE2, 0x650A_A440) and the unknown 0x6550/0x6590/0x6598 words.
+    let table = pr7_table();
+    for byte in 0..=0xFFu32 {
+        for (zd, pg, zn) in [(0u32, 1u32, 2u32), (31, 7, 31), (5, 0, 17), (17, 4, 0)] {
+            let raw = pr7_enc(byte, zd, pg, zn);
+            let got = decoder::decode(raw);
+            match table.iter().find(|e| e.0 == byte) {
+                Some(&(_, kind, dst, src)) => assert_eq!(
+                    got,
+                    Instruction::Sve(SveOp::Cvt {
+                        zd: zd as u8,
+                        pg: pg as u8,
+                        zn: zn as u8,
+                        kind,
+                        dst,
+                        src
+                    }),
+                    "{raw:08x}"
+                ),
+                // Another byte is never a conversion. Some are other implemented instructions (0x4D is FSQRT).
+                None => assert!(
+                    !matches!(got, Instruction::Sve(SveOp::Cvt { .. })),
+                    "{raw:08x} (byte {byte:02x}) decoded as a conversion"
+                ),
+            }
+        }
+    }
+    assert_eq!(table.len(), 34);
+    for raw in [0x658A_A440u32, 0x650A_A440, 0x6550_A440, 0x6590_A440, 0x6598_A440] {
+        assert!(
+            matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
+            "{raw:08x}"
+        );
+    }
+    // The same bytes with other bits[15:13] (the neighbouring 0x65xx_8000/0xA000 classes) are not conversions.
+    for byte in 0..=0xFFu32 {
+        for top in [0u32, 1, 2, 3, 4, 6, 7] {
+            let raw = 0x6500_0000 | (byte << 16) | (top << 13) | 0x0440;
+            assert!(
+                !matches!(decoder::decode(raw), Instruction::Sve(SveOp::Cvt { .. })),
+                "{raw:08x} decoded as a conversion"
+            );
+        }
+    }
+}
+
+/// Runs one conversion (`Zd = z2`, `Pg = p1`, `Zn = z0`) on every tier; returns Zd and the FPSR flags.
+fn pr7_run(tier: u8, byte: u32, zn: u128, zd: u128, pg: u16, fpcr: u32) -> (u128, u32) {
+    let (cpu, _) = run_program(tier, &[pr7_enc(byte, 2, 1, 0), SVC0], |cpu, _| {
+        cpu.regs.write_q(0, zn);
+        cpu.regs.write_q(2, zd);
+        cpu.regs.p[1] = pg;
+        cpu.regs.fpcr = fpcr;
+        cpu.regs.fpsr = 0;
+    });
+    assert_eq!(cpu.regs.read_q(0), zn, "zn preserved tier {tier}");
+    assert_eq!(cpu.regs.p[1], pg, "pg preserved tier {tier}");
+    (cpu.regs.read_q(2), cpu.regs.fpsr & 0x9F)
+}
+
+const PR7_A: u128 = 0xAAAA_AAAA_AAAA_AAAA_AAAA_AAAA_AAAA_AAAA;
+const IOC: u32 = 0x01;
+const OFC: u32 = 0x04;
+const UFC: u32 = 0x08;
+const IXC: u32 = 0x10;
+const RP: u32 = 1 << 22;
+const RM: u32 = 2 << 22;
+const RZ: u32 = 3 << 22;
+
+#[test]
+fn sve_pr7_conversions_all_tiers() {
+    struct Case {
+        name: &'static str,
+        byte: u32,
+        zn: (&'static [u64], u32),
+        pg: u16,
+        fpcr: u32,
+        want: (&'static [u64], u32),
+        flags: u32,
+    }
+    let c = |name, byte, zn, pg, fpcr, want, flags| Case {
+        name,
+        byte,
+        zn,
+        pg,
+        fpcr,
+        want,
+        flags,
+    };
+    // Expected values are derived by hand from the Arm ARM pseudocode (FPConvert, FPToFixed, FixedToFP) and
+    // IEEE 754: containers are of the wider element size, the source is the low element of a container,
+    // the result is zero-extended to the container, an inactive container merges Zd (0xAA..), and the
+    // predicate is tested at the wider size (bit 8 selects 64-bit container 1, bit 4 selects 32-bit container 1).
+    const a8: u64 = 0xAAAA_AAAA_AAAA_AAAA;
+    let cases: Vec<Case> = vec![
+        // scvtf/ucvtf d<-s: predicate 0x0102 has bit 8 (container 1 active) and bit 1 (not a .d lane bit).
+        c(
+            "scvtf d<-s pg at d",
+            0xD0,
+            (&[0xFFFF_FFFD, 0xDEAD_BEEF, 7, 0xCAFE_F00D], 32),
+            0x0102,
+            0,
+            (&[a8, 0x401C_0000_0000_0000], 64),
+            0,
+        ),
+        c(
+            "scvtf d<-s",
+            0xD0,
+            (&[0xFFFF_FFFD, 0xDEAD_BEEF, 7, 0xCAFE_F00D], 32),
+            0x0101,
+            0,
+            (&[0xC008_0000_0000_0000, 0x401C_0000_0000_0000], 64),
+            0,
+        ),
+        c(
+            "ucvtf d<-s",
+            0xD1,
+            (&[0xFFFF_FFFD, 0xDEAD_BEEF, 7, 0xCAFE_F00D], 32),
+            0x0101,
+            0,
+            (&[0x41EF_FFFF_FFA0_0000, 0x401C_0000_0000_0000], 64),
+            0,
+        ),
+        // scvtf s<-d: result in the low 32 bits of the container, upper 32 bits zero; 2^63-1 is inexact.
+        c(
+            "scvtf s<-d RN",
+            0xD4,
+            (&[u64::MAX, i64::MAX as u64], 64),
+            0x0101,
+            0,
+            (&[0xBF80_0000, 0x5F00_0000], 64),
+            IXC,
+        ),
+        c(
+            "scvtf s<-d RP",
+            0xD4,
+            (&[u64::MAX, i64::MAX as u64], 64),
+            0x0101,
+            RP,
+            (&[0xBF80_0000, 0x5F00_0000], 64),
+            IXC,
+        ),
+        c(
+            "scvtf s<-d RM",
+            0xD4,
+            (&[u64::MAX, i64::MAX as u64], 64),
+            0x0101,
+            RM,
+            (&[0xBF80_0000, 0x5EFF_FFFF], 64),
+            IXC,
+        ),
+        c(
+            "scvtf s<-d RZ",
+            0xD4,
+            (&[u64::MAX, i64::MAX as u64], 64),
+            0x0101,
+            RZ,
+            (&[0xBF80_0000, 0x5EFF_FFFF], 64),
+            IXC,
+        ),
+        // ucvtf s<-s: 2^32-1 rounds to 2^32, 2^24+1 is a tie (to even), 2^31 is exact.
+        c(
+            "ucvtf s<-s",
+            0x95,
+            (&[0xFFFF_FFFF, 16_777_217, 0, 0x8000_0000], 32),
+            0x1111,
+            0,
+            (&[0x4F80_0000, 0x4B80_0000, 0, 0x4F00_0000], 32),
+            IXC,
+        ),
+        // fcvtzs/fcvtzu s<-d: 1.9 -> 1 (inexact), 3e10 saturates; fcvtzu of -1.9 is 0 with IOC.
+        c(
+            "fcvtzs s<-d",
+            0xD8,
+            (&[0x3FFE_6666_6666_6666, 0x421B_F08E_B000_0000], 64),
+            0x0101,
+            0,
+            (&[1, 0x7FFF_FFFF], 64),
+            IOC | IXC,
+        ),
+        c(
+            "fcvtzu s<-d",
+            0xD9,
+            (&[0xBFFE_6666_6666_6666, 0x421B_F08E_B000_0000], 64),
+            0x0101,
+            0,
+            (&[0, 0xFFFF_FFFF], 64),
+            IOC,
+        ),
+        // fcvtzs d<-s: NaN -> 0 (IOC), -2.5 -> -2 (IXC); the upper 32 bits of each container are ignored.
+        c(
+            "fcvtzs d<-s",
+            0xDC,
+            (&[0x7FC0_0000, 0x1234_5678, 0xC020_0000, 0x9ABC_DEF0], 32),
+            0x0101,
+            0,
+            (&[0, 0xFFFF_FFFF_FFFF_FFFE], 64),
+            IOC | IXC,
+        ),
+        // fcvtzs d<-h: -65504 and +inf (saturates to i64::MAX, IOC); the other halves of the container are ignored.
+        c(
+            "fcvtzs d<-h",
+            0x5E,
+            (&[0xFBFF, 0x5678, 0x1234, 0xFFFF, 0x7C00, 0xFFFF, 0xFFFF, 0xFFFF], 16),
+            0x0101,
+            0,
+            (&[0xFFFF_FFFF_FFFF_0020, i64::MAX as u64], 64),
+            IOC,
+        ),
+        // fcvtzu s<-h: 1.0, -1.0 (0, IOC), 65504, 0.5 (0, IXC).
+        c(
+            "fcvtzu s<-h",
+            0x5D,
+            (&[0x3C00, 0xFFFF, 0xBC00, 0xFFFF, 0x7BFF, 0xFFFF, 0x3800, 0xFFFF], 16),
+            0x1111,
+            0,
+            (&[1, 0, 65504, 0], 32),
+            IOC | IXC,
+        ),
+        // fcvtzs h<-h: saturation to 16 bits, NaN -> 0, -1.0, a subnormal.
+        c(
+            "fcvtzs h<-h",
+            0x5A,
+            (&[0x4248, 0xC248, 0x7BFF, 0xFBFF, 0x7E00, 0x3555, 0xBC00, 0x0001], 16),
+            0x5555,
+            0,
+            (&[3, 0xFFFD, 0x7FFF, 0x8000, 0, 0, 0xFFFF, 0], 16),
+            IOC | IXC,
+        ),
+        // An inactive NaN raises nothing and merges: only lane 1 (bit 4) is active.
+        c(
+            "fcvtzs s<-s inactive NaN",
+            0x9C,
+            (&[0x7FC0_0000, 0x4049_0FDB, 0x7FC0_0000, 0x8000_0000], 32),
+            0x0010,
+            0,
+            (&[0xAAAA_AAAA, 3, 0xAAAA_AAAA, 0xAAAA_AAAA], 32),
+            IXC,
+        ),
+        c(
+            "fcvtzs d<-d all inactive",
+            0xDE,
+            (&[0x7FF8_0000_0000_0000, 0x7FF4_0000_0000_0000], 64),
+            0x0000,
+            0,
+            (&[a8, a8], 64),
+            0,
+        ),
+        // scvtf h<-s: 65519 rounds down to 65504, 65520 is the tie that overflows (RN), 2049 ties to even.
+        c(
+            "scvtf h<-s RN",
+            0x54,
+            (&[65519, 65520, 0xFFFF_0010, 2049], 32),
+            0x1111,
+            0,
+            (&[0x7BFF, 0x7C00, 0xFC00, 0x6800], 32),
+            OFC | IXC,
+        ),
+        c(
+            "scvtf h<-s RZ",
+            0x54,
+            (&[65519, 65520, 0xFFFF_0010, 2049], 32),
+            0x1111,
+            RZ,
+            (&[0x7BFF, 0x7BFF, 0xFBFF, 0x6800], 32),
+            IXC,
+        ),
+        c(
+            "scvtf h<-s RP",
+            0x54,
+            (&[2049, 0xFFFF_F7FF, 0, 5], 32),
+            0x1111,
+            RP,
+            (&[0x6801, 0xE800, 0, 0x4500], 32),
+            IXC,
+        ),
+        c(
+            "scvtf h<-s RM",
+            0x54,
+            (&[2049, 0xFFFF_F7FF, 0, 5], 32),
+            0x1111,
+            RM,
+            (&[0x6800, 0xE801, 0, 0x4500], 32),
+            IXC,
+        ),
+        c(
+            "ucvtf h<-d",
+            0x57,
+            (&[3, u64::MAX], 64),
+            0x0101,
+            0,
+            (&[0x4200, 0x7C00], 64),
+            OFC | IXC,
+        ),
+        // fcvt h<-s: overflow, a tie that underflows to zero, a quiet NaN's payload truncated.
+        c(
+            "fcvt h<-s",
+            0x88,
+            (&[0x3F80_0000, 0x477F_F000, 0x3300_0000, 0x7FC0_0001], 32),
+            0x1111,
+            0,
+            (&[0x3C00, 0x7C00, 0, 0x7E00], 32),
+            OFC | UFC | IXC,
+        ),
+        c(
+            "fcvt h<-s sNaN inf",
+            0x88,
+            (&[0x7FA0_0000, 0xFFA0_0000, 0x7F80_0000, 0xFF80_0000], 32),
+            0x1111,
+            0,
+            (&[0x7F00, 0xFF00, 0x7C00, 0xFC00], 32),
+            IOC,
+        ),
+        c(
+            "fcvt s<-h",
+            0x89,
+            (&[0x3C00, 0xFFFF, 0xFE00, 0xFFFF, 0x0001, 0xFFFF, 0x7D00, 0xFFFF], 16),
+            0x1111,
+            0,
+            (&[0x3F80_0000, 0xFFC0_0000, 0x3380_0000, 0x7FE0_0000], 32),
+            IOC,
+        ),
+        c(
+            "fcvt d<-s",
+            0xCB,
+            (&[0x3FC0_0000, 0xDEAD_BEEF, 0xFF80_0000, 0x1234_5678], 32),
+            0x0101,
+            0,
+            (&[0x3FF8_0000_0000_0000, 0xFFF0_0000_0000_0000], 64),
+            0,
+        ),
+        c(
+            "fcvt d<-h",
+            0xC9,
+            (&[0x7BFF, 0x1111, 0x2222, 0x3333, 0xFC00, 0x4444, 0x5555, 0x6666], 16),
+            0x0101,
+            0,
+            (&[0x40EF_FC00_0000_0000, 0xFFF0_0000_0000_0000], 64),
+            0,
+        ),
+        c(
+            "fcvt s<-d RN",
+            0xCA,
+            (&[0x3FF0_0000_1000_0000, 0x7E37_E43C_8800_759C], 64),
+            0x0101,
+            0,
+            (&[0x3F80_0000, 0x7F80_0000], 64),
+            OFC | IXC,
+        ),
+        c(
+            "fcvt s<-d RP",
+            0xCA,
+            (&[0x3FF0_0000_1000_0000, 0x7E37_E43C_8800_759C], 64),
+            0x0101,
+            RP,
+            (&[0x3F80_0001, 0x7F80_0000], 64),
+            OFC | IXC,
+        ),
+        c(
+            "fcvt s<-d RM",
+            0xCA,
+            (&[0x3FF0_0000_1000_0000, 0x7E37_E43C_8800_759C], 64),
+            0x0101,
+            RM,
+            (&[0x3F80_0000, 0x7F7F_FFFF], 64),
+            OFC | IXC,
+        ),
+        c(
+            "fcvt s<-d RZ",
+            0xCA,
+            (&[0x3FF0_0000_1000_0000, 0x7E37_E43C_8800_759C], 64),
+            0x0101,
+            RZ,
+            (&[0x3F80_0000, 0x7F7F_FFFF], 64),
+            OFC | IXC,
+        ),
+        c(
+            "fcvt h<-d",
+            0xC8,
+            (&[0x3FF8_0000_0000_0000, 0xFE37_E43C_8800_759C], 64),
+            0x0101,
+            0,
+            (&[0x3E00, 0xFC00], 64),
+            OFC | IXC,
+        ),
+    ];
+    for &tier in tiers() {
+        for k in &cases {
+            let zn = pr6_vec(k.zn.0, k.zn.1);
+            let want = pr6_vec(k.want.0, k.want.1);
+            let (got, flags) = pr7_run(tier, k.byte, zn, PR7_A, k.pg, k.fpcr);
+            assert_eq!(got, want, "{} tier {tier}: got {got:032x}", k.name);
+            assert_eq!(flags, k.flags, "{} FPSR tier {tier}", k.name);
+        }
+        // Zd aliasing Zn: an inactive container keeps its source bits, an active one is replaced.
+        let zn = pr6_vec(&[0xFFFF_FFFD, 0xDEAD_BEEF, 7, 0xCAFE_F00D], 32);
+        let (cpu, _) = run_program(tier, &[pr7_enc(0xD0, 0, 1, 0), SVC0], |cpu, _| {
+            cpu.regs.write_q(0, zn);
+            cpu.regs.p[1] = 0x0100;
+            cpu.regs.fpsr = 0;
+        });
+        assert_eq!(
+            cpu.regs.read_q(0),
+            pr6_vec(&[0xDEAD_BEEF_FFFF_FFFD, 0x401C_0000_0000_0000], 64),
+            "scvtf d<-s zd==zn tier {tier}"
+        );
+    }
+}
