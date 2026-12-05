@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 use super::u64_map::U64Map;
+use std::cell::Cell;
 
 pub const PAGE_SIZE: usize = 4096;
 pub const PAGE_MASK: u64 = !(PAGE_SIZE as u64 - 1);
@@ -99,11 +100,105 @@ pub struct MemoryBucketStats {
     pub heap_data_bytes: usize,
 }
 
+/// Mapped pages keyed by page number (VA >> 12).
+///
+/// Pages live in a dense slab and `index` maps a page number to its slab slot. Most guest
+/// accesses hit the page used by the previous one, so `hint` remembers that slot and a lookup
+/// first tries it. The hint is only a guess: a slot is accepted when its stored page number
+/// equals the one asked for, so a stale hint can never return the wrong page, and page flags
+/// (permissions, code state) are always read from the slot itself, never cached.
+#[derive(Debug, Default)]
+struct PageTable {
+    slots: Vec<(u64, Page)>,
+    index: U64Map<usize>,
+    hint: Cell<usize>,
+}
+
+impl Clone for PageTable {
+    fn clone(&self) -> Self {
+        Self {
+            slots: self.slots.clone(),
+            index: self.index.clone(),
+            hint: Cell::new(0),
+        }
+    }
+}
+
+impl PageTable {
+    #[inline(always)]
+    fn slot_of(&self, page_num: u64) -> Option<usize> {
+        let guess = self.hint.get();
+        if let Some(&(num, _)) = self.slots.get(guess)
+            && num == page_num
+        {
+            return Some(guess);
+        }
+        let slot = *self.index.get(&page_num)?;
+        self.hint.set(slot);
+        Some(slot)
+    }
+
+    #[inline(always)]
+    fn get(&self, page_num: &u64) -> Option<&Page> {
+        let slot = self.slot_of(*page_num)?;
+        self.slots.get(slot).map(|(_, page)| page)
+    }
+
+    #[inline(always)]
+    fn get_mut(&mut self, page_num: &u64) -> Option<&mut Page> {
+        let slot = self.slot_of(*page_num)?;
+        self.slots.get_mut(slot).map(|(_, page)| page)
+    }
+
+    fn contains_key(&self, page_num: &u64) -> bool {
+        self.index.contains_key(page_num)
+    }
+
+    fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Maps `page_num` to `page`, replacing any page already there.
+    fn insert(&mut self, page_num: u64, page: Page) {
+        self.hint.set(0);
+        match self.index.get(&page_num) {
+            Some(&slot) => self.slots[slot].1 = page,
+            None => {
+                self.index.insert(page_num, self.slots.len());
+                self.slots.push((page_num, page));
+            }
+        }
+    }
+
+    fn remove(&mut self, page_num: &u64) -> Option<Page> {
+        self.hint.set(0);
+        let slot = self.index.remove(page_num)?;
+        let (_, page) = self.slots.swap_remove(slot);
+        // The last page moved into the freed slot.
+        if let Some(&(moved, _)) = self.slots.get(slot) {
+            self.index.insert(moved, slot);
+        }
+        Some(page)
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &u64> {
+        self.slots.iter().map(|(num, _)| num)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (u64, &Page)> {
+        self.slots.iter().map(|(num, page)| (*num, page))
+    }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = (u64, &mut Page)> {
+        self.slots.iter_mut().map(|(num, page)| (*num, page))
+    }
+}
+
 /// Virtual Memory Manager (VMM) supporting 64-bit sparse page tables.
 #[derive(Debug, Default)]
 pub struct Memory {
     /// Maps 4KB-aligned virtual page numbers (VA >> 12) to allocated pages
-    pages: U64Map<Page>,
+    pages: PageTable,
     /// Number of mapped pages carrying the FEAT_BTI guarded bit.
     guarded_pages: usize,
     /// Bumped on writes and mapping changes that affect pages holding cached code.
@@ -124,7 +219,7 @@ pub struct Memory {
 impl Memory {
     pub fn new() -> Self {
         Self {
-            pages: U64Map::default(),
+            pages: PageTable::default(),
             guarded_pages: 0,
             code_write_gen: 0,
             unmapped_code_gen: U64Map::default(),
@@ -160,11 +255,10 @@ impl Memory {
 
     /// Mapped pages `(start, end, perm)` merged into runs of equal permission, in address order.
     pub fn regions(&self) -> Vec<(u64, u64, Permission)> {
-        let mut keys: Vec<u64> = self.pages.keys().copied().collect();
-        keys.sort_unstable();
+        let mut keys: Vec<(u64, Permission)> = self.pages.iter().map(|(k, page)| (k, page.perm)).collect();
+        keys.sort_unstable_by_key(|&(k, _)| k);
         let mut out: Vec<(u64, u64, Permission)> = Vec::new();
-        for k in keys {
-            let perm = self.pages[&k].perm;
+        for (k, perm) in keys {
             match out.last_mut() {
                 Some(last) if last.1 == k << 12 && last.2 == perm => last.1 = (k + 1) << 12,
                 _ => out.push((k << 12, (k + 1) << 12, perm)),
@@ -232,7 +326,7 @@ impl Memory {
             total_bytes: self.pages.len() * PAGE_SIZE,
             ..Default::default()
         };
-        for (&page_idx, page) in &self.pages {
+        for (page_idx, page) in self.pages.iter() {
             let va = page_idx << 12;
             if (0x9000_0000..0xA000_0000).contains(&va) {
                 stats.vram_bytes += PAGE_SIZE;
@@ -323,7 +417,7 @@ impl Memory {
     /// Change only existing pages; holes remain unbacked. Invalidate compiled code.
     pub fn protect_range(&mut self, start: u64, size: usize, perm: Permission) {
         let end = start.saturating_add(size as u64);
-        for (&idx, page) in &mut self.pages {
+        for (idx, page) in self.pages.iter_mut() {
             if idx << 12 >= start && idx << 12 < end {
                 if page.holds_code {
                     self.code_write_gen += 1;
@@ -905,6 +999,204 @@ mod tests {
             assert_eq!(memory.pages.len(), 1);
             assert_eq!(memory.read_u8(0x1000).unwrap(), 42);
         }
+    }
+
+    // The page table keeps a one-entry "last page" hint; these tests check that no sequence of
+    // mapping changes lets the hint change what an access returns.
+
+    #[test]
+    fn page_hint_after_map_then_access() {
+        let mut memory = Memory::new();
+        memory.map_range(0x1000, PAGE_SIZE, Permission::READ_WRITE);
+        memory.write_u32(0x1004, 0xAABB_CCDD).unwrap();
+        assert_eq!(memory.read_u32(0x1004).unwrap(), 0xAABB_CCDD);
+        // A neighbouring page mapped after the hint was set is found and is independent.
+        memory.map_range(0x2000, PAGE_SIZE, Permission::READ_WRITE);
+        assert_eq!(memory.read_u32(0x2004).unwrap(), 0);
+        memory.write_u32(0x2004, 7).unwrap();
+        assert_eq!(memory.read_u32(0x1004).unwrap(), 0xAABB_CCDD);
+        assert_eq!(memory.read_u32(0x2004).unwrap(), 7);
+    }
+
+    #[test]
+    fn page_hint_after_unmap_faults() {
+        let mut memory = Memory::new();
+        memory.map_range(0x1000, 3 * PAGE_SIZE, Permission::READ_WRITE);
+        memory.write_u8(0x1000, 1).unwrap();
+        memory.write_u8(0x2000, 2).unwrap();
+        memory.write_u8(0x3000, 3).unwrap();
+        // Hint now names the page at 0x3000.
+        memory.unmap_range(0x3000, PAGE_SIZE);
+        assert!(matches!(
+            memory.read_u8(0x3000),
+            Err(MemoryError::Unmapped { addr: 0x3000 })
+        ));
+        assert!(matches!(
+            memory.write_u8(0x3000, 9),
+            Err(MemoryError::Unmapped { addr: 0x3000 })
+        ));
+        // Unmapping a page that is not last moves another page into the freed slot.
+        memory.read_u8(0x2000).unwrap();
+        memory.unmap_range(0x1000, PAGE_SIZE);
+        assert!(matches!(
+            memory.read_u8(0x1000),
+            Err(MemoryError::Unmapped { addr: 0x1000 })
+        ));
+        assert!(matches!(
+            memory.write_u8(0x1000, 9),
+            Err(MemoryError::Unmapped { addr: 0x1000 })
+        ));
+        assert_eq!(memory.read_u8(0x2000).unwrap(), 2);
+        assert!(!memory.is_mapped(0x1000));
+        assert!(!memory.is_mapped(0x3000));
+    }
+
+    #[test]
+    fn page_hint_sees_current_permissions_after_protect() {
+        let mut memory = Memory::new();
+        memory.map_range(0x1000, PAGE_SIZE, Permission::READ_WRITE);
+        memory.write_u8(0x1000, 5).unwrap();
+        memory.protect_range(0x1000, PAGE_SIZE, Permission::READ_ONLY);
+        assert!(matches!(
+            memory.write_u8(0x1000, 6),
+            Err(MemoryError::PermissionDenied {
+                addr: 0x1000,
+                required: "WRITE",
+                ..
+            })
+        ));
+        assert_eq!(memory.read_u8(0x1000).unwrap(), 5);
+        memory.protect_range(0x1000, PAGE_SIZE, Permission::NONE);
+        assert!(matches!(
+            memory.read_u8(0x1000),
+            Err(MemoryError::PermissionDenied {
+                addr: 0x1000,
+                required: "READ",
+                ..
+            })
+        ));
+        memory.protect_range(0x1000, PAGE_SIZE, Permission::READ_WRITE);
+        memory.write_u8(0x1000, 6).unwrap();
+        assert_eq!(memory.read_u8(0x1000).unwrap(), 6);
+    }
+
+    #[test]
+    fn page_hint_after_remap_and_move_sees_new_contents() {
+        let mut memory = Memory::new();
+        memory.map_range(0x1000, 2 * PAGE_SIZE, Permission::READ_WRITE);
+        memory.write_u64(0x1000, 0x1111).unwrap();
+        memory.write_u64(0x2000, 0x2222).unwrap();
+        // Remapping over a page replaces it with a zeroed page.
+        memory.map_range(0x1000, PAGE_SIZE, Permission::READ_WRITE);
+        assert_eq!(memory.read_u64(0x1000).unwrap(), 0);
+        assert_eq!(memory.read_u64(0x2000).unwrap(), 0x2222);
+        // Unmap then map again yields a fresh page too.
+        memory.write_u64(0x2000, 0x3333).unwrap();
+        memory.unmap_range(0x2000, PAGE_SIZE);
+        memory.map_range(0x2000, PAGE_SIZE, Permission::READ_WRITE);
+        assert_eq!(memory.read_u64(0x2000).unwrap(), 0);
+        // Moving a page makes its data appear at the destination and removes the source.
+        memory.write_u64(0x1000, 0x4444).unwrap();
+        memory.move_range(0x1000, 0x8000, PAGE_SIZE);
+        assert!(memory.read_u64(0x1000).is_err());
+        assert_eq!(memory.read_u64(0x8000).unwrap(), 0x4444);
+        assert_eq!(memory.read_u64(0x2000).unwrap(), 0);
+    }
+
+    #[test]
+    fn page_hint_write_to_code_page_bumps_code_generation() {
+        let mut memory = Memory::new();
+        memory.map_range(0x1000, 2 * PAGE_SIZE, Permission::READ_WRITE_EXECUTE);
+        memory.mark_code_range(0x1000, 0x2000);
+        let start = memory.code_write_gen();
+        // Read through the hint first, then write: the hinted page must still count the write.
+        memory.read_u32(0x1000).unwrap();
+        memory.write_u32(0x1000, 1).unwrap();
+        assert_eq!(memory.code_write_gen(), start + 1);
+        memory.write_u8(0x1001, 2).unwrap();
+        assert_eq!(memory.code_write_gen(), start + 2);
+        assert!(memory.code_written_since(0x1000, 0x2000, start));
+        // A write to the neighbouring, non-code page leaves the generation alone.
+        memory.write_u32(0x2000, 1).unwrap();
+        assert_eq!(memory.code_write_gen(), start + 2);
+        memory.write_u32(0x1000, 3).unwrap();
+        assert_eq!(memory.code_write_gen(), start + 3);
+    }
+
+    #[test]
+    fn page_hint_alternating_pages_stay_distinct() {
+        let mut memory = Memory::new();
+        memory.map_range(0x1000, PAGE_SIZE, Permission::READ_WRITE);
+        memory.map_range(0x5000, PAGE_SIZE, Permission::READ_ONLY);
+        for i in 0..16u64 {
+            memory.write_u64(0x1000 + i * 8, i).unwrap();
+            assert!(memory.write_u64(0x5000 + i * 8, i).is_err());
+            assert_eq!(memory.read_u64(0x5000 + i * 8).unwrap(), 0);
+            assert_eq!(memory.read_u64(0x1000 + i * 8).unwrap(), i);
+        }
+    }
+
+    #[test]
+    fn page_hint_fault_snapshot_is_independent_of_the_original() {
+        let mut memory = Memory::new();
+        memory.map_range(0x1000, 3 * PAGE_SIZE, Permission::READ_WRITE);
+        memory.write_u8(0x1000, 1).unwrap();
+        memory.write_u8(0x2000, 2).unwrap();
+        memory.write_u8(0x3000, 3).unwrap();
+        // The hint now names the page at 0x3000; the snapshot starts with its own hint.
+        let mut snapshot = memory
+            .fault_snapshot()
+            .expect("software-backed memory can be snapshotted");
+        // Change the original: free a page that is not last (another page moves into its slot) and write.
+        memory.unmap_range(0x2000, PAGE_SIZE);
+        memory.write_u8(0x1000, 0xEE).unwrap();
+        // The snapshot still has every page with its old contents.
+        assert_eq!(snapshot.read_u8(0x1000).unwrap(), 1);
+        assert_eq!(snapshot.read_u8(0x2000).unwrap(), 2);
+        assert_eq!(snapshot.read_u8(0x3000).unwrap(), 3);
+        // Change the snapshot; the original must not see it.
+        snapshot.write_u8(0x3000, 0x77).unwrap();
+        snapshot.unmap_range(0x1000, PAGE_SIZE);
+        assert_eq!(memory.read_u8(0x3000).unwrap(), 3);
+        assert_eq!(memory.read_u8(0x1000).unwrap(), 0xEE);
+        assert!(matches!(
+            memory.read_u8(0x2000),
+            Err(MemoryError::Unmapped { addr: 0x2000 })
+        ));
+        assert!(matches!(
+            snapshot.read_u8(0x1000),
+            Err(MemoryError::Unmapped { addr: 0x1000 })
+        ));
+    }
+
+    #[test]
+    fn page_hint_after_unmapping_the_last_slots_never_returns_old_pages() {
+        let mut memory = Memory::new();
+        memory.map_range(0x1000, 3 * PAGE_SIZE, Permission::READ_WRITE);
+        memory.write_u8(0x1000, 1).unwrap();
+        memory.write_u8(0x2000, 2).unwrap();
+        memory.write_u8(0x3000, 3).unwrap();
+        // The hint names the last page; unmap a very large range (more pages than are mapped) so every
+        // slot is freed, the last one included.
+        memory.unmap_range(0, 0x1000_0000);
+        for addr in [0x1000u64, 0x2000, 0x3000] {
+            assert!(!memory.is_mapped(addr));
+            assert!(matches!(
+                memory.read_u8(addr),
+                Err(MemoryError::Unmapped { addr: a }) if a == addr
+            ));
+        }
+        // Map one page again at an address that used to hold data: it is a fresh zeroed page.
+        memory.map_range(0x2000, PAGE_SIZE, Permission::READ_WRITE);
+        assert_eq!(memory.read_u8(0x2000).unwrap(), 0);
+        assert!(matches!(
+            memory.read_u8(0x3000),
+            Err(MemoryError::Unmapped { addr: 0x3000 })
+        ));
+        assert!(matches!(
+            memory.read_u8(0x1000),
+            Err(MemoryError::Unmapped { addr: 0x1000 })
+        ));
     }
 }
 
