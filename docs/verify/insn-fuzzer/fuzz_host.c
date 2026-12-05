@@ -2,6 +2,8 @@
 // SIMD) words with random register inputs on real AArch64 hardware (Apple Silicon macOS or Linux; see
 // README.md) and prints a text trace that
 // `ounce-core fuzz-replay` replays in the interpreter. See README.md.
+// `--family mem` fuzzes loads/stores against a host data page, `--family sve` SVE words with random predicate
+// registers (README.md, "Memory and SVE predicate families").
 //
 //   cc -O1 -o fuzz_host fuzz_host.c && ./fuzz_host --seed 1 --count 150000 | ounce-core fuzz-replay -
 //
@@ -12,6 +14,12 @@
 //   F missing=<csv>                            optional header when host lacks bf16 and/or i8mm
 //   U <word>                                   host raised SIGILL (UNDEFINED encoding)
 //   T <word> <nzcv_in> <31 x> <32 v128> => <nzcv_out> <fpsr_out> <31 x> <32 v128>
+// Additive records (fuzz-replay parses older traces unchanged):
+//   T ... <32 v128> [M <addr> <256 bytes>] [P <16 preds>] => ... <32 v128> [M <256 bytes>] [P <16 preds>]
+//                                              data window / SVE predicates P0-P15 before and after the word
+//   S <segv|bus> <word> <nzcv_in> <31 x> <32 v128> [M <addr> <256 bytes>] [P ...]   host faulted (guard page)
+//   K <reason> <word>                          host did not run the word (out of scope, see README.md)
+//   H sve_vl=<bytes> [skip=<reason>]           host SVE vector length (--family sve only)
 #include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
@@ -19,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
 #ifdef __APPLE__
 #include <pthread.h>
 #include <libkern/OSCacheControl.h>
@@ -33,6 +42,7 @@ static int host_has_feature(const char *sysctl_name, unsigned long hwcap2_bit) {
     size_t sz = sizeof(v);
     return sysctlbyname(sysctl_name, &v, &sz, NULL, 0) == 0 && v != 0;
 }
+static int host_sve_vl(void) { return 0; }   /* Apple Silicon has no non-streaming SVE */
 #else  /* Linux aarch64: an anonymous RWX mapping is enough, no MAP_JIT or write-protect toggle */
 #include <sys/auxv.h>
 #ifndef AT_HWCAP2
@@ -46,13 +56,25 @@ static int host_has_feature(const char *sysctl_name, unsigned long hwcap2_bit) {
     (void)sysctl_name;
     return (getauxval(AT_HWCAP2) & hwcap2_bit) != 0;
 }
+#include <sys/prctl.h>
+#ifndef PR_SVE_GET_VL
+#define PR_SVE_GET_VL 51
+#endif
+/* SVE vector length in bytes (0 = no SVE). HWCAP_SVE is AT_HWCAP bit 22; the length comes from prctl so no SVE
+ * instruction runs on a host without it. */
+static int host_sve_vl(void) {
+    if (!(getauxval(AT_HWCAP) & (1ul << 22))) return 0;
+    int r = prctl(PR_SVE_GET_VL);
+    return r < 0 ? 0 : (r & 0xffff);
+}
 #endif
 
 // Context layout (bytes): in.x @0, in.nzcv @248, in.v @256, out.x @768, out.nzcv @1016, out.fpsr @1024,
-// out.v @1040.
+// out.v @1040, in.p @1552, out.p @1584 (SVE predicates P0-P15, 2 bytes each at a 128-bit vector length).
 typedef struct {
     uint64_t x[31]; uint64_t nzcv; uint64_t v[64];
     uint64_t ox[31]; uint64_t onzcv; uint64_t ofpsr; uint64_t fpcr; uint64_t ov[64];
+    uint16_t pin[16]; uint16_t pout[16];
 } __attribute__((aligned(16))) ctx_t;
 _Static_assert(__builtin_offsetof(ctx_t, nzcv) == 248, "nzcv");
 _Static_assert(__builtin_offsetof(ctx_t, v) == 256, "v");
@@ -60,53 +82,82 @@ _Static_assert(__builtin_offsetof(ctx_t, ox) == 768, "ox");
 _Static_assert(__builtin_offsetof(ctx_t, onzcv) == 1016, "onzcv");
 _Static_assert(__builtin_offsetof(ctx_t, fpcr) == 1032, "fpcr");
 _Static_assert(__builtin_offsetof(ctx_t, ov) == 1040, "ov");
+_Static_assert(__builtin_offsetof(ctx_t, pin) == 1552, "pin");
+_Static_assert(__builtin_offsetof(ctx_t, pout) == 1584, "pout");
 
 // Position-independent template copied into the JIT page: loads every register from the context
 // (x0), runs the test word at tmpl_word, stores every register back. FPCR is left at the host default (0).
+// The "_sve" copy additionally loads P0-P15 from ctx.pin before the word and stores them to ctx.pout after it
+// (raw `.inst` words, so the assembler needs no SVE support and macOS builds it unchanged; it only ever runs on
+// a Linux host that reports SVE at a 128-bit vector length). LDR/STR Pn, [Xm, #n, mul vl] with VL = 16 bytes
+// address n * 2 bytes, so the sixteen predicates are an array of uint16_t.
 void tmpl_start(void);
 void tmpl_word(void);
 void tmpl_end(void);
-__asm__(
-    ".text\n.p2align 4\n"
-    ".globl " SYM "tmpl_start\n" SYM "tmpl_start:\n"
-    "sub sp, sp, #176\n"
-    "stp x19, x20, [sp, #0]\nstp x21, x22, [sp, #16]\nstp x23, x24, [sp, #32]\nstp x25, x26, [sp, #48]\n"
-    "stp x27, x28, [sp, #64]\nstp x29, x30, [sp, #80]\n"
-    "stp d8, d9, [sp, #96]\nstp d10, d11, [sp, #112]\nstp d12, d13, [sp, #128]\nstp d14, d15, [sp, #144]\n"
-    "str x0, [sp, #160]\n"
-    "mov x16, x0\n"
-    "ldp q0, q1, [x16, #256]\nldp q2, q3, [x16, #288]\nldp q4, q5, [x16, #320]\nldp q6, q7, [x16, #352]\n"
-    "ldp q8, q9, [x16, #384]\nldp q10, q11, [x16, #416]\nldp q12, q13, [x16, #448]\nldp q14, q15, [x16, #480]\n"
-    "ldp q16, q17, [x16, #512]\nldp q18, q19, [x16, #544]\nldp q20, q21, [x16, #576]\nldp q22, q23, [x16, #608]\n"
-    "ldp q24, q25, [x16, #640]\nldp q26, q27, [x16, #672]\nldp q28, q29, [x16, #704]\nldp q30, q31, [x16, #736]\n"
-    "ldr x17, [x16, #1032]\nmsr fpcr, x17\nldr x17, [x16, #248]\nmsr nzcv, x17\nmsr fpsr, xzr\n"
-    "ldp x0, x1, [x16, #0]\nldp x2, x3, [x16, #16]\nldp x4, x5, [x16, #32]\nldp x6, x7, [x16, #48]\n"
-    "ldp x8, x9, [x16, #64]\nldp x10, x11, [x16, #80]\nldp x12, x13, [x16, #96]\nldp x14, x15, [x16, #112]\n"
-    "ldp x18, x19, [x16, #144]\nldp x20, x21, [x16, #160]\nldp x22, x23, [x16, #176]\nldp x24, x25, [x16, #192]\n"
-    "ldp x26, x27, [x16, #208]\nldp x28, x29, [x16, #224]\nldr x30, [x16, #240]\n"
-    "ldr x17, [x16, #136]\nldr x16, [x16, #128]\n"
-    ".globl " SYM "tmpl_word\n" SYM "tmpl_word:\nnop\n"
-    "stp x0, x1, [sp, #-16]!\n"
-    "ldr x0, [sp, #176]\n"
-    "add x0, x0, #768\n"
-    "stp x2, x3, [x0, #16]\nstp x4, x5, [x0, #32]\nstp x6, x7, [x0, #48]\nstp x8, x9, [x0, #64]\n"
-    "stp x10, x11, [x0, #80]\nstp x12, x13, [x0, #96]\nstp x14, x15, [x0, #112]\nstp x16, x17, [x0, #128]\n"
-    "stp x18, x19, [x0, #144]\nstp x20, x21, [x0, #160]\nstp x22, x23, [x0, #176]\nstp x24, x25, [x0, #192]\n"
-    "stp x26, x27, [x0, #208]\nstp x28, x29, [x0, #224]\nstr x30, [x0, #240]\n"
-    "mrs x2, nzcv\nstr x2, [x0, #248]\nmrs x2, fpsr\nstr x2, [x0, #256]\nmsr fpcr, xzr\n"
-    "stp q0, q1, [x0, #272]\nstp q2, q3, [x0, #304]\nstp q4, q5, [x0, #336]\nstp q6, q7, [x0, #368]\n"
-    "stp q8, q9, [x0, #400]\nstp q10, q11, [x0, #432]\nstp q12, q13, [x0, #464]\nstp q14, q15, [x0, #496]\n"
-    "stp q16, q17, [x0, #528]\nstp q18, q19, [x0, #560]\nstp q20, q21, [x0, #592]\nstp q22, q23, [x0, #624]\n"
-    "stp q24, q25, [x0, #656]\nstp q26, q27, [x0, #688]\nstp q28, q29, [x0, #720]\nstp q30, q31, [x0, #752]\n"
-    "ldp x2, x3, [sp], #16\nstp x2, x3, [x0, #0]\n"
-    "ldp x19, x20, [sp, #0]\nldp x21, x22, [sp, #16]\nldp x23, x24, [sp, #32]\nldp x25, x26, [sp, #48]\n"
-    "ldp x27, x28, [sp, #64]\nldp x29, x30, [sp, #80]\n"
-    "ldp d8, d9, [sp, #96]\nldp d10, d11, [sp, #112]\nldp d12, d13, [sp, #128]\nldp d14, d15, [sp, #144]\n"
-    "add sp, sp, #176\nret\n"
-    ".globl " SYM "tmpl_end\n" SYM "tmpl_end:\nnop\n");
+void tmpl_sve_start(void);
+void tmpl_sve_word(void);
+void tmpl_sve_end(void);
+#define LDRP(n) ".inst 0x85800220 + ((" #n ">>3)<<16) + ((" #n "&7)<<10) + " #n "\n"   /* ldr pn, [x17, #n, mul vl] */
+#define STRP(n) ".inst 0xe5800040 + ((" #n ">>3)<<16) + ((" #n "&7)<<10) + " #n "\n"   /* str pn, [x2, #n, mul vl] */
+#define SVE_PRE "add x17, x16, #1552\n" \
+    LDRP(0) LDRP(1) LDRP(2) LDRP(3) LDRP(4) LDRP(5) LDRP(6) LDRP(7) \
+    LDRP(8) LDRP(9) LDRP(10) LDRP(11) LDRP(12) LDRP(13) LDRP(14) LDRP(15)
+#define SVE_POST "add x2, x0, #816\n" \
+    STRP(0) STRP(1) STRP(2) STRP(3) STRP(4) STRP(5) STRP(6) STRP(7) \
+    STRP(8) STRP(9) STRP(10) STRP(11) STRP(12) STRP(13) STRP(14) STRP(15)
+#define TMPL(sfx, pre, post) \
+    ".text\n.p2align 4\n" \
+    ".globl " SYM "tmpl" sfx "_start\n" SYM "tmpl" sfx "_start:\n" \
+    "sub sp, sp, #176\n" \
+    "stp x19, x20, [sp, #0]\nstp x21, x22, [sp, #16]\nstp x23, x24, [sp, #32]\nstp x25, x26, [sp, #48]\n" \
+    "stp x27, x28, [sp, #64]\nstp x29, x30, [sp, #80]\n" \
+    "stp d8, d9, [sp, #96]\nstp d10, d11, [sp, #112]\nstp d12, d13, [sp, #128]\nstp d14, d15, [sp, #144]\n" \
+    "str x0, [sp, #160]\n" \
+    "mov x16, x0\n" \
+    pre \
+    "ldp q0, q1, [x16, #256]\nldp q2, q3, [x16, #288]\nldp q4, q5, [x16, #320]\nldp q6, q7, [x16, #352]\n" \
+    "ldp q8, q9, [x16, #384]\nldp q10, q11, [x16, #416]\nldp q12, q13, [x16, #448]\nldp q14, q15, [x16, #480]\n" \
+    "ldp q16, q17, [x16, #512]\nldp q18, q19, [x16, #544]\nldp q20, q21, [x16, #576]\nldp q22, q23, [x16, #608]\n" \
+    "ldp q24, q25, [x16, #640]\nldp q26, q27, [x16, #672]\nldp q28, q29, [x16, #704]\nldp q30, q31, [x16, #736]\n" \
+    "ldr x17, [x16, #1032]\nmsr fpcr, x17\nldr x17, [x16, #248]\nmsr nzcv, x17\nmsr fpsr, xzr\n" \
+    "ldp x0, x1, [x16, #0]\nldp x2, x3, [x16, #16]\nldp x4, x5, [x16, #32]\nldp x6, x7, [x16, #48]\n" \
+    "ldp x8, x9, [x16, #64]\nldp x10, x11, [x16, #80]\nldp x12, x13, [x16, #96]\nldp x14, x15, [x16, #112]\n" \
+    "ldp x18, x19, [x16, #144]\nldp x20, x21, [x16, #160]\nldp x22, x23, [x16, #176]\nldp x24, x25, [x16, #192]\n" \
+    "ldp x26, x27, [x16, #208]\nldp x28, x29, [x16, #224]\nldr x30, [x16, #240]\n" \
+    "ldr x17, [x16, #136]\nldr x16, [x16, #128]\n" \
+    ".globl " SYM "tmpl" sfx "_word\n" SYM "tmpl" sfx "_word:\nnop\n" \
+    "stp x0, x1, [sp, #-16]!\n" \
+    "ldr x0, [sp, #176]\n" \
+    "add x0, x0, #768\n" \
+    "stp x2, x3, [x0, #16]\nstp x4, x5, [x0, #32]\nstp x6, x7, [x0, #48]\nstp x8, x9, [x0, #64]\n" \
+    "stp x10, x11, [x0, #80]\nstp x12, x13, [x0, #96]\nstp x14, x15, [x0, #112]\nstp x16, x17, [x0, #128]\n" \
+    "stp x18, x19, [x0, #144]\nstp x20, x21, [x0, #160]\nstp x22, x23, [x0, #176]\nstp x24, x25, [x0, #192]\n" \
+    "stp x26, x27, [x0, #208]\nstp x28, x29, [x0, #224]\nstr x30, [x0, #240]\n" \
+    "mrs x2, nzcv\nstr x2, [x0, #248]\nmrs x2, fpsr\nstr x2, [x0, #256]\nmsr fpcr, xzr\n" \
+    post \
+    "stp q0, q1, [x0, #272]\nstp q2, q3, [x0, #304]\nstp q4, q5, [x0, #336]\nstp q6, q7, [x0, #368]\n" \
+    "stp q8, q9, [x0, #400]\nstp q10, q11, [x0, #432]\nstp q12, q13, [x0, #464]\nstp q14, q15, [x0, #496]\n" \
+    "stp q16, q17, [x0, #528]\nstp q18, q19, [x0, #560]\nstp q20, q21, [x0, #592]\nstp q22, q23, [x0, #624]\n" \
+    "stp q24, q25, [x0, #656]\nstp q26, q27, [x0, #688]\nstp q28, q29, [x0, #720]\nstp q30, q31, [x0, #752]\n" \
+    "ldp x2, x3, [sp], #16\nstp x2, x3, [x0, #0]\n" \
+    "ldp x19, x20, [sp, #0]\nldp x21, x22, [sp, #16]\nldp x23, x24, [sp, #32]\nldp x25, x26, [sp, #48]\n" \
+    "ldp x27, x28, [sp, #64]\nldp x29, x30, [sp, #80]\n" \
+    "ldp d8, d9, [sp, #96]\nldp d10, d11, [sp, #112]\nldp d12, d13, [sp, #128]\nldp d14, d15, [sp, #144]\n" \
+    "add sp, sp, #176\nret\n" \
+    ".globl " SYM "tmpl" sfx "_end\n" SYM "tmpl" sfx "_end:\nnop\n"
+__asm__(TMPL("", "", ""));
+__asm__(TMPL("_sve", SVE_PRE, SVE_POST));
 
 static sigjmp_buf jb;
-static void on_sigill(int s) { (void)s; __asm__ volatile("msr fpcr, xzr"); siglongjmp(jb, 1); }
+// 0 = SIGILL (UNDEFINED), 1 = SIGSEGV, 2 = SIGBUS. A fault outside a test word is a bug in this program: the handler
+// is then removed and the access re-faults, so it is never silently reported as a result.
+static volatile sig_atomic_t g_sig, in_case;
+static void on_fault(int sig) {
+    if (!in_case) { signal(sig, SIG_DFL); return; }
+    g_sig = sig == SIGILL ? 0 : sig == SIGSEGV ? 1 : 2;
+    __asm__ volatile("msr fpcr, xzr");
+    siglongjmp(jb, 1);
+}
 
 // xoshiro256** seeded by splitmix64
 static uint64_t st[4];
@@ -191,28 +242,196 @@ static uint32_t gen_word(void) {
 }
 
 // ---- shared execution of one case ------------------------------------------------------------------
-static uint8_t *page; static size_t woff; static void (*fn)(ctx_t *);
+static uint8_t *page; static size_t woff, woff_sve; static void (*fn)(ctx_t *), (*fn_sve)(ctx_t *);
+#define SVE_OFF 8192   /* the "_sve" template copy sits this far into the JIT page */
 static ctx_t c;
-static uint64_t nu, nt;
+static uint64_t nu, nt, nf, nk;
 
-// Runs word `w` under FPCR `fpcr` with the registers in `c`, prints one trace line (T, TF when fpcr != 0, or U).
-static void run_case(uint32_t w, uint64_t fpcr) {
-    JIT_WRITE(1);
-    memcpy(page + woff, &w, 4);
-    JIT_WRITE(0);
-    ICACHE(page + woff, 4);
-    c.fpcr = fpcr;
-    if (sigsetjmp(jb, 1)) { printf("U %08x\n", w); nu++; return; }
-    fn(&c);
-    nt++;
-    if (fpcr) printf("TF %llx %08x %llx", (unsigned long long)fpcr, w, (unsigned long long)(c.nzcv >> 28));
-    else printf("T %08x %llx", w, (unsigned long long)(c.nzcv >> 28));
+// Host data window for load/store words: the first WIN bytes of a data page, filled with random bytes before
+// every case and printed before and after. The page after it is PROT_NONE (a "guard" page): a word aimed there
+// faults on the host and is reported as an S line.
+#define WIN 256
+static uint8_t *data_page; static size_t data_ps;
+static uint8_t win_in[WIN];
+static int g_mem;    // this case carries a data window (M sections)
+static int g_pred;   // this case sets and reads SVE predicates (P sections, "_sve" template)
+
+static void print_hex(const uint8_t *b, size_t n) { for (size_t i = 0; i < n; i++) printf("%02x", b[i]); }
+static void print_preds(const uint16_t *p) { printf(" P"); for (int i = 0; i < 16; i++) printf(" %04x", p[i]); }
+// <nzcv_in> <31 x> <32 v128> [M <addr> <window>] [P <16 preds>]: the input half shared by T and S lines
+static void print_inputs(void) {
+    printf(" %llx", (unsigned long long)(c.nzcv >> 28));
     for (int i = 0; i < 31; i++) printf(" %llx", (unsigned long long)c.x[i]);
     for (int i = 0; i < 32; i++) printf(" %016llx%016llx", (unsigned long long)c.v[2 * i + 1], (unsigned long long)c.v[2 * i]);
+    if (g_mem) { printf(" M %llx ", (unsigned long long)(uintptr_t)data_page); print_hex(win_in, WIN); }
+    if (g_pred) print_preds(c.pin);
+}
+
+// Runs word `w` under FPCR `fpcr` with the registers in `c`, prints one trace line (T, TF when fpcr != 0, U, or S).
+static void run_case(uint32_t w, uint64_t fpcr) {
+    size_t off = g_pred ? woff_sve : woff;
+    JIT_WRITE(1);
+    memcpy(page + off, &w, 4);
+    JIT_WRITE(0);
+    ICACHE(page + off, 4);
+    c.fpcr = fpcr;
+    if (sigsetjmp(jb, 1)) {
+        in_case = 0;
+        if (g_sig == 0) { printf("U %08x\n", w); nu++; return; }
+        printf("S %s %08x", g_sig == 1 ? "segv" : "bus", w);
+        print_inputs();
+        printf("\n");
+        nf++;
+        return;
+    }
+    in_case = 1;
+    (g_pred ? fn_sve : fn)(&c);
+    in_case = 0;
+    nt++;
+    if (fpcr) printf("TF %llx %08x", (unsigned long long)fpcr, w);
+    else printf("T %08x", w);
+    print_inputs();
     printf(" => %llx %llx", (unsigned long long)(c.onzcv >> 28), (unsigned long long)c.ofpsr);
     for (int i = 0; i < 31; i++) printf(" %llx", (unsigned long long)c.ox[i]);
     for (int i = 0; i < 32; i++) printf(" %016llx%016llx", (unsigned long long)c.ov[2 * i + 1], (unsigned long long)c.ov[2 * i]);
+    if (g_mem) { printf(" M "); print_hex(data_page, WIN); }
+    if (g_pred) print_preds(c.pout);
     printf("\n");
+}
+
+// ---- loads and stores (--family mem, or any load/store word from word_mask/word_value) -----------------------
+// A load/store word needs a base register that points at memory the host owns. mem_prepare() picks the address T the
+// access starts at (inside the data window, aligned or not, or in the guard page for about 1 case in 16), then sets
+// X[Rn] = T - offset (mod 2^64) so base + offset lands on T whatever the addressing mode, extension or shift. For a
+// register-offset form X[Rm] stays random: the 64-bit wrap-around does the rest. Accesses are at most 64 bytes, T is
+// at window offset 64..191, so everything an instruction touches is inside the 256-byte window (or entirely in the
+// guard page).
+//
+// Covered: LDR/STR (immediate unsigned offset, unscaled LDUR/STUR/LDTR/STTR, pre-index, post-index, register offset;
+// byte, half, word, doubleword, signed variants, SIMD&FP B/H/S/D/Q), LDP/STP/LDNP/STNP (signed offset, pre, post;
+// GPR and SIMD&FP, LDPSW), AdvSIMD LD1-LD4/ST1-ST4 multiple structures, single structure and replicate, with and
+// without post-index. Everything else in the load/store group (literal, exclusives, atomics, CAS, LDAPR/STLR,
+// prefetch-by-literal, PAC loads, MTE, memory copy/set) is not run: the host prints `K mem-unsupported <word>`.
+enum { MC_NOTMEM, MC_SKIP, MC_IMM12, MC_IMM9, MC_IMM9POST, MC_REGOFF, MC_PAIR, MC_PAIRPOST, MC_STRUCT };
+
+static int mem_class(uint32_t w) {
+    if (!((w >> 27) & 1) || ((w >> 25) & 1)) return MC_NOTMEM;   // load/store group: bits 28:25 = x1x0
+    if ((w & 0xBE000000u) == 0x0C000000u) return MC_STRUCT;      // AdvSIMD structure, multiple or single, +- post-index
+    if ((w & 0x3A000000u) == 0x38000000u) {                       // load/store register
+        if ((w >> 24) & 1) return MC_IMM12;
+        if ((w >> 21) & 1) return ((w >> 10) & 3) == 2 ? MC_REGOFF : MC_SKIP;   // else atomics and PAC loads
+        return ((w >> 10) & 3) == 1 ? MC_IMM9POST : MC_IMM9;      // 0 unscaled, 1 post, 2 unprivileged, 3 pre
+    }
+    if ((w & 0x3A000000u) == 0x28000000u) {                       // load/store pair
+        if (!((w >> 26) & 1) && ((w >> 30) & 3) == 1 && !((w >> 22) & 1)) return MC_SKIP;   // STGP (MTE)
+        return ((w >> 23) & 3) == 1 ? MC_PAIRPOST : MC_PAIR;
+    }
+    return MC_SKIP;
+}
+
+static uint32_t pick_reg(int avoid1, int avoid2) {   // 0..30 except x18 (macOS) and the two given registers
+    for (;;) {
+        uint32_t r = rnd() % 31;
+        if (r != 18 && (int)r != avoid1 && (int)r != avoid2) return r;
+    }
+}
+
+// Rewrites registers that would make the result UNPREDICTABLE or unreproducible, sets the base (and, with
+// `guard`, aims at the guard page), and returns the word to run. The trace records this word, not the input one.
+static uint32_t mem_prepare(uint32_t w, int cls, int guard) {
+    uint32_t rn = (w >> 5) & 31, V = (w >> 26) & 1, rt = w & 31;
+    if (rn == 31 || rn == 18) { rn = pick_reg(-1, -1); w = (w & ~(31u << 5)) | rn << 5; }   // SP is the host stack; x18 is macOS's
+    if (cls == MC_REGOFF && ((w >> 16) & 31) == rn) w = (w & ~(31u << 16)) | pick_reg((int)rn, -1) << 16;   // base == index has no solution
+    if (cls == MC_IMM9POST || (cls == MC_IMM9 && ((w >> 10) & 3) == 3)) {   // writeback: Rt == Rn is UNPREDICTABLE (GPR)
+        if (!V && rt == rn) w = (w & ~31u) | pick_reg((int)rn, -1);
+    }
+    if (cls == MC_PAIR || cls == MC_PAIRPOST) {
+        uint32_t idx = (w >> 23) & 3, L = (w >> 22) & 1;
+        rt = w & 31;
+        uint32_t rt2 = (w >> 10) & 31;
+        if ((idx == 1 || idx == 3) && !V) {   // writeback: Rt or Rt2 == Rn is UNPREDICTABLE (GPR)
+            if (rt == rn) { rt = pick_reg((int)rn, (int)rt2); w = (w & ~31u) | rt; }
+            if (rt2 == rn) { rt2 = pick_reg((int)rn, (int)rt); w = (w & ~(31u << 10)) | rt2 << 10; }
+        }
+        if (L && rt == rt2) { rt2 = pick_reg((int)rn, (int)rt); w = (w & ~(31u << 10)) | rt2 << 10; }   // LDP Rt == Rt2 is UNPREDICTABLE
+    }
+    uint64_t t = (uintptr_t)data_page + 64 + ((rnd() & 1) ? rnd() % 64 : 16 * (rnd() % 4));
+    if (guard) t = (uintptr_t)data_page + data_ps + 64 + rnd() % 64;
+    uint32_t size = (w >> 30) & 3, opc = (w >> 22) & 3;
+    int scale = (V && size == 0 && (opc & 2)) ? 4 : (int)size;     // Q registers scale by 16
+    uint64_t off = 0;
+    switch (cls) {
+    case MC_IMM12: off = (uint64_t)((w >> 10) & 0xfff) << scale; break;
+    case MC_IMM9: off = (uint64_t)(int64_t)(((int64_t)((w >> 12) & 0x1ff) ^ 0x100) - 0x100); break;   // sign-extended simm9
+    case MC_PAIR: {
+        uint32_t popc = (w >> 30) & 3;   // pairs: opc is bits 31:30 (bit 22 is L)
+        int ps = V ? 2 + (int)popc : 2 + (int)(popc >> 1);
+        off = (uint64_t)(((int64_t)((w >> 15) & 0x7f) ^ 0x40) - 0x40) << ps;
+        break;
+    }
+    case MC_REGOFF: {
+        uint32_t rm = (w >> 16) & 31, option = (w >> 13) & 7, S = (w >> 12) & 1;
+        uint64_t xm = rm == 31 ? 0 : c.x[rm], ext = xm;
+        if (option == 2) ext = (uint32_t)xm;                          // UXTW
+        else if (option == 6) ext = (uint64_t)(int64_t)(int32_t)xm;   // SXTW; 3 (LSL) and 7 (SXTX) use all 64 bits
+        off = ext << (S ? scale : 0);
+        break;
+    }
+    default: break;   // post-index forms and structures access at the base itself
+    }
+    c.x[rn] = t - off;
+    return w;
+}
+
+// ---- words ---------------------------------------------------------------------------------------------------
+// --family mem: two families on top of the 16 above. Family 16: single-register and pair loads/stores. Family 17: AdvSIMD
+// structure loads/stores. Register fields are random; mem_prepare() repairs the ones that cannot be run.
+static uint32_t gen_mem_word(void) {
+    uint32_t w = (uint32_t)rnd();
+    switch (rnd() % 12) {
+    case 0: case 1: return fixed(w, 0x3B000000, 0x39000000);   // unsigned immediate offset
+    case 2: case 3: return fixed(w, 0x3B200000, 0x38000000);   // unscaled / post-index / unprivileged / pre-index imm9
+    case 4: case 5: return fixed(w, 0x3B200C00, 0x38200800);   // register offset
+    case 6: case 7: return fixed(w, 0x3A000000, 0x28000000);   // pair (no-allocate, post, offset, pre)
+    case 8: w = fixed(w, 0xBFBF0000, 0x0C000000); break;       // structure, multiple, no post-index
+    case 9: w = fixed(w, 0xBFA00000, 0x0C800000); break;       // structure, multiple, post-index
+    case 10: return fixed(w, 0xBF9F0000, 0x0D000000);          // structure, single and replicate
+    default: return fixed(w, 0xBF800000, 0x0D800000);          // structure, single and replicate, post-index
+    }
+    static const uint32_t opcodes[] = {0x0, 0x2, 0x4, 0x6, 0x7, 0x8, 0xa};   // LD/ST 4, 1 (4 regs), 3, 1 (3), 1, 2, 1 (2)
+    return (w & ~0xF000u) | opcodes[rnd() % 7] << 12;
+}
+
+// --family sve: SVE words that do not touch memory, from the groups with predicated forms. The memory groups
+// (bit 31 set) are left out; first-fault/FFR words are skipped by the caller.
+static uint32_t gen_sve_word(void) {
+    static const uint8_t top[] = {0x04, 0x04, 0x04, 0x05, 0x05, 0x05, 0x25, 0x25, 0x25, 0x25, 0x65, 0x65, 0x65, 0x44, 0x45, 0x64};
+    return fixed((uint32_t)rnd(), 0xFF000000, (uint32_t)top[rnd() % sizeof top] << 24);
+}
+static int is_sve(uint32_t w) { return ((w >> 25) & 15) == 2; }
+// RDFFR(S) (predicated and not), SETFFR and WRFFR read or write FFR, which the harness does not set or compare.
+static int is_ffr(uint32_t w) {
+    return (w & 0xFFBFFE10u) == 0x2518F000u || (w & 0xFFFFFFF0u) == 0x2519F000u || w == 0x252C9000u || (w & 0xFFFFFE1Fu) == 0x25289000u;
+}
+// Register 31 is SP in ADDVL/ADDPL and the SME ADDSVL/ADDSPL (source and destination) and in the scalar source of
+// DUP/CPY (scalar). The host's SP is
+// its own stack (writing it would break the harness, reading it gives an address no trace can reproduce), so those forms
+// are skipped.
+static int sve_uses_sp(uint32_t w) {
+    if ((w & 0xFFA0F000u) == 0x04205000u) return ((w >> 16) & 31) == 31 || (w & 31) == 31;   // ADDVL, ADDPL, ADDSVL, ADDSPL
+    if ((w & 0xFF3FFC00u) == 0x05203800u || (w & 0xFF3FE000u) == 0x0528A000u) return ((w >> 5) & 31) == 31;   // DUP, CPY (scalar)
+    return 0;
+}
+static uint16_t rand_p(void) {
+    switch (rnd() % 8) {
+    case 0: return 0;
+    case 1: return 0xffff;
+    case 2: return 0x5555;
+    case 3: return 0x1111;
+    case 4: return 0x0101;
+    case 5: return 0x0001;
+    default: return (uint16_t)rnd();
+    }
 }
 
 // ---- deterministic floating-point edge-case corpus (--corpus edge) -----------------------------------
@@ -536,6 +755,7 @@ static int named_case(const char *name) {
 int main(int argc, char **argv) {
     uint64_t sd = 1, count = 1000;
     int edge = 0, list_words = 0, fpcr_mix = 0, vexact = 0, vfz = 0;
+    const char *family = "default";
     const char *vop = NULL, *vrm = "near_even";
     uint32_t wmask = 0, wval = 0;
     const char *case_name = NULL;
@@ -556,8 +776,15 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--seed")) sd = strtoull(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--count")) count = strtoull(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--case")) case_name = argv[++i];
+        // --family default|mem|sve: the 16 data-processing families (default), loads/stores against a host data page, or SVE
+        // words with random predicate registers (see README.md)
+        else if (!strcmp(argv[i], "--family")) family = argv[++i];
         else if (!strcmp(argv[i], "--corpus") && !strcmp(argv[i + 1], "edge")) { edge = 1; i++; }
-        else { fprintf(stderr, "usage: fuzz_host [--seed N] [--count N] [--fpcr-mix] [--word-mask M --word-value V] [--case NAME (see conformance/arm64-v0.2.0/README.md)] | --corpus edge [--list-words] | --vectors OP [--rmode R] [--exact] [--fz] < testfloat_gen output\n"); return 2; }
+        else { fprintf(stderr, "usage: fuzz_host [--seed N] [--count N] [--fpcr-mix] [--family default|mem|sve] [--word-mask M --word-value V] [--case NAME (see conformance/arm64-v0.2.0/README.md)] | --corpus edge [--list-words] | --vectors OP [--rmode R] [--exact] [--fz] < testfloat_gen output\n"); return 2; }
+    }
+    if (strcmp(family, "default") && strcmp(family, "mem") && strcmp(family, "sve")) {
+        fprintf(stderr, "unknown --family %s (default, mem or sve)\n", family);
+        return 2;
     }
     if (list_words) {
         build_ops();
@@ -569,14 +796,26 @@ int main(int argc, char **argv) {
     page = mmap(0, 16384, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | JIT_FLAGS, -1, 0);
     if (page == MAP_FAILED) { perror("mmap"); return 1; }
     woff = (uintptr_t)tmpl_word - (uintptr_t)tmpl_start;
-    struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = on_sigill; sigemptyset(&sa.sa_mask);
+    struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = on_fault; sigemptyset(&sa.sa_mask);
     sa.sa_flags = SA_NODEFER;
     sigaction(SIGILL, &sa, 0);
+    sigaction(SIGSEGV, &sa, 0);
+    sigaction(SIGBUS, &sa, 0);
     JIT_WRITE(1);
     memcpy(page, (void *)tmpl_start, tlen);
+    size_t tlen_sve = (uintptr_t)tmpl_sve_end - (uintptr_t)tmpl_sve_start;
+    memcpy(page + SVE_OFF, (void *)tmpl_sve_start, tlen_sve);
     JIT_WRITE(0);
     ICACHE(page, tlen);
+    ICACHE(page + SVE_OFF, tlen_sve);
     fn = (void (*)(ctx_t *))page;
+    fn_sve = (void (*)(ctx_t *))(page + SVE_OFF);
+    woff_sve = SVE_OFF + ((uintptr_t)tmpl_sve_word - (uintptr_t)tmpl_sve_start);
+    // Data page (one page of data, one PROT_NONE guard page). The address hint keeps the addresses in the trace the
+    // same from run to run when the kernel honours it; the trace carries the real address either way.
+    data_ps = (size_t)sysconf(_SC_PAGESIZE);
+    data_page = mmap((void *)(uintptr_t)0x200000000ull, 2 * data_ps, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if ((void *)data_page == MAP_FAILED || mprotect(data_page + data_ps, data_ps, PROT_NONE) != 0) { perror("data page"); return 1; }
     if (vop) {
         int rc = run_vectors(vop, vrm, vexact, vfz);
         return rc;
@@ -604,10 +843,22 @@ int main(int argc, char **argv) {
                    missing_i8mm ? "i8mm" : "");
         }
     }
+    int sve_vl = host_sve_vl();
+    if (!strcmp(family, "sve")) {
+        // Predicates are only compared at a 128-bit vector length (what Ounce-Core models); say so and stop otherwise.
+        const char *why = sve_vl == 0 ? "sve-unavailable" : sve_vl != 16 ? "sve-vl-not-128" : NULL;
+        if (why) {
+            printf("H sve_vl=%d skip=%s\n", sve_vl, why);
+            fprintf(stderr, "fuzz_host --family sve: host SVE vector length is %d bytes (need 16); nothing was run (%s)\n", sve_vl, why);
+            return 0;
+        }
+        printf("H sve_vl=%d\n", sve_vl);
+    }
     for (uint64_t n = 0; n < count; n++) {
         uint32_t w;
+        g_mem = g_pred = 0;
         {
-            w = gen_word();
+            w = !strcmp(family, "mem") ? gen_mem_word() : !strcmp(family, "sve") ? gen_sve_word() : gen_word();
             if (wmask) w = (w & ~wmask) | wval;
             for (int i = 0; i < 31; i++) c.x[i] = rand_x();
             c.x[18] = 0; // macOS reserves x18 (the kernel clears it on a context switch); replay does not compare it
@@ -626,9 +877,26 @@ int main(int argc, char **argv) {
             0, 1u << 24, 1u << 25, 3u << 24, 1u << 22, 2u << 22, 3u << 22,
             (3u << 24) | (3u << 22), 1u << 19, (3u << 24) | (3u << 22) | (1u << 19)
         };
+        int cls = mem_class(w);
+        if (cls == MC_SKIP) { printf("K mem-unsupported %08x\n", w); nk++; continue; }
+        if (cls != MC_NOTMEM) {   // a load/store the harness can set up: window filled with random bytes, base register aimed
+            for (int i = 0; i < WIN; i += 8) { uint64_t r = rnd(); memcpy(data_page + i, &r, 8); }
+            w = mem_prepare(w, cls, rnd() % 16 == 0);
+            memcpy(win_in, data_page, WIN);
+            g_mem = 1;
+        }
+        if (is_sve(w)) {
+            const char *why = (w >> 31) ? "sve-memory" : is_ffr(w) ? "ffr" : sve_uses_sp(w) ? "sve-sp" : sve_vl == 0 ? "sve-unavailable" : sve_vl != 16 ? "sve-vl-not-128" : NULL;
+            if (why) { printf("K %s %08x\n", why, w); nk++; continue; }
+            for (int i = 0; i < 16; i++) c.pin[i] = rand_p();
+            if (rnd() % 4 == 0) c.pin[rnd() % 16] = c.pin[rnd() % 16];   // aliased predicates
+            g_pred = 1;
+        }
         run_case(w, fpcr_mix ? mixes[rnd() % 10] : 0);
     }
-    fprintf(stderr, "fuzz_host seed=%llu words=%llu executed=%llu undefined(SIGILL)=%llu\n",
-            (unsigned long long)sd, (unsigned long long)count, (unsigned long long)nt, (unsigned long long)nu);
+    fprintf(stderr, "fuzz_host seed=%llu words=%llu executed=%llu undefined(SIGILL)=%llu", (unsigned long long)sd,
+            (unsigned long long)count, (unsigned long long)nt, (unsigned long long)nu);
+    if (nf || nk) fprintf(stderr, " faulted(SIGSEGV/SIGBUS)=%llu skipped(K)=%llu", (unsigned long long)nf, (unsigned long long)nk);
+    fprintf(stderr, "\n");
     return 0;
 }
