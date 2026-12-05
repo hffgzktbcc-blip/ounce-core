@@ -16,6 +16,7 @@
 use super::decoder::decode;
 use super::instructions::{
     BranchRegOp, Condition, FpOp2, Instruction, LogicalOp, MoveWideOp, ShiftType, SimdImmOp, SimdOp2, SimdOp3,
+    SimdShiftOp,
 };
 use super::interpreter::Cpu;
 use super::tier2_jit::BlockExit;
@@ -1276,8 +1277,43 @@ impl Lowerer {
                     self.b.set(Reg::VLo(rd), lo);
                     self.b.set(Reg::VHi(rd), hi);
                 }
+                SimdOp3::Add | SimdOp3::Sub if esize == 8 || esize == 16 => {
+                    let is_add = matches!(op, SimdOp3::Add);
+                    let n_lo = self.b.get(Reg::VLo(rn));
+                    let m_lo = self.b.get(Reg::VLo(rm));
+                    let lo = self.lower_simd_swar_add_sub_half(is_add, esize, n_lo, m_lo);
+                    let hi = if q {
+                        let n_hi = self.b.get(Reg::VHi(rn));
+                        let m_hi = self.b.get(Reg::VHi(rm));
+                        self.lower_simd_swar_add_sub_half(is_add, esize, n_hi, m_hi)
+                    } else {
+                        self.k(0)
+                    };
+                    self.b.set(Reg::VLo(rd), lo);
+                    self.b.set(Reg::VHi(rd), hi);
+                }
                 _ => return Err(()),
             },
+
+            Instruction::SimdShiftImm {
+                rd,
+                rn,
+                op: op @ (SimdShiftOp::Shl | SimdShiftOp::Ushr | SimdShiftOp::Sshr),
+                esize: esize @ (32 | 64),
+                shift,
+                q,
+            } => {
+                let n_lo = self.b.get(Reg::VLo(rn));
+                let lo = self.lower_simd_shift_half(op, esize, shift, n_lo);
+                let hi = if q {
+                    let n_hi = self.b.get(Reg::VHi(rn));
+                    self.lower_simd_shift_half(op, esize, shift, n_hi)
+                } else {
+                    self.k(0)
+                };
+                self.b.set(Reg::VLo(rd), lo);
+                self.b.set(Reg::VHi(rd), hi);
+            }
 
             Instruction::SimdTwoMisc {
                 rd,
@@ -1330,6 +1366,69 @@ impl Lowerer {
         let hi_raw = self.b.bin(bin, Width::W32, n_hi, m_hi);
         let hi = self.b.bin_imm(BinOp::Shl, Width::W64, hi_raw, 32);
         self.b.bin(BinOp::Or, Width::W64, lo, hi)
+    }
+
+    fn lower_simd_swar_add_sub_half(&mut self, is_add: bool, esize: u8, a: Value, b: Value) -> Value {
+        let (lo_mask, msb_mask) = match esize {
+            8 => (0x7f7f_7f7f_7f7f_7f7fu64, 0x8080_8080_8080_8080u64),
+            16 => (0x7fff_7fff_7fff_7fffu64, 0x8000_8000_8000_8000u64),
+            _ => unreachable!(),
+        };
+        let b_lo = self.b.bin_imm(BinOp::And, Width::W64, b, lo_mask);
+        let xor_ab = self.b.bin(BinOp::Xor, Width::W64, a, b);
+        if is_add {
+            let a_lo = self.b.bin_imm(BinOp::And, Width::W64, a, lo_mask);
+            let sum_lo = self.b.bin(BinOp::Add, Width::W64, a_lo, b_lo);
+            let msb = self.b.bin_imm(BinOp::And, Width::W64, xor_ab, msb_mask);
+            self.b.bin(BinOp::Xor, Width::W64, sum_lo, msb)
+        } else {
+            let a_hi = self.b.bin_imm(BinOp::Or, Width::W64, a, msb_mask);
+            let diff_lo = self.b.bin(BinOp::Sub, Width::W64, a_hi, b_lo);
+            let not_xor = self.b.push(Op::Not(Width::W64, xor_ab));
+            let msb = self.b.bin_imm(BinOp::And, Width::W64, not_xor, msb_mask);
+            self.b.bin(BinOp::Xor, Width::W64, diff_lo, msb)
+        }
+    }
+
+    fn lower_simd_shift_half(&mut self, op: SimdShiftOp, esize: u8, shift: u8, half: Value) -> Value {
+        let bin = match op {
+            SimdShiftOp::Shl => BinOp::Shl,
+            SimdShiftOp::Ushr => BinOp::Lshr,
+            SimdShiftOp::Sshr => BinOp::Ashr,
+            _ => unreachable!(),
+        };
+        if esize == 64 {
+            if shift == 0 {
+                return half;
+            }
+            if shift >= 64 {
+                return if matches!(op, SimdShiftOp::Sshr) {
+                    self.b.bin_imm(BinOp::Ashr, Width::W64, half, 63)
+                } else {
+                    self.k(0)
+                };
+            }
+            return self.b.bin_imm(bin, Width::W64, half, shift as u64);
+        }
+        // esize == 32: two packed 32-bit lanes in one 64-bit half
+        if shift == 0 {
+            return half;
+        }
+        let eff_shift = if shift >= 32 { 31 } else { shift as u64 };
+        let lo_shifted = if shift >= 32 && !matches!(op, SimdShiftOp::Sshr) {
+            self.k(0)
+        } else {
+            let r = self.b.bin_imm(bin, Width::W32, half, eff_shift);
+            self.b.bin_imm(BinOp::And, Width::W64, r, 0xffff_ffff)
+        };
+        let hi_lane = self.b.bin_imm(BinOp::Lshr, Width::W64, half, 32);
+        let hi_shifted = if shift >= 32 && !matches!(op, SimdShiftOp::Sshr) {
+            self.k(0)
+        } else {
+            let r = self.b.bin_imm(bin, Width::W32, hi_lane, eff_shift);
+            self.b.bin_imm(BinOp::Shl, Width::W64, r, 32)
+        };
+        self.b.bin(BinOp::Or, Width::W64, lo_shifted, hi_shifted)
     }
 
     fn two_way(&mut self, cond: Value, pc: u64, offset: i64, insns: u32) -> Terminator {
@@ -3316,6 +3415,36 @@ mod tests {
         cpu.regs.v[4] = 0xaaaa_bbbb_cccc_dddd_1111_2222_3333_4444u128;
         cpu.regs.v[5] = 0xdead_beef_cafe_babe_0123_4567_89ab_cdefu128;
         for r in 6..=12 {
+            cpu.regs.v[r] = u128::MAX;
+        }
+        let (c, m) = clone(&cpu, &mmu);
+        let reference = run_interp(c, m, 100);
+        let mut e = Tier4JitEngine::with_threshold(1);
+        let out = run_engine(|c, m, n| e.run_slice(c, m, n), cpu, mmu, 100);
+        assert_eq!(out, reference);
+        assert_eq!(e.fallback_insns, 0, "expected 0 fallback insns");
+    }
+
+    #[test]
+    fn simd_swar_add_sub_and_shifts_match_interpreter() {
+        let words = [
+            0x4e21_8402u32, // add v2.16b, v0.16b, v1.16b
+            0x6e21_8403,    // sub v3.16b, v0.16b, v1.16b
+            0x4e61_8404,    // add v4.8h, v0.8h, v1.8h
+            0x6e61_8405,    // sub v5.8h, v0.8h, v1.8h
+            0x4f45_5406,    // shl v6.2d, v0.2d, #5
+            0x6f45_0407,    // ushr v7.2d, v0.2d, #59 (64 - 5 = 59 -> immh=1, immb=5 -> 128-69? wait: 64-59=5)
+            0x4f45_0408,    // sshr v8.2d, v0.2d, #59
+            0x4f23_5409,    // shl v9.4s, v0.4s, #3
+            0x6f23_040a,    // ushr v10.4s, v0.4s, #29
+            0x0f23_040b,    // sshr v11.2s, v0.2s, #29
+            0x4f20_040c,    // sshr v12.4s, v0.4s, #32 (shift == esize)
+            0xd400_0001,    // svc #0
+        ];
+        let (mut cpu, mmu) = setup(&words);
+        cpu.regs.v[0] = 0x80ff_007f_8001_ffff_7fff_8000_0102_fe00u128;
+        cpu.regs.v[1] = 0x8001_ffff_7fff_0001_0001_8000_ff03_02ffu128;
+        for r in 2..=12 {
             cpu.regs.v[r] = u128::MAX;
         }
         let (c, m) = clone(&cpu, &mmu);
