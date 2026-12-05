@@ -3915,6 +3915,24 @@ fn ubuntu_glibc_dynamic_cli_tools_run_under_root() {
             b"",
             b"42\n",
         ),
+        (
+            &["/usr/bin/python3"],
+            &[
+                "python3",
+                "-S",
+                "-c",
+                "import json, hashlib, math; print(json.dumps({\"h\": hashlib.sha256(b\"ounce\").hexdigest()[:8], \"s\": int(math.sqrt(1764))}, sort_keys=True))",
+            ],
+            b"",
+            b"{\"h\": \"35b749ee\", \"s\": 42}\n",
+        ),
+        (
+            &["/usr/bin/diff", "/bin/diff"],
+            &["diff", "/etc/hostname", "/etc/hostname"],
+            b"",
+            b"",
+        ),
+        (&["/bin/tar", "/usr/bin/tar"], &["tar", "--version"], b"", b""),
     ];
     let mut failures = Vec::new();
     for &(paths, args, stdin, expected) in cases {
@@ -3944,6 +3962,14 @@ fn ubuntu_glibc_dynamic_cli_tools_run_under_root() {
                     failures.push(format!(
                         "{path} on {tier:?}: unexpected gzip output len={}",
                         cap.out.len()
+                    ));
+                    break;
+                }
+            } else if args[0] == "tar" {
+                if !cap.out.starts_with(b"tar (") {
+                    failures.push(format!(
+                        "{path} on {tier:?}: unexpected tar output={:?}",
+                        String::from_utf8_lossy(&cap.out)
                     ));
                     break;
                 }
