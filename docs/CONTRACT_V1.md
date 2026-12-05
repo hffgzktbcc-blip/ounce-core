@@ -1,16 +1,18 @@
-# v1.0 contract: what callers can depend on (Stage 1 Frozen — Progressive Freeze)
+# v1.0 contract: what callers can depend on (Stages 1 & 2 Frozen — Progressive Freeze)
 
 > **Progressive Freeze (#481).** Rather than locking everything at once, v1.0 freezes in three stages.
 > **Stage 1 is FROZEN (owner decision 2026-12-04):** the 19-key `ounce.run.v1` JSON report schema (with the 7 dead
 > Switch-only keys removed and `insns_counted` confirmed), the additive-only rule, reachable `stop_kind` ->
 > `exit_code` mappings, `--report-json` on `run-elf`, and `0`/`1`/`2` exit semantics on `diverge`/`trace-diff`.
-> **Stage 2** (core CLI flags `--cpu`/`--deterministic`/`--max-insns`/`--root`/`--stdin`, the public Rust library API,
-> and `ounce.trace.v1`) and **Stage 3** (`v1.0.0` tag) remain open.
+> **Stage 2 is FROZEN (owner decision 2026-12-05):** core `run-elf` CLI flags (`--cpu`, `--deterministic`,
+> `--max-insns`, `--root`, `--stdin`, and all 3 `--report-json` spellings) and the cleaned-up public Rust library
+> API (`EngineKind`, `RunOptions` without `headless`, `StopClass` without dead Switch-era variants, `StopReport`,
+> `run_elf`). `ounce.trace.v1` remains unfrozen and **Stage 3** (`v1.0.0` tag) remains open.
 
 | Stage | Status | Scope |
 |---|---|---|
 | **Stage 1** | **FROZEN (2026-12-04)** | `ounce.run.v1` (19 keys including `insns_counted`, 7 dead Switch keys removed), additive-only rule, reachable `stop_kind` -> `exit_code` (`0`, `10`, `11`, `12`, `14`, `16`, `17`), open enums (`tier`, `stop_kind`), `--report-json` on `run-elf`, `diverge`/`trace-diff` `0`/`1`/`2` |
-| **Stage 2** | **OPEN (unfrozen)** | Core `run-elf` CLI flags (`--cpu`, `--deterministic`, `--max-insns`, `--root`, `--stdin`), public Rust library API (`src/lib.rs`), and `ounce.trace.v1` (pending a second active consumer) |
+| **Stage 2** | **FROZEN (2026-12-05)** | Core `run-elf` CLI flags (`--cpu`, `--deterministic`, `--max-insns`, `--root`, `--stdin`, and all 3 `--report-json` spellings) and public Rust library API (`src/lib.rs`: `EngineKind`, `RunOptions`, `StopClass`, `StopReport`, `run_elf`). `ounce.trace.v1` remains unfrozen pending a second active consumer. |
 | **Stage 3** | **OPEN (not yet tagged)** | `v1.0.0` release tag and `Cargo.toml` version bump |
 
 > **Switch homebrew removed (2026-11-29).** The `run` and `run-nro` commands, their flags (`--max-frames`, `--sdmc`,
@@ -135,9 +137,9 @@ the traces.
 
 `--report-json=<path>` (also `--report-json <path>` and `OUNCE_REPORT_JSON`) is pinned in all three spellings by `stage2_run_elf_report_json_spellings_are_accepted`.
 
-## Stage 2: Core CLI flags and Rust library API (Proposed for freeze, #481)
+## Stage 2: Core CLI flags and Rust library API (FROZEN 2026-12-05, #481)
 
-Stage 2 covers the core `run-elf` CLI flags and the public Rust library surface in `src/lib.rs`, pinned by `stage2_run_elf_*` in `tests/contract_v1.rs` and `tests/lib_api.rs`:
+Stage 2 freezes the core `run-elf` CLI flags and the public Rust library surface in `src/lib.rs`, pinned by `stage2_run_elf_*` in `tests/contract_v1.rs` and `tests/lib_api.rs`:
 
 - **Core `run-elf` CLI flags** (`stage2_run_elf_core_cli_flags_behave_as_specified`):
   - `--cpu=<interpreter|tier3|tier4|native>`: selects execution tier (default `tier3`).
@@ -148,13 +150,10 @@ Stage 2 covers the core `run-elf` CLI flags and the public Rust library surface 
   - `--report-json=<PATH>`, `--report-json <PATH>`, and `OUNCE_REPORT_JSON=<PATH>` (`stage2_run_elf_report_json_spellings_are_accepted`).
 - **Public Rust library API (`src/lib.rs`, `tests/lib_api.rs`)**:
   - `EngineKind` (`Interpreter`, `Tier3`, `Tier4`, `Native`).
-  - `RunOptions` (`engine`, `max_instructions`, `deterministic`, `headless`, `guest_args`) with `Default`.
-  - `StopClass`, `StopReport` (`run_report::RunReport`), `StopReport::stop_class()`, `StopReport::to_json()` (19-key `ounce.run.v1` object matching `tests/contract/run-v1-keys.json`).
+  - `RunOptions` (`engine`, `max_instructions`, `deterministic`, `guest_args`; unused Switch-era `headless` field removed pre-freeze) with `Default`.
+  - `StopClass` (`CleanExit`, `UnimplementedInsn`, `MemoryFault`, `CpuError`, `UnhandledSvc`, `CpuHalted`, `BudgetExhausted`, `LoaderError`; unreachable Switch-era `WindowClosed`, `FrameLimit`, `SvcBreak` variants removed pre-freeze), `StopReport` (`run_report::RunReport`), `StopReport::stop_class()`, `StopReport::to_json()` (19-key `ounce.run.v1` object matching `tests/contract/run-v1-keys.json`).
   - `run_elf(bytes: &[u8], options: &RunOptions) -> StopReport` (static and static-PIE ELFs in memory; `CleanExit`, `UnhandledSvc`, `LoaderError`, `BudgetExhausted` tested).
-- **Pre-freeze cleanup items for owner sign-off:**
-  - `RunOptions::headless` is currently unused by `run_elf` (left over from the removed Switch runtime).
-  - `StopClass::{WindowClosed, FrameLimit, SvcBreak}` correspond to `stop_kind`s that are no longer reachable.
-  - `ounce.trace.v1` remains unfrozen until a second active consumer exists.
+- **Unfrozen:** `ounce.trace.v1` remains unfrozen until a second active consumer exists.
 
 ## What the tests do and do not show
 

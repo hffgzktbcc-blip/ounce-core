@@ -73,7 +73,6 @@ pub struct RunOptions {
     pub engine: EngineKind,
     pub max_instructions: u64,
     pub deterministic: bool,
-    pub headless: bool,
     pub guest_args: Vec<String>,
 }
 
@@ -83,7 +82,6 @@ impl Default for RunOptions {
             engine: EngineKind::Tier3,
             max_instructions: 100_000_000,
             deterministic: false,
-            headless: true,
             guest_args: Vec::new(),
         }
     }
@@ -93,12 +91,9 @@ impl Default for RunOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopClass {
     CleanExit,
-    WindowClosed,
-    FrameLimit,
     UnimplementedInsn,
     MemoryFault,
     CpuError,
-    SvcBreak,
     UnhandledSvc,
     CpuHalted,
     BudgetExhausted,
@@ -113,11 +108,8 @@ impl StopReport {
     pub fn stop_class(&self) -> StopClass {
         match self.stop_kind {
             "clean_exit" => StopClass::CleanExit,
-            "window_closed" => StopClass::WindowClosed,
-            "frame_limit" => StopClass::FrameLimit,
             "unimplemented_insn" => StopClass::UnimplementedInsn,
             "memory_fault" => StopClass::MemoryFault,
-            "svc_break" => StopClass::SvcBreak,
             "unhandled_svc" => StopClass::UnhandledSvc,
             "cpu_halted" => StopClass::CpuHalted,
             "budget_exhausted" => StopClass::BudgetExhausted,

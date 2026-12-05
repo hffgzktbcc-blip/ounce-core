@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Changed (pre-v1.0, #481 Stage 2 Freeze): removed the unused `RunOptions::headless` field and unreachable Switch-era `StopClass::{WindowClosed, FrameLimit, SvcBreak}` variants from `src/lib.rs`, and froze **Stage 2** of the progressive v1.0 contract ([`docs/CONTRACT_V1.md`](docs/CONTRACT_V1.md): core `run-elf` CLI flags and cleaned-up public Rust library API). `ounce.trace.v1` and Stage 3 (`v1.0.0` tag) remain open.
+
 - Added: `FEAT_FlagM2` (`AXFLAG`, `XAFLAG`) on Interpreter, Tier-3, and Tier-4 (via Tier-3 fallback), verified against Apple Silicon hardware vectors across all 16 `NZCV` states, and advertised `HWCAP_FLAGM` (`1 << 27`), `HWCAP2_FLAGM2` (`1 << 7`), and `ID_AA64ISAR0_EL1.TS = 2`.
 
 - Tests/Docs (#481 Stage 2): pinned core `run-elf` CLI flags (`--cpu`, `--deterministic`, `--max-insns`, `--root`, `--stdin`, and all three `--report-json` spellings) in `tests/contract_v1.rs`, pinned the public Rust library API (`EngineKind`, `RunOptions`, `StopClass`, `StopReport`, `run_elf`) in `tests/lib_api.rs`, and documented Stage 2 in [`docs/CONTRACT_V1.md`](docs/CONTRACT_V1.md).
