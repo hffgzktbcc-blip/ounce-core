@@ -2,7 +2,7 @@
 
 # Ounce-Core checks how ARM64 programs behave
 
-A Rust ARM64 Linux user-mode emulator that runs a supported program on three CPU engines and compares the output with a named reference.
+A safe-Rust ARM64 Linux user-mode emulator and differential verifier: run static, PIE, and dynamic (`musl` and Ubuntu `glibc`) ELFs across an Interpreter, Block Cache (Tier-3), Cranelift JIT (Tier-4), and Native mode (`--cpu=native`), compare results against a named hardware reference, and automatically bisect differences with `diverge --root-cause`.
 
 [![CI](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml)
 [![Differential](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml)
@@ -31,7 +31,7 @@ It has caught real bugs that way. In one recorded case, Lua's `math.sin(1)` retu
 | Purpose | Run a binary compiled for one architecture ABI on a host with a different ABI, using CPU and syscall emulation ([QEMU README](https://gitlab.com/qemu-project/qemu/-/blob/master/README.rst)) | Run a supported ARM64 Linux ELF and compare results across three engines and a named reference ([evidence table](docs/DETAILS.md#where-each-headline-number-comes-from)) |
 | CPU engines | — | Interpreter, Tier-3 block cache, and Tier-4 Cranelift JIT |
 | Result comparison | Not specified in the QEMU README | Engines compared with each other and with a named reference. Agreement is a regression check, not independent proof: the engines share one decoder. |
-| Documented scope | Linux and BSD userspace interfaces ([QEMU README](https://gitlab.com/qemu-project/qemu/-/blob/master/README.rst)) | Supported musl Linux ARM64 ELFs, with the gaps in [LIMITS](docs/LIMITS.md) |
+| Documented scope | Linux and BSD userspace interfaces ([QEMU README](https://gitlab.com/qemu-project/qemu/-/blob/master/README.rst)) | Supported static, PIE, and dynamic (`musl` & verified Ubuntu 24.04 `glibc`) Linux ARM64 ELFs, with the gaps in [LIMITS](docs/LIMITS.md) |
 
 ## Quick start
 
@@ -75,10 +75,12 @@ The job fails if the engines disagree, a run does not finish, or Tier-4 falls ba
 
 ## What works today
 
-- **Runs:** static, PIE, and dynamically linked musl Linux ARM64 ELFs (`run-elf`, with `--root` for dynamic programs).
-- **Engines:** Interpreter, Tier-3 (a decoded-instruction block cache; the name is historical), and Tier-4 (Cranelift JIT, `--features native-jit`). `run-elf --cpu=native` (`--features nce`, AArch64 Linux and macOS `-static-pie`) runs on the host CPU with synchronous `SIGILL`/`SIGBUS`/guarded `SIGSEGV` delivery ([limits](docs/LIMITS.md#native-execution---cpunative)).
-- **Checked workloads:** real C libraries and VMs (Lua, SQLite, libpng, LZ4, and others) plus paper-check programs. Counts and references live in the [evidence table](docs/DETAILS.md#where-each-headline-number-comes-from). Caveats live in [LIMITS](docs/LIMITS.md).
-- **Not yet:** SVE, SME or MTE; true parallel threads; arbitrary Linux applications; automatic root-cause finding. No outside reproduction is recorded yet ([how to rerun a result](docs/REPRODUCE.md)).
+- **Runs:** static, PIE, and dynamically linked Linux ARM64 ELFs (`run-elf`, with `--root` for dynamic programs — `musl` programs such as Alpine `apk --version`, plus Ubuntu 24.04 `aarch64-linux-gnu` `glibc` `echo`, `cat`, `tr`, `wc`, `base64`, and `sha256sum`).
+- **Engines:** Interpreter, Tier-3 (a decoded-instruction block cache; the name is historical), and Tier-4 (Cranelift JIT, `--features native-jit`), all in 100% safe Rust in the core emulator. `run-elf --cpu=native` (`--features nce`, AArch64 Linux and macOS `-static-pie`) runs on the host CPU with synchronous `SIGILL`/`SIGBUS`/guarded `SIGSEGV` delivery ([limits](docs/LIMITS.md#native-execution---cpunative)).
+- **CPU extensions & fault model:** fixed 128-bit VL unpredicated and predicated SVE subsets (`P0–P15`, `LD1`/`ST1`, `FADD`–`FNMSB`), `FEAT_FlagM` (`CFINV`, `SETF8`, `SETF16`, `RMIF`), `FEAT_AES`/`SHA1`/`SHA2`/`SHA3`/`SHA512`/`SM3`/`SM4`, `FEAT_BF16`/`I8MM`/`FP16`/`FCMA`, and spec-accurate `SIGILL`/`SIGBUS` signal delivery.
+- **Root-cause bisection:** `diverge --root-cause` automatically binary-searches instruction traces to pinpoint the first diverging PC, instruction word, and register/memory delta.
+- **Checked workloads:** real C libraries and VMs (`Lua`, `SQLite`, `libpng`, `LZ4`, `xxHash`, `miniz`), `Arm optimized-routines`, Berkeley `SoftFloat-3` / `TestFloat-3e`, real `crates.io` test suites (`byteorder` 680/680, `memchr`, `regex-syntax`, `bytes`, `smallvec`, `miniz_oxide`), `ubuntu-24.04-arm` hardware fuzzing (1M random words + TestFloat), and scientific/paper checks (`AlphaFold2 FAPE`, `AlphaGenome`, `AlphaGo`, `MuZero`, `GraphCast`, `RDKit`, and more). Counts and references live in the [evidence table](docs/DETAILS.md#where-each-headline-number-comes-from); caveats live in [LIMITS](docs/LIMITS.md).
+- **Not yet:** full SVE (beyond the 128-bit VL auto-vectorisation subsets), SVE2, SME, or MTE; true parallel threads; `fork` / networking; arbitrary Linux applications. No outside reproduction is recorded yet ([how to rerun a result](docs/REPRODUCE.md)).
 
 What is in flight lives in [STATUS.md](STATUS.md), not here.
 
@@ -102,7 +104,7 @@ To rerun the verify suite on your fork: open the fork's **Actions** tab and enab
 
 Starter ideas, all against real files on current `main`:
 
-- Add a syscall: constants and the `LinuxState::dispatch` match in [`src/linux/syscalls.rs`](src/linux/syscalls.rs).
+- Add a syscall: constants and the `Process::dispatch` match in [`src/linux/syscalls.rs`](src/linux/syscalls.rs).
 - Add a Linux ELF program or verify target: [Add a Program](docs/ADD_A_PROGRAM.md), [`docs/verify/linux-elf/`](docs/verify/linux-elf/README.md) and [`docs/verify/differential.json`](docs/verify/differential.json).
 - Add or tidy a paper check under [`docs/verify/papers/`](docs/verify/papers/README.md).
 - Try a local lab session: `cargo run --release --locked -- lab` ([`src/lab.rs`](src/lab.rs), [`site/lab.html`](site/lab.html)).
@@ -114,7 +116,7 @@ Starter ideas, all against real files on current `main`:
 - [GitHub Action](docs/ACTION.md): check AArch64 Linux ELFs in CI
 - [Details](docs/DETAILS.md): evidence table, architecture, roadmap, commands
 - [Limits](docs/LIMITS.md): what results do and do not prove
-- [Real crates](docs/REAL_CRATES.md): memchr, regex-syntax, bytes, smallvec and miniz_oxide test suites under `run-elf`, compared with native
+- [Real crates](docs/REAL_CRATES.md): `byteorder` (680/680), `memchr`, `regex-syntax`, `bytes`, `smallvec` and `miniz_oxide` test suites under `run-elf`, compared with native
 - [Reproduce a result](docs/REPRODUCE.md) · [Add a program](docs/ADD_A_PROGRAM.md) · [Contributing](CONTRIBUTING.md) (outside pull requests are welcome; start with [good first issues](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22))
 - [Docs map](docs/README.md) · [Vision](docs/VISION.md) · [Research paper](https://hffgzktbcc-blip.github.io/ounce-core/research.html)
 
