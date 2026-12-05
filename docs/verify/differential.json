@@ -682,7 +682,7 @@
      "kfft_cases.c"
     ],
     "libs": "-lm",
-    "elf_reference": "qemu",
+    "elf_reference": "aarch64",
     "upstream": {
      "repo": "https://github.com/mborgerding/kissfft",
      "commit": "f3fd3a58f1b98972d0f06a1db775a984198cb788",
