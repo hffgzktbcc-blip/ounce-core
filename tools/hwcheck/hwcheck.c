@@ -1,4 +1,4 @@
-// hwcheck: replay a trace written by `OUNCE_TRACE=<file> ounce-core run-nro ...` on the host CPU and
+// hwcheck: replay a trace of register-only instructions written by the hardware-check test in src/trace.rs on the host CPU and
 // report where the host and the emulator disagree. AArch64 hosts only.
 //
 //   hwcheck <trace.bin> [--json out.json] [--max N]      check every record
