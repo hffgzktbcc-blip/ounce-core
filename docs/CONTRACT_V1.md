@@ -1,4 +1,4 @@
-# v1.0 contract: what callers can depend on (Stages 1 & 2 Frozen — Progressive Freeze)
+# v1.0 contract: what callers can depend on (Stages 1 & 2 Frozen; Stage 3 Prepared for 2026-12-07)
 
 > **Progressive Freeze (#481).** Rather than locking everything at once, v1.0 freezes in three stages.
 > **Stage 1 is FROZEN (owner decision 2026-12-04):** the 19-key `ounce.run.v1` JSON report schema (with the 7 dead
@@ -7,13 +7,13 @@
 > **Stage 2 is FROZEN (owner decision 2026-12-05):** core `run-elf` CLI flags (`--cpu`, `--deterministic`,
 > `--max-insns`, `--root`, `--stdin`, and all 3 `--report-json` spellings) and the cleaned-up public Rust library
 > API (`EngineKind`, `RunOptions` without `headless`, `StopClass` without dead Switch-era variants, `StopReport`,
-> `run_elf`). `ounce.trace.v1` remains unfrozen and **Stage 3** (`v1.0.0` tag) remains open.
+> `run_elf`). `ounce.trace.v1` remains unfrozen; **Stage 3** (`Cargo.toml` `1.0.0` + release notes) is prepared on `main` for tagging `v1.0.0` on **2026-12-07**.
 
 | Stage | Status | Scope |
 |---|---|---|
 | **Stage 1** | **FROZEN (2026-12-04)** | `ounce.run.v1` (19 keys including `insns_counted`, 7 dead Switch keys removed), additive-only rule, reachable `stop_kind` -> `exit_code` (`0`, `10`, `11`, `12`, `14`, `16`, `17`), open enums (`tier`, `stop_kind`), `--report-json` on `run-elf`, `diverge`/`trace-diff` `0`/`1`/`2` |
 | **Stage 2** | **FROZEN (2026-12-05)** | Core `run-elf` CLI flags (`--cpu`, `--deterministic`, `--max-insns`, `--root`, `--stdin`, and all 3 `--report-json` spellings) and public Rust library API (`src/lib.rs`: `EngineKind`, `RunOptions`, `StopClass`, `StopReport`, `run_elf`). `ounce.trace.v1` remains unfrozen pending a second active consumer. |
-| **Stage 3** | **OPEN (not yet tagged)** | `v1.0.0` release tag and `Cargo.toml` version bump |
+| **Stage 3** | **PREPARED (tag `v1.0.0` scheduled 2026-12-07)** | `Cargo.toml` bumped to `1.0.0` and release notes in `docs/releases/v1.0.0.md`; ready to tag `v1.0.0` |
 
 > **Switch homebrew removed (2026-11-29).** The `run` and `run-nro` commands, their flags (`--max-frames`, `--sdmc`,
 > `--present`, `--press`) and the NRO test programs were removed with the Switch runtime (#620). This draft now

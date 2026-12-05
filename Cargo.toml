@@ -1,6 +1,6 @@
 [package]
 name = "ounce-core"
-version = "0.13.1"
+version = "1.0.0"
 edition = "2024"
 # Default features support Rust 1.89+; --workspace / --features native-jit requires current stable Rust.
 rust-version = "1.89"
