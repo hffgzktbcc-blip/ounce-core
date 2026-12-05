@@ -1,7 +1,6 @@
 #![allow(dead_code)]
 
 use super::u64_map::U64Map;
-use byteorder::{ByteOrder, LittleEndian};
 
 pub const PAGE_SIZE: usize = 4096;
 pub const PAGE_MASK: u64 = !(PAGE_SIZE as u64 - 1);
@@ -635,60 +634,104 @@ impl Memory {
         Ok(())
     }
 
+    #[inline(always)]
+    fn has_arena(&self) -> bool {
+        #[cfg(feature = "nce")]
+        {
+            self.arena.is_some()
+        }
+        #[cfg(not(feature = "nce"))]
+        {
+            false
+        }
+    }
+
+    #[inline(always)]
+    fn read_in_page<const N: usize>(&self, addr: u64) -> Result<[u8; N], MemoryError> {
+        let page_offset = (addr as usize) & (PAGE_SIZE - 1);
+        if page_offset <= PAGE_SIZE - N && !self.has_arena() {
+            let page = self.pages.get(&(addr >> 12)).ok_or(MemoryError::Unmapped { addr })?;
+            if !page.perm.read {
+                return Err(MemoryError::PermissionDenied {
+                    addr,
+                    required: "READ",
+                    actual: page.perm,
+                });
+            }
+            let mut buf = [0u8; N];
+            buf.copy_from_slice(&page.data[page_offset..page_offset + N]);
+            return Ok(buf);
+        }
+        let mut buf = [0u8; N];
+        self.read_bytes(addr, &mut buf)?;
+        Ok(buf)
+    }
+
+    #[inline(always)]
+    fn write_in_page<const N: usize>(&mut self, addr: u64, data: [u8; N]) -> Result<(), MemoryError> {
+        let page_offset = (addr as usize) & (PAGE_SIZE - 1);
+        if page_offset <= PAGE_SIZE - N && !self.has_arena() {
+            let page = self
+                .pages
+                .get_mut(&(addr >> 12))
+                .ok_or(MemoryError::Unmapped { addr })?;
+            if !page.perm.write {
+                return Err(MemoryError::PermissionDenied {
+                    addr,
+                    required: "WRITE",
+                    actual: page.perm,
+                });
+            }
+            page.data[page_offset..page_offset + N].copy_from_slice(&data);
+            if page.holds_code {
+                self.code_write_gen += 1;
+                page.code_write_gen = self.code_write_gen;
+            }
+            return Ok(());
+        }
+        self.write_bytes(addr, &data)
+    }
+
     // Scalar reads (Little Endian)
     #[inline]
     pub fn read_u8(&self, addr: u64) -> Result<u8, MemoryError> {
-        let mut buf = [0u8; 1];
-        self.read_bytes(addr, &mut buf)?;
-        Ok(buf[0])
+        Ok(self.read_in_page::<1>(addr)?[0])
     }
 
     #[inline]
     pub fn read_u16(&self, addr: u64) -> Result<u16, MemoryError> {
-        let mut buf = [0u8; 2];
-        self.read_bytes(addr, &mut buf)?;
-        Ok(LittleEndian::read_u16(&buf))
+        Ok(u16::from_le_bytes(self.read_in_page::<2>(addr)?))
     }
 
     #[inline]
     pub fn read_u32(&self, addr: u64) -> Result<u32, MemoryError> {
-        let mut buf = [0u8; 4];
-        self.read_bytes(addr, &mut buf)?;
-        Ok(LittleEndian::read_u32(&buf))
+        Ok(u32::from_le_bytes(self.read_in_page::<4>(addr)?))
     }
 
     #[inline]
     pub fn read_u64(&self, addr: u64) -> Result<u64, MemoryError> {
-        let mut buf = [0u8; 8];
-        self.read_bytes(addr, &mut buf)?;
-        Ok(LittleEndian::read_u64(&buf))
+        Ok(u64::from_le_bytes(self.read_in_page::<8>(addr)?))
     }
 
     // Scalar writes (Little Endian)
     #[inline]
     pub fn write_u8(&mut self, addr: u64, val: u8) -> Result<(), MemoryError> {
-        self.write_bytes(addr, &[val])
+        self.write_in_page::<1>(addr, [val])
     }
 
     #[inline]
     pub fn write_u16(&mut self, addr: u64, val: u16) -> Result<(), MemoryError> {
-        let mut buf = [0u8; 2];
-        LittleEndian::write_u16(&mut buf, val);
-        self.write_bytes(addr, &buf)
+        self.write_in_page::<2>(addr, val.to_le_bytes())
     }
 
     #[inline]
     pub fn write_u32(&mut self, addr: u64, val: u32) -> Result<(), MemoryError> {
-        let mut buf = [0u8; 4];
-        LittleEndian::write_u32(&mut buf, val);
-        self.write_bytes(addr, &buf)
+        self.write_in_page::<4>(addr, val.to_le_bytes())
     }
 
     #[inline]
     pub fn write_u64(&mut self, addr: u64, val: u64) -> Result<(), MemoryError> {
-        let mut buf = [0u8; 8];
-        LittleEndian::write_u64(&mut buf, val);
-        self.write_bytes(addr, &buf)
+        self.write_in_page::<8>(addr, val.to_le_bytes())
     }
 }
 
