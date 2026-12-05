@@ -173,6 +173,12 @@ def uses_qemu_reference(harness, machine):
     return policy == 'qemu' or (policy == 'aarch64' and machine.lower() not in ('arm64', 'aarch64'))
 
 
+def qemu_command(qemu, harness, elf):
+    """The qemu-user command line for a harness: --qemu, then the harness's own `qemu_args` (for example
+    `-cpu max,sve128=on`, because qemu's default SVE vector length is 512 bits), then the ELF."""
+    return shlex.split(qemu) + shlex.split(harness.get('qemu_args', '')) + [str(elf)]
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -295,7 +301,7 @@ def run_single_opt(a, h, compilers, ounce, work, opt, upstream_root=None):
             expected = reference.stdout
             qemu_reference = uses_qemu_reference(h, platform.machine())
         if a.qemu and not h.get('root'):
-            q = step('qemu', shlex.split(a.qemu) + [str(work / elf)])
+            q = step('qemu', qemu_command(a.qemu, h, work / elf))
             report['checks']['qemu-vs-host'] = 'identical' if q.returncode == 0 and q.stdout == reference.stdout else 'different'
             if qemu_reference:
                 if q.returncode:

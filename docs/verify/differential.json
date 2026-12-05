@@ -1142,6 +1142,7 @@
    "dir": "sve-kat",
    "files": [],
    "host_main": "sve_kat.c",
+   "qemu_args": "-cpu max,sve128=on",
    "linux_elf_only": true,
    "provenance": "original: written for ounce-core, MIT, no third-party source"
   }
