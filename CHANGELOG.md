@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Tested: expanded `ubuntu-24.04-arm` CI coverage (`ubuntu_glibc_dynamic_cli_tools_run_under_root`) to run `/usr/bin/git --version` (plus `/usr/bin/file`, `/usr/bin/jq`, and `/usr/bin/sqlite3` when installed on the runner) under `--root=/` across `Interpreter`, `Tier3`, and `Tier4`.
+
 - Added: PR 5 for [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648) — fixed 128-bit VL SVE FP horizontal reductions (`FADDV`, `FMAXNMV`, `FMINNMV`, `FMAXV`, `FMINV` via `softfp`), `CNTP`, `COMPACT` (`.S`/`.D`), and `BRKA`/`BRKB`/`BRKAS`/`BRKBS` on the interpreter, Tier-3, and Tier-4 (via Tier-3 fallback). `AT_HWCAP` does not advertise SVE yet.
 
 - Added: PR 4 for [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648) — fixed 128-bit VL SVE predicate save/restore (`LDR`/`STR Pt`), immediate `DUP`/`CPY`, predicated integer `ABS`/`NEG`/`SMAX`/`UMAX`/`SMIN`/`UMIN`, predicated FP `FABS`/`FNEG`/`FSQRT`/`FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and horizontal `SMAXV`/`UMAXV`/`SMINV`/`UMINV` on the interpreter, Tier-3, and Tier-4 (via Tier-3 fallback). `AT_HWCAP` does not advertise SVE yet.
