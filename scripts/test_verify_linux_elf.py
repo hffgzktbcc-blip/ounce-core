@@ -18,6 +18,7 @@ from verify_linux_elf import (
     normalize_host_build_flags,
     opt_flags,
     parse_opt_matrix,
+    qemu_command,
     uses_qemu_reference,
 )
 
@@ -31,6 +32,11 @@ class ExecutionVerdictTests(unittest.TestCase):
             self.assertTrue(uses_qemu_reference(h, machine))
         self.assertTrue(uses_qemu_reference({'elf_reference': 'qemu'}, 'arm64'))
         self.assertFalse(uses_qemu_reference({}, 'x86_64'))
+
+    def test_qemu_command_adds_the_harness_qemu_args(self):
+        self.assertEqual(qemu_command('qemu-aarch64', {}, 'x.elf'), ['qemu-aarch64', 'x.elf'])
+        h = {'qemu_args': '-cpu max,sve128=on'}
+        self.assertEqual(qemu_command('qemu-aarch64', h, 'x.elf'), ['qemu-aarch64', '-cpu', 'max,sve128=on', 'x.elf'])
 
     def test_matching_output_with_guest_failure_is_not_a_pass(self):
         self.assertEqual(execution_verdict(b'fails=0\n', b'fails=0\n', 71,
