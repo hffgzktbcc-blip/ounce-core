@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Verify: added `bitflags` `2.9.0` (`48/48` tests) and `cfg-if` `1.0.5` (`2/2` lib + `1/1` `xcrate` tests) to `scripts/verify/crates.sh` and [`docs/REAL_CRATES.md`](docs/REAL_CRATES.md), matching native `arm64` with `0` differences ([#642](https://github.com/hffgzktbcc-blip/ounce-core/issues/642)).
+
 - Added: `fadvise64` (`223`) in the Linux syscall layer (`0` on valid non-pipe fds, `-ESPIPE` on pipes, `-EBADF`/`-EINVAL` validation) and `ubuntu-24.04-arm` CI coverage running Ubuntu 24.04 dynamically linked `/bin/cat`, `tr`, `wc`, `base64`, and `sha256sum` under `--root=/` across all three emulated engines.
 
 - Verify: added `byteorder` `1.5.0` (`680/680` tests passing on Tier-4 vs native `arm64`, `0` differences) to `scripts/verify/crates.sh` and [`docs/REAL_CRATES.md`](docs/REAL_CRATES.md) ([#662](https://github.com/hffgzktbcc-blip/ounce-core/issues/662)).
