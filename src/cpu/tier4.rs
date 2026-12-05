@@ -1159,7 +1159,7 @@ impl Lowerer {
                 rn,
                 rm,
                 op,
-                esize: _,
+                esize,
                 q,
             } => match op {
                 SimdOp3::And | SimdOp3::Orr | SimdOp3::Eor | SimdOp3::Bic | SimdOp3::Orn => {
@@ -1216,7 +1216,62 @@ impl Lowerer {
                                 },
                             )
                         }
-                        _ => return Err(()),
+                        _ => unreachable!(),
+                    };
+                    self.b.set(Reg::VLo(rd), lo);
+                    self.b.set(Reg::VHi(rd), hi);
+                }
+                SimdOp3::Bsl | SimdOp3::Bit | SimdOp3::Bif => {
+                    let d_lo = self.b.get(Reg::VLo(rd));
+                    let n_lo = self.b.get(Reg::VLo(rn));
+                    let m_lo = self.b.get(Reg::VLo(rm));
+                    let lo = self.lower_simd_bitselect_half(op, d_lo, n_lo, m_lo);
+                    let hi = if q {
+                        let d_hi = self.b.get(Reg::VHi(rd));
+                        let n_hi = self.b.get(Reg::VHi(rn));
+                        let m_hi = self.b.get(Reg::VHi(rm));
+                        self.lower_simd_bitselect_half(op, d_hi, n_hi, m_hi)
+                    } else {
+                        self.k(0)
+                    };
+                    self.b.set(Reg::VLo(rd), lo);
+                    self.b.set(Reg::VHi(rd), hi);
+                }
+                SimdOp3::Add | SimdOp3::Sub if esize == 64 => {
+                    let bin = if matches!(op, SimdOp3::Add) {
+                        BinOp::Add
+                    } else {
+                        BinOp::Sub
+                    };
+                    let n_lo = self.b.get(Reg::VLo(rn));
+                    let m_lo = self.b.get(Reg::VLo(rm));
+                    let lo = self.b.bin(bin, Width::W64, n_lo, m_lo);
+                    let hi = if q {
+                        let n_hi = self.b.get(Reg::VHi(rn));
+                        let m_hi = self.b.get(Reg::VHi(rm));
+                        self.b.bin(bin, Width::W64, n_hi, m_hi)
+                    } else {
+                        self.k(0)
+                    };
+                    self.b.set(Reg::VLo(rd), lo);
+                    self.b.set(Reg::VHi(rd), hi);
+                }
+                SimdOp3::Add | SimdOp3::Sub | SimdOp3::Mul if esize == 32 => {
+                    let bin = match op {
+                        SimdOp3::Add => BinOp::Add,
+                        SimdOp3::Sub => BinOp::Sub,
+                        SimdOp3::Mul => BinOp::Mul,
+                        _ => unreachable!(),
+                    };
+                    let n_lo = self.b.get(Reg::VLo(rn));
+                    let m_lo = self.b.get(Reg::VLo(rm));
+                    let lo = self.lower_simd_2x32_half(bin, n_lo, m_lo);
+                    let hi = if q {
+                        let n_hi = self.b.get(Reg::VHi(rn));
+                        let m_hi = self.b.get(Reg::VHi(rm));
+                        self.lower_simd_2x32_half(bin, n_hi, m_hi)
+                    } else {
+                        self.k(0)
                     };
                     self.b.set(Reg::VLo(rd), lo);
                     self.b.set(Reg::VHi(rd), hi);
@@ -1253,6 +1308,28 @@ impl Lowerer {
             _ => return Err(()),
         }
         Ok(None)
+    }
+
+    fn lower_simd_bitselect_half(&mut self, op: SimdOp3, d: Value, n: Value, m: Value) -> Value {
+        let (base, alt, mask) = match op {
+            SimdOp3::Bsl => (m, n, d),
+            SimdOp3::Bit => (d, n, m),
+            SimdOp3::Bif => (n, d, m),
+            _ => unreachable!(),
+        };
+        let diff = self.b.bin(BinOp::Xor, Width::W64, base, alt);
+        let masked = self.b.bin(BinOp::And, Width::W64, diff, mask);
+        self.b.bin(BinOp::Xor, Width::W64, base, masked)
+    }
+
+    fn lower_simd_2x32_half(&mut self, bin: BinOp, n_half: Value, m_half: Value) -> Value {
+        let lo_raw = self.b.bin(bin, Width::W32, n_half, m_half);
+        let lo = self.b.bin_imm(BinOp::And, Width::W64, lo_raw, 0xffff_ffff);
+        let n_hi = self.b.bin_imm(BinOp::Lshr, Width::W64, n_half, 32);
+        let m_hi = self.b.bin_imm(BinOp::Lshr, Width::W64, m_half, 32);
+        let hi_raw = self.b.bin(bin, Width::W32, n_hi, m_hi);
+        let hi = self.b.bin_imm(BinOp::Shl, Width::W64, hi_raw, 32);
+        self.b.bin(BinOp::Or, Width::W64, lo, hi)
     }
 
     fn two_way(&mut self, cond: Value, pc: u64, offset: i64, insns: u32) -> Terminator {
@@ -3215,5 +3292,37 @@ mod tests {
             assert_eq!(out, reference, "d0={d0} d1={d1} d2={d2}");
             assert_eq!(e.fallback_insns, 0, "expected 0 fallback insns");
         }
+    }
+
+    #[test]
+    fn simd_three_same_bitselect_and_arith_match_interpreter() {
+        let words = [
+            0x6e61_1c03u32, // bsl v3.16b, v0.16b, v1.16b
+            0x6ea1_1c04,    // bit v4.16b, v0.16b, v1.16b
+            0x6ee1_1c05,    // bif v5.16b, v0.16b, v1.16b
+            0x4ee1_8406,    // add v6.2d, v0.2d, v1.2d
+            0x4ea1_8407,    // add v7.4s, v0.4s, v1.4s
+            0x0ea1_8408,    // add v8.2s, v0.2s, v1.2s
+            0x6ee1_8409,    // sub v9.2d, v0.2d, v1.2d
+            0x6ea1_840a,    // sub v10.4s, v0.4s, v1.4s
+            0x4ea1_9c0b,    // mul v11.4s, v0.4s, v1.4s
+            0x0ea1_9c0c,    // mul v12.2s, v0.2s, v1.2s
+            0xd400_0001,    // svc #0
+        ];
+        let (mut cpu, mmu) = setup(&words);
+        cpu.regs.v[0] = 0xffff_ffff_8000_0001_1234_5678_9abc_def0u128;
+        cpu.regs.v[1] = 0x0000_0002_7fff_ffff_fedc_ba98_7654_3210u128;
+        cpu.regs.v[3] = 0x0f0f_f0f0_00ff_ff00_5555_aaaa_3333_ccccu128;
+        cpu.regs.v[4] = 0xaaaa_bbbb_cccc_dddd_1111_2222_3333_4444u128;
+        cpu.regs.v[5] = 0xdead_beef_cafe_babe_0123_4567_89ab_cdefu128;
+        for r in 6..=12 {
+            cpu.regs.v[r] = u128::MAX;
+        }
+        let (c, m) = clone(&cpu, &mmu);
+        let reference = run_interp(c, m, 100);
+        let mut e = Tier4JitEngine::with_threshold(1);
+        let out = run_engine(|c, m, n| e.run_slice(c, m, n), cpu, mmu, 100);
+        assert_eq!(out, reference);
+        assert_eq!(e.fallback_insns, 0, "expected 0 fallback insns");
     }
 }
