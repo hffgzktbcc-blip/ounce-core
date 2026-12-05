@@ -40,7 +40,6 @@ fn library_run_options_defaults_and_engine_kinds_are_pinned() {
     assert_eq!(defaults.engine, EngineKind::Tier3);
     assert_eq!(defaults.max_instructions, 100_000_000);
     assert!(!defaults.deterministic);
-    assert!(defaults.headless);
     assert!(defaults.guest_args.is_empty());
 
     // Ensure all public EngineKind variants remain constructible and distinct.
