@@ -1110,6 +1110,32 @@
    "cflags": "-ffp-contract=off",
    "linux_elf_only": true,
    "provenance": "original: written for ounce-core, MIT, no third-party source (Google DeepMind AlphaGenome Atlas AVI oracle values cited)"
+  },
+  {
+   "name": "miniz",
+   "dir": "miniz-harness",
+   "files": [
+    "cases.c",
+    "miniz_export.h"
+   ],
+   "host_main": "host/host_main.c",
+   "nx_main": "main_nx.c",
+   "cflags": "-DMINIZ_NO_STDIO -DMINIZ_NO_TIME",
+   "upstream": {
+    "repo": "https://github.com/richgel999/miniz",
+    "commit": "347653fb1b4dec254f71cebe3b6ca40fdaeab458",
+    "copy": {
+     "miniz.c": "miniz.c",
+     "miniz.h": "miniz.h",
+     "miniz_common.h": "miniz_common.h",
+     "miniz_tdef.c": "miniz_tdef.c",
+     "miniz_tdef.h": "miniz_tdef.h",
+     "miniz_tinfl.c": "miniz_tinfl.c",
+     "miniz_tinfl.h": "miniz_tinfl.h",
+     "miniz_zip.c": "miniz_zip.c",
+     "miniz_zip.h": "miniz_zip.h"
+    }
+   }
   }
  ]
 }
