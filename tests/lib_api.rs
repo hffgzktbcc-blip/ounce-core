@@ -33,3 +33,65 @@ fn library_run_elf_runs_static_pie() {
         assert_eq!(report.guest_exit_status, Some(0), "{engine:?}: {report:?}");
     }
 }
+
+#[test]
+fn library_run_options_defaults_and_engine_kinds_are_pinned() {
+    let defaults = RunOptions::default();
+    assert_eq!(defaults.engine, EngineKind::Tier3);
+    assert_eq!(defaults.max_instructions, 100_000_000);
+    assert!(!defaults.deterministic);
+    assert!(defaults.headless);
+    assert!(defaults.guest_args.is_empty());
+
+    // Ensure all public EngineKind variants remain constructible and distinct.
+    let kinds = [
+        EngineKind::Interpreter,
+        EngineKind::Tier3,
+        EngineKind::Tier4,
+        EngineKind::Native,
+    ];
+    for i in 0..kinds.len() {
+        for j in (i + 1)..kinds.len() {
+            assert_ne!(kinds[i], kinds[j]);
+        }
+    }
+}
+
+#[test]
+fn library_run_elf_stop_classes_and_json_keys_match_contract_v1() {
+    let baseline: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture("tests/contract/run-v1-keys.json")).unwrap()).unwrap();
+    let expected_keys: std::collections::BTreeSet<String> =
+        baseline["keys"].as_object().unwrap().keys().cloned().collect();
+
+    // 1. UnhandledSvc (badsyscall.elf -> syscall 280, exit_code 14)
+    let bad_svc = std::fs::read(fixture("tests/linux-elf/bin/badsyscall.elf")).unwrap();
+    let r_svc = run_elf(&bad_svc, &RunOptions::default());
+    assert_eq!(r_svc.stop_class(), StopClass::UnhandledSvc);
+    assert_eq!(r_svc.exit_code, 14);
+    assert_eq!(r_svc.svc_id, Some(280));
+    let j_svc = r_svc.to_json();
+    let keys_svc: std::collections::BTreeSet<String> = j_svc.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys_svc, expected_keys);
+
+    // 2. LoaderError (non-ELF bytes -> exit_code 17, message populated)
+    let r_load = run_elf(b"not an elf", &RunOptions::default());
+    assert_eq!(r_load.stop_class(), StopClass::LoaderError);
+    assert_eq!(r_load.exit_code, 17);
+    assert!(r_load.message.is_some());
+    let j_load = r_load.to_json();
+    let keys_load: std::collections::BTreeSet<String> = j_load.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys_load, expected_keys);
+
+    // 3. BudgetExhausted (max_instructions: 1 on exitcode.elf -> exit_code 16)
+    let exit_elf = std::fs::read(fixture("tests/linux-elf/bin/exitcode.elf")).unwrap();
+    let r_budget = run_elf(
+        &exit_elf,
+        &RunOptions {
+            max_instructions: 1,
+            ..RunOptions::default()
+        },
+    );
+    assert_eq!(r_budget.stop_class(), StopClass::BudgetExhausted);
+    assert_eq!(r_budget.exit_code, 16);
+}
