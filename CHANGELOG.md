@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- SVE (#648) PR 6: added fixed 128-bit VL SVE permutes — vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2` (`.B`/`.H`/`.S`/`.D`), destructive `EXT`, one-register `TBL`, and `REV` (vector and predicate) — on the interpreter, Tier-3, and Tier-4 (via Tier-3 fallback). The two-register `TBL`, `TBX`, SVE2 constructive `EXT`, and the `.Q` forms stay unimplemented. `AT_HWCAP` does not advertise SVE yet. Results are checked against spec-derived expected values; the permutes were also compared with an `ubuntu-24.04-arm` runner at a 128-bit vector length by the new `sve-kat` harness (`differential.yml` `target=sve-kat`, run 47533095411): the interpreter, Tier-3, Tier-4 and `qemu-aarch64 -cpu max,sve128=on` each printed exactly the native build's output over 187,712 cases (all six `ZIP`/`UZP`/`TRN` forms on vectors and predicates, `EXT` with all 256 immediates, `TBL` with out-of-range indices, `REV`). Other SVE instructions have no hardware comparison. A new optional `qemu_args` field in `differential.json` passes extra arguments to the `qemu-user` leg (qemu's default SVE vector length is 512 bits). See [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648).
+
 ## v1.0.0 (2026-12-07)
 
 - Tested: expanded `ubuntu-24.04-arm` CI coverage (`ubuntu_glibc_dynamic_cli_tools_run_under_root`) to run `/usr/bin/git --version` (plus `/usr/bin/file`, `/usr/bin/jq`, and `/usr/bin/sqlite3` when installed on the runner) under `--root=/` across `Interpreter`, `Tier3`, and `Tier4`.

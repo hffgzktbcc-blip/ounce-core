@@ -1,7 +1,7 @@
 //! SVE auto-vectorisation subset (fixed 128-bit VL = 16 bytes, `Z0..Z31` aliasing `V0..V31`,
 //! `P0..P15` with 16 predicate bits).
 //!
-//! Implements the PR 1–5 SVE instructions from #648:
+//! Implements the PR 1–6 SVE instructions from #648:
 //! - `RDVL`, `CNTB`/`CNTH`/`CNTW`/`CNTD`, `CNTP`, `INCB`/`INCH`/`INCW`/`INCD`, `DECB`/`DECH`/`DECW`/`DECD`, `ADDVL`, `ADDPL`
 //! - `PTRUE`/`PTRUES`, `PFALSE`, `PTEST`, `BRKA`/`BRKB`/`BRKAS`/`BRKBS`, `AND`/`BIC`/`EOR`/`ORR`/`NAND`/`NOR`/`ORN` (`S`) on predicates, `WHILELT`/`WHILELO`/`WHILELE`/`WHILELS`
 //! - `INDEX`, `SEL`, `COMPACT`, `MOVPRFX` (unpredicated and `/M`/`/Z`), `DUP` element/GPR/imm, `CPY` (`Pg/{M,Z}`, imm)
@@ -10,6 +10,7 @@
 //! - `CMP{EQ,NE,GT,GE,HI,HS}` (vector-vector and vector-imm), `FCM{EQ,NE,GT,GE}`
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - `UADDV` / `SADDV`, `SMAXV` / `UMAXV` / `SMINV` / `UMINV`, `FADDV` / `FMAXNMV` / `FMINNMV` / `FMAXV` / `FMINV`
+//! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, and `REV` (vector and predicate)
 
 use crate::mmu::Memory;
 
@@ -107,6 +108,17 @@ pub enum FpCmpOp {
     Ne,
     Ge,
     Gt,
+}
+
+/// Unpredicated interleave/de-interleave/transpose permute kind (`ZIP`, `UZP`, `TRN`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermKind {
+    Zip1,
+    Zip2,
+    Uzp1,
+    Uzp2,
+    Trn1,
+    Trn2,
 }
 
 /// Decoded SVE instruction in the PR 1 + PR 2 + PR 3 auto-vectorisation subset.
@@ -436,6 +448,41 @@ pub enum SveOp {
         before: bool,
         merging: bool,
         set_flags: bool,
+    },
+    Perm {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        kind: PermKind,
+    },
+    PermPred {
+        pd: u8,
+        pn: u8,
+        pm: u8,
+        esize: u8,
+        kind: PermKind,
+    },
+    Ext {
+        zdn: u8,
+        zm: u8,
+        imm: u8,
+    },
+    Tbl {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+    },
+    Rev {
+        zd: u8,
+        zn: u8,
+        esize: u8,
+    },
+    RevPred {
+        pd: u8,
+        pn: u8,
+        esize: u8,
     },
 }
 
@@ -1038,7 +1085,122 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             kind,
         });
     }
+    // Permutes (unpredicated). Placed last so no earlier check can be shadowed by these masks.
+    let esize = ((raw >> 22) & 3) as u8;
+    if (raw & 0xFF20_E000) == 0x0520_6000
+        && let Some(kind) = perm_kind((raw >> 10) & 7)
+    {
+        return Some(SveOp::Perm {
+            zd: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+            esize,
+            kind,
+        });
+    }
+    if (raw & 0xFF30_E210) == 0x0520_4000
+        && let Some(kind) = perm_kind((raw >> 10) & 7)
+    {
+        return Some(SveOp::PermPred {
+            pd: (raw & 15) as u8,
+            pn: ((raw >> 5) & 15) as u8,
+            pm: ((raw >> 16) & 15) as u8,
+            esize,
+            kind,
+        });
+    }
+    if (raw & 0xFFE0_E000) == 0x0520_0000 {
+        return Some(SveOp::Ext {
+            zdn: (raw & 31) as u8,
+            zm: ((raw >> 5) & 31) as u8,
+            imm: ((((raw >> 16) & 31) << 3) | ((raw >> 10) & 7)) as u8,
+        });
+    }
+    if (raw & 0xFF20_FC00) == 0x0520_3000 {
+        return Some(SveOp::Tbl {
+            zd: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+            esize,
+        });
+    }
+    if (raw & 0xFF3F_FC00) == 0x0538_3800 {
+        return Some(SveOp::Rev {
+            zd: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            esize,
+        });
+    }
+    if (raw & 0xFF3F_FE10) == 0x0534_4000 {
+        return Some(SveOp::RevPred {
+            pd: (raw & 15) as u8,
+            pn: ((raw >> 5) & 15) as u8,
+            esize,
+        });
+    }
     None
+}
+
+/// Map the 3-bit `opc` field of the ZIP/UZP/TRN encodings; values 6 and 7 are not implemented.
+fn perm_kind(opc: u32) -> Option<PermKind> {
+    match opc {
+        0 => Some(PermKind::Zip1),
+        1 => Some(PermKind::Zip2),
+        2 => Some(PermKind::Uzp1),
+        3 => Some(PermKind::Uzp2),
+        4 => Some(PermKind::Trn1),
+        5 => Some(PermKind::Trn2),
+        _ => None,
+    }
+}
+
+/// Split `val` into little-endian `elem_bits`-wide chunks (at most 16 are kept).
+fn split_chunks(val: u128, elem_bits: u32) -> [u64; 16] {
+    let mask = lane_mask(elem_bits);
+    let mut out = [0u64; 16];
+    for (i, slot) in out.iter_mut().enumerate().take((128 / elem_bits) as usize) {
+        *slot = ((val >> (i as u32 * elem_bits)) as u64) & mask;
+    }
+    out
+}
+
+fn join_chunks(chunks: &[u64; 16], elem_bits: u32) -> u128 {
+    let mut out = 0u128;
+    for (i, &c) in chunks.iter().enumerate().take((128 / elem_bits) as usize) {
+        out |= u128::from(c & lane_mask(elem_bits)) << (i as u32 * elem_bits);
+    }
+    out
+}
+
+/// Arm `ZIP`/`UZP`/`TRN` element permutation over `lanes` chunks (`lanes` is even).
+fn permute_chunks(kind: PermKind, n: &[u64; 16], m: &[u64; 16], lanes: usize) -> [u64; 16] {
+    let mut out = [0u64; 16];
+    let half = lanes / 2;
+    match kind {
+        PermKind::Zip1 | PermKind::Zip2 => {
+            let base = if kind == PermKind::Zip2 { half } else { 0 };
+            for p in 0..half {
+                out[2 * p] = n[base + p];
+                out[2 * p + 1] = m[base + p];
+            }
+        }
+        PermKind::Uzp1 | PermKind::Uzp2 => {
+            let part = usize::from(kind == PermKind::Uzp2);
+            for (e, slot) in out.iter_mut().enumerate().take(lanes) {
+                // Source is Zm:Zn with Zn in the low half.
+                let idx = 2 * e + part;
+                *slot = if idx < lanes { n[idx] } else { m[idx - lanes] };
+            }
+        }
+        PermKind::Trn1 | PermKind::Trn2 => {
+            let part = usize::from(kind == PermKind::Trn2);
+            for p in 0..half {
+                out[2 * p] = n[2 * p + part];
+                out[2 * p + 1] = m[2 * p + part];
+            }
+        }
+    }
+    out
 }
 
 /// Arm `DecodePredCount` for a 128-bit vector length (`elements` in `{16, 8, 4, 2}`).
@@ -2187,6 +2349,80 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             if set_flags {
                 pred_test_all_mask(cpu, res, 0);
             }
+        }
+        SveOp::Perm {
+            zd,
+            zn,
+            zm,
+            esize,
+            kind,
+        } => {
+            let bits = 8u32 << esize;
+            let n = split_chunks(cpu.regs.read_q(zn), bits);
+            let m = split_chunks(cpu.regs.read_q(zm), bits);
+            let out = permute_chunks(kind, &n, &m, (128 / bits) as usize);
+            cpu.regs.write_q(zd, join_chunks(&out, bits));
+        }
+        SveOp::PermPred {
+            pd,
+            pn,
+            pm,
+            esize,
+            kind,
+        } => {
+            // Predicates hold one bit per vector byte; each element owns a `1 << esize`-bit chunk.
+            let bits = 1u32 << esize;
+            let n = split_chunks(u128::from(cpu.regs.p[pn as usize]), bits);
+            let m = split_chunks(u128::from(cpu.regs.p[pm as usize]), bits);
+            let out = permute_chunks(kind, &n, &m, (16 / bits) as usize);
+            cpu.regs.p[pd as usize] = join_chunks(&out, bits) as u16;
+        }
+        SveOp::Ext { zdn, zm, imm } => {
+            // Bytes [pos, pos + 16) of Zm:Zdn (Zdn is the low half); imm8 >= 16 behaves as 0.
+            let pos = if u64::from(imm) < VL_BYTES { u32::from(imm) } else { 0 };
+            let lo = cpu.regs.read_q(zdn);
+            let hi = cpu.regs.read_q(zm);
+            let out = if pos == 0 {
+                lo
+            } else {
+                (lo >> (pos * 8)) | (hi << (128 - pos * 8))
+            };
+            cpu.regs.write_q(zdn, out);
+        }
+        SveOp::Tbl { zd, zn, zm, esize } => {
+            let bits = 8u32 << esize;
+            let lanes = (128 / bits) as usize;
+            let table = split_chunks(cpu.regs.read_q(zn), bits);
+            let idx = split_chunks(cpu.regs.read_q(zm), bits);
+            let mut out = [0u64; 16];
+            for e in 0..lanes {
+                out[e] = if idx[e] < lanes as u64 {
+                    table[idx[e] as usize]
+                } else {
+                    0
+                };
+            }
+            cpu.regs.write_q(zd, join_chunks(&out, bits));
+        }
+        SveOp::Rev { zd, zn, esize } => {
+            let bits = 8u32 << esize;
+            let lanes = (128 / bits) as usize;
+            let src = split_chunks(cpu.regs.read_q(zn), bits);
+            let mut out = [0u64; 16];
+            for e in 0..lanes {
+                out[e] = src[lanes - 1 - e];
+            }
+            cpu.regs.write_q(zd, join_chunks(&out, bits));
+        }
+        SveOp::RevPred { pd, pn, esize } => {
+            let bits = 1u32 << esize;
+            let lanes = (16 / bits) as usize;
+            let src = split_chunks(u128::from(cpu.regs.p[pn as usize]), bits);
+            let mut out = [0u64; 16];
+            for e in 0..lanes {
+                out[e] = src[lanes - 1 - e];
+            }
+            cpu.regs.p[pd as usize] = join_chunks(&out, bits) as u16;
         }
     }
     Ok(())
