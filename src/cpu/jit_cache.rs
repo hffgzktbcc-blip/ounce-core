@@ -77,11 +77,7 @@ impl JitBlockCache {
     /// Fast-path fetch for `Interpreter::step_inner`: skips `mmu.read_u32(pc)` on L1 hits
     /// whenever `mmu.code_write_gen()` has not changed since the last fill.
     #[inline]
-    pub fn fetch_or_compile_pc(
-        &mut self,
-        pc: u64,
-        mmu: &mut Memory,
-    ) -> Result<Instruction, crate::mmu::MemoryError> {
+    pub fn fetch_or_compile_pc(&mut self, pc: u64, mmu: &mut Memory) -> Result<Instruction, crate::mmu::MemoryError> {
         let code_gen = mmu.code_write_gen();
         let idx = Self::l1_index(pc);
         if code_gen == self.last_code_gen {
