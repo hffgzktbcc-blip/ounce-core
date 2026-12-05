@@ -3438,6 +3438,29 @@ impl Cpu {
                 Ok(StepResult::Continue)
             }
 
+            Instruction::Xaflag => {
+                let z_in = self.regs.pstate.z;
+                let c_in = self.regs.pstate.c;
+                self.regs.pstate.n = !c_in && !z_in;
+                self.regs.pstate.z = z_in && c_in;
+                self.regs.pstate.c = c_in || z_in;
+                self.regs.pstate.v = !c_in && z_in;
+                self.regs.advance_pc();
+                Ok(StepResult::Continue)
+            }
+
+            Instruction::Axflag => {
+                let z_in = self.regs.pstate.z;
+                let c_in = self.regs.pstate.c;
+                let v_in = self.regs.pstate.v;
+                self.regs.pstate.n = false;
+                self.regs.pstate.z = z_in || v_in;
+                self.regs.pstate.c = c_in && !v_in;
+                self.regs.pstate.v = false;
+                self.regs.advance_pc();
+                Ok(StepResult::Continue)
+            }
+
             Instruction::Setf { rn, is_16 } => {
                 let val = self.regs.read_w(rn);
                 let msb = if is_16 { 15 } else { 7 };
@@ -5791,9 +5814,9 @@ mod fuzz_scalar_nan {
 }
 
 /// ID_AA64ISAR0_EL1 as Linux shows it at EL0: AES+PMULL (2), SHA1 (1), SHA2+SHA512 (2), CRC32 (1),
-/// LSE atomics (2), RDM (1), SHA3 (1), SM3 (1), SM4 (1). Matches `AT_HWCAP`.
+/// LSE atomics (2), RDM (1), SHA3 (1), SM3 (1), SM4 (1), TS/FlagM2 (2). Matches `AT_HWCAP`/`AT_HWCAP2`.
 pub const LINUX_ID_AA64ISAR0: u64 =
-    2 << 4 | 1 << 8 | 2 << 12 | 1 << 16 | 2 << 20 | 1 << 28 | 1 << 32 | 1 << 36 | 1 << 40;
+    2 << 4 | 1 << 8 | 2 << 12 | 1 << 16 | 2 << 20 | 1 << 28 | 1 << 32 | 1 << 36 | 1 << 40 | 2 << 52;
 /// ID_AA64ISAR1_EL1: FCMA (1), BF16 (1), I8MM (1). Matches `AT_HWCAP`/`AT_HWCAP2`.
 pub const LINUX_ID_AA64ISAR1: u64 = 1 << 16 | 1 << 44 | 1 << 52;
 /// ID_AA64MMFR0_EL1: Linux `emulate_id_reg` fixed-field view (`0x0000_0111_ff00_0000`).

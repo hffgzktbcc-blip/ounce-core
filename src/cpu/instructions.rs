@@ -1007,6 +1007,10 @@ pub enum Instruction {
     Clrex,
     /// `CFINV`: inverts `PSTATE.C`.
     Cfinv,
+    /// `XAFLAG`: converts external floating-point condition flags in `{Z,C,V}` to Arm `PSTATE.{N,Z,C,V}`.
+    Xaflag,
+    /// `AXFLAG`: converts Arm `PSTATE.{N,Z,C,V}` to external floating-point condition flags in `{N,Z,C,V}`.
+    Axflag,
     /// `SETF8` / `SETF16`: sets N, Z, V flags from the low 8 or 16 bits of `Wn`, leaving C unchanged.
     Setf { rn: u8, is_16: bool },
     /// `RMIF`: rotates `Xn` right by `shift` and inserts bits `[3:0]` into `PSTATE.{N,Z,C,V}` per `mask`.

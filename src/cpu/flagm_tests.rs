@@ -44,14 +44,44 @@ fn cfinv_inverts_carry_only() {
 
 #[test]
 fn unimplemented_pstate_immediates_are_not_nops() {
-    // FEAT_FlagM2 AXFLAG / XAFLAG sit in 0xD500_40xx and must fail closed as Unimplemented.
-    for word in [0xD500_403F, 0xD500_405F] {
-        assert_eq!(decode(word), Instruction::Unimplemented { raw: word }, "{word:#010x}");
-    }
+    // Unimplemented PSTATE immediates in 0xD500_40xx must fail closed as Unimplemented.
+    assert_eq!(decode(0xD500_407F), Instruction::Unimplemented { raw: 0xD500_407F });
     // Standard HINT / barrier / cache ops remain NOPs.
     assert_eq!(decode(0xD503_201F), Instruction::Nop); // NOP
     assert_eq!(decode(0xD503_3F9F), Instruction::Nop); // DSB SY
     assert_eq!(decode(0xD50B_7520), Instruction::Nop); // DC CVAU, X0
+}
+
+#[test]
+fn axflag_and_xaflag_match_apple_m3_vectors() {
+    const XAFLAG: u32 = 0xD500_403F;
+    const AXFLAG: u32 = 0xD500_405F;
+    assert_eq!(decode(XAFLAG), Instruction::Xaflag);
+    assert_eq!(decode(AXFLAG), Instruction::Axflag);
+
+    // Recorded on Apple Silicon hardware for all 16 input NZCV states: (in, xaflag_out, axflag_out).
+    let vectors: &[(u8, u8, u8)] = &[
+        (0, 8, 0),
+        (1, 8, 4),
+        (2, 2, 2),
+        (3, 2, 4),
+        (4, 3, 4),
+        (5, 3, 4),
+        (6, 6, 6),
+        (7, 6, 4),
+        (8, 8, 0),
+        (9, 8, 4),
+        (10, 2, 2),
+        (11, 2, 4),
+        (12, 3, 4),
+        (13, 3, 4),
+        (14, 6, 6),
+        (15, 6, 4),
+    ];
+    for &(nzcv_in, want_xa, want_ax) in vectors {
+        assert_eq!(run_one(XAFLAG, nzcv_in, 0), want_xa, "xaflag({nzcv_in:#x})");
+        assert_eq!(run_one(AXFLAG, nzcv_in, 0), want_ax, "axflag({nzcv_in:#x})");
+    }
 }
 
 #[test]

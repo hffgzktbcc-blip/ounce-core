@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Added: `FEAT_FlagM2` (`AXFLAG`, `XAFLAG`) on Interpreter, Tier-3, and Tier-4 (via Tier-3 fallback), verified against Apple Silicon hardware vectors across all 16 `NZCV` states, and advertised `HWCAP_FLAGM` (`1 << 27`), `HWCAP2_FLAGM2` (`1 << 7`), and `ID_AA64ISAR0_EL1.TS = 2`.
+
 - Tests/Docs (#481 Stage 2): pinned core `run-elf` CLI flags (`--cpu`, `--deterministic`, `--max-insns`, `--root`, `--stdin`, and all three `--report-json` spellings) in `tests/contract_v1.rs`, pinned the public Rust library API (`EngineKind`, `RunOptions`, `StopClass`, `StopReport`, `run_elf`) in `tests/lib_api.rs`, and documented Stage 2 in [`docs/CONTRACT_V1.md`](docs/CONTRACT_V1.md).
 
 - Added: `mincore` (`232`), `sysinfo` (`179`), and `getpgid` (`155`) in the Linux syscall layer, plus `ubuntu-24.04-arm` CI coverage running Ubuntu 24.04 dynamically linked `/bin/grep`, `/bin/sed`, `/usr/bin/sort`, `/usr/bin/awk`, `/bin/gzip`, and `/usr/bin/python3 -S -c 'print(6*7)'` under `--root=/` across all three emulated engines.
