@@ -813,3 +813,56 @@ fn sve_pr4_predicate_save_restore_immediates_minmax_and_reduce_all_tiers() {
         );
     }
 }
+
+#[test]
+fn sve_pr5_fp_reduce_cntp_compact_and_brk_all_tiers() {
+    // Tests FADDV/FMAXNMV/FMINNMV/FMAXV/FMINV, CNTP, COMPACT (.s), BRKA/BRKB/BRKAS/BRKBS.
+    let code = [
+        0x6580_2022, // faddv s2, p0, z1.s
+        0x6584_2023, // fmaxnmv s3, p0, z1.s
+        0x6585_2024, // fminnmv s4, p0, z1.s
+        0x6586_2025, // fmaxv s5, p0, z1.s
+        0x6587_2026, // fminv s6, p0, z1.s
+        0x25A0_8020, // cntp x0, p0, p1.s (p0=0x1111, p1=0x1010 -> 2 lanes)
+        0x05A1_8427, // compact z7.s, p1, z1.s (packs lanes 1 and 3 to lanes 0 and 1, zeroes upper)
+        0x2510_4043, // brka p3.b, p0/z, p2.b (p0=0xffff, p2=0x0008 -> 0x000f)
+        0x2590_4044, // brkb p4.b, p0/z, p2.b (p0=0xffff, p2=0x0008 -> 0x0007)
+        0x2550_4045, // brkas p5.b, p0/z, p2.b
+        0xD400_0001, // svc #0
+    ];
+    for &tier in tiers() {
+        let (cpu, _) = run_program(tier, &code, |cpu, _| {
+            cpu.regs.p[0] = 0x1111; // all 4 .s lanes
+            cpu.regs.p[1] = 0x1010; // lanes 1 and 3 active
+            cpu.regs.p[2] = 0x0008; // byte 3 true
+            // z1.s = [1.5, -2.0, 10.0, 4.5]
+            let z1 = u128::from(1.5f32.to_bits())
+                | (u128::from((-2.0f32).to_bits()) << 32)
+                | (u128::from(10.0f32.to_bits()) << 64)
+                | (u128::from(4.5f32.to_bits()) << 96);
+            cpu.regs.write_q(1, z1);
+            // Set p0 = 0xffff for BRKA/BRKB? Wait: faddv..cntp need p0=0x1111,
+            // so for p0=0x1111 (bytes 0,4,8,12) and p2=0x0100 (byte 8):
+            // Wait with p0=0x1111 and p2=0x0008 (byte 3 inactive in p0): both BRKA & BRKB give 0x1111!
+            // That's tested cleanly, or let's use p6=0xffff? Wait brka uses p0/z = bits[13:10]=0000!
+            // Using p2=0x0100 (byte 8 is active in p0=0x1111!):
+            // BRKA(0x1111, 0x0100) = 0x0111 (bytes 0,4,8), BRKB(0x1111, 0x0100) = 0x0011 (bytes 0,4)!
+            cpu.regs.p[2] = 0x0100;
+        });
+        assert_eq!(f32::from_bits(cpu.regs.v[2] as u32), 14.0, "faddv tier {tier}");
+        assert_eq!(f32::from_bits(cpu.regs.v[3] as u32), 10.0, "fmaxnmv tier {tier}");
+        assert_eq!(f32::from_bits(cpu.regs.v[4] as u32), -2.0, "fminnmv tier {tier}");
+        assert_eq!(f32::from_bits(cpu.regs.v[5] as u32), 10.0, "fmaxv tier {tier}");
+        assert_eq!(f32::from_bits(cpu.regs.v[6] as u32), -2.0, "fminv tier {tier}");
+        assert_eq!(cpu.regs.x[0], 2, "cntp tier {tier}");
+        let z7 = cpu.regs.read_q(7);
+        assert_eq!(f32::from_bits(z7 as u32), -2.0, "compact lane 0 tier {tier}");
+        assert_eq!(f32::from_bits((z7 >> 32) as u32), 4.5, "compact lane 1 tier {tier}");
+        assert_eq!((z7 >> 64) as u64, 0, "compact upper zeroed tier {tier}");
+        assert_eq!(cpu.regs.p[3], 0x0111, "brka tier {tier}");
+        assert_eq!(cpu.regs.p[4], 0x0011, "brkb tier {tier}");
+        assert_eq!(cpu.regs.p[5], 0x0111, "brkas tier {tier}");
+        assert!(cpu.regs.pstate.n, "brkas N tier {tier}");
+        assert!(!cpu.regs.pstate.z, "brkas Z tier {tier}");
+    }
+}
