@@ -102,6 +102,7 @@ pub const SYS_SCHED_GETAFFINITY: u64 = 123;
 pub const SYS_SCHED_YIELD: u64 = 124;
 pub const SYS_RT_SIGACTION: u64 = 134;
 pub const SYS_RT_SIGPROCMASK: u64 = 135;
+pub const SYS_GETPGID: u64 = 155;
 pub const SYS_UNAME: u64 = 160;
 pub const SYS_UMASK: u64 = 166;
 pub const SYS_GETCPU: u64 = 168;
@@ -115,6 +116,7 @@ pub const SYS_GETEUID: u64 = 175;
 pub const SYS_GETGID: u64 = 176;
 pub const SYS_GETEGID: u64 = 177;
 pub const SYS_GETTID: u64 = 178;
+pub const SYS_SYSINFO: u64 = 179;
 pub const SYS_BRK: u64 = 214;
 pub const SYS_MUNMAP: u64 = 215;
 pub const SYS_MREMAP: u64 = 216;
@@ -1107,6 +1109,14 @@ impl Process {
             SYS_CLOCK_NANOSLEEP => return self.sys_nanosleep(Some(a[0]), a[1], a[2], mmu),
             SYS_GETPID | SYS_GETTID => PID as i64,
             SYS_GETPPID => 0,
+            SYS_GETPGID => {
+                if a[0] == 0 || a[0] == PID {
+                    PID as i64
+                } else {
+                    -ESRCH
+                }
+            }
+            SYS_SYSINFO => self.sys_sysinfo(a[0], mmu),
             SYS_GETUID | SYS_GETEUID => UID as i64,
             // the guest is an unprivileged user: it may "change" to its own ids only (setresuid/setresgid take -1 to
             // keep one), and it is in no supplementary group
@@ -1796,6 +1806,20 @@ impl Process {
             page += PAGE;
         }
         if mmu.write_bytes(vec_ptr, &out).is_err() {
+            return -EFAULT;
+        }
+        0
+    }
+
+    fn sys_sysinfo(&self, info_ptr: u64, mmu: &mut Memory) -> i64 {
+        let mut buf = [0u8; 112];
+        let freeram = MAX_MMAP_TOTAL.saturating_sub(self.mmap_total);
+        buf[0..8].copy_from_slice(&1i64.to_le_bytes()); // uptime
+        buf[32..40].copy_from_slice(&MAX_MMAP_TOTAL.to_le_bytes()); // totalram
+        buf[40..48].copy_from_slice(&freeram.to_le_bytes()); // freeram
+        buf[80..82].copy_from_slice(&1u16.to_le_bytes()); // procs
+        buf[104..108].copy_from_slice(&1u32.to_le_bytes()); // mem_unit
+        if mmu.write_bytes(info_ptr, &buf).is_err() {
             return -EFAULT;
         }
         0
@@ -3010,6 +3034,7 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         148 => "getresuid",
         149 => "setresgid",
         150 => "getresgid",
+        155 => "getpgid",
         158 => "getgroups",
         160 => "uname",
         163 => "getrlimit",

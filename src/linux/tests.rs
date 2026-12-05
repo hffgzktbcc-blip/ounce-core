@@ -125,7 +125,8 @@ fn syscall_name_is_included_in_the_unimplemented_diagnosis() {
     let mut proc = Process::new(0x1000);
     let mut mem = Memory::new();
     let mut out = Capture::default();
-    for (nr, name) in [(165u64, "getrusage"), (179, "sysinfo"), (280, "bpf")] {
+    assert_eq!(syscall_name(179), Some("sysinfo"));
+    for (nr, name) in [(165u64, "getrusage"), (280, "bpf")] {
         let Outcome::Unimplemented(msg) = proc.dispatch(nr, [1, 2, 3, 4, 5, 6], &mut mem, &mut out) else {
             panic!("{name} must stay unimplemented");
         };
@@ -3749,6 +3750,51 @@ fn mincore_reports_mapped_and_unmapped_ranges() {
     // Unwritable vec -> EFAULT
     assert_eq!(
         proc.dispatch(SYS_MINCORE, [0x1_0000, 0x1000, 0x9_0000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+}
+
+#[test]
+fn sysinfo_and_getpgid_report_process_and_memory_info() {
+    use super::syscalls::{EFAULT, ESRCH, Outcome, PID, Process, SYS_GETPGID, SYS_SYSINFO};
+    use crate::mmu::{Memory, Permission};
+
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+
+    assert_eq!(
+        proc.dispatch(SYS_GETPGID, [0, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(PID as i64)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_GETPGID, [PID, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(PID as i64)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_GETPGID, [999, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ESRCH)
+    );
+
+    let info_ptr = 0x2_0000u64;
+    mem.map_range(info_ptr, 0x1000, Permission::READ_WRITE);
+    assert_eq!(
+        proc.dispatch(SYS_SYSINFO, [info_ptr, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let mut buf = [0u8; 112];
+    mem.read_bytes(info_ptr, &mut buf).unwrap();
+    let totalram = u64::from_le_bytes(buf[32..40].try_into().unwrap());
+    let freeram = u64::from_le_bytes(buf[40..48].try_into().unwrap());
+    let procs = u16::from_le_bytes(buf[80..82].try_into().unwrap());
+    let mem_unit = u32::from_le_bytes(buf[104..108].try_into().unwrap());
+    assert_eq!(totalram, 1 << 30);
+    assert!(freeram <= totalram);
+    assert_eq!(procs, 1);
+    assert_eq!(mem_unit, 1);
+
+    assert_eq!(
+        proc.dispatch(SYS_SYSINFO, [0x9_0000, 0, 0, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EFAULT)
     );
 }
