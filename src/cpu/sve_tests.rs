@@ -122,11 +122,134 @@ fn sve_decode_and_unimplemented_neighbours() {
         0xA55F_4000,    // LD1W with Rm=31 in scalar+scalar form is undefined
         0x6500_0000,    // FADD with size=0 (invalid)
         0xC008_0000,    // SME ZERO
+        0x0522_7820,    // ZIP/UZP/TRN with opc=6 (unallocated)
+        0x0522_7C20,    // ZIP/UZP/TRN with opc=7 (unallocated)
+        0x05A2_0020,    // ZIP1 Zd.Q (F64MM, not implemented)
+        0x0522_5820,    // predicate ZIP/UZP/TRN with opc=6 (unallocated)
+        0x0522_5C20,    // predicate ZIP/UZP/TRN with opc=7 (unallocated)
+        0x0530_4020,    // PUNPKLO (not implemented; neighbours predicate REV)
+        0x0560_0C20,    // SVE2 EXT (constructive two-register form)
+        0x0523_2820,    // TBL (two-register, SVE2)
+        0x0522_2C20,    // TBX (SVE2)
     ] {
         assert!(
             matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
             "{raw:08x} must stay Unimplemented"
         );
+    }
+}
+
+#[test]
+fn sve_pr6_permute_decode_and_exact_encoding_space() {
+    use super::sve::PermKind::{Trn1, Trn2, Uzp1, Uzp2, Zip1, Zip2};
+    // Words checked with `clang -march=armv9-a+f64mm` and `llvm-objdump`.
+    for (raw, zn, esize, kind) in [
+        (0x0522_6020u32, 1, 0, Zip1), // zip1 z0.b, z1.b, z2.b
+        (0x05A2_6420, 1, 2, Zip2),    // zip2 z0.s, z1.s, z2.s
+        (0x0562_6820, 1, 1, Uzp1),    // uzp1 z0.h, z1.h, z2.h
+        (0x05A2_6C20, 1, 2, Uzp2),    // uzp2 z0.s, z1.s, z2.s
+        (0x05A2_7020, 1, 2, Trn1),    // trn1 z0.s, z1.s, z2.s
+        (0x05E2_7420, 1, 3, Trn2),    // trn2 z0.d, z1.d, z2.d
+    ] {
+        assert_eq!(
+            decoder::decode(raw),
+            Instruction::Sve(SveOp::Perm {
+                zd: 0,
+                zn,
+                zm: 2,
+                esize,
+                kind
+            }),
+            "{raw:08x}"
+        );
+    }
+    for (raw, esize, kind) in [
+        (0x0522_4020u32, 0, Zip1), // zip1 p0.b, p1.b, p2.b
+        (0x05A2_4420, 2, Zip2),    // zip2 p0.s, p1.s, p2.s
+        (0x0562_4820, 1, Uzp1),    // uzp1 p0.h, p1.h, p2.h
+        (0x05E2_4C20, 3, Uzp2),    // uzp2 p0.d, p1.d, p2.d
+        (0x0522_5020, 0, Trn1),    // trn1 p0.b, p1.b, p2.b
+        (0x05A2_5420, 2, Trn2),    // trn2 p0.s, p1.s, p2.s
+    ] {
+        assert_eq!(
+            decoder::decode(raw),
+            Instruction::Sve(SveOp::PermPred {
+                pd: 0,
+                pn: 1,
+                pm: 2,
+                esize,
+                kind
+            }),
+            "{raw:08x}"
+        );
+    }
+    assert_eq!(
+        decoder::decode(0x0520_0C20),
+        Instruction::Sve(SveOp::Ext { zdn: 0, zm: 1, imm: 3 })
+    ); // ext z0.b, z0.b, z1.b, #3
+    assert_eq!(
+        decoder::decode(0x053F_1FA3),
+        Instruction::Sve(SveOp::Ext {
+            zdn: 3,
+            zm: 29,
+            imm: 255
+        })
+    ); // ext z3.b, z3.b, z29.b, #255
+    assert_eq!(
+        decoder::decode(0x05A2_3020),
+        Instruction::Sve(SveOp::Tbl {
+            zd: 0,
+            zn: 1,
+            zm: 2,
+            esize: 2
+        })
+    ); // tbl z0.s, {z1.s}, z2.s
+    assert_eq!(
+        decoder::decode(0x05B8_3820),
+        Instruction::Sve(SveOp::Rev { zd: 0, zn: 1, esize: 2 })
+    ); // rev z0.s, z1.s
+    assert_eq!(
+        decoder::decode(0x0574_4020),
+        Instruction::Sve(SveOp::RevPred { pd: 0, pn: 1, esize: 1 })
+    ); // rev p0.h, p1.h
+
+    // Every word in each permute encoding class decodes to exactly that class (nothing earlier
+    // in the decoder shadows it) and the unallocated opc 6/7 words of ZIP/UZP/TRN stay rejected.
+    let classes: [(u32, u32); 6] = [
+        (0xFF20_E000, 0x0520_6000),
+        (0xFF30_E210, 0x0520_4000),
+        (0xFFE0_E000, 0x0520_0000),
+        (0xFF20_FC00, 0x0520_3000),
+        (0xFF3F_FC00, 0x0538_3800),
+        (0xFF3F_FE10, 0x0534_4000),
+    ];
+    for (class, &(mask, value)) in classes.iter().enumerate() {
+        let free = !mask;
+        let mut sub = 0u32;
+        loop {
+            let raw = value | sub;
+            let unallocated = class < 2 && ((raw >> 10) & 7) >= 6;
+            let got = match decoder::decode(raw) {
+                Instruction::Sve(op) => Some(op),
+                _ => None,
+            };
+            let ok = match (class, got) {
+                (0, Some(SveOp::Perm { .. }))
+                | (1, Some(SveOp::PermPred { .. }))
+                | (2, Some(SveOp::Ext { .. }))
+                | (3, Some(SveOp::Tbl { .. }))
+                | (4, Some(SveOp::Rev { .. }))
+                | (5, Some(SveOp::RevPred { .. })) => !unallocated,
+                (_, None) => unallocated,
+                _ => false,
+            };
+            assert!(ok, "class {class} word {raw:08x} decoded as {got:?}");
+            // Next subset of the free bits.
+            sub = sub.wrapping_sub(free) & free;
+            if sub == 0 {
+                break;
+            }
+        }
     }
 }
 
@@ -924,5 +1047,510 @@ fn sve_asr_d_0x04c08000_shifts_by_32_across_all_tiers() {
         let z0 = cpu.regs.read_q(0);
         assert_eq!(z0 as u64, 0x0000_0000_7FFF_FFFF, "tier {tier}");
         assert_eq!((z0 >> 64) as u64, 0xFFFF_FFFF_8000_0001, "tier {tier}");
+    }
+}
+
+// ---- PR 6: ZIP/UZP/TRN, EXT, TBL and REV ----
+
+fn pr6_vec(elems: &[u64], bits: u32) -> u128 {
+    let width = (bits / 8) as usize;
+    let mut bytes = [0u8; 16];
+    for (i, e) in elems.iter().enumerate() {
+        bytes[i * width..(i + 1) * width].copy_from_slice(&e.to_le_bytes()[..width]);
+    }
+    u128::from_le_bytes(bytes)
+}
+
+/// Deterministic, well-mixed element value (splitmix64) truncated to the element width.
+fn pr6_val(seed: u64, i: usize, bits: u32) -> u64 {
+    let mut z = seed.wrapping_add((i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    if bits == 64 { z } else { z & ((1u64 << bits) - 1) }
+}
+
+/// Reference ZIP/UZP/TRN over plain per-element arrays. `kind`: 0 zip1, 1 zip2, 2 uzp1, 3 uzp2, 4 trn1, 5 trn2.
+fn pr6_model_perm(kind: u32, n: &[u64], m: &[u64]) -> Vec<u64> {
+    let lanes = n.len();
+    let mut d = vec![0u64; lanes];
+    match kind {
+        0 | 1 => {
+            let start = if kind == 1 { lanes / 2 } else { 0 };
+            for i in 0..lanes / 2 {
+                d[2 * i] = n[start + i];
+                d[2 * i + 1] = m[start + i];
+            }
+        }
+        2 | 3 => {
+            let mut concat = n.to_vec();
+            concat.extend_from_slice(m);
+            let first = (kind - 2) as usize;
+            for (i, slot) in d.iter_mut().enumerate() {
+                *slot = concat[2 * i + first];
+            }
+        }
+        _ => {
+            let off = (kind - 4) as usize;
+            for i in 0..lanes / 2 {
+                d[2 * i] = n[2 * i + off];
+                d[2 * i + 1] = m[2 * i + off];
+            }
+        }
+    }
+    d
+}
+
+/// Predicate bits as a per-bit array (bit i = predicate bit i), then regrouped into
+/// `1 << esize`-bit chunks. Each chunk is a `Vec<bool>` so no bit is canonicalised.
+fn pr6_pred_chunks(p: u16, esize: u32) -> Vec<Vec<bool>> {
+    let bits: Vec<bool> = (0..16).map(|i| (p >> i) & 1 == 1).collect();
+    bits.chunks(1 << esize).map(|c| c.to_vec()).collect()
+}
+
+fn pr6_pred_from_chunks(chunks: &[Vec<bool>]) -> u16 {
+    let mut p = 0u16;
+    for (i, b) in chunks.iter().flatten().enumerate() {
+        if *b {
+            p |= 1 << i;
+        }
+    }
+    p
+}
+
+fn pr6_enc_perm(opc: u32, esize: u32, zd: u32, zn: u32, zm: u32) -> u32 {
+    0x0520_6000 | (esize << 22) | (zm << 16) | (opc << 10) | (zn << 5) | zd
+}
+
+fn pr6_enc_perm_pred(opc: u32, esize: u32, pd: u32, pn: u32, pm: u32) -> u32 {
+    0x0520_4000 | (esize << 22) | (pm << 16) | (opc << 10) | (pn << 5) | pd
+}
+
+fn pr6_enc_ext(imm: u32, zdn: u32, zm: u32) -> u32 {
+    0x0520_0000 | ((imm >> 3) << 16) | ((imm & 7) << 10) | (zm << 5) | zdn
+}
+
+fn pr6_enc_tbl(esize: u32, zd: u32, zn: u32, zm: u32) -> u32 {
+    0x0520_3000 | (esize << 22) | (zm << 16) | (zn << 5) | zd
+}
+
+fn pr6_enc_rev(esize: u32, zd: u32, zn: u32) -> u32 {
+    0x0538_3800 | (esize << 22) | (zn << 5) | zd
+}
+
+fn pr6_enc_rev_pred(esize: u32, pd: u32, pn: u32) -> u32 {
+    0x0534_4000 | (esize << 22) | (pn << 5) | pd
+}
+
+const SVC0: u32 = 0xD400_0001;
+
+#[test]
+fn sve_pr6_zip_uzp_trn_ext_tbl_rev_all_tiers() {
+    // The encoder helpers must reproduce the clang/llvm-objdump words used by the decode test.
+    assert_eq!(pr6_enc_perm(0, 0, 0, 1, 2), 0x0522_6020);
+    assert_eq!(pr6_enc_perm(5, 3, 0, 1, 2), 0x05E2_7420);
+    assert_eq!(pr6_enc_perm_pred(2, 1, 0, 1, 2), 0x0562_4820);
+    assert_eq!(pr6_enc_ext(3, 0, 1), 0x0520_0C20);
+    assert_eq!(pr6_enc_tbl(2, 0, 1, 2), 0x05A2_3020);
+    assert_eq!(pr6_enc_rev(2, 0, 1), 0x05B8_3820);
+    assert_eq!(pr6_enc_rev_pred(1, 0, 1), 0x0574_4020);
+
+    let kind_names = ["zip1", "zip2", "uzp1", "uzp2", "trn1", "trn2"];
+
+    // ---- Vector ZIP/UZP/TRN: model comparison for every kind and element size ----
+    for &tier in tiers() {
+        for kind in 0..6u32 {
+            for esize in 0..4u32 {
+                let bits = 8u32 << esize;
+                let lanes = (128 / bits) as usize;
+                let n: Vec<u64> = (0..lanes).map(|i| pr6_val(0x1111, i, bits)).collect();
+                let m: Vec<u64> = (0..lanes).map(|i| pr6_val(0x2222, i, bits)).collect();
+                let want = pr6_vec(&pr6_model_perm(kind, &n, &m), bits);
+                let (nv, mv) = (pr6_vec(&n, bits), pr6_vec(&m, bits));
+                // Distinct destination: sources must be preserved, the old destination discarded.
+                let (cpu, _) = run_program(tier, &[pr6_enc_perm(kind, esize, 0, 1, 2), SVC0], |cpu, _| {
+                    cpu.regs.write_q(0, !0u128);
+                    cpu.regs.write_q(1, nv);
+                    cpu.regs.write_q(2, mv);
+                });
+                let tag = format!("{} esize={esize} tier {tier}", kind_names[kind as usize]);
+                assert_eq!(cpu.regs.read_q(0), want, "{tag}");
+                assert_eq!(cpu.regs.read_q(1), nv, "{tag} zn preserved");
+                assert_eq!(cpu.regs.read_q(2), mv, "{tag} zm preserved");
+                // Destination aliasing Zn, and aliasing Zm.
+                let (cpu, _) = run_program(tier, &[pr6_enc_perm(kind, esize, 1, 1, 2), SVC0], |cpu, _| {
+                    cpu.regs.write_q(1, nv);
+                    cpu.regs.write_q(2, mv);
+                });
+                assert_eq!(cpu.regs.read_q(1), want, "{tag} zd==zn");
+                let (cpu, _) = run_program(tier, &[pr6_enc_perm(kind, esize, 2, 1, 2), SVC0], |cpu, _| {
+                    cpu.regs.write_q(1, nv);
+                    cpu.regs.write_q(2, mv);
+                });
+                assert_eq!(cpu.regs.read_q(2), want, "{tag} zd==zm");
+                // Same register for both sources.
+                let (cpu, _) = run_program(tier, &[pr6_enc_perm(kind, esize, 0, 1, 1), SVC0], |cpu, _| {
+                    cpu.regs.write_q(1, nv);
+                });
+                assert_eq!(
+                    cpu.regs.read_q(0),
+                    pr6_vec(&pr6_model_perm(kind, &n, &n), bits),
+                    "{tag} zn==zm"
+                );
+            }
+        }
+    }
+
+    // ---- Vector ZIP/UZP/TRN: hand-written literal expectations ----
+    let le = |b: [u8; 16]| u128::from_le_bytes(b);
+    let n_b = le(core::array::from_fn(|i| 0x10 + i as u8));
+    let m_b = le(core::array::from_fn(|i| 0x20 + i as u8));
+    let h = |a: [u16; 8]| pr6_vec(&a.map(u64::from), 16);
+    let w = |a: [u32; 4]| pr6_vec(&a.map(u64::from), 32);
+    let d = |a: [u64; 2]| pr6_vec(&a, 64);
+    let n_h = h([1, 2, 3, 4, 5, 6, 7, 8]);
+    let m_h = h([9, 10, 11, 12, 13, 14, 15, 16]);
+    let n_s = w([1, 2, 3, 4]);
+    let m_s = w([5, 6, 7, 8]);
+    let n_d = d([0xA0A1_A2A3_A4A5_A6A7, 0xB0B1_B2B3_B4B5_B6B7]);
+    let m_d = d([0xC0C1_C2C3_C4C5_C6C7, 0xD0D1_D2D3_D4D5_D6D7]);
+    #[rustfmt::skip]
+    let literals: Vec<(u32, u32, u128, u128, u128)> = vec![
+        // (kind, esize, zn, zm, expected)
+        (0, 0, n_b, m_b, le([0x10,0x20,0x11,0x21,0x12,0x22,0x13,0x23,0x14,0x24,0x15,0x25,0x16,0x26,0x17,0x27])),
+        (1, 0, n_b, m_b, le([0x18,0x28,0x19,0x29,0x1a,0x2a,0x1b,0x2b,0x1c,0x2c,0x1d,0x2d,0x1e,0x2e,0x1f,0x2f])),
+        (2, 0, n_b, m_b, le([0x10,0x12,0x14,0x16,0x18,0x1a,0x1c,0x1e,0x20,0x22,0x24,0x26,0x28,0x2a,0x2c,0x2e])),
+        (3, 0, n_b, m_b, le([0x11,0x13,0x15,0x17,0x19,0x1b,0x1d,0x1f,0x21,0x23,0x25,0x27,0x29,0x2b,0x2d,0x2f])),
+        (4, 0, n_b, m_b, le([0x10,0x20,0x12,0x22,0x14,0x24,0x16,0x26,0x18,0x28,0x1a,0x2a,0x1c,0x2c,0x1e,0x2e])),
+        (5, 0, n_b, m_b, le([0x11,0x21,0x13,0x23,0x15,0x25,0x17,0x27,0x19,0x29,0x1b,0x2b,0x1d,0x2d,0x1f,0x2f])),
+        (0, 1, n_h, m_h, h([1, 9, 2, 10, 3, 11, 4, 12])),
+        (1, 1, n_h, m_h, h([5, 13, 6, 14, 7, 15, 8, 16])),
+        (2, 1, n_h, m_h, h([1, 3, 5, 7, 9, 11, 13, 15])),
+        (3, 1, n_h, m_h, h([2, 4, 6, 8, 10, 12, 14, 16])),
+        (4, 1, n_h, m_h, h([1, 9, 3, 11, 5, 13, 7, 15])),
+        (5, 1, n_h, m_h, h([2, 10, 4, 12, 6, 14, 8, 16])),
+        (0, 2, n_s, m_s, w([1, 5, 2, 6])),
+        (1, 2, n_s, m_s, w([3, 7, 4, 8])),
+        (2, 2, n_s, m_s, w([1, 3, 5, 7])),
+        (3, 2, n_s, m_s, w([2, 4, 6, 8])),
+        (4, 2, n_s, m_s, w([1, 5, 3, 7])),
+        (5, 2, n_s, m_s, w([2, 6, 4, 8])),
+        (0, 3, n_d, m_d, d([0xA0A1_A2A3_A4A5_A6A7, 0xC0C1_C2C3_C4C5_C6C7])),
+        (1, 3, n_d, m_d, d([0xB0B1_B2B3_B4B5_B6B7, 0xD0D1_D2D3_D4D5_D6D7])),
+        (2, 3, n_d, m_d, d([0xA0A1_A2A3_A4A5_A6A7, 0xC0C1_C2C3_C4C5_C6C7])),
+        (3, 3, n_d, m_d, d([0xB0B1_B2B3_B4B5_B6B7, 0xD0D1_D2D3_D4D5_D6D7])),
+        (4, 3, n_d, m_d, d([0xA0A1_A2A3_A4A5_A6A7, 0xC0C1_C2C3_C4C5_C6C7])),
+        (5, 3, n_d, m_d, d([0xB0B1_B2B3_B4B5_B6B7, 0xD0D1_D2D3_D4D5_D6D7])),
+    ];
+    for &tier in tiers() {
+        for &(kind, esize, zn, zm, want) in &literals {
+            let (cpu, _) = run_program(tier, &[pr6_enc_perm(kind, esize, 3, 1, 2), SVC0], |cpu, _| {
+                cpu.regs.write_q(1, zn);
+                cpu.regs.write_q(2, zm);
+            });
+            assert_eq!(
+                cpu.regs.read_q(3),
+                want,
+                "literal {} esize={esize} tier {tier}",
+                kind_names[kind as usize]
+            );
+        }
+    }
+
+    // ---- Predicate ZIP/UZP/TRN: chunk model, including non-canonical (non-lane-leading) bits ----
+    let pred_inputs: [(u16, u16); 4] = [(0xA3C5, 0x5E91), (0x0000, 0xFFFF), (0xFFFF, 0x0000), (0x1234, 0xABCD)];
+    for &tier in tiers() {
+        for kind in 0..6u32 {
+            for esize in 0..4u32 {
+                for &(pn, pm) in &pred_inputs {
+                    let nc = pr6_pred_chunks(pn, esize);
+                    let mc = pr6_pred_chunks(pm, esize);
+                    // Reuse the vector model on chunk indices, then map back to the chunk contents.
+                    let n_idx: Vec<u64> = (0..nc.len() as u64).collect();
+                    let m_idx: Vec<u64> = (0..nc.len() as u64).map(|i| i + 100).collect();
+                    let out: Vec<Vec<bool>> = pr6_model_perm(kind, &n_idx, &m_idx)
+                        .iter()
+                        .map(|&s| {
+                            if s >= 100 {
+                                mc[(s - 100) as usize].clone()
+                            } else {
+                                nc[s as usize].clone()
+                            }
+                        })
+                        .collect();
+                    let want = pr6_pred_from_chunks(&out);
+                    let (cpu, _) = run_program(tier, &[pr6_enc_perm_pred(kind, esize, 0, 1, 2), SVC0], |cpu, _| {
+                        cpu.regs.p[0] = 0xFFFF;
+                        cpu.regs.p[1] = pn;
+                        cpu.regs.p[2] = pm;
+                    });
+                    let tag = format!(
+                        "p{} esize={esize} n={pn:04x} m={pm:04x} tier {tier}",
+                        kind_names[kind as usize]
+                    );
+                    assert_eq!(cpu.regs.p[0], want, "{tag}");
+                    assert_eq!((cpu.regs.p[1], cpu.regs.p[2]), (pn, pm), "{tag} sources preserved");
+                    // Destination aliasing Pn.
+                    let (cpu, _) = run_program(tier, &[pr6_enc_perm_pred(kind, esize, 1, 1, 2), SVC0], |cpu, _| {
+                        cpu.regs.p[1] = pn;
+                        cpu.regs.p[2] = pm;
+                    });
+                    assert_eq!(cpu.regs.p[1], want, "{tag} pd==pn");
+                }
+            }
+        }
+    }
+
+    // ---- Predicate literals (hand-derived chunk by chunk) ----
+    // (kind, esize, pn, pm, expected)
+    #[rustfmt::skip]
+    let pred_literals: [(u32, u32, u16, u16, u16); 15] = [
+        // .b, n bits 0..7 set, m clear
+        (0, 0, 0x00FF, 0x0000, 0x5555),
+        (1, 0, 0x00FF, 0x0000, 0x0000),
+        (2, 0, 0x00FF, 0x0000, 0x000F),
+        (3, 0, 0x00FF, 0x0000, 0x000F),
+        (4, 0, 0x00FF, 0x0000, 0x0055),
+        // .s: nibble chunks n=[4,3,2,1] m=[D,C,B,A]
+        (0, 2, 0x1234, 0xABCD, 0xC3D4),
+        (1, 2, 0x1234, 0xABCD, 0xA1B2),
+        (2, 2, 0x1234, 0xABCD, 0xBD24),
+        (3, 2, 0x1234, 0xABCD, 0xAC13),
+        (4, 2, 0x1234, 0xABCD, 0xB2D4),
+        (5, 2, 0x1234, 0xABCD, 0xA1C3),
+        // .d: byte chunks n=[34,12] m=[CD,AB]
+        (0, 3, 0x1234, 0xABCD, 0xCD34),
+        (1, 3, 0x1234, 0xABCD, 0xAB12),
+        (4, 3, 0x1234, 0xABCD, 0xCD34),
+        (5, 3, 0x1234, 0xABCD, 0xAB12),
+    ];
+    for &tier in tiers() {
+        for &(kind, esize, pn, pm, want) in &pred_literals {
+            let (cpu, _) = run_program(tier, &[pr6_enc_perm_pred(kind, esize, 3, 4, 5), SVC0], |cpu, _| {
+                cpu.regs.p[4] = pn;
+                cpu.regs.p[5] = pm;
+            });
+            assert_eq!(
+                cpu.regs.p[3], want,
+                "pred literal {} esize={esize} tier {tier}",
+                kind_names[kind as usize]
+            );
+        }
+    }
+
+    // ---- EXT (destructive) ----
+    let ext_lo = le(core::array::from_fn(|i| 0x10 + i as u8));
+    let ext_hi = le(core::array::from_fn(|i| 0x20 + i as u8));
+    for &tier in tiers() {
+        for imm in [0u32, 1, 3, 7, 8, 14, 15, 16, 17, 31, 32, 100, 255] {
+            // Model: 32-byte concatenation Zm:Zdn (Zdn low), 16 bytes starting at imm (0 if imm >= 16).
+            let mut concat = ext_lo.to_le_bytes().to_vec();
+            concat.extend_from_slice(&ext_hi.to_le_bytes());
+            let pos = if imm >= 16 { 0 } else { imm as usize };
+            let want = u128::from_le_bytes(concat[pos..pos + 16].try_into().unwrap());
+            let (cpu, _) = run_program(tier, &[pr6_enc_ext(imm, 0, 1), SVC0], |cpu, _| {
+                cpu.regs.write_q(0, ext_lo);
+                cpu.regs.write_q(1, ext_hi);
+            });
+            assert_eq!(cpu.regs.read_q(0), want, "ext #{imm} tier {tier}");
+            assert_eq!(cpu.regs.read_q(1), ext_hi, "ext #{imm} zm preserved, tier {tier}");
+        }
+        // Literals.
+        let lit = |imm: u32, b: [u8; 16]| {
+            let (cpu, _) = run_program(tier, &[pr6_enc_ext(imm, 0, 1), SVC0], |cpu, _| {
+                cpu.regs.write_q(0, ext_lo);
+                cpu.regs.write_q(1, ext_hi);
+            });
+            assert_eq!(
+                cpu.regs.read_q(0),
+                u128::from_le_bytes(b),
+                "ext literal #{imm} tier {tier}"
+            );
+        };
+        lit(0, core::array::from_fn(|i| 0x10 + i as u8));
+        lit(
+            3,
+            [
+                0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22,
+            ],
+        );
+        lit(
+            15,
+            [
+                0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e,
+            ],
+        );
+        lit(16, core::array::from_fn(|i| 0x10 + i as u8));
+        lit(255, core::array::from_fn(|i| 0x10 + i as u8));
+        // EXT with Zm == Zdn rotates the register (imm 5, bytes 0..15).
+        let (cpu, _) = run_program(tier, &[pr6_enc_ext(5, 0, 0), SVC0], |cpu, _| {
+            cpu.regs.write_q(0, ext_lo);
+        });
+        assert_eq!(
+            cpu.regs.read_q(0),
+            u128::from_le_bytes([
+                0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x10, 0x11, 0x12, 0x13, 0x14
+            ]),
+            "ext rotate tier {tier}"
+        );
+    }
+
+    // ---- TBL (one register) ----
+    for &tier in tiers() {
+        for esize in 0..4u32 {
+            let bits = 8u32 << esize;
+            let lanes = (128 / bits) as usize;
+            let all_ones = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            let top_plus_one = (1u64 << (bits - 1)) | 1;
+            let table: Vec<u64> = (0..lanes).map(|i| pr6_val(0x3333, i, bits) | 1).collect();
+            let l = lanes as u64;
+            let mut idx_sets: Vec<Vec<u64>> = vec![
+                (0..l).rev().collect(),                    // reversed in-range
+                (0..l).map(|i| (i * 3 + 1) % l).collect(), // permuted in-range (repeats)
+                (0..lanes)
+                    .map(|i| [0, l - 1, l, l + 1, all_ones, top_plus_one][i % 6])
+                    .collect(),
+            ];
+            if bits == 64 {
+                // Low 32 bits would be a valid index if the index were truncated.
+                idx_sets.push(vec![1 << 32, 0x8000_0000_0000_0001]);
+                idx_sets.push(vec![1, u64::MAX]);
+            }
+            for idx in idx_sets {
+                let want: Vec<u64> = idx.iter().map(|&i| if i < l { table[i as usize] } else { 0 }).collect();
+                let (tv, iv) = (pr6_vec(&table, bits), pr6_vec(&idx, bits));
+                let (cpu, _) = run_program(tier, &[pr6_enc_tbl(esize, 0, 1, 2), SVC0], |cpu, _| {
+                    cpu.regs.write_q(0, !0u128);
+                    cpu.regs.write_q(1, tv);
+                    cpu.regs.write_q(2, iv);
+                });
+                assert_eq!(
+                    cpu.regs.read_q(0),
+                    pr6_vec(&want, bits),
+                    "tbl esize={esize} idx={idx:x?} tier {tier}"
+                );
+                // Destination aliasing the table register, and the index register.
+                let (cpu, _) = run_program(tier, &[pr6_enc_tbl(esize, 1, 1, 2), SVC0], |cpu, _| {
+                    cpu.regs.write_q(1, tv);
+                    cpu.regs.write_q(2, iv);
+                });
+                assert_eq!(
+                    cpu.regs.read_q(1),
+                    pr6_vec(&want, bits),
+                    "tbl zd==zn esize={esize} tier {tier}"
+                );
+                let (cpu, _) = run_program(tier, &[pr6_enc_tbl(esize, 2, 1, 2), SVC0], |cpu, _| {
+                    cpu.regs.write_q(1, tv);
+                    cpu.regs.write_q(2, iv);
+                });
+                assert_eq!(
+                    cpu.regs.read_q(2),
+                    pr6_vec(&want, bits),
+                    "tbl zd==zm esize={esize} tier {tier}"
+                );
+            }
+        }
+        // Literals. .s: table [1,2,3,4], index [3,2,4,0xFFFF_FFFF] -> [4,3,0,0]
+        let (cpu, _) = run_program(tier, &[pr6_enc_tbl(2, 0, 1, 2), SVC0], |cpu, _| {
+            cpu.regs.write_q(1, w([1, 2, 3, 4]));
+            cpu.regs.write_q(2, w([3, 2, 4, 0xFFFF_FFFF]));
+        });
+        assert_eq!(cpu.regs.read_q(0), w([4, 3, 0, 0]), "tbl.s literal tier {tier}");
+        // .b: table 0x10.., index [0,15,16,255,1,...]: out-of-range gives 0.
+        let (cpu, _) = run_program(tier, &[pr6_enc_tbl(0, 0, 1, 2), SVC0], |cpu, _| {
+            cpu.regs.write_q(1, ext_lo);
+            cpu.regs
+                .write_q(2, le([0, 15, 16, 255, 1, 14, 0x80, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
+        });
+        assert_eq!(
+            cpu.regs.read_q(0),
+            le([
+                0x10, 0x1f, 0, 0, 0x11, 0x1e, 0, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a
+            ]),
+            "tbl.b literal tier {tier}"
+        );
+        // .d: index 2 is out of range; high index bits count (1<<32 is not index 0).
+        let (cpu, _) = run_program(tier, &[pr6_enc_tbl(3, 0, 1, 2), SVC0], |cpu, _| {
+            cpu.regs.write_q(1, n_d);
+            cpu.regs.write_q(2, d([1, 1 << 32]));
+        });
+        assert_eq!(
+            cpu.regs.read_q(0),
+            d([0xB0B1_B2B3_B4B5_B6B7, 0]),
+            "tbl.d literal tier {tier}"
+        );
+    }
+
+    // ---- REV (vector) ----
+    for &tier in tiers() {
+        for esize in 0..4u32 {
+            let bits = 8u32 << esize;
+            let lanes = (128 / bits) as usize;
+            let src: Vec<u64> = (0..lanes).map(|i| pr6_val(0x4444, i, bits)).collect();
+            let want: Vec<u64> = (0..lanes).map(|i| src[lanes - 1 - i]).collect();
+            let sv = pr6_vec(&src, bits);
+            let (cpu, _) = run_program(tier, &[pr6_enc_rev(esize, 0, 1), SVC0], |cpu, _| {
+                cpu.regs.write_q(1, sv);
+            });
+            assert_eq!(
+                cpu.regs.read_q(0),
+                pr6_vec(&want, bits),
+                "rev esize={esize} tier {tier}"
+            );
+            let (cpu, _) = run_program(tier, &[pr6_enc_rev(esize, 1, 1), SVC0], |cpu, _| {
+                cpu.regs.write_q(1, sv);
+            });
+            assert_eq!(
+                cpu.regs.read_q(1),
+                pr6_vec(&want, bits),
+                "rev in place esize={esize} tier {tier}"
+            );
+        }
+        let lit = |esize: u32, src: u128, want: u128| {
+            let (cpu, _) = run_program(tier, &[pr6_enc_rev(esize, 0, 1), SVC0], |cpu, _| {
+                cpu.regs.write_q(1, src);
+            });
+            assert_eq!(cpu.regs.read_q(0), want, "rev literal esize={esize} tier {tier}");
+        };
+        lit(0, n_b, le(core::array::from_fn(|i| 0x1f - i as u8)));
+        lit(1, n_h, h([8, 7, 6, 5, 4, 3, 2, 1]));
+        lit(2, n_s, w([4, 3, 2, 1]));
+        lit(3, n_d, d([0xB0B1_B2B3_B4B5_B6B7, 0xA0A1_A2A3_A4A5_A6A7]));
+    }
+
+    // ---- REV (predicate) ----
+    for &tier in tiers() {
+        for esize in 0..4u32 {
+            for &(pn, _) in &pred_inputs {
+                let mut chunks = pr6_pred_chunks(pn, esize);
+                chunks.reverse();
+                let want = pr6_pred_from_chunks(&chunks);
+                let (cpu, _) = run_program(tier, &[pr6_enc_rev_pred(esize, 0, 1), SVC0], |cpu, _| {
+                    cpu.regs.p[0] = 0xFFFF;
+                    cpu.regs.p[1] = pn;
+                });
+                assert_eq!(cpu.regs.p[0], want, "rev p esize={esize} n={pn:04x} tier {tier}");
+                assert_eq!(cpu.regs.p[1], pn, "rev p source preserved tier {tier}");
+                let (cpu, _) = run_program(tier, &[pr6_enc_rev_pred(esize, 1, 1), SVC0], |cpu, _| {
+                    cpu.regs.p[1] = pn;
+                });
+                assert_eq!(
+                    cpu.regs.p[1], want,
+                    "rev p in place esize={esize} n={pn:04x} tier {tier}"
+                );
+            }
+        }
+        // Literals: .b reverses all 16 bits; .s reverses nibbles; .d reverses bytes.
+        for (esize, pn, want) in [
+            (0u32, 0x0001u16, 0x8000u16),
+            (0, 0x00FF, 0xFF00),
+            (2, 0x1234, 0x4321),
+            (3, 0x1234, 0x3412),
+        ] {
+            let (cpu, _) = run_program(tier, &[pr6_enc_rev_pred(esize, 0, 1), SVC0], |cpu, _| {
+                cpu.regs.p[1] = pn;
+            });
+            assert_eq!(cpu.regs.p[0], want, "rev p literal esize={esize} tier {tier}");
+        }
     }
 }

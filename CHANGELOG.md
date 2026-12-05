@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- SVE (#648) PR 6: added fixed 128-bit VL SVE permutes — vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2` (`.B`/`.H`/`.S`/`.D`), destructive `EXT`, one-register `TBL`, and `REV` (vector and predicate) — on the interpreter, Tier-3, and Tier-4 (via Tier-3 fallback). The two-register `TBL`, `TBX`, SVE2 constructive `EXT`, and the `.Q` forms stay unimplemented. `AT_HWCAP` does not advertise SVE yet. Results are checked against spec-derived expected values, not SVE hardware. See [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648).
 - CI: pull requests no longer run the `Runtime (macos-latest)` job, which often queued for about 15 minutes. It runs on pushes to `main`, a new nightly 01:30 UTC schedule (that job alone), the weekly run and manual dispatch.
 - Linux syscalls: implemented `mkdirat` (34) for scratch directories under `/tmp` and `/var/tmp` (returning `EROFS` under read-only `--root` and `EEXIST` for existing paths), with matching `openat`, `chdir`, `getdents64`, `stat`, and `unlinkat(AT_REMOVEDIR)` support; fixes GNU `mkdir` and Python 3 imports without `-B`.
 - Linux syscalls: implemented `copy_file_range` (285) for regular and `--root` host files into scratch files, respecting file/scratch byte limits and overlapping-range checks; GNU `cp` now copies files from `--root` into `/tmp`.
