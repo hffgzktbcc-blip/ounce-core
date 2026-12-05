@@ -3933,6 +3933,15 @@ fn ubuntu_glibc_dynamic_cli_tools_run_under_root() {
             b"",
         ),
         (&["/bin/tar", "/usr/bin/tar"], &["tar", "--version"], b"", b""),
+        (&["/usr/bin/git"], &["git", "--version"], b"", b""),
+        (&["/usr/bin/file"], &["file", "/bin/echo"], b"", b""),
+        (&["/usr/bin/jq"], &["jq", "-n", "6*7"], b"", b"42\n"),
+        (
+            &["/usr/bin/sqlite3"],
+            &["sqlite3", ":memory:", "select 6*7;"],
+            b"",
+            b"42\n",
+        ),
     ];
     let mut failures = Vec::new();
     for &(paths, args, stdin, expected) in cases {
@@ -3969,6 +3978,22 @@ fn ubuntu_glibc_dynamic_cli_tools_run_under_root() {
                 if !cap.out.starts_with(b"tar (") {
                     failures.push(format!(
                         "{path} on {tier:?}: unexpected tar output={:?}",
+                        String::from_utf8_lossy(&cap.out)
+                    ));
+                    break;
+                }
+            } else if args[0] == "git" {
+                if !cap.out.starts_with(b"git version ") {
+                    failures.push(format!(
+                        "{path} on {tier:?}: unexpected git output={:?}",
+                        String::from_utf8_lossy(&cap.out)
+                    ));
+                    break;
+                }
+            } else if args[0] == "file" {
+                if !String::from_utf8_lossy(&cap.out).contains("ELF") {
+                    failures.push(format!(
+                        "{path} on {tier:?}: unexpected file output={:?}",
                         String::from_utf8_lossy(&cap.out)
                     ));
                     break;
