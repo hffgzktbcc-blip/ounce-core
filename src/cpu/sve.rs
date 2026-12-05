@@ -11,7 +11,7 @@
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - `UADDV` / `SADDV`, `SMAXV` / `UMAXV` / `SMINV` / `UMINV`, `FADDV` / `FMAXNMV` / `FMINNMV` / `FMAXV` / `FMINV`
 //! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, and `REV` (vector and predicate)
-//! - Predicated (`Pg/M`) conversions `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU` (half, single and double, same-size and mixed-size) and `FCVT` between half, single and double
+//! - Predicated (`Pg/M`) conversions `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU` (half, single and double, same-size and mixed-size) and `FCVT` between half, single and double (an `FCVTZS` result narrower than its container is sign-extended, as on hardware)
 
 use crate::mmu::Memory;
 
@@ -2258,7 +2258,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             src,
         } => {
             // The governing predicate is tested at the wider size; each container of that size holds one
-            // source element in its low bits and gets the zero-extended result.
+            // source element in its low bits and gets the result extended to the container.
             let cesize = dst.max(src);
             let cbits = 8u32 << cesize;
             let sbits = 8u32 << src;
@@ -2271,7 +2271,14 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 let shift = i * cbits;
                 let r = if lane_active(pred, i, cesize) {
                     let a = ((n >> shift) as u64) & lane_mask(sbits);
-                    cvt_lane(kind, dst, src, fpcr, a)
+                    let r = cvt_lane(kind, dst, src, fpcr, a);
+                    // Hardware (Neoverse N2, differential run, #648 PR 7) sign-extends an FCVTZS result that is
+                    // narrower than its container (`FCVTZS Zd.S, Pg/M, Zn.D`); every other result is zero-extended.
+                    if kind == CvtKind::Fcvtzs && dst < cesize {
+                        sign_extend_u64(r, 8u32 << dst) as u64 & lane_mask(cbits)
+                    } else {
+                        r
+                    }
                 } else {
                     ((d >> shift) as u64) & lane_mask(cbits)
                 };

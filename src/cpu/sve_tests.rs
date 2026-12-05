@@ -1822,6 +1822,18 @@ fn sve_pr7_conversions_all_tiers() {
             (&[0, 0xFFFF_FFFF], 64),
             IOC,
         ),
+        // Observed on Neoverse N2 (sve-kat differential run): an FCVTZS result narrower than its 64-bit
+        // container is sign-extended, so -1.9 gives 0xFFFF_FFFF_FFFF_FFFF and -3e10 saturates to
+        // 0xFFFF_FFFF_8000_0000. (FCVTZU zero-extends, as above.)
+        c(
+            "fcvtzs s<-d negative sign-extends",
+            0xD8,
+            (&[0xBFFE_6666_6666_6666, 0xC21B_F08E_B000_0000], 64),
+            0x0101,
+            0,
+            (&[0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF_8000_0000], 64),
+            IOC | IXC,
+        ),
         // fcvtzs d<-s: NaN -> 0 (IOC), -2.5 -> -2 (IXC); the upper 32 bits of each container are ignored.
         c(
             "fcvtzs d<-s",
