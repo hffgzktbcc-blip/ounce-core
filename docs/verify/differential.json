@@ -1136,6 +1136,14 @@
      "miniz_zip.h": "miniz_zip.h"
     }
    }
+  },
+  {
+   "name": "sve-kat",
+   "dir": "sve-kat",
+   "files": [],
+   "host_main": "sve_kat.c",
+   "linux_elf_only": true,
+   "provenance": "original: written for ounce-core, MIT, no third-party source"
   }
  ]
 }
