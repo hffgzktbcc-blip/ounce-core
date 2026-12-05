@@ -1666,7 +1666,7 @@ fn sve_pr7_conversions_all_tiers() {
     // IEEE 754: containers are of the wider element size, the source is the low element of a container,
     // the result is zero-extended to the container, an inactive container merges Zd (0xAA..), and the
     // predicate is tested at the wider size (bit 8 selects 64-bit container 1, bit 4 selects 32-bit container 1).
-    const a8: u64 = 0xAAAA_AAAA_AAAA_AAAA;
+    const MERGED_AA: u64 = 0xAAAA_AAAA_AAAA_AAAA;
     let cases: Vec<Case> = vec![
         // scvtf/ucvtf d<-s: predicate 0x0102 has bit 8 (container 1 active) and bit 1 (not a .d lane bit).
         c(
@@ -1675,7 +1675,7 @@ fn sve_pr7_conversions_all_tiers() {
             (&[0xFFFF_FFFD, 0xDEAD_BEEF, 7, 0xCAFE_F00D], 32),
             0x0102,
             0,
-            (&[a8, 0x401C_0000_0000_0000], 64),
+            (&[MERGED_AA, 0x401C_0000_0000_0000], 64),
             0,
         ),
         c(
@@ -1830,7 +1830,7 @@ fn sve_pr7_conversions_all_tiers() {
             (&[0x7FF8_0000_0000_0000, 0x7FF4_0000_0000_0000], 64),
             0x0000,
             0,
-            (&[a8, a8], 64),
+            (&[MERGED_AA, MERGED_AA], 64),
             0,
         ),
         // scvtf h<-s: 65519 rounds down to 65504, 65520 is the tie that overflows (RN), 2049 ties to even.
@@ -1897,6 +1897,26 @@ fn sve_pr7_conversions_all_tiers() {
             0,
             (&[0x7F00, 0xFF00, 0x7C00, 0xFC00], 32),
             IOC,
+        ),
+        // FPCR.AHP does not apply to SVE FCVT: the harness compared AHP=1 on Neoverse N2 and the IEEE half
+        // format is used (infinity and NaN exist, 65520 overflows to infinity).
+        c(
+            "fcvt h<-s AHP ignored",
+            0x88,
+            (&[0x7F80_0000, 0x7FC0_0000, 0x3F80_0000, 0x477F_F000], 32),
+            0x1111,
+            1 << 26,
+            (&[0x7C00, 0x7E00, 0x3C00, 0x7C00], 32),
+            OFC | IXC,
+        ),
+        c(
+            "fcvt s<-h AHP ignored",
+            0x89,
+            (&[0x7C00, 0xFFFF, 0x7E00, 0xFFFF, 0x7BFF, 0xFFFF, 0xFC00, 0xFFFF], 16),
+            0x1111,
+            1 << 26,
+            (&[0x7F80_0000, 0x7FC0_0000, 0x477F_E000, 0xFF80_0000], 32),
+            0,
         ),
         c(
             "fcvt s<-h",
