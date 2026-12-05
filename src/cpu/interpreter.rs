@@ -204,10 +204,12 @@ impl Cpu {
         if self.counter_hz == 1_000_000_000 && self.counter_started.is_none() {
             self.counter_ticks = self.counter_ticks.wrapping_add(1);
         }
-        let res = self.step_inner(mmu);
-        let raised = softfp::take_flags();
-        if raised != 0 {
-            self.regs.fpsr |= raised;
+        let (res, check_fp) = self.step_inner_with_fp_flag(mmu);
+        if check_fp {
+            let raised = softfp::take_flags();
+            if raised != 0 {
+                self.regs.fpsr |= raised;
+            }
         }
         match &res {
             Err(err) => self.last_error = Some(err.to_string()),
@@ -217,7 +219,45 @@ impl Cpu {
         res
     }
 
-    fn step_inner(&mut self, mmu: &mut Memory) -> Result<StepResult, CpuError> {
+    #[inline(always)]
+    fn may_raise_fp_flags(inst: &Instruction) -> bool {
+        !matches!(
+            inst,
+            Instruction::Adr { .. }
+                | Instruction::AddSubImm { .. }
+                | Instruction::AddSubReg { .. }
+                | Instruction::LogicalReg { .. }
+                | Instruction::LogicalImm { .. }
+                | Instruction::Bitfield { .. }
+                | Instruction::Extract { .. }
+                | Instruction::CondSelect { .. }
+                | Instruction::CondCompare { .. }
+                | Instruction::TestBranch { .. }
+                | Instruction::LoadStoreReg { .. }
+                | Instruction::MoveWide { .. }
+                | Instruction::BranchImm { .. }
+                | Instruction::BranchCond { .. }
+                | Instruction::BranchReg { .. }
+                | Instruction::BranchRegAuth { .. }
+                | Instruction::Pauth { .. }
+                | Instruction::Pacga { .. }
+                | Instruction::LoadAuth { .. }
+                | Instruction::CompareBranch { .. }
+                | Instruction::LoadStoreImm { .. }
+                | Instruction::LoadStorePair { .. }
+                | Instruction::Svc { .. }
+                | Instruction::SystemReg { .. }
+                | Instruction::Nop
+        )
+    }
+
+    fn step_inner_with_fp_flag(&mut self, mmu: &mut Memory) -> (Result<StepResult, CpuError>, bool) {
+        let mut check_fp = true;
+        let res = self.step_inner_impl(mmu, &mut check_fp);
+        (res, check_fp)
+    }
+
+    fn step_inner_impl(&mut self, mmu: &mut Memory, check_fp: &mut bool) -> Result<StepResult, CpuError> {
         let pc = self.regs.pc;
         if (pc & 3) != 0 {
             return Err(CpuError::Memory(MemoryError::Misaligned { addr: pc, size: 4 }));
@@ -230,6 +270,7 @@ impl Cpu {
             }
         }
         let mut inst = self.jit.fetch_or_compile_pc(pc, mmu)?;
+        *check_fp = Self::may_raise_fp_flags(&inst);
         if let Instruction::LoadStoreRcpc {
             rt,
             rn,
