@@ -3712,6 +3712,47 @@ fn fadvise64_validates_fd_pipe_and_advice() {
     );
 }
 
+#[test]
+fn mincore_reports_mapped_and_unmapped_ranges() {
+    use super::syscalls::{EFAULT, EINVAL, ENOMEM, Outcome, Process, SYS_MINCORE};
+    use crate::mmu::{Memory, Permission};
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1_0000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    // Mapped 2.5 pages -> rounds up to 3 pages of 1s
+    assert_eq!(
+        proc.dispatch(SYS_MINCORE, [0x1_0000, 0x2500, 0x1_2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let mut vec = [0u8; 3];
+    mem.read_bytes(0x1_2000, &mut vec).unwrap();
+    assert_eq!(vec, [1, 1, 1]);
+
+    // Zero length -> 0
+    assert_eq!(
+        proc.dispatch(SYS_MINCORE, [0x1_0000, 0, 0x9_0000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // Unaligned addr -> EINVAL
+    assert_eq!(
+        proc.dispatch(SYS_MINCORE, [0x1_0001, 0x1000, 0x1_2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    // Range crossing into unmapped page -> ENOMEM
+    assert_eq!(
+        proc.dispatch(SYS_MINCORE, [0x1_0000, 0x4000, 0x1_2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOMEM)
+    );
+    // Unwritable vec -> EFAULT
+    assert_eq!(
+        proc.dispatch(SYS_MINCORE, [0x1_0000, 0x1000, 0x9_0000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+}
+
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 #[test]
 fn ubuntu_glibc_dynamic_binary_runs_under_root() {
@@ -3829,6 +3870,7 @@ fn ubuntu_glibc_dynamic_cli_tools_run_under_root() {
             b"42\n",
         ),
     ];
+    let mut failures = Vec::new();
     for &(paths, args, stdin, expected) in cases {
         let Some((path, bytes)) = paths.iter().find_map(|p| std::fs::read(p).ok().map(|b| (*p, b))) else {
             continue;
@@ -3843,21 +3885,31 @@ fn ubuntu_glibc_dynamic_cli_tools_run_under_root() {
                 ..Options::default()
             };
             let r = super::runner::run_with_stdin(&bytes, &argv, &opts, stdin, &mut cap, &mut |_| {});
-            assert_eq!(
-                r.stop,
-                Stop::Exited(0),
-                "{path} on {tier:?}: {r:?}; stderr={}",
-                String::from_utf8_lossy(&cap.err)
-            );
+            if r.stop != Stop::Exited(0) {
+                failures.push(format!(
+                    "{path} on {tier:?}: {:?}; stderr={}",
+                    r.stop,
+                    String::from_utf8_lossy(&cap.err)
+                ));
+                break;
+            }
             if args[0] == "gzip" {
-                assert!(
-                    cap.out.starts_with(&[0x1f, 0x8b]) && cap.out.len() > 10,
-                    "{path} on {tier:?}: unexpected gzip output len={}",
-                    cap.out.len()
-                );
-            } else {
-                assert_eq!(cap.out.as_slice(), expected, "{path} on {tier:?}");
+                if !(cap.out.starts_with(&[0x1f, 0x8b]) && cap.out.len() > 10) {
+                    failures.push(format!(
+                        "{path} on {tier:?}: unexpected gzip output len={}",
+                        cap.out.len()
+                    ));
+                    break;
+                }
+            } else if cap.out.as_slice() != expected {
+                failures.push(format!(
+                    "{path} on {tier:?}: stdout={:?} expected={:?}",
+                    String::from_utf8_lossy(&cap.out),
+                    String::from_utf8_lossy(expected)
+                ));
+                break;
             }
         }
     }
+    assert!(failures.is_empty(), "CLI tool failures:\n{}", failures.join("\n"));
 }

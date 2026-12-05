@@ -123,6 +123,7 @@ pub const SYS_CLONE: u64 = 220;
 pub const SYS_MMAP: u64 = 222;
 pub const SYS_FADVISE64: u64 = 223;
 pub const SYS_MPROTECT: u64 = 226;
+pub const SYS_MINCORE: u64 = 232;
 pub const SYS_CLONE3: u64 = 435;
 pub const CLONE_THREAD: u64 = 0x0001_0000;
 
@@ -1140,6 +1141,7 @@ impl Process {
             71 => -EINVAL,
             // madvise(2): MADV_DONTNEED zeroes private anonymous pages; other advice values are no-ops.
             SYS_MADVISE => self.sys_madvise(a[0], a[1], a[2], mmu),
+            SYS_MINCORE => self.sys_mincore(a[0], a[1], a[2], mmu),
             SYS_FADVISE64 => self.sys_fadvise64(a[0], a[1], a[2], a[3]),
             SYS_GETGID | SYS_GETEGID => GID as i64,
             278 => self.sys_getrandom(a[0], a[1], a[2], mmu),
@@ -1763,6 +1765,38 @@ impl Process {
         }
         if (len as i64) < 0 || (advice as u32) > 5 {
             return -EINVAL;
+        }
+        0
+    }
+
+    fn sys_mincore(&self, addr: u64, length: u64, vec_ptr: u64, mmu: &mut Memory) -> i64 {
+        if addr & (PAGE - 1) != 0 {
+            return -EINVAL;
+        }
+        if length == 0 {
+            return 0;
+        }
+        let aligned = align_up(length);
+        if aligned == 0 || aligned < length || aligned > MAX_MMAP_CALL {
+            return -ENOMEM;
+        }
+        let Some(end) = addr.checked_add(aligned) else {
+            return -ENOMEM;
+        };
+        let mut out = Vec::with_capacity((aligned / PAGE) as usize);
+        let mut page = addr;
+        while page < end {
+            if mmu.is_mapped(page) {
+                out.push(1u8);
+            } else if self.mappings.iter().any(|m| page >= m.start && page < m.end) {
+                out.push(0u8);
+            } else {
+                return -ENOMEM;
+            }
+            page += PAGE;
+        }
+        if mmu.write_bytes(vec_ptr, &out).is_err() {
+            return -EFAULT;
         }
         0
     }
