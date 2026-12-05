@@ -1135,6 +1135,69 @@ mod tests {
             assert_eq!(memory.read_u64(0x1000 + i * 8).unwrap(), i);
         }
     }
+
+    #[test]
+    fn page_hint_fault_snapshot_is_independent_of_the_original() {
+        let mut memory = Memory::new();
+        memory.map_range(0x1000, 3 * PAGE_SIZE, Permission::READ_WRITE);
+        memory.write_u8(0x1000, 1).unwrap();
+        memory.write_u8(0x2000, 2).unwrap();
+        memory.write_u8(0x3000, 3).unwrap();
+        // The hint now names the page at 0x3000; the snapshot starts with its own hint.
+        let mut snapshot = memory
+            .fault_snapshot()
+            .expect("software-backed memory can be snapshotted");
+        // Change the original: free a page that is not last (another page moves into its slot) and write.
+        memory.unmap_range(0x2000, PAGE_SIZE);
+        memory.write_u8(0x1000, 0xEE).unwrap();
+        // The snapshot still has every page with its old contents.
+        assert_eq!(snapshot.read_u8(0x1000).unwrap(), 1);
+        assert_eq!(snapshot.read_u8(0x2000).unwrap(), 2);
+        assert_eq!(snapshot.read_u8(0x3000).unwrap(), 3);
+        // Change the snapshot; the original must not see it.
+        snapshot.write_u8(0x3000, 0x77).unwrap();
+        snapshot.unmap_range(0x1000, PAGE_SIZE);
+        assert_eq!(memory.read_u8(0x3000).unwrap(), 3);
+        assert_eq!(memory.read_u8(0x1000).unwrap(), 0xEE);
+        assert!(matches!(
+            memory.read_u8(0x2000),
+            Err(MemoryError::Unmapped { addr: 0x2000 })
+        ));
+        assert!(matches!(
+            snapshot.read_u8(0x1000),
+            Err(MemoryError::Unmapped { addr: 0x1000 })
+        ));
+    }
+
+    #[test]
+    fn page_hint_after_unmapping_the_last_slots_never_returns_old_pages() {
+        let mut memory = Memory::new();
+        memory.map_range(0x1000, 3 * PAGE_SIZE, Permission::READ_WRITE);
+        memory.write_u8(0x1000, 1).unwrap();
+        memory.write_u8(0x2000, 2).unwrap();
+        memory.write_u8(0x3000, 3).unwrap();
+        // The hint names the last page; unmap a very large range (more pages than are mapped) so every
+        // slot is freed, the last one included.
+        memory.unmap_range(0, 0x1000_0000);
+        for addr in [0x1000u64, 0x2000, 0x3000] {
+            assert!(!memory.is_mapped(addr));
+            assert!(matches!(
+                memory.read_u8(addr),
+                Err(MemoryError::Unmapped { addr: a }) if a == addr
+            ));
+        }
+        // Map one page again at an address that used to hold data: it is a fresh zeroed page.
+        memory.map_range(0x2000, PAGE_SIZE, Permission::READ_WRITE);
+        assert_eq!(memory.read_u8(0x2000).unwrap(), 0);
+        assert!(matches!(
+            memory.read_u8(0x3000),
+            Err(MemoryError::Unmapped { addr: 0x3000 })
+        ));
+        assert!(matches!(
+            memory.read_u8(0x1000),
+            Err(MemoryError::Unmapped { addr: 0x1000 })
+        ));
+    }
 }
 
 #[cfg(test)]
