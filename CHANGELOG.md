@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Changed: guest data pages now live in a dense slab with a one-entry last-page lookup hint, so scalar loads and stores skip the page-table hash lookup when they touch the same page as the previous access ([#759](https://github.com/hffgzktbcc-blip/ounce-core/issues/759)); no behaviour change; instruction counts and outputs identical.
 - CI: pull requests no longer run the `Runtime (macos-latest)` job, which often queued for about 15 minutes. It runs on pushes to `main`, a new nightly 01:30 UTC schedule (that job alone), the weekly run and manual dispatch.
 - Linux syscalls: implemented `mkdirat` (34) for scratch directories under `/tmp` and `/var/tmp` (returning `EROFS` under read-only `--root` and `EEXIST` for existing paths), with matching `openat`, `chdir`, `getdents64`, `stat`, and `unlinkat(AT_REMOVEDIR)` support; fixes GNU `mkdir` and Python 3 imports without `-B`.
 - Linux syscalls: implemented `copy_file_range` (285) for regular and `--root` host files into scratch files, respecting file/scratch byte limits and overlapping-range checks; GNU `cp` now copies files from `--root` into `/tmp`.
