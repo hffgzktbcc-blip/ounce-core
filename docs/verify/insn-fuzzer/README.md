@@ -1,7 +1,7 @@
-# Single-instruction fuzzer: Ounce-Core interpreter vs real Apple Silicon
+# Single-instruction fuzzer: Ounce-Core vs real AArch64 hardware
 
 Runs one A64 instruction at a time on the host CPU and in Ounce-Core's Tier-3 interpreter (`Cpu::step`) with identical
-register inputs, then compares every X register, V register, NZCV and FPSR. Host: Apple Silicon, macOS (arm64 only).
+register inputs, then compares every X register, V register, NZCV and FPSR. Hosts: Apple Silicon (macOS) and Linux AArch64 (the `ubuntu-24.04-arm` runner, Neoverse-N2); pick one with the workflow's `runner` input.
 
 ## Method
 - `fuzz_host.c` (this directory). A seeded xoshiro256** PRNG picks a word, then random inputs for X0-X30, NZCV and
@@ -197,7 +197,8 @@ product operand's NaN, the hardware returns the addend's (the remaining vectors 
 the host fails the run.
 
 ## Not covered (explicit)
-- Loads/stores, branches, system, integer scalar data-processing, SVE/SME, crypto, atomics.
+- Loads/stores, branches, system, integer scalar data-processing, SME, crypto, atomics. Memory is never compared against the host: host traces contain no memory operations (`src/fuzz_replay.rs`); the data page is compared between engines only.
+- SVE is not in the default word space. A run can target an SVE encoding class with `word_mask` and `word_value` (the SVE permute runs did), which compares X0-X30, V0-V31 (the low 128 bits of each Z register at a 128-bit vector length), NZCV and FPSR.QC. The harness does not set or compare SVE predicate registers (they stay zero), so predicated forms get little coverage from it; `docs/verify/sve-kat/` covers the permutes with predicates.
 - Encoding classes the interpreter reports as unimplemented (BF16 and I8MM are implemented, so they are no longer on this list; top classes by count:
   0x4f00fc00, 0x0f00fc00, 0x6e20f800 in the recorded run; see the current summary the tool prints). FEAT_FP16, FCMA and
   RDM support is partial; unsupported forms remain coverage gaps.
