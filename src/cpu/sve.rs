@@ -11,6 +11,7 @@
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - `UADDV` / `SADDV`, `SMAXV` / `UMAXV` / `SMINV` / `UMINV`, `FADDV` / `FMAXNMV` / `FMINNMV` / `FMAXV` / `FMINV`
 //! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, and `REV` (vector and predicate)
+//! - Predicated (`Pg/M`) conversions `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU` (half, single and double, same-size and mixed-size) and `FCVT` between half, single and double
 
 use crate::mmu::Memory;
 
@@ -119,6 +120,16 @@ pub enum PermKind {
     Uzp2,
     Trn1,
     Trn2,
+}
+
+/// Predicated floating-point conversion kind (`SCVTF`, `UCVTF`, `FCVTZS`, `FCVTZU`, `FCVT`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CvtKind {
+    Scvtf,
+    Ucvtf,
+    Fcvtzs,
+    Fcvtzu,
+    Fcvt,
 }
 
 /// Decoded SVE instruction in the PR 1 + PR 2 + PR 3 auto-vectorisation subset.
@@ -407,6 +418,16 @@ pub enum SveOp {
         pg: u8,
         zn: u8,
         esize: u8,
+    },
+    /// Predicated (`Pg/M`) conversion. `src` and `dst` are log2 element sizes in bytes (1 = half, 2 = single,
+    /// 3 = double). The operation works on containers of the wider of the two sizes.
+    Cvt {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        kind: CvtKind,
+        dst: u8,
+        src: u8,
     },
     PredFpMinMax {
         zdn: u8,
@@ -1039,6 +1060,20 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             });
         }
     }
+    // Conversions: matched on the exact bits[23:16] (see `cvt_class`), before any broader 0x65 check, so that
+    // BFCVT (0x658A_xxxx), FCVTX (SVE2, 0x650A_xxxx) and the other neighbours stay unimplemented.
+    if (raw & 0xFF00_E000) == 0x6500_A000
+        && let Some((kind, dst, src)) = cvt_class((raw >> 16) & 0xFF)
+    {
+        return Some(SveOp::Cvt {
+            zd: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            kind,
+            dst,
+            src,
+        });
+    }
     if (raw & 0xFF3F_E000) == 0x650D_A000 {
         let esize = ((raw >> 22) & 3) as u8;
         if (1..=3).contains(&esize) {
@@ -1137,6 +1172,87 @@ pub fn decode(raw: u32) -> Option<SveOp> {
         });
     }
     None
+}
+
+/// Map bits[23:16] of a `0x65xx_A000` conversion word to (kind, destination size, source size), sizes as log2
+/// bytes (1 = half, 2 = single, 3 = double). Every other value is not implemented. The words were checked
+/// with `clang -march=armv9-a+f64mm+bf16` and `llvm-objdump`.
+fn cvt_class(byte: u32) -> Option<(CvtKind, u8, u8)> {
+    // FCVT: the low bit selects the direction, not signedness.
+    match byte {
+        0x88 => return Some((CvtKind::Fcvt, 1, 2)),
+        0x89 => return Some((CvtKind::Fcvt, 2, 1)),
+        0xC8 => return Some((CvtKind::Fcvt, 1, 3)),
+        0xC9 => return Some((CvtKind::Fcvt, 3, 1)),
+        0xCA => return Some((CvtKind::Fcvt, 2, 3)),
+        0xCB => return Some((CvtKind::Fcvt, 3, 2)),
+        _ => {}
+    }
+    // SCVTF/UCVTF and FCVTZS/FCVTZU: the low bit of the byte selects unsigned.
+    let unsigned = byte & 1 != 0;
+    let (signed_kind, unsigned_kind, dst, src) = match byte & !1 {
+        0x52 => (CvtKind::Scvtf, CvtKind::Ucvtf, 1, 1),
+        0x54 => (CvtKind::Scvtf, CvtKind::Ucvtf, 1, 2),
+        0x56 => (CvtKind::Scvtf, CvtKind::Ucvtf, 1, 3),
+        0x94 => (CvtKind::Scvtf, CvtKind::Ucvtf, 2, 2),
+        0xD0 => (CvtKind::Scvtf, CvtKind::Ucvtf, 3, 2),
+        0xD4 => (CvtKind::Scvtf, CvtKind::Ucvtf, 2, 3),
+        0xD6 => (CvtKind::Scvtf, CvtKind::Ucvtf, 3, 3),
+        0x5A => (CvtKind::Fcvtzs, CvtKind::Fcvtzu, 1, 1),
+        0x5C => (CvtKind::Fcvtzs, CvtKind::Fcvtzu, 2, 1),
+        0x5E => (CvtKind::Fcvtzs, CvtKind::Fcvtzu, 3, 1),
+        0x9C => (CvtKind::Fcvtzs, CvtKind::Fcvtzu, 2, 2),
+        0xDC => (CvtKind::Fcvtzs, CvtKind::Fcvtzu, 3, 2),
+        0xD8 => (CvtKind::Fcvtzs, CvtKind::Fcvtzu, 2, 3),
+        0xDE => (CvtKind::Fcvtzs, CvtKind::Fcvtzu, 3, 3),
+        _ => return None,
+    };
+    Some((if unsigned { unsigned_kind } else { signed_kind }, dst, src))
+}
+
+/// One lane of a predicated conversion. `a` is the source element (already masked to the source size); the
+/// result is the destination element (not yet widened to the container). FPSR flags go to `softfp`'s accumulator.
+fn cvt_lane(kind: CvtKind, dst: u8, src: u8, fpcr: u32, a: u64) -> u64 {
+    let (dbits, sbits) = (8u32 << dst, 8u32 << src);
+    let (df, sf) = (Fmt::from_esize(dbits), Fmt::from_esize(sbits));
+    // `FPConvertSVE` clears FPCR.AHP: SVE FCVT always uses the IEEE half format.
+    let env = Env {
+        ahp: false,
+        ..Env::from_fpcr(fpcr)
+    };
+    match kind {
+        CvtKind::Scvtf | CvtKind::Ucvtf => {
+            let (neg, mag) = if kind == CvtKind::Scvtf {
+                let s = sign_extend_u64(a, sbits);
+                (s < 0, s.unsigned_abs())
+            } else {
+                (false, a)
+            };
+            softfp::int_to_fp(df, env, neg, mag, 0) & lane_mask(dbits)
+        }
+        CvtKind::Fcvt => softfp::convert(sf, df, env, a) & lane_mask(dbits),
+        CvtKind::Fcvtzs | CvtKind::Fcvtzu => {
+            let signed = kind == CvtKind::Fcvtzs;
+            if sbits == 16 {
+                return super::simd::fp16_to_int(a, super::simd::Rm::Zero, signed, 0, dbits, fpcr);
+            }
+            let a = softfp::flush_input(sf, env, a);
+            let v = if sbits == 32 {
+                f64::from(f32::from_bits(a as u32))
+            } else {
+                f64::from_bits(a)
+            };
+            let t = v.trunc();
+            softfp::raise_to_int_bits(sf, a, v, t, signed, dbits as i32);
+            // Rust's float-to-int `as` saturates and maps NaN to 0, as `FPToFixed` does.
+            match (signed, dbits) {
+                (true, 32) => t as i32 as u32 as u64,
+                (true, _) => t as i64 as u64,
+                (false, 32) => t as u32 as u64,
+                (false, _) => t as u64,
+            }
+        }
+    }
 }
 
 /// Map the 3-bit `opc` field of the ZIP/UZP/TRN encodings; values 6 and 7 are not implemented.
@@ -2127,6 +2243,37 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                     softfp::sqrt(f, env, ((n >> shift) as u64) & mask) & mask
                 } else {
                     ((d >> shift) as u64) & mask
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.fpsr = (cpu.regs.fpsr | softfp::take_flags()) & FPSR_MASK;
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::Cvt {
+            zd,
+            pg,
+            zn,
+            kind,
+            dst,
+            src,
+        } => {
+            // The governing predicate is tested at the wider size; each container of that size holds one
+            // source element in its low bits and gets the zero-extended result.
+            let cesize = dst.max(src);
+            let cbits = 8u32 << cesize;
+            let sbits = 8u32 << src;
+            let pred = cpu.regs.p[pg as usize];
+            let (d, n) = (cpu.regs.read_q(zd), cpu.regs.read_q(zn));
+            let fpcr = cpu.regs.fpcr;
+            let _ = softfp::take_flags();
+            let mut out = 0u128;
+            for i in 0..128 / cbits {
+                let shift = i * cbits;
+                let r = if lane_active(pred, i, cesize) {
+                    let a = ((n >> shift) as u64) & lane_mask(sbits);
+                    cvt_lane(kind, dst, src, fpcr, a)
+                } else {
+                    ((d >> shift) as u64) & lane_mask(cbits)
                 };
                 out |= u128::from(r) << shift;
             }
