@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Tested: expanded `ubuntu-24.04-arm` CI coverage (`ubuntu_glibc_dynamic_cli_tools_run_under_root`) to run Ubuntu 24.04 `/usr/bin/python3 -S` with `json`, `hashlib`, and `math`, `/usr/bin/diff`, and `/bin/tar --version` under `--root=/` across `Interpreter`, `Tier3`, and `Tier4`.
+
 - Added: PR 3 for [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648) — fixed 128-bit VL SVE control, logic, shift, and compare instructions (`INCB`/`INCH`/`INCW`/`INCD`, `DECB`/`DECH`/`DECW`/`DECD`, `INDEX`, `SEL`, `MOVPRFX` unpredicated and `/M`/`/Z`, `AND`/`ORR`/`EOR`/`BIC` unpredicated and predicated, predicated `LSL`/`LSR`/`ASR` `#imm`, `PFALSE`, `PTEST`, predicate `AND`/`BIC`/`EOR`/`ORR`/`NAND`/`NOR`/`ORN` (`S`), `CMP{EQ,NE,GT,GE,HI,HS}` reg/imm, and `FCM{EQ,NE,GT,GE}` via `softfp`) on the interpreter, Tier-3, and Tier-4 (via Tier-3 fallback). `AT_HWCAP` does not advertise SVE yet.
 
 - Changed (pre-v1.0, #481 Stage 2 Freeze): removed the unused `RunOptions::headless` field and unreachable Switch-era `StopClass::{WindowClosed, FrameLimit, SvcBreak}` variants from `src/lib.rs`, and froze **Stage 2** of the progressive v1.0 contract ([`docs/CONTRACT_V1.md`](docs/CONTRACT_V1.md): core `run-elf` CLI flags and cleaned-up public Rust library API). `ounce.trace.v1` and Stage 3 (`v1.0.0` tag) remain open.
