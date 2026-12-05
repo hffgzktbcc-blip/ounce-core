@@ -222,14 +222,14 @@ impl Cpu {
         if (pc & 3) != 0 {
             return Err(CpuError::Memory(MemoryError::Misaligned { addr: pc, size: 4 }));
         }
-        let raw_inst = mmu.read_u32(pc)?;
         if self.regs.pstate.btype != 0 {
+            let raw_inst = mmu.read_u32(pc)?;
             let btype = std::mem::take(&mut self.regs.pstate.btype);
             if !pauth::bti_compatible(raw_inst, btype, self.pauth.bt0) {
                 return Err(CpuError::BranchTarget { pc, btype });
             }
         }
-        let mut inst = self.jit.fetch_or_compile(pc, raw_inst, mmu);
+        let mut inst = self.jit.fetch_or_compile_pc(pc, mmu)?;
         if let Instruction::LoadStoreRcpc {
             rt,
             rn,

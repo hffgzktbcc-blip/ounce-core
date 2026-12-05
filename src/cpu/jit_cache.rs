@@ -11,24 +11,57 @@ pub struct CachedInsn {
     pub decoded: Instruction,
 }
 
+const L1_SIZE: usize = 4096;
+
+#[derive(Debug, Clone, Copy)]
+struct L1Slot {
+    pc: u64,
+    raw: u32,
+    decoded: Instruction,
+}
+
+impl L1Slot {
+    const EMPTY: Self = Self {
+        pc: u64::MAX,
+        raw: 0,
+        decoded: Instruction::Nop,
+    };
+}
+
 /// AArch64 Basic-Block JIT / Pre-Decoded Instruction Cache.
 ///
 /// Translates guest AArch64 basic blocks (contiguous sequences of instructions ending
 /// at a control-flow branch or `SVC`) into pre-decoded `CachedInsn` entries on first
 /// execution, eliminating redundant bitwise decoding inside hot loops.
-#[derive(Debug, Default)]
+/// Uses a direct-mapped L1 table in front of the `U64Map` so hot-loop fetches avoid
+/// hashing `pc` on every instruction.
+#[derive(Debug)]
 pub struct JitBlockCache {
+    l1: Box<[L1Slot; L1_SIZE]>,
     entries: U64Map<CachedInsn>,
+    last_code_gen: u64,
     pub blocks_compiled: u64,
     pub instructions_compiled: u64,
     pub cache_hits: u64,
     pub cache_misses: u64,
 }
 
+impl Default for JitBlockCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl JitBlockCache {
     pub fn new() -> Self {
+        let l1: Box<[L1Slot; L1_SIZE]> = vec![L1Slot::EMPTY; L1_SIZE]
+            .into_boxed_slice()
+            .try_into()
+            .expect("L1_SIZE matches");
         Self {
+            l1,
             entries: U64Map::with_capacity_and_hasher(4096, Default::default()),
+            last_code_gen: u64::MAX,
             blocks_compiled: 0,
             instructions_compiled: 0,
             cache_hits: 0,
@@ -36,29 +69,110 @@ impl JitBlockCache {
         }
     }
 
-    /// Looks up the pre-decoded instruction at `pc` (verifying `raw_word` for SMC safety).
-    /// On a cache miss, compiles the entire basic block starting at `pc`.
+    #[inline(always)]
+    fn l1_index(pc: u64) -> usize {
+        ((pc >> 2) as usize) & (L1_SIZE - 1)
+    }
+
+    /// Fast-path fetch for `Interpreter::step_inner`: skips `mmu.read_u32(pc)` on L1 hits
+    /// whenever `mmu.code_write_gen()` has not changed since the last fill.
     #[inline]
-    pub fn fetch_or_compile(&mut self, pc: u64, raw_word: u32, mmu: &Memory) -> Instruction {
+    pub fn fetch_or_compile_pc(
+        &mut self,
+        pc: u64,
+        mmu: &mut Memory,
+    ) -> Result<Instruction, crate::mmu::MemoryError> {
+        let code_gen = mmu.code_write_gen();
+        let idx = Self::l1_index(pc);
+        if code_gen == self.last_code_gen {
+            let slot = &self.l1[idx];
+            if slot.pc == pc {
+                self.cache_hits += 1;
+                return Ok(slot.decoded);
+            }
+        } else {
+            self.l1.fill(L1Slot::EMPTY);
+            self.last_code_gen = code_gen;
+        }
+
+        let raw_word = mmu.read_u32(pc)?;
         if let Some(entry) = self.entries.get(&pc)
             && entry.raw == raw_word
         {
             self.cache_hits += 1;
-            return entry.decoded;
+            let decoded = entry.decoded;
+            self.l1[idx] = L1Slot {
+                pc,
+                raw: raw_word,
+                decoded,
+            };
+            return Ok(decoded);
+        }
+
+        self.cache_misses += 1;
+        let end_pc = self.compile_basic_block(pc, mmu);
+        if end_pc > pc {
+            mmu.mark_code_range(pc, end_pc);
+            self.last_code_gen = mmu.code_write_gen();
+        }
+
+        let decoded = self
+            .entries
+            .get(&pc)
+            .map(|e| e.decoded)
+            .unwrap_or_else(|| decode(raw_word));
+        self.l1[idx] = L1Slot {
+            pc,
+            raw: raw_word,
+            decoded,
+        };
+        Ok(decoded)
+    }
+
+    /// Looks up the pre-decoded instruction at `pc` (verifying `raw_word` for SMC safety).
+    /// On a cache miss, compiles the entire basic block starting at `pc`.
+    #[inline]
+    pub fn fetch_or_compile(&mut self, pc: u64, raw_word: u32, mmu: &Memory) -> Instruction {
+        let idx = Self::l1_index(pc);
+        let slot = &self.l1[idx];
+        if slot.pc == pc && slot.raw == raw_word {
+            self.cache_hits += 1;
+            return slot.decoded;
+        }
+
+        if let Some(entry) = self.entries.get(&pc)
+            && entry.raw == raw_word
+        {
+            self.cache_hits += 1;
+            let decoded = entry.decoded;
+            self.l1[idx] = L1Slot {
+                pc,
+                raw: raw_word,
+                decoded,
+            };
+            return decoded;
         }
 
         self.cache_misses += 1;
         self.compile_basic_block(pc, mmu);
 
-        self.entries
+        let decoded = self
+            .entries
             .get(&pc)
             .map(|e| e.decoded)
-            .unwrap_or_else(|| decode(raw_word))
+            .unwrap_or_else(|| decode(raw_word));
+        self.l1[idx] = L1Slot {
+            pc,
+            raw: raw_word,
+            decoded,
+        };
+        decoded
     }
 
     /// Compiles a contiguous AArch64 basic block starting at `start_pc` up to the first
     /// branch (`B`, `B.cond`, `CBZ`, `RET`, `BLR`) or supervisor call (`SVC`), up to 64 instructions.
-    pub fn compile_basic_block(&mut self, start_pc: u64, mmu: &Memory) {
+    /// Returns the exclusive end PC of the compiled range.
+    pub fn compile_basic_block(&mut self, start_pc: u64, mmu: &Memory) -> u64 {
         self.blocks_compiled += 1;
         let mut cur_pc = start_pc;
 
@@ -69,12 +183,13 @@ impl JitBlockCache {
             let decoded = decode(raw);
             self.entries.insert(cur_pc, CachedInsn { raw, decoded });
             self.instructions_compiled += 1;
+            cur_pc = cur_pc.wrapping_add(4);
 
             if Self::is_block_terminator(&decoded) {
                 break;
             }
-            cur_pc = cur_pc.wrapping_add(4);
         }
+        cur_pc
     }
 
     #[inline]
@@ -95,6 +210,8 @@ impl JitBlockCache {
 
     pub fn invalidate_all(&mut self) {
         self.entries.clear();
+        self.l1.fill(L1Slot::EMPTY);
+        self.last_code_gen = u64::MAX;
     }
 }
 
