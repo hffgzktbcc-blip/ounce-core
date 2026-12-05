@@ -984,3 +984,117 @@ fn block_engine_unimplemented_instruction_stop_matches_the_interpreter() {
         assert_eq!(report["insns_executed"], stops[0].2["insns_executed"], "--cpu={cpu}");
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Stage 2: core run-elf CLI flags & --report-json spellings (#481)
+
+#[test]
+fn stage2_run_elf_report_json_spellings_are_accepted() {
+    let dir = scratch("stage2_report_spellings");
+    let elf_path = dir.join("exit0.elf");
+    std::fs::write(&elf_path, elf(&ELF_EXIT_0)).unwrap();
+
+    // 1. --report-json=<path>
+    let r1 = dir.join("r1.json");
+    let flag1 = format!("--report-json={}", r1.display());
+    let out1 = command(&["run-elf", elf_path.to_str().unwrap(), &flag1]);
+    assert_eq!(code(&out1), 0, "{}", String::from_utf8_lossy(&out1.stderr));
+    let d1: Value = serde_json::from_slice(&std::fs::read(&r1).unwrap()).unwrap();
+    assert_eq!(
+        (d1["schema"].as_str(), d1["stop_kind"].as_str()),
+        (Some("ounce.run.v1"), Some("clean_exit"))
+    );
+
+    // 2. --report-json <path>
+    let r2 = dir.join("r2.json");
+    let out2 = command(&[
+        "run-elf",
+        elf_path.to_str().unwrap(),
+        "--report-json",
+        r2.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&out2), 0, "{}", String::from_utf8_lossy(&out2.stderr));
+    let d2: Value = serde_json::from_slice(&std::fs::read(&r2).unwrap()).unwrap();
+    assert_eq!(
+        (d2["schema"].as_str(), d2["stop_kind"].as_str()),
+        (Some("ounce.run.v1"), Some("clean_exit"))
+    );
+
+    // 3. OUNCE_REPORT_JSON=<path>
+    let r3 = dir.join("r3.json");
+    let out3 = Command::new(BIN)
+        .args(["run-elf", elf_path.to_str().unwrap()])
+        .env("OUNCE_REPORT_JSON", &r3)
+        .output()
+        .unwrap();
+    assert_eq!(code(&out3), 0, "{}", String::from_utf8_lossy(&out3.stderr));
+    let d3: Value = serde_json::from_slice(&std::fs::read(&r3).unwrap()).unwrap();
+    assert_eq!(
+        (d3["schema"].as_str(), d3["stop_kind"].as_str()),
+        (Some("ounce.run.v1"), Some("clean_exit"))
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stage2_run_elf_core_cli_flags_behave_as_specified() {
+    let dir = scratch("stage2_core_flags");
+    let root_dir = dir.join("root");
+    std::fs::create_dir_all(&root_dir).unwrap();
+    let stdin_file = dir.join("stdin.txt");
+    std::fs::write(&stdin_file, b"hello\n").unwrap();
+
+    // --cpu=interpreter / --cpu=tier3 + --deterministic + --root=<dir> + --stdin=<file>
+    for (cpu, expected_tier) in [("interpreter", "interpreter"), ("tier3", "tier3")] {
+        let out = run_bytes(
+            "stage2_flags",
+            "run-elf",
+            &elf(&ELF_EXIT_0),
+            &[
+                &format!("--cpu={cpu}"),
+                "--deterministic",
+                &format!("--root={}", root_dir.display()),
+                &format!("--stdin={}", stdin_file.display()),
+            ],
+            &[],
+        );
+        assert_eq!(out.status, 0);
+        let report = out.report.expect("report");
+        assert_eq!(report["tier"], expected_tier);
+        assert_eq!(report["stop_kind"], "clean_exit");
+    }
+
+    // --stdin (reads host stdin / empty when closed)
+    let out_stdin = run_bytes("stage2_stdin_flag", "run-elf", &elf(&ELF_EXIT_0), &["--stdin"], &[]);
+    assert_eq!(out_stdin.status, 0);
+    assert_eq!(out_stdin.report.unwrap()["stop_kind"], "clean_exit");
+
+    // --max-insns=<N> on an infinite loop (`b .` = 0x1400_0000) stops with budget_exhausted (exit_code 16, status 73)
+    let out_budget = run_bytes(
+        "stage2_max_insns",
+        "run-elf",
+        &elf(&[0x1400_0000]),
+        &["--max-insns=5"],
+        &[],
+    );
+    assert_eq!(out_budget.status, 73);
+    let budget_report = out_budget.report.expect("report");
+    assert_eq!(budget_report["stop_kind"], "budget_exhausted");
+    assert_eq!(budget_report["exit_code"], 16);
+    assert!(budget_report["insns_executed"].as_u64().unwrap() <= 5);
+
+    // Bad --max-insns or missing --stdin file is usage status 2
+    let bad_insns = command(&["run-elf", "--max-insns=nope", "unused.elf"]);
+    assert_eq!(code(&bad_insns), 2);
+    let elf_path = dir.join("exit0.elf");
+    std::fs::write(&elf_path, elf(&ELF_EXIT_0)).unwrap();
+    let bad_stdin = command(&[
+        "run-elf",
+        &format!("--stdin={}", dir.join("does_not_exist.txt").display()),
+        elf_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&bad_stdin), 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

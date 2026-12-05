@@ -133,9 +133,28 @@ the traces.
 | `--timeout` | `ui` / `lab` only (`--timeout SECS`) | missing or non-numeric value is status 2 (`ui_timeout_*`); not an option of `run-elf` (an unknown option there is status 2) |
 | `--json <path>` | `diverge`, `trace-diff` (`census --json` is a switch, untested) | `diverge --json` without a path is status 2; `trace-diff --json out` writes the summary (`trace_v1_*`); not an option of `run-elf` |
 
-`--report-json=<path>` (also `--report-json <path>` and `OUNCE_REPORT_JSON`) is used by every test above; its three
-spellings are not individually pinned. `--cpu`, `--deterministic`, `--max-insns`, `--root` and `--stdin` are outside
-the flags the issue names and are not frozen by this draft.
+`--report-json=<path>` (also `--report-json <path>` and `OUNCE_REPORT_JSON`) is pinned in all three spellings by `stage2_run_elf_report_json_spellings_are_accepted`.
+
+## Stage 2: Core CLI flags and Rust library API (Proposed for freeze, #481)
+
+Stage 2 covers the core `run-elf` CLI flags and the public Rust library surface in `src/lib.rs`, pinned by `stage2_run_elf_*` in `tests/contract_v1.rs` and `tests/lib_api.rs`:
+
+- **Core `run-elf` CLI flags** (`stage2_run_elf_core_cli_flags_behave_as_specified`):
+  - `--cpu=<interpreter|tier3|tier4|native>`: selects execution tier (default `tier3`).
+  - `--deterministic`: enables deterministic clock and `CNTVCT_EL0` accounting.
+  - `--max-insns=<N>`: sets the instruction budget (stopping with `budget_exhausted` / `exit_code` 16 / process status 73; invalid values are status 2).
+  - `--root=<DIR>`: attaches a read-only chroot for dynamically linked ELFs and guest file access.
+  - `--stdin` / `--stdin=<PATH>`: enables host stdin or reads standard input from a file (64 MiB limit; missing file is status 2).
+  - `--report-json=<PATH>`, `--report-json <PATH>`, and `OUNCE_REPORT_JSON=<PATH>` (`stage2_run_elf_report_json_spellings_are_accepted`).
+- **Public Rust library API (`src/lib.rs`, `tests/lib_api.rs`)**:
+  - `EngineKind` (`Interpreter`, `Tier3`, `Tier4`, `Native`).
+  - `RunOptions` (`engine`, `max_instructions`, `deterministic`, `headless`, `guest_args`) with `Default`.
+  - `StopClass`, `StopReport` (`run_report::RunReport`), `StopReport::stop_class()`, `StopReport::to_json()` (19-key `ounce.run.v1` object matching `tests/contract/run-v1-keys.json`).
+  - `run_elf(bytes: &[u8], options: &RunOptions) -> StopReport` (static and static-PIE ELFs in memory; `CleanExit`, `UnhandledSvc`, `LoaderError`, `BudgetExhausted` tested).
+- **Pre-freeze cleanup items for owner sign-off:**
+  - `RunOptions::headless` is currently unused by `run_elf` (left over from the removed Switch runtime).
+  - `StopClass::{WindowClosed, FrameLimit, SvcBreak}` correspond to `stop_kind`s that are no longer reachable.
+  - `ounce.trace.v1` remains unfrozen until a second active consumer exists.
 
 ## What the tests do and do not show
 

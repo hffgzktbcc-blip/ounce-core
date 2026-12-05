@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Tests/Docs (#481 Stage 2): pinned core `run-elf` CLI flags (`--cpu`, `--deterministic`, `--max-insns`, `--root`, `--stdin`, and all three `--report-json` spellings) in `tests/contract_v1.rs`, pinned the public Rust library API (`EngineKind`, `RunOptions`, `StopClass`, `StopReport`, `run_elf`) in `tests/lib_api.rs`, and documented Stage 2 in [`docs/CONTRACT_V1.md`](docs/CONTRACT_V1.md).
+
 - Added: `mincore` (`232`), `sysinfo` (`179`), and `getpgid` (`155`) in the Linux syscall layer, plus `ubuntu-24.04-arm` CI coverage running Ubuntu 24.04 dynamically linked `/bin/grep`, `/bin/sed`, `/usr/bin/sort`, `/usr/bin/awk`, `/bin/gzip`, and `/usr/bin/python3 -S -c 'print(6*7)'` under `--root=/` across all three emulated engines.
 
 - Verify: added `bitflags` `2.9.0` (`48/48` tests) and `cfg-if` `1.0.5` (`2/2` lib + `1/1` `xcrate` tests) to `scripts/verify/crates.sh` and [`docs/REAL_CRATES.md`](docs/REAL_CRATES.md), matching native `arm64` with `0` differences ([#642](https://github.com/hffgzktbcc-blip/ounce-core/issues/642)).
