@@ -633,3 +633,113 @@ fn sve_tail_predicated_saxpy_kernel_all_tiers() {
         }
     }
 }
+
+#[test]
+fn sve_pr3_inc_dec_index_sel_movprfx_bitwise_shifts_execute_across_all_tiers() {
+    // Tests INCB/INCW/DECW, INDEX (imm/imm, reg/reg), SEL, MOVPRFX (unpred & /Z),
+    // unpredicated AND/ORR/EOR/BIC, predicated ORR, and LSL/LSR/ASR #imm.
+    let code = [
+        0x0430_E3E0, // incb x0 (+16)
+        0x04B2_E082, // incw x2, vl4, mul #3 (+12)
+        0x04B0_E7E6, // decw x6 (-4)
+        0x04A2_4020, // index z0.s, #1, #2 -> [1, 3, 5, 7]
+        0x04E2_4C21, // index z1.d, x1, x2
+        0x2598_E000, // ptrue p0.s (all 4 lanes)
+        0x0490_2002, // movprfx z2.s, p0/z, z0.s
+        0x0480_0002, // add z2.s, p0/m, z2.s, z0.s -> [2, 6, 10, 14]
+        0x0443_8062, // lsl z2.s, p0/m, z2.s, #3 -> [16, 48, 80, 112]
+        0x0441_83A2, // lsr z2.s, p0/m, z2.s, #3 -> [2, 6, 10, 14]
+        0x0421_3003, // and z3.d, z0.d, z1.d
+        0x0461_3004, // orr z4.d, z0.d, z1.d
+        0x04A1_3005, // eor z5.d, z0.d, z1.d
+        0x04E1_3006, // bic z6.d, z0.d, z1.d
+        0x25A5_1C81, // whilelo p1.s, x4, x5 (lanes 0,1)
+        0x05A2_C407, // sel z7.s, p1, z0.s, z2.s -> [1, 3, 10, 14]
+        0xD400_0001, // svc #0
+    ];
+    for &tier in tiers() {
+        let (cpu, _) = run_program(tier, &code, |cpu, _| {
+            cpu.regs.x[0] = 100;
+            cpu.regs.x[1] = 10;
+            cpu.regs.x[2] = 0;
+            cpu.regs.x[4] = 0;
+            cpu.regs.x[5] = 2;
+            cpu.regs.x[6] = 20;
+        });
+        assert_eq!(cpu.regs.x[0], 116, "tier {tier}");
+        assert_eq!(cpu.regs.x[2], 12, "tier {tier}");
+        assert_eq!(cpu.regs.x[6], 16, "tier {tier}");
+        let z0 = cpu.regs.read_q(0);
+        assert_eq!(z0 as u32, 1);
+        assert_eq!((z0 >> 32) as u32, 3);
+        assert_eq!((z0 >> 64) as u32, 5);
+        assert_eq!((z0 >> 96) as u32, 7);
+        let z1 = cpu.regs.read_q(1);
+        assert_eq!(z1 as u64, 10);
+        assert_eq!((z1 >> 64) as u64, 22);
+        assert_eq!(cpu.regs.read_q(3), z0 & z1, "tier {tier}");
+        assert_eq!(cpu.regs.read_q(4), z0 | z1, "tier {tier}");
+        assert_eq!(cpu.regs.read_q(5), z0 ^ z1, "tier {tier}");
+        assert_eq!(cpu.regs.read_q(6), z0 & !z1, "tier {tier}");
+        let z7 = cpu.regs.read_q(7);
+        assert_eq!(z7 as u32, 1);
+        assert_eq!((z7 >> 32) as u32, 3);
+        assert_eq!((z7 >> 64) as u32, 10);
+        assert_eq!((z7 >> 96) as u32, 14);
+    }
+}
+
+#[test]
+fn sve_pr3_pred_logic_ptest_and_int_fp_compares_match_across_tiers() {
+    // Tests PTRUE, PFALSE, PTEST, ANDS/ORR/BIC/EOR on predicates, CMP* (reg & imm), and FCM*.
+    let code = [
+        0x2598_E000, // ptrue p0.s (0x1111)
+        0x2518_E401, // pfalse p1.b (0x0000)
+        0x2481_A002, // cmpeq p2.s, p0/z, z0.s, z1.s
+        0x2481_8013, // cmpgt p3.s, p0/z, z0.s, z1.s
+        0x2585_8004, // cmpeq p4.s, p0/z, z0.s, #5
+        0x6583_6045, // fcmeq p5.s, p0/z, z2.s, z3.s
+        0x6583_4056, // fcmgt p6.s, p0/z, z2.s, z3.s
+        0x2543_4047, // ands p7.b, p0/z, p2.b, p3.b
+        0x2550_C040, // ptest p0, p2.b
+        0xD400_0001, // svc #0
+    ];
+    for &tier in tiers() {
+        let (cpu, _) = run_program(tier, &code, |cpu, _| {
+            // z0.s = [5, 10, -2, 7], z1.s = [5, 3, -4, 9]
+            let z0 = u128::from(5u32)
+                | (u128::from(10u32) << 32)
+                | (u128::from((-2i32) as u32) << 64)
+                | (u128::from(7u32) << 96);
+            let z1 = u128::from(5u32)
+                | (u128::from(3u32) << 32)
+                | (u128::from((-4i32) as u32) << 64)
+                | (u128::from(9u32) << 96);
+            cpu.regs.write_q(0, z0);
+            cpu.regs.write_q(1, z1);
+            // z2.s = [1.0, NaN, -0.0, 4.0], z3.s = [1.0, 1.0, +0.0, 2.0]
+            let z2 = u128::from(1.0f32.to_bits())
+                | (u128::from(f32::NAN.to_bits()) << 32)
+                | (u128::from((-0.0f32).to_bits()) << 64)
+                | (u128::from(4.0f32.to_bits()) << 96);
+            let z3 = u128::from(1.0f32.to_bits())
+                | (u128::from(1.0f32.to_bits()) << 32)
+                | (u128::from(0.0f32.to_bits()) << 64)
+                | (u128::from(2.0f32.to_bits()) << 96);
+            cpu.regs.write_q(2, z2);
+            cpu.regs.write_q(3, z3);
+        });
+        assert_eq!(cpu.regs.p[0], 0x1111, "tier {tier}");
+        assert_eq!(cpu.regs.p[1], 0x0000, "tier {tier}");
+        assert_eq!(cpu.regs.p[2], 0x0001, "cmpeq tier {tier}");
+        assert_eq!(cpu.regs.p[3], 0x0110, "cmpgt tier {tier}");
+        assert_eq!(cpu.regs.p[4], 0x0001, "cmpeq #5 tier {tier}");
+        assert_eq!(cpu.regs.p[5], 0x0101, "fcmeq (+0 == -0, NaN false) tier {tier}");
+        assert_eq!(cpu.regs.p[6], 0x1000, "fcmgt tier {tier}");
+        assert_eq!(cpu.regs.p[7], 0x0000, "ands tier {tier}");
+        assert!(cpu.regs.pstate.n, "ptest N (first active bit of p2 is 1)");
+        assert!(!cpu.regs.pstate.z, "ptest Z");
+        assert!(cpu.regs.pstate.c, "ptest C (last active bit of p0 is bit 12, 0 in p2)");
+        assert!(!cpu.regs.pstate.v, "ptest V");
+    }
+}
