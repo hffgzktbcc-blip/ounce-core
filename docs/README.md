@@ -22,7 +22,7 @@ Before starting any work run `scripts/done.sh <issue number or keyword>` (search
 
 ## Using and verifying
 
-- CLI: [`diverge`](DIVERGE.md), [run report schema](OUNCE_RUN_V1_SCHEMA.md), [trace schema](OUNCE_TRACE_V1_SCHEMA.md), [instruction diagnosis](INSTRUCTION_DIAGNOSIS.md), [CI instruction budgets](INSN_BUDGETS.md), v1.0 compatibility contract (draft) [CONTRACT_V1.md](CONTRACT_V1.md)
+- CLI: [`diverge`](DIVERGE.md), [run report schema](OUNCE_RUN_V1_SCHEMA.md), [trace schema](OUNCE_TRACE_V1_SCHEMA.md), [instruction diagnosis](INSTRUCTION_DIAGNOSIS.md), [CI instruction budgets](INSN_BUDGETS.md), v1.0 compatibility contract (Stages 1 & 2 frozen; Stage 3 prepared) [CONTRACT_V1.md](CONTRACT_V1.md)
 - Apps: [playground](PLAYGROUND.md), [interactive lab](INTERACTIVE_LAB.md), [workbench UI](WORKBENCH_UI.md)
 - Evidence and method: [verify/README.md](verify/README.md). Dated results stay under `verify/`
 - Legal and provenance: [PROVENANCE.md](PROVENANCE.md), [CLEAN_ROOM.md](CLEAN_ROOM.md), [LICENSE_DISPOSITION.md](LICENSE_DISPOSITION.md), [DEPENDENCY_LICENSE_AUDIT.md](DEPENDENCY_LICENSE_AUDIT.md)
