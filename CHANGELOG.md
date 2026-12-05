@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Added: `mincore` (`232`), `sysinfo` (`179`), and `getpgid` (`155`) in the Linux syscall layer, plus `ubuntu-24.04-arm` CI coverage running Ubuntu 24.04 dynamically linked `/bin/grep`, `/bin/sed`, `/usr/bin/sort`, `/usr/bin/awk`, `/bin/gzip`, and `/usr/bin/python3 -S -c 'print(6*7)'` under `--root=/` across all three emulated engines.
+
 - Verify: added `bitflags` `2.9.0` (`48/48` tests) and `cfg-if` `1.0.5` (`2/2` lib + `1/1` `xcrate` tests) to `scripts/verify/crates.sh` and [`docs/REAL_CRATES.md`](docs/REAL_CRATES.md), matching native `arm64` with `0` differences ([#642](https://github.com/hffgzktbcc-blip/ounce-core/issues/642)).
 
 - Added: `fadvise64` (`223`) in the Linux syscall layer (`0` on valid non-pipe fds, `-ESPIPE` on pipes, `-EBADF`/`-EINVAL` validation) and `ubuntu-24.04-arm` CI coverage running Ubuntu 24.04 dynamically linked `/bin/cat`, `tr`, `wc`, `base64`, and `sha256sum` under `--root=/` across all three emulated engines.

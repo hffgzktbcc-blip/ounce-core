@@ -125,7 +125,8 @@ fn syscall_name_is_included_in_the_unimplemented_diagnosis() {
     let mut proc = Process::new(0x1000);
     let mut mem = Memory::new();
     let mut out = Capture::default();
-    for (nr, name) in [(165u64, "getrusage"), (179, "sysinfo"), (280, "bpf")] {
+    assert_eq!(syscall_name(179), Some("sysinfo"));
+    for (nr, name) in [(165u64, "getrusage"), (280, "bpf")] {
         let Outcome::Unimplemented(msg) = proc.dispatch(nr, [1, 2, 3, 4, 5, 6], &mut mem, &mut out) else {
             panic!("{name} must stay unimplemented");
         };
@@ -3712,6 +3713,92 @@ fn fadvise64_validates_fd_pipe_and_advice() {
     );
 }
 
+#[test]
+fn mincore_reports_mapped_and_unmapped_ranges() {
+    use super::syscalls::{EFAULT, EINVAL, ENOMEM, Outcome, Process, SYS_MINCORE};
+    use crate::mmu::{Memory, Permission};
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1_0000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    // Mapped 2.5 pages -> rounds up to 3 pages of 1s
+    assert_eq!(
+        proc.dispatch(SYS_MINCORE, [0x1_0000, 0x2500, 0x1_2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let mut vec = [0u8; 3];
+    mem.read_bytes(0x1_2000, &mut vec).unwrap();
+    assert_eq!(vec, [1, 1, 1]);
+
+    // Zero length -> 0
+    assert_eq!(
+        proc.dispatch(SYS_MINCORE, [0x1_0000, 0, 0x9_0000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // Unaligned addr -> EINVAL
+    assert_eq!(
+        proc.dispatch(SYS_MINCORE, [0x1_0001, 0x1000, 0x1_2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    // Range crossing into unmapped page -> ENOMEM
+    assert_eq!(
+        proc.dispatch(SYS_MINCORE, [0x1_0000, 0x4000, 0x1_2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOMEM)
+    );
+    // Unwritable vec -> EFAULT
+    assert_eq!(
+        proc.dispatch(SYS_MINCORE, [0x1_0000, 0x1000, 0x9_0000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+}
+
+#[test]
+fn sysinfo_and_getpgid_report_process_and_memory_info() {
+    use super::syscalls::{EFAULT, ESRCH, Outcome, PID, Process, SYS_GETPGID, SYS_SYSINFO};
+    use crate::mmu::{Memory, Permission};
+
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+
+    assert_eq!(
+        proc.dispatch(SYS_GETPGID, [0, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(PID as i64)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_GETPGID, [PID, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(PID as i64)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_GETPGID, [999, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ESRCH)
+    );
+
+    let info_ptr = 0x2_0000u64;
+    mem.map_range(info_ptr, 0x1000, Permission::READ_WRITE);
+    assert_eq!(
+        proc.dispatch(SYS_SYSINFO, [info_ptr, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let mut buf = [0u8; 112];
+    mem.read_bytes(info_ptr, &mut buf).unwrap();
+    let totalram = u64::from_le_bytes(buf[32..40].try_into().unwrap());
+    let freeram = u64::from_le_bytes(buf[40..48].try_into().unwrap());
+    let procs = u16::from_le_bytes(buf[80..82].try_into().unwrap());
+    let mem_unit = u32::from_le_bytes(buf[104..108].try_into().unwrap());
+    assert_eq!(totalram, 1 << 30);
+    assert!(freeram <= totalram);
+    assert_eq!(procs, 1);
+    assert_eq!(mem_unit, 1);
+
+    assert_eq!(
+        proc.dispatch(SYS_SYSINFO, [0x9_0000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+}
+
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 #[test]
 fn ubuntu_glibc_dynamic_binary_runs_under_root() {
@@ -3793,4 +3880,82 @@ fn ubuntu_glibc_dynamic_coreutils_run_under_root() {
             }
         }
     }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn ubuntu_glibc_dynamic_cli_tools_run_under_root() {
+    if !std::path::Path::new("/lib/ld-linux-aarch64.so.1").exists() {
+        return;
+    }
+    let cases: &[(&[&str], &[&str], &[u8], &[u8])] = &[
+        (
+            &["/bin/grep", "/usr/bin/grep"],
+            &["grep", "bar"],
+            b"foo\nbar\nbaz\n",
+            b"bar\n",
+        ),
+        (
+            &["/bin/sed", "/usr/bin/sed"],
+            &["sed", "s/foo/BAR/g"],
+            b"foo 1 foo\n",
+            b"BAR 1 BAR\n",
+        ),
+        (&["/usr/bin/sort", "/bin/sort"], &["sort"], b"c\na\nb\n", b"a\nb\nc\n"),
+        (
+            &["/usr/bin/awk"],
+            &["awk", "{print $2, $1}"],
+            b"hello world\n",
+            b"world hello\n",
+        ),
+        (&["/bin/gzip", "/usr/bin/gzip"], &["gzip", "-c"], b"hello gzip\n", b""),
+        (
+            &["/usr/bin/python3"],
+            &["python3", "-S", "-c", "print(6*7)"],
+            b"",
+            b"42\n",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for &(paths, args, stdin, expected) in cases {
+        let Some((path, bytes)) = paths.iter().find_map(|p| std::fs::read(p).ok().map(|b| (*p, b))) else {
+            continue;
+        };
+        let argv: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        for tier in TIERS {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                max_instructions: 500_000_000,
+                root: Some(std::path::PathBuf::from("/")),
+                ..Options::default()
+            };
+            let r = super::runner::run_with_stdin(&bytes, &argv, &opts, stdin, &mut cap, &mut |_| {});
+            if r.stop != Stop::Exited(0) {
+                failures.push(format!(
+                    "{path} on {tier:?}: {:?}; stderr={}",
+                    r.stop,
+                    String::from_utf8_lossy(&cap.err)
+                ));
+                break;
+            }
+            if args[0] == "gzip" {
+                if !(cap.out.starts_with(&[0x1f, 0x8b]) && cap.out.len() > 10) {
+                    failures.push(format!(
+                        "{path} on {tier:?}: unexpected gzip output len={}",
+                        cap.out.len()
+                    ));
+                    break;
+                }
+            } else if cap.out.as_slice() != expected {
+                failures.push(format!(
+                    "{path} on {tier:?}: stdout={:?} expected={:?}",
+                    String::from_utf8_lossy(&cap.out),
+                    String::from_utf8_lossy(expected)
+                ));
+                break;
+            }
+        }
+    }
+    assert!(failures.is_empty(), "CLI tool failures:\n{}", failures.join("\n"));
 }
