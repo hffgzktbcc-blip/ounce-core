@@ -3794,3 +3794,70 @@ fn ubuntu_glibc_dynamic_coreutils_run_under_root() {
         }
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn ubuntu_glibc_dynamic_cli_tools_run_under_root() {
+    if !std::path::Path::new("/lib/ld-linux-aarch64.so.1").exists() {
+        return;
+    }
+    let cases: &[(&[&str], &[&str], &[u8], &[u8])] = &[
+        (
+            &["/bin/grep", "/usr/bin/grep"],
+            &["grep", "bar"],
+            b"foo\nbar\nbaz\n",
+            b"bar\n",
+        ),
+        (
+            &["/bin/sed", "/usr/bin/sed"],
+            &["sed", "s/foo/BAR/g"],
+            b"foo 1 foo\n",
+            b"BAR 1 BAR\n",
+        ),
+        (&["/usr/bin/sort", "/bin/sort"], &["sort"], b"c\na\nb\n", b"a\nb\nc\n"),
+        (
+            &["/usr/bin/awk"],
+            &["awk", "{print $2, $1}"],
+            b"hello world\n",
+            b"world hello\n",
+        ),
+        (&["/bin/gzip", "/usr/bin/gzip"], &["gzip", "-c"], b"hello gzip\n", b""),
+        (
+            &["/usr/bin/python3"],
+            &["python3", "-S", "-c", "print(6*7)"],
+            b"",
+            b"42\n",
+        ),
+    ];
+    for &(paths, args, stdin, expected) in cases {
+        let Some((path, bytes)) = paths.iter().find_map(|p| std::fs::read(p).ok().map(|b| (*p, b))) else {
+            continue;
+        };
+        let argv: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        for tier in TIERS {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                max_instructions: 500_000_000,
+                root: Some(std::path::PathBuf::from("/")),
+                ..Options::default()
+            };
+            let r = super::runner::run_with_stdin(&bytes, &argv, &opts, stdin, &mut cap, &mut |_| {});
+            assert_eq!(
+                r.stop,
+                Stop::Exited(0),
+                "{path} on {tier:?}: {r:?}; stderr={}",
+                String::from_utf8_lossy(&cap.err)
+            );
+            if args[0] == "gzip" {
+                assert!(
+                    cap.out.starts_with(&[0x1f, 0x8b]) && cap.out.len() > 10,
+                    "{path} on {tier:?}: unexpected gzip output len={}",
+                    cap.out.len()
+                );
+            } else {
+                assert_eq!(cap.out.as_slice(), expected, "{path} on {tier:?}");
+            }
+        }
+    }
+}
