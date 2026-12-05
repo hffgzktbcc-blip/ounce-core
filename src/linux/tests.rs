@@ -407,7 +407,7 @@ fn id_registers_read_stable_values_on_every_tier() {
         }
     }
     assert_eq!(LINUX_MIDR, 0x000f_0000);
-    assert_eq!(LINUX_ID_AA64ISAR0, 0x111_1021_2120);
+    assert_eq!(LINUX_ID_AA64ISAR0, 0x0020_0111_1021_2120);
     assert_eq!(LINUX_ID_AA64ISAR1, 0x0010_1000_0001_0000);
     assert_eq!(LINUX_ID_AA64PFR0, 0x0011_0011);
     assert_eq!(LINUX_ID_AA64MMFR0, 0x0000_0111_ff00_0000);
@@ -1378,13 +1378,13 @@ fn newfstatat_by_path_finds_nothing_but_fstat_of_a_descriptor_is_still_unimpleme
 fn hardware_fast_path_instructions_execute_across_all_tiers() {
     assert_eq!(
         crate::linux::elf::HWCAP_VALUE,
-        0x2e5ffb,
-        "AT_HWCAP must expose verified bits: FP | ASIMD | AES | PMULL | SHA1 | SHA2 | CRC32 | ATOMICS | FPHP | ASIMDHP | CPUID | ASIMDRDM | FCMA | SHA3 | SM3 | SM4 | SHA512"
+        0x82e_5ffb,
+        "AT_HWCAP must expose verified bits: FP | ASIMD | AES | PMULL | SHA1 | SHA2 | CRC32 | ATOMICS | FPHP | ASIMDHP | CPUID | ASIMDRDM | FCMA | SHA3 | SM3 | SM4 | SHA512 | FLAGM"
     );
     assert_eq!(
         crate::linux::elf::HWCAP2_VALUE,
-        (1 << 13) | (1 << 14),
-        "AT_HWCAP2 must expose I8MM and BF16 (Linux uapi hwcap.h bits 13 and 14)"
+        (1 << 7) | (1 << 13) | (1 << 14),
+        "AT_HWCAP2 must expose FLAGM2, I8MM, and BF16 (Linux uapi hwcap.h bits 7, 13, and 14)"
     );
 
     // Assembly sequence testing PMULL, CRC32, and SHA3:

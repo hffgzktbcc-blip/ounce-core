@@ -52,6 +52,7 @@ pub const HWCAP_SHA3: u64 = 1 << 17;
 pub const HWCAP_SM3: u64 = 1 << 18;
 pub const HWCAP_SM4: u64 = 1 << 19;
 pub const HWCAP_SHA512: u64 = 1 << 21;
+pub const HWCAP_FLAGM: u64 = 1 << 27;
 pub const HWCAP_VALUE: u64 = HWCAP_FP
     | HWCAP_ASIMD
     | HWCAP_AES
@@ -68,13 +69,15 @@ pub const HWCAP_VALUE: u64 = HWCAP_FP
     | HWCAP_SHA3
     | HWCAP_SM3
     | HWCAP_SM4
-    | HWCAP_SHA512;
+    | HWCAP_SHA512
+    | HWCAP_FLAGM;
 
-/// `AT_HWCAP2`: FEAT_I8MM (`USDOT`, `SUDOT`, `SMMLA`, `UMMLA`, `USMMLA`) and FEAT_BF16 (`BFCVT`, `BFCVTN{2}`,
+/// `AT_HWCAP2`: FEAT_FlagM2 (`AXFLAG`, `XAFLAG`), FEAT_I8MM (`USDOT`, `SUDOT`, `SMMLA`, `UMMLA`, `USMMLA`) and FEAT_BF16 (`BFCVT`, `BFCVTN{2}`,
 /// `BFDOT`, `BFMLALB/T`, `BFMMLA`), every AdvSIMD form of both.
+pub const HWCAP2_FLAGM2: u64 = 1 << 7;
 pub const HWCAP2_I8MM: u64 = 1 << 13;
 pub const HWCAP2_BF16: u64 = 1 << 14;
-pub const HWCAP2_VALUE: u64 = HWCAP2_I8MM | HWCAP2_BF16;
+pub const HWCAP2_VALUE: u64 = HWCAP2_FLAGM2 | HWCAP2_I8MM | HWCAP2_BF16;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ElfError {

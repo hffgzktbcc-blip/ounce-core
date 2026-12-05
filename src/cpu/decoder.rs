@@ -54,12 +54,15 @@ pub fn decode(raw: u32) -> Instruction {
     if (raw & 0xFFFF_F0FF) == 0xD503_305F {
         return Instruction::Clrex;
     }
-    // FEAT_FlagM: CFINV inverts PSTATE.C.
-    if raw == 0xD500_401F {
-        return Instruction::Cfinv;
+    // FEAT_FlagM / FEAT_FlagM2: CFINV (0xD500401F), XAFLAG (0xD500403F), AXFLAG (0xD500405F).
+    match raw {
+        0xD500_401F => return Instruction::Cfinv,
+        0xD500_403F => return Instruction::Xaflag,
+        0xD500_405F => return Instruction::Axflag,
+        _ => {}
     }
     // Narrow NOP catch-all to HINTs (0xD5032xxx), barriers (0xD5033xxx), and IC/DC cache ops (0xD5087xxx / 0xD50B7xxx)
-    // so unimplemented PSTATE immediates (e.g. AXFLAG / XAFLAG) stop as unimplemented rather than silent NOPs.
+    // so unimplemented PSTATE immediates stop as unimplemented rather than silent NOPs.
     if (raw & 0xFFFF_F01F) == 0xD503_201F
         || (raw & 0xFFFF_F000) == 0xD503_3000
         || (raw & 0xFFFF_F000) == 0xD508_7000
