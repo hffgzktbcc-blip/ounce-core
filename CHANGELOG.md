@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Changed: guest data pages now live in a dense slab with a one-entry last-page lookup hint, so scalar loads and stores skip the page-table hash lookup when they touch the same page as the previous access ([#759](https://github.com/hffgzktbcc-blip/ounce-core/issues/759)); no behaviour change; instruction counts and outputs identical.
+
 ## v1.0.0 (2026-12-07)
 
 - Tested: expanded `ubuntu-24.04-arm` CI coverage (`ubuntu_glibc_dynamic_cli_tools_run_under_root`) to run `/usr/bin/git --version` (plus `/usr/bin/file`, `/usr/bin/jq`, and `/usr/bin/sqlite3` when installed on the runner) under `--root=/` across `Interpreter`, `Tier3`, and `Tier4`.
