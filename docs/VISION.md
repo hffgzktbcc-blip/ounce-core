@@ -4,7 +4,7 @@
 
 Ounce-Core is an open-source ARM64 execution, debugging and verification platform, written in safe Rust. It runs selected software on several CPU engines, shows what happened, reproduces failures, and checks results against references (an Apple M3, `qemu-aarch64`, native host builds or a suite's own expected values, depending on the check), keeping enough evidence that anyone can reproduce the answer.
 
-Verification is the product. Ounce-Core is not another emulator promising to run everything. It started as a Switch homebrew runtime; that runtime was removed on 2026-11-29, and Linux ARM64 programs are the focus. The native-execution crate `ounce-nce` is kept for a planned port to `run-elf`. No Switch or Switch 2 compatibility is claimed.
+Verification is the product. Ounce-Core is not another emulator promising to run everything. It started as a Switch homebrew runtime; that runtime was removed on 2026-11-29, and Linux ARM64 programs are the focus. The native-execution crate `ounce-nce` powers `run-elf --cpu=native` (`--features nce`) on AArch64 Linux and macOS `-static-pie`. No Switch or Switch 2 compatibility is claimed.
 
 ## Three pillars
 
@@ -43,6 +43,6 @@ The real test of this vision is an ordinary developer solving a problem they car
 
 ## Where Switch fits
 
-The Switch homebrew runtime, its first-frame oracle corpus (50 pinned programs) and the Switch-specific services, GPU and audio code were removed on 2026-11-29; they remain in git history. The native-execution crate `ounce-nce` is kept for a planned port to `run-elf`. No Switch or Switch 2 compatibility is claimed.
+The Switch homebrew runtime, its first-frame oracle corpus (50 pinned programs) and the Switch-specific services, GPU and audio code were removed on 2026-11-29; they remain in git history. The native-execution crate `ounce-nce` powers `run-elf --cpu=native` (`--features nce`) on AArch64 Linux and macOS `-static-pie`. No Switch or Switch 2 compatibility is claimed.
 
 The real [WebAssembly playground](PLAYGROUND.md) and versioned [conformance seed](../conformance/arm64-v0.1.0/README.md) now have local and hosted execution evidence. The seed passed each engine on Linux, macOS and Windows in PR #270. Hosted Chromium and live public-route acceptance passed on PR #269; the conformance seed does not yet have an outside-project result.

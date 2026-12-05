@@ -10,7 +10,7 @@
 
 Two more crates were run the same way and also match: [smallvec](https://crates.io/crates/smallvec) 1.16.6 (63/63) and [miniz_oxide](https://crates.io/crates/miniz_oxide) 0.9.1 (29/29). [byteorder](https://crates.io/crates/byteorder) 1.5.0 was added later on macOS ARM64 via `scripts/verify/crates.sh byteorder` and passed 680/680 tests identically to native (`rc=0`, `differences 0`). [bitflags](https://crates.io/crates/bitflags) 2.9.0 (48/48) and [cfg-if](https://crates.io/crates/cfg-if) 1.0.5 (2/2 lib + 1/1 `xcrate` integration) were added the same way on macOS ARM64 (`differences 0`). No test failed or was ignored on either side, no test was missing except memchr's architecture-specific ones (explained below), and no run hit an unsupported system call or instruction.
 
-## Why these five
+## Why the original five
 
 All five are pure Rust. Their test suites need no network and no files outside the binary, and none needs a C compiler for its dev-dependencies. memchr, regex-syntax and bytes are among the most-downloaded crates on crates.io; much of the ecosystem depends on them directly or through `regex`, `tokio` and `hyper`. Each of those three exercises a different part of the emulator:
 
@@ -58,7 +58,7 @@ The same five suites also ran on GitHub's `ubuntu-24.04-arm` runner with `script
 
 ## How to rerun it
 
-To rerun all five on a GitHub ARM64 runner, dispatch the `Differential verification` workflow with target `crates` (or `crate-smallvec` and so on for one); `scripts/verify/crates.sh` does the steps below and compares each test's result with a native run.
+To rerun these suites on a GitHub ARM64 runner, dispatch the `Differential verification` workflow with target `crates` (or `crate-smallvec` and so on for one); `scripts/verify/crates.sh` does the steps below and compares each test's result with a native run.
 
 The runs used Rust 1.97.0 on Linux x86-64 and an Ounce-Core binary built from `main` at commit `cee4bdd` (no file under `src/` or `crates/`, and not `Cargo.lock`, changed between that commit and the commit that added this page). Rust's `rust-lld` links the static executables, so no AArch64 C toolchain is needed.
 
