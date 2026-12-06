@@ -252,6 +252,9 @@ def digest(args):
     print('\n'.join(lines))
 
 
+MAX_AGE_DAYS = 7
+
+
 def age(text):
     seconds = int((now() - parse_stamp(text)).total_seconds())
     return f'{seconds // 3600}h{seconds % 3600 // 60:02d}m ago' if seconds >= 3600 else f'{seconds // 60}m ago'
@@ -279,12 +282,18 @@ def listing(args):
     print('Snapshots (newest first):')
     snaps = [(r, s, st) for r, s, st in entries('') if 'expires' not in st]
     snaps.sort(key=lambda e: e[2]['time'], reverse=True)
-    for ref, sha, state in snaps[:args.limit]:
+    shown_snaps = snaps
+    if not getattr(args, 'all', False):
+        cutoff = now() - timedelta(days=MAX_AGE_DAYS)
+        shown_snaps = [e for e in snaps if parse_stamp(e[2]['time']) >= cutoff]
+        if len(snaps) > len(shown_snaps):
+            print(f'  ({len(snaps) - len(shown_snaps)} snapshots older than {MAX_AGE_DAYS} days hidden; --all shows them, --apply NAME still works)')
+    for ref, sha, state in shown_snaps[:args.limit]:
         flag = 'uncommitted work' if state.get('dirty') else 'clean'
         print(f'  {ref[len(NAMESPACE) + 1:]:<40} {age(state["time"]):<12} {flag}, {state.get("files", 0)} files')
         if state.get('task') or state.get('note') or state.get('next'):
             print(f'      task={state.get("task", "") or "-"} | note: {state.get("note", "") or "-"} | next: {state.get("next", "") or "-"}')
-    if not snaps:
+    if not shown_snaps:
         print('  none')
     return snaps
 
@@ -330,6 +339,7 @@ def main(argv=None):
     for name in ('status', 'resume'):
         p = sub.add_parser(name, help='list claims and snapshots' if name == 'status' else 'see where agents stopped; --apply restores')
         p.add_argument('--limit', type=int, default=10)
+        p.add_argument('--all', action='store_true', help=f'also show snapshots older than {MAX_AGE_DAYS} days')
         if name == 'resume':
             p.add_argument('--apply', metavar='NAME')
     args = parser.parse_args(argv)
