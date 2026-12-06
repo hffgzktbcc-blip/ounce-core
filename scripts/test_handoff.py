@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import subprocess
 import sys
@@ -149,6 +151,39 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         refs = git(self.a, 'for-each-ref', '--format=%(refname)', 'refs/handoff')
         self.assertIn('refs/handoff/codex/main', refs)
+
+class StaleListingTest(unittest.TestCase):
+    """`resume` and `status` hide snapshots older than MAX_AGE_DAYS unless --all; --apply still sees them."""
+
+    def listing_output(self, **flags):
+        import argparse
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('handoff_mod', SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        fresh = mod.stamp(mod.now())
+        old = mod.stamp(mod.now() - mod.timedelta(days=30))
+        snaps = [(f'{mod.NAMESPACE}/new/topic', 'a' * 40, {'time': fresh, 'dirty': True, 'files': 3, 'agent': 'new'}),
+                 (f'{mod.NAMESPACE}/old/topic', 'b' * 40, {'time': old, 'dirty': True, 'files': 1135, 'agent': 'old'})]
+        mod.entries = lambda prefix: [] if prefix == 'claims' else list(snaps)
+        args = argparse.Namespace(offline=True, limit=10, **flags)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            returned = mod.listing(args)
+        return buf.getvalue(), returned
+
+    def test_old_snapshots_are_hidden_by_default_but_still_returned_for_apply(self):
+        text, returned = self.listing_output()
+        self.assertIn('new/topic', text)
+        self.assertNotIn('old/topic', text)
+        self.assertIn('1 snapshots older than 7 days hidden', text)
+        self.assertEqual(len(returned), 2)  # resume --apply matches against all snapshots
+
+    def test_all_flag_shows_old_snapshots(self):
+        text, _ = self.listing_output(all=True)
+        self.assertIn('old/topic', text)
+        self.assertNotIn('hidden', text)
+
 
 if __name__ == '__main__':
     unittest.main()
