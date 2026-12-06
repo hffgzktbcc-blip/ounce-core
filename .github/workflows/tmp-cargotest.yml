@@ -10,7 +10,7 @@ jobs:
         os: [ubuntu-24.04-arm, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - run: |
           uname -m
           rustup target add aarch64-unknown-linux-musl
