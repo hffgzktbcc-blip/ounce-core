@@ -53,7 +53,7 @@ python3 scripts/verify_linux_elf.py \
 
 A run may fail because the program uses an unsupported instruction or system call. Record failures instead of treating matching stdout alone as a pass.
 
-**To check the broader Linux ARM64 matrix**, use `scripts/run_linux_arm64_matrix.py` and [its first-party workload guide](verify/elf-workloads/README.md). The **51-harness matrix passed in CI at the v0.10.0 tag** ([exact job](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/44746386566/job/136322674982)). That count does **not** mean every harness is compatible with every host, optimisation flag, or engine.
+**To check the broader Linux ARM64 matrix**, use `scripts/run_linux_arm64_matrix.py` and [its first-party workload guide](verify/elf-workloads/README.md). The **51-harness matrix passed in CI at the v0.10.0 tag** (the matrix has 58 harnesses on 6 Dec 2026; [exact job](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/44746386566/job/136322674982)). That count does **not** mean every harness is compatible with every host, optimisation flag, or engine.
 
 ---
 

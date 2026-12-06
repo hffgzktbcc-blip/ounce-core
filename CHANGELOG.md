@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Docs: fixed contradictions found by reading the code. `docs/verify/linux-elf/README.md` now describes `--cpu=native`, glibc dynamic programs and segment permissions as `docs/LIMITS.md` and the code do. The Linux ELF matrix is 58 harnesses (selected from 65 entries in `differential.json`), and docs that said 51 or 53 now say what date they describe. There are 108 paper checks, up from 102 or 105 in the docs (the three newest were missing from the paper README table). Interpreter speed is about 10 million instructions per second, from the single Apple M3 measurement in `docs/LIMITS.md`, not 20 MIPS. Three long `docs/LIMITS.md` table rows moved their detail into sub-bullets with no claim changed.
+
 ## v1.0.0 (2026-12-07)
 
 - Tested: expanded `ubuntu-24.04-arm` CI coverage (`ubuntu_glibc_dynamic_cli_tools_run_under_root`) to run `/usr/bin/git --version` (plus `/usr/bin/file`, `/usr/bin/jq`, and `/usr/bin/sqlite3` when installed on the runner) under `--root=/` across `Interpreter`, `Tier3`, and `Tier4`.
