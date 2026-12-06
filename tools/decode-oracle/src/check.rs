@@ -1,7 +1,7 @@
 //! Tier A (accept/reject) and Tier B (field parity) comparison of one A64 word.
 
 use crate::aliases;
-use exarmo_aarch64::{DecodeError, Operand, decode_word};
+use exarmo_aarch64::{DecodeError, Offset, Operand, decode_word};
 use ounce_core::decode_oracle_hook::{Instruction, decode};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,6 +36,8 @@ pub enum Tier {
     /// Variant not modelled by Tier B (named). Counted, never treated as a pass.
     Unchecked(String),
     Pass,
+    /// Prefetch decoded as `Nop` on purpose (see `aliases::intentional_hint_nop`).
+    IntentionalHintNop,
     Fail(Vec<String>),
 }
 
@@ -63,8 +65,12 @@ struct O {
     /// Modifier (kind, amount) on the last register operand.
     reg_mod: Modifier,
     imm: Option<(i64, Modifier)>,
+    /// Every immediate operand, in order.
+    imms: Vec<i64>,
     label: Option<i64>,
     cond: Option<String>,
+    /// Memory operand: (base register, immediate offset, writeback `none`/`pre`/`post`).
+    mem: Option<(String, i64, String)>,
     writes_flags: bool,
 }
 
@@ -98,29 +104,35 @@ fn invert_cond(c: &str) -> String {
     c.into()
 }
 
+/// The oracle prints x29 / x30 under their ABI names.
+fn norm_name(n: String) -> String {
+    match n.to_lowercase().as_str() {
+        "fp" => "x29".into(),
+        "lr" => "x30".into(),
+        o => o.to_string(),
+    }
+}
+
 fn oracle_info(i: &exarmo_aarch64::Instruction) -> O {
     let mut o = O {
         mnem: i.mnemonic().name().to_lowercase(),
         regs: vec![],
         reg_mod: None,
         imm: None,
+        imms: vec![],
         label: None,
         cond: None,
+        mem: None,
         writes_flags: !i.flags().writes.is_empty(),
     };
     for op in i.operands().as_slice() {
         match op {
             Operand::Reg(r) => {
-                let n = r.reg.to_string().to_lowercase();
-                // The oracle prints x29 / x30 under their ABI names.
-                o.regs.push(match n.as_str() {
-                    "fp" => "x29".into(),
-                    "lr" => "x30".into(),
-                    _ => n,
-                });
+                o.regs.push(norm_name(r.reg.to_string()));
                 o.reg_mod = r.modifier.map(|m| (format!("{:?}", m.kind).to_lowercase(), m.amount));
             }
             Operand::Imm { value, modifier } => {
+                o.imms.push(*value);
                 if o.imm.is_none() {
                     o.imm = Some((
                         *value,
@@ -129,6 +141,18 @@ fn oracle_info(i: &exarmo_aarch64::Instruction) -> O {
                 }
             }
             Operand::Label { offset, .. } => o.label = Some(*offset),
+            Operand::Mem(m) => {
+                let off = match m.offset {
+                    Offset::None => 0,
+                    Offset::Imm { value, .. } => value,
+                    _ => i64::MIN,
+                };
+                o.mem = Some((
+                    norm_name(m.base.to_string()),
+                    off,
+                    format!("{:?}", m.writeback).to_lowercase(),
+                ));
+            }
             Operand::Cond(c) => o.cond = Some(norm_cond(&format!("{c:?}"))),
             _ => {}
         }
@@ -217,6 +241,18 @@ fn modifier_match(o: &O, shift: &str, amount: u8, ext_opt: Option<u8>, is64: boo
 
 fn dbg_lower<T: std::fmt::Debug>(t: &T) -> String {
     format!("{t:?}").to_lowercase()
+}
+
+fn mem_match(o: &O, base: &str, offset: i64, writeback: bool, post: bool, out: &mut Vec<String>) {
+    let wb = match (writeback, post) {
+        (false, _) => "none",
+        (true, true) => "post",
+        (true, false) => "pre",
+    };
+    let want = (base.to_string(), offset, wb.to_string());
+    if o.mem.as_ref() != Some(&want) {
+        out.push(format!("memory: ounce={want:?} oracle={:?}", o.mem));
+    }
 }
 
 fn label_match(offset: i64, o: &O, out: &mut Vec<String>) {
@@ -456,6 +492,92 @@ fn check(inst: &Instruction, o: &O) -> Option<Vec<String>> {
                 out.push(format!("immediate: ounce={imm} oracle={:?}", o.label));
             }
         }
+        Instruction::LoadStoreImm {
+            rt,
+            rn,
+            offset,
+            size_bytes,
+            is_load,
+            is_signed,
+            is_64_target,
+            writeback,
+            post_index,
+        } => {
+            let suffix = match (is_signed, size_bytes) {
+                (false, 1) => "b",
+                (false, 2) => "h",
+                (false, 4 | 8) => "",
+                (true, 1) => "sb",
+                (true, 2) => "sh",
+                (true, 4) => "sw",
+                _ => {
+                    return Some(vec![format!(
+                        "mnemonic: ounce has no form for signed={is_signed} size={size_bytes}"
+                    )]);
+                }
+            };
+            fam(&format!("{}{suffix}", if is_load { "ldr" } else { "str" }), &mut out);
+            push(regs_match(o, &[r(rt, is_64_target, false)]), &mut out);
+            mem_match(o, &r(rn, true, true), offset, writeback, post_index, &mut out);
+        }
+        Instruction::LoadStorePair {
+            rt1,
+            rt2,
+            rn,
+            offset,
+            is_load,
+            is_64,
+            signed_word,
+            writeback,
+            post_index,
+        } => {
+            let base = match (signed_word, is_load) {
+                (true, _) => "ldpsw",
+                (false, true) => "ldp",
+                (false, false) => "stp",
+            };
+            fam(base, &mut out);
+            let wide = is_64 || signed_word;
+            push(regs_match(o, &[r(rt1, wide, false), r(rt2, wide, false)]), &mut out);
+            mem_match(o, &r(rn, true, true), offset, writeback, post_index, &mut out);
+        }
+        Instruction::Bitfield {
+            rd,
+            rn,
+            immr,
+            imms,
+            opc,
+            is_64,
+        } => {
+            let base = ["sbfm", "bfm", "ubfm"].get(opc as usize).copied()?;
+            fam(base, &mut out);
+            let w: i64 = if is_64 { 64 } else { 32 };
+            let (ir, is) = (immr as i64, imms as i64);
+            // SXTB / SXTH / SXTW read a W source even for the 64-bit form.
+            let rn_wide = is_64 && !matches!(o.mnem.as_str(), "sxtb" | "sxth" | "sxtw");
+            push(regs_match(o, &[r(rd, is_64, false), r(rn, rn_wide, false)]), &mut out);
+            // (expected immediates, structural condition the alias relies on)
+            let expect: Option<(Vec<i64>, bool)> = match o.mnem.as_str() {
+                "sbfm" | "ubfm" | "bfm" => Some((vec![ir, is], true)),
+                "asr" | "lsr" => Some((vec![ir], is == w - 1)),
+                "lsl" => Some((vec![(w - ir) % w], is != w - 1 && is + 1 == ir)),
+                "sxtb" | "uxtb" => Some((vec![], ir == 0 && is == 7)),
+                "sxth" | "uxth" => Some((vec![], ir == 0 && is == 15)),
+                "sxtw" => Some((vec![], ir == 0 && is == 31)),
+                "sbfx" | "ubfx" | "bfxil" => Some((vec![ir, is - ir + 1], is >= ir)),
+                "sbfiz" | "ubfiz" | "bfi" | "bfc" => Some((vec![(w - ir) % w, is + 1], is < ir)),
+                _ => None,
+            };
+            if let Some((imms, structural)) = expect
+                && (!structural || o.imms != imms)
+            {
+                out.push(format!(
+                    "immediate: ounce immr={ir} imms={is} expects {imms:?} (alias ok={structural}) oracle={:?}",
+                    o.imms
+                ));
+            }
+            flags_match(false, o, &mut out);
+        }
         Instruction::Nop => fam("nop", &mut out),
         Instruction::Svc { imm } => {
             fam("svc", &mut out);
@@ -475,7 +597,7 @@ fn variant_name(inst: &Instruction) -> String {
 }
 
 enum Or {
-    Ok(O, String),
+    Ok(Box<O>, String),
     Hint(String),
     Undef(String),
     Unpredictable(String),
@@ -499,7 +621,7 @@ pub fn run(word: u32) -> Outcome {
     let variant = variant_name(&inst);
     let oracle = match decode_word(word) {
         Ok(i) if i.unpredictable() => Or::Unpredictable(i.at(0).to_string()),
-        Ok(i) => Or::Ok(oracle_info(&i), i.at(0).to_string()),
+        Ok(i) => Or::Ok(Box::new(oracle_info(&i)), i.at(0).to_string()),
         Err(DecodeError::Unpredictable) => Or::Unpredictable("unpredictable".into()),
         Err(e @ (DecodeError::NOP | DecodeError::ReservedHint)) => Or::Hint(e.to_string()),
         Err(e) => Or::Undef(e.to_string()),
@@ -531,8 +653,10 @@ pub fn run(word: u32) -> Outcome {
                 regs: vec![],
                 reg_mod: None,
                 imm: None,
+                imms: vec![],
                 label: None,
                 cond: None,
+                mem: None,
                 writes_flags: false,
             };
             let tier = tier_of(&inst, &o, &variant);
@@ -540,12 +664,15 @@ pub fn run(word: u32) -> Outcome {
         }
         Or::Ok(o, t) => {
             let tier = tier_of(&inst, &o, &variant);
-            mk(Bucket::BothOk, tier, t, Some(o.mnem))
+            mk(Bucket::BothOk, tier, t, Some(o.mnem.clone()))
         }
     }
 }
 
 fn tier_of(inst: &Instruction, o: &O, variant: &str) -> Tier {
+    if matches!(inst, Instruction::Nop) && aliases::intentional_hint_nop("nop", &o.mnem) {
+        return Tier::IntentionalHintNop;
+    }
     match check(inst, o) {
         None => Tier::Unchecked(variant.to_string()),
         Some(v) if v.is_empty() => Tier::Pass,

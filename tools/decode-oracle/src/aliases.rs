@@ -21,6 +21,44 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("csneg", "cneg"),
     ("movz", "mov"),
     ("movn", "mov"),
+    // Bitfield move aliases.
+    ("sbfm", "asr"),
+    ("sbfm", "sxtb"),
+    ("sbfm", "sxth"),
+    ("sbfm", "sxtw"),
+    ("sbfm", "sbfx"),
+    ("sbfm", "sbfiz"),
+    ("bfm", "bfi"),
+    ("bfm", "bfxil"),
+    ("bfm", "bfc"),
+    ("ubfm", "lsl"),
+    ("ubfm", "lsr"),
+    ("ubfm", "uxtb"),
+    ("ubfm", "uxth"),
+    ("ubfm", "ubfx"),
+    ("ubfm", "ubfiz"),
+    // Load/store: ounce does not distinguish unscaled (LDUR) or unprivileged (LDTR) from the plain form,
+    // nor non-temporal pairs (LDNP) from signed-offset pairs.
+    ("ldr", "ldur"),
+    ("ldr", "ldtr"),
+    ("str", "stur"),
+    ("str", "sttr"),
+    ("ldrb", "ldurb"),
+    ("ldrb", "ldtrb"),
+    ("strb", "sturb"),
+    ("strb", "sttrb"),
+    ("ldrh", "ldurh"),
+    ("ldrh", "ldtrh"),
+    ("strh", "sturh"),
+    ("strh", "sttrh"),
+    ("ldrsb", "ldursb"),
+    ("ldrsb", "ldtrsb"),
+    ("ldrsh", "ldursh"),
+    ("ldrsh", "ldtrsh"),
+    ("ldrsw", "ldursw"),
+    ("ldrsw", "ldtrsw"),
+    ("ldp", "ldnp"),
+    ("stp", "stnp"),
 ];
 
 /// Whether `oracle` is `base` itself or a listed alias of it.
@@ -31,4 +69,10 @@ pub fn accepts(base: &str, oracle: &str) -> bool {
 /// Mnemonics whose condition operand the assembly writes inverted relative to the encoded field.
 pub fn inverts_condition(oracle: &str) -> bool {
     matches!(oracle, "cset" | "csetm" | "cinc" | "cinv" | "cneg")
+}
+
+/// Intentional, documented decoder choice: prefetches (`PRFM`, `PRFUM`) have no architectural effect and
+/// ounce decodes them as `Nop`. Counted separately as `INTENTIONAL_HINT_NOP` in the report, never as a pass.
+pub fn intentional_hint_nop(ounce_base: &str, oracle: &str) -> bool {
+    ounce_base == "nop" && matches!(oracle, "prfm" | "prfum")
 }

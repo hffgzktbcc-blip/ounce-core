@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 const MISMATCH_SAMPLE_CAP: usize = 200;
-const HARD_FAIL_SAMPLE_CAP: usize = 100;
+const HARD_FAIL_SAMPLE_CAP: usize = 1000;
 
 pub struct Sample {
     word: u32,
@@ -23,6 +23,7 @@ pub struct Stats {
     unchecked_variants: BTreeMap<String, u64>,
     oracle_ok_ounce_undef: BTreeMap<String, u64>,
     mismatch_groups: BTreeMap<String, u64>,
+    hard_fail_groups: BTreeMap<String, u64>,
     mismatches: Vec<Sample>,
     hard_fails: Vec<Sample>,
 }
@@ -38,6 +39,20 @@ impl Stats {
                 .entry(o.oracle_mnemonic.clone().unwrap_or_default())
                 .or_default() += 1;
         }
+        if matches!(o.bucket, Bucket::OunceOkOracleUndef | Bucket::OuncePanic) {
+            // size [31:30], V [26], bits [25:24], opc/L [23:22], bit 21, [11:10]: the load/store class selectors.
+            let key = format!(
+                "{} size={} V={} b25_24={} opc/L={} b21={} b11_10={}",
+                o.ounce_variant,
+                word >> 30,
+                (word >> 26) & 1,
+                (word >> 24) & 3,
+                (word >> 22) & 3,
+                (word >> 21) & 1,
+                (word >> 10) & 3
+            );
+            *self.hard_fail_groups.entry(key).or_default() += 1;
+        }
         if matches!(o.bucket, Bucket::OunceOkOracleUndef | Bucket::OuncePanic)
             && self.hard_fails.len() < HARD_FAIL_SAMPLE_CAP
         {
@@ -52,6 +67,7 @@ impl Stats {
         match &o.tier {
             Tier::NotApplicable => {}
             Tier::Pass => *self.tier_b.entry("PASS").or_default() += 1,
+            Tier::IntentionalHintNop => *self.tier_b.entry("INTENTIONAL_HINT_NOP").or_default() += 1,
             Tier::Unchecked(v) => {
                 *self.tier_b.entry("UNCHECKED").or_default() += 1;
                 *self.unchecked_variants.entry(v.clone()).or_default() += 1;
@@ -136,13 +152,14 @@ fn samples(v: &[Sample]) -> String {
 
 fn stats_json(s: &Stats) -> String {
     format!(
-        "{{\"total\":{},\"tier_a\":{},\"tier_b\":{},\"tier_b_unchecked_variants\":{},\"oracle_ok_ounce_undef_mnemonics\":{},\"mismatch_groups\":{},\"mismatch_samples\":{},\"hard_fail_samples\":{}}}",
+        "{{\"total\":{},\"tier_a\":{},\"tier_b\":{},\"tier_b_unchecked_variants\":{},\"oracle_ok_ounce_undef_mnemonics\":{},\"mismatch_groups\":{},\"hard_fail_groups\":{},\"mismatch_samples\":{},\"hard_fail_samples\":{}}}",
         s.total,
         map(&s.buckets),
         map(&s.tier_b),
         map(&s.unchecked_variants),
         ranked(&s.oracle_ok_ounce_undef),
         map(&s.mismatch_groups),
+        map(&s.hard_fail_groups),
         samples(&s.mismatches),
         samples(&s.hard_fails),
     )

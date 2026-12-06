@@ -61,6 +61,10 @@ pub fn decode(raw: u32) -> Instruction {
         0xD500_405F => return Instruction::Axflag,
         _ => {}
     }
+    // DSB / DMB / ISB and the other barrier-space words have Rt fixed at 11111; any other Rt is unallocated.
+    if (raw & 0xFFFF_F000) == 0xD503_3000 && (raw & 0x1F) != 0x1F {
+        return Instruction::Undefined { raw };
+    }
     // Narrow NOP catch-all to HINTs (0xD5032xxx), barriers (0xD5033xxx), and IC/DC cache ops (0xD5087xxx / 0xD50B7xxx)
     // so unimplemented PSTATE immediates stop as unimplemented rather than silent NOPs.
     if (raw & 0xFFFF_F01F) == 0xD503_201F
@@ -488,7 +492,11 @@ pub fn decode(raw: u32) -> Instruction {
             };
         }
 
-        // opc 01 with L=1 is LDPSW; opc 01 with L=0 and opc 11 are unallocated.
+        // opc 01 with mode 00 (a non-temporal pair) has no LDNPSW/STNPSW form: unallocated.
+        if opc == 1 && mode == 0 {
+            return Instruction::Undefined { raw };
+        }
+        // opc 01 with L=1 is LDPSW; opc 01 with L=0 (STGP, FEAT_MTE) and opc 11 are not implemented.
         if opc == 3 || (opc == 1 && !is_load) {
             return Instruction::Unimplemented { raw };
         }
@@ -517,6 +525,10 @@ pub fn decode(raw: u32) -> Instruction {
         }
         let size = ((raw >> 30) & 0x3) as u8;
         let opc = ((raw >> 22) & 0x3) as u8;
+        // opc 11 is LDRSB/LDRSH into a W register; there is no 32- or 64-bit form.
+        if opc == 3 && size >= 2 {
+            return Instruction::Undefined { raw };
+        }
         let is_load = opc != 0;
         let is_signed = opc == 2 || opc == 3;
         let imm12 = ((raw >> 10) & 0xFFF) as u64;
@@ -542,9 +554,17 @@ pub fn decode(raw: u32) -> Instruction {
     if (raw & 0x3F000000) == 0x38000000 {
         let size = ((raw >> 30) & 0x3) as u8;
         let opc = ((raw >> 22) & 0x3) as u8;
-        if size == 3 && opc == 2 && ((raw >> 21) & 1 == 0 || (raw >> 10) & 3 != 0) {
-            return Instruction::Nop; // PRFUM / PRFM (register): prefetch hints
+        if size == 3 && opc == 2 {
+            let (bit21, mode) = ((raw >> 21) & 1, (raw >> 10) & 3);
+            match (bit21, mode) {
+                (0, 0) => return Instruction::Nop, // PRFUM: prefetch hint
+                // PRFM (register): option<1> must be set, as for any register-offset access.
+                (1, 2) if (raw >> 14) & 1 == 1 => return Instruction::Nop,
+                (1, 0) => {} // FEAT_LSE atomics with A=1, R=0 (decoded below)
+                _ => return Instruction::Undefined { raw },
+            }
         }
+
         // FEAT_LSE atomics: size 111 0 00 A R 1 Rs o3 opc 00 Rn Rt (bit 21 set, bits 11:10 clear).
         if (raw & (1 << 21)) != 0 && ((raw >> 10) & 0x3) == 0b00 {
             let rs = ((raw >> 16) & 0x1F) as u8;
@@ -594,12 +614,24 @@ pub fn decode(raw: u32) -> Instruction {
             }
             return Instruction::Unimplemented { raw };
         }
+        // opc 11 is LDRSB/LDRSH into a W register; sizes 10 and 11 have no such form (atomics returned above).
+        if opc == 3 && size >= 2 {
+            return Instruction::Undefined { raw };
+        }
         let is_load = opc != 0;
         let is_signed = opc == 2 || opc == 3;
         let scale = 1u8 << size;
         let rn = ((raw >> 5) & 0x1F) as u8;
         let rt = (raw & 0x1F) as u8;
 
+        // Bit 21 set with bits 11:10 = 01 or 11 is the pointer-authenticated class (LDRAA/LDRAB, decoded earlier
+        // for size 11); every other size is unallocated. Register offset needs option<1> set.
+        if (raw & (1 << 21)) != 0 && ((raw >> 10) & 0x1) == 1 && ((raw >> 10) & 0x3) != 0b10 {
+            return Instruction::Undefined { raw };
+        }
+        if (raw & (1 << 21)) != 0 && ((raw >> 10) & 0x3) == 0b10 && (raw >> 14) & 1 == 0 {
+            return Instruction::Undefined { raw };
+        }
         if (raw & (1 << 21)) != 0 && ((raw >> 10) & 0x3) == 0b10 {
             // Register offset: LDR/STR Rt, [Xn, Xm, option #shift]
             let rm = ((raw >> 16) & 0x1F) as u8;
@@ -2990,6 +3022,81 @@ fn decode_bit_mask(is_64: bool, n: u8, imms: u8, immr: u8) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn is_undefined(raw: u32) -> bool {
+        matches!(decode(raw), Instruction::Undefined { .. })
+    }
+
+    /// Unallocated integer load/store encodings found by `tools/decode-oracle` (seed 20261206) must be undefined.
+    #[test]
+    fn unallocated_single_register_load_store_is_undefined() {
+        // opc 11 with size 10 or 11 has no form (LDRSB/LDRSH W exist only for sizes 00 and 01).
+        for raw in [
+            0xB9C0_0000u32, // unsigned offset, size 10
+            0xF9C0_0000,    // unsigned offset, size 11
+            0xB8C0_0000,    // unscaled, size 10
+            0xB8C0_0C00,    // pre-index, size 10
+            0xF8C0_0400,    // post-index, size 11
+        ] {
+            assert!(is_undefined(raw), "{raw:#010x}");
+        }
+        // Bit 21 set with bits 11:10 = 01 or 11 is the pointer-authentication class, only for size 11.
+        for raw in [0x3820_0400u32, 0x7820_0C00, 0xB820_0400, 0xB820_0C00] {
+            assert!(is_undefined(raw), "{raw:#010x}");
+        }
+        // Register offset needs option<1> set.
+        for raw in [0xB820_0800u32, 0x3820_2800, 0xB820_A800] {
+            assert!(is_undefined(raw), "{raw:#010x}");
+        }
+        assert!(matches!(decode(0xB860_6800), Instruction::LoadStoreReg { .. })); // ldr w0, [x0, x0]
+    }
+
+    #[test]
+    fn unallocated_prefetch_words_are_undefined_not_nop() {
+        // Only PRFUM (bit 21 = 0, bits 11:10 = 00) and PRFM (register) with option<1> set are prefetches.
+        for raw in [0xF880_0400u32, 0xF880_0800, 0xF880_0C00, 0xF8A0_0800, 0xF8A0_A800] {
+            assert!(is_undefined(raw), "{raw:#010x}");
+        }
+        assert_eq!(decode(0xF880_0160), Instruction::Nop); // prfum
+        assert_eq!(decode(0xF8A0_6960), Instruction::Nop); // prfm (register)
+        assert!(matches!(decode(0xF8E0_0000), Instruction::AtomicRmw { .. })); // ldaddal x0, x0, [x0]
+        assert!(matches!(decode(0xB8E0_0000), Instruction::AtomicRmw { .. })); // ldaddal w0, w0, [x0]
+        assert!(matches!(decode(0x38C0_0000), Instruction::LoadStoreImm { .. })); // ldursb w0, [x0]
+    }
+
+    #[test]
+    fn unallocated_load_store_pair_is_undefined() {
+        // opc 01 with mode 00 (non-temporal) has no LDNPSW / STNPSW.
+        assert!(is_undefined(0x6840_0000));
+        assert!(is_undefined(0x6800_0000));
+        let ldpsw = decode(0x6940_0000); // ldpsw x0, x0, [x0] (signed offset)
+        assert!(matches!(ldpsw, Instruction::LoadStorePair { signed_word: true, .. }));
+    }
+
+    #[test]
+    fn barrier_space_requires_rt_31() {
+        assert!(is_undefined(0xD503_31B3)); // dmb with Rt = 19
+        assert!(is_undefined(0xD503_3CAE)); // dmb with Rt = 14
+        assert_eq!(decode(0xD503_31BF), Instruction::Nop); // dmb ishld
+        assert_eq!(decode(0xD503_3FDF), Instruction::Nop); // isb
+    }
+
+    #[test]
+    fn sve_flag_setting_brk_is_zeroing_only() {
+        for raw in [0x25D0_4494u32, 0x2550_695E, 0x25D0_60B7] {
+            assert!(!matches!(decode(raw), Instruction::Sve(_)), "{raw:#010x}"); // BRKAS/BRKBS with M = 1
+        }
+        assert!(matches!(decode(0x2550_4000), Instruction::Sve(_))); // brkas p0.b, p0/z, p0.b
+        assert!(matches!(decode(0x2510_4010), Instruction::Sve(_))); // brka p0.b, p0/m, p0.b
+    }
+
+    #[test]
+    fn sve_predicated_shift_immediate_requires_zero_bits_20_19() {
+        for raw in [0x04C8_9915u32, 0x040B_9113, 0x0408_96C8] {
+            assert!(!matches!(decode(raw), Instruction::Sve(_)), "{raw:#010x}");
+        }
+        assert!(matches!(decode(0x0440_80E0), Instruction::Sve(_))); // asr z0.s, p0/m, z0.s, #25
+    }
 
     #[test]
     fn test_decode_nop() {
