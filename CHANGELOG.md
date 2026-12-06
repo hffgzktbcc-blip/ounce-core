@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: `ounce-core cargo-test`, a zero-config `cargo test` for aarch64 crates: it runs `cargo test --target aarch64-unknown-linux-musl` with the runner, `rust-lld` linker and static rustflags passed as `--config` overrides (no file written; `--max-insns=N` default 100 billion, `--cpu=`). New `run-elf` flags `--inherit-env` (guest gets the host environment, `TMPDIR=/tmp`) and `--host-cwd` (guest starts in the host working directory, which `--root` must contain); both are refused with `--cpu=native`. See [`docs/QUICKSTART.md`](docs/QUICKSTART.md).
 - Linux syscalls: NUMA memory policy syscalls `mbind` (235), `get_mempolicy` (236), `set_mempolicy` (237), and `set_mempolicy_home_node` (450) now return `ENOSYS` (as on a kernel built without `CONFIG_NUMA`), unblocking OpenBLAS and NumPy memory initialisation.
 - CI: pull requests no longer run the `Runtime (macos-latest)` job, which often queued for about 15 minutes. It runs on pushes to `main`, a new nightly 01:30 UTC schedule (that job alone), the weekly run and manual dispatch.
 - Linux syscalls: implemented `mkdirat` (34) for scratch directories under `/tmp` and `/var/tmp` (returning `EROFS` under read-only `--root` and `EEXIST` for existing paths), with matching `openat`, `chdir`, `getdents64`, `stat`, and `unlinkat(AT_REMOVEDIR)` support; fixes GNU `mkdir` and Python 3 imports without `-B`.
