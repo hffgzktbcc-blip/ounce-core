@@ -1,10 +1,39 @@
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [ { "type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/orient.sh\"" } ] }
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/orient.sh\""
+          }
+        ]
+      }
     ],
     "PreToolUse": [
-      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/commit-guard.py\"" } ] }
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/commit-guard.py\""
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "Bash(python3 scripts/check_links.py)",
+      "Bash(python3 scripts/check_pins.py)",
+      "Bash(bash scripts/check_unsafe_boundary.sh)",
+      "Bash(scripts/done.sh *)",
+      "Bash(cargo fmt --check)",
+      "Bash(cargo fmt --all --check)",
+      "Bash(shellcheck *)",
+      "Bash(llvm-objdump *)",
+      "mcp__claude-code-remote__get_environment",
+      "mcp__claude-code-remote__list_computer_folders"
     ]
   }
 }
