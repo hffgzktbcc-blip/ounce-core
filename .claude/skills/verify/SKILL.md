@@ -33,6 +33,8 @@ gh api -X POST repos/hffgzktbcc-blip/ounce-core/actions/workflows/differential.y
 
 `target` is `default`, a suite name above, `crates`, `crate-<name>`, or a harness name. Read results with `gh api repos/hffgzktbcc-blip/ounce-core/commits/<sha>/check-runs`.
 
+Real hardware from a cloud session: the container is x86-64, so a hardware comparison is a dispatch on the `ubuntu-24.04-arm` runner (Neoverse-N2, VL 128). Dispatch on your branch with `-f ref=<branch>`, find the run with `gh api 'repos/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/runs?event=workflow_dispatch'`, poll its status in an until-loop (sleep 30-45 s), download `gh api repos/hffgzktbcc-blip/ounce-core/actions/artifacts/<id>/zip`, and `cmp` each engine's `*.stdout` against `host-run.stdout` in the artifact's `work/` directory. The single-instruction fuzzer and TestFloat use `nightly-fuzz.yml` (`runner`, `words`, `family` mem or sve, `word_mask`/`word_value`, `testfloat`, `testfloat_fz`). A mismatch against the host is a finding: report the exact word and values, never filter it out.
+
 ## Honesty rules
 
 - Name the reference for every number (host build, `qemu-aarch64`, Apple M3, expected values). See the evidence table in [docs/DETAILS.md](../../../docs/DETAILS.md#where-each-headline-number-comes-from).
