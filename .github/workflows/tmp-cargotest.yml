@@ -59,3 +59,13 @@ jobs:
           echo "loop exit status: $rc"
           grep -E 'DIAGNOSIS' "$RUNNER_TEMP/loop.log"
           test "$rc" = 73
+      - name: run with the crate under /tmp
+        env:
+          HW_TEST_VAR: from-step
+        run: |
+          set -eu
+          rm -rf /tmp/hwcrate && cp -R "$RUNNER_TEMP/hwcrate" /tmp/hwcrate && rm -rf /tmp/hwcrate/target
+          cd /tmp/hwcrate
+          pwd -P
+          "$GITHUB_WORKSPACE/target/release/ounce-core" cargo-test -- reads_ 2>&1 | tee "$RUNNER_TEMP/tmpcrate.log"
+          grep -E 'test result: ok. 2 passed' "$RUNNER_TEMP/tmpcrate.log"
