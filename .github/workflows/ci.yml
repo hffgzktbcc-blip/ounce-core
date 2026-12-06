@@ -64,7 +64,7 @@ jobs:
           python-version: '3.12'
       - name: Check local workflow and evidence tools
         run: |
-          bash -n scripts/next.sh scripts/gate.sh scripts/check_legal_guardrails.sh scripts/check_unsafe_boundary.sh
+          bash -n scripts/gate.sh scripts/check_legal_guardrails.sh scripts/check_unsafe_boundary.sh
           python3 scripts/check_action_pins.py
           python3 scripts/agent_workflow.py next
           python3 -m unittest discover -s scripts -p 'test_*.py'

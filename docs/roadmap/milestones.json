@@ -19,14 +19,6 @@
       "next": "ARM64 fuzzer CI is qualified (hosted Apple Silicon job passed 2026-11-08); next expand per-family and sequence coverage (vision step 2)"
     },
     {
-      "id": "workflow",
-      "name": "Agent workflow",
-      "stage": "measured",
-      "evidence": "Handoff snapshots, expiring claims and shared journal; used by four agents in parallel",
-      "evidence_url": "docs/AGENT_HUB.md",
-      "next": "Keep the tool simple; fix friction as agents report it"
-    },
-    {
       "id": "diagnosis",
       "name": "Failure to reproduction",
       "stage": "measured",
