@@ -754,32 +754,29 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             op,
         });
     }
-    if (raw & 0xFF20_E000) == 0x0400_8000 && ((raw >> 18) & 1) == 0 {
-        let tsize = (((raw >> 22) & 3) << 2) | ((raw >> 19) & 3);
-        if tsize != 0 {
-            let esize = (31 - tsize.leading_zeros()) as u8;
-            let width = 8u8 << esize;
-            let imm = (((((raw >> 19) & 1) << 5) | ((raw >> 5) & 0x1F)) as u8) & (width - 1);
+    // Predicated shift by immediate: 0x04 | tszh[23:22] | 00 | opc[19:18]=00 | L[17] U[16] | 100 |
+    // Pg | tszl[9:8] | imm3[7:5] | Zdn. `tsz:imm3` is `2*bits - shift` for right shifts and
+    // `bits + shift` for left shifts. opc != 00 (ASRD, SQSHL, ...) is not handled here.
+    if (raw & 0xFF3C_E000) == 0x0400_8000 {
+        let tsz = (((raw >> 22) & 3) << 2) | ((raw >> 8) & 3);
+        if tsz != 0 {
+            let esize = (31 - tsz.leading_zeros()) as u8;
+            let bits = 8u32 << esize;
+            let tsz_imm3 = (tsz << 3) | ((raw >> 5) & 7);
             let kind = match (raw >> 16) & 3 {
-                0 => Some(ShiftKind::Asr),
-                1 => Some(ShiftKind::Lsr),
-                3 => Some(ShiftKind::Lsl),
+                0 => Some((ShiftKind::Asr, 2 * bits - tsz_imm3)),
+                1 => Some((ShiftKind::Lsr, 2 * bits - tsz_imm3)),
+                3 => Some((ShiftKind::Lsl, tsz_imm3 - bits)),
                 _ => None,
             };
-            if let Some(kind) = kind {
-                let shift = match kind {
-                    ShiftKind::Lsl => imm,
-                    ShiftKind::Lsr | ShiftKind::Asr => width - imm,
-                };
-                if shift <= width {
-                    return Some(SveOp::PredShiftImm {
-                        zdn: (raw & 31) as u8,
-                        pg: ((raw >> 10) & 7) as u8,
-                        esize,
-                        shift,
-                        kind,
-                    });
-                }
+            if let Some((kind, shift)) = kind {
+                return Some(SveOp::PredShiftImm {
+                    zdn: (raw & 31) as u8,
+                    pg: ((raw >> 10) & 7) as u8,
+                    esize,
+                    shift: shift as u8,
+                    kind,
+                });
             }
         }
     }
@@ -2244,4 +2241,77 @@ fn sve_fp_minmax(f: Fmt, env: Env, mut a: u64, mut b: u64, bits: u32, is_min: bo
         _ => f64::from_bits(a) < f64::from_bits(b),
     };
     if is_min == a_lt_b { a } else { b }
+}
+
+#[cfg(test)]
+mod pred_shift_imm_decode_tests {
+    use super::*;
+
+    /// Encode `LSL/LSR/ASR Zdn.<T>, Pg/M, Zdn.<T>, #shift` straight from the Arm ARM layout:
+    /// `0x04 | tszh[23:22] | 00 | opc[19:18]=00 | L[17] U[16] | 100 | Pg | tszl[9:8] | imm3[7:5] | Zdn`.
+    /// Right shifts encode `2*bits - shift`, left shifts encode `bits + shift`, in `tsz:imm3`.
+    fn encode(kind: ShiftKind, esize: u8, shift: u32, zdn: u32, pg: u32) -> u32 {
+        let bits = 8u32 << esize;
+        let (lu, v) = match kind {
+            ShiftKind::Asr => (0b00, 2 * bits - shift),
+            ShiftKind::Lsr => (0b01, 2 * bits - shift),
+            ShiftKind::Lsl => (0b11, bits + shift),
+        };
+        let (tsz, imm3) = (v >> 3, v & 7);
+        0x0400_8000 | ((tsz >> 2) << 22) | (lu << 16) | (pg << 10) | ((tsz & 3) << 8) | (imm3 << 5) | zdn
+    }
+
+    fn decode_shift(raw: u32) -> (u8, u8, ShiftKind, u8, u8) {
+        match decode(raw) {
+            Some(SveOp::PredShiftImm {
+                zdn,
+                pg,
+                esize,
+                shift,
+                kind,
+            }) => (esize, shift, kind, zdn, pg),
+            other => panic!("{raw:#010x} decoded to {other:?}"),
+        }
+    }
+
+    #[test]
+    fn asr_d_tszh3_is_shift_32_not_64() {
+        // asr z0.d, p0/m, z0.d, #32: tsz:imm3 = 1100_000 = 96, so shift = 128 - 96 = 32.
+        assert_eq!(decode_shift(0x04c0_8000), (3, 32, ShiftKind::Asr, 0, 0));
+    }
+
+    #[test]
+    fn fixed_words_for_b_h_s_d() {
+        assert_eq!(decode_shift(0x0400_8100), (0, 8, ShiftKind::Asr, 0, 0)); // asr z0.b, #8
+        assert_eq!(decode_shift(0x0401_83e0), (1, 1, ShiftKind::Lsr, 0, 0)); // lsr z0.h, #1
+        assert_eq!(decode_shift(0x0443_8062), (2, 3, ShiftKind::Lsl, 2, 0)); // lsl z2.s, #3
+    }
+
+    #[test]
+    fn every_valid_shift_decodes_for_all_element_sizes() {
+        for esize in 0..4u8 {
+            let bits = 8u32 << esize;
+            for kind in [ShiftKind::Lsl, ShiftKind::Lsr, ShiftKind::Asr] {
+                let range = match kind {
+                    ShiftKind::Lsl => 0..bits,
+                    _ => 1..bits + 1,
+                };
+                for shift in range {
+                    let raw = encode(kind, esize, shift, 5, 3);
+                    assert_eq!(
+                        decode_shift(raw),
+                        (esize, shift as u8, kind, 5, 3),
+                        "{raw:#010x} esize {esize} {kind:?} #{shift}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tsz_zero_and_asrd_are_not_decoded_as_shifts() {
+        assert!(!matches!(decode(0x0400_8000), Some(SveOp::PredShiftImm { .. })));
+        // ASRD (opc = 01) is a different instruction.
+        assert!(!matches!(decode(0x0414_8100), Some(SveOp::PredShiftImm { .. })));
+    }
 }
