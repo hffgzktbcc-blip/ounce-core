@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Docs: [docs/WORKBENCH_UI.md](docs/WORKBENCH_UI.md) is now the single page for `ounce-core ui`, the scripted `site/lab.html` preview and the WebAssembly playground. It replaces `docs/INTERACTIVE_LAB.md` and `docs/PLAYGROUND.md`; every command and limit moved over unchanged and the links in the docs map, DETAILS, VISION and the playground page point to it. The legal and provenance pages stay separate because they cover different questions.
+
 ## v1.0.0 (2026-12-07)
 
 - Tested: expanded `ubuntu-24.04-arm` CI coverage (`ubuntu_glibc_dynamic_cli_tools_run_under_root`) to run `/usr/bin/git --version` (plus `/usr/bin/file`, `/usr/bin/jq`, and `/usr/bin/sqlite3` when installed on the runner) under `--root=/` across `Interpreter`, `Tier3`, and `Tier4`.

@@ -10,7 +10,7 @@ Verification is the product. Ounce-Core is not another emulator promising to run
 
 1. **Ounce-Verify: prove correctness.** Run a program on the interpreter, Tier-3 (a decoded-block cache), Tier-4 (the JIT), compare against a reference (a host build, `qemu-aarch64` or an Apple M3, depending on the check), detect discrepancies, and preserve hashes and reports. *Most mature pillar.*
 2. **Ounce-Debug: understand failures.** Reproduce an execution problem, compare historical results, and find where behaviour first diverges. *Demonstrated for one bounded workflow; broader tooling planned.*
-3. **Ounce-Learn: make computing understandable.** A practical place to study ARM64 execution, memory, CPU architecture and software verification, one instruction at a time in the browser. *A real WebAssembly interpreter playground now passes local and hosted Chromium checks; see [acceptance and limits](PLAYGROUND.md).*
+3. **Ounce-Learn: make computing understandable.** A practical place to study ARM64 execution, memory, CPU architecture and software verification, one instruction at a time in the browser. *A real WebAssembly interpreter playground now passes local and hosted Chromium checks; see [acceptance and limits](WORKBENCH_UI.md#real-arm64-browser-playground).*
 
 ## Who it is for
 
@@ -45,4 +45,4 @@ The real test of this vision is an ordinary developer solving a problem they car
 
 The Switch homebrew runtime, its first-frame oracle corpus (50 pinned programs) and the Switch-specific services, GPU and audio code were removed on 2026-11-29; they remain in git history. The native-execution crate `ounce-nce` powers `run-elf --cpu=native` (`--features nce`) on AArch64 Linux and macOS `-static-pie`. No Switch or Switch 2 compatibility is claimed.
 
-The real [WebAssembly playground](PLAYGROUND.md) and versioned [conformance seed](../conformance/arm64-v0.1.0/README.md) now have local and hosted execution evidence. The seed passed each engine on Linux, macOS and Windows in PR #270. Hosted Chromium and live public-route acceptance passed on PR #269; the conformance seed does not yet have an outside-project result.
+The real [WebAssembly playground](WORKBENCH_UI.md#real-arm64-browser-playground) and versioned [conformance seed](../conformance/arm64-v0.1.0/README.md) now have local and hosted execution evidence. The seed passed each engine on Linux, macOS and Windows in PR #270. Hosted Chromium and live public-route acceptance passed on PR #269; the conformance seed does not yet have an outside-project result.
