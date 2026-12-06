@@ -2,7 +2,7 @@
 
 Full result/acceptance/evidence text for tasks marked `[x]` in [PLAN.md](../PLAN.md),
 moved here on 2026-11-17 so the live backlog is short. Nothing here is an open task.
-Earlier history: [PLAN-2026-11-07.md](PLAN-2026-11-07.md).
+Earlier history: `PLAN-2026-11-07.md` (in git history).
 
 <a id="w1"></a>
 - [x] **W1. Remove workflow loops and preserve useful checks.**
@@ -50,7 +50,7 @@ Earlier history: [PLAN-2026-11-07.md](PLAN-2026-11-07.md).
       Depends: R3 R4
       Result: a versioned, documented tool that addresses the demonstrated issue with an example, limitations, checksums and a repeatable recipe.
       Acceptance: clean-environment installation and the selected end-to-end scenario pass; required CI passes; included materials have documented redistribution rights. Summarize actual feedback or lack of it. Do not claim adoption from stars or internal reruns.
-      Evidence: [published diagnosis toolkit 0.2.0](https://github.com/hffgzktbcc-blip/ounce-core/releases/tag/diagnosis-v0.2.0), [release acceptance](../releases/diagnosis-0.2.0-readiness.md), [asset/source proof](../releases/diagnosis-0.2.0-proof.json). Four standalone host/Python jobs and all 25 final-candidate CI jobs passed. Downloaded code/source assets match checksums; both diagnosis commands pass. The 30-file parentless source tag and automatic archives contain only the reviewed Python tool/observation inputs. Runtime assets and Latest remain unchanged. No external feedback received; no adoption, independent rerun or broad provenance claim.
+      Evidence: [published diagnosis toolkit 0.2.0](https://github.com/hffgzktbcc-blip/ounce-core/releases/tag/diagnosis-v0.2.0), release acceptance and asset/source proof (`docs/releases/diagnosis-0.2.0-*`, in git history). Four standalone host/Python jobs and all 25 final-candidate CI jobs passed. Downloaded code/source assets match checksums; both diagnosis commands pass. The 30-file parentless source tag and automatic archives contain only the reviewed Python tool/observation inputs. Runtime assets and Latest remain unchanged. No external feedback received; no adoption, independent rerun or broad provenance claim.
       Next: the original release tasks are complete. The owner has requested continued vision work; V1 below starts from the existing fuzzer. External E1/E2 acceptance still requires its named outside evidence or owner/specialist decisions. No speculative adapter/platform work.
 
 <a id="v1"></a>
