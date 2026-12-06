@@ -1,0 +1,58 @@
+name: Conformance scoreboards
+
+# Manual only: runs third-party AArch64 suites (QEMU tcg, musl libc-test, a 100-test GCC torture manifest)
+# under ounce-core against native AArch64 Linux and uploads the report folder. Records every mismatch
+# instead of failing the job (--no-fail-on-gap) so each suite finishes and writes its report.
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Which suite to run.
+        type: choice
+        options: [all, qemu-tcg, musl-libc-test, gcc-torture]
+        default: all
+      limit:
+        description: Optional cap on tests per suite (smoke run). Leave empty for the full suite.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  scoreboards:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install portable C compiler
+        run: python3 -m pip install ziglang==0.17.1
+      - name: Build ounce-core with Tier-4
+        run: cargo build --release --locked --features native-jit
+      - name: Run scoreboards
+        env:
+          SUITE: ${{ inputs.suite }}
+          LIMIT: ${{ inputs.limit }}
+          ZIG: python3 -m ziglang
+        run: |
+          args=(--bin target/release/ounce-core --out "$RUNNER_TEMP/scoreboards" --ref native --no-fail-on-gap)
+          if [ -n "$LIMIT" ]; then args+=(--limit "$LIMIT"); fi
+          bash scripts/verify/external_scoreboards.sh "$SUITE" "${args[@]}"
+      - name: Show scoreboard
+        if: always()
+        run: cat "$RUNNER_TEMP/scoreboards/SCOREBOARD.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: conformance-scoreboards-${{ inputs.suite }}
+          path: ${{ runner.temp }}/scoreboards
+          if-no-files-found: error
