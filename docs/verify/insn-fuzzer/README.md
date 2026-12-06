@@ -191,7 +191,9 @@ vectors, `mulAdd` every 64th): the host executed every vector, and Tier-3 and Ti
 (374 s) and [Apple M1 VM](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/46924826693) (513 s). TestFloat's own result
 column differed from the host only for `f32_mulAdd` and `f64_mulAdd` (70 and 62 vectors per mode on Neoverse-N2, 77 and 56 on
 M1). In the first ten logged per case, both a product operand and the addend are NaNs: SoftFloat's ARM-VFPv2 rules return the
-product operand's NaN, the hardware returns the addend's (the remaining vectors were not read one by one). Exception flags never differed. FZ was not run.
+product operand's NaN, the hardware returns the addend's (the remaining vectors were not read one by one). Exception flags never differed.
+
+FZ pass, 6 Dec 2026, commit `343b6fd`, `testfloat_fz=true` (every case repeated with FPCR.FZ set, so 5,198,304 vectors per runner): the host executed every vector, and Tier-3 and Tier-4 matched the host on all 596 comparisons (149 cases, FZ off and on, two tiers; 0 mismatches, 0 flag-only differences) on [Neoverse-N2](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/47623084922) and the [Apple M1 VM](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/47623086331). With FZ set, TestFloat's own result column differs from the host in 63 cases per runner (`mulAdd` and `roundToInt`, rounding modes `min`/`max`); that column is informational because TestFloat's reference model does not flush denormals, and the emulator agrees with the host.
 
 `testfloat_stride=N` keeps every Nth vector and `testfloat_fz=true` repeats every case with FPCR.FZ set. A mismatch against
 the host fails the run.
