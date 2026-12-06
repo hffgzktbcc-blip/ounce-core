@@ -1,0 +1,61 @@
+name: tmp-cargotest
+on:
+  push:
+    branches: [tmp-cargotest-hw]
+jobs:
+  hw:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          uname -m
+          rustup target add aarch64-unknown-linux-musl
+          rustc --version
+          cargo --version
+      - run: cargo build --release
+      - name: make crate
+        run: |
+          set -eux
+          cd "$RUNNER_TEMP"
+          cargo new --lib hwcrate
+          cd hwcrate
+          echo "hello-data" > data.txt
+          cat > src/lib.rs <<'RS'
+          #[cfg(test)]
+          mod tests {
+              #[test]
+              fn reads_own_data_file() {
+                  let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data.txt");
+                  assert_eq!(std::fs::read_to_string(p).unwrap().trim(), "hello-data");
+              }
+              #[test]
+              fn reads_env_var() {
+                  assert_eq!(std::env::var("HW_TEST_VAR").unwrap(), "from-step");
+              }
+              #[test]
+              #[ignore]
+              fn spins_forever() {
+                  loop {}
+              }
+          }
+          RS
+      - name: run
+        env:
+          HW_TEST_VAR: from-step
+        run: |
+          set -eu
+          OC="$GITHUB_WORKSPACE/target/release/ounce-core"
+          cd "$RUNNER_TEMP/hwcrate"
+          "$OC" cargo-test -- reads_ 2>&1 | tee "$RUNNER_TEMP/pass.log"
+          grep -E 'test result: ok. 2 passed' "$RUNNER_TEMP/pass.log"
+          set +e
+          "$OC" cargo-test --max-insns=50_000_000 -- --ignored 2>&1 | tee "$RUNNER_TEMP/loop.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "loop exit status: $rc"
+          grep -E 'DIAGNOSIS' "$RUNNER_TEMP/loop.log"
+          test "$rc" = 73
