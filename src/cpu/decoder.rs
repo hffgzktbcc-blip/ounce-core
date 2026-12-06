@@ -548,7 +548,9 @@ pub fn decode(raw: u32) -> Instruction {
         let (bit21, op4) = ((raw >> 21) & 1, (raw >> 10) & 3);
         if size == 3 && opc == 2 && (bit21 == 0 || op4 != 0) {
             // PRFUM (unscaled) and PRFM (register) are prefetch hints; the pre/post-index and unprivileged forms are unallocated.
-            return if (bit21 == 0 && op4 == 0) || (bit21 == 1 && op4 == 2) {
+            // PRFM (register) shares the register-offset option field: option<1> == 0 is unallocated.
+            let option_ok = (raw >> 14) & 1 == 1;
+            return if (bit21 == 0 && op4 == 0) || (bit21 == 1 && op4 == 2 && option_ok) {
                 Instruction::Nop
             } else {
                 Instruction::Unimplemented { raw }

@@ -536,6 +536,12 @@ fn unallocated_load_store_encodings_are_rejected() {
         (0xf8c0_0400, "size 11 opc 11 post-index"),
         (0xf880_0c00, "PRFM pre-index (only PRFUM and PRFM register exist)"),
         (0xf880_0400, "PRFM post-index"),
+        (
+            0xf8a0_9800,
+            "PRFM register offset, option 100 (nightly-fuzz mem: host SIGILL)",
+        ),
+        (0xf8a0_2800, "PRFM register offset, option 001"),
+        (0xf8a0_0800, "PRFM register offset, option 000"),
     ] {
         assert!(undefined(w), "{w:#010x} ({why}) must be UNDEFINED");
     }
