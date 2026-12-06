@@ -754,7 +754,8 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             op,
         });
     }
-    if (raw & 0xFF20_E000) == 0x0400_8000 && ((raw >> 18) & 1) == 0 {
+    // Bits 21:19 are fixed zero in the predicated shift-by-immediate class; words with bit 19 or 20 set are unallocated.
+    if (raw & 0xFF38_E000) == 0x0400_8000 && ((raw >> 18) & 1) == 0 {
         let tsize = (((raw >> 22) & 3) << 2) | ((raw >> 19) & 3);
         if tsize != 0 {
             let esize = (31 - tsize.leading_zeros()) as u8;
@@ -792,7 +793,8 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             pn: ((raw >> 5) & 15) as u8,
         });
     }
-    if (raw & 0xFF3F_C200) == 0x2510_4000 {
+    // BRKAS / BRKBS (S = bit 22) exist only in the zeroing form: M = bit 4 must be clear.
+    if (raw & 0xFF3F_C200) == 0x2510_4000 && (raw & 0x0040_0010) != 0x0040_0010 {
         return Some(SveOp::Brk {
             pd: (raw & 15) as u8,
             pg: ((raw >> 10) & 15) as u8,

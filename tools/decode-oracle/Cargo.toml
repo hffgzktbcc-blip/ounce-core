@@ -1,0 +1,13 @@
+[package]
+name = "decode-oracle"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Differential check of the ounce-core A64 decoder against an independent oracle (exarmo-aarch64)"
+
+# Standalone package: deliberately not a member of the root workspace.
+[workspace]
+
+[dependencies]
+ounce-core = { path = "../..", default-features = false, features = ["decode-oracle"] }
+exarmo-aarch64 = "0.4.0"

@@ -43,6 +43,14 @@ mod run_report;
 mod trace;
 mod trace_summary;
 
+/// Opt-in access to the A64 decoder for `tools/decode-oracle`. Not part of the stable API.
+#[cfg(feature = "decode-oracle")]
+#[doc(hidden)]
+pub mod decode_oracle_hook {
+    pub use crate::cpu::decoder::decode;
+    pub use crate::cpu::instructions::Instruction;
+}
+
 use cli::*;
 use std::env;
 
