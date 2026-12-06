@@ -1,0 +1,554 @@
+//! Tier A (accept/reject) and Tier B (field parity) comparison of one A64 word.
+
+use crate::aliases;
+use exarmo_aarch64::{DecodeError, Operand, decode_word};
+use ounce_core::decode_oracle_hook::{Instruction, decode};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bucket {
+    BothOk,
+    BothUndef,
+    /// Coverage report only; never fails the run.
+    OracleOkOunceUndef,
+    /// Hard fail.
+    OunceOkOracleUndef,
+    /// Oracle flags the word architecturally UNPREDICTABLE: excluded from both failure and coverage.
+    ExcludedUnpredictable,
+    /// The ounce decoder panicked: hard fail.
+    OuncePanic,
+}
+
+impl Bucket {
+    pub fn name(self) -> &'static str {
+        match self {
+            Bucket::BothOk => "BOTH_OK",
+            Bucket::BothUndef => "BOTH_UNDEF",
+            Bucket::OracleOkOunceUndef => "ORACLE_OK_OUNCE_UNDEF",
+            Bucket::OunceOkOracleUndef => "OUNCE_OK_ORACLE_UNDEF",
+            Bucket::ExcludedUnpredictable => "EXCLUDED_ORACLE_UNPREDICTABLE",
+            Bucket::OuncePanic => "OUNCE_PANIC",
+        }
+    }
+}
+
+pub enum Tier {
+    NotApplicable,
+    /// Variant not modelled by Tier B (named). Counted, never treated as a pass.
+    Unchecked(String),
+    Pass,
+    Fail(Vec<String>),
+}
+
+pub struct Outcome {
+    pub bucket: Bucket,
+    pub tier: Tier,
+    pub ounce_text: String,
+    pub oracle_text: String,
+    pub oracle_mnemonic: Option<String>,
+    pub ounce_variant: String,
+}
+
+impl Outcome {
+    pub fn is_failure(&self) -> bool {
+        matches!(self.bucket, Bucket::OunceOkOracleUndef | Bucket::OuncePanic) || matches!(self.tier, Tier::Fail(_))
+    }
+}
+
+type Modifier = Option<(String, Option<u32>)>;
+
+/// What the oracle says about a word it decodes.
+struct O {
+    mnem: String,
+    regs: Vec<String>,
+    /// Modifier (kind, amount) on the last register operand.
+    reg_mod: Modifier,
+    imm: Option<(i64, Modifier)>,
+    label: Option<i64>,
+    cond: Option<String>,
+    writes_flags: bool,
+}
+
+fn norm_cond(s: &str) -> String {
+    match s.to_lowercase().as_str() {
+        "hs" => "cs".into(),
+        "lo" => "cc".into(),
+        o => o.to_string(),
+    }
+}
+
+fn invert_cond(c: &str) -> String {
+    let pairs = [
+        ("eq", "ne"),
+        ("cs", "cc"),
+        ("mi", "pl"),
+        ("vs", "vc"),
+        ("hi", "ls"),
+        ("ge", "lt"),
+        ("gt", "le"),
+        ("al", "nv"),
+    ];
+    for (a, b) in pairs {
+        if c == a {
+            return b.into();
+        }
+        if c == b {
+            return a.into();
+        }
+    }
+    c.into()
+}
+
+fn oracle_info(i: &exarmo_aarch64::Instruction) -> O {
+    let mut o = O {
+        mnem: i.mnemonic().name().to_lowercase(),
+        regs: vec![],
+        reg_mod: None,
+        imm: None,
+        label: None,
+        cond: None,
+        writes_flags: !i.flags().writes.is_empty(),
+    };
+    for op in i.operands().as_slice() {
+        match op {
+            Operand::Reg(r) => {
+                let n = r.reg.to_string().to_lowercase();
+                // The oracle prints x29 / x30 under their ABI names.
+                o.regs.push(match n.as_str() {
+                    "fp" => "x29".into(),
+                    "lr" => "x30".into(),
+                    _ => n,
+                });
+                o.reg_mod = r.modifier.map(|m| (format!("{:?}", m.kind).to_lowercase(), m.amount));
+            }
+            Operand::Imm { value, modifier } => {
+                if o.imm.is_none() {
+                    o.imm = Some((
+                        *value,
+                        modifier.map(|m| (format!("{:?}", m.kind).to_lowercase(), m.amount)),
+                    ));
+                }
+            }
+            Operand::Label { offset, .. } => o.label = Some(*offset),
+            Operand::Cond(c) => o.cond = Some(norm_cond(&format!("{c:?}"))),
+            _ => {}
+        }
+    }
+    o
+}
+
+fn r(n: u8, is64: bool, sp: bool) -> String {
+    match (n, sp, is64) {
+        (31, true, true) => "sp".into(),
+        (31, true, false) => "wsp".into(),
+        (31, false, true) => "xzr".into(),
+        (31, false, false) => "wzr".into(),
+        (n, _, true) => format!("x{n}"),
+        (n, _, false) => format!("w{n}"),
+    }
+}
+
+fn is_zr(s: &str) -> bool {
+    s == "xzr" || s == "wzr"
+}
+
+/// The oracle operands must be a subsequence of the ounce operands (assembly order); each ounce register
+/// the oracle's alias dropped must be a zero register.
+fn regs_match(o: &O, expect: &[String]) -> Result<(), String> {
+    let mut oi = 0;
+    for e in expect {
+        if oi < o.regs.len() && &o.regs[oi] == e {
+            oi += 1;
+        } else if !is_zr(e) {
+            return Err(format!("registers: ounce={expect:?} oracle={:?}", o.regs));
+        }
+    }
+    if oi == o.regs.len() {
+        Ok(())
+    } else {
+        Err(format!("registers: ounce={expect:?} oracle={:?}", o.regs))
+    }
+}
+
+fn mask(v: u64, is64: bool) -> u64 {
+    if is64 { v } else { v & 0xffff_ffff }
+}
+
+fn shifted_imm(o: &O, is64: bool) -> Option<u64> {
+    o.imm.as_ref().map(|(v, m)| {
+        let sh = m.as_ref().and_then(|(_, a)| *a).unwrap_or(0);
+        mask((*v as u64) << sh, is64)
+    })
+}
+
+fn flags_match(sets: bool, o: &O, out: &mut Vec<String>) {
+    if sets != o.writes_flags {
+        out.push(format!("flags: ounce_sets={sets} oracle_writes={}", o.writes_flags));
+    }
+}
+
+/// Shift / extend operand parity. `ext_opt` is `Some(option)` for the extended-register form.
+fn modifier_match(o: &O, shift: &str, amount: u8, ext_opt: Option<u8>, is64: bool, out: &mut Vec<String>) {
+    let (kind, amt) = match &o.reg_mod {
+        Some((k, a)) => (k.as_str(), a.unwrap_or(0)),
+        None => ("", 0),
+    };
+    match ext_opt {
+        None => {
+            let (ek, ea) = if o.reg_mod.is_none() { ("lsl", 0) } else { (kind, amt) };
+            if !(ek == shift && ea == amount as u32) {
+                out.push(format!("shift: ounce={shift} #{amount} oracle={ek} #{ea}"));
+            }
+        }
+        Some(opt) => {
+            const N: [&str; 8] = ["uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw", "sxtx"];
+            let name = N[(opt & 7) as usize];
+            let default = (opt == 3 && is64) || (opt == 2 && !is64);
+            let ok = if o.reg_mod.is_none() {
+                amount == 0 && default
+            } else {
+                (kind == name || (kind == "lsl" && default)) && amt == amount as u32
+            };
+            if !ok {
+                out.push(format!("extend: ounce={name} #{amount} oracle={kind} #{amt}"));
+            }
+        }
+    }
+}
+
+fn dbg_lower<T: std::fmt::Debug>(t: &T) -> String {
+    format!("{t:?}").to_lowercase()
+}
+
+fn label_match(offset: i64, o: &O, out: &mut Vec<String>) {
+    if o.label != Some(offset) {
+        out.push(format!("immediate: ounce_offset={offset} oracle={:?}", o.label));
+    }
+}
+
+/// `None` when the variant is not modelled; otherwise the list of mismatches (empty = pass).
+fn check(inst: &Instruction, o: &O) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    let fam = |b: &str, out: &mut Vec<String>| {
+        if !aliases::accepts(b, &o.mnem) {
+            out.push(format!("mnemonic: ounce={b} oracle={}", o.mnem));
+        }
+    };
+    let push = |res: Result<(), String>, out: &mut Vec<String>| {
+        if let Err(e) = res {
+            out.push(e);
+        }
+    };
+    match *inst {
+        Instruction::AddSubImm {
+            rd,
+            rn,
+            imm,
+            is_sub,
+            set_flags,
+            is_64,
+        } => {
+            let base = format!(
+                "{}{}",
+                if is_sub { "sub" } else { "add" },
+                if set_flags { "s" } else { "" }
+            );
+            fam(&base, &mut out);
+            push(regs_match(o, &[r(rd, is_64, !set_flags), r(rn, is_64, true)]), &mut out);
+            let oi = shifted_imm(o, is_64);
+            if oi.unwrap_or(0) != mask(imm, is_64) {
+                out.push(format!("immediate: ounce=0x{imm:x} oracle={oi:?}"));
+            }
+            flags_match(set_flags, o, &mut out);
+        }
+        Instruction::AddSubReg {
+            rd,
+            rn,
+            rm,
+            shift_type,
+            shift_amount,
+            is_extended,
+            extend_option,
+            is_sub,
+            set_flags,
+            is_64,
+        } => {
+            let base = format!(
+                "{}{}",
+                if is_sub { "sub" } else { "add" },
+                if set_flags { "s" } else { "" }
+            );
+            fam(&base, &mut out);
+            let regs = if is_extended {
+                let rm64 = is_64 && extend_option & 3 == 3;
+                [r(rd, is_64, !set_flags), r(rn, is_64, true), r(rm, rm64, false)]
+            } else {
+                [r(rd, is_64, false), r(rn, is_64, false), r(rm, is_64, false)]
+            };
+            push(regs_match(o, &regs), &mut out);
+            let st = dbg_lower(&shift_type);
+            modifier_match(
+                o,
+                &st,
+                shift_amount,
+                is_extended.then_some(extend_option),
+                is_64,
+                &mut out,
+            );
+            flags_match(set_flags, o, &mut out);
+        }
+        Instruction::LogicalReg {
+            rd,
+            rn,
+            rm,
+            shift_type,
+            shift_amount,
+            invert_rm,
+            op,
+            set_flags,
+            is_64,
+        } => {
+            let n = dbg_lower(&op);
+            let base = match (n.as_str(), invert_rm) {
+                ("and", false) => "and",
+                ("and", true) => "bic",
+                ("orr", false) => "orr",
+                ("orr", true) => "orn",
+                ("eor", false) => "eor",
+                ("eor", true) => "eon",
+                ("ands", false) => "ands",
+                ("ands", true) => "bics",
+                _ => return None,
+            };
+            fam(base, &mut out);
+            push(
+                regs_match(o, &[r(rd, is_64, false), r(rn, is_64, false), r(rm, is_64, false)]),
+                &mut out,
+            );
+            modifier_match(o, &dbg_lower(&shift_type), shift_amount, None, is_64, &mut out);
+            flags_match(set_flags, o, &mut out);
+        }
+        Instruction::LogicalImm {
+            rd,
+            rn,
+            imm,
+            op,
+            set_flags,
+            is_64,
+        } => {
+            fam(&dbg_lower(&op), &mut out);
+            push(
+                regs_match(o, &[r(rd, is_64, !set_flags), r(rn, is_64, false)]),
+                &mut out,
+            );
+            let oi = o.imm.as_ref().map(|(v, _)| mask(*v as u64, is_64));
+            if oi != Some(mask(imm, is_64)) {
+                out.push(format!("immediate: ounce=0x{:x} oracle={oi:?}", mask(imm, is_64)));
+            }
+            flags_match(set_flags, o, &mut out);
+        }
+        Instruction::MoveWide {
+            rd,
+            imm,
+            shift,
+            op,
+            is_64,
+        } => {
+            let base = dbg_lower(&op);
+            fam(&base, &mut out);
+            push(regs_match(o, &[r(rd, is_64, false)]), &mut out);
+            let raw = (imm as u64) << shift;
+            let expect = if base == "movn" && o.mnem == "mov" { !raw } else { raw };
+            let oi = shifted_imm(o, is_64);
+            if oi != Some(mask(expect, is_64)) {
+                out.push(format!("immediate: ounce=0x{:x} oracle={oi:?}", mask(expect, is_64)));
+            }
+            flags_match(false, o, &mut out);
+        }
+        Instruction::CondSelect {
+            rd,
+            rn,
+            rm,
+            cond,
+            op,
+            is_64,
+        } => {
+            let base = ["csel", "csinc", "csinv", "csneg"].get(op as usize).copied()?;
+            fam(base, &mut out);
+            let regs: Vec<String> = match o.mnem.as_str() {
+                "cset" | "csetm" => vec![r(rd, is_64, false), r(31, is_64, false), r(31, is_64, false)],
+                "cinc" | "cinv" | "cneg" => {
+                    if rn != rm {
+                        out.push(format!(
+                            "registers: alias {} needs rn==rm, ounce rn={rn} rm={rm}",
+                            o.mnem
+                        ));
+                    }
+                    vec![r(rd, is_64, false), r(rn, is_64, false)]
+                }
+                _ => vec![r(rd, is_64, false), r(rn, is_64, false), r(rm, is_64, false)],
+            };
+            push(regs_match(o, &regs), &mut out);
+            let c = norm_cond(&format!("{cond:?}"));
+            let c = if aliases::inverts_condition(&o.mnem) {
+                invert_cond(&c)
+            } else {
+                c
+            };
+            if o.cond.as_deref() != Some(c.as_str()) {
+                out.push(format!("condition: ounce={c} oracle={:?}", o.cond));
+            }
+            flags_match(false, o, &mut out);
+        }
+        Instruction::BranchImm { offset, link } => {
+            fam(if link { "bl" } else { "b" }, &mut out);
+            label_match(offset, o, &mut out);
+        }
+        Instruction::BranchCond { offset, cond } => {
+            let c = norm_cond(&format!("{cond:?}"));
+            // The oracle may spell the mnemonic `b.eq` or `b` plus a condition operand; accept either spelling.
+            if let Some(suffix) = o.mnem.strip_prefix("b.") {
+                if norm_cond(suffix) != c {
+                    out.push(format!("condition: ounce={c} oracle={}", o.mnem));
+                }
+            } else {
+                if o.mnem != "b" {
+                    out.push(format!("mnemonic: ounce=b.cond oracle={}", o.mnem));
+                }
+                if o.cond.as_deref() != Some(c.as_str()) {
+                    out.push(format!("condition: ounce={c} oracle={:?}", o.cond));
+                }
+            }
+            label_match(offset, o, &mut out);
+        }
+        Instruction::BranchReg { rn, op } => {
+            let base = dbg_lower(&op);
+            fam(&base, &mut out);
+            push(regs_match(o, &[r(rn, true, false)]), &mut out);
+        }
+        Instruction::CompareBranch {
+            rt,
+            offset,
+            is_cbnz,
+            is_64,
+        } => {
+            fam(if is_cbnz { "cbnz" } else { "cbz" }, &mut out);
+            push(regs_match(o, &[r(rt, is_64, false)]), &mut out);
+            label_match(offset, o, &mut out);
+        }
+        Instruction::TestBranch {
+            rt,
+            bit,
+            offset,
+            is_tbnz,
+        } => {
+            fam(if is_tbnz { "tbnz" } else { "tbz" }, &mut out);
+            push(regs_match(o, &[r(rt, bit >= 32, false)]), &mut out);
+            let ob = o.imm.as_ref().map(|(v, _)| *v);
+            if ob != Some(bit as i64) {
+                out.push(format!("immediate: ounce_bit={bit} oracle={ob:?}"));
+            }
+            label_match(offset, o, &mut out);
+        }
+        Instruction::Adr { rd, imm, is_page } => {
+            fam(if is_page { "adrp" } else { "adr" }, &mut out);
+            push(regs_match(o, &[r(rd, true, false)]), &mut out);
+            if o.label != Some(imm) {
+                out.push(format!("immediate: ounce={imm} oracle={:?}", o.label));
+            }
+        }
+        Instruction::Nop => fam("nop", &mut out),
+        Instruction::Svc { imm } => {
+            fam("svc", &mut out);
+            let oi = o.imm.as_ref().map(|(v, _)| *v);
+            if oi != Some(imm as i64) {
+                out.push(format!("immediate: ounce={imm} oracle={oi:?}"));
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
+fn variant_name(inst: &Instruction) -> String {
+    let d = format!("{inst:?}");
+    d.split([' ', '{', '(']).next().unwrap_or("").to_string()
+}
+
+enum Or {
+    Ok(O, String),
+    Hint(String),
+    Undef(String),
+    Unpredictable(String),
+}
+
+pub fn run(word: u32) -> Outcome {
+    let inst = match std::panic::catch_unwind(|| decode(word)) {
+        Ok(i) => i,
+        Err(_) => {
+            return Outcome {
+                bucket: Bucket::OuncePanic,
+                tier: Tier::NotApplicable,
+                ounce_text: "<panic>".into(),
+                oracle_text: String::new(),
+                oracle_mnemonic: None,
+                ounce_variant: "<panic>".into(),
+            };
+        }
+    };
+    let ounce_ok = !matches!(inst, Instruction::Unimplemented { .. } | Instruction::Undefined { .. });
+    let variant = variant_name(&inst);
+    let oracle = match decode_word(word) {
+        Ok(i) if i.unpredictable() => Or::Unpredictable(i.at(0).to_string()),
+        Ok(i) => Or::Ok(oracle_info(&i), i.at(0).to_string()),
+        Err(DecodeError::Unpredictable) => Or::Unpredictable("unpredictable".into()),
+        Err(e @ (DecodeError::NOP | DecodeError::ReservedHint)) => Or::Hint(e.to_string()),
+        Err(e) => Or::Undef(e.to_string()),
+    };
+    let ounce_text = format!("{inst:?}");
+    let mk = |bucket, tier, oracle_text: String, m: Option<String>| Outcome {
+        bucket,
+        tier,
+        ounce_text: ounce_text.clone(),
+        oracle_text,
+        oracle_mnemonic: m,
+        ounce_variant: variant.clone(),
+    };
+    match oracle {
+        Or::Unpredictable(t) => mk(Bucket::ExcludedUnpredictable, Tier::NotApplicable, t, None),
+        Or::Undef(t) if ounce_ok => mk(Bucket::OunceOkOracleUndef, Tier::NotApplicable, t, None),
+        Or::Undef(t) => mk(Bucket::BothUndef, Tier::NotApplicable, t, None),
+        Or::Hint(t) if !ounce_ok => mk(
+            Bucket::OracleOkOunceUndef,
+            Tier::NotApplicable,
+            t,
+            Some("nop(hint)".into()),
+        ),
+        Or::Ok(o, t) if !ounce_ok => mk(Bucket::OracleOkOunceUndef, Tier::NotApplicable, t, Some(o.mnem)),
+        Or::Hint(t) => {
+            // Architectural NOP / reserved hint: ounce must also treat it as a NOP.
+            let o = O {
+                mnem: "nop".into(),
+                regs: vec![],
+                reg_mod: None,
+                imm: None,
+                label: None,
+                cond: None,
+                writes_flags: false,
+            };
+            let tier = tier_of(&inst, &o, &variant);
+            mk(Bucket::BothOk, tier, t, Some("nop".into()))
+        }
+        Or::Ok(o, t) => {
+            let tier = tier_of(&inst, &o, &variant);
+            mk(Bucket::BothOk, tier, t, Some(o.mnem))
+        }
+    }
+}
+
+fn tier_of(inst: &Instruction, o: &O, variant: &str) -> Tier {
+    match check(inst, o) {
+        None => Tier::Unchecked(variant.to_string()),
+        Some(v) if v.is_empty() => Tier::Pass,
+        Some(v) => Tier::Fail(v),
+    }
+}

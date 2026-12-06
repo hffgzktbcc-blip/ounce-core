@@ -51,6 +51,8 @@ workspace = true
 native-jit = ["dep:ounce-recompiler"]
 # Native execution on AArch64 Linux hosts (run-elf --cpu=native). Off by default.
 nce = ["dep:ounce-nce"]
+# Exposes the A64 decoder to tools/decode-oracle (not part of the stable API). Off by default.
+decode-oracle = []
 
 [dependencies]
 byteorder = "1.5.0"
