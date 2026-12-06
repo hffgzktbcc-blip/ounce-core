@@ -48,15 +48,18 @@ fn diff(expected: &Path, actual: &Path, json: &Path) -> Output {
 
 /// The crafted program as the emulator would record it (emulator stack pointer 0x00007ffeffffee50).
 fn emulator_view(path: &Path) {
-    let step = |i: u64, pc: u64, op: u32, regs: Value| {
-        json!({"i": i, "pc": format!("0x{pc:016x}"), "opcode": format!("0x{op:08x}"), "regs": regs})
-    };
+    let step = |i: u64, pc: u64, op: u32, regs: Value| json!({"i": i, "pc": format!("0x{pc:016x}"), "opcode": format!("0x{op:08x}"), "regs": regs});
     let steps = vec![
         step(0, 0x200000, 0xD10083FF, json!({"sp": "0x00007ffeffffee30"})),
         step(1, 0x200004, 0x910003E1, json!({"x1": "0x00007ffeffffee30"})),
         step(2, 0x200008, 0xD28000E2, json!({"x2": "0x0000000000000007"})),
         step(3, 0x20000C, 0xF1001C5F, json!({"nzcv": "0x60000000"})),
-        step(4, 0x200010, 0x4F000400, json!({"v0": "0x00000000000000220000000000000011"})),
+        step(
+            4,
+            0x200010,
+            0x4F000400,
+            json!({"v0": "0x00000000000000220000000000000011"}),
+        ),
         step(5, 0x200014, 0xD4000001, json!({})),
     ];
     let doc = json!({"schema": "ounce.trace.v1", "kind": "trace", "engine": "ounce-core", "engine_version": "0.0.0",
@@ -65,7 +68,11 @@ fn emulator_view(path: &Path) {
 }
 
 fn emit(mode: &str, out: &Path) {
-    let status = Command::new(helper().unwrap()).args(["emit", mode]).arg(out).status().unwrap();
+    let status = Command::new(helper().unwrap())
+        .args(["emit", mode])
+        .arg(out)
+        .status()
+        .unwrap();
     assert!(status.success());
 }
 
@@ -85,12 +92,22 @@ fn native_format_trace_compares_equal_after_stack_rebasing_and_nzcv_masking() {
     emit("rebased", &actual);
     // the native-format document is a valid trace for the Rust reader (trace-diff exits 2 on bad input)
     let t = summary(&actual);
-    assert_eq!((t["engine"].as_str(), t["steps_recorded"].as_u64(), t["truncated"].as_bool()), (Some("native-ptrace"), Some(6), Some(false)));
+    assert_eq!(
+        (
+            t["engine"].as_str(),
+            t["steps_recorded"].as_u64(),
+            t["truncated"].as_bool()
+        ),
+        (Some("native-ptrace"), Some(6), Some(false))
+    );
     assert_eq!(diff(&actual, &actual, &d.join("self.json")).status.code(), Some(0));
     let r = diff(&expected, &actual, &out);
     assert_eq!(r.status.code(), Some(0), "{}", String::from_utf8_lossy(&r.stdout));
     let s = summary(&out);
-    assert_eq!((s["match"].as_bool(), s["compared_steps"].as_u64()), (Some(true), Some(6)));
+    assert_eq!(
+        (s["match"].as_bool(), s["compared_steps"].as_u64()),
+        (Some(true), Some(6))
+    );
 }
 
 #[test]
@@ -104,7 +121,10 @@ fn a_missing_stack_rebase_is_a_divergence_at_the_first_stack_use() {
     emit("unrebased", &actual);
     assert_eq!(diff(&expected, &actual, &out).status.code(), Some(1));
     let s = summary(&out);
-    assert_eq!((s["step"].as_u64(), s["field"].as_str(), s["name"].as_str()), (Some(0), Some("register"), Some("sp")));
+    assert_eq!(
+        (s["step"].as_u64(), s["field"].as_str(), s["name"].as_str()),
+        (Some(0), Some("register"), Some("sp"))
+    );
 }
 
 #[test]
@@ -119,7 +139,10 @@ fn an_injected_flag_difference_is_a_divergence_at_its_step() {
     assert_eq!(diff(&expected, &actual, &out).status.code(), Some(1));
     let s = summary(&out);
     assert_eq!((s["step"].as_u64(), s["name"].as_str()), (Some(3), Some("nzcv")));
-    assert_eq!((s["expected"].as_str(), s["actual"].as_str()), (Some("0x60000000"), Some("0x70000000")));
+    assert_eq!(
+        (s["expected"].as_str(), s["actual"].as_str()),
+        (Some("0x60000000"), Some("0x70000000"))
+    );
 }
 
 /// The start state of `run-elf` is all-zero registers, pc = e_entry and a stack pointer given by the argv0
@@ -147,7 +170,10 @@ fn the_state_hash_and_initial_stack_pointer_match_the_emulator() {
     sp -= argv0.len() as u64 + 1 + 8 + 16 + argv0.len() as u64 + 1;
     sp &= !15;
     sp = (sp - (1 + 1 + 1 + 1 + 36) * 8) & !15;
-    let hash = Command::new(tool).args(["hash", &entry.to_string(), &sp.to_string()]).output().unwrap();
+    let hash = Command::new(tool)
+        .args(["hash", &entry.to_string(), &sp.to_string()])
+        .output()
+        .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&hash.stdout).trim(),
         std::fs::read_to_string(&state).unwrap().trim(),

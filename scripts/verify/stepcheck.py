@@ -35,6 +35,11 @@ PROGRAMS = {
 }
 
 
+# Programs the native tool must refuse, with the reason: lse_kat is the known-answer test of LDXP/STXP and the
+# other exclusives, and single-stepping breaks the exclusive monitor (a STXP can never succeed).
+EXPECTED_REFUSED = {"lse_kat": "uses load/store exclusives"}
+
+
 def emu_initial_sp(argv):
     """The stack pointer `run-elf` gives a static program with this argv and an empty environment."""
     sp = EMU_STACK_TOP - 16
@@ -286,7 +291,10 @@ def main(argv=None):
             raw.write_bytes(src.read())
         negative = negative_control(emu, raw, work, log, elf_src=next(p for p in args.elfs if Path(p).stem == "basic_math"))
         raw.unlink()
-    ok = all(r["verdict"] in ("match", "skipped") for r in results) and (negative is None or negative["verdict"] == "detected")
+    for r in results:
+        if r["verdict"] == "unsupported" and r["program"] in EXPECTED_REFUSED and "exclusive" in r.get("detail", ""):
+            r["verdict"] = "refused"  # expected, see EXPECTED_REFUSED
+    ok = all(r["verdict"] in ("match", "skipped", "refused") for r in results) and (negative is None or negative["verdict"] == "detected")
     ok = ok and negative is not None
     report = {"tool": "stepcheck", "commit": args.commit, "cpu": cpu, "kernel": platform.release(),
               "date_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "programs": results,

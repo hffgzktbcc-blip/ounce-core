@@ -215,7 +215,7 @@ int main(int argc, char **argv) {
     fputc('\n', stderr);
 
     uint64_t step = 0;
-    int exited = 0, exit_code = 0;
+    int exited = 0, exit_code = 0, after_svc = 0;
     for (;;) {
         uint32_t op;
         if (read_opcode(prev_pc, &op) < 0) return fail(1, "cannot read the instruction at 0x%" PRIx64, prev_pc);
@@ -244,11 +244,19 @@ int main(int argc, char **argv) {
         } else if (WIFSTOPPED(status) && WSTOPSIG(status) == SIGTRAP) {
             if (read_raw(&pr, &fp) < 0) return fail(1, "PTRACE_GETREGSET: %s", strerror(errno));
             to_state(&cur, &pr, &fp, &norm);
+            // arm64 reports a stepped svc twice: once when the syscall returns (that stop is the svc step), and once more
+            // at the same pc before the next instruction has run. The second stop retires nothing: skip it.
+            if (after_svc && pr.pc == prev_pc && !memcmp(&cur, &prev, sizeof cur)) {
+                after_svc = 0;
+                continue;
+            }
+            after_svc = 0;
             if (svc) {
                 // The kernel's result is not part of this step (src/trace_summary.rs): it shows when a later step reads it.
                 if (pr.pc != prev_pc + 4)
                     return fail(1, "after the svc at 0x%" PRIx64 " the stop is at pc=0x%" PRIx64 ", not pc+4", prev_pc, pr.pc);
                 shown = &prev;
+                after_svc = 1;
             } else {
                 shown = &cur;
             }
