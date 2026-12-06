@@ -9,7 +9,7 @@ Before starting any work run `scripts/done.sh <issue number or keyword>` (search
 | Need | File |
 |---|---|
 | What is in flight, and decisions waiting on the owner | [../STATUS.md](../STATUS.md) |
-| Working rules for agents | [../AGENTS.md](../AGENTS.md) (`CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md` point to it and to STATUS.md). Setup and traps: [AGENT_SETUP.md](AGENT_SETUP.md); shared dev container: [DEVCONTAINER.md](DEVCONTAINER.md); phone/hub: [AGENT_HUB.md](AGENT_HUB.md) |
+| Working rules for agents | [../AGENTS.md](../AGENTS.md). Setup and traps: [AGENT_SETUP.md](AGENT_SETUP.md); shared dev container: [DEVCONTAINER.md](DEVCONTAINER.md) |
 | Run a program | [Quick Start](QUICKSTART.md), then [Add a Program](ADD_A_PROGRAM.md) for your own test |
 | What results do and do not prove | [LIMITS.md](LIMITS.md). Legal and clean-room scope: [CAPABILITY_SCOPE.md](CAPABILITY_SCOPE.md) |
 | Evidence, architecture, commands, roadmap | [DETAILS.md](DETAILS.md) |

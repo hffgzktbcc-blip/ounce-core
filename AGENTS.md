@@ -36,12 +36,12 @@ Git tags and GitHub releases, Marketplace listing, crates.io publishing, GHCR vi
 
 - One purpose per PR. Delete before you add; add a workflow, script or top-level doc only when asked.
 - Leave `good first issue` issues to outside contributors.
-- Post on GitHub as `hffgzktbcc-blip` only. Never write anyone's real name, in commits, issues, docs or `refs/handoff/` names.
+- Post on GitHub as `hffgzktbcc-blip` only. Never write anyone's real name, in commits, issues or docs.
 - Commit without `Co-authored-by` trailers (a hook blocks them).
 - Keep `src/` safe Rust; `unsafe` stays in the existing crate boundaries (`bash scripts/check_unsafe_boundary.sh`). Commit no keys, retail content or firmware.
 - A user-visible change updates README, QUICKSTART or LIMITS, and CHANGELOG `## Unreleased` in the same PR, or the PR body says `Docs: none — <reason>` (`pr-rules` has the detail).
 - Close a task with a reproducible result: a command, a run id, an artifact. Keep expectations fixed while repairing and keep failures visible.
-- Historical: `docs/PLAN.md`, `docs/history/`, `docs/roadmap/`, handoff refs. They are context, never assignments. On conflict, live GitHub state wins over docs.
+- Historical: `docs/PLAN.md`, `docs/history/`, `docs/roadmap/`. They are context, never assignments. On conflict, live GitHub state wins over docs.
 - Usage can run out: commit and push early, and put the next step in the PR body.
 
 ## Cloud sessions

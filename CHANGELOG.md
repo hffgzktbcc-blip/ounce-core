@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Docs: removed the agent handoff tooling (`scripts/handoff.sh`, `scripts/handoff.py`), `scripts/next.sh` and `docs/AGENT_HUB.md`, and trimmed `docs/AGENT_SETUP.md`, `GEMINI.md` and the Copilot instructions to what agents still use.
+
 ## v1.0.0 (2026-12-07)
 
 - Tested: expanded `ubuntu-24.04-arm` CI coverage (`ubuntu_glibc_dynamic_cli_tools_run_under_root`) to run `/usr/bin/git --version` (plus `/usr/bin/file`, `/usr/bin/jq`, and `/usr/bin/sqlite3` when installed on the runner) under `--root=/` across `Interpreter`, `Tier3`, and `Tier4`.

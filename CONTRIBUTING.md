@@ -73,7 +73,6 @@ not to submit a fix.
 ## Optional helpers
 
 ```sh
-scripts/next.sh                            # local read-only task/status summary
 # Edit files, then stage only the paths you own:
 git add <paths>
 scripts/gate.sh --checkpoint "what/why"    # local signed-off commit; no tests/push

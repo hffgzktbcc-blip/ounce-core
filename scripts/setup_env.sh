@@ -10,4 +10,3 @@ fi
 command -v cargo >/dev/null || { echo "Install Rust (rustup) first"; exit 1; }
 python3 --version
 cargo build --locked
-scripts/next.sh
