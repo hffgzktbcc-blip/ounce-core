@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Tested: `stepcheck` (`tools/stepcheck`, `scripts/verify/stepcheck.sh`, `differential.yml` `target=stepcheck`) single-steps a static ARM64 program on an AArch64 Linux CPU under `ptrace` and compares every retired instruction's registers with `run-elf --cpu=interpreter` through `trace-diff`. On a GitHub `ubuntu-24.04-arm` runner `basic_math` (69 steps, all) and `crypto_kat` (131,072 of 7,774,851 steps, 8 windows) matched; `lse_kat` is refused (exclusives). Memory and syscall results are not compared ([docs/verify/stepcheck](docs/verify/stepcheck/README.md)).
+
 ## v1.0.0 (2026-12-07)
 
 - Tested: expanded `ubuntu-24.04-arm` CI coverage (`ubuntu_glibc_dynamic_cli_tools_run_under_root`) to run `/usr/bin/git --version` (plus `/usr/bin/file`, `/usr/bin/jq`, and `/usr/bin/sqlite3` when installed on the runner) under `--root=/` across `Interpreter`, `Tier3`, and `Tier4`.
