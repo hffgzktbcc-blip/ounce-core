@@ -65,13 +65,14 @@ pub fn decode(raw: u32) -> Instruction {
     if (raw & 0xFFFF_F000) == 0xD503_3000 && (raw & 0x1F) != 0x1F {
         return Instruction::Undefined { raw };
     }
+    // SYS with op1 = 0 (IC IALLU/IALLUIS, DC IVAC/ISW/CSW/CISW, ...) is EL1-privileged: SIGILL at EL0.
+    // Only the op1 = 3 cache ops (0xD50B7xxx) are EL0 cache maintenance.
+    if (raw & 0xFFFF_F000) == 0xD508_7000 {
+        return Instruction::Undefined { raw };
+    }
     // Narrow NOP catch-all to HINTs (0xD5032xxx), barriers (0xD5033xxx), and IC/DC cache ops (0xD5087xxx / 0xD50B7xxx)
     // so unimplemented PSTATE immediates stop as unimplemented rather than silent NOPs.
-    if (raw & 0xFFFF_F01F) == 0xD503_201F
-        || (raw & 0xFFFF_F000) == 0xD503_3000
-        || (raw & 0xFFFF_F000) == 0xD508_7000
-        || (raw & 0xFFFF_F000) == 0xD50B_7000
-    {
+    if (raw & 0xFFFF_F01F) == 0xD503_201F || (raw & 0xFFFF_F000) == 0xD503_3000 || (raw & 0xFFFF_F000) == 0xD50B_7000 {
         return Instruction::Nop;
     }
     // FEAT_FlagM: SETF8 Wn (0x3A00_080D) / SETF16 Wn (0x3A00_480D)
@@ -3071,6 +3072,14 @@ mod tests {
         assert!(is_undefined(0x6800_0000));
         let ldpsw = decode(0x6940_0000); // ldpsw x0, x0, [x0] (signed offset)
         assert!(matches!(ldpsw, Instruction::LoadStorePair { signed_word: true, .. }));
+    }
+
+    #[test]
+    fn el1_sys_cache_ops_are_undefined_at_el0() {
+        assert!(is_undefined(0xD508_7DC1)); // sys #0, c7, c13, #6, x1
+        assert!(is_undefined(0xD508_751F)); // ic iallu (op1 = 0, EL1)
+        assert!(is_undefined(0xD508_7620)); // dc ivac, x0 (op1 = 0, EL1)
+        assert_eq!(decode(0xD50B_7520), Instruction::Nop); // dc cvac, x0 (op1 = 3, EL0)
     }
 
     #[test]

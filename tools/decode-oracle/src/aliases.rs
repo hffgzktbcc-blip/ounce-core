@@ -71,8 +71,8 @@ pub fn inverts_condition(oracle: &str) -> bool {
     matches!(oracle, "cset" | "csetm" | "cinc" | "cinv" | "cneg")
 }
 
-/// Intentional, documented decoder choice: prefetches (`PRFM`, `PRFUM`) have no architectural effect and
+/// Intentional, documented decoder choice: prefetches (`PRFM`, `PRFUM`, FEAT_RPRFM `RPRFM`) have no architectural effect and
 /// ounce decodes them as `Nop`. Counted separately as `INTENTIONAL_HINT_NOP` in the report, never as a pass.
 pub fn intentional_hint_nop(ounce_base: &str, oracle: &str) -> bool {
-    ounce_base == "nop" && matches!(oracle, "prfm" | "prfum")
+    ounce_base == "nop" && matches!(oracle, "prfm" | "prfum" | "rprfm")
 }
