@@ -101,6 +101,7 @@ fn main() -> ExitCode {
             Tier::NotApplicable => println!("tier_b      n/a"),
             Tier::Unchecked(v) => println!("tier_b      unchecked ({v})"),
             Tier::Pass => println!("tier_b      pass"),
+            Tier::IntentionalHintNop => println!("tier_b      intentional hint nop (prfm/prfum -> Nop)"),
             Tier::Fail(reasons) => {
                 println!("tier_b      FAIL");
                 for r in reasons {
