@@ -107,5 +107,5 @@ Earlier history: `PLAN-2026-11-07.md` (in git history).
 <a id="v7"></a>
 - [x] **V7. Replace the scripted browser teaching path with real runtime execution.**
       Result: a visitor steps through an actual small ARM64 program with no installation.
-      Progress: same CPU/memory source now builds to real WebAssembly; bounded API, 117 tests and actual Chromium instruction stepping pass. Browser artifact includes binary-bound graph/toolchain notices. Existing site links and Pages build are wired; scripted workbench is labeled as a design preview. See [playground evidence](../PLAYGROUND.md).
+      Progress: same CPU/memory source now builds to real WebAssembly; bounded API, 117 tests and actual Chromium instruction stepping pass. Browser artifact includes binary-bound graph/toolchain notices. Existing site links and Pages build are wired; scripted workbench is labeled as a design preview. See [playground evidence](../WORKBENCH_UI.md#real-arm64-browser-playground).
       Acceptance: PR #269 passed all 40 hosted checks and merged at `888d515`. Pages run 42565903672 deployed successfully; a fresh Chromium context loaded the public Wasm and checked MOV/ADD, hardware FMUL and offline execution. [Live acceptance](../verify/playground/live-acceptance.json) retains actual hosted Wasm identity and notice-inventory correspondence.

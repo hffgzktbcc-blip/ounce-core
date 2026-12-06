@@ -30,7 +30,7 @@ it catches the obvious cases and does not replace review.
 | `src/main.rs` `package` / `showcase` command and `build_and_boot_showcase_nsp` | Built and booted an encrypted "Switch 2 showcase" `.nsp` | Removed, including the usage line. |
 | `src/main.rs` stages 6, 7, 14, 15 of the `test` harness | Wrapped guest code in encrypted NSP/XCI/NCA containers | Same guest programs and expected results; they now load through `BootLoader` as raw images or NSO0, and stage 15 mounts the synthetic RomFS directly. Stage numbers and expected values are unchanged. |
 | CLI help, `run`/`inspect` prompts, `info` text | Listed `.xci/.nsp/.nca`, "Decryption Engine", "GameCard Media", "Digital Packages", "Zero-Key Engine ... prod.keys" | Reworded to homebrew framing. |
-| `README.md`, `CONTRIBUTING.md`, `docs/CLEAN_ROOM.md`, `docs/architecture/layers.json`, `docs/INTERACTIVE_LAB.md` | Described PFS0/HFS0/NCA3 support, the crypto layer, `RestrictedCipher`, `loader/nca.rs`, the prod.keys-format parser, `./dumps/title` examples | Reworded or removed. |
+| `README.md`, `CONTRIBUTING.md`, `docs/CLEAN_ROOM.md`, `docs/architecture/layers.json`, `docs/WORKBENCH_UI.md` (merged from the former interactive-lab page) | Described PFS0/HFS0/NCA3 support, the crypto layer, `RestrictedCipher`, `loader/nca.rs`, the prod.keys-format parser, `./dumps/title` examples | Reworded or removed. |
 | `site/lab.html` | Accepted and described XCI/NSP files ("retail decryption disabled by policy") | XCI detection branch and wording removed. |
 | `assets/architecture.svg` | Diagram of GameCard -> HFS0/PFS0 -> NCA3 (AES-128-CTR) | Relabelled to homebrew formats. |
 
