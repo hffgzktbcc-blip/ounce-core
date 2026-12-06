@@ -11,5 +11,5 @@ timeout 20 gh api 'repos/hffgzktbcc-blip/ounce-core/pulls?state=open&per_page=30
   --jq '.[] | "#\(.number) \(.head.ref) -> \(.base.ref)  \(.title)"' 2>/dev/null || echo "(gh api unavailable)"
 echo "-- STATUS.md (Next up, In flight, owner decisions):"
 sed -n '/^## Next up/,/^## Open issues/p' STATUS.md 2>/dev/null | cut -c1-400
-echo "-- Rules that bit before: verify against the repo before stating anything; no attribution trailers; code PRs wait for the owner's v1.0.0 tag unless told 'merge now' (CLAUDE.md)."
+echo "-- Rules that bit before: verify against the repo before stating anything; no attribution trailers; code PRs wait for the owner's v1.0.0 tag unless told 'merge now' (CLAUDE.md); keep owner messages short; hard reading goes to the planner agent (AGENTS.md Team)."
 exit 0

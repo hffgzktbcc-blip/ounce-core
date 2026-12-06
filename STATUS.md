@@ -1,6 +1,6 @@
 # Status (live)
 
-Last updated: 6 Dec 2026, 09:08 SAST (Africa/Johannesburg).
+Last updated: 6 Dec 2026, 13:00 SAST (Africa/Johannesburg).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Shipped work is recorded by merged PRs, the [CHANGELOG](CHANGELOG.md) and releases; run `scripts/done.sh <keyword>` before starting anything so you do not redo it. Agents work through **Next up** with the operating loop in [AGENTS.md](AGENTS.md).
 
@@ -8,7 +8,7 @@ This is the live list of in-flight work and decisions waiting on the owner. Work
 
 Take the user's task, or else the top item. Remove it when its PR merges. Items marked **owner** wait for the owner, so skip them. Each item below names its check: finish it by running that check and quoting the result.
 
-1. **More of the emulator against real hardware.** The comparison against real hardware (the `ubuntu-24.04-arm` runner, Neoverse-N2) covers TestFloat, the single-instruction fuzzer (Advanced SIMD and scalar FP), the SVE permutes and the SVE conversions. Next: land the fuzzer's load/store and SVE-predicate coverage (branch `fuzz-memory-sve-pred`) and `stepcheck`, a step-by-step comparison of whole programs (branch `stepcheck-hardware`). Check: a dispatched hardware run whose log you quote; any mismatch is reported exactly, never filtered out.
+1. **More of the emulator against real hardware.** The comparison against real hardware (the `ubuntu-24.04-arm` runner, Neoverse-N2) covers TestFloat, the single-instruction fuzzer (Advanced SIMD and scalar FP), the SVE permutes and the SVE conversions. Next: after #868 and #871 merge, record the flush-to-zero TestFloat result in DETAILS.md. Check: a dispatched hardware run whose log you quote; any mismatch is reported exactly, never filtered out.
 2. **Re-run the QEMU-referenced results against hardware.** `docs/DETAILS.md` rows for Csmith, YARPGen, `gcc.c-torture`, CompCert, MicroPython, Shewchuk and the FMA NaN cases say "scripts not committed". Commit the scripts (or pinned harness entries in `differential.json`) so they can run on the arm runner with a native reference, then run them. Check: the DETAILS row names a hardware run id.
 3. **SVE and SVE2 ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648)).** PRs 1 to 5 are spec-derived, not hardware-compared: extend `docs/verify/sve-kat/sve_kat.c` to cover them as was done for the permutes and conversions. `AT_HWCAP` does not advertise SVE yet. Check: `sve-kat` run on the arm runner, every engine byte-identical to the native output.
 4. Cleanup sweep, in small PRs: stale code, dead docs, flaky tests. `docs/verify/linux-elf/PROGRAMS.md` still says 18 programs; that is good-first issue [#689](https://github.com/hffgzktbcc-blip/ounce-core/issues/689), left for outside contributors.
@@ -20,7 +20,8 @@ Take the user's task, or else the top item. Remove it when its PR merges. Items 
 | [#862](https://github.com/hffgzktbcc-blip/ounce-core/pull/862) SVE permutes and the `sve-kat` hardware test | agent | CI green; held for the v1.0.0 tag |
 | [#863](https://github.com/hffgzktbcc-blip/ounce-core/pull/863) MMU last-page cache | agent | CI green; held for the v1.0.0 tag |
 | [#866](https://github.com/hffgzktbcc-blip/ounce-core/pull/866) SVE conversions, compared with hardware (run 47540521129) | agent | stacked on #862, so no CI until #862 merges; held for the v1.0.0 tag |
-| `fuzz-memory-sve-pred`, `stepcheck-hardware` branches | agent | being built; no PR yet |
+| [#868](https://github.com/hffgzktbcc-blip/ounce-core/pull/868) `stepcheck`, whole-program step comparison with hardware | agent | CI green; held for the v1.0.0 tag |
+| [#871](https://github.com/hffgzktbcc-blip/ounce-core/pull/871) fuzzer load/store and SVE-predicate coverage | agent | CI green; held for the v1.0.0 tag. TestFloat flush-to-zero runs 47623084922 (arm) and 47623086331 (macos) are in progress |
 
 ## Decisions waiting on the owner
 
