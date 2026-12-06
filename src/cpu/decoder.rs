@@ -488,8 +488,8 @@ pub fn decode(raw: u32) -> Instruction {
             };
         }
 
-        // opc 01 with L=1 is LDPSW; opc 01 with L=0 and opc 11 are unallocated.
-        if opc == 3 || (opc == 1 && !is_load) {
+        // opc 01 with L=1 is LDPSW; opc 01 with L=0 and opc 11 are unallocated, and there is no non-temporal LDPSW.
+        if opc == 3 || (opc == 1 && (!is_load || mode == 0)) {
             return Instruction::Unimplemented { raw };
         }
         return Instruction::LoadStorePair {
@@ -517,6 +517,9 @@ pub fn decode(raw: u32) -> Instruction {
         }
         let size = ((raw >> 30) & 0x3) as u8;
         let opc = ((raw >> 22) & 0x3) as u8;
+        if opc == 3 && size >= 2 {
+            return Instruction::Unimplemented { raw }; // unallocated (no 32/64-bit signed load beyond LDRSW)
+        }
         let is_load = opc != 0;
         let is_signed = opc == 2 || opc == 3;
         let imm12 = ((raw >> 10) & 0xFFF) as u64;
@@ -542,8 +545,16 @@ pub fn decode(raw: u32) -> Instruction {
     if (raw & 0x3F000000) == 0x38000000 {
         let size = ((raw >> 30) & 0x3) as u8;
         let opc = ((raw >> 22) & 0x3) as u8;
-        if size == 3 && opc == 2 && ((raw >> 21) & 1 == 0 || (raw >> 10) & 3 != 0) {
-            return Instruction::Nop; // PRFUM / PRFM (register): prefetch hints
+        let (bit21, op4) = ((raw >> 21) & 1, (raw >> 10) & 3);
+        if size == 3 && opc == 2 && (bit21 == 0 || op4 != 0) {
+            // PRFUM (unscaled) and PRFM (register) are prefetch hints; the pre/post-index and unprivileged forms are unallocated.
+            // PRFM (register) shares the register-offset option field: option<1> == 0 is unallocated.
+            let option_ok = (raw >> 14) & 1 == 1;
+            return if (bit21 == 0 && op4 == 0) || (bit21 == 1 && op4 == 2 && option_ok) {
+                Instruction::Nop
+            } else {
+                Instruction::Unimplemented { raw }
+            };
         }
         // FEAT_LSE atomics: size 111 0 00 A R 1 Rs o3 opc 00 Rn Rt (bit 21 set, bits 11:10 clear).
         if (raw & (1 << 21)) != 0 && ((raw >> 10) & 0x3) == 0b00 {
@@ -594,6 +605,9 @@ pub fn decode(raw: u32) -> Instruction {
             }
             return Instruction::Unimplemented { raw };
         }
+        if opc == 3 && size >= 2 {
+            return Instruction::Unimplemented { raw }; // unallocated in every addressing mode
+        }
         let is_load = opc != 0;
         let is_signed = opc == 2 || opc == 3;
         let scale = 1u8 << size;
@@ -604,6 +618,9 @@ pub fn decode(raw: u32) -> Instruction {
             // Register offset: LDR/STR Rt, [Xn, Xm, option #shift]
             let rm = ((raw >> 16) & 0x1F) as u8;
             let option = ((raw >> 13) & 0x7) as u8;
+            if option & 2 == 0 {
+                return Instruction::Unimplemented { raw }; // option<1> == 0 is unallocated (only UXTW, LSL, SXTW, SXTX)
+            }
             let s = ((raw >> 12) & 1) as u8;
             let shift = if s != 0 { size } else { 0 };
             let is_64_target = size == 3 || opc == 2;

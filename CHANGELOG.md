@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Tested: the single-instruction hardware fuzzer (`nightly-fuzz`, `family=mem` and `family=sve`) now compares the memory a load/store word writes (a 256-byte host data window, including words that fault on a guard page) and SVE predicate registers P0-P15 with real AArch64 hardware, additively to the old trace format. It found and fixed emulator differences: unallocated load/store encodings (register-offset `option<1>=0`, size 10/11 with `opc` 11, PRFM and LDNP forms) now decode as UNDEFINED; SVE predicate-flag semantics (`PredTest` with the governing predicate, `FCM*` leave NZCV alone, `PTRUES`), `WHILE*` wrap at the register width, predicated shift-by-immediate decode, the `FADDV`/`FMAXV`-family reduction order and `BRKAS`/`BRKBS` merging forms. SVE words run only on hosts with a 16-byte vector length. See [`docs/verify/insn-fuzzer/README.md`](docs/verify/insn-fuzzer/README.md) for what is still not covered.
+
 ## v1.0.0 (2026-12-07)
 
 - Tested: expanded `ubuntu-24.04-arm` CI coverage (`ubuntu_glibc_dynamic_cli_tools_run_under_root`) to run `/usr/bin/git --version` (plus `/usr/bin/file`, `/usr/bin/jq`, and `/usr/bin/sqlite3` when installed on the runner) under `--root=/` across `Interpreter`, `Tier3`, and `Tier4`.
