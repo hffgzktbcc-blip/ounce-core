@@ -2162,3 +2162,22 @@ fn sve_faddv_adds_as_a_balanced_tree() {
         assert_eq!(cpu.regs.v[0], 0, "tier {tier}");
     }
 }
+#[test]
+fn sve_brk_flag_setting_merging_form_is_unallocated() {
+    // BRKAS/BRKBS exist only as zeroing; the host raises SIGILL on S = 1, M = 1 (nightly-fuzz sve, run 47622062986).
+    for w in [0x2550_451C_u32, 0x25D0_415C] {
+        assert!(
+            !matches!(decoder::decode(w), Instruction::Sve(SveOp::Brk { .. })),
+            "{w:#010x}"
+        );
+    }
+    // brkas p12.b, p1/z, p8.b (S = 1, M = 0), brka p12.b, p1/m, p8.b (S = 0, M = 1) are real.
+    assert!(matches!(
+        decoder::decode(0x2550_450C),
+        Instruction::Sve(SveOp::Brk { .. })
+    ));
+    assert!(matches!(
+        decoder::decode(0x2510_451C),
+        Instruction::Sve(SveOp::Brk { .. })
+    ));
+}
