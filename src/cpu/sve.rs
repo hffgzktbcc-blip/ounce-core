@@ -788,7 +788,8 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             pn: ((raw >> 5) & 15) as u8,
         });
     }
-    if (raw & 0xFF3F_C200) == 0x2510_4000 {
+    // BRKA/BRKB: the flag-setting forms (S = 1) exist only as zeroing (M = 0); S = 1 with M = 1 is unallocated.
+    if (raw & 0xFF3F_C200) == 0x2510_4000 && (raw & 0x0040_0010) != 0x0040_0010 {
         return Some(SveOp::Brk {
             pd: (raw & 15) as u8,
             pg: ((raw >> 10) & 15) as u8,
