@@ -23,7 +23,7 @@ Before starting any work run `scripts/done.sh <issue number or keyword>` (search
 ## Using and verifying
 
 - CLI: [`diverge`](DIVERGE.md), [run report schema](OUNCE_RUN_V1_SCHEMA.md), [trace schema](OUNCE_TRACE_V1_SCHEMA.md), [instruction diagnosis](INSTRUCTION_DIAGNOSIS.md), [CI instruction budgets](INSN_BUDGETS.md), v1.0 compatibility contract (Stages 1 & 2 frozen; Stage 3 prepared) [CONTRACT_V1.md](CONTRACT_V1.md)
-- Apps: [playground](PLAYGROUND.md), [interactive lab](INTERACTIVE_LAB.md), [workbench UI](WORKBENCH_UI.md)
+- Apps: [workbench, lab and playground](WORKBENCH_UI.md)
 - Evidence and method: [verify/README.md](verify/README.md). Dated results stay under `verify/`
 - Legal and provenance: [PROVENANCE.md](PROVENANCE.md), [CLEAN_ROOM.md](CLEAN_ROOM.md), [LICENSE_DISPOSITION.md](LICENSE_DISPOSITION.md), [DEPENDENCY_LICENSE_AUDIT.md](DEPENDENCY_LICENSE_AUDIT.md)
 - Community: [START_HERE.md](community/START_HERE.md), [glossary](community/GLOSSARY.md), [verification guide](COMMUNITY_VERIFICATION_GUIDE.md), [report template](community/EXTERNAL_TEST_REPORT.md), [ways to try it](community/TRY_THIS_WEEK.md)
@@ -36,8 +36,7 @@ Before starting any work run `scripts/done.sh <issue number or keyword>` (search
 - [PLAN.md](PLAN.md): closed November 2026 Core backlog (finished-task evidence: [history/PLAN-COMPLETED.md](history/PLAN-COMPLETED.md)). Not today's to-do list.
 - [history/IMPROVEMENT_IDEAS.md](history/IMPROVEMENT_IDEAS.md): dated ideas hunt, not a backlog
 - [community/OUTSIDE_REPRODUCTION_2026.md](community/OUTSIDE_REPRODUCTION_2026.md): dated snapshot
-- [history/handoffs/](history/handoffs/), [history/](history/): past handoffs, provenance memos, outreach drafts
-- [roadmap/OUNCE_FAMILY_1_YEAR_ROADMAP.md](roadmap/OUNCE_FAMILY_1_YEAR_ROADMAP.md) and [education roadmap](roadmap/OUNCE_EDUCATION_ROADMAP.md): November 2026 plans, not current work
+- [history/](history/): provenance memos and records, the completed-plan log, the commit-ID map
 - Dated research and audits: [research/OUNCE_CORE_AARCH64_VERIFICATION_2026.md](research/OUNCE_CORE_AARCH64_VERIFICATION_2026.md), [audits/](audits/)
 
 ## Keep live documentation clear and current
