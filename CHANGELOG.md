@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Docs: removed the agent handoff tooling (`scripts/handoff.sh`, `scripts/handoff.py`), `scripts/next.sh` and `docs/AGENT_HUB.md`, and trimmed `docs/AGENT_SETUP.md`, `GEMINI.md` and the Copilot instructions to what agents still use.
 - Docs: removed historical material no check, workflow or live page reads: old handoffs, outreach and community drafts, the independent-corpus notes, the two family roadmaps, the 20 Nov repository review, `docs/superpowers/` and release notes for v0.5.0 to v0.8.1, v0.10.0 and the diagnosis 0.2.0 proof (all stay in git history).
 - Docs: [docs/WORKBENCH_UI.md](docs/WORKBENCH_UI.md) is now the single page for `ounce-core ui`, the scripted `site/lab.html` preview and the WebAssembly playground. It replaces `docs/INTERACTIVE_LAB.md` and `docs/PLAYGROUND.md`; every command and limit moved over unchanged and the links in the docs map, DETAILS, VISION and the playground page point to it. The legal and provenance pages stay separate because they cover different questions.
 

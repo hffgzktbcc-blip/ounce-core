@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -16,7 +17,7 @@ class WorkflowTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / 'scripts').mkdir()
-        for name in ('next.sh', 'gate.sh', 'done.sh', 'agent_workflow.py', 'ci_scope.py'):
+        for name in ('gate.sh', 'done.sh', 'agent_workflow.py', 'ci_scope.py'):
             if (SOURCE / name).exists():
                 shutil.copy(SOURCE / name, self.root / 'scripts' / name)
         self.git('init', '-q', '-b', 'work')
@@ -43,7 +44,8 @@ class WorkflowTest(unittest.TestCase):
         p.write_text(text)
 
     def command(self, script, *args):
-        return subprocess.run(['bash', f'scripts/{script}.sh', *args], cwd=self.root,
+        cmd = ['python3', '-B', 'scripts/agent_workflow.py', script] if script == 'next' else ['bash', f'scripts/{script}.sh']
+        return subprocess.run([*cmd, *args], cwd=self.root,
                               env=self.env, capture_output=True, text=True, timeout=15)
 
     def test_next_skips_blocked_and_does_not_fetch_or_mutate(self):
@@ -176,7 +178,7 @@ class DoneCommandTest(WorkflowTest):
         self.assertIn('not proof it is open', result.stdout)
 
     def test_next_lists_recently_merged_work(self):
-        out = subprocess.run(['bash', 'scripts/next.sh'], cwd=self.root, capture_output=True, text=True)
+        out = subprocess.run([sys.executable, '-B', 'scripts/agent_workflow.py', 'next'], cwd=self.root, capture_output=True, text=True)
         self.assertIn('Recently merged', out.stdout)
         self.assertIn('baseline', out.stdout)
         self.assertIn('scripts/done.sh', out.stdout)
