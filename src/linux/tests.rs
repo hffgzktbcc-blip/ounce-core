@@ -1070,7 +1070,15 @@ fn getrusage_self_children_einval_and_efault() {
         b
     };
 
-    for who in [RUSAGE_SELF, RUSAGE_CHILDREN] {
+    // `who` is a C int: a 32-bit `mov w0, #-1` leaves x0 = 0x0000_0000_ffff_ffff, and the upper half of x0 is
+    // not part of the argument, so both encodings of each valid value are accepted
+    for who in [
+        RUSAGE_SELF,
+        RUSAGE_CHILDREN,
+        0x0000_0000_ffff_ffff,
+        0xdead_beef_0000_0000,
+        0xdead_beef_ffff_ffff,
+    ] {
         dirty(&mut mem);
         assert_eq!(
             proc.dispatch(GETRUSAGE, [who, BUF, 0, 0, 0, 0], &mut mem, &mut out),
@@ -1089,7 +1097,16 @@ fn getrusage_self_children_einval_and_efault() {
     }
 
     // RUSAGE_THREAD (1) and other values are unsupported; the buffer is left alone
-    for who in [1u64, 2, 3, 100, -2i64 as u64, u64::MAX / 2] {
+    for who in [
+        1u64,
+        2,
+        3,
+        100,
+        -2i64 as u64,
+        0x7fff_ffff_0000_0003,
+        0x0000_0001_0000_0000 | 1,
+        0x0000_0000_ffff_fffe,
+    ] {
         dirty(&mut mem);
         assert_eq!(
             proc.dispatch(GETRUSAGE, [who, BUF, 0, 0, 0, 0], &mut mem, &mut out),

@@ -1105,7 +1105,7 @@ impl Process {
                 Err(e) => e,
             },
             SYS_SCHED_YIELD => 0,
-            SYS_GETRUSAGE => sys_getrusage(a[0] as i64, a[1], mmu),
+            SYS_GETRUSAGE => sys_getrusage(a[0] as i32, a[1], mmu),
             SYS_GETTIMEOFDAY => self.sys_gettimeofday(a[0], a[1], mmu),
             SYS_NANOSLEEP => return self.sys_nanosleep(None, 0, a[0], mmu),
             SYS_CLOCK_NANOSLEEP => return self.sys_nanosleep(Some(a[0]), a[1], a[2], mmu),
@@ -2880,8 +2880,9 @@ const RUSAGE_SIZE: usize = 2 * 16 + 14 * 8;
 
 /// `getrusage(who, usage)` for `RUSAGE_SELF` (0) and `RUSAGE_CHILDREN` (-1). The guest keeps no resource
 /// accounting and never has waited-for children, so every field is zero: the answer is the same on every run.
+/// `who` is a C `int`: only the low 32 bits of x0 count, so `mov w0, #-1` (x0 = `0xffff_ffff`) is `RUSAGE_CHILDREN`.
 /// Any other `who` (including `RUSAGE_THREAD`) is `-EINVAL`; `who` is checked before the pointer, as Linux does.
-fn sys_getrusage(who: i64, usage: u64, mmu: &mut Memory) -> i64 {
+fn sys_getrusage(who: i32, usage: u64, mmu: &mut Memory) -> i64 {
     if who != 0 && who != -1 {
         return -EINVAL;
     }
