@@ -23,6 +23,8 @@ Status: ounce-core writes traces and compares them. ounce-runtime and `ounce-hb 
 - ounce-core runs one instruction at a time while recording, on the interpreter and Tier-3 (the default and `--cpu=interpreter|tier3`). `--cpu=tier4` is refused with exit 2: native Tier-4 runs a whole translated block per slice, so it cannot retire exactly one instruction and would record a trace that silently stops early. Multi-instruction blocks are therefore not what is traced.
 - ounce-core does not record memory writes (`mem`) yet. The field is optional so another engine may.
 
+A second producer exists: [`tools/stepcheck`](verify/stepcheck/README.md) writes the same document with `engine: "native-ptrace"` from a real AArch64 CPU under `ptrace` single-step. It records the registers before the kernel handles an `svc`, as above, and normalises the stack addresses and `nzcv` (only the four flags) so that `trace-diff` compares it with an ounce-core trace unchanged. It writes windows of a longer run, with `truncated: true`.
+
 ## Number formats
 
 All 64-bit and wider values are strings, because JSON numbers lose precision above 2^53 in common parsers: lowercase hex with a `0x` prefix. Writers use fixed width (16 digits for `pc`, `x*`, `sp`, `addr`; 8 for `opcode`, `nzcv`, `fpsr`, `fpcr`; 32 for `v*`; `2*size` for memory `value`). Readers must parse the number and compare numerically, not textually. Counts, `i`, `step` and `size` are plain JSON integers.

@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Tested: `stepcheck` (`tools/stepcheck`, `scripts/verify/stepcheck.sh`, `differential.yml` `target=stepcheck`) single-steps a static ARM64 program on an AArch64 Linux CPU under `ptrace` and compares every retired instruction's registers with `run-elf --cpu=interpreter` through `trace-diff`. On a GitHub `ubuntu-24.04-arm` runner `basic_math` (69 steps, all) and `crypto_kat` (131,072 of 7,774,851 steps, 8 windows) matched; `lse_kat` is refused (exclusives). Memory and syscall results are not compared ([docs/verify/stepcheck](docs/verify/stepcheck/README.md)).
 - CI: pull requests no longer run the `Runtime (macos-latest)` job, which often queued for about 15 minutes. It runs on pushes to `main`, a new nightly 01:30 UTC schedule (that job alone), the weekly run and manual dispatch.
 - Linux syscalls: implemented `mkdirat` (34) for scratch directories under `/tmp` and `/var/tmp` (returning `EROFS` under read-only `--root` and `EEXIST` for existing paths), with matching `openat`, `chdir`, `getdents64`, `stat`, and `unlinkat(AT_REMOVEDIR)` support; fixes GNU `mkdir` and Python 3 imports without `-B`.
 - Linux syscalls: implemented `copy_file_range` (285) for regular and `--root` host files into scratch files, respecting file/scratch byte limits and overlapping-range checks; GNU `cp` now copies files from `--root` into `/tmp`.
