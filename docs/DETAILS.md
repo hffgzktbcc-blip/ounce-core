@@ -165,7 +165,7 @@ cargo run --release --features native-jit -- jit-selftest         # Check whethe
 
 ### Browser workbench
 
-`ounce-core ui` (or `lab`) serves a local page that checks a Linux ARM64 program on Tier-3 and Tier-4 and explains the result ([INTERACTIVE_LAB.md](INTERACTIVE_LAB.md), [WORKBENCH_UI.md](WORKBENCH_UI.md)). It is the only GUI; the native Mac app was removed on 2026-11-29.
+`ounce-core ui` (or `lab`) serves a local page that checks a Linux ARM64 program on Tier-3 and Tier-4 and explains the result ([WORKBENCH_UI.md](WORKBENCH_UI.md)). It is the only GUI; the native Mac app was removed on 2026-11-29.
 
 ### Diagnosis and reporting
 

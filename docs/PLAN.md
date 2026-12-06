@@ -2,12 +2,12 @@
 
 # ounce-core: useful results, not component counts
 
-> **Agent orientation (updated 29 Nov 2026):** Use live GitHub state (`main`, merged and open PRs, issues, releases, CI) for shipped work and [STATUS.md](../STATUS.md) for what is in flight. This file is a historical Core backlog. `ounce-hb`, `ounce-runtime` and `Ounce-Spark` are archived; `deckstream` is a separate Steam Deck NAS/WebDAV project. The [Ounce Family one-year roadmap](roadmap/OUNCE_FAMILY_1_YEAR_ROADMAP.md) is historical context only. This 8 November Core-local backlog retains dated history; old `Next:` notes and pre-tag tasks may describe work now shipped. Verify open work before starting; never treat a historical handoff as an assignment.
+> **Agent orientation (updated 29 Nov 2026):** Use live GitHub state (`main`, merged and open PRs, issues, releases, CI) for shipped work and [STATUS.md](../STATUS.md) for what is in flight. This file is a historical Core backlog. `ounce-hb`, `ounce-runtime` and `Ounce-Spark` are archived; `deckstream` is a separate Steam Deck NAS/WebDAV project. This 8 November Core-local backlog retains dated history; old `Next:` notes and pre-tag tasks may describe work now shipped. Verify open work before starting; never treat a historical handoff as an assignment.
 
 Compacted 2026-11-17 (done tasks are one-liners; evidence in docs/history/PLAN-COMPLETED.md). Originally updated 2026-11-08 to reconcile vision progress with current main and continue
 the owner's direction: remove agent friction and deliver community value beyond
 Switch/Switch 2 coverage (the Switch homebrew runtime was removed on 29 Nov 2026). This file replaces the previous
-milestone order. [Previous plan and evidence](history/PLAN-2026-11-07.md) remain
+milestone order. Previous plan and evidence (in git history, `docs/history/PLAN-2026-11-07.md`) remain
 historical records; unfinished historical items are not implicit blockers.
 [AGENTS.md](../AGENTS.md) contains the active working rules.
 
