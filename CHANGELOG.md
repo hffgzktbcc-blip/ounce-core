@@ -1,8 +1,10 @@
 # Changelog
 
-Notable changes to ounce-core. Evidence for each release lives under `docs/releases/`.
+Notable changes to ounce-core. Release notes for the current and recent versions live under `docs/releases/`; older ones are on the GitHub Releases page.
 
 ## Unreleased
+
+- Docs: removed historical material no check, workflow or live page reads: old handoffs, outreach and community drafts, the independent-corpus notes, the two family roadmaps, the 20 Nov repository review, `docs/superpowers/` and release notes for v0.5.0 to v0.8.1, v0.10.0 and the diagnosis 0.2.0 proof (all stay in git history).
 
 ## v1.0.0 (2026-12-07)
 

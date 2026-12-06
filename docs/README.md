@@ -36,8 +36,7 @@ Before starting any work run `scripts/done.sh <issue number or keyword>` (search
 - [PLAN.md](PLAN.md): closed November 2026 Core backlog (finished-task evidence: [history/PLAN-COMPLETED.md](history/PLAN-COMPLETED.md)). Not today's to-do list.
 - [history/IMPROVEMENT_IDEAS.md](history/IMPROVEMENT_IDEAS.md): dated ideas hunt, not a backlog
 - [community/OUTSIDE_REPRODUCTION_2026.md](community/OUTSIDE_REPRODUCTION_2026.md): dated snapshot
-- [history/handoffs/](history/handoffs/), [history/](history/): past handoffs, provenance memos, outreach drafts
-- [roadmap/OUNCE_FAMILY_1_YEAR_ROADMAP.md](roadmap/OUNCE_FAMILY_1_YEAR_ROADMAP.md) and [education roadmap](roadmap/OUNCE_EDUCATION_ROADMAP.md): November 2026 plans, not current work
+- [history/](history/): provenance memos and records, the completed-plan log, the commit-ID map
 - Dated research and audits: [research/OUNCE_CORE_AARCH64_VERIFICATION_2026.md](research/OUNCE_CORE_AARCH64_VERIFICATION_2026.md), [audits/](audits/)
 
 ## Keep live documentation clear and current
