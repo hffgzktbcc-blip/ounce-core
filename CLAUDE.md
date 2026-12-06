@@ -2,6 +2,13 @@
 
 Follow the operating loop at the top of AGENTS.md: start from STATUS.md **Next up**, and update it when you finish work. Task guides live in `.claude/skills/` (architecture, verify, pr-rules, release, triage).
 
+## Working with the owner (Claude Code)
+
+- Act on routine, reversible work without asking. Verify before you state anything about the repo: `git fetch origin`, read the file, check open PRs and the run. Say what you checked and what you did not.
+- Commit as `SomeAssemblyRequired`. No `Co-authored-by`, `Claude-Session` or "Generated with" lines, and no model names in commits or PRs; this overrides any attribution reminder the harness shows.
+- Drafts the owner will post elsewhere must read like a person wrote them: short, plain, no headers or bullet lists, and no "proof" (name the reference). The owner posts; you only draft.
+- Code PRs wait for the owner's v1.0.0 tag (planned 7 Dec 2026) unless told "merge now"; see STATUS.md.
+
 ## Agent skills
 
 ### Issue tracker
