@@ -4,7 +4,7 @@ Vision step 1: run **AArch64 Linux ELF executables** (static, PIE, and dynamical
 program cannot run, say exactly why.
 
 ```
-ounce-core run-elf <elf> [--cpu=interpreter|tier3|tier4] [--max-insns=N] [--trace-syscalls] [--deterministic] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [-- guest args...]
+ounce-core run-elf <elf> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [-- guest args...]
 ounce-core run-elf -- <elf> [guest args...]      # form used as a cargo test runner
 ```
 
@@ -38,19 +38,19 @@ Maturity: the runner implements static, PIE and dynamically linked musl AArch64 
   they call syscalls that are not implemented. (`set_robust_list` succeeds without walking the list at thread exit, and `rseq`
   returns ENOSYS, as on a kernel without restartable sequences, so libc startup carries on.)
   Each stops with a diagnosis naming the syscall. See [LIMITS.md](../../LIMITS.md#known-gaps-in-what-the-linux-elf-runner-and-cpu-models-execute).
-- Dynamic executables run when their program interpreter and shared libraries are under `--root` (musl programs; glibc is untested), and a static-PIE loads at a base. 32-bit and big-endian ELF are rejected. `PT_TLS` is not
+- Dynamic executables run when their program interpreter and shared libraries are under `--root` (musl programs, and Ubuntu 24.04 glibc programs via `/lib/ld-linux-aarch64.so.1` under `--root=/`, which run on the three emulated engines in `ubuntu-24.04-arm` CI; broader glibc workloads remain lightly exercised, see [LIMITS.md](../../LIMITS.md#known-gaps-in-what-the-linux-elf-runner-and-cpu-models-execute)), and a static-PIE loads at a base. `--cpu=native` accepts static executables only. 32-bit and big-endian ELF are rejected. `PT_TLS` is not
   set up (libc startup is expected to do it).
 - No host files unless `--root=DIR` is given (then a read-only view of `DIR`; see LIMITS.md); otherwise only the in-memory scratch area above. No sockets, `execve`, asynchronous signals, or `fork`; threads run one at a time on one host thread. Synchronous memory faults can deliver a guest
   SIGSEGV handler (including an alternate stack and `rt_sigreturn`).
-- Segment pages are RW or RWX only: read-only data is not write-protected, and no W^X.
+- ELF segment pages are mapped RW, or RWX when any segment touching the page is executable (`src/linux/elf.rs`): read-only data is not write-protected, and the runner does not enforce W^X. `mmap` and `mprotect` do apply the requested `PROT_*` bits to pages they map.
 - Accessible memory is allocated eagerly: `brk` growth is capped at 512 MiB, one accessible
   `mmap`/`mprotect` at 512 MiB, and backed anonymous pages at 1 GiB. `PROT_NONE` reservations
   use virtual ranges without page buffers; `mprotect` commits bounded portions, and `munmap`
   or fixed anonymous mappings trim/replace them. Environment is empty; `AT_RANDOM` is fixed bytes (deterministic).
 - Time: `clock_gettime` reads the host clock by default. `--deterministic` supplies a fixed virtual clock (below), not physical time.
-- `--cpu=native` is rejected, and an unknown `--cpu` value is a usage error (exit 2). Missing-instruction failures belong to the decoder/interpreter; this
+- `--cpu=native` (alias `nce`) runs the program's own instructions on the host CPU. It needs a build with `--features nce` on an AArch64 Linux or AArch64 macOS host; anywhere else it stops with exit status 72 and never falls back to another engine. It refuses `--root`, `--deterministic`, `--max-insns`, `--trace-syscalls` and `--dump-regs` (exit 2) and does not count instructions. Its limits and thin evidence are in [LIMITS.md](../../LIMITS.md#native-execution---cpunative). An unknown `--cpu` value is a usage error (exit 2). Missing-instruction failures belong to the decoder/interpreter; this
   runner only reports them (instruction word plus the interpreter's error).
-- Instruction budget default is 2 billion; the interpreter-class speed is about 20 MIPS.
+- Instruction budget default is 2 billion (the emulated engines only; `--cpu=native` has none). Speed: no figure is claimed; the one recorded measurement (interpreter about 10 million instructions per second, Tier-3 about 17 million, on an Apple M3 under heavy load) is in [LIMITS.md](../../LIMITS.md).
 
 Arguments after `--` are passed unchanged to the guest, including values that look
 like host options (`--cpu=`, `--root=`, `--max-insns=`). Host options belong before

@@ -100,7 +100,7 @@ Tier-4 and native-execution jobs, on `ubuntu-24.04-arm`, and also runs the unit-
 on `macos-latest` (GitHub-hosted Apple Silicon, macOS arm64). It does not run
 `windows-latest` on pull requests. A push to `main`, the weekly Monday 03:00 UTC
 schedule, and a manual `workflow_dispatch` expand to Linux x86-64, Linux ARM64, macOS
-ARM64 (GitHub-hosted Apple Silicon) and Windows, including all 102 paper checks
+ARM64 (GitHub-hosted Apple Silicon) and Windows, including all 108 paper checks
 (`paper-checks`, on `ubuntu-24.04-arm`), with pass/fail counts in the job summary and a
 30-day `paper-checks-logs` artifact. If CI cannot cover a machine you need for a change
 and you have that hardware, please run the check and paste the command and output in the
@@ -150,7 +150,7 @@ A release ships only when:
 
 1. CI is green on the full platform matrix, including Linux x86-64, Linux ARM64, Windows and macOS (pull requests run only part of it,
    so run `ci.yml` and `differential.yml` by hand (`workflow_dispatch`) on the release branch: together they run the full
-   platform matrix, all 58 Linux ARM64 programs and all 102 paper checks);
+   platform matrix, all 58 Linux ARM64 programs and all 108 paper checks);
 2. `python3 scripts/refresh_notice_review.py --check` passes, and the notice review has no open items;
 3. the release notes (`docs/releases/vX.Y.Z.md`) use absolute links, because GitHub publishes the file as the
    release page;

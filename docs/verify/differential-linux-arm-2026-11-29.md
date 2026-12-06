@@ -1,6 +1,6 @@
 # Differential rerun on GitHub `linux-arm`, 29 Nov 2026
 
-For the v0.13.0 release notes, a maintainer-side agent dispatched the `Differential verification` workflow once for each harness of the Linux ARM64 ELF matrix (the 51 harnesses that [`scripts/run_linux_arm64_matrix.py`](../../scripts/run_linux_arm64_matrix.py) selects from [`differential.json`](differential.json)), with `runners=linux-arm`. Every run used `ounce-core` at `main` [`bd9c22a`](https://github.com/hffgzktbcc-blip/ounce-core/commit/bd9c22a1d1005135a57d15fc7abce751b1e1d872) (`chore(release): prepare v0.13.0`, #668).
+For the v0.13.0 release notes, a maintainer-side agent dispatched the `Differential verification` workflow once for each harness of the Linux ARM64 ELF matrix (the 51 harnesses that, on that date, [`scripts/run_linux_arm64_matrix.py`](../../scripts/run_linux_arm64_matrix.py) selects from [`differential.json`](differential.json)), with `runners=linux-arm`. Every run used `ounce-core` at `main` [`bd9c22a`](https://github.com/hffgzktbcc-blip/ounce-core/commit/bd9c22a1d1005135a57d15fc7abce751b1e1d872) (`chore(release): prepare v0.13.0`, #668).
 
 This is **GitHub's `ubuntu-24.04-arm` runner only**, not macOS or Windows. It is a maintainer-side rerun, not an outside reproduction.
 

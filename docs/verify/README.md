@@ -8,7 +8,7 @@ A pixel oracle or first-frame report checks the scenario it was registered for, 
 
 ## Paper checks
 
-[`papers/`](papers/README.md) reproduces published results (known-answer vectors, error bounds, a results table) as small ARM64 programs run with `run-elf`, with a manifest of what is and is not checked. 102 are in the repository.
+[`papers/`](papers/README.md) reproduces published results (known-answer vectors, error bounds, a results table) as small ARM64 programs run with `run-elf`, with a manifest of what is and is not checked. 108 are in the repository.
 
 ## Linux ELF programs
 
