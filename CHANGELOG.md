@@ -4,6 +4,8 @@ Notable changes to ounce-core. Evidence for each release lives under `docs/relea
 
 ## Unreleased
 
+- Added: `ounce-core cargo-test`, a zero-config `cargo test` for aarch64 crates: it runs `cargo test --target aarch64-unknown-linux-musl` with the runner, `rust-lld` linker and static rustflags passed as `--config` overrides (no file written; `--max-insns=N` default 100 billion, `--cpu=`). New `run-elf` flags `--inherit-env` (guest gets the host environment, `TMPDIR=/tmp`) and `--host-cwd` (guest starts in the host working directory, which `--root` must contain); both are refused with `--cpu=native`. Under `--root`, a path below `/tmp` or `/var/tmp` that is not a scratch file is now read from the host (new files and writes still go to scratch), so a crate located under `/tmp` can read its own files. See [`docs/QUICKSTART.md`](docs/QUICKSTART.md).
+
 ## v1.0.0 (2026-12-07)
 
 - Tested: expanded `ubuntu-24.04-arm` CI coverage (`ubuntu_glibc_dynamic_cli_tools_run_under_root`) to run `/usr/bin/git --version` (plus `/usr/bin/file`, `/usr/bin/jq`, and `/usr/bin/sqlite3` when installed on the runner) under `--root=/` across `Interpreter`, `Tier3`, and `Tier4`.

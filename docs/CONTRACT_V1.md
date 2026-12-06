@@ -153,6 +153,7 @@ Stage 2 freezes the core `run-elf` CLI flags and the public Rust library surface
   - `RunOptions` (`engine`, `max_instructions`, `deterministic`, `guest_args`; unused Switch-era `headless` field removed pre-freeze) with `Default`.
   - `StopClass` (`CleanExit`, `UnimplementedInsn`, `MemoryFault`, `CpuError`, `UnhandledSvc`, `CpuHalted`, `BudgetExhausted`, `LoaderError`; unreachable Switch-era `WindowClosed`, `FrameLimit`, `SvcBreak` variants removed pre-freeze), `StopReport` (`run_report::RunReport`), `StopReport::stop_class()`, `StopReport::to_json()` (19-key `ounce.run.v1` object matching `tests/contract/run-v1-keys.json`).
   - `run_elf(bytes: &[u8], options: &RunOptions) -> StopReport` (static and static-PIE ELFs in memory; `CleanExit`, `UnhandledSvc`, `LoaderError`, `BudgetExhausted` tested).
+- **Unfrozen additions (not part of the Stage 2 freeze):** `run-elf --inherit-env` (guest environment is the host's, with `TMPDIR=/tmp`) and `run-elf --host-cwd` (guest working directory is the host's, status 2 unless `--root` contains it); both are status 2 with `--cpu=native`. The `ounce-core cargo-test` command is unfrozen too.
 - **Unfrozen:** `ounce.trace.v1` remains unfrozen until a second active consumer exists.
 
 ## What the tests do and do not show

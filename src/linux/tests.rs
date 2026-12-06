@@ -13,6 +13,7 @@ const THREADS: &[u8] = include_bytes!("../../tests/linux-elf/bin/threads.elf");
 const MAPFILE: &[u8] = include_bytes!("../../tests/linux-elf/bin/mapfile.elf");
 const MEMORY: &[u8] = include_bytes!("../../tests/linux-elf/bin/memory.elf");
 const BADSYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/badsyscall.elf");
+const ENVCWD: &[u8] = include_bytes!("../../tests/linux-elf/bin/envcwd.elf");
 const BASIC_MATH: &[u8] = include_bytes!("../../tests/linux-elf/bin/basic_math.elf");
 
 #[derive(Default)]
@@ -1894,6 +1895,117 @@ fn getrandom_is_deterministic_validated_and_capped() {
     );
 }
 
+/// `--root=DIR`: a host path under `/tmp` is read through to the host unless a scratch file has the name; writes
+/// and new files stay in scratch.
+#[test]
+#[allow(non_snake_case)]
+fn root_reads_under_tmp_fall_back_to_the_host_and_writes_stay_in_scratch() {
+    use super::syscalls::{ENOTDIR, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let (OPENAT, READ, WRITE, LSEEK, NEWFSTATAT, CHDIR) = (56u64, 63u64, 64u64, 62u64, 79u64, 49u64);
+    let (O_WRONLY, O_CREAT, O_TRUNC, O_RDWR) = (1u64, 0o100u64, 0o1000u64, 2u64);
+    let (ENOENT, EROFS) = (2i64, 30i64);
+    let base = std::env::temp_dir().join(format!("ounce_tmpfall_test_{}", std::process::id()));
+    let root = base.join("root");
+    std::fs::create_dir_all(root.join("tmp/crate/src")).unwrap();
+    std::fs::write(root.join("tmp/crate/data.txt"), b"host data\n").unwrap();
+    std::fs::write(root.join("tmp/crate/src/lib.rs"), b"fn main() {}\n").unwrap();
+
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x10000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut proc = Process::new(0x1000);
+    let open = |proc: &mut Process, mem: &mut Memory, out: &mut Capture, p: &str, flags: u64| {
+        mem.write_bytes(0x10000, p.as_bytes()).unwrap();
+        mem.write_bytes(0x10000 + p.len() as u64, &[0]).unwrap();
+        match proc.dispatch(OPENAT, [AT_FDCWD, 0x10000, flags, 0o644, 0, 0], mem, out) {
+            Outcome::Return(v) => v,
+            other => panic!("{p}: {other:?}"),
+        }
+    };
+    let read_all = |proc: &mut Process, mem: &mut Memory, out: &mut Capture, fd: u64| -> Vec<u8> {
+        assert_eq!(proc.dispatch(LSEEK, [fd, 0, 0, 0, 0, 0], mem, out), Outcome::Return(0));
+        let Outcome::Return(n) = proc.dispatch(READ, [fd, 0x11000, 256, 0, 0, 0], mem, out) else {
+            panic!("read")
+        };
+        let mut buf = vec![0u8; n as usize];
+        mem.read_bytes(0x11000, &mut buf).unwrap();
+        buf
+    };
+    assert_eq!(
+        open(&mut proc, &mut mem, &mut out, "/tmp/crate/data.txt", 0),
+        -ENOENT,
+        "no root: /tmp is only scratch"
+    );
+
+    proc.set_host_root(&root).unwrap();
+    // a read of a host file under /tmp falls back to the host
+    let fd = open(&mut proc, &mut mem, &mut out, "/tmp/crate/data.txt", 0);
+    assert!(fd >= 3, "{fd}");
+    assert_eq!(read_all(&mut proc, &mut mem, &mut out, fd as u64), b"host data\n");
+    let fd = open(&mut proc, &mut mem, &mut out, "/tmp/crate/src/lib.rs", 0);
+    assert_eq!(read_all(&mut proc, &mut mem, &mut out, fd as u64), b"fn main() {}\n");
+    // directories under /tmp on the host open and stat; a file is ENOTDIR for chdir
+    assert!(open(&mut proc, &mut mem, &mut out, "/tmp/crate", 0) >= 3);
+    mem.write_bytes(0x10000, b"/tmp/crate/data.txt\0").unwrap();
+    assert_eq!(
+        proc.dispatch(NEWFSTATAT, [AT_FDCWD, 0x10000, 0x12000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u64(0x12030).unwrap(), 10, "st_size of the host file");
+    assert_eq!(
+        proc.dispatch(CHDIR, [0x10000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOTDIR)
+    );
+    mem.write_bytes(0x10000, b"/tmp/crate\0").unwrap();
+    assert_eq!(
+        proc.dispatch(CHDIR, [0x10000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let fd = open(&mut proc, &mut mem, &mut out, "data.txt", 0);
+    assert_eq!(
+        read_all(&mut proc, &mut mem, &mut out, fd as u64),
+        b"host data\n",
+        "relative to the crate"
+    );
+    // a missing path under /tmp is still ENOENT, the host is read-only
+    assert_eq!(open(&mut proc, &mut mem, &mut out, "/tmp/crate/nope", 0), -ENOENT);
+    assert_eq!(
+        open(&mut proc, &mut mem, &mut out, "/tmp/crate/data.txt", O_WRONLY),
+        -EROFS
+    );
+    // new files go to scratch, are readable back, and never reach the host
+    let fd = open(&mut proc, &mut mem, &mut out, "/tmp/crate/new.txt", O_RDWR | O_CREAT);
+    assert!(fd >= 3, "{fd}");
+    mem.write_bytes(0x13000, b"scratch").unwrap();
+    assert_eq!(
+        proc.dispatch(WRITE, [fd as u64, 0x13000, 7, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(7)
+    );
+    assert_eq!(read_all(&mut proc, &mut mem, &mut out, fd as u64), b"scratch");
+    let fd = open(&mut proc, &mut mem, &mut out, "/tmp/crate/new.txt", 0);
+    assert_eq!(read_all(&mut proc, &mut mem, &mut out, fd as u64), b"scratch");
+    assert!(!root.join("tmp/crate/new.txt").exists());
+    // creating over a host file makes a scratch file that shadows it; the host file is untouched
+    let fd = open(
+        &mut proc,
+        &mut mem,
+        &mut out,
+        "/tmp/crate/data.txt",
+        O_WRONLY | O_CREAT | O_TRUNC,
+    );
+    assert!(fd >= 3, "{fd}");
+    let fd = open(&mut proc, &mut mem, &mut out, "/tmp/crate/data.txt", 0);
+    assert_eq!(
+        read_all(&mut proc, &mut mem, &mut out, fd as u64),
+        b"",
+        "scratch shadows the host file"
+    );
+    assert_eq!(std::fs::read(root.join("tmp/crate/data.txt")).unwrap(), b"host data\n");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// `--root=DIR`: guest paths outside the scratch area name files under DIR, read-only, and nothing outside DIR
 /// (lexical `..` stops at the root; a symlink that leads out is refused).
 #[test]
@@ -3408,6 +3520,16 @@ fn native_options_that_need_the_emulated_runtime_are_refused() {
             root: Some(std::path::PathBuf::from(".")),
             ..Options::default()
         },
+        Options {
+            tier: CpuTier::Native,
+            envp: vec!["A=1".into()],
+            ..Options::default()
+        },
+        Options {
+            tier: CpuTier::Native,
+            cwd: Some("/".into()),
+            ..Options::default()
+        },
     ] {
         let r = run(HELLO, &["hello".into()], &opts, &mut Capture::default(), &mut |_| {});
         let Stop::Failed { diagnosis, .. } = &r.stop else {
@@ -4009,4 +4131,50 @@ fn ubuntu_glibc_dynamic_cli_tools_run_under_root() {
         }
     }
     assert!(failures.is_empty(), "CLI tool failures:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn environment_and_working_directory_reach_the_program() {
+    for t in TIERS {
+        // default: empty environment, working directory "/"
+        let (r, out) = go(ENVCWD, &["envcwd"], t);
+        assert_eq!(r.stop, Stop::Exited(0), "{r:?}");
+        assert_eq!(out, "cwd: /\n");
+        let opts = Options {
+            tier: t,
+            envp: vec!["A=1".into(), "TMPDIR=/tmp".into()],
+            cwd: Some("/work/./sub/".into()),
+            ..Options::default()
+        };
+        let mut cap = Capture::default();
+        let r = run(ENVCWD, &["envcwd".into()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(0), "{r:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&cap.out),
+            "env: A=1\nenv: TMPDIR=/tmp\ncwd: /work/sub\n"
+        );
+    }
+}
+
+#[test]
+fn run_elf_cli_inherit_env_and_host_cwd() {
+    use super::runner::cli;
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/envcwd.elf").to_string();
+    let run_cli = |flags: &[&str]| {
+        let mut a: Vec<String> = flags.iter().map(|s| s.to_string()).collect();
+        a.extend(["--".into(), fixture.clone()]);
+        cli(&a)
+    };
+    assert_eq!(run_cli(&["--inherit-env"]), 0);
+    // --host-cwd needs a --root that contains the working directory (the test runs in the package folder)
+    assert_eq!(run_cli(&["--host-cwd"]), 2);
+    assert_eq!(run_cli(&["--host-cwd", "--root=/"]), 0);
+    assert_eq!(run_cli(&["--host-cwd", "--root=."]), 0);
+    // a real folder that does not contain the working directory
+    let outside = format!("--root={}", std::env::temp_dir().canonicalize().unwrap().display());
+    assert_eq!(run_cli(&["--host-cwd", &outside]), 2);
+    // the native engine has neither
+    for flag in ["--inherit-env", "--host-cwd"] {
+        assert_eq!(run_cli(&["--cpu=native", flag]), 2);
+    }
 }
