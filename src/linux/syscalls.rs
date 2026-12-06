@@ -658,6 +658,11 @@ impl Process {
         Ok(())
     }
 
+    /// `--host-cwd`: start the program in guest directory `path` (made absolute and normalized) instead of `/`.
+    pub fn set_cwd(&mut self, path: &str) {
+        self.cwd = normalize_path(path);
+    }
+
     /// The host path of guest path `norm` (normalized, absolute) under `--root`, if it exists there, following
     /// symlinks inside the root (see [`lookup_in_root`]).
     fn host_path(&self, norm: &str) -> Option<std::path::PathBuf> {

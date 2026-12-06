@@ -27,6 +27,10 @@ pub struct Options {
     pub deterministic: bool,
     /// `--root=DIR`: a host directory the guest sees read-only as its file system outside the scratch area
     pub root: Option<std::path::PathBuf>,
+    /// `--inherit-env`: the guest's environment strings (`NAME=value`); empty by default
+    pub envp: Vec<String>,
+    /// `--host-cwd`: the guest's starting working directory (a guest path); `/` when `None`
+    pub cwd: Option<String>,
 }
 
 impl Default for Options {
@@ -37,6 +41,8 @@ impl Default for Options {
             trace_syscalls: false,
             deterministic: false,
             root: None,
+            envp: Vec::new(),
+            cwd: None,
         }
     }
 }
@@ -468,6 +474,8 @@ fn run_native_elf(elf_bytes: &[u8], argv: &[String], opts: &Options, stdin: &[u8
     let not_started = |why: String| fail(why, EXIT_LOAD_ERROR, StopDetail::not_started(), "none", 0, 0);
     for (flag, given) in [
         ("--root", opts.root.is_some()),
+        ("--inherit-env", !opts.envp.is_empty()),
+        ("--host-cwd", opts.cwd.is_some()),
         ("--deterministic", opts.deterministic),
         ("--trace-syscalls", opts.trace_syscalls),
     ] {
@@ -647,7 +655,7 @@ fn run_traced(
         }
     }
     let execfn = argv.first().map(String::as_str).unwrap_or("a.out");
-    let (sp, auxv_bytes) = match elf::build_stack_with_auxv(&mut mmu, &layout, &image, argv, &[], execfn) {
+    let (sp, auxv_bytes) = match elf::build_stack_with_auxv(&mut mmu, &layout, &image, argv, &opts.envp, execfn) {
         Ok(res) => res,
         Err(e) => {
             return fail(
@@ -678,6 +686,9 @@ fn run_traced(
     {
         let why = format!("--root={}: {e}", dir.display());
         return fail(why, EXIT_LOAD_ERROR, StopDetail::not_started(), "none", 0, 0);
+    }
+    if let Some(cwd) = &opts.cwd {
+        proc.set_cwd(cwd);
     }
     let (mut insns, mut syscalls) = (0u64, 0u64);
     let mut threads = super::threads::Threads::new();
@@ -852,7 +863,40 @@ impl Output for HostOutput {
     }
 }
 
-const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [-- args...]";
+/// `--inherit-env`: the host environment as `NAME=value` strings (names or values that are not UTF-8 are skipped),
+/// with `TMPDIR` forced to `/tmp`, the one writable directory the guest has.
+fn inherited_env() -> Vec<String> {
+    let mut env: Vec<String> = std::env::vars_os()
+        .filter_map(|(k, v)| Some(format!("{}={}", k.to_str()?, v.to_str()?)))
+        .filter(|kv| !kv.starts_with("TMPDIR="))
+        .collect();
+    env.push("TMPDIR=/tmp".to_string());
+    env
+}
+
+/// `--host-cwd`: the guest path of the canonical host working directory. The guest sees `--root` as `/`, so the
+/// path is the host path made relative to the canonical root (the host path itself for `--root=/`). Errors when
+/// there is no `--root` or the working directory is not inside it.
+fn host_cwd_in_root(root: Option<&std::path::Path>) -> Result<String, String> {
+    let root = root.ok_or("needs --root=DIR, the folder that contains the working directory")?;
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("--root={}: {e}", root.display()))?;
+    let cwd = std::env::current_dir()
+        .and_then(|d| d.canonicalize())
+        .map_err(|e| format!("cannot read the working directory: {e}"))?;
+    let rel = cwd.strip_prefix(&root).map_err(|_| {
+        format!(
+            "the working directory {} is not inside --root={}",
+            cwd.display(),
+            root.display()
+        )
+    })?;
+    let rel = rel.to_str().ok_or("the working directory path is not UTF-8")?;
+    Ok(format!("/{}", rel.replace(std::path::MAIN_SEPARATOR, "/")))
+}
+
+const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [--inherit-env] [--host-cwd] [-- args...]";
 
 /// CLI entry: `args` are everything after `run-elf`. Returns the process exit status.
 pub fn cli(args: &[String]) -> i32 {
@@ -861,6 +905,8 @@ pub fn cli(args: &[String]) -> i32 {
         ..Options::default()
     };
     let mut dump_regs = false;
+    let mut inherit_env = false;
+    let mut host_cwd = false;
     let mut max_insns_given = false;
     let mut stdin_bytes = Vec::new();
     let mut path: Option<&String> = None;
@@ -895,6 +941,10 @@ pub fn cli(args: &[String]) -> i32 {
             return 0;
         } else if let Some(dir) = a.strip_prefix("--root=") {
             opts.root = Some(std::path::PathBuf::from(dir));
+        } else if a == "--inherit-env" {
+            inherit_env = true;
+        } else if a == "--host-cwd" {
+            host_cwd = true;
         } else if a == "--deterministic" {
             opts.deterministic = true;
         } else if a == "--trace-syscalls" {
@@ -944,6 +994,8 @@ pub fn cli(args: &[String]) -> i32 {
         let trace_summary = std::env::var("OUNCE_TRACE_SUMMARY").is_ok_and(|v| !v.is_empty());
         for (flag, given) in [
             ("--root", opts.root.is_some()),
+            ("--inherit-env", inherit_env),
+            ("--host-cwd", host_cwd),
             ("--deterministic", opts.deterministic),
             ("--max-insns", max_insns_given),
             ("--trace-syscalls", opts.trace_syscalls),
@@ -952,6 +1004,18 @@ pub fn cli(args: &[String]) -> i32 {
         ] {
             if given {
                 eprintln!("run-elf: --cpu=native does not support {flag}");
+                return 2;
+            }
+        }
+    }
+    if inherit_env {
+        opts.envp = inherited_env();
+    }
+    if host_cwd {
+        match host_cwd_in_root(opts.root.as_deref()) {
+            Ok(cwd) => opts.cwd = Some(cwd),
+            Err(e) => {
+                eprintln!("run-elf: --host-cwd: {e}");
                 return 2;
             }
         }
