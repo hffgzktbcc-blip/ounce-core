@@ -33,7 +33,7 @@ Workspace members (`Cargo.toml`): the root crate, `crates/ounce-recompiler`, `cr
 
 ## Keep ounce-nce
 
-`ounce-nce` (feature `nce`, `src/cpu/nce.rs`) is native execution on AArch64 hosts. It is kept for a planned port to `run-elf`. No command uses it today. Do not delete the crate, the feature or the file.
+`ounce-nce` (feature `nce`, `src/cpu/nce.rs`) is native execution on AArch64 hosts, run as `run-elf --cpu=native` (`src/linux/native.rs`). Do not delete the crate, the feature or the file.
 
 ## Never add back
 
