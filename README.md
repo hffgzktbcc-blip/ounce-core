@@ -2,7 +2,7 @@
 
 # Ounce-Core checks how ARM64 programs behave
 
-A safe-Rust ARM64 Linux user-mode emulator and differential verifier: run static, PIE, and dynamic (`musl` and Ubuntu `glibc`) ELFs across an Interpreter, Block Cache (Tier-3), Cranelift JIT (Tier-4), and Native mode (`--cpu=native`), compare results against a named hardware reference, and automatically bisect differences with `diverge --root-cause`.
+A safe-Rust ARM64 Linux user-mode emulator and differential verifier: run static, PIE, and dynamic (`musl` and Ubuntu `glibc`) ELFs on three emulated engines — Interpreter, Tier-3, and Tier-4 — plus an optional `--cpu=native` host mode, compare results against a named hardware reference, and automatically bisect differences with `diverge --root-cause`.
 
 [![CI](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml)
 [![Differential](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml)
@@ -22,7 +22,7 @@ A safe-Rust ARM64 Linux user-mode emulator and differential verifier: run static
 
 You ship a library built on x86. Will it give the same answer on ARM64? You may not own an ARM64 machine to find out, and a program that "runs" can still return the wrong number.
 
-Ounce-Core runs supported ARM64 Linux ELFs with `run-elf` on three engines — an interpreter, a block cache (Tier-3), and a Cranelift JIT (Tier-4) — and compares the results with each other and with a named reference (an Apple M3, `qemu-aarch64`, a native host build, or the suite's expected values; [which is which](docs/DETAILS.md#where-each-headline-number-comes-from)). Engine agreement is a regression check, not independent proof: the engines share one decoder.
+Ounce-Core runs supported ARM64 Linux ELFs with `run-elf` on three emulated engines — Interpreter, Tier-3, and Tier-4 — plus an optional `--cpu=native` host mode, and compares the results with each other and with a named reference (an Apple M3, `qemu-aarch64`, a native host build, or the suite's expected values; [which is which](docs/DETAILS.md#where-each-headline-number-comes-from)). Engine agreement is a regression check, not independent proof: the engines share one decoder.
 
 It has caught real bugs that way. In one recorded case, Lua's `math.sin(1)` returned the wrong value even though the three engines agreed with each other. A hardware reference showed the mistake. [See the evidence](docs/community/LUA_FP_BUG_WALKTHROUGH.md).
 
@@ -66,7 +66,7 @@ The default build is the Interpreter and Tier-3. Release binaries and `cargo ins
 ## Use it in your CI
 
 ```yaml
-      - uses: hffgzktbcc-blip/ounce-core@v0.13.1
+      - uses: hffgzktbcc-blip/ounce-core@v1.0.0
         with:
           programs: build/myprog                # an AArch64 Linux ELF
 ```
@@ -117,6 +117,7 @@ Starter ideas, all against real files on current `main`:
 - [GitHub Action](docs/ACTION.md): check AArch64 Linux ELFs in CI
 - [Details](docs/DETAILS.md): evidence table, architecture, roadmap, commands
 - [Limits](docs/LIMITS.md): what results do and do not prove
+- [Evidence and saved results](https://github.com/hffgzktbcc-blip/ounce-artifacts): the ounce-artifacts repository
 - [Real crates](docs/REAL_CRATES.md): `byteorder` (680/680), `bitflags` (48/48), `cfg-if` (3/3), `memchr`, `regex-syntax`, `bytes`, `smallvec` and `miniz_oxide` test suites under `run-elf`, compared with native
 - [Reproduce a result](docs/REPRODUCE.md) · [Add a program](docs/ADD_A_PROGRAM.md) · [Contributing](CONTRIBUTING.md) (outside pull requests are welcome; start with [good first issues](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22))
 - [Docs map](docs/README.md) · [Vision](docs/VISION.md) · [Research paper](https://hffgzktbcc-blip.github.io/ounce-core/research.html)
