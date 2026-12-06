@@ -131,9 +131,10 @@ ounce-core cargo-test --max-insns=5_000_000_000 --cpu=tier3
 as `--config` overrides, so it writes nothing to your project. Each test binary gets 100 billion
 instructions unless you pass `--max-insns=N`; a test that spins stops with exit status 73 and an
 `instruction budget ... exhausted` line. Tests see your environment (with `TMPDIR=/tmp`) and start in
-your crate's folder, which the guest reads through `--root=/`. Limits: the guest's `/tmp` and
-`/var/tmp` are private scratch, so a crate that lives under `/tmp` cannot read its own files, and
-the tests cannot write outside `/tmp`. If `RUSTFLAGS` is set, cargo ignores the rustflags above and
+your crate's folder, which the guest reads through `--root=/`. A crate under `/tmp` (for
+example `$RUNNER_TEMP` on Linux) still reads its own files: a path below `/tmp` that is not a
+scratch file is read from the host. Limit: the tests write only to the in-memory `/tmp` and
+`/var/tmp`, never to the host. If `RUSTFLAGS` is set, cargo ignores the rustflags above and
 `cargo-test` warns. Doc-tests run on the host, not under ounce-core.
 
 Manual setup, if you want the runner in your own `.cargo/config.toml`:

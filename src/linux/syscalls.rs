@@ -669,6 +669,17 @@ impl Process {
         self.host_lookup(norm, true).ok()
     }
 
+    /// Whether guest path `norm` is served by the scratch area. Under `--root`, a path below `/tmp` or `/var/tmp`
+    /// that is not a scratch file but exists on the host falls through to the host (read-only), so a crate located
+    /// under `/tmp` can read its own files. New files and writes still go to the scratch area.
+    fn is_scratch_path(&self, norm: &str) -> bool {
+        if !is_allowed_path(norm) {
+            return false;
+        }
+        let below_tmp = norm.starts_with("/tmp/") || norm.starts_with("/var/tmp/");
+        !(below_tmp && self.host_root.is_some() && !self.dentries.contains_key(norm) && self.host_path(norm).is_some())
+    }
+
     /// [`lookup_in_root`] for `--root`; `ENOENT` without one.
     fn host_lookup(&self, norm: &str, follow_last: bool) -> Result<std::path::PathBuf, i64> {
         lookup_in_root(self.host_root.as_ref().ok_or(-ENOENT)?, norm, follow_last)
@@ -688,7 +699,7 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if is_allowed_path(&norm) {
+        if self.is_scratch_path(&norm) {
             // the scratch area has no symlinks
             return if self.path_fs(&norm).is_some() {
                 -EINVAL
@@ -896,7 +907,7 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        let is_dir = if is_allowed_path(&norm) {
+        let is_dir = if self.is_scratch_path(&norm) {
             if norm == "/tmp" || norm == "/var/tmp" {
                 true
             } else if norm == "/dev/null" || norm == "/proc/self/auxv" || self.dentries.contains_key(&norm) {
@@ -928,7 +939,7 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if is_allowed_path(&norm) {
+        if self.is_scratch_path(&norm) {
             let known = matches!(norm.as_str(), "/dev/null" | "/proc/self/auxv" | "/tmp" | "/var/tmp")
                 || self.dentries.contains_key(&norm);
             return if known { 0 } else { -ENOENT };
@@ -1228,7 +1239,7 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if !is_allowed_path(&norm) {
+        if !self.is_scratch_path(&norm) && !(flags & O_CREAT != 0 && is_allowed_path(&norm)) {
             return if self.host_root.is_some() {
                 self.open_host(&norm, flags)
             } else {
@@ -2086,7 +2097,7 @@ impl Process {
         let norm = self.resolve(AT_FDCWD, path).ok()?;
         if norm == "/proc/self/auxv" {
             Some(GuestFs::Proc)
-        } else if is_allowed_path(&norm) {
+        } else if self.is_scratch_path(&norm) {
             let scratch =
                 norm == "/dev/null" || norm == "/tmp" || norm == "/var/tmp" || self.dentries.contains_key(&norm);
             scratch.then_some(GuestFs::Scratch)
@@ -2215,7 +2226,7 @@ impl Process {
             return Err(-ENOENT);
         }
         let norm = self.resolve(dirfd, &path_str)?;
-        if !is_allowed_path(&norm) {
+        if !self.is_scratch_path(&norm) {
             let real = self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0)?;
             let Ok(meta) = std::fs::symlink_metadata(&real) else {
                 return Err(-ENOENT);
