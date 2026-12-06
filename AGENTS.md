@@ -1,52 +1,42 @@
-# ounce-core: working rules
+# AGENTS.md: the single source of truth for agents
 
-## What it is
+`CLAUDE.md` and `GEMINI.md` only point here. Do not add agent instructions anywhere else.
 
-`ounce-core run-elf prog.elf` runs an AArch64 Linux ELF in safe Rust and checks the result against a named **reference**. The **v1.0 goal** is a zero-config, deterministic ARM64 test runner for `cargo test` and CI, shipped as the GitHub Action **Ounce-Core ARM64 Check**.
+## What this repo is
 
-- **Engines** share one decoder (`src/cpu/decoder.rs`): interpreter, Tier-3 block cache, Tier-4 Cranelift (`--features native-jit`), native (`--cpu=native`, AArch64 hosts, crate `ounce-nce`). Engines agreeing is regression evidence only.
-- **Evidence** is as strong as its reference: real AArch64 (`ubuntu-24.04-arm` Neoverse N2; `macos-latest` Apple M1), `qemu-aarch64`, or a known answer. Name the reference, give counts and limits, never write "proof", never fabricate.
-- **Find things:** skill `architecture` (where code lives), `docs/DETAILS.md` and `docs/LIMITS.md` (what is validated, what is not), the ounce-artifacts repo (saved results; look there before regenerating).
+`ounce-core run-elf prog.elf` runs an AArch64 Linux ELF in safe Rust and compares the result with a named reference. Engines share one decoder, so engine agreement is regression evidence only. Name the reference, give counts and limits, and never write "proof".
 
-## Loop (run it without being asked)
+## Scope and anti-drift rules
 
-1. Orient: `git fetch origin`, STATUS.md **Next up**, open PRs. Verify against the repo or a run before you state anything about them.
-2. Take the user's task, else the top **Next up** item. Run `scripts/done.sh <keyword>` first.
-3. One topic branch, one small PR. Guides: `.claude/skills/` (`architecture`, `verify`, `pr-rules`, `release`, `triage`).
-4. Merge your PR when CI is green on its head SHA, unless STATUS.md lists a hold. Say once on a held PR what it waits for.
-5. Update STATUS.md when **Next up**, **In flight** or the owner decisions change.
-6. Repeat. Empty **Next up**: red CI on `main`, then a failing differential target, then stale docs.
+- Work only on the explicit ticket. One purpose per branch and per PR. No drive-by refactors.
+- Never weaken an assertion, loosen a tolerance, skip a test, or edit an expected hash or golden value to make CI green. Fix the cause, or report that you cannot.
+- Keep failures visible. Keep expectations fixed while repairing.
+- Do not add handoff, orchestration, persona or planning scripts or documents.
+- Do not touch `Cargo.toml`, `Cargo.lock` or release metadata unless the ticket says so.
+- Verify before you claim: read the file, run the command, check CI on the head SHA.
+- Commit no keys, retail content or firmware. Commit without `Co-authored-by` trailers.
+- Commit as `SomeAssemblyRequired`, with no AI attribution trailers (`Co-authored-by`, "Generated with").
+- Code PRs wait on separate branches until `v1.0.0` is tagged on `main` (2026-12-07).
+- Keep replies brief and direct.
+- Owner-only: git tags, GitHub releases, Marketplace listing, crates.io publishing, merging outside contributors' PRs, closing issues, posts outside GitHub.
 
-## Team
+## Settled decisions
 
-Delegate hard work to the agents in `.claude/agents/`: `planner` (Opus, read-only, reads under a line budget) plans and reviews, `builder` (Sonnet) implements, `runner` (Haiku) dispatches and summarises hardware runs. Hand-off is at most 10 lines: goal, files, the check that finishes it, the reading budget. Sub-agent reports are unverified: re-check a claim against the repo or a run before you repeat it.
+- **v1.0.0 frozen contract ([#481](https://github.com/hffgzktbcc-blip/ounce-core/issues/481)):** the `ounce.run.v1` report schema, the core `run-elf` flags, and the public API of `src/lib.rs`. `ounce.trace.v1` stays unfrozen until a second consumer exists.
+- **Safe-Rust core:** `src/` is 100% safe Rust. `unsafe` lives only in dedicated crates under `crates/` (check with `bash scripts/check_unsafe_boundary.sh`).
+- **One roadmap:** `STATUS.md` is the only active roadmap and in-flight list. Other plans under `docs/` are historical context, not assignments.
+- **Out of scope:** Switch/NRO/Horizon code, a hosted hardware-checking API, an MCP server.
 
-## Direction (owner decisions)
+## Required checks before you push
 
-- **No NRO or Horizon code.** Switch homebrew support was removed on 29 Nov 2026 ([#620](https://github.com/hffgzktbcc-blip/ounce-core/pull/620), [#621](https://github.com/hffgzktbcc-blip/ounce-core/pull/621), [#622](https://github.com/hffgzktbcc-blip/ounce-core/pull/622)).
-- **Keep `ounce-nce`**, the `nce` feature and `src/cpu/nce.rs`.
-- **Later:** a safe-Rust Unicorn replacement on crates.io once [#481](https://github.com/hffgzktbcc-blip/ounce-core/issues/481) and [#483](https://github.com/hffgzktbcc-blip/ounce-core/issues/483) close; native JIT block linking.
-- **Out of scope:** a hosted hardware-checking API, an MCP server. Stay on the CLI, the Action and saved conformance traces.
+```
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --release --locked
+```
 
-## Owner-gated (prepare, record under "Decisions waiting on the owner" in STATUS.md, carry on)
+Also run `cargo test --release --locked --features native-jit` when you touch Tier-4, and `--features nce` when you touch `ounce-nce` or `src/cpu/nce.rs`.
 
-Git tags and GitHub releases, Marketplace listing, crates.io publishing, GHCR visibility, merging outside contributors' PRs (reviewing is fine), closing issues, posts outside GitHub.
+## Docs
 
-## Rules
-
-- One purpose per PR. Delete before you add; add a workflow, script or top-level doc only when asked.
-- Leave `good first issue` issues to outside contributors.
-- Post on GitHub as `hffgzktbcc-blip` only. Never write anyone's real name, in commits, issues or docs.
-- Commit without `Co-authored-by` trailers (a hook blocks them).
-- Keep `src/` safe Rust; `unsafe` stays in the existing crate boundaries (`bash scripts/check_unsafe_boundary.sh`). Commit no keys, retail content or firmware.
-- A user-visible change updates README, QUICKSTART or LIMITS, and CHANGELOG `## Unreleased` in the same PR, or the PR body says `Docs: none — <reason>` (`pr-rules` has the detail).
-- Close a task with a reproducible result: a command, a run id, an artifact. Keep expectations fixed while repairing and keep failures visible.
-- Historical: `docs/PLAN.md`, `docs/history/`. They are context, never assignments. On conflict, live GitHub state wins over docs.
-- Usage can run out: commit and push early, and put the next step in the PR body.
-
-## Cloud sessions
-
-- `gh pr` and `gh issue` are refused; use `gh api` REST. Merge: `gh api -X PUT repos/hffgzktbcc-blip/ounce-core/pulls/N/merge -f merge_method=squash -f sha=SHA`.
-- The setup script preinstalls the aarch64 cross gcc, clang, llvm, qemu-user and `python3 -m ziglang`. Hardware checks run on the `ubuntu-24.04-arm` runner: dispatch `differential.yml` or `nightly-fuzz.yml`, poll, download the artifact.
-- Required checks (`Test (ubuntu-latest)`, `Test (windows-latest)`) count from `pull_request` runs. A stacked PR starts CI after a real merge of `main` into it.
-- GitHub adds a "Generated by Claude Code" footer to PR bodies; only the owner can remove it. If checks do not start, look at githubstatus.com before re-pushing.
+A user-visible change updates README, `docs/QUICKSTART.md` or `docs/LIMITS.md`, and `CHANGELOG.md` under `## Unreleased`, or the PR body says `Docs: none, <reason>`.
