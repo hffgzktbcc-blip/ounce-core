@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Fuzzing / CI: added ClusterFuzzLite workflow (`.github/workflows/clusterfuzzlite.yml`, `.clusterfuzzlite/`) and three `cargo-fuzz` targets under `fuzz/` (`decode_a64`, `exec_a64_sequence`, `elf_loader`) covering the A64 decoder, Interpreter/Tier-3 execution, and ELF64 loader on PRs (short run) and nightly (`batch`).
 - CI: added `real-workloads-arm.yml` (`scripts/verify/real_workloads_arm.sh`) on `ubuntu-24.04-arm` running GNU coreutils, `gzip`/`xz`, C++ `-O2` (STL/exceptions/threads), SQLite (100k rows + `EXCLUSIVE` WAL), Python 3 stdlib + NumPy (`matmul`/`solve`/`rfft`), and OpenBLAS `cblas_dgemm` natively and under `ounce-core --root=/ --cpu=tier4` and diffing stdout and exit codes.
 - Changed: `epoll_create1` returns `ENOSYS`, with one note on stderr, instead of stopping the run. CPython's `selectors` probes epoll when imported and falls back to `poll`; every SciPy submodule import stopped there.
 - Linux syscalls: `fcntl` `F_GETLK` (5) and `F_OFD_GETLK` (36) now validate `struct flock` and write `F_UNLCK` to `l_type` instead of leaving the caller's lock type untouched, fixing false lock-conflict errors (`SQLITE_PROTOCOL`) in SQLite lock probes.
