@@ -3758,6 +3758,163 @@ fn fchmod_and_fchmodat_update_scratch_mode_and_reject_rofs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn renameat_and_renameat2_move_replace_exchange_and_validate() {
+    use super::syscalls::{EBUSY, EEXIST, EINVAL, EISDIR, ENOENT, ENOTDIR, ENOTEMPTY, EROFS, EXDEV, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let dir = std::env::temp_dir().join(format!("ounce-renameat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ro.txt"), b"ro").unwrap();
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    let write_str = |m: &mut Memory, addr: u64, s: &str| {
+        let mut b = s.as_bytes().to_vec();
+        b.push(0);
+        m.write_bytes(addr, &b).unwrap();
+    };
+    let create_file = |p: &mut Process, m: &mut Memory, o: &mut Capture, path: &str, data: &[u8]| {
+        write_str(m, 0x1000, path);
+        let Outcome::Return(fd) = p.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], m, o) else {
+            panic!("open {path}");
+        };
+        m.write_bytes(0x2800, data).unwrap();
+        assert_eq!(
+            p.dispatch(64, [fd as u64, 0x2800, data.len() as u64, 0, 0, 0], m, o),
+            Outcome::Return(data.len() as i64)
+        );
+        assert_eq!(p.dispatch(57, [fd as u64, 0, 0, 0, 0, 0], m, o), Outcome::Return(0));
+    };
+    let read_file = |p: &mut Process, m: &mut Memory, o: &mut Capture, path: &str| -> Vec<u8> {
+        write_str(m, 0x1000, path);
+        let Outcome::Return(fd) = p.dispatch(56, [at_fdcwd, 0x1000, 0, 0, 0, 0], m, o) else {
+            panic!("open {path}");
+        };
+        let Outcome::Return(n) = p.dispatch(63, [fd as u64, 0x2800, 64, 0, 0, 0], m, o) else {
+            panic!("read {path}");
+        };
+        assert_eq!(p.dispatch(57, [fd as u64, 0, 0, 0, 0, 0], m, o), Outcome::Return(0));
+        let mut buf = vec![0u8; n as usize];
+        m.read_bytes(0x2800, &mut buf).unwrap();
+        buf
+    };
+
+    // Basic file rename and replacement
+    create_file(&mut proc, &mut mem, &mut out, "/tmp/a.txt", b"alpha");
+    create_file(&mut proc, &mut mem, &mut out, "/tmp/b.txt", b"beta");
+    write_str(&mut mem, 0x1100, "/tmp/a.txt");
+    write_str(&mut mem, 0x1200, "/tmp/b.txt");
+    // RENAME_NOREPLACE rejects existing target (and same path)
+    assert_eq!(
+        proc.dispatch(276, [at_fdcwd, 0x1100, at_fdcwd, 0x1200, 1, 0], &mut mem, &mut out),
+        Outcome::Return(-EEXIST)
+    );
+    assert_eq!(
+        proc.dispatch(276, [at_fdcwd, 0x1100, at_fdcwd, 0x1100, 1, 0], &mut mem, &mut out),
+        Outcome::Return(-EEXIST)
+    );
+    // Invalid flags -> EINVAL
+    assert_eq!(
+        proc.dispatch(276, [at_fdcwd, 0x1100, at_fdcwd, 0x1200, 3, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(276, [at_fdcwd, 0x1100, at_fdcwd, 0x1200, 4, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    // RENAME_EXCHANGE swaps contents
+    assert_eq!(
+        proc.dispatch(276, [at_fdcwd, 0x1100, at_fdcwd, 0x1200, 2, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(read_file(&mut proc, &mut mem, &mut out, "/tmp/a.txt"), b"beta");
+    assert_eq!(read_file(&mut proc, &mut mem, &mut out, "/tmp/b.txt"), b"alpha");
+    // renameat replaces target and removes source
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1100, at_fdcwd, 0x1200, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(read_file(&mut proc, &mut mem, &mut out, "/tmp/b.txt"), b"beta");
+    assert_eq!(
+        proc.dispatch(56, [at_fdcwd, 0x1100, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+
+    // Directory rename updates descendants and cwd, rejects moving into self or over non-empty dir
+    write_str(&mut mem, 0x1300, "/tmp/d1");
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1300, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    create_file(&mut proc, &mut mem, &mut out, "/tmp/d1/child.txt", b"nested");
+    assert_eq!(
+        proc.dispatch(49, [0x1300, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    write_str(&mut mem, 0x1400, "/tmp/d1/sub");
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1300, at_fdcwd, 0x1400, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    write_str(&mut mem, 0x1400, "/tmp/d2");
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1400, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    create_file(&mut proc, &mut mem, &mut out, "/tmp/d2/keep.txt", b"k");
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1300, at_fdcwd, 0x1400, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOTEMPTY)
+    );
+    // File over dir -> EISDIR; dir over file -> ENOTDIR
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1200, at_fdcwd, 0x1400, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EISDIR)
+    );
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1300, at_fdcwd, 0x1200, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOTDIR)
+    );
+    // Move /tmp/d1 -> /tmp/d3 updates child and cwd
+    write_str(&mut mem, 0x1500, "/tmp/d3");
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1300, at_fdcwd, 0x1500, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(read_file(&mut proc, &mut mem, &mut out, "/tmp/d3/child.txt"), b"nested");
+    let Outcome::Return(n) = proc.dispatch(17, [0x2900, 64, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("getcwd");
+    };
+    let mut cwd = vec![0u8; n as usize];
+    mem.read_bytes(0x2900, &mut cwd).unwrap();
+    assert_eq!(&cwd, b"/tmp/d3\0");
+
+    // Mount roots -> EBUSY; --root -> --root -> EROFS; --root -> /tmp -> EXDEV
+    write_str(&mut mem, 0x1600, "/tmp");
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1600, at_fdcwd, 0x1500, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBUSY)
+    );
+    write_str(&mut mem, 0x1600, "/ro.txt");
+    write_str(&mut mem, 0x1700, "/ro2.txt");
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1600, at_fdcwd, 0x1700, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EROFS)
+    );
+    write_str(&mut mem, 0x1700, "/tmp/moved.txt");
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1600, at_fdcwd, 0x1700, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EXDEV)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
 
 /// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one
