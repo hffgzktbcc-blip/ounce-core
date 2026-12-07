@@ -173,6 +173,12 @@ def uses_qemu_reference(harness, machine):
     return policy == 'qemu' or (policy == 'aarch64' and machine.lower() not in ('arm64', 'aarch64'))
 
 
+def runs_elf_directly(harness, system=None, machine=None):
+    """An `aarch64` harness on an AArch64 Linux host takes its expected output from the exact ELF the engines
+    run, executed by the hardware. A second host build can differ in its last float bits."""
+    return harness.get('elf_reference') == 'aarch64' and native_host_supported(system, machine)
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -289,20 +295,25 @@ def run_single_opt(a, h, compilers, ounce, work, opt, upstream_root=None):
             report['reference'] = 'expected-host.txt'
             qemu_reference = False
         else:
-            reference = step('host-run', [str(work / 'host-ref.exe')])
+            direct = runs_elf_directly(h)
+            ref_step, program = ('elf-direct-run', elf) if direct else ('host-run', 'host-ref.exe')
+            reference = step(ref_step, [str(work / program)])
             if reference.returncode:
-                raise RuntimeError('host reference returned failure; inspect host-run.stderr')
+                raise RuntimeError(f'reference returned {reference.returncode}; inspect {ref_step}.stderr')
             expected = reference.stdout
+            if direct:
+                report['reference'] = 'elf-direct'
             qemu_reference = uses_qemu_reference(h, platform.machine())
         if a.qemu and not h.get('root'):
             q = step('qemu', shlex.split(a.qemu) + [str(work / elf)])
-            report['checks']['qemu-vs-host'] = 'identical' if q.returncode == 0 and q.stdout == reference.stdout else 'different'
+            qemu_check = 'qemu-vs-elf-direct' if report.get('reference') == 'elf-direct' else 'qemu-vs-host'
+            report['checks'][qemu_check] = 'identical' if q.returncode == 0 and q.stdout == reference.stdout else 'different'
             if qemu_reference:
                 if q.returncode:
                     raise RuntimeError('qemu reference returned failure; inspect qemu.stderr')
                 expected = q.stdout
                 report['reference'] = 'qemu'
-                report['checks'].pop('qemu-vs-host')
+                report['checks'].pop(qemu_check)
                 report['host_vs_qemu_note'] = 'host and qemu outputs ' + ('match' if q.stdout == reference.stdout else 'differ (architecture-dependent results; engines compared with qemu)')
         elif qemu_reference:
             raise RuntimeError('this harness is compared with qemu-user output; pass --qemu')
@@ -360,7 +371,8 @@ def main():
     ap.add_argument('--budget', type=int, default=100_000_000)
     ap.add_argument('--qemu', help='optional qemu-user command (for example qemu-aarch64): run the same ELF as an independent AArch64 reference. '
                     'A harness with "elf_reference": "qemu" (or "aarch64" on a non-ARM64 host) is compared against qemu output instead of the host build '
-                    '(for results that legitimately differ between x86-64 and AArch64, such as the sign of a default NaN)')
+                    '(for results that legitimately differ between x86-64 and AArch64, such as the sign of a default NaN). '
+                    'An "aarch64" harness on an AArch64 Linux host is compared with its own ELF run directly instead of the host build')
     a = ap.parse_args()
     if a.seconds <= 0 or a.budget <= 0:
         ap.error('--seconds and --budget must be positive')
