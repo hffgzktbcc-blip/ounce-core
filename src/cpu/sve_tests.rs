@@ -866,3 +866,63 @@ fn sve_pr5_fp_reduce_cntp_compact_and_brk_all_tiers() {
         assert!(!cpu.regs.pstate.z, "brkas Z tier {tier}");
     }
 }
+
+#[test]
+fn sve_pred_shift_imm_b_h_s_d_execute_across_all_tiers() {
+    // LSL/LSR/ASR Zdn.<T>, Pg/M, Zdn.<T>, #imm for every element size, with expected lanes
+    // computed independently in plain Rust. Encoding per the Arm ARM: tsz:imm3 = 2*bits - shift
+    // (right) or bits + shift (left), with tszh in [23:22], tszl in [9:8], imm3 in [7:5].
+    const INPUT: u128 = 0x8123_4567_89AB_CDEF_F0E1_D2C3_B4A5_9687;
+    let ptrue = [0x2518_E3E0u32, 0x2558_E3E0, 0x2598_E3E0, 0x25D8_E3E0];
+    for esize in 0..4u32 {
+        let bits = 8u32 << esize;
+        let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+        let lanes = 128 / bits;
+        for (lu, name) in [(0b11u32, "lsl"), (0b01, "lsr"), (0b00, "asr")] {
+            let shifts: Vec<u32> = if lu == 0b11 {
+                vec![0, 1, bits / 2, bits - 1]
+            } else {
+                vec![1, bits / 2, bits - 1, bits]
+            };
+            for shift in shifts {
+                let v = if lu == 0b11 { bits + shift } else { 2 * bits - shift };
+                let (tsz, imm3) = (v >> 3, v & 7);
+                let word = 0x0400_8000 | ((tsz >> 2) << 22) | (lu << 16) | ((tsz & 3) << 8) | (imm3 << 5);
+                let mut expect = 0u128;
+                for i in 0..lanes {
+                    let a = ((INPUT >> (i * bits)) as u64) & mask;
+                    let signed = ((a << (64 - bits)) as i64) >> (64 - bits);
+                    let r = match lu {
+                        0b11 => a.checked_shl(shift).unwrap_or(0) & mask,
+                        0b01 => a >> shift.min(63),
+                        _ => (signed >> shift.min(63)) as u64 & mask,
+                    };
+                    let r = if lu == 0b01 && shift >= 64 { 0 } else { r };
+                    expect |= u128::from(r) << (i * bits);
+                }
+                let code = [ptrue[esize as usize], word, 0xD400_0001];
+                for &tier in tiers() {
+                    let (cpu, _) = run_program(tier, &code, |cpu, _| cpu.regs.write_q(0, INPUT));
+                    assert_eq!(
+                        cpu.regs.read_q(0),
+                        expect,
+                        "tier {tier} {name} esize {esize} #{shift} word {word:#010x}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sve_asr_d_0x04c08000_shifts_by_32_across_all_tiers() {
+    // 0x04c08000 = asr z0.d, p0/m, z0.d, #32 (not #64).
+    let code = [0x25D8_E3E0, 0x04C0_8000, 0xD400_0001];
+    let input: u128 = (0x8000_0001_FFFF_FFFFu128 << 64) | 0x7FFF_FFFF_0000_0000;
+    for &tier in tiers() {
+        let (cpu, _) = run_program(tier, &code, |cpu, _| cpu.regs.write_q(0, input));
+        let z0 = cpu.regs.read_q(0);
+        assert_eq!(z0 as u64, 0x0000_0000_7FFF_FFFF, "tier {tier}");
+        assert_eq!((z0 >> 64) as u64, 0xFFFF_FFFF_8000_0001, "tier {tier}");
+    }
+}
