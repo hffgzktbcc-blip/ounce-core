@@ -40,6 +40,7 @@ pub const SYS_DUP: u64 = 23;
 pub const SYS_DUP3: u64 = 24;
 pub const SYS_FCNTL: u64 = 25;
 pub const SYS_IOCTL: u64 = 29;
+pub const SYS_MKDIRAT: u64 = 34;
 pub const SYS_UNLINKAT: u64 = 35;
 pub const SYS_MADVISE: u64 = 233;
 pub const SYS_STATFS: u64 = 43;
@@ -1058,6 +1059,10 @@ impl Process {
                 Err(e) => e,
             },
             7 | 10 | 13 | 16 => self.fd_fs(a[0]).map_or(-EBADF, |fs| xattr_result(nr, fs)),
+            SYS_MKDIRAT => match self.sys_mkdirat(a[0] as i64, a[1], mmu) {
+                Ok(v) => v,
+                Err(why) => return Outcome::Unimplemented(why),
+            },
             SYS_UNLINKAT => self.sys_unlinkat(a[0] as i64, a[1], a[2] as i32, mmu),
             SYS_FTRUNCATE => self.sys_ftruncate(a[0], a[1]),
             SYS_OPENAT => self.sys_openat(a, mmu),
@@ -1421,6 +1426,43 @@ impl Process {
             return -EFAULT;
         }
         0
+    }
+
+    /// `mkdirat`: `--root` is read-only, so the errors are those of a read-only mount (`EEXIST`, `ENOENT` and
+    /// `ENOTDIR` come before `EROFS`). The scratch area has no subdirectories: creating one is `Err`.
+    fn sys_mkdirat(&self, dirfd: i64, path_ptr: u64, mmu: &Memory) -> Result<i64, String> {
+        let norm = match read_path(path_ptr, mmu) {
+            Ok(p) if p.is_empty() => return Ok(-ENOENT),
+            Ok(p) => match self.resolve(dirfd, &p) {
+                Ok(n) => n,
+                Err(e) => return Ok(e),
+            },
+            Err(e) => return Ok(e),
+        };
+        let parent = match norm.rsplit_once('/') {
+            Some(("", _)) | None => "/",
+            Some((parent, _)) => parent,
+        };
+        if is_allowed_path(&norm) {
+            return if self.path_fs(&norm).is_some() {
+                Ok(-EEXIST)
+            } else if parent == "/tmp" || parent == "/var/tmp" {
+                Err(format!("mkdirat of {norm}: the scratch area has no subdirectories"))
+            } else if self.dentries.contains_key(parent) {
+                Ok(-ENOTDIR)
+            } else {
+                Ok(-ENOENT)
+            };
+        }
+        Ok(match self.host_lookup(&norm, false) {
+            Ok(_) => -EEXIST,
+            Err(e) if e == -ENOENT => match self.host_lookup(parent, true) {
+                Ok(dir) if dir.is_dir() => -EROFS,
+                Ok(_) => -ENOTDIR,
+                Err(e) => e,
+            },
+            Err(e) => e,
+        })
     }
 
     fn sys_unlinkat(&mut self, dirfd: i64, path_ptr: u64, _flags: i32, mmu: &Memory) -> i64 {

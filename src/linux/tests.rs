@@ -1988,6 +1988,61 @@ fn getrandom_is_deterministic_validated_and_capped() {
     );
 }
 
+/// `mkdirat` on the read-only `--root` file system, with the errors Linux gives a read-only mount: an existing
+/// name is `EEXIST`, a missing parent `ENOENT`, a file as parent `ENOTDIR`, otherwise `EROFS`. The scratch area
+/// has no subdirectories, so creating one there stops the run instead of reporting a false success.
+#[test]
+fn mkdirat_on_a_read_only_root_reports_what_a_read_only_mount_does() {
+    use super::syscalls::{EEXIST, ENOENT, ENOTDIR, EROFS, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const MKDIRAT: u64 = 34;
+    let root = std::env::temp_dir().join(format!("ounce_mkdirat_test_{}", std::process::id()));
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    std::fs::write(root.join("lib/mod.py"), b"").unwrap();
+
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x10000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut proc = Process::new(0x1000);
+    let mut mkdir = |proc: &mut Process, p: &str| {
+        mem.write_bytes(0x10000, p.as_bytes()).unwrap();
+        mem.write_bytes(0x10000 + p.len() as u64, &[0]).unwrap();
+        proc.dispatch(MKDIRAT, [AT_FDCWD, 0x10000, 0o777, 0, 0, 0], &mut mem, &mut out)
+    };
+    assert_eq!(
+        mkdir(&mut proc, "/lib/__pycache__"),
+        Outcome::Return(-ENOENT),
+        "no root"
+    );
+    proc.set_host_root(&root).unwrap();
+    for (path, errno) in [
+        ("/lib/__pycache__", EROFS),
+        ("lib/__pycache__/", EROFS),
+        ("/lib", EEXIST),
+        ("/", EEXIST),
+        ("/lib/mod.py", EEXIST),
+        ("/lib/mod.py/sub", ENOTDIR),
+        ("/missing/sub", ENOENT),
+        ("", ENOENT),
+        ("/tmp", EEXIST),
+        ("/var/tmp", EEXIST),
+        ("/dev/null", EEXIST),
+        ("/tmp/missing/sub", ENOENT),
+    ] {
+        assert_eq!(mkdir(&mut proc, path), Outcome::Return(-errno), "{path:?}");
+    }
+    assert!(
+        matches!(mkdir(&mut proc, "/tmp/sub"), Outcome::Unimplemented(why) if why.contains("mkdirat")),
+        "a scratch subdirectory is not modelled"
+    );
+    assert!(
+        !root.join("lib/__pycache__").exists(),
+        "nothing was created on the host"
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 /// `--root=DIR`: guest paths outside the scratch area name files under DIR, read-only, and nothing outside DIR
 /// (lexical `..` stops at the root; a symlink that leads out is refused).
 #[test]
