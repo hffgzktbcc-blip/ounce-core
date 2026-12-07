@@ -106,6 +106,7 @@ pub const SYS_GETPGID: u64 = 155;
 pub const SYS_UNAME: u64 = 160;
 pub const SYS_UMASK: u64 = 166;
 pub const SYS_GETCPU: u64 = 168;
+pub const SYS_GETRUSAGE: u64 = 165;
 pub const SYS_GETTIMEOFDAY: u64 = 169;
 pub const SYS_NANOSLEEP: u64 = 101;
 pub const SYS_CLOCK_NANOSLEEP: u64 = 115;
@@ -1104,6 +1105,7 @@ impl Process {
                 Err(e) => e,
             },
             SYS_SCHED_YIELD => 0,
+            SYS_GETRUSAGE => sys_getrusage(a[0] as i32, a[1], mmu),
             SYS_GETTIMEOFDAY => self.sys_gettimeofday(a[0], a[1], mmu),
             SYS_NANOSLEEP => return self.sys_nanosleep(None, 0, a[0], mmu),
             SYS_CLOCK_NANOSLEEP => return self.sys_nanosleep(Some(a[0]), a[1], a[2], mmu),
@@ -2869,6 +2871,25 @@ impl Process {
             }
             0
         }
+    }
+}
+
+/// Size of the AArch64 Linux `struct rusage`: two `timeval`s (`ru_utime`, `ru_stime`, 16 bytes each) then
+/// fourteen 8-byte longs (`ru_maxrss` .. `ru_nivcsw`).
+const RUSAGE_SIZE: usize = 2 * 16 + 14 * 8;
+
+/// `getrusage(who, usage)` for `RUSAGE_SELF` (0) and `RUSAGE_CHILDREN` (-1). The guest keeps no resource
+/// accounting and never has waited-for children, so every field is zero: the answer is the same on every run.
+/// `who` is a C `int`: only the low 32 bits of x0 count, so `mov w0, #-1` (x0 = `0xffff_ffff`) is `RUSAGE_CHILDREN`.
+/// Any other `who` (including `RUSAGE_THREAD`) is `-EINVAL`; `who` is checked before the pointer, as Linux does.
+fn sys_getrusage(who: i32, usage: u64, mmu: &mut Memory) -> i64 {
+    if who != 0 && who != -1 {
+        return -EINVAL;
+    }
+    if mmu.write_bytes(usage, &[0u8; RUSAGE_SIZE]).is_err() {
+        -EFAULT
+    } else {
+        0
     }
 }
 

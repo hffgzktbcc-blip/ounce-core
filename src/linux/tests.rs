@@ -126,7 +126,7 @@ fn syscall_name_is_included_in_the_unimplemented_diagnosis() {
     let mut mem = Memory::new();
     let mut out = Capture::default();
     assert_eq!(syscall_name(179), Some("sysinfo"));
-    for (nr, name) in [(165u64, "getrusage"), (280, "bpf")] {
+    for (nr, name) in [(167u64, "prctl"), (280, "bpf")] {
         let Outcome::Unimplemented(msg) = proc.dispatch(nr, [1, 2, 3, 4, 5, 6], &mut mem, &mut out) else {
             panic!("{name} must stay unimplemented");
         };
@@ -1036,6 +1036,100 @@ fn identity_and_process_syscalls() {
     assert_eq!(
         proc.dispatch(SYS_CLOSE, [3, 0, 0, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EBADF)
+    );
+}
+
+/// `getrusage` writes a 144-byte AArch64 `struct rusage` (all zero: no accounting, no children) for
+/// `RUSAGE_SELF` and `RUSAGE_CHILDREN`, `-EINVAL` for any other `who`, and `-EFAULT` for a bad pointer.
+#[test]
+fn getrusage_self_children_einval_and_efault() {
+    use super::syscalls::{EFAULT, EINVAL, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    const GETRUSAGE: u64 = 165;
+    const BUF: u64 = 0x2000;
+    const SIZE: u64 = 144;
+    const RUSAGE_SELF: u64 = 0;
+    const RUSAGE_CHILDREN: u64 = -1i64 as u64;
+
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(
+        BUF,
+        4096,
+        Permission {
+            read: true,
+            write: true,
+            execute: false,
+        },
+    );
+    let mut out = Capture::default();
+    let dirty = |mem: &mut Memory| mem.write_bytes(BUF, &[0xAA; 160]).unwrap();
+    let region = |mem: &Memory| {
+        let mut b = [0u8; 160];
+        mem.read_bytes(BUF, &mut b).unwrap();
+        b
+    };
+
+    // `who` is a C int: a 32-bit `mov w0, #-1` leaves x0 = 0x0000_0000_ffff_ffff, and the upper half of x0 is
+    // not part of the argument, so both encodings of each valid value are accepted
+    for who in [
+        RUSAGE_SELF,
+        RUSAGE_CHILDREN,
+        0x0000_0000_ffff_ffff,
+        0xdead_beef_0000_0000,
+        0xdead_beef_ffff_ffff,
+    ] {
+        dirty(&mut mem);
+        assert_eq!(
+            proc.dispatch(GETRUSAGE, [who, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(0),
+            "who {who}"
+        );
+        let b = region(&mem);
+        assert!(
+            b[..SIZE as usize].iter().all(|&x| x == 0),
+            "who {who}: struct not zeroed"
+        );
+        assert!(
+            b[SIZE as usize..].iter().all(|&x| x == 0xAA),
+            "who {who}: wrote past 144 bytes"
+        );
+    }
+
+    // RUSAGE_THREAD (1) and other values are unsupported; the buffer is left alone
+    for who in [
+        1u64,
+        2,
+        3,
+        100,
+        -2i64 as u64,
+        0x7fff_ffff_0000_0003,
+        0x0000_0001_0000_0000 | 1,
+        0x0000_0000_ffff_fffe,
+    ] {
+        dirty(&mut mem);
+        assert_eq!(
+            proc.dispatch(GETRUSAGE, [who, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(-EINVAL),
+            "who {who}"
+        );
+        assert!(region(&mem).iter().all(|&x| x == 0xAA), "who {who}: buffer touched");
+    }
+
+    // invalid pointers: null, unmapped, and a struct that straddles the end of the mapping
+    for ptr in [0, 0x9000_0000, BUF + 4096 - 8] {
+        for who in [RUSAGE_SELF, RUSAGE_CHILDREN] {
+            assert_eq!(
+                proc.dispatch(GETRUSAGE, [who, ptr, 0, 0, 0, 0], &mut mem, &mut out),
+                Outcome::Return(-EFAULT),
+                "who {who} ptr {ptr:#x}"
+            );
+        }
+    }
+    // a bad `who` wins over a bad pointer
+    assert_eq!(
+        proc.dispatch(GETRUSAGE, [7, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
     );
 }
 
