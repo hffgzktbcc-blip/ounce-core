@@ -1,7 +1,8 @@
 name: verify-f1-telemetry
 
-# F1 telemetry on a synthetic sample: the C pipeline natively and on ounce-core. The real-FastF1 job runs
-# only on manual dispatch, because it needs system calls that are not on main yet (see the README).
+# F1 telemetry on real race data (OpenF1, 2024 Bahrain Grand Prix; fetched, hashed and cached, never
+# committed): the C pipeline natively and on ounce-core, cross-checked with native FastF1. Running FastF1
+# itself under ounce-core is manual dispatch only, because it needs system calls not on main yet.
 
 on:
   pull_request:
@@ -32,15 +33,18 @@ jobs:
         run: cargo build --release --locked --features native-jit
       - name: shellcheck
         run: shellcheck scripts/verify/f1_telemetry.sh
-      - name: Verify the C telemetry pipeline
-        run: bash scripts/verify/f1_telemetry.sh
-      - name: Install FastF1 (manual runs)
-        if: github.event_name == 'workflow_dispatch'
+      - name: Cache the pinned OpenF1 responses
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: target/openf1-cache
+          key: openf1-${{ hashFiles('docs/verify/f1-lap-harness/telemetry/fetch_openf1.py') }}
+      - name: Install FastF1
         run: |
           python3 -m pip install --target "$RUNNER_TEMP/site" --only-binary=:all: \
             fastf1==3.6.1 numpy==2.5.5 pandas==2.3.3 scipy==1.18.1
-      - name: Verify real FastF1 under ounce-core (manual runs)
-        if: github.event_name == 'workflow_dispatch'
+      - name: Verify the telemetry pipeline
         run: |
-          ENGINES=tier4 FASTF1_ROOT=/ FASTF1_PYTHON="$(readlink -f /usr/bin/python3)" \
+          engines=none
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then engines="tier3 tier4"; fi
+          FASTF1_ENGINES="$engines" FASTF1_PYTHON="$(readlink -f /usr/bin/python3)" \
             FASTF1_SITE="$RUNNER_TEMP/site" bash scripts/verify/f1_telemetry.sh

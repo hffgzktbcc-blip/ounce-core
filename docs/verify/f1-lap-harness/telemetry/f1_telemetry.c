@@ -1,10 +1,9 @@
-/* f1_telemetry: FastF1-style telemetry processing in C over the SYNTHETIC sample in this directory.
+/* f1_telemetry: FastF1-style telemetry processing in C over real race telemetry (fetch_openf1.py).
  *
  * Reads car.csv, pos.csv and laps.csv. For every lap it prints lines that must equal, character for
- * character, the ones real FastF1 3.6.1 prints in fastf1_expected.txt: the lap slice, integrated
- * distance (FastF1's rule: ds = Speed / 3.6 * dt, first dt = first Time), relative and differential
- * distance, and the time at fixed distances (numpy.interp). Those lines start with "lap ", "  rel_"
- * and "  t_at_".
+ * character, the ones real FastF1 prints from f1_fastf1.py: the lap slice, integrated distance
+ * (FastF1's rule: ds = Speed / 3.6 * dt, first dt = first Time), relative and differential distance,
+ * and the time at fixed distances (numpy.interp). Those lines start with "lap ", "  rel_" and "  t_at_".
  *
  * The "  x-" lines are this program's own analysis, with no outside reference: gear shifts, throttle
  * and brake use, corner apex speeds, third-of-lap times, linear (not FastF1's quadratic) merge of
@@ -68,7 +67,7 @@ static void load(const char *dir)
 	fclose(f);
 	f = open_csv(dir, "pos.csv");
 	Pos p;
-	while (npos < MAX_ROWS && fscanf(f, " %3[^,],%ld,%lf,%lf,%lf,%*s", p.driver, &p.ms, &p.x, &p.y, &p.z) == 5)
+	while (npos < MAX_ROWS && fscanf(f, " %3[^,],%ld,%lf,%lf,%lf", p.driver, &p.ms, &p.x, &p.y, &p.z) == 5)
 		pos[npos++] = p;
 	fclose(f);
 	f = open_csv(dir, "laps.csv");
@@ -76,6 +75,10 @@ static void load(const char *dir)
 	while (nlaps < MAX_LAPS && fscanf(f, " %3[^,],%d,%ld,%ld", l.driver, &l.number, &l.start, &l.end) == 4)
 		laps[nlaps++] = l;
 	fclose(f);
+	if (ncar == MAX_ROWS || npos == MAX_ROWS || nlaps == MAX_LAPS) {
+		fprintf(stderr, "input does not fit the fixed buffers\n");
+		exit(2);
+	}
 }
 
 /* numpy.interp: clamp outside the range, linear inside. xs ascending. */
@@ -143,9 +146,9 @@ static void lap_report(int li)
 	printf("lap driver=%s n=%d samples=%d time_ms=%ld dist_m=%.6f vmax=%d vmin=%d\n", l->driver, l->number, n,
 	       l->end - l->start, dist, vmax, vmin);
 	printf("  rel_last=%.9f diff_sum=%.6f diff_max=%.6f\n", tr->d[n - 1] / dist, dsum, dmax);
-	printf("  t_at_500m");
+	printf("  t_at_700m");
 	for (int k = 0; k < 8; k++)
-		printf(" %.6f", interp((double)k * 500.0, tr->d, tr->t, n));
+		printf(" %.6f", interp((double)k * 700.0, tr->d, tr->t, n));
 	printf("\n");
 
 	int up = 0, down = 0, full = 0, zones = 0, apexes = 0, drs = 0;
@@ -191,7 +194,7 @@ static void lap_report(int li)
 	uint64_t h = 14695981039346656037ULL;
 	double path = 0.0, lx = 0.0, ly = 0.0;
 	for (int i = 0; i < n; i++) {
-		double x = interp((double)s[i]->ms, pt, px, m) / 10.0; /* sample units are 1/10 m */
+		double x = interp((double)s[i]->ms, pt, px, m) / 10.0; /* position units are 1/10 m */
 		double y = interp((double)s[i]->ms, pt, py, m) / 10.0;
 		if (i) {
 			double sq = (x - lx) * (x - lx) + (y - ly) * (y - ly);
@@ -219,8 +222,8 @@ int main(int argc, char **argv)
 			if (laps[i].number != laps[j].number || !strcmp(laps[i].driver, laps[j].driver))
 				continue;
 			printf("x-delta lap=%d %s-%s", laps[i].number, laps[j].driver, laps[i].driver);
-			for (int k = 1; k <= 12; k++) {
-				double d = 300.0 * k;
+			for (int k = 1; k <= 13; k++) {
+				double d = 400.0 * k;
 				printf(" %+.3f", interp(d, traces[j].d, traces[j].t, traces[j].n) -
 							 interp(d, traces[i].d, traces[i].t, traces[i].n));
 			}

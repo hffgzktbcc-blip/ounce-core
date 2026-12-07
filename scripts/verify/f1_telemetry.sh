@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# F1 telemetry verification under ounce-core, on the SYNTHETIC sample in
-# docs/verify/f1-lap-harness/telemetry/.
+# F1 telemetry verification under ounce-core, on REAL race telemetry: 2024 Bahrain Grand Prix, drivers
+# 1 and 4, laps 2 to 4, from OpenF1 (CC BY-NC-SA 4.0), fetched and pinned by sha256 by
+# docs/verify/f1-lap-harness/telemetry/fetch_openf1.py. No race data is stored in the repository, so no
+# expected output is stored either: every expectation is a native run in the same invocation.
 #
 # Part 1 (always): f1_telemetry.c, a FastF1-style pipeline in C, built static for aarch64-linux-musl
-# (-O2, Zig 0.17.1). Pass: the reference run equals the committed expected.txt; its lap, distance and
-# time-at-distance lines equal the ones in fastf1_expected.txt (written by real FastF1 3.6.1); and the
-# interpreter, Tier-3 and Tier-4 output is byte-identical to the reference.
+# (-O2, Zig 0.17.1). Pass: the interpreter, Tier-3 and Tier-4 output is byte-identical to the native run.
+# When FastF1 runs too (part 2), the C lap, distance and time-at-distance lines must also equal FastF1's.
 #
-# Part 2 (when FASTF1_ROOT is set): real CPython running the real FastF1 Telemetry class under
-# ounce-core. Pass: the native output equals fastf1_expected.txt and each engine's equals it too.
-# Needs a build of ounce-core that can import NumPy (see the sample's README).
+# Part 2 (when FASTF1_PYTHON is set): real CPython and the real FastF1 Telemetry class, natively and,
+# unless FASTF1_ENGINES=none, under ounce-core. Pass: each engine's output equals the native output.
+# The emulated run needs a build of ounce-core that can import NumPy (see the README).
 #
 # Usage:
 #   ZIG=/path/to/zig OUNCE_CORE=target/release/ounce-core bash scripts/verify/f1_telemetry.sh
@@ -19,12 +20,13 @@
 #   OUNCE_CORE      ounce-core binary, built with --features native-jit for Tier-4
 #   REF             command prefix that runs an AArch64 Linux ELF (e.g. "qemu-aarch64"); default: native
 #   ENGINES         engines for part 1 (default "interpreter tier3 tier4")
-#   FASTF1_ROOT     --root for part 2: "/" on an AArch64 Linux host, or an AArch64 root file system
-#   FASTF1_PYTHON   host path of the python3 ELF, inside FASTF1_ROOT
+#   OPENF1_CACHE    where the downloaded responses are kept (default target/openf1-cache)
+#   FASTF1_PYTHON   host path of an AArch64 python3 ELF, inside FASTF1_ROOT; turns part 2 on
+#   FASTF1_ROOT     --root for part 2: "/" (default) on an AArch64 Linux host, or an AArch64 root
 #   FASTF1_SITE     with FASTF1_ROOT=/: the `pip install --target` directory
 #   FASTF1_REF      command that runs python natively; the python path as the guest sees it and its
 #                   arguments are appended (default with FASTF1_ROOT=/: none, run it directly)
-#   FASTF1_ENGINES  engines for part 2 (default "tier3 tier4"; the interpreter takes much longer)
+#   FASTF1_ENGINES  engines for part 2 (default "tier3 tier4"; "none" for native FastF1 only)
 #   MAX_INSNS       instruction budget per ounce-core run (default 400000000000)
 #
 # Exit status: 0 all checks pass; 1 a check failed; 2 bad setup.
@@ -55,7 +57,7 @@ mkdir -p "$ROOT/target"
 WORK=$(mktemp -d "$ROOT/target/f1-telemetry.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/sample"
-cp "$H/car.csv" "$H/pos.csv" "$H/laps.csv" "$WORK/sample/"
+python3 -I "$H/fetch_openf1.py" "${OPENF1_CACHE:-$ROOT/target/openf1-cache}" "$WORK/sample"
 
 FAILS=0
 check() { # NAME EXPECTED ACTUAL
@@ -72,19 +74,16 @@ shared() { grep -E '^(lap |  rel_|  t_at_)' "$1"; }
 "$ZIG" cc -target aarch64-linux-musl -static -O2 -ffp-contract=off -fno-math-errno -Wall -Wextra -Werror \
   "$H/f1_telemetry.c" -o "$WORK/f1_telemetry"
 "${REF_CMD[@]}" "$WORK/f1_telemetry" "$WORK/sample" < /dev/null > "$WORK/ref.txt"
-check "c reference equals expected.txt" "$H/expected.txt" "$WORK/ref.txt"
-shared "$H/fastf1_expected.txt" > "$WORK/fastf1.shared"
+echo "c reference: $(grep -c '^lap ' "$WORK/ref.txt") laps"
 shared "$WORK/ref.txt" > "$WORK/ref.shared"
-check "c lap and distance lines equal real FastF1's ($(wc -l < "$WORK/fastf1.shared" | tr -d ' ') lines)" \
-  "$WORK/fastf1.shared" "$WORK/ref.shared"
 for cpu in "${ENGINES[@]}"; do
   "$OC" run-elf "$WORK/f1_telemetry" "--cpu=$cpu" "--max-insns=$MAX_INSNS" --root="$WORK/sample" -- / \
     > "$WORK/$cpu.txt" 2> "$WORK/$cpu.err" || { echo "FAIL c $cpu exit $?"; tail -n 5 "$WORK/$cpu.err"; FAILS=$((FAILS + 1)); continue; }
   check "c $cpu equals reference" "$WORK/ref.txt" "$WORK/$cpu.txt"
 done
 
-if [ -n "${FASTF1_ROOT:-}" ]; then
-  : "${FASTF1_PYTHON:?set FASTF1_PYTHON to the python3 ELF inside FASTF1_ROOT}"
+if [ -n "${FASTF1_PYTHON:-}" ]; then
+  FASTF1_ROOT=${FASTF1_ROOT:-/}
   if [ "$FASTF1_ROOT" = / ]; then
     : "${FASTF1_SITE:?with FASTF1_ROOT=/ set FASTF1_SITE}"
     dir=$WORK/sample
@@ -100,12 +99,15 @@ if [ -n "${FASTF1_ROOT:-}" ]; then
   cp "$H/f1_fastf1.py" "$dir/"
   read -r -a PYREF <<< "${FASTF1_REF:-env}"
   "${PYREF[@]}" "$guest_python" "${args[@]}" < /dev/null > "$WORK/py-ref.txt"
-  check "FastF1 native equals fastf1_expected.txt" "$H/fastf1_expected.txt" "$WORK/py-ref.txt"
-  for cpu in "${FASTF1_ENGINES[@]}"; do
+  shared "$WORK/py-ref.txt" > "$WORK/fastf1.shared"
+  check "c lap and distance lines equal real FastF1's ($(wc -l < "$WORK/fastf1.shared" | tr -d ' ') lines)" \
+    "$WORK/fastf1.shared" "$WORK/ref.shared"
+  [ "${FASTF1_ENGINES[0]}" != none ] || FASTF1_ENGINES=()
+  for cpu in ${FASTF1_ENGINES[@]+"${FASTF1_ENGINES[@]}"}; do
     "$OC" run-elf "$FASTF1_PYTHON" "--cpu=$cpu" "--max-insns=$MAX_INSNS" --root="$FASTF1_ROOT" -- "${args[@]}" \
       > "$WORK/py-$cpu.txt" 2> "$WORK/py-$cpu.err" || { echo "FAIL FastF1 $cpu exit $?"; tail -n 5 "$WORK/py-$cpu.err"; FAILS=$((FAILS + 1)); continue; }
     tail -n 1 "$WORK/py-$cpu.err"
-    check "FastF1 $cpu equals fastf1_expected.txt" "$H/fastf1_expected.txt" "$WORK/py-$cpu.txt"
+    check "FastF1 $cpu equals native FastF1" "$WORK/py-ref.txt" "$WORK/py-$cpu.txt"
   done
 fi
 
