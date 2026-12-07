@@ -3406,6 +3406,82 @@ fn host_root_fstat_matches_newfstatat_dev_ino_and_nlink() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn copy_file_range_copies_between_files_and_validates_args() {
+    use super::syscalls::{EINVAL, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    mem.write_bytes(0x1000, b"/tmp/src.bin\0").unwrap();
+    mem.write_bytes(0x1100, b"/tmp/dst.bin\0").unwrap();
+    let Outcome::Return(src_fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open src");
+    };
+    let Outcome::Return(dst_fd) = proc.dispatch(56, [at_fdcwd, 0x1100, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open dst");
+    };
+    mem.write_bytes(0x2000, b"0123456789abcdef").unwrap();
+    assert_eq!(
+        proc.dispatch(64, [src_fd as u64, 0x2000, 16, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(16)
+    );
+    // Reset src offset to 0 and copy 10 bytes using implicit offsets.
+    assert_eq!(
+        proc.dispatch(62, [src_fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(285, [src_fd as u64, 0, dst_fd as u64, 0, 10, 0], &mut mem, &mut out),
+        Outcome::Return(10)
+    );
+    // Copy remaining 6 bytes via explicit off_in=10, off_out=10.
+    mem.write_u64(0x2100, 10).unwrap();
+    mem.write_u64(0x2108, 10).unwrap();
+    assert_eq!(
+        proc.dispatch(
+            285,
+            [src_fd as u64, 0x2100, dst_fd as u64, 0x2108, 100, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(6)
+    );
+    assert_eq!(mem.read_u64(0x2100).unwrap(), 16);
+    assert_eq!(mem.read_u64(0x2108).unwrap(), 16);
+    // Non-zero flags -> EINVAL; overlapping same-inode copy -> EINVAL.
+    assert_eq!(
+        proc.dispatch(285, [src_fd as u64, 0, dst_fd as u64, 0, 4, 1], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    mem.write_u64(0x2100, 0).unwrap();
+    mem.write_u64(0x2108, 2).unwrap();
+    assert_eq!(
+        proc.dispatch(
+            285,
+            [src_fd as u64, 0x2100, src_fd as u64, 0x2108, 4, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(-EINVAL)
+    );
+    // Verify copied bytes in dst_fd.
+    assert_eq!(
+        proc.dispatch(62, [dst_fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(63, [dst_fd as u64, 0x2200, 16, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(16)
+    );
+    let mut got = [0u8; 16];
+    mem.read_bytes(0x2200, &mut got).unwrap();
+    assert_eq!(&got, b"0123456789abcdef");
+}
+
 const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
 
 /// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one

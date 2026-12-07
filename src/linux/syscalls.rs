@@ -63,6 +63,7 @@ pub const SYS_WRITEV: u64 = 66;
 pub const TEST_PANIC_SYSCALL: u64 = 0x7ff;
 pub const SYS_PREAD64: u64 = 67;
 pub const SYS_PWRITE64: u64 = 68;
+pub const SYS_COPY_FILE_RANGE: u64 = 285;
 pub const SYS_PPOLL: u64 = 73;
 pub const SYS_READLINKAT: u64 = 78;
 pub const SYS_NEWFSTATAT: u64 = 79;
@@ -1072,6 +1073,7 @@ impl Process {
             SYS_READV => self.sys_readv(a[0], a[1], a[2], mmu),
             SYS_PREAD64 => self.sys_pread64(a[0], a[1], a[2], a[3], mmu),
             SYS_PWRITE64 => self.sys_pwrite64(a[0], a[1], a[2], a[3], mmu),
+            SYS_COPY_FILE_RANGE => self.sys_copy_file_range(a, mmu),
             SYS_PPOLL => self.sys_ppoll(a, mmu),
             SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
@@ -1768,6 +1770,125 @@ impl Process {
                 }
             }
         }
+    }
+
+    fn sys_copy_file_range(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
+        let (fd_in, off_in_ptr, fd_out, off_out_ptr, len, flags) = (a[0], a[1], a[2], a[3], a[4], a[5]);
+        if flags != 0 {
+            return -EINVAL;
+        }
+        let (Ok(in_fd32), Ok(out_fd32)) = (u32::try_from(fd_in), u32::try_from(fd_out)) else {
+            return -EBADF;
+        };
+        let (Some(in_file), Some(out_file)) = (
+            desc(&self.files, &self.descs, in_fd32).cloned(),
+            desc(&self.files, &self.descs, out_fd32).cloned(),
+        ) else {
+            return -EBADF;
+        };
+        if in_file.flags & O_ACCMODE == O_WRONLY || out_file.flags & O_ACCMODE == O_RDONLY {
+            return -EBADF;
+        }
+        if out_file.flags & O_APPEND != 0 {
+            return -EBADF;
+        }
+        let in_ino = match in_file.kind {
+            FileKind::Inode(ino) => match self.inodes.get(&ino).map(|i| &i.kind) {
+                Some(InodeKind::Regular(_) | InodeKind::HostFile(_)) => ino,
+                Some(InodeKind::Directory | InodeKind::HostDir(_)) => return -EISDIR,
+                Some(_) => return -EINVAL,
+                None => return -EBADF,
+            },
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr => return -EINVAL,
+        };
+        let out_ino = match out_file.kind {
+            FileKind::Inode(ino) => match self.inodes.get(&ino).map(|i| &i.kind) {
+                Some(InodeKind::Regular(_)) => ino,
+                Some(InodeKind::Directory | InodeKind::HostDir(_)) => return -EISDIR,
+                Some(InodeKind::HostFile(_)) => return -EBADF,
+                Some(_) => return -EINVAL,
+                None => return -EBADF,
+            },
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr => return -EINVAL,
+        };
+        let in_off = if off_in_ptr != 0 {
+            let Ok(v) = mmu.read_u64(off_in_ptr) else {
+                return -EFAULT;
+            };
+            if (v as i64) < 0 {
+                return -EINVAL;
+            }
+            v
+        } else {
+            in_file.offset
+        };
+        let out_off = if off_out_ptr != 0 {
+            let Ok(v) = mmu.read_u64(off_out_ptr) else {
+                return -EFAULT;
+            };
+            if (v as i64) < 0 {
+                return -EINVAL;
+            }
+            v
+        } else {
+            out_file.offset
+        };
+        if len == 0 {
+            return 0;
+        }
+        let src_len = match &self.inodes[&in_ino].kind {
+            InodeKind::Regular(d) | InodeKind::HostFile(d) => d.len() as u64,
+            _ => unreachable!(),
+        };
+        if in_off >= src_len {
+            return 0;
+        }
+        let avail = src_len - in_off;
+        let n = len.min(avail).min(MAX_IO_CALL);
+        if in_ino == out_ino && in_off < out_off.saturating_add(n) && out_off < in_off.saturating_add(n) {
+            return -EINVAL;
+        }
+        let Some(new_end) = out_off.checked_add(n) else {
+            return -EFBIG;
+        };
+        if new_end as usize > MAX_FILE_BYTES {
+            return -EFBIG;
+        }
+        let total_scratch = self.total_scratch_bytes();
+        let cur_out_len = match &self.inodes[&out_ino].kind {
+            InodeKind::Regular(d) => d.len(),
+            _ => unreachable!(),
+        };
+        let growth = (new_end as usize).saturating_sub(cur_out_len);
+        if total_scratch + growth > MAX_TOTAL_SCRATCH_BYTES {
+            return -ENOSPC;
+        }
+        let copied = match &self.inodes[&in_ino].kind {
+            InodeKind::Regular(d) | InodeKind::HostFile(d) => d[in_off as usize..(in_off + n) as usize].to_vec(),
+            _ => unreachable!(),
+        };
+        if off_in_ptr != 0 && mmu.write_u64(off_in_ptr, in_off + n).is_err() {
+            return -EFAULT;
+        }
+        if off_out_ptr != 0 && mmu.write_u64(off_out_ptr, out_off + n).is_err() {
+            if off_in_ptr != 0 {
+                let _ = mmu.write_u64(off_in_ptr, in_off);
+            }
+            return -EFAULT;
+        }
+        if let InodeKind::Regular(dst) = &mut self.inodes.get_mut(&out_ino).unwrap().kind {
+            if (new_end as usize) > dst.len() {
+                dst.resize(new_end as usize, 0);
+            }
+            dst[out_off as usize..new_end as usize].copy_from_slice(&copied);
+        }
+        if off_in_ptr == 0 {
+            desc_mut(&self.files, &mut self.descs, in_fd32).unwrap().offset = in_off + n;
+        }
+        if off_out_ptr == 0 {
+            desc_mut(&self.files, &mut self.descs, out_fd32).unwrap().offset = out_off + n;
+        }
+        n as i64
     }
 
     fn sys_fadvise64(&self, fd: u64, _offset: u64, len: u64, advice: u64) -> i64 {
