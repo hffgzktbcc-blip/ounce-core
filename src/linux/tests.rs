@@ -3723,6 +3723,25 @@ fn mkdirat_creates_scratch_dirs_and_rejects_rofs_or_invalid_parents() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn numa_mempolicy_syscalls_return_enosys_and_are_named() {
+    use super::syscalls::{ENOSYS, Outcome, Process, syscall_name};
+    use crate::mmu::Memory;
+    assert_eq!(syscall_name(235), Some("mbind"));
+    assert_eq!(syscall_name(236), Some("get_mempolicy"));
+    assert_eq!(syscall_name(237), Some("set_mempolicy"));
+    assert_eq!(syscall_name(450), Some("set_mempolicy_home_node"));
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    for nr in [235, 236, 237, 450] {
+        assert_eq!(
+            proc.dispatch(nr, [0x4000_0000, 0x200_0000, 1, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(-ENOSYS)
+        );
+    }
+}
+
 const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
 
 /// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one
