@@ -75,7 +75,7 @@ sha256() {
 }
 
 for t in git curl make tar; do command -v "$t" > /dev/null 2>&1 || die "$t is required"; done
-[ -n "$ZIG" ] && [ -x "$ZIG" ] || die "set ZIG to a Zig 0.17.1 binary"
+if [ -z "$ZIG" ] || [ ! -x "$ZIG" ]; then die "set ZIG to a Zig 0.17.1 binary"; fi
 "$ZIG" version | grep -qx '0.17.1' || die "ZIG must be Zig 0.17.1"
 [ -x "$OC" ] || die "ounce-core not found at $OC (cargo build --release --features native-jit)"
 OC=$(cd "$(dirname "$OC")" && pwd)/$(basename "$OC")
@@ -250,7 +250,7 @@ for cpu in "${ENGINES[@]}"; do
     read -r -a argv <<< "$args"
     rc=0
     (cd "$d" && "$OC" run-elf "$WORK/bin/$tool" "--cpu=$cpu" "--max-insns=$MAX_INSNS" --root=. -- "${argv[@]}" < /dev/null > "$out" 2> "$name.stderr") || rc=$?
-    [ "$name" != bwa-index ] || split_index "$d" || rc=split
+    [ "$name" != bwa-index ] || split_index "$d" || rc="split"
     RUNS=$((RUNS + 1))
     want=$(sha256 "$WORK/run-reference/$out")
     got=$(sha256 "$d/$out")
@@ -262,6 +262,7 @@ for cpu in "${ENGINES[@]}"; do
       detail=$(grep -h -m 1 -E 'DIAGNOSIS|unimplemented|rror' "$d/$name.stderr" | tr '|' ' ' || true)
       echo "FAIL $cpu $name exit=$rc $detail"
     fi
+    # shellcheck disable=SC2016 # the backquotes are Markdown, not a command
     printf '| %s | %s | %s | %s | %s | `%s` | %s |\n' "$name" "$cpu" "$status" "$rc" "$(wc -c < "$d/$out" | tr -d ' ')" "${got:0:16}" "$detail" >> "$ROWS"
   done <<< "$STEPS"
 done
