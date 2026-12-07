@@ -3344,6 +3344,24 @@ fn set_robust_list_and_rseq_return_and_the_guest_continues() {
     );
 }
 
+#[test]
+fn landlock_syscalls_return_enosys_and_are_named() {
+    use super::syscalls::{ENOSYS, Outcome, Process, syscall_name};
+    use crate::mmu::Memory;
+    assert_eq!(syscall_name(444), Some("landlock_create_ruleset"));
+    assert_eq!(syscall_name(445), Some("landlock_add_rule"));
+    assert_eq!(syscall_name(446), Some("landlock_restrict_self"));
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    for nr in [444, 445, 446] {
+        assert_eq!(
+            proc.dispatch(nr, [0, 0, 1, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(-ENOSYS)
+        );
+    }
+}
+
 const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
 
 /// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one

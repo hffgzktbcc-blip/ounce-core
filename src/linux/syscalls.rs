@@ -1004,6 +1004,10 @@ impl Process {
             // rseq: answered ENOSYS, as by a kernel built without CONFIG_RSEQ. glibc and musl then run without
             // restartable sequences; no registration is kept and no cpu_id is ever written.
             293 => -ENOSYS,
+            // landlock_create_ruleset / landlock_add_rule / landlock_restrict_self: answered ENOSYS,
+            // as by a kernel built without CONFIG_SECURITY_LANDLOCK. Programs such as xz then run
+            // without Landlock sandboxing.
+            444..=446 => -ENOSYS,
             SYS_RT_SIGACTION => {
                 if a[0] == 0 || a[0] > 64 || matches!(a[0], 9 | 19) || a[3] != 8 {
                     -EINVAL
@@ -3121,6 +3125,9 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         437 => "openat2",
         439 => "faccessat2",
         440 => "process_madvise",
+        444 => "landlock_create_ruleset",
+        445 => "landlock_add_rule",
+        446 => "landlock_restrict_self",
         447 => "memfd_secret",
         449 => "futex_waitv",
         454 => "futex_wake",

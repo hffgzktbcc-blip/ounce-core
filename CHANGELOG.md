@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Linux syscalls: `landlock_create_ruleset` (444), `landlock_add_rule` (445), and `landlock_restrict_self` (446) now return `ENOSYS` (as on a kernel built without `CONFIG_SECURITY_LANDLOCK`) instead of stopping as unimplemented, allowing programs such as `xz` to run without Landlock sandboxing.
 - Fixed: `*at` system calls read `dfd` as a C `int`. `faccessat(AT_FDCWD, ...)` with the value zero-extended in `x0` (`0xffffff9c`, as musl passes it) returned `EBADF`; htslib then tried to rebuild an existing `.fai` and CRAM output failed.
 - Verification: added `scripts/verify/genomics_tools.sh` and the `verify-genomics-tools` workflow: a samtools/htslib 1.22.1, bcftools 1.22, BWA 0.7.19 and seqtk 1.5 pipeline on real SARS-CoV-2 read pairs, 33 steps per engine, stdout compared byte for byte with native AArch64 ([limits](docs/verify/genomics-tools/README.md)).
 - Verification: added `scripts/verify/f1_telemetry.sh` and the `verify-f1-telemetry` workflow: FastF1-style processing in C of real race telemetry (2024 Bahrain Grand Prix race, drivers 1 and 4, laps 2, 4 and 6; a third-party FastF1 export, hash-pinned, not stored here), checked against native AArch64 and real FastF1 ([limits](docs/verify/f1-lap-harness/telemetry/README.md)). Running FastF1 itself on the emulator still needs the open Python system-call changes.
