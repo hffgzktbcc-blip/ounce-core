@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- CI: added `real-workloads-arm.yml` (`scripts/verify/real_workloads_arm.sh`) on `ubuntu-24.04-arm` running GNU coreutils, `gzip`/`xz`, C++ `-O2` (STL/exceptions/threads), SQLite (100k rows + `EXCLUSIVE` WAL), Python 3 stdlib + NumPy (`matmul`/`solve`/`rfft`), and OpenBLAS `cblas_dgemm` natively and under `ounce-core --root=/ --cpu=tier4` and diffing stdout and exit codes.
 - Linux syscalls: `fcntl` `F_GETLK` (5) and `F_OFD_GETLK` (36) now validate `struct flock` and write `F_UNLCK` to `l_type` instead of leaving the caller's lock type untouched, fixing false lock-conflict errors (`SQLITE_PROTOCOL`) in SQLite lock probes.
 - Linux syscalls: implemented `symlinkat` (36) and scratch symlink resolution across `openat`, `newfstatat`/`statx`, `readlinkat`, `getdents64`, `faccessat`, `chdir`, `utimensat`, `fchmodat`, `unlinkat`, `renameat`/`renameat2`, and `linkat` (supporting relative targets, links into `--root`, `O_NOFOLLOW`/`AT_SYMLINK_NOFOLLOW`, and `ELOOP` loop detection); fixes GNU `ln -s` and Python `os.symlink()`/`os.readlink()`.
 - Linux syscalls: implemented `linkat` (37) for hard links in the scratch area (including `AT_SYMLINK_FOLLOW`, `AT_EMPTY_PATH`, reference-counted `nlink` on `unlinkat`, `EPERM` on directories, `EXDEV` across filesystems, and `EROFS` on `--root`); fixes GNU `ln` and Python `os.link()`.
