@@ -784,17 +784,31 @@ impl Process {
             if flags & O_DIRECTORY != 0 {
                 return -ENOTDIR;
             }
+            if !meta.is_file() {
+                return -ENODEV;
+            }
             if writes {
                 return -EROFS;
             }
             if meta.len() > MAX_HOST_FILE {
                 return -EFBIG;
             }
-            if self.host_file_bytes().saturating_add(meta.len()) > self.host_files_limit {
+            let remaining = self.host_files_limit.saturating_sub(self.host_file_bytes());
+            if meta.len() > remaining {
                 return -ENOMEM;
             }
-            let Ok(data) = std::fs::read(&real) else { return -EACCES };
-            if self.host_file_bytes().saturating_add(data.len() as u64) > self.host_files_limit {
+            let cap = MAX_HOST_FILE.min(remaining);
+            let Ok(file) = std::fs::File::open(&real) else {
+                return -EACCES;
+            };
+            let mut data = Vec::new();
+            if std::io::Read::read_to_end(&mut std::io::Read::take(file, cap.saturating_add(1)), &mut data).is_err() {
+                return -EACCES;
+            }
+            if data.len() as u64 > MAX_HOST_FILE {
+                return -EFBIG;
+            }
+            if data.len() as u64 > remaining {
                 return -ENOMEM; // the file grew between the size check and the read
             }
             (InodeKind::HostFile(data), 0o100444)
@@ -4213,13 +4227,29 @@ fn lookup_in_root(root: &std::path::Path, norm: &str, follow_last: bool) -> Resu
 pub fn read_under_root(root: &std::path::Path, path: &str) -> std::io::Result<Vec<u8>> {
     let not_found = || std::io::Error::new(std::io::ErrorKind::NotFound, format!("{path} is not under the root"));
     let real = lookup_in_root(&root.canonicalize()?, &normalize_path(path), true).map_err(|_| not_found())?;
-    if std::fs::metadata(&real)?.len() > MAX_HOST_FILE {
+    let meta = std::fs::metadata(&real)?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{path} is not a regular file"),
+        ));
+    }
+    if meta.len() > MAX_HOST_FILE {
         return Err(std::io::Error::other(format!(
             "{path} is larger than {} MiB",
             MAX_HOST_FILE >> 20
         )));
     }
-    std::fs::read(real)
+    let file = std::fs::File::open(&real)?;
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_HOST_FILE + 1), &mut data)?;
+    if data.len() as u64 > MAX_HOST_FILE {
+        return Err(std::io::Error::other(format!(
+            "{path} is larger than {} MiB",
+            MAX_HOST_FILE >> 20
+        )));
+    }
+    Ok(data)
 }
 
 fn normalize_path(raw: &str) -> String {

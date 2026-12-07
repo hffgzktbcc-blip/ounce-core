@@ -4268,6 +4268,29 @@ fn fcntl_getlk_reports_f_unlck_and_validates_flock() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn open_host_refuses_character_devices_like_dev_urandom_without_oom() {
+    use super::syscalls::{ENODEV, Outcome, Process, read_under_root};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(std::path::Path::new("/")).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    for dev in ["/dev/urandom\0", "/dev/zero\0"] {
+        mem.write_bytes(0x1000, dev.as_bytes()).unwrap();
+        assert_eq!(
+            proc.dispatch(56, [at_fdcwd, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(-ENODEV),
+            "opening {dev} under --root=/ must return -ENODEV instead of reading unbounded bytes"
+        );
+    }
+    assert!(read_under_root(std::path::Path::new("/"), "/dev/zero").is_err());
+}
+
 const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
 
 /// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one
