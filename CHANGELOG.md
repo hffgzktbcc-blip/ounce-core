@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: `mbind` returns `ENOSYS`, as a kernel without NUMA does. OpenBLAS calls it for its work buffer, so `import numpy` stopped on syscall 235.
 - Added: `membarrier`. musl calls it from `dlopen`, so `import numpy` under a dynamically linked CPython stopped on syscall 283. Guest threads never run at the same time, so the accepted barriers have nothing to do.
 - Added: `mkdirat`. Under `--root` it reports the errors of a read-only mount, so a dynamically linked CPython that tries to create `__pycache__` carries on instead of stopping on syscall 34. It creates nothing; a new directory in `/tmp` or `/var/tmp` still stops the run as unimplemented.
 - Changed: the decoder rejects more words that it used to accept ([#887](https://github.com/hffgzktbcc-blip/ounce-core/pull/887)). These now raise `SIGILL`: some unallocated integer load/store and prefetch encodings, `LDNPSW`/`STNPSW`, barrier-space words with `Rt` other than 31, and `SYS` cache operations with `op1` = 0 (`0xD5087xxx`, privileged at EL0), some of which ran as `NOP` or as a memory access before. `BRKAS`/`BRKBS` with the merging bit set now stop as unimplemented instead of executing.

@@ -4185,3 +4185,16 @@ fn membarrier_follows_the_registration_rules() {
         );
     }
 }
+
+/// `mbind` answers as a kernel built without NUMA does, so OpenBLAS keeps going with its work buffer.
+#[test]
+fn mbind_reports_a_kernel_without_numa() {
+    use super::syscalls::{ENOSYS, Outcome, Process};
+    use crate::mmu::Memory;
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    assert_eq!(
+        Process::new(0x1000).dispatch(235, [0x40000, 0x200_0000, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOSYS)
+    );
+}

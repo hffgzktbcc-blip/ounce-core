@@ -107,6 +107,7 @@ pub const SYS_GETPGID: u64 = 155;
 pub const SYS_UNAME: u64 = 160;
 pub const SYS_UMASK: u64 = 166;
 pub const SYS_MEMBARRIER: u64 = 283;
+pub const SYS_MBIND: u64 = 235;
 pub const SYS_GETCPU: u64 = 168;
 pub const SYS_GETRUSAGE: u64 = 165;
 pub const SYS_GETTIMEOFDAY: u64 = 169;
@@ -1007,6 +1008,9 @@ impl Process {
             // rseq: answered ENOSYS, as by a kernel built without CONFIG_RSEQ. glibc and musl then run without
             // restartable sequences; no registration is kept and no cpu_id is ever written.
             293 => -ENOSYS,
+            // mbind: answered as by a kernel built without NUMA. There is one node, and OpenBLAS, which asks for a
+            // placement for its work buffer, carries on after the error.
+            SYS_MBIND => -ENOSYS,
             SYS_RT_SIGACTION => {
                 if a[0] == 0 || a[0] > 64 || matches!(a[0], 9 | 19) || a[3] != 8 {
                     -EINVAL
@@ -3171,6 +3175,7 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         232 => "mincore",
         233 => "madvise",
         242 => "accept4",
+        235 => "mbind",
         260 => "wait4",
         261 => "prlimit64",
         276 => "renameat2",
