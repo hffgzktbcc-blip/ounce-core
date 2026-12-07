@@ -32,6 +32,7 @@ pub const EPIPE: i64 = 32;
 pub const ENAMETOOLONG: i64 = 36;
 pub const ELOOP: i64 = 40;
 pub const ENOSYS: i64 = 38;
+pub const ENOTEMPTY: i64 = 39;
 pub const EOVERFLOW: i64 = 75;
 pub const ENODATA: i64 = 61;
 pub const EOPNOTSUPP: i64 = 95;
@@ -40,6 +41,7 @@ pub const SYS_DUP: u64 = 23;
 pub const SYS_DUP3: u64 = 24;
 pub const SYS_FCNTL: u64 = 25;
 pub const SYS_IOCTL: u64 = 29;
+pub const SYS_MKDIRAT: u64 = 34;
 pub const SYS_UNLINKAT: u64 = 35;
 pub const SYS_MADVISE: u64 = 233;
 pub const SYS_STATFS: u64 = 43;
@@ -627,11 +629,49 @@ impl Process {
             .sum()
     }
 
-    fn regular_file_count(&self) -> usize {
+    fn scratch_inode_count(&self) -> usize {
         self.inodes
-            .values()
-            .filter(|i| matches!(i.kind, InodeKind::Regular(_) | InodeKind::Pipe(_)))
+            .iter()
+            .filter(|&(&ino, i)| {
+                ino >= 4
+                    && matches!(
+                        i.kind,
+                        InodeKind::Regular(_) | InodeKind::Pipe(_) | InodeKind::Directory
+                    )
+            })
             .count()
+    }
+
+    fn check_scratch_parent(&self, norm: &str) -> Result<(), i64> {
+        let parent = norm
+            .rsplit_once('/')
+            .map(|(p, _)| if p.is_empty() { "/" } else { p })
+            .unwrap_or("/");
+        if parent == "/tmp" || parent == "/var/tmp" {
+            return Ok(());
+        }
+        match self.dentries.get(parent).and_then(|ino| self.inodes.get(ino)) {
+            Some(inode) if matches!(inode.kind, InodeKind::Directory) => Ok(()),
+            Some(_) => Err(-ENOTDIR),
+            None => {
+                let mut cur = parent;
+                while cur != "/tmp" && cur != "/var/tmp" {
+                    if let Some(inode) = self.dentries.get(cur).and_then(|ino| self.inodes.get(ino))
+                        && !matches!(inode.kind, InodeKind::Directory)
+                    {
+                        return Err(-ENOTDIR);
+                    }
+                    let Some((up, _)) = cur.rsplit_once('/') else {
+                        break;
+                    };
+                    if up.is_empty() {
+                        break;
+                    }
+                    cur = up;
+                }
+                Err(-ENOENT)
+            }
+        }
     }
 
     fn pipe_has_writers(&self, ino: u64) -> bool {
@@ -807,16 +847,21 @@ impl Process {
         };
         let entries: std::borrow::Cow<[(String, u8)]> = match self.inodes.get(&ino).map(|i| &i.kind) {
             Some(InodeKind::HostDir(e)) => e.into(),
-            // `/tmp` or `/var/tmp`: `.`, `..`, then the scratch files directly in it, sorted
+            // `/tmp`, `/var/tmp`, or a scratch subdirectory: `.`, `..`, then direct children, sorted
             Some(InodeKind::Directory) => {
                 let prefix = format!("{}/", file.dir.as_deref().unwrap_or("/tmp"));
-                let files = self
-                    .dentries
-                    .keys()
-                    .filter_map(|path| path.strip_prefix(&prefix))
-                    .filter(|n| !n.contains('/'));
                 let mut listing = vec![(".".to_string(), 4u8), ("..".to_string(), 4u8)];
-                listing.extend(files.map(|n| (n.to_string(), 8u8)));
+                for (path, &child_ino) in &self.dentries {
+                    if let Some(name) = path.strip_prefix(&prefix)
+                        && !name.contains('/')
+                    {
+                        let d_type = match self.inodes.get(&child_ino).map(|i| &i.kind) {
+                            Some(InodeKind::Directory) => 4u8,
+                            _ => 8u8,
+                        };
+                        listing.push((name.to_string(), d_type));
+                    }
+                }
                 listing.into()
             }
             _ => return Outcome::Return(-ENOTDIR),
@@ -899,8 +944,10 @@ impl Process {
         let is_dir = if is_allowed_path(&norm) {
             if norm == "/tmp" || norm == "/var/tmp" {
                 true
-            } else if norm == "/dev/null" || norm == "/proc/self/auxv" || self.dentries.contains_key(&norm) {
+            } else if norm == "/dev/null" || norm == "/proc/self/auxv" {
                 false
+            } else if let Some(&ino) = self.dentries.get(&norm) {
+                matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory))
             } else {
                 return -ENOENT;
             }
@@ -1066,6 +1113,7 @@ impl Process {
                 Err(e) => e,
             },
             7 | 10 | 13 | 16 => self.fd_fs(a[0]).map_or(-EBADF, |fs| xattr_result(nr, fs)),
+            SYS_MKDIRAT => self.sys_mkdirat(a[0] as i64, a[1], a[2] as u32, mmu),
             SYS_UNLINKAT => self.sys_unlinkat(a[0] as i64, a[1], a[2] as i32, mmu),
             SYS_FTRUNCATE => self.sys_ftruncate(a[0], a[1]),
             SYS_OPENAT => self.sys_openat(a, mmu),
@@ -1303,10 +1351,15 @@ impl Process {
             };
         }
         if let Some(&ino) = self.dentries.get(&norm) {
+            let is_dir = matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory));
             if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
                 return -EEXIST;
             }
-            if wants_dir {
+            if is_dir {
+                if flags & O_ACCMODE != O_RDONLY || flags & (O_TRUNC | O_CREAT) != 0 {
+                    return -EISDIR;
+                }
+            } else if wants_dir {
                 return -ENOTDIR;
             }
             if let Some(inode) = self.inodes.get_mut(&ino)
@@ -1322,7 +1375,7 @@ impl Process {
                     kind: FileKind::Inode(ino),
                     offset: 0,
                     flags,
-                    dir: None,
+                    dir: is_dir.then_some(norm),
                 },
                 cloexec,
                 0,
@@ -1334,7 +1387,10 @@ impl Process {
             if flags & O_CREAT == 0 {
                 return -ENOENT;
             }
-            if self.regular_file_count() >= MAX_SCRATCH_FILES {
+            if let Err(e) = self.check_scratch_parent(&norm) {
+                return e;
+            }
+            if self.scratch_inode_count() >= MAX_SCRATCH_FILES {
                 return -ENOSPC;
             }
             let ino = self.next_ino;
@@ -1370,7 +1426,7 @@ impl Process {
         if flags & !u64::from(O_CLOEXEC | O_NONBLOCK) != 0 {
             return -EINVAL;
         }
-        if self.regular_file_count() >= MAX_SCRATCH_FILES {
+        if self.scratch_inode_count() >= MAX_SCRATCH_FILES {
             return -ENOSPC;
         }
         if self.files.len() + 2 > MAX_OPEN_FDS {
@@ -1432,7 +1488,73 @@ impl Process {
         0
     }
 
-    fn sys_unlinkat(&mut self, dirfd: i64, path_ptr: u64, _flags: i32, mmu: &Memory) -> i64 {
+    fn sys_mkdirat(&mut self, dirfd: i64, path_ptr: u64, mode: u32, mmu: &Memory) -> i64 {
+        let path_str = match read_path(path_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if !is_allowed_path(&norm) {
+            if self.host_root.is_some() {
+                if self.host_lookup(&norm, false).is_ok() {
+                    return -EEXIST;
+                }
+                let parent = norm
+                    .rsplit_once('/')
+                    .map(|(p, _)| if p.is_empty() { "/" } else { p })
+                    .unwrap_or("/");
+                return match self.host_lookup(parent, true) {
+                    Ok(real) => {
+                        if real.is_dir() {
+                            -EROFS
+                        } else {
+                            -ENOTDIR
+                        }
+                    }
+                    Err(e) => e,
+                };
+            }
+            return if norm == "/" || norm == "/var" {
+                -EEXIST
+            } else {
+                -ENOENT
+            };
+        }
+        if norm == "/dev/null"
+            || norm == "/proc/self/auxv"
+            || norm == "/tmp"
+            || norm == "/var/tmp"
+            || self.dentries.contains_key(&norm)
+        {
+            return -EEXIST;
+        }
+        if let Err(e) = self.check_scratch_parent(&norm) {
+            return e;
+        }
+        if self.scratch_inode_count() >= MAX_SCRATCH_FILES {
+            return -ENOSPC;
+        }
+        let ino = self.next_ino;
+        self.next_ino += 1;
+        self.inodes.insert(
+            ino,
+            Inode {
+                kind: InodeKind::Directory,
+                ino,
+                mode: 0o40000 | (mode & 0o777 & !self.umask),
+                nlink: 2,
+            },
+        );
+        self.dentries.insert(norm, ino);
+        0
+    }
+
+    fn sys_unlinkat(&mut self, dirfd: i64, path_ptr: u64, flags: i32, mmu: &Memory) -> i64 {
+        const AT_REMOVEDIR: i32 = 0x200;
         let path_str = match read_path(path_ptr, mmu) {
             Ok(p) => p,
             Err(e) => return e,
@@ -1442,20 +1564,36 @@ impl Process {
             Err(e) => return e,
         };
         if !is_allowed_path(&norm) {
-            return -ENOENT;
+            return if self.host_path(&norm).is_some() {
+                -EROFS
+            } else {
+                -ENOENT
+            };
         }
         if norm == "/dev/null" || norm == "/proc/self/auxv" || norm == "/tmp" || norm == "/var/tmp" {
             return -EPERM;
         }
-        if let Some(ino) = self.dentries.remove(&norm) {
-            if let Some(inode) = self.inodes.get_mut(&ino) {
-                inode.nlink = inode.nlink.saturating_sub(1);
+        let Some(&ino) = self.dentries.get(&norm) else {
+            return -ENOENT;
+        };
+        let is_dir = matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory));
+        if flags & AT_REMOVEDIR != 0 {
+            if !is_dir {
+                return -ENOTDIR;
             }
-            self.cleanup_inode(ino);
-            0
-        } else {
-            -ENOENT
+            let prefix = format!("{norm}/");
+            if self.dentries.keys().any(|k| k.starts_with(&prefix)) {
+                return -ENOTEMPTY;
+            }
+        } else if is_dir {
+            return -EISDIR;
         }
+        self.dentries.remove(&norm);
+        if let Some(inode) = self.inodes.get_mut(&ino) {
+            inode.nlink = 0;
+        }
+        self.cleanup_inode(ino);
+        0
     }
 
     fn sys_read(&mut self, fd: u64, buf: u64, count: u64, mmu: &mut Memory) -> i64 {
@@ -2259,7 +2397,7 @@ impl Process {
             GuestFs::Scratch => {
                 let total = MAX_TOTAL_SCRATCH_BYTES as u64 / block;
                 let used = (self.total_scratch_bytes() as u64).div_ceil(block);
-                let count = self.regular_file_count() as u64;
+                let count = self.scratch_inode_count() as u64;
                 let max = MAX_SCRATCH_FILES as u64;
                 (
                     TMPFS_MAGIC,
@@ -2371,10 +2509,10 @@ impl Process {
         if let Some(&ino) = self.dentries.get(&norm)
             && let Some(inode) = self.inodes.get(&ino)
         {
-            let size = if let InodeKind::Regular(d) = &inode.kind {
-                d.len() as i64
-            } else {
-                0
+            let size = match &inode.kind {
+                InodeKind::Regular(d) => d.len() as i64,
+                InodeKind::Directory => 4096,
+                _ => 0,
             };
             return Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, size));
         }

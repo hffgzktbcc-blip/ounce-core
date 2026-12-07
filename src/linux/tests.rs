@@ -3597,6 +3597,132 @@ fn copy_file_range_checks_ebadf_o_append_eisdir_eoverflow_and_host_root() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn mkdirat_creates_scratch_dirs_and_rejects_rofs_or_invalid_parents() {
+    use super::syscalls::{EEXIST, EISDIR, ENOENT, ENOTDIR, ENOTEMPTY, EROFS, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    // Without --root: "/" and "/var" exist as fixed parent dirs (so `mkdir -p /var/tmp/a` works);
+    // other paths outside scratch return ENOENT.
+    mem.write_bytes(0x1000, b"/\0").unwrap();
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1000, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EEXIST)
+    );
+    mem.write_bytes(0x1000, b"/var\0").unwrap();
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1000, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EEXIST)
+    );
+    mem.write_bytes(0x1000, b"/usr/lib/__pycache__\0").unwrap();
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1000, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+    // Missing parent -> ENOENT (both mkdirat and openat(O_CREAT))
+    mem.write_bytes(0x1000, b"/tmp/missing/child\0").unwrap();
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1000, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+    assert_eq!(
+        proc.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+    // Create /tmp/dir and nested /tmp/dir/sub
+    mem.write_bytes(0x1000, b"/tmp/dir\0").unwrap();
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1000, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1000, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EEXIST)
+    );
+    // openat(O_CREAT | O_RDONLY) on existing directory -> EISDIR
+    assert_eq!(
+        proc.dispatch(56, [at_fdcwd, 0x1000, 0o100, 0o644, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EISDIR)
+    );
+    mem.write_bytes(0x1100, b"/tmp/dir/sub\0").unwrap();
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1100, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // chdir into /tmp/dir succeeds
+    assert_eq!(
+        proc.dispatch(49, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // unlink without AT_REMOVEDIR -> EISDIR; AT_REMOVEDIR on non-empty -> ENOTEMPTY
+    assert_eq!(
+        proc.dispatch(35, [at_fdcwd, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EISDIR)
+    );
+    assert_eq!(
+        proc.dispatch(35, [at_fdcwd, 0x1000, 0x200, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOTEMPTY)
+    );
+    // Removing child then parent succeeds
+    assert_eq!(
+        proc.dispatch(35, [at_fdcwd, 0x1100, 0x200, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(35, [at_fdcwd, 0x1000, 0x200, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // File as parent -> ENOTDIR (both mkdirat and openat(O_CREAT))
+    mem.write_bytes(0x1200, b"/tmp/f\0").unwrap();
+    let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1200, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open file");
+    };
+    let _ = proc.dispatch(57, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out);
+    mem.write_bytes(0x1300, b"/tmp/f/child\0").unwrap();
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1300, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOTDIR)
+    );
+    assert_eq!(
+        proc.dispatch(56, [at_fdcwd, 0x1300, 0o102, 0o644, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOTDIR)
+    );
+
+    // With --root: EEXIST, ENOENT, ENOTDIR, and EROFS match Linux mount semantics.
+    let dir = std::env::temp_dir().join(format!("ounce-mkdirat-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("usr/lib")).unwrap();
+    std::fs::write(dir.join("usr/lib/mod.py"), b"x = 1\n").unwrap();
+    proc.set_host_root(&dir).unwrap();
+
+    mem.write_bytes(0x1000, b"/usr/lib\0").unwrap();
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1000, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EEXIST)
+    );
+    mem.write_bytes(0x1000, b"/usr/lib/__pycache__\0").unwrap();
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1000, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EROFS)
+    );
+    mem.write_bytes(0x1000, b"/usr/missing/sub\0").unwrap();
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1000, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+    mem.write_bytes(0x1000, b"/usr/lib/mod.py/sub\0").unwrap();
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1000, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOTDIR)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
 
 /// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one
