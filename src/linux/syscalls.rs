@@ -66,6 +66,7 @@ pub const TEST_PANIC_SYSCALL: u64 = 0x7ff;
 pub const SYS_PREAD64: u64 = 67;
 pub const SYS_PWRITE64: u64 = 68;
 pub const SYS_COPY_FILE_RANGE: u64 = 285;
+pub const SYS_MEMFD_CREATE: u64 = 279;
 pub const SYS_PPOLL: u64 = 73;
 pub const SYS_READLINKAT: u64 = 78;
 pub const SYS_NEWFSTATAT: u64 = 79;
@@ -1142,6 +1143,7 @@ impl Process {
             SYS_PREAD64 => self.sys_pread64(a[0], a[1], a[2], a[3], mmu),
             SYS_PWRITE64 => self.sys_pwrite64(a[0], a[1], a[2], a[3], mmu),
             SYS_COPY_FILE_RANGE => self.sys_copy_file_range(a, mmu),
+            SYS_MEMFD_CREATE => self.sys_memfd_create(a[0], a[1] as u32, mmu),
             SYS_PPOLL => self.sys_ppoll(a, mmu),
             SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
@@ -1436,6 +1438,58 @@ impl Process {
             ) {
                 Ok(fd) => fd as i64,
                 Err(e) => e,
+            }
+        }
+    }
+
+    fn sys_memfd_create(&mut self, name_ptr: u64, flags: u32, mmu: &Memory) -> i64 {
+        const MFD_CLOEXEC: u32 = 0x0001;
+        const MFD_ALLOW_SEALING: u32 = 0x0002;
+        const MFD_NOEXEC_SEAL: u32 = 0x0008;
+        const MFD_EXEC: u32 = 0x0010;
+        const ALLOWED_FLAGS: u32 = MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL | MFD_EXEC;
+        if flags & !ALLOWED_FLAGS != 0 {
+            return -EINVAL;
+        }
+        if name_ptr == 0 {
+            return -EFAULT;
+        }
+        let name = match read_path(name_ptr, mmu) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        if name.len() > 249 {
+            return -EINVAL;
+        }
+        if self.scratch_inode_count() >= MAX_SCRATCH_FILES {
+            return -ENOSPC;
+        }
+        let ino = self.next_ino;
+        self.next_ino += 1;
+        self.inodes.insert(
+            ino,
+            Inode {
+                kind: InodeKind::Regular(Vec::new()),
+                ino,
+                mode: 0o100777,
+                nlink: 0,
+            },
+        );
+        let cloexec = flags & MFD_CLOEXEC != 0;
+        match self.alloc_fd(
+            OpenFile {
+                kind: FileKind::Inode(ino),
+                offset: 0,
+                flags: O_RDWR,
+                dir: None,
+            },
+            cloexec,
+            0,
+        ) {
+            Ok(fd) => fd as i64,
+            Err(e) => {
+                self.inodes.remove(&ino);
+                e
             }
         }
     }

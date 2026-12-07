@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Linux syscalls: implemented `memfd_create` (279) allocating an anonymous read/write in-memory scratch file (supporting `MFD_CLOEXEC`, `MFD_ALLOW_SEALING`, `MFD_NOEXEC_SEAL`, `MFD_EXEC`, and validating name length and flags).
 - Linux syscalls: `open_host` and `read_under_root` under `--root` now reject non-regular host files (character/block devices such as `/dev/urandom` or `/dev/zero`, FIFOs, sockets) with `ENODEV` and bound reads with `Read::take`, preventing host OOM when guests under `--root=/` (such as SQLite creating temporary index files) open infinite device nodes.
 - Added: `ounce-core cargo-test`, a zero-config `cargo test` for aarch64 crates: it runs `cargo test --target aarch64-unknown-linux-musl` with the runner, `rust-lld` linker and static rustflags passed as `--config` overrides (no file written; `--max-insns=N` default 100 billion, `--cpu=`). New `run-elf` flags `--inherit-env` (guest gets the host environment, `TMPDIR=/tmp`) and `--host-cwd` (guest starts in the host working directory, which `--root` must contain); both are refused with `--cpu=native`. See [`docs/QUICKSTART.md`](docs/QUICKSTART.md).
 - Linux syscalls: NUMA memory policy syscalls `mbind` (235), `get_mempolicy` (236), `set_mempolicy` (237), and `set_mempolicy_home_node` (450) now return `ENOSYS` (as on a kernel built without `CONFIG_NUMA`), unblocking OpenBLAS and NumPy memory initialisation.
