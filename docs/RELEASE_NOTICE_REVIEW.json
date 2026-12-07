@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "release_scope": "Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64 release binaries built with the native-jit feature (Tier-4). Other optional features excluded.",
-  "cargo_lock_sha256": "521fb1b11490cdd3caf48fe94fa9e1d938b6c53e53381dec71e9c464ff0a2767",
-  "notices_sha256": "53bcef4d696995e3bfbc51e0ce74d6a50f40df5e398ef8b1039fb342d7e0121a",
+  "cargo_lock_sha256": "cd4e519b96f5425fa1bd0b1f9b4553d0a008e2963f48357a0ff44177628836aa",
+  "notices_sha256": "a2f4b6324beec94615add414d7c3d7a7760e2450bed64bbc98e9200bd046c3d3",
   "status": "REVIEWED",
   "reviewer": "Project owner \u2014 chat direction dated 2026-11-09; distribution choice delegated; native-jit licences accepted 2026-11-25",
   "decision_evidence": "docs/releases/v0.6.0-distribution-decision.md",
@@ -1090,19 +1090,19 @@
     },
     {
       "package": "serde_json",
-      "version": "1.0.154",
+      "version": "1.0.157",
       "notice": "LICENSE-APACHE",
       "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
       "source_url": null,
-      "source_revision": "20572a6d066958542d79cdd6cf1a7cd9f0c8e1f8"
+      "source_revision": "fb0e0849a5f39efdf2847519d762fd130ec9f290"
     },
     {
       "package": "serde_json",
-      "version": "1.0.154",
+      "version": "1.0.157",
       "notice": "LICENSE-MIT",
       "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
       "source_url": null,
-      "source_revision": "20572a6d066958542d79cdd6cf1a7cd9f0c8e1f8"
+      "source_revision": "fb0e0849a5f39efdf2847519d762fd130ec9f290"
     },
     {
       "package": "sha2",
