@@ -2,7 +2,7 @@
 
 # Ounce-Core checks how ARM64 programs behave
 
-A safe-Rust ARM64 Linux user-mode emulator and differential verifier: run static, PIE, and dynamic (`musl` and Ubuntu `glibc`) ELFs on three emulated engines — Interpreter, Tier-3, and Tier-4 — plus an optional `--cpu=native` host mode, compare results against a named hardware reference, and automatically bisect differences with `diverge --root-cause`.
+This safe-Rust ARM64 Linux user-mode emulator and differential verifier runs static, PIE, and dynamic (`musl` and Ubuntu `glibc`) ELFs on three emulated engines — Interpreter, Tier-3, and Tier-4 — plus an optional `--cpu=native` host mode. It compares results against a named hardware reference and automatically bisects differences with `diverge --root-cause`.
 
 [![CI](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml)
 [![Differential](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml)
@@ -84,7 +84,7 @@ The job fails if the engines disagree, a run does not finish, or Tier-4 falls ba
 - **Root-cause bisection & performance:** `diverge --root-cause` automatically binary-searches instruction traces to pinpoint the first diverging PC, instruction word, and register/memory delta. The L1 decode cache and single-page MMU fast path deliver >2x Interpreter speedup on `XSBench`.
 - **v1.0 release:** `v1.0.1` is live (released `2026-12-07`), with Stages 1 & 2 of [#481](https://github.com/hffgzktbcc-blip/ounce-core/issues/481) frozen (`ounce.run.v1`, core `run-elf` CLI flags, cleaned-up `src/lib.rs` API); `ounce.trace.v1` remains unfrozen pending a second active consumer.
 - **Checked workloads:** real C libraries and VMs (`Lua`, `SQLite`, `libpng`, `LZ4`, `xxHash`, `miniz`), `Arm optimized-routines`, Berkeley `SoftFloat-3` / `TestFloat-3e`, 58 Linux ARM64 ELF harnesses in [`differential.yml`](.github/workflows/differential.yml), real `crates.io` test suites (`byteorder` 680/680, `bitflags` 48/48, `cfg-if` 3/3, `memchr`, `regex-syntax`, `bytes`, `smallvec`, `miniz_oxide`), `ubuntu-24.04-arm` hardware fuzzing (1M random words + TestFloat), and scientific/paper checks (`AlphaFold2 FAPE`, `AlphaGenome`, `AlphaGo`, `MuZero`, `GraphCast`, `RDKit`, and more). Counts and references live in the [evidence table](docs/DETAILS.md#where-each-headline-number-comes-from); caveats live in [LIMITS](docs/LIMITS.md).
-- **Not yet:** full SVE (beyond the 128-bit VL auto-vectorisation subsets), SVE2, SME, or MTE; true parallel threads; `fork` / networking; arbitrary Linux applications. No external developer has independently reproduced these results yet ([how to rerun a result](docs/REPRODUCE.md)).
+- **Not yet:** full SVE (beyond the 128-bit VL auto-vectorisation subsets), SVE2, SME, or MTE; true parallel threads; `fork` / networking; arbitrary Linux applications. No external developer has independently reproduced these results yet ([how to rerun a result](docs/REPRODUCE.md); [paste your receipt in #896](https://github.com/hffgzktbcc-blip/ounce-core/issues/896)).
 
 What is in flight lives in [STATUS.md](STATUS.md), not here.
 
