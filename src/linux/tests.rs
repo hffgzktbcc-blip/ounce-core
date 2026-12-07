@@ -4218,3 +4218,102 @@ fn epoll_create1_is_enosys_with_one_note() {
         "[run-elf] guest asked for epoll; it is not supported, epoll_create1 returned ENOSYS\n"
     );
 }
+
+/// `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, `/dev/fd/N` and `/proc/self/fd/N` open the standard stream behind
+/// that descriptor, with or without `--root`. Programs name them as output files (gfortran `OPEN`).
+#[test]
+fn standard_stream_paths_open_the_stream() {
+    use super::syscalls::{ENOENT, ENOTDIR, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const OPENAT: u64 = 56;
+    const CLOSE: u64 = 57;
+    const READ: u64 = 63;
+    const WRITE: u64 = 64;
+    const NEWFSTATAT: u64 = 79;
+    const FSTAT: u64 = 80;
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x10000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut proc = Process::new(0x1000);
+    proc.stdin_data = b"in".to_vec();
+    let call = |proc: &mut Process, mem: &mut Memory, out: &mut Capture, nr, a: [u64; 6]| match proc
+        .dispatch(nr, a, mem, out)
+    {
+        Outcome::Return(v) => v,
+        other => panic!("{other:?}"),
+    };
+    let path = |mem: &mut Memory, p: &str| {
+        mem.write_bytes(0x10000, p.as_bytes()).unwrap();
+        mem.write_bytes(0x10000 + p.len() as u64, &[0]).unwrap();
+    };
+    mem.write_bytes(0x11000, b"x").unwrap();
+    // O_WRONLY | O_CREAT | O_TRUNC, as stdio and gfortran open an output file
+    for (name, flags) in [
+        ("/dev/stdout", 0o1101),
+        ("/dev/fd/1", 0o1101),
+        ("/proc/self/fd/1", 2),
+        ("/dev/stderr", 1),
+    ] {
+        path(&mut mem, name);
+        let fd = call(
+            &mut proc,
+            &mut mem,
+            &mut out,
+            OPENAT,
+            [AT_FDCWD, 0x10000, flags, 0o644, 0, 0],
+        );
+        assert!(fd >= 3, "{name}: {fd}");
+        let n = call(&mut proc, &mut mem, &mut out, WRITE, [fd as u64, 0x11000, 1, 0, 0, 0]);
+        assert_eq!(n, 1, "{name}");
+        assert_eq!(
+            call(&mut proc, &mut mem, &mut out, CLOSE, [fd as u64, 0, 0, 0, 0, 0]),
+            0
+        );
+    }
+    assert_eq!((out.out.as_slice(), out.err.as_slice()), (&b"xxx"[..], &b"x"[..]));
+
+    path(&mut mem, "/dev/stdin");
+    let fd = call(&mut proc, &mut mem, &mut out, OPENAT, [AT_FDCWD, 0x10000, 0, 0, 0, 0]) as u64;
+    assert_eq!(call(&mut proc, &mut mem, &mut out, READ, [fd, 0x11100, 8, 0, 0, 0]), 2);
+
+    // stat of the path is the stat of the descriptor
+    path(&mut mem, "/dev/stdout");
+    assert_eq!(
+        call(
+            &mut proc,
+            &mut mem,
+            &mut out,
+            NEWFSTATAT,
+            [AT_FDCWD, 0x10000, 0x12000, 0, 0, 0]
+        ),
+        0
+    );
+    assert_eq!(call(&mut proc, &mut mem, &mut out, FSTAT, [1, 0x13000, 0, 0, 0, 0]), 0);
+    let (mut by_path, mut by_fd) = ([0u8; 128], [0u8; 128]);
+    mem.read_bytes(0x12000, &mut by_path).unwrap();
+    mem.read_bytes(0x13000, &mut by_fd).unwrap();
+    assert_eq!(by_path, by_fd);
+
+    // O_DIRECTORY, a closed descriptor and a name that is not one of these
+    path(&mut mem, "/dev/stdout");
+    assert_eq!(
+        call(
+            &mut proc,
+            &mut mem,
+            &mut out,
+            OPENAT,
+            [AT_FDCWD, 0x10000, 0o40000, 0, 0, 0]
+        ),
+        -ENOTDIR
+    );
+    assert_eq!(call(&mut proc, &mut mem, &mut out, CLOSE, [1, 0, 0, 0, 0, 0]), 0);
+    for name in ["/dev/stdout", "/dev/fd/77", "/dev/fd/x", "/proc/self/fd/+2"] {
+        path(&mut mem, name);
+        assert_eq!(
+            call(&mut proc, &mut mem, &mut out, OPENAT, [AT_FDCWD, 0x10000, 0, 0, 0, 0]),
+            -ENOENT,
+            "{name}"
+        );
+    }
+}

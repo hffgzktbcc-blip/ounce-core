@@ -1265,6 +1265,25 @@ impl Process {
         }
     }
 
+    /// The descriptor that `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, `/dev/fd/N` or `/proc/self/fd/N` names, if it
+    /// is open on a standard stream. A descriptor open on a file or pipe is not reopened through these names.
+    fn std_stream(&self, norm: &str) -> Option<(u32, Fd)> {
+        let fd = match norm {
+            "/dev/stdin" => 0,
+            "/dev/stdout" => 1,
+            "/dev/stderr" => 2,
+            _ => {
+                let n = norm
+                    .strip_prefix("/dev/fd/")
+                    .or_else(|| norm.strip_prefix("/proc/self/fd/"))?;
+                n.bytes().all(|b| b.is_ascii_digit()).then(|| n.parse().ok())??
+            }
+        };
+        let slot = *self.files.get(&fd)?;
+        let kind = self.descs.get(&slot.desc)?.kind;
+        matches!(kind, FileKind::Stdin | FileKind::Stdout | FileKind::Stderr).then_some((fd, slot))
+    }
+
     fn sys_openat(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
         let (dirfd, path_ptr, flags, mode) = (a[0] as i64, a[1], a[2] as u32, a[3] as u32);
         // Linux 6.4 and later refuse the pair before looking at the path
@@ -1282,6 +1301,16 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
+        if let Some((_, slot)) = self.std_stream(&norm) {
+            // as `dup`: the new descriptor shares the stream, and `O_CREAT` and `O_TRUNC` do nothing to it
+            if flags & O_DIRECTORY != 0 {
+                return -ENOTDIR;
+            }
+            return match self.install_fd(slot.desc, flags & O_CLOEXEC != 0, 0) {
+                Ok(fd) => fd as i64,
+                Err(e) => e,
+            };
+        }
         if !is_allowed_path(&norm) {
             return if self.host_root.is_some() {
                 self.open_host(&norm, flags)
@@ -2306,6 +2335,11 @@ impl Process {
             return Err(-ENOENT);
         }
         let norm = self.resolve(dirfd, &path_str)?;
+        if flags & AT_SYMLINK_NOFOLLOW == 0
+            && let Some((fd, _)) = self.std_stream(&norm)
+        {
+            return self.stat_fd_meta(u64::from(fd));
+        }
         if !is_allowed_path(&norm) {
             let real = self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0)?;
             let Ok(meta) = std::fs::symlink_metadata(&real) else {

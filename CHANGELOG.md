@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: `openat` and `newfstatat` of `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, `/dev/fd/N` and `/proc/self/fd/N` reach the standard stream. A program that named `/dev/stdout` as its output file got `ENOENT`, or `EROFS` under `--root`.
 - Changed: `epoll_create1` returns `ENOSYS`, with one note on stderr, instead of stopping the run. CPython's `selectors` probes epoll when imported and falls back to `poll`; every SciPy submodule import stopped there.
 - Added: `LDR` and `LDRSW` (literal) into `W`, `X`, `S`, `D` and `Q` registers, on all engines (Tier-4 runs them in the interpreter fallback). They stopped as unimplemented before; OpenBLAS assembly kernels in numpy use them. Expected register values in the test were read from an Apple M3.
 - Added: `mbind` returns `ENOSYS`, as a kernel without NUMA does. OpenBLAS calls it for its work buffer, so `import numpy` stopped on syscall 235.
