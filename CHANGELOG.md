@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Linux syscalls: implemented `fchmod` (52), `fchmodat` (53), and `fchmodat2` (452) for scratch files/directories (returning `EROFS` on `--root` files); fixes GNU `cp -p` and `chmod`.
 - Linux syscalls: implemented `utimensat` (88), supporting both path and `futimens` (`pathname == NULL`) forms with timespec/flags validation and `EROFS` on `--root` files; fixes GNU `touch` and `cp -p`.
 - Linux syscalls: implemented `memfd_create` (279) allocating an anonymous read/write in-memory scratch file (supporting `MFD_CLOEXEC`, `MFD_ALLOW_SEALING`, `MFD_NOEXEC_SEAL`, `MFD_EXEC`, and validating name length and flags).
 - Linux syscalls: NUMA memory policy syscalls `mbind` (235), `get_mempolicy` (236), `set_mempolicy` (237), and `set_mempolicy_home_node` (450) now return `ENOSYS` (as on a kernel built without `CONFIG_NUMA`), unblocking OpenBLAS and NumPy memory initialisation.
