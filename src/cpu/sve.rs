@@ -789,7 +789,8 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             pn: ((raw >> 5) & 15) as u8,
         });
     }
-    if (raw & 0xFF3F_C200) == 0x2510_4000 {
+    // BRKAS / BRKBS (S = bit 22) exist only in the zeroing form: M = bit 4 must be clear.
+    if (raw & 0xFF3F_C200) == 0x2510_4000 && (raw & 0x0040_0010) != 0x0040_0010 {
         return Some(SveOp::Brk {
             pd: (raw & 15) as u8,
             pg: ((raw >> 10) & 15) as u8,
