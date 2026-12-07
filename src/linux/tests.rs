@@ -5339,3 +5339,29 @@ fn epoll_create1_is_enosys_with_one_note() {
         "[run-elf] guest asked for epoll; it is not supported, epoll_create1 returned ENOSYS\n"
     );
 }
+
+/// `membarrier(2)`: guest threads run one at a time on one host thread, so a supported barrier has nothing to do.
+/// The command checks follow the kernel's: `PRIVATE_EXPEDITED` needs a prior registration (`EPERM`), and musl's
+/// `dlopen` depends on that answer. `QUERY` lists only what is accepted.
+#[test]
+fn membarrier_follows_the_registration_rules() {
+    use super::syscalls::{EINVAL, EPERM, Outcome, Process};
+    use crate::mmu::Memory;
+    const MEMBARRIER: u64 = 283;
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    let mut proc = Process::new(0x1000);
+    let mut call = |cmd: u64, flags: u64| proc.dispatch(MEMBARRIER, [cmd, flags, 0, 0, 0, 0], &mut mem, &mut out);
+    assert_eq!(call(0, 0), Outcome::Return(0x1f), "QUERY");
+    assert_eq!(call(8, 0), Outcome::Return(-EPERM), "PRIVATE_EXPEDITED unregistered");
+    for cmd in [1, 2, 4, 16, 8] {
+        assert_eq!(call(cmd, 0), Outcome::Return(0), "command {cmd}");
+    }
+    for (cmd, flags) in [(32, 0), (64, 0), (3, 0), (0, 1), (8, 1), (0xffff_ffff, 0)] {
+        assert_eq!(
+            call(cmd, flags),
+            Outcome::Return(-EINVAL),
+            "command {cmd} flags {flags}"
+        );
+    }
+}

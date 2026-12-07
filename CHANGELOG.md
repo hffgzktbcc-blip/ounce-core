@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: `membarrier`. musl calls it from `dlopen`, so `import numpy` under a dynamically linked CPython stopped on syscall 283. Guest threads never run at the same time, so the accepted barriers have nothing to do.
 - Changed: `epoll_create1` returns `ENOSYS`, with one note on stderr, instead of stopping the run. CPython's `selectors` probes epoll when imported and falls back to `poll`; every SciPy submodule import stopped there.
 - Linux syscalls: `fcntl` `F_GETLK` (5) and `F_OFD_GETLK` (36) now validate `struct flock` and write `F_UNLCK` to `l_type` instead of leaving the caller's lock type untouched, fixing false lock-conflict errors (`SQLITE_PROTOCOL`) in SQLite lock probes.
 - Linux syscalls: implemented `symlinkat` (36) and scratch symlink resolution across `openat`, `newfstatat`/`statx`, `readlinkat`, `getdents64`, `faccessat`, `chdir`, `utimensat`, `fchmodat`, `unlinkat`, `renameat`/`renameat2`, and `linkat` (supporting relative targets, links into `--root`, `O_NOFOLLOW`/`AT_SYMLINK_NOFOLLOW`, and `ELOOP` loop detection); fixes GNU `ln -s` and Python `os.symlink()`/`os.readlink()`.
