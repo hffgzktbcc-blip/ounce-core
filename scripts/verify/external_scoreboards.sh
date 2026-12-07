@@ -25,7 +25,8 @@
 # Buckets: PASS, FAIL_OUTPUT_MISMATCH, FAIL_EXIT_MISMATCH, FAIL_SIGNAL_MISMATCH, UNSUPPORTED_SYSCALL,
 # UNSUPPORTED_INSN, TIMEOUT, BUILD_FAIL (engine "build", separate from runtime results). A run is judged
 # against the reference run of the same ELF: killing signal first, then exit status, then stdout bytes.
-# Exit status: 1 if any FAIL_* bucket is non-empty (unless --no-fail-on-gap), 2 on usage/tool errors.
+# Exit status: 1 if any FAIL_* bucket is non-empty (unless --no-fail-on-gap), 2 on usage/tool errors, including
+# an engine run that exits 126 or 127 (even with --no-fail-on-gap).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -95,6 +96,7 @@ for t in git make python3; do command -v "$t" >/dev/null 2>&1 || die "$t not fou
 
 if [ "$BUILD_ONLY" = 0 ]; then
   [ -x "$BIN" ] || die "ounce-core not found at $BIN (build with cargo build --release --features native-jit)"
+  BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"  # each test runs from its own directory
   TO=$(command -v timeout || command -v gtimeout || true)
   [ -n "$TO" ] || die "timeout (coreutils) not found"
   HOST_OS_ARCH="$(uname -s)/$(uname -m)"
@@ -126,6 +128,7 @@ OUT="$(cd "$OUT" && pwd)"
 KEEP=${WORK:+1}; KEEP=${KEEP:-${KEEP_WORK:-}}
 WORK=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/ext-scoreboards.XXXXXX")}
 mkdir -p "$WORK"
+WORK="$(cd "$WORK" && pwd)"
 if [ -z "$KEEP" ]; then trap 'rm -rf "$WORK"' EXIT; fi
 
 RECORDS="$OUT/records.tsv"
@@ -177,6 +180,8 @@ run_test() { # suite test elf
   if [ "$rrc" = 124 ]; then record "$suite" "$test" ref TIMEOUT "reference timed out after ${TIMEOUT}s; engines not run"; return; fi
   for eng in $ENGINES; do
     run_capture "$t/$safe.$eng" "$(dirname "$elf")" "$BIN" run-elf --deterministic --cpu="$eng" --max-insns=$MAX_INSNS "$elf"
+    # 126/127: the shell or timeout could not execute the binary. That is a broken run, not a test result.
+    case "$RC" in 126|127) die "engine $eng on $suite $test exited $RC: $(clean "$(head -c 200 "$t/$safe.$eng.err")")" ;; esac
     classify "$suite" "$test" "$eng" "$t/$safe.$eng" "$t/$safe.ref" "$RC" "$rrc"
   done
 }
