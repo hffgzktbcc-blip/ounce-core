@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Linux syscalls: `fstat` on open `--root` host files and directories now reports the same `st_dev` (11), host `st_ino`, `st_nlink`, and directory size as `newfstatat`/`statx`, fixing GNU `cp` rejecting copied `--root` files as replaced during copy.
 - Linux syscalls: `landlock_create_ruleset` (444), `landlock_add_rule` (445), and `landlock_restrict_self` (446) now return `ENOSYS` (as on a kernel built without `CONFIG_SECURITY_LANDLOCK`) instead of stopping as unimplemented, allowing programs such as `xz` to run without Landlock sandboxing.
 
 - Changed: the decoder rejects more words that it used to accept ([#887](https://github.com/hffgzktbcc-blip/ounce-core/pull/887)). These now raise `SIGILL`: some unallocated integer load/store and prefetch encodings, `LDNPSW`/`STNPSW`, barrier-space words with `Rt` other than 31, and `SYS` cache operations with `op1` = 0 (`0xD5087xxx`, privileged at EL0), some of which ran as `NOP` or as a memory access before. `BRKAS`/`BRKBS` with the merging bit set now stop as unimplemented instead of executing.

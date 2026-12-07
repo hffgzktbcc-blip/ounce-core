@@ -194,7 +194,7 @@ enum GuestFs {
 #[derive(Debug, Clone)]
 struct Inode {
     kind: InodeKind,
-    #[allow(dead_code)]
+    /// Reported `st_ino`: matches the map key for scratch inodes, and the host inode for `--root` files/dirs.
     ino: u64,
     mode: u32,
     nlink: u32,
@@ -764,20 +764,21 @@ impl Process {
             }
             (InodeKind::HostFile(data), 0o100444)
         };
-        let ino = self.next_ino;
+        let key = self.next_ino;
         self.next_ino += 1;
-        // nlink 0: no dentry in the scratch area, so the inode goes with its last descriptor
+        // nlink 0: no dentry in the scratch area, so the inode goes with its last descriptor.
+        // Store the host inode number in `inode.ino` so `fstat` agrees with `newfstatat`/`statx`.
         self.inodes.insert(
-            ino,
+            key,
             Inode {
                 kind,
-                ino,
+                ino: host_ino(&meta),
                 mode,
                 nlink: 0,
             },
         );
         let file = OpenFile {
-            kind: FileKind::Inode(ino),
+            kind: FileKind::Inode(key),
             offset: 0,
             flags,
             dir: meta.is_dir().then(|| norm.to_string()),
@@ -785,7 +786,7 @@ impl Process {
         match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
             Ok(fd) => fd as i64,
             Err(e) => {
-                self.inodes.remove(&ino);
+                self.inodes.remove(&key);
                 e
             }
         }
@@ -2189,13 +2190,11 @@ impl Process {
                 match &inode.kind {
                     InodeKind::DevNull => Ok(StatMeta::new(5, 1, 0o20666, 1, 0x0103, 0)),
                     InodeKind::ProcAuxv => Ok(StatMeta::new(6, 2, 0o100444, 1, 0, self.auxv_data.len() as i64)),
-                    InodeKind::Regular(d) | InodeKind::HostFile(d) => {
-                        Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, d.len() as i64))
-                    }
+                    InodeKind::Regular(d) => Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, d.len() as i64)),
+                    InodeKind::HostFile(d) => Ok(StatMeta::new(11, inode.ino, inode.mode, 1, 0, d.len() as i64)),
                     InodeKind::Pipe(buf) => Ok(StatMeta::new(1, ino, inode.mode, 1, 0, buf.len() as i64)),
-                    InodeKind::Directory | InodeKind::HostDir(_) => {
-                        Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, 4096))
-                    }
+                    InodeKind::Directory => Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, 4096)),
+                    InodeKind::HostDir(_) => Ok(StatMeta::new(11, inode.ino, inode.mode, 2, 0, 4096)),
                 }
             }
         }
@@ -2221,15 +2220,12 @@ impl Process {
             let Ok(meta) = std::fs::symlink_metadata(&real) else {
                 return Err(-ENOENT);
             };
-            #[cfg(unix)]
-            let ino = std::os::unix::fs::MetadataExt::ino(&meta);
-            #[cfg(not(unix))]
-            let ino = 0;
+            let ino = host_ino(&meta);
             let (mode, nlink, size) = if meta.file_type().is_symlink() {
                 let len = std::fs::read_link(&real).map_or(0, |t| t.to_string_lossy().len());
                 (0o120777, 1, len as i64)
             } else if meta.is_dir() {
-                (0o40555, 2, meta.len() as i64)
+                (0o40555, 2, 4096)
             } else {
                 (0o100444, 1, meta.len() as i64)
             };
@@ -3263,6 +3259,18 @@ fn xattr_result(nr: u64, fs: GuestFs) -> i64 {
         (5..=7, _) => -EOPNOTSUPP,
         (11..=13, _) => 0,
         _ => -ENODATA,
+    }
+}
+
+fn host_ino(meta: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::MetadataExt::ino(meta)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        0
     }
 }
 
