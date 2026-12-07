@@ -523,7 +523,7 @@ fn scalar_frint32z_and_frint64x() {
 fn unallocated_load_store_encodings_are_rejected() {
     use super::Instruction;
     use super::decoder::decode;
-    let undefined = |w: u32| matches!(decode(w), Instruction::Unimplemented { .. });
+    let undefined = |w: u32| matches!(decode(w), Instruction::Undefined { .. });
     for (w, why) in [
         (0x38e9_a8e6, "LDRSB register offset, option 101"),
         (0xf826_8838, "STR X register offset, option 100"),
