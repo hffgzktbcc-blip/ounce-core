@@ -1017,6 +1017,10 @@ impl Process {
             // as by a kernel built without CONFIG_SECURITY_LANDLOCK. Programs such as xz then run
             // without Landlock sandboxing.
             444..=446 => -ENOSYS,
+            // NUMA memory policy calls (mbind, get_mempolicy, set_mempolicy, set_mempolicy_home_node):
+            // answered ENOSYS, as by a kernel built without CONFIG_NUMA. OpenBLAS and libnuma then run
+            // with default memory placement.
+            235..=237 | 450 => -ENOSYS,
             SYS_RT_SIGACTION => {
                 if a[0] == 0 || a[0] > 64 || matches!(a[0], 9 | 19) || a[3] != 8 {
                     -EINVAL
@@ -3301,6 +3305,9 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         228 => "mlock",
         232 => "mincore",
         233 => "madvise",
+        235 => "mbind",
+        236 => "get_mempolicy",
+        237 => "set_mempolicy",
         242 => "accept4",
         260 => "wait4",
         261 => "prlimit64",
@@ -3330,6 +3337,7 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         446 => "landlock_restrict_self",
         447 => "memfd_secret",
         449 => "futex_waitv",
+        450 => "set_mempolicy_home_node",
         454 => "futex_wake",
         455 => "futex_wait",
         456 => "futex_requeue",
