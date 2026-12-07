@@ -1218,7 +1218,7 @@ impl Process {
             131 => return self.sys_tgkill(a),
             132 => self.sys_sigaltstack(a, mmu),
             SYS_CLOSE => self.close_fd(a[0] as u32),
-            SYS_FCNTL => self.sys_fcntl(a[0], a[1], a[2]),
+            SYS_FCNTL => self.sys_fcntl(a[0], a[1], a[2], mmu),
             SYS_DUP => match u32::try_from(a[0]).ok().and_then(|fd| self.files.get(&fd)).copied() {
                 Some(slot) => self.install_fd(slot.desc, false, 0).map_or_else(|e| e, i64::from),
                 None => -EBADF,
@@ -2797,7 +2797,12 @@ impl Process {
         0
     }
 
-    fn sys_fcntl(&mut self, fd: u64, cmd: u64, arg: u64) -> i64 {
+    fn sys_fcntl(&mut self, fd: u64, cmd: u64, arg: u64, mmu: &mut Memory) -> i64 {
+        const F_GETLK: u64 = 5;
+        const F_OFD_GETLK: u64 = 36;
+        const F_RDLCK: i16 = 0;
+        const F_WRLCK: i16 = 1;
+        const F_UNLCK: i16 = 2;
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
         let Some(slot) = self.files.get(&fd32).copied() else {
             return -EBADF;
@@ -2822,6 +2827,27 @@ impl Process {
             4 => {
                 if let Some(f) = self.descs.get_mut(&slot.desc) {
                     f.flags = (f.flags & !O_APPEND) | (arg as u32 & O_APPEND);
+                }
+                0
+            }
+            // F_GETLK / F_OFD_GETLK: single-process guest has no external conflicting locks, so report
+            // F_UNLCK in struct flock.l_type (required by SQLite and other lock probes).
+            F_GETLK | F_OFD_GETLK => {
+                let mut flock = [0u8; 32];
+                if mmu.read_bytes(arg, &mut flock).is_err() {
+                    return -EFAULT;
+                }
+                let l_type = i16::from_le_bytes([flock[0], flock[1]]);
+                let l_whence = i16::from_le_bytes([flock[2], flock[3]]);
+                let l_pid = i32::from_le_bytes([flock[24], flock[25], flock[26], flock[27]]);
+                if !matches!(l_type, F_RDLCK | F_WRLCK) || !(0..=2).contains(&l_whence) {
+                    return -EINVAL;
+                }
+                if cmd == F_OFD_GETLK && l_pid != 0 {
+                    return -EINVAL;
+                }
+                if mmu.write_bytes(arg, &F_UNLCK.to_le_bytes()).is_err() {
+                    return -EFAULT;
                 }
                 0
             }

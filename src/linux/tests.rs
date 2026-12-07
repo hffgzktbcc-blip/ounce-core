@@ -4430,6 +4430,64 @@ fn symlinkat_creates_reads_follows_and_detects_loops_in_scratch() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn fcntl_getlk_reports_f_unlck_and_validates_flock() {
+    use super::syscalls::{EFAULT, EINVAL, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    mem.write_bytes(0x1000, b"/tmp/lock.db\0").unwrap();
+    let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp/lock.db");
+    };
+
+    // Valid F_GETLK with F_WRLCK (1) rewrites l_type to F_UNLCK (2)
+    let mut flock = [0u8; 32];
+    flock[0..2].copy_from_slice(&1i16.to_le_bytes()); // F_WRLCK
+    flock[2..4].copy_from_slice(&0i16.to_le_bytes()); // SEEK_SET
+    mem.write_bytes(0x2000, &flock).unwrap();
+    assert_eq!(
+        proc.dispatch(25, [fd as u64, 5, 0x2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let mut out_type = [0u8; 2];
+    mem.read_bytes(0x2000, &mut out_type).unwrap();
+    assert_eq!(i16::from_le_bytes(out_type), 2);
+
+    // F_OFD_GETLK (36) requires l_pid == 0 and writes F_UNLCK
+    flock[0..2].copy_from_slice(&0i16.to_le_bytes()); // F_RDLCK
+    flock[24..28].copy_from_slice(&123i32.to_le_bytes());
+    mem.write_bytes(0x2000, &flock).unwrap();
+    assert_eq!(
+        proc.dispatch(25, [fd as u64, 36, 0x2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    flock[24..28].copy_from_slice(&0i32.to_le_bytes());
+    mem.write_bytes(0x2000, &flock).unwrap();
+    assert_eq!(
+        proc.dispatch(25, [fd as u64, 36, 0x2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    mem.read_bytes(0x2000, &mut out_type).unwrap();
+    assert_eq!(i16::from_le_bytes(out_type), 2);
+
+    // F_UNLCK as input to F_GETLK -> EINVAL; unmapped pointer -> EFAULT
+    flock[0..2].copy_from_slice(&2i16.to_le_bytes());
+    mem.write_bytes(0x2000, &flock).unwrap();
+    assert_eq!(
+        proc.dispatch(25, [fd as u64, 5, 0x2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(25, [fd as u64, 5, 0x9999_0000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+}
+
 const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
 
 /// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one
