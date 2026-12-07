@@ -14,6 +14,9 @@
 #             departures, iteration counts, scaled residuals, the run log's per-call residuals) are
 #             hashed. An ounce-core engine passes only if it exits 0 and shows the same lines on stdout.
 #
+# Inputs: minimap2's two bundled mitochondrial genomes are recorded sequences. HPCG takes no input data:
+# it generates its own sparse system by design, as the standard benchmark does.
+#
 # Nothing is patched and no expected value is stored: every expectation comes from the reference run in
 # the same invocation. A failure (missing syscall, instruction, runtime dependency, mismatch) is recorded
 # with its category in RESULTS.md and results.json, and the script exits non-zero.
