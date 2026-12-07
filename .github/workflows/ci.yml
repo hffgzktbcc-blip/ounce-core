@@ -7,6 +7,8 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '0 3 * * 1'
+    # Nightly: only `changes` and the macOS `Runtime` job run.
+    - cron: '30 1 * * *'
 
 concurrency:
   # Keep only the newest CI run per branch/PR to avoid stale feedback and
@@ -52,7 +54,7 @@ jobs:
 
   tooling:
     name: Workflow and evidence tooling
-    if: github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core'
+    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && github.event.schedule != '30 1 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -96,7 +98,7 @@ jobs:
 
   release-notice-packaging:
     name: Release notice packaging (${{ matrix.os }})
-    if: github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core'
+    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && github.event.schedule != '30 1 * * *'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -132,7 +134,7 @@ jobs:
 
   legal-guardrails:
     name: Legal guardrails
-    if: github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core'
+    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && github.event.schedule != '30 1 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -152,9 +154,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-latest is GitHub-hosted Apple Silicon (arm64). The PR slice adds
-        # that one entry to the unit-test job only; windows and heavier jobs stay off PRs.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest", "macos-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        # macos-latest is GitHub-hosted Apple Silicon (arm64). It queued too long to run on pull requests, so it
+        # runs on pushes to main, the nightly cron (alone), the weekly run and workflow_dispatch.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || github.event.schedule == '30 1 * * *' && fromJSON('["macos-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -199,7 +201,7 @@ jobs:
   lint:
     name: Lint (clippy, warnings are errors)
     needs: changes
-    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && needs.changes.outputs.runtime == 'true'
+    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && github.event.schedule != '30 1 * * *' && needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -232,7 +234,7 @@ jobs:
   msrv:
     name: Minimum supported Rust (1.89, default features)
     needs: changes
-    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && needs.changes.outputs.runtime == 'true'
+    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && github.event.schedule != '30 1 * * *' && needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -257,7 +259,7 @@ jobs:
 
   native-jit:
     needs: changes
-    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && needs.changes.outputs.runtime == 'true'
+    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && github.event.schedule != '30 1 * * *' && needs.changes.outputs.runtime == 'true'
     name: Tier-4 native code (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -295,7 +297,7 @@ jobs:
 
   nce:
     needs: changes
-    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && needs.changes.outputs.runtime == 'true'
+    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && github.event.schedule != '30 1 * * *' && needs.changes.outputs.runtime == 'true'
     name: Native execution (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -329,7 +331,7 @@ jobs:
   # than that source. AArch64 Linux, where both optional features compile their native code.
   packaged-crate:
     needs: changes
-    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && needs.changes.outputs.runtime == 'true'
+    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && github.event.schedule != '30 1 * * *' && needs.changes.outputs.runtime == 'true'
     name: Packaged crate (native-jit, nce)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -353,7 +355,7 @@ jobs:
         run: python3 scripts/check_packaged_features.py
 
   paper-checks:
-    if: (github.event_name == 'schedule' && github.repository == 'hffgzktbcc-blip/ounce-core') || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' && github.repository == 'hffgzktbcc-blip/ounce-core' && github.event.schedule != '30 1 * * *') || github.event_name == 'workflow_dispatch'
     name: Paper checks (ubuntu-24.04-arm)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
@@ -401,7 +403,7 @@ jobs:
     # Preserve the two live ruleset contexts, but make them summarize every
     # applicable job. Docs-only PRs get these statuses without Rust builds.
     name: Test (${{ matrix.context }})
-    if: always() && (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core')
+    if: always() && (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && github.event.schedule != '30 1 * * *'
     needs: [changes, legal-guardrails, tooling, release-notice-packaging, lint, msrv, test, native-jit, nce, packaged-crate, paper-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 5
