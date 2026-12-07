@@ -10,7 +10,8 @@ def classify(paths):
     for path in paths:
         rust = (path.startswith(('src/', 'crates/', '.cargo/'))
                 or path in {'Cargo.toml', 'Cargo.lock', 'build.rs', 'rust-toolchain.toml', 'clippy.toml',
-                            '.github/workflows/ci.yml', 'scripts/ci_scope.py'}
+                            '.github/workflows/ci.yml', 'scripts/ci_scope.py',
+                            'scripts/check_packaged_features.py'}
                 or path.endswith('.rs'))
         # The runtime job measures instruction budgets (#479) and runs the Linux ELF fixtures.
         budgets = path in {'tests/insn-budgets.json', 'scripts/insn_budgets.py'} or path.startswith('tests/linux-elf/')

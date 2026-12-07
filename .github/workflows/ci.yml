@@ -325,6 +325,33 @@ jobs:
       - name: Run unit tests with nce
         run: cargo test --release --features nce
 
+  # Workspace builds take the helper crates from crates/, so they cannot see that a published helper version is older
+  # than that source. AArch64 Linux, where both optional features compile their native code.
+  packaged-crate:
+    needs: changes
+    if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && needs.changes.outputs.runtime == 'true'
+    name: Packaged crate (native-jit, nce)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: packaged-crate
+
+      - name: Build the packaged ounce-core outside the workspace
+        run: python3 scripts/check_packaged_features.py
+
   paper-checks:
     if: (github.event_name == 'schedule' && github.repository == 'hffgzktbcc-blip/ounce-core') || github.event_name == 'workflow_dispatch'
     name: Paper checks (ubuntu-24.04-arm)
@@ -375,7 +402,7 @@ jobs:
     # applicable job. Docs-only PRs get these statuses without Rust builds.
     name: Test (${{ matrix.context }})
     if: always() && (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core')
-    needs: [changes, legal-guardrails, tooling, release-notice-packaging, lint, msrv, test, native-jit, nce, paper-checks]
+    needs: [changes, legal-guardrails, tooling, release-notice-packaging, lint, msrv, test, native-jit, nce, packaged-crate, paper-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     strategy:
@@ -394,7 +421,7 @@ jobs:
           required = ['changes', 'legal-guardrails', 'tooling', 'release-notice-packaging']
           scope = needs['changes'].get('outputs', {})
           if scope.get('runtime') == 'true':
-              required += ['lint', 'msrv', 'test', 'native-jit', 'nce']
+              required += ['lint', 'msrv', 'test', 'native-jit', 'nce', 'packaged-crate']
           if os.environ.get('GITHUB_EVENT_NAME') in ('schedule', 'workflow_dispatch'):
               required += ['paper-checks']
           bad = {job: needs[job]['result'] for job in required if needs[job]['result'] != 'success'}
