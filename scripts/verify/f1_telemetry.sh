@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# F1 telemetry verification under ounce-core, on REAL race telemetry: 2024 Bahrain Grand Prix, drivers
-# 1 and 4, laps 2 to 4, from OpenF1 (CC BY-NC-SA 4.0), fetched and pinned by sha256 by
-# docs/verify/f1-lap-harness/telemetry/fetch_openf1.py. No race data is stored in the repository, so no
+# F1 telemetry verification under ounce-core, on REAL race data: 2024 Bahrain Grand Prix race, drivers
+# 1 and 4, laps 2, 4 and 6, from TracingInsights/2024 (a FastF1 export, pinned by commit and sha256),
+# fetched by docs/verify/f1-lap-harness/telemetry/fetch_fastf1.py. No race data is stored in the repository, so no
 # expected output is stored either: every expectation is a native run in the same invocation.
 #
 # Part 1 (always): f1_telemetry.c, a FastF1-style pipeline in C, built static for aarch64-linux-musl
@@ -20,7 +20,7 @@
 #   OUNCE_CORE      ounce-core binary, built with --features native-jit for Tier-4
 #   REF             command prefix that runs an AArch64 Linux ELF (e.g. "qemu-aarch64"); default: native
 #   ENGINES         engines for part 1 (default "interpreter tier3 tier4")
-#   OPENF1_CACHE    where the downloaded responses are kept (default target/openf1-cache)
+#   F1_CACHE        where the downloaded files are kept (default target/f1-cache)
 #   FASTF1_PYTHON   host path of an AArch64 python3 ELF, inside FASTF1_ROOT; turns part 2 on
 #   FASTF1_ROOT     --root for part 2: "/" (default) on an AArch64 Linux host, or an AArch64 root
 #   FASTF1_SITE     with FASTF1_ROOT=/: the `pip install --target` directory
@@ -57,7 +57,7 @@ mkdir -p "$ROOT/target"
 WORK=$(mktemp -d "$ROOT/target/f1-telemetry.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/sample"
-python3 -I "$H/fetch_openf1.py" "${OPENF1_CACHE:-$ROOT/target/openf1-cache}" "$WORK/sample"
+python3 -I "$H/fetch_fastf1.py" "${F1_CACHE:-$ROOT/target/f1-cache}" "$WORK/sample"
 
 FAILS=0
 check() { # NAME EXPECTED ACTUAL

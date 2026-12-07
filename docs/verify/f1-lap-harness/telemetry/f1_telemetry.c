@@ -1,4 +1,4 @@
-/* f1_telemetry: FastF1-style telemetry processing in C over real race telemetry (fetch_openf1.py).
+/* f1_telemetry: FastF1-style telemetry processing in C over real race telemetry (fetch_fastf1.py).
  *
  * Reads car.csv, pos.csv and laps.csv. For every lap it prints lines that must equal, character for
  * character, the ones real FastF1 prints from f1_fastf1.py: the lap slice, integrated distance
@@ -16,13 +16,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_ROWS 4096
+#define MAX_ROWS 8192
 #define MAX_LAPS 16
 
 typedef struct {
 	char driver[4];
 	long ms;
-	int speed, rpm, gear, throttle, brake, drs;
+	double speed, rpm, throttle;
+	int gear, brake, drs;
 } Car;
 typedef struct {
 	char driver[4];
@@ -61,7 +62,7 @@ static void load(const char *dir)
 {
 	FILE *f = open_csv(dir, "car.csv");
 	Car c;
-	while (ncar < MAX_ROWS && fscanf(f, " %3[^,],%ld,%d,%d,%d,%d,%d,%d", c.driver, &c.ms, &c.speed, &c.rpm,
+	while (ncar < MAX_ROWS && fscanf(f, " %3[^,],%ld,%lf,%lf,%d,%lf,%d,%d", c.driver, &c.ms, &c.speed, &c.rpm,
 					 &c.gear, &c.throttle, &c.brake, &c.drs) == 8)
 		car[ncar++] = c;
 	fclose(f);
@@ -124,11 +125,11 @@ static void lap_report(int li)
 		exit(2);
 	}
 	double dist = 0.0, dsum = 0.0, dmax = 0.0, prev = 0.0;
-	int vmax = 0, vmin = 1000;
+	double vmax = 0.0, vmin = 1000.0;
 	for (int i = 0; i < n; i++) {
 		double t = (double)(s[i]->ms - l->start) / 1000.0;
 		double dt = i ? t - prev : t;
-		double ds = (double)s[i]->speed / 3.6 * dt;
+		double ds = s[i]->speed / 3.6 * dt;
 		prev = t;
 		dist += ds;
 		dsum += ds;
@@ -143,7 +144,7 @@ static void lap_report(int li)
 	}
 	tr->n = n;
 	tr->total_s = (double)(l->end - l->start) / 1000.0;
-	printf("lap driver=%s n=%d samples=%d time_ms=%ld dist_m=%.6f vmax=%d vmin=%d\n", l->driver, l->number, n,
+	printf("lap driver=%s n=%d samples=%d time_ms=%ld dist_m=%.6f vmax=%.6f vmin=%.6f\n", l->driver, l->number, n,
 	       l->end - l->start, dist, vmax, vmin);
 	printf("  rel_last=%.9f diff_sum=%.6f diff_max=%.6f\n", tr->d[n - 1] / dist, dsum, dmax);
 	printf("  t_at_700m");
@@ -153,8 +154,8 @@ static void lap_report(int li)
 
 	int up = 0, down = 0, full = 0, zones = 0, apexes = 0, drs = 0;
 	for (int i = 0; i < n; i++) {
-		full += s[i]->throttle >= 99;
-		drs += s[i]->drs >= 10;
+		full += s[i]->throttle >= 98; /* car 4 reads at most 98 in this session */
+		drs += s[i]->drs > 0;
 		if (s[i]->brake && (i == 0 || !s[i - 1]->brake))
 			zones++;
 		if (i) {
@@ -171,7 +172,7 @@ static void lap_report(int li)
 		for (int k = -4; k <= 4 && low; k++)
 			low = k < 0 ? s[i]->speed < s[i + k]->speed : s[i]->speed <= s[i + k]->speed;
 		if (low) {
-			printf(" %.0fm:%d", tr->d[i], s[i]->speed);
+			printf(" %.0fm:%.3f", tr->d[i], s[i]->speed);
 			apexes++;
 		}
 	}

@@ -1,6 +1,6 @@
 name: verify-f1-telemetry
 
-# F1 telemetry on real race data (OpenF1, 2024 Bahrain Grand Prix; fetched, hashed and cached, never
+# F1 telemetry on real race data (2024 Bahrain Grand Prix race, FastF1 export; fetched, hashed and cached, never
 # committed): the C pipeline natively and on ounce-core, cross-checked with native FastF1. Running FastF1
 # itself under ounce-core is manual dispatch only, because it needs system calls not on main yet.
 
@@ -33,11 +33,11 @@ jobs:
         run: cargo build --release --locked --features native-jit
       - name: shellcheck
         run: shellcheck scripts/verify/f1_telemetry.sh
-      - name: Cache the pinned OpenF1 responses
+      - name: Cache the pinned telemetry files
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
-          path: target/openf1-cache
-          key: openf1-${{ hashFiles('docs/verify/f1-lap-harness/telemetry/fetch_openf1.py') }}
+          path: target/f1-cache
+          key: f1-${{ hashFiles('docs/verify/f1-lap-harness/telemetry/fetch_fastf1.py') }}
       - name: Install FastF1
         run: |
           python3 -m pip install --target "$RUNNER_TEMP/site" --only-binary=:all: \
