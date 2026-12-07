@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: `LDR` and `LDRSW` (literal) into `W`, `X`, `S`, `D` and `Q` registers, on all engines (Tier-4 runs them in the interpreter fallback). They stopped as unimplemented before; OpenBLAS assembly kernels in numpy use them. Expected register values in the test were read from an Apple M3.
 - Added: `mbind` returns `ENOSYS`, as a kernel without NUMA does. OpenBLAS calls it for its work buffer, so `import numpy` stopped on syscall 235.
 - Added: `membarrier`. musl calls it from `dlopen`, so `import numpy` under a dynamically linked CPython stopped on syscall 283. Guest threads never run at the same time, so the accepted barriers have nothing to do.
 - Added: `mkdirat`. Under `--root` it reports the errors of a read-only mount, so a dynamically linked CPython that tries to create `__pycache__` carries on instead of stopping on syscall 34. It creates nothing; a new directory in `/tmp` or `/var/tmp` still stops the run as unimplemented.
