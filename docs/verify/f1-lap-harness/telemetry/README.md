@@ -2,12 +2,18 @@
 
 Extends the [lap simulator](../f1_lap.c) with telemetry processing of **real race data**.
 
-**Dataset:** [OpenF1](https://openf1.org/), 2024 Bahrain Grand Prix race (`session_key` 9472), drivers 1
-and 4, laps 2 to 4: car data (speed, RPM, gear, throttle, brake, DRS), positions and lap times.
-OpenF1 publishes it under CC BY-NC-SA 4.0, so none of it is stored in this repository.
-`fetch_openf1.py` downloads six responses, pins each by sha256 and caches them. If OpenF1 changes a
-response, the check fails and says which. Formula 1's own static timing files answered HTTP 401 on
-7 Dec 2026, so FastF1's session loader is not used.
+**Dataset:** real race data from the **2024 Bahrain Grand Prix, race session** (2 March 2024), drivers 1
+(VER) and 4 (NOR), laps 2, 4 and 6: lap times, car telemetry (speed, RPM, gear, throttle, brake, DRS) and
+positions, 4487 samples.
+
+- Source: [TracingInsights/2024](https://github.com/TracingInsights/2024) (MIT) at commit `d1543a71`, a
+  third-party export made with FastF1 from Formula 1 live timing. It is **not** a direct live-timing
+  download: on 7 Dec 2026 `livetiming.formula1.com` answered HTTP 401 without an F1 account, with FastF1
+  3.10.0 too, and the FastF1 mirror answered 404 for this session.
+- The samples are FastF1 `Lap.get_telemetry()` rows: car and position streams already merged, with
+  interpolated values between a stream's own samples. DRS is 0 or 1 in the export.
+- `fetch_fastf1.py` downloads eight files, pins each URL and sha256 and caches them. Nothing is stored in
+  this repository.
 
 ```
 ZIG=/path/to/zig-0.17.1/zig OUNCE_CORE=target/release/ounce-core bash scripts/verify/f1_telemetry.sh
@@ -32,7 +38,8 @@ dispatch. It is slow: over 18 billion guest instructions per engine, mostly Pyth
 
 ## Limits
 
-- Six laps from two cars. Car data and positions arrive at a few hertz.
+- Six laps from two cars, as processed by the exporter; the export is not checked against live timing.
 - The `x-` lines of `f1_telemetry.c` are its own analysis; only emulator-against-native checks them.
-- The C merge of positions is linear. FastF1 interpolates positions quadratically; the two are not compared.
+- Car and position rows share timestamps in this export, so neither merge here has to fill gaps between
+  the two streams. The C and FastF1 merge lines are not compared with each other.
 - The older lap simulator `../f1_lap.c` is a model with chosen parameters, not recorded data.

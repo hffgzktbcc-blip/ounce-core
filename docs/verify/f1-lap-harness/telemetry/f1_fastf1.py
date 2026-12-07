@@ -1,4 +1,4 @@
-"""Process real race telemetry (fetch_openf1.py) with the FastF1 3.6.1 Telemetry class and print results.
+"""Process real race telemetry (fetch_fastf1.py) with the FastF1 3.6.1 Telemetry class and print results.
 
 Usage: `python3 f1_fastf1.py <sample-dir> [site-packages-dir]`. No network and no cache:
 only fastf1.core.Telemetry methods on data built from the CSV files.
@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 from fastf1.core import Telemetry
 
-BASE = pd.Timestamp("2024-03-02 15:00:00")  # session start, UTC
+BASE = pd.Timestamp("2024-03-02 15:00:00")  # any fixed epoch: only differences matter
 # merge_channels and resample_channels only need the session's time zero.
 SESSION = SimpleNamespace(t0_date=BASE)
 
@@ -40,13 +40,13 @@ def main(sample):
         end = pd.Timedelta(milliseconds=int(lap.EndMs))
         one = car.slice_by_time(start, end)
         t = one.add_distance().add_relative_distance().add_differential_distance()
-        print("lap driver=%s n=%d samples=%d time_ms=%d dist_m=%.6f vmax=%d vmin=%d" % (
+        print("lap driver=%s n=%d samples=%d time_ms=%d dist_m=%.6f vmax=%.6f vmin=%.6f" % (
             lap.Driver, lap.LapNumber, len(t), lap.EndMs - lap.StartMs, t["Distance"].iloc[-1],
             t["Speed"].max(), t["Speed"].min()))
         print("  rel_last=%.9f diff_sum=%.6f diff_max=%.6f" % (
             t["RelativeDistance"].iloc[-1], t["DifferentialDistance"].sum(), t["DifferentialDistance"].max()))
-        m = pos.slice_by_time(start, end, pad=1, pad_side="both").merge_channels(
-            car.slice_by_time(start, end, pad=1, pad_side="both"))
+        m = pos.slice_by_time(start, end).merge_channels(
+            car.slice_by_time(start, end))
         print("  merged rows=%d X=%.6f Y=%.6f speed=%.6f rpm=%.6f gear=%d" % (
             len(m), m["X"].sum(), m["Y"].sum(), m["Speed"].sum(), m["RPM"].sum(), m["nGear"].sum()))
         r = m.resample_channels(rule="500ms")
