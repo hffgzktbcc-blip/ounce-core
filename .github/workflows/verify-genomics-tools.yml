@@ -1,0 +1,49 @@
+name: verify-genomics-tools
+
+# Builds unmodified samtools/htslib, bcftools, BWA and seqtk for AArch64 Linux, runs the pipeline on this
+# native ARM64 runner as the reference, then on ounce-core's interpreter, Tier-3 and Tier-4.
+
+on:
+  pull_request:
+    paths:
+      - scripts/verify/genomics_tools.sh
+      - docs/verify/genomics-tools/**
+      - .github/workflows/verify-genomics-tools.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Install Zig 0.17.1
+        run: |
+          python3 -m pip install --break-system-packages ziglang==0.17.1
+          zig=$(python3 -c "import os, ziglang; print(os.path.join(os.path.dirname(ziglang.__file__), 'zig'))")
+          echo "ZIG=$zig" >> "$GITHUB_ENV"
+      - name: Build ounce-core (Tier-4)
+        run: cargo build --release --locked --features native-jit
+      - name: shellcheck
+        run: shellcheck scripts/verify/genomics_tools.sh
+      - name: Verify the genomics pipeline
+        run: bash scripts/verify/genomics_tools.sh --out-dir "$RUNNER_TEMP/genomics-tools"
+      - name: Print RESULTS.md
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/genomics-tools/RESULTS.md" ]; then
+            cat "$RUNNER_TEMP/genomics-tools/RESULTS.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: genomics-tools
+          path: ${{ runner.temp }}/genomics-tools
+          if-no-files-found: warn
