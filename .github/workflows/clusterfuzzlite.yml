@@ -1,0 +1,61 @@
+name: ClusterFuzzLite
+
+# Continuous coverage-guided fuzzing of the A64 decoder, CPU execution engines
+# (Interpreter + Tier-3), and ELF loader via cargo-fuzz targets in `fuzz/`.
+# Runs a short pass on pull requests (`code-change`) and a longer nightly pass
+# (`batch`).
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'crates/**'
+      - 'fuzz/**'
+      - '.clusterfuzzlite/**'
+      - '.github/workflows/clusterfuzzlite.yml'
+  schedule:
+    - cron: '15 2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: clusterfuzzlite-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
+permissions:
+  contents: read
+
+jobs:
+  fuzzing:
+    name: ClusterFuzzLite (${{ github.event_name == 'pull_request' && 'PR short run' || 'nightly batch' }})
+    if: github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Build fuzzers
+        id: build
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          language: rust
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          sanitizer: address
+          keep-unaffected-fuzz-targets: true
+
+      - name: Run fuzzers
+        id: run
+        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          language: rust
+          sanitizer: address
+          mode: ${{ github.event_name == 'pull_request' && 'code-change' || 'batch' }}
+          fuzz-seconds: ${{ github.event_name == 'pull_request' && 90 || 600 }}
+          dry-run: false
+          output-sarif: false
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: clusterfuzzlite-artifacts
+          path: ./out/artifacts
+          if-no-files-found: ignore
+          retention-days: 30
