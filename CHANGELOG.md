@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Linux syscalls: implemented `mkdirat` (34) for scratch directories under `/tmp` and `/var/tmp` (returning `EROFS` under read-only `--root` and `EEXIST` for existing paths), with matching `openat`, `chdir`, `getdents64`, `stat`, and `unlinkat(AT_REMOVEDIR)` support; fixes GNU `mkdir` and Python 3 imports without `-B`.
 - Linux syscalls: implemented `copy_file_range` (285) for regular and `--root` host files into scratch files, respecting file/scratch byte limits and overlapping-range checks; GNU `cp` now copies files from `--root` into `/tmp`.
 - Linux syscalls: `fstat` on open `--root` host files and directories now reports the same `st_dev` (11), host `st_ino`, `st_nlink`, and directory size as `newfstatat`/`statx`, fixing GNU `cp` rejecting copied `--root` files as replaced during copy.
 - Linux syscalls: `landlock_create_ruleset` (444), `landlock_add_rule` (445), and `landlock_restrict_self` (446) now return `ENOSYS` (as on a kernel built without `CONFIG_SECURITY_LANDLOCK`) instead of stopping as unimplemented, allowing programs such as `xz` to run without Landlock sandboxing.
