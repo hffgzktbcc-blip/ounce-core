@@ -25,6 +25,8 @@
 # Buckets: PASS, FAIL_OUTPUT_MISMATCH, FAIL_EXIT_MISMATCH, FAIL_SIGNAL_MISMATCH, UNSUPPORTED_SYSCALL,
 # UNSUPPORTED_INSN, TIMEOUT, BUILD_FAIL (engine "build", separate from runtime results). A run is judged
 # against the reference run of the same ELF: killing signal first, then exit status, then stdout bytes.
+# For each test that ran and did not pass, <out>/failure-logs/<suite>/ keeps the first 64 KiB of stdout and
+# stderr from the engine run and from the reference run; MANIFEST.txt lists their checksums.
 # Exit status: 1 if any FAIL_* bucket is non-empty (unless --no-fail-on-gap), 2 on usage/tool errors, including
 # an engine run that exits 126 or 127 (even with --no-fail-on-gap).
 set -euo pipefail
@@ -40,6 +42,7 @@ GCC_TAG="releases/gcc-14.2.0"
 GCC_PIN="04696df09633baf97cdbbdd6e9929b9d472161d3"
 MANIFEST_IN="$ROOT/scripts/verify/gcc_torture_manifest.txt"
 MAX_INSNS=2000000000000
+LOG_CAP=65536
 
 BIN="$ROOT/target/release/ounce-core"
 OUT=""
@@ -133,6 +136,7 @@ if [ -z "$KEEP" ]; then trap 'rm -rf "$WORK"' EXIT; fi
 
 RECORDS="$OUT/records.tsv"
 : > "$RECORDS"
+rm -rf "$OUT/failure-logs"  # logs from an earlier run into the same --out
 PINS="$OUT/.pins"
 : > "$PINS"
 
@@ -171,18 +175,27 @@ classify() { # suite test engine prefix refprefix rc refrc
   record "$suite" "$test" "$eng" PASS "rc=$rc"
 }
 
+keep_logs() { # suite safe-name engine|ref   (copy that run's and the reference run's output into the report)
+  local from="$WORK/run/$1/$2" to="$OUT/failure-logs/$1" who ext
+  mkdir -p "$to"
+  for who in "$3" ref; do
+    for ext in out err; do head -c "$LOG_CAP" "$from.$who.$ext" > "$to/$2.$who.$ext"; done
+  done
+}
+
 run_test() { # suite test elf
   local suite=$1 test=$2 elf=$3 t eng rrc safe
   safe=$(printf '%s' "$test" | tr '/@ ' '___')
   t="$WORK/run/$suite"; mkdir -p "$t"
   run_capture "$t/$safe.ref" "$(dirname "$elf")" ${REF[@]+"${REF[@]}"} "$elf"
   rrc=$RC
-  if [ "$rrc" = 124 ]; then record "$suite" "$test" ref TIMEOUT "reference timed out after ${TIMEOUT}s; engines not run"; return; fi
+  if [ "$rrc" = 124 ]; then record "$suite" "$test" ref TIMEOUT "reference timed out after ${TIMEOUT}s; engines not run"; keep_logs "$suite" "$safe" ref; return; fi
   for eng in $ENGINES; do
     run_capture "$t/$safe.$eng" "$(dirname "$elf")" "$BIN" run-elf --deterministic --cpu="$eng" --max-insns=$MAX_INSNS "$elf"
     # 126/127: the shell or timeout could not execute the binary. That is a broken run, not a test result.
     case "$RC" in 126|127) die "engine $eng on $suite $test exited $RC: $(clean "$(head -c 200 "$t/$safe.$eng.err")")" ;; esac
     classify "$suite" "$test" "$eng" "$t/$safe.$eng" "$t/$safe.ref" "$RC" "$rrc"
+    [ "$(tail -n 1 "$RECORDS" | cut -f4)" = PASS ] || keep_logs "$suite" "$safe" "$eng"
   done
 }
 
@@ -383,6 +396,10 @@ rm -f "$META" "$PINS"
 {
   echo "# external-validation scoreboards: sha256 of each file in this folder (ounce-artifacts ./verify.sh format), generated $(date -u +%FT%TZ) by scripts/verify/external_scoreboards.sh $CMD"
   for f in SCOREBOARD.md scoreboard.json records.tsv; do printf '%s  %s\n' "$(sha256 "$OUT/$f")" "$f"; done
+  if [ -d "$OUT/failure-logs" ]; then
+    (cd "$OUT" && find failure-logs -type f | LC_ALL=C sort) |
+      while IFS= read -r f; do printf '%s  %s\n' "$(sha256 "$OUT/$f")" "$f"; done
+  fi
 } > "$OUT/MANIFEST.txt"
 
 echo "==> report: $OUT/SCOREBOARD.md"
