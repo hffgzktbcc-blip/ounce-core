@@ -16,6 +16,16 @@ ZIG=/path/to/zig-0.17.1/zig OUNCE_CORE=target/release/ounce-core bash scripts/ve
 
 CI: `.github/workflows/verify-genomics-tools.yml` on `ubuntu-24.04-arm`.
 
+## Dataset
+
+Real sequencing data, nothing simulated:
+
+- reads: 100 read pairs subsampled by nf-core from ENA run
+  [`ERR5069949`](https://www.ebi.ac.uk/ena/browser/view/ERR5069949) (study `PRJEB37886`, SARS-CoV-2
+  amplicon sequencing, Illumina NextSeq 550);
+- reference: GenBank [`MT192765.1`](https://www.ncbi.nlm.nih.gov/nuccore/MT192765.1);
+- both fetched from nf-core/test-datasets at commit `e5a49a97`, pinned by sha256 in the script.
+
 ## Limits
 
 - The input is tiny: a 29,829 bp genome and 100 read pairs. This says nothing about human-scale data,
