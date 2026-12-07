@@ -851,6 +851,8 @@ impl Process {
         if raw.starts_with('/') {
             return Ok(normalize_path(raw));
         }
+        // `dfd` is a C `int`: only the low 32 bits of the register count.
+        let dirfd = i64::from(dirfd as i32);
         let base = if dirfd == AT_FDCWD {
             self.cwd.clone()
         } else {

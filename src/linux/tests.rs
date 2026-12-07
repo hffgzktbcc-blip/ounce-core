@@ -2626,6 +2626,8 @@ fn relative_paths_follow_the_working_directory_and_dirfd() {
     assert_eq!(call(SYS_GETCWD, [0x11000, 4, 0, 0, 0, 0], &mut mem), -ERANGE);
     let p = path(&mut mem, "motd");
     assert_eq!(call(SYS_FACCESSAT, [AT_FDCWD, p, 4, 0, 0, 0], &mut mem), 0);
+    // `dfd` is a C `int`: only the low 32 bits count (musl passes AT_FDCWD zero-extended as 0xffffff9c).
+    assert_eq!(call(SYS_FACCESSAT, [0xffff_ff9c, p, 4, 0, 0, 0], &mut mem), 0);
     // a directory descriptor anchors relative paths after the working directory moves on
     let p = path(&mut mem, "/etc");
     let dfd = call(OPENAT, [AT_FDCWD, p, 0o40000, 0, 0, 0], &mut mem) as u64;
