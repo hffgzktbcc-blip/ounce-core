@@ -106,6 +106,7 @@ pub const SYS_RT_SIGPROCMASK: u64 = 135;
 pub const SYS_GETPGID: u64 = 155;
 pub const SYS_UNAME: u64 = 160;
 pub const SYS_UMASK: u64 = 166;
+pub const SYS_MEMBARRIER: u64 = 283;
 pub const SYS_GETCPU: u64 = 168;
 pub const SYS_GETRUSAGE: u64 = 165;
 pub const SYS_GETTIMEOFDAY: u64 = 169;
@@ -327,6 +328,8 @@ pub struct Process {
     cwd: String,
     /// The file mode creation mask (`umask`); new scratch files get `mode & !umask`
     umask: u32,
+    /// `membarrier(REGISTER_PRIVATE_EXPEDITED)` has been called.
+    membarrier_private: bool,
     /// Guest address-space layout (stack, mmap area, trampoline)
     pub(super) layout: Layout,
 }
@@ -448,6 +451,7 @@ impl Process {
             host_root: None,
             cwd: "/".to_string(),
             umask: 0o022,
+            membarrier_private: false,
         }
     }
 
@@ -1186,6 +1190,7 @@ impl Process {
             SYS_CLOCK_GETRES => self.sys_clock_getres(a[0], a[1], mmu),
             SYS_UNAME => sys_uname(a[0], mmu),
             SYS_UMASK => std::mem::replace(&mut self.umask, a[0] as u32 & 0o777) as i64,
+            SYS_MEMBARRIER => self.sys_membarrier(a[0] as i32, a[1] as u32),
             SYS_SCHED_SETAFFINITY => sys_sched_setaffinity(a[0], a[1], a[2], mmu),
             SYS_SCHED_GETAFFINITY => sys_sched_getaffinity(a[0], a[1], a[2], mmu),
             SYS_GETCPU => sys_getcpu(a[0], a[1], a[2], mmu),
@@ -1211,6 +1216,34 @@ impl Process {
             _ => return Outcome::Unimplemented(describe_unimplemented(nr, &a)),
         };
         Outcome::Return(r)
+    }
+
+    /// `membarrier(cmd, flags)`. Guest threads run one at a time on one host thread, so every thread already sees
+    /// the others' accesses in program order and a barrier has nothing to do. `SYNC_CORE` and `RSEQ` commands are
+    /// not offered.
+    fn sys_membarrier(&mut self, cmd: i32, flags: u32) -> i64 {
+        const GLOBAL: i32 = 1;
+        const GLOBAL_EXPEDITED: i32 = 2;
+        const REGISTER_GLOBAL_EXPEDITED: i32 = 4;
+        const PRIVATE_EXPEDITED: i32 = 8;
+        const REGISTER_PRIVATE_EXPEDITED: i32 = 16;
+        if flags != 0 {
+            return -EINVAL;
+        }
+        match cmd {
+            // QUERY: the mask of the commands below
+            0 => i64::from(
+                GLOBAL | GLOBAL_EXPEDITED | REGISTER_GLOBAL_EXPEDITED | PRIVATE_EXPEDITED | REGISTER_PRIVATE_EXPEDITED,
+            ),
+            GLOBAL | GLOBAL_EXPEDITED | REGISTER_GLOBAL_EXPEDITED => 0,
+            PRIVATE_EXPEDITED if !self.membarrier_private => -EPERM,
+            PRIVATE_EXPEDITED => 0,
+            REGISTER_PRIVATE_EXPEDITED => {
+                self.membarrier_private = true;
+                0
+            }
+            _ => -EINVAL,
+        }
     }
 
     fn sys_openat(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
