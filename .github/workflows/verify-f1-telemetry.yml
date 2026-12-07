@@ -1,0 +1,46 @@
+name: verify-f1-telemetry
+
+# F1 telemetry on a synthetic sample: the C pipeline natively and on ounce-core. The real-FastF1 job runs
+# only on manual dispatch, because it needs system calls that are not on main yet (see the README).
+
+on:
+  pull_request:
+    paths:
+      - scripts/verify/f1_telemetry.sh
+      - docs/verify/f1-lap-harness/telemetry/**
+      - .github/workflows/verify-f1-telemetry.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Install Zig 0.17.1
+        run: |
+          python3 -m pip install --break-system-packages ziglang==0.17.1
+          zig=$(python3 -c "import os, ziglang; print(os.path.join(os.path.dirname(ziglang.__file__), 'zig'))")
+          echo "ZIG=$zig" >> "$GITHUB_ENV"
+      - name: Build ounce-core (Tier-4)
+        run: cargo build --release --locked --features native-jit
+      - name: shellcheck
+        run: shellcheck scripts/verify/f1_telemetry.sh
+      - name: Verify the C telemetry pipeline
+        run: bash scripts/verify/f1_telemetry.sh
+      - name: Install FastF1 (manual runs)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          python3 -m pip install --target "$RUNNER_TEMP/site" --only-binary=:all: \
+            fastf1==3.6.1 numpy==2.5.5 pandas==2.3.3 scipy==1.18.1
+      - name: Verify real FastF1 under ounce-core (manual runs)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          ENGINES=tier4 FASTF1_ROOT=/ FASTF1_PYTHON="$(readlink -f /usr/bin/python3)" \
+            FASTF1_SITE="$RUNNER_TEMP/site" bash scripts/verify/f1_telemetry.sh

@@ -1,0 +1,30 @@
+lap driver=1 n=1 samples=202 time_ms=50651 dist_m=3826.967500 vmax=332 vmin=167
+  rel_last=1.000000000 diff_sum=3826.967500 diff_max=25.575000
+  t_at_500m 0.037000 5.815337 13.033740 19.475483 26.041719 31.486194 39.918153 45.694722
+  x-use upshifts=13 downshifts=14 full_throttle=0.554 brake_zones=4 drs_samples=28
+  x-apex 789m:198 957m:198 1390m:232 1475m:232 1895m:295 2592m:167 2725m:167 3627m:218 count=8
+  x-thirds 16.381 15.762 18.508
+  x-merge path_m=3832.173 hash=3b993600490e9140
+lap driver=1 n=2 samples=202 time_ms=50651 dist_m=3832.620556 vmax=332 vmin=167
+  rel_last=1.000000000 diff_sum=3832.620556 diff_max=25.730000
+  t_at_500m 0.195000 5.811734 13.027413 19.466931 26.041671 31.480344 39.910480 45.687272
+  x-use upshifts=13 downshifts=14 full_throttle=0.554 brake_zones=4 drs_samples=28
+  x-apex 814m:198 1414m:232 1594m:232 2600m:167 2985m:273 3633m:218 count=6
+  x-thirds 16.394 15.806 18.451
+  x-merge path_m=3815.559 hash=036be8237bcfadf5
+lap driver=4 n=1 samples=205 time_ms=51010 dist_m=3827.525556 vmax=332 vmin=165
+  rel_last=1.000000000 diff_sum=3827.525556 diff_max=25.560556
+  t_at_500m 0.037000 5.834145 13.102846 19.580935 26.229914 31.669631 40.179956 45.989175
+  x-use upshifts=11 downshifts=12 full_throttle=0.546 brake_zones=4 drs_samples=28
+  x-apex 782m:196 852m:196 949m:196 1399m:229 1595m:229 2596m:165 3055m:270 3651m:215 count=8
+  x-thirds 16.467 15.869 18.674
+  x-merge path_m=3831.144 hash=20d255a1844639b2
+lap driver=4 n=2 samples=205 time_ms=51010 dist_m=3829.588056 vmax=332 vmin=165
+  rel_last=1.000000000 diff_sum=3829.588056 diff_max=25.730000
+  t_at_500m 0.138000 5.831970 13.100593 19.582092 26.228028 31.674598 40.185631 45.989782
+  x-use upshifts=11 downshifts=12 full_throttle=0.556 brake_zones=4 drs_samples=29
+  x-apex 790m:196 929m:196 1455m:229 1822m:292 2619m:165 3668m:215 count=6
+  x-thirds 16.471 15.894 18.646
+  x-merge path_m=3818.487 hash=0274d4f139c94864
+x-delta lap=1 4-1 +0.017 +0.018 +0.044 +0.085 +0.105 +0.160 +0.186 +0.185 +0.225 +0.262 +0.294 +0.288 flag=+0.359
+x-delta lap=2 4-1 +0.021 +0.022 +0.054 +0.089 +0.115 +0.164 +0.186 +0.188 +0.235 +0.275 +0.303 +0.308 flag=+0.359
