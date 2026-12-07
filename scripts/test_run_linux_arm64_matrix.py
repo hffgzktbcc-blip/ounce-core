@@ -200,7 +200,7 @@ class OriginalWorkloadManifestTests(unittest.TestCase):
 
     def test_selected_harness_total_does_not_shrink(self):
         manifest = json.loads((VERIFY / 'differential.json').read_text(encoding='utf-8'))
-        self.assertGreaterEqual(len(matrix.select_harnesses(manifest)), 53)
+        self.assertGreaterEqual(len(matrix.select_harnesses(manifest)), 59)
 
 
 if __name__ == '__main__':

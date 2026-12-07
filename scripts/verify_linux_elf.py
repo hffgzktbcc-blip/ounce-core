@@ -179,6 +179,12 @@ def runs_elf_directly(harness, system=None, machine=None):
     return harness.get('elf_reference') == 'aarch64' and native_host_supported(system, machine)
 
 
+def qemu_command(qemu, harness, elf):
+    """The qemu-user command line for a harness: --qemu, then the harness's own `qemu_args` (for example
+    `-cpu max,sve128=on`, because qemu's default SVE vector length is 512 bits), then the ELF."""
+    return shlex.split(qemu) + shlex.split(harness.get('qemu_args', '')) + [str(elf)]
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -305,7 +311,7 @@ def run_single_opt(a, h, compilers, ounce, work, opt, upstream_root=None):
                 report['reference'] = 'elf-direct'
             qemu_reference = uses_qemu_reference(h, platform.machine())
         if a.qemu and not h.get('root'):
-            q = step('qemu', shlex.split(a.qemu) + [str(work / elf)])
+            q = step('qemu', qemu_command(a.qemu, h, work / elf))
             qemu_check = 'qemu-vs-elf-direct' if report.get('reference') == 'elf-direct' else 'qemu-vs-host'
             report['checks'][qemu_check] = 'identical' if q.returncode == 0 and q.stdout == reference.stdout else 'different'
             if qemu_reference:
