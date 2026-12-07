@@ -96,9 +96,9 @@ CI always emits the existing required `Test (ubuntu-latest)` and
 runtime and feature checks; failed or cancelled applicable checks fail the summary.
 Docs/metadata/Python-only changes avoid Rust rebuilds on pull requests and pushes.
 On a pull request, `ci.yml` runs a Linux smoke slice on `ubuntu-latest` and, for the
-Tier-4 and native-execution jobs, on `ubuntu-24.04-arm`, and also runs the unit-test job
-on `macos-latest` (GitHub-hosted Apple Silicon, macOS arm64). It does not run
-`windows-latest` on pull requests. A push to `main`, the weekly Monday 03:00 UTC
+Tier-4 and native-execution jobs, on `ubuntu-24.04-arm`. It does not run
+`windows-latest` or `macos-latest` on pull requests; a nightly 01:30 UTC schedule runs
+the unit-test job on `macos-latest` (GitHub-hosted Apple Silicon, macOS arm64). A push to `main`, the weekly Monday 03:00 UTC
 schedule, and a manual `workflow_dispatch` expand to Linux x86-64, Linux ARM64, macOS
 ARM64 (GitHub-hosted Apple Silicon) and Windows, including all 108 paper checks
 (`paper-checks`, on `ubuntu-24.04-arm`), with pass/fail counts in the job summary and a
