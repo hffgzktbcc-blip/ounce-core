@@ -1,8 +1,10 @@
-/* sve-kat: known-answer test for the SVE permute instructions at a 128-bit vector length.
+/* sve-kat: known-answer test for the SVE permute and conversion instructions at a 128-bit vector length.
  *
  * Covers vector and predicate ZIP1/ZIP2/UZP1/UZP2/TRN1/TRN2 (.b .h .s .d), EXT with all 256 imm8 values,
  * one-register TBL with crafted indices (in range, count-1, count, count+1, all ones, high bits set) and
- * vector and predicate REV. Every instruction is an inline-asm block; the compiler never generates SVE.
+ * vector and predicate REV, and the predicated conversions SCVTF, UCVTF, FCVTZS, FCVTZU and FCVT in every
+ * element-size pair (see the conversions section: FPCR RMode/FZ/FZ16/AHP/DN swept, FPSR flags digested).
+ * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
  * the only SVE instructions executed are the ones under test, plus RDVL for the first line. The inputs come
@@ -11,7 +13,8 @@
  * Output: "VL=<bytes>" first (if it is not 16 the program prints only that line and exits 0, so a host with
  * another vector length shows up as a diff). Then, per (instruction, size), a FNV-1a 64-bit digest over all
  * result bytes (vectors: 16 bytes, predicates: 2 bytes), and the full hex of the inputs and the result for
- * the first iterations, so that a mismatch can be diagnosed from the diff. Byte strings are printed in
+ * the first iterations, so that a mismatch can be diagnosed from the diff. A conversion also prints, per
+ * FPCR combination, the digest of its results and cumulative FPSR flags. Byte strings are printed in
  * memory order (byte 0 first). The last line is "done".
  *
  * Provenance: original work written for ounce-core (MIT), no third-party source.
@@ -434,6 +437,218 @@ static void run_ext(void) {
     printf("ext.b all n=%u fnv=%016" PRIx64 "\n", 256 * EXT_ITERS, all.h);
 }
 
+/* ---- conversions: SCVTF UCVTF FCVTZS FCVTZU FCVT ------------------------------------------------- */
+
+/* One wrapper per instruction and size pair. FPCR is set from `fpcr` and FPSR cleared just before the
+ * instruction; FPSR is read straight after it and FPCR restored. `d` is both the merge destination (in) and
+ * the result (out). */
+#define CVT(MN, D, S)                                                                                  \
+    static void cvt_##MN##_##D##_##S(uint8_t *d, const uint8_t *n, const uint8_t *pg, uint64_t fpcr,   \
+                                     uint64_t *fpsr) {                                                 \
+        uint64_t old, st;                                                                              \
+        __asm__ volatile(SVE_DIR "mrs %0, fpcr\n\t"                                                    \
+                                 "msr fpcr, %2\n\t"                                                    \
+                                 "msr fpsr, xzr\n\t"                                                   \
+                                 "ldr q0, [%3]\n\t"                                                    \
+                                 "ldr q1, [%4]\n\t"                                                    \
+                                 "ldr p0, [%5]\n\t" #MN " z1." #D ", p0/m, z0." #S "\n\t"              \
+                                 "mrs %1, fpsr\n\t"                                                    \
+                                 "msr fpcr, %0\n\t"                                                    \
+                                 "str q1, [%4]"                                                        \
+                         : "=&r"(old), "=&r"(st)                                                       \
+                         : "r"(fpcr), "r"(n), "r"(d), "r"(pg)                                          \
+                         : "v0", "v1", "p0", "memory");                                                \
+        *fpsr = st & 0x9F; /* IOC DZC OFC UFC IXC (bits 0-4) and IDC (bit 7) */                        \
+    }
+
+CVT(scvtf, h, h) CVT(scvtf, h, s) CVT(scvtf, h, d) CVT(scvtf, s, s) CVT(scvtf, d, s) CVT(scvtf, s, d)
+CVT(scvtf, d, d)
+CVT(ucvtf, h, h) CVT(ucvtf, h, s) CVT(ucvtf, h, d) CVT(ucvtf, s, s) CVT(ucvtf, d, s) CVT(ucvtf, s, d)
+CVT(ucvtf, d, d)
+CVT(fcvtzs, h, h) CVT(fcvtzs, s, h) CVT(fcvtzs, d, h) CVT(fcvtzs, s, s) CVT(fcvtzs, d, s)
+CVT(fcvtzs, s, d) CVT(fcvtzs, d, d)
+CVT(fcvtzu, h, h) CVT(fcvtzu, s, h) CVT(fcvtzu, d, h) CVT(fcvtzu, s, s) CVT(fcvtzu, d, s)
+CVT(fcvtzu, s, d) CVT(fcvtzu, d, d)
+CVT(fcvt, h, s) CVT(fcvt, s, h) CVT(fcvt, h, d) CVT(fcvt, d, h) CVT(fcvt, s, d) CVT(fcvt, d, s)
+
+/* Crafted source lanes. Floating point: zeros, +-1, halves, largest finite and just above, infinities, quiet
+ * and signalling NaNs, subnormals, power-of-two and rounding-tie boundaries of the integer and narrower
+ * float formats. Integers: 0, +-1, the extremes, and the points where the next wider/narrower float rounds
+ * or overflows. gen_lane also perturbs these by a few raw units. */
+static const uint64_t ftab_h[] = {
+    0x0000, 0x8000, 0x3c00, 0xbc00, 0x3800, 0x3e00, 0xbe00, 0x4100, 0xc100, 0x7bff, 0xfbff, 0x7c00, 0xfc00,
+    0x7e00, 0xfe00, 0x7d00, 0xfd01, 0x7c01, 0x7fff, 0x0001, 0x8001, 0x03ff, 0x83ff, 0x0400, 0x8400, 0x7800,
+    0xf800, 0x77ff, 0xf801, 0x5640, 0x6400, 0x6bff, 0x67ff, 0x3555, 0x3bff, 0x3c01, 0x5bff, 0x4248, 0x7a00,
+};
+static const uint64_t ftab_s[] = {
+    0x00000000, 0x80000000, 0x3f800000, 0xbf800000, 0x3f000000, 0x3fc00000, 0xbfc00000, 0x40200000,
+    0xc0200000, 0x7f7fffff, 0xff7fffff, 0x7f800000, 0xff800000, 0x7fc00000, 0xffc00000, 0x7fa00000,
+    0xffa00001, 0x7f800001, 0x7fffffff, 0x00000001, 0x80000001, 0x007fffff, 0x807fffff, 0x00800000,
+    0x80800000, 0x4f000000, 0xcf000000, 0x4effffff, 0xcf000001, 0x4f7fffff, 0x4f800000, 0x5f000000,
+    0xdf000000, 0x5effffff, 0x5f7fffff, 0x5f800000, 0xdf800000, 0x477fe000, 0x477fefff, 0x477ff000,
+    0x477ff001, 0x477fffff, 0x47800000, 0xc77fe000, 0xc77ff000, 0x38800000, 0x387fc000, 0x387fe000,
+    0x387fe001, 0x33800000, 0x33000000, 0x33000001, 0x32ffffff, 0x3f7fffff, 0x4b000000, 0x4b7fffff,
+    0x4b800000, 0x40490fdb, 0x0fffffff, 0x7bffffff, 0x477f0000, 0x46fffe00,
+};
+static const uint64_t ftab_d[] = {
+    0x0000000000000000ULL, 0x8000000000000000ULL, 0x3ff0000000000000ULL, 0xbff0000000000000ULL,
+    0x3fe0000000000000ULL, 0x3ff8000000000000ULL, 0xbff8000000000000ULL, 0x4004000000000000ULL,
+    0x7fefffffffffffffULL, 0xffefffffffffffffULL, 0x7ff0000000000000ULL, 0xfff0000000000000ULL,
+    0x7ff8000000000000ULL, 0xfff8000000000000ULL, 0x7ff4000000000000ULL, 0xfff0000000000001ULL,
+    0x7ff0000000000001ULL, 0x7fffffffffffffffULL, 0x0000000000000001ULL, 0x8000000000000001ULL,
+    0x000fffffffffffffULL, 0x800fffffffffffffULL, 0x0010000000000000ULL, 0x41e0000000000000ULL,
+    0xc1e0000000000000ULL, 0x41dfffffffc00000ULL, 0x41dfffffffffffffULL, 0xc1e0000000200000ULL,
+    0x41f0000000000000ULL, 0x41efffffffe00000ULL, 0x41efffffffffffffULL, 0x43e0000000000000ULL,
+    0xc3e0000000000000ULL, 0x43dfffffffffffffULL, 0xc3e0000000000001ULL, 0x43f0000000000000ULL,
+    0x43efffffffffffffULL, 0x40effc0000000000ULL, 0x40effe0000000000ULL, 0x40effe0000000001ULL,
+    0x40effdffffffffffULL, 0x40f0000000000000ULL, 0x47efffffe0000000ULL, 0x47effffff0000000ULL,
+    0x47effffff0000001ULL, 0x47efffffefffffffULL, 0xc7effffff0000000ULL, 0x3f10000000000000ULL,
+    0x3f0ff80000000000ULL, 0x3f0ffc0000000000ULL, 0x3f0ffc0000000001ULL, 0x3e70000000000000ULL,
+    0x3e60000000000000ULL, 0x3e60000000000001ULL, 0x3810000000000000ULL, 0x380fffffc0000000ULL,
+    0x380fffffe0000000ULL, 0x380fffffe0000001ULL, 0x36a0000000000000ULL, 0x3690000000000000ULL,
+    0x3690000000000001ULL, 0x4340000000000000ULL, 0x4330000000000000ULL, 0x3ff0000000000001ULL,
+    0x400921fb54442d18ULL, 0x8010000000000000ULL, 0x46d0000000000000ULL,
+};
+static const uint64_t itab_h[] = {
+    0x0000, 0x0001, 0xffff, 0x7fff, 0x8000, 0x8001, 0xfffe, 0x7ffe, 0x0800, 0x0801, 0x0802, 0x0803,
+    0x7fe0, 0xffe0, 0xffef, 0xfff0, 0xfff1, 0x7ff0, 0xf800, 0x0400, 0x0401, 0x1000, 0x1001, 0x2001,
+    0x4001, 0x8003, 0xc000, 0xaaaa, 0x5555, 0x00ff, 0xff00,
+};
+static const uint64_t itab_s[] = {
+    0x00000000, 0x00000001, 0xffffffff, 0x7fffffff, 0x80000000, 0x80000001, 0x7ffffffe, 0x01000000,
+    0x01000001, 0x01000002, 0x01000003, 0xfeffffff, 0xff000001, 0x7fffffc0, 0x7fffffbf, 0x7fffffc1,
+    0x80000040, 0xffffff80, 0x0000ffe0, 0x00010000, 0x0000ffef, 0x0000fff0, 0x0000fff1, 0x0000ffff,
+    0xffff0001, 0xffff0010, 0xffff0011, 0x00000800, 0x00000801, 0x7fff0000, 0x80008000, 0xdeadbeef,
+    0x00ffffff, 0xff000000, 0x3fffffff, 0xc0000000, 0x7fffff80, 0xffffffc0,
+};
+static const uint64_t itab_d[] = {
+    0x0000000000000000ULL, 0x0000000000000001ULL, 0xffffffffffffffffULL, 0x7fffffffffffffffULL,
+    0x8000000000000000ULL, 0x8000000000000001ULL, 0x7ffffffffffffffeULL, 0x0020000000000001ULL,
+    0x0020000000000002ULL, 0x0020000000000003ULL, 0x001fffffffffffffULL, 0x0000000001000001ULL,
+    0x0000000100000000ULL, 0x00000000ffffffffULL, 0x0000000080000000ULL, 0xffffffff80000000ULL,
+    0x7fffffc000000000ULL, 0x7fffff8000000000ULL, 0x7fffffbfffffffffULL, 0x8000008000000000ULL,
+    0x8000000000000400ULL, 0x7ffffffffffffc00ULL, 0xffffff8000000000ULL, 0x0000000100000001ULL,
+    0x0000ffffffffffffULL, 0x0001000000000000ULL, 0x000000000000fff0ULL, 0x000000000000ffffULL,
+    0xffffffffffff0010ULL, 0x0000000000000801ULL, 0xdeadbeefcafef00dULL, 0xfffffffffff00000ULL,
+    0x0000000000ffffffULL, 0xffffffffff000001ULL, 0x4000000000000000ULL, 0xc000000000000000ULL,
+    0x7ffffffffffff800ULL, 0xfffffffffffff800ULL, 0x00000000ffff0000ULL,
+};
+#define NTAB(T) ((unsigned)(sizeof(T) / sizeof((T)[0])))
+
+/* A source lane of `bits` bits (floating point if is_float). */
+static uint64_t gen_lane(const uint64_t *tab, unsigned ntab, unsigned bits, int is_float) {
+    uint64_t m = bits == 64 ? ~0ULL : ((1ULL << bits) - 1);
+    unsigned mbits = bits == 16 ? 10 : bits == 32 ? 23 : 52;
+    unsigned ebits = bits - 1 - mbits;
+    unsigned bias = (1u << (ebits - 1)) - 1;
+    switch (rng() % 9) {
+    case 0:
+    case 1:
+    case 2:
+        return tab[rng() % ntab];
+    case 3: /* a crafted value moved by up to two raw units either way (ties, just above/below) */
+        return (tab[rng() % ntab] + (uint64_t)((int64_t)(rng() % 5) - 2)) & m;
+    case 4:
+        return rng() & m;
+    case 5:
+        if (is_float) { /* exponent near the range that matters, random mantissa */
+            unsigned lo = bits == 16 ? 0 : bias - 30, hi = bits == 16 ? 30 : bias + 70;
+            uint64_t e = lo + rng() % (hi - lo + 1);
+            return ((rng() & 1) << (bits - 1)) | (e << mbits) | (rng() & ((1ULL << mbits) - 1));
+        } else { /* random magnitude */
+            uint64_t v = (rng() >> (rng() % 64)) & m;
+            return (rng() & 1) ? (0 - v) & m : v;
+        }
+    case 6:
+        if (is_float) { /* an exact (few-bit) mantissa, so conversions to integer are often exact */
+            unsigned lo = bits == 16 ? 8 : bias, hi = bits == 16 ? 25 : bias + 66;
+            uint64_t e = lo + rng() % (hi - lo + 1);
+            uint64_t frac = (rng() & ((1ULL << mbits) - 1)) & ~((1ULL << (rng() % (mbits + 1))) - 1);
+            return ((rng() & 1) << (bits - 1)) | (e << mbits) | frac;
+        } else { /* a power of two, or one off it */
+            return ((1ULL << (rng() % bits)) + (uint64_t)((int64_t)(rng() % 7) - 3)) & m;
+        }
+    case 7:
+        if (is_float) /* a NaN or infinity of random sign and payload */
+            return ((rng() & 1) << (bits - 1)) | (((1ULL << ebits) - 1) << mbits) | (rng() & ((1ULL << mbits) - 1));
+        return ((~0ULL << (rng() % bits)) | (rng() & 0xFF)) & m; /* a long run of ones with a random tail */
+    default: /* tiny: subnormals and the smallest normals */
+        if (is_float) return ((rng() & 1) << (bits - 1)) | (rng() & ((2ULL << mbits) - 1));
+        return rng() & 0xFF;
+    }
+}
+
+typedef void (*cvt_fn)(uint8_t *, const uint8_t *, const uint8_t *, uint64_t, uint64_t *);
+
+#define CVT_RAND_ITERS 3000
+#define CVT_COMBOS 64
+
+static uint64_t cvt_cases;
+
+/* FPCR for combination c in 0..63: RMode (RN RP RM RZ), FZ, FZ16, AHP, DN. */
+static uint64_t cvt_fpcr(unsigned c) {
+    return ((uint64_t)(c & 3) << 22) | ((uint64_t)((c >> 2) & 1) << 24) | ((uint64_t)((c >> 3) & 1) << 19) |
+           ((uint64_t)((c >> 4) & 1) << 26) | ((uint64_t)((c >> 5) & 1) << 25);
+}
+
+/* Sweep: every crafted value in every lane position under all 64 FPCR combinations, all-true predicate.
+ * Then CVT_RAND_ITERS random iterations (random lanes, predicate with non-canonical bits, merge destination,
+ * FPCR combination c = i mod 64). Each iteration clears FPSR first and digests the destination and the
+ * cumulative flags; the digest is also kept per FPCR combination so a mismatch can be located. */
+static void run_cvt(const char *name, const char *dsz, const char *ssz, cvt_fn fn, unsigned sbits, int is_float) {
+    const uint64_t *tab;
+    unsigned ntab;
+    if (is_float) {
+        tab = sbits == 16 ? ftab_h : sbits == 32 ? ftab_s : ftab_d;
+        ntab = sbits == 16 ? NTAB(ftab_h) : sbits == 32 ? NTAB(ftab_s) : NTAB(ftab_d);
+    } else {
+        tab = sbits == 16 ? itab_h : sbits == 32 ? itab_s : itab_d;
+        ntab = sbits == 16 ? NTAB(itab_h) : sbits == 32 ? NTAB(itab_s) : NTAB(itab_d);
+    }
+    unsigned lanes = 128 / sbits;
+    digest_t all, per[CVT_COMBOS];
+    fnv_init(&all);
+    for (unsigned c = 0; c < CVT_COMBOS; c++) fnv_init(&per[c]);
+    unsigned n_iters = ntab * CVT_COMBOS + CVT_RAND_ITERS;
+    for (unsigned i = 0; i < n_iters; i++) {
+        uint8_t n[16] __attribute__((aligned(16))), d[16] __attribute__((aligned(16))),
+            din[16] __attribute__((aligned(16))), pg[2] __attribute__((aligned(2)));
+        unsigned c;
+        if (i < ntab * CVT_COMBOS) {
+            unsigned v = i / CVT_COMBOS;
+            c = i % CVT_COMBOS;
+            for (unsigned e = 0; e < lanes; e++) put_lane(n, e, sbits, tab[(v + e * 7) % ntab]);
+            put16(pg, 0xFFFF);
+        } else {
+            c = i % CVT_COMBOS;
+            for (unsigned e = 0; e < lanes; e++) put_lane(n, e, sbits, gen_lane(tab, ntab, sbits, is_float));
+            gen_pred(pg);
+        }
+        gen_vec(d);
+        memcpy(din, d, 16);
+        uint64_t fpcr = cvt_fpcr(c), fpsr = 0;
+        fn(d, n, pg, fpcr, &fpsr);
+        uint8_t fl = (uint8_t)fpsr;
+        fnv_bytes(&all, d, 16);
+        fnv_bytes(&all, &fl, 1);
+        fnv_bytes(&per[c], d, 16);
+        fnv_bytes(&per[c], &fl, 1);
+        if (i < 4 || (i >= ntab * CVT_COMBOS && i < ntab * CVT_COMBOS + 4)) {
+            printf("  %s.%s.%s i=%u fpcr=%08x", name, dsz, ssz, i, (unsigned)fpcr);
+            print_hex("n", n, 16);
+            print_hex("pg", pg, 2);
+            print_hex("din", din, 16);
+            print_hex("d", d, 16);
+            printf(" fpsr=%02x\n", fl);
+        }
+    }
+    printf("%s.%s.%s n=%u fnv=%016" PRIx64 "\n", name, dsz, ssz, n_iters, all.h);
+    for (unsigned c = 0; c < CVT_COMBOS; c++)
+        printf("  %s.%s.%s fpcr=%08x fnv=%016" PRIx64 "\n", name, dsz, ssz, (unsigned)cvt_fpcr(c), per[c].h);
+    total_cases += n_iters;
+    cvt_cases += n_iters;
+}
+
 static int64_t read_vl(void) {
     int64_t vl;
     __asm__ volatile(SVE_DIR "rdvl %0, #1" : "=r"(vl));
@@ -476,6 +691,23 @@ int main(void) {
     run_prev("h", prev_h);
     run_prev("s", prev_s);
     run_prev("d", prev_d);
+
+#define RUN_CVT(MN, D, S, SB, F) run_cvt(#MN, #D, #S, cvt_##MN##_##D##_##S, SB, F);
+    RUN_CVT(scvtf, h, h, 16, 0) RUN_CVT(scvtf, h, s, 32, 0) RUN_CVT(scvtf, h, d, 64, 0)
+    RUN_CVT(scvtf, s, s, 32, 0) RUN_CVT(scvtf, d, s, 32, 0) RUN_CVT(scvtf, s, d, 64, 0)
+    RUN_CVT(scvtf, d, d, 64, 0)
+    RUN_CVT(ucvtf, h, h, 16, 0) RUN_CVT(ucvtf, h, s, 32, 0) RUN_CVT(ucvtf, h, d, 64, 0)
+    RUN_CVT(ucvtf, s, s, 32, 0) RUN_CVT(ucvtf, d, s, 32, 0) RUN_CVT(ucvtf, s, d, 64, 0)
+    RUN_CVT(ucvtf, d, d, 64, 0)
+    RUN_CVT(fcvtzs, h, h, 16, 1) RUN_CVT(fcvtzs, s, h, 16, 1) RUN_CVT(fcvtzs, d, h, 16, 1)
+    RUN_CVT(fcvtzs, s, s, 32, 1) RUN_CVT(fcvtzs, d, s, 32, 1) RUN_CVT(fcvtzs, s, d, 64, 1)
+    RUN_CVT(fcvtzs, d, d, 64, 1)
+    RUN_CVT(fcvtzu, h, h, 16, 1) RUN_CVT(fcvtzu, s, h, 16, 1) RUN_CVT(fcvtzu, d, h, 16, 1)
+    RUN_CVT(fcvtzu, s, s, 32, 1) RUN_CVT(fcvtzu, d, s, 32, 1) RUN_CVT(fcvtzu, s, d, 64, 1)
+    RUN_CVT(fcvtzu, d, d, 64, 1)
+    RUN_CVT(fcvt, h, s, 32, 1) RUN_CVT(fcvt, s, h, 16, 1) RUN_CVT(fcvt, h, d, 64, 1)
+    RUN_CVT(fcvt, d, h, 16, 1) RUN_CVT(fcvt, s, d, 64, 1) RUN_CVT(fcvt, d, s, 32, 1)
+    printf("cvt_cases=%" PRIu64 "\n", cvt_cases);
 
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
