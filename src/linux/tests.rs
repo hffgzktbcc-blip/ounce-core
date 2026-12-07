@@ -3362,6 +3362,52 @@ fn landlock_syscalls_return_enosys_and_are_named() {
     }
 }
 
+#[test]
+fn host_root_fstat_matches_newfstatat_dev_ino_and_nlink() {
+    use super::syscalls::{Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let dir = std::env::temp_dir().join(format!("ounce-fstat-ino-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("hello.txt"), b"ounce-core").unwrap();
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    for path in [b"/sub/hello.txt\0".as_slice(), b"/sub\0".as_slice()] {
+        mem.write_bytes(0x1000, path).unwrap();
+        assert_eq!(
+            proc.dispatch(79, [at_fdcwd, 0x1000, 0x2000, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(0)
+        );
+        let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0, 0, 0, 0], &mut mem, &mut out) else {
+            panic!("openat failed");
+        };
+        assert!(fd >= 3);
+        assert_eq!(
+            proc.dispatch(80, [fd as u64, 0x2100, 0, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(0)
+        );
+        let mut s_at = [0u8; 128];
+        let mut s_fd = [0u8; 128];
+        mem.read_bytes(0x2000, &mut s_at).unwrap();
+        mem.read_bytes(0x2100, &mut s_fd).unwrap();
+        // dev, ino, mode, nlink, size must match between newfstatat and fstat
+        assert_eq!(s_at[0..8], s_fd[0..8], "st_dev mismatch for {:?}", path);
+        assert_eq!(s_at[8..16], s_fd[8..16], "st_ino mismatch for {:?}", path);
+        assert_eq!(s_at[16..20], s_fd[16..20], "st_mode mismatch for {:?}", path);
+        assert_eq!(s_at[20..24], s_fd[20..24], "st_nlink mismatch for {:?}", path);
+        assert_eq!(s_at[48..56], s_fd[48..56], "st_size mismatch for {:?}", path);
+        let _ = proc.dispatch(57, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
 
 /// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one
