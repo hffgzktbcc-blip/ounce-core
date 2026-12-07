@@ -28,6 +28,9 @@ case "$(uname -s)-$(uname -m)" in
   *) echo "real_workloads_arm.sh requires an AArch64 Linux host (got $(uname -s)-$(uname -m))" >&2; exit 2 ;;
 esac
 
+mkdir -p "$WORK_DIR"
+WORK_DIR="$(cd "$WORK_DIR" && pwd)"
+
 case "$WORK_DIR" in
   /tmp|/tmp/*|/var/tmp|/var/tmp/*)
     echo "--work-dir must not be under /tmp or /var/tmp (guest /tmp is an in-memory scratch area): $WORK_DIR" >&2
@@ -191,7 +194,11 @@ diff_case() {
     oc_cmd+=("--stdin=$stdin_path")
   fi
   oc_cmd+=("$prog" -- "$@")
+  local t0 t1 elapsed
+  t0=$(date +%s)
   "${oc_cmd[@]}" > "$oc_out" 2> "$oc_err" || oc_rc=$?
+  t1=$(date +%s)
+  elapsed=$((t1 - t0))
 
   local insns
   insns=$(sed -n 's/.*instructions=\([0-9]*\).*/\1/p' "$oc_err" | tail -n 1)
@@ -206,10 +213,10 @@ diff_case() {
 
   if [ "$status" = "PASS" ]; then
     PASS=$((PASS + 1))
-    printf 'PASS  %-30s insns=%s\n' "$name" "$insns"
+    printf 'PASS  %-30s insns=%-12s %ss\n' "$name" "$insns" "$elapsed"
   else
     FAIL=$((FAIL + 1))
-    printf 'FAIL  %-30s %s (insns=%s)\n' "$name" "$status" "$insns"
+    printf 'FAIL  %-30s %s (insns=%s, %ss)\n' "$name" "$status" "$insns" "$elapsed"
     echo "--- native stderr ---"
     cat "$nat_err"
     echo "--- ounce-core stderr ---"
