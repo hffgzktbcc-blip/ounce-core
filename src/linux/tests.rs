@@ -5319,3 +5319,23 @@ fn run_elf_cli_inherit_env_and_host_cwd() {
         assert_eq!(run_cli(&["--cpu=native", flag]), 2);
     }
 }
+
+/// `epoll_create1` is `ENOSYS`, so CPython's `selectors` falls back to `poll`; one note says so on stderr.
+#[test]
+fn epoll_create1_is_enosys_with_one_note() {
+    use super::syscalls::{ENOSYS, Outcome, Process};
+    use crate::mmu::Memory;
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    let mut proc = Process::new(0x1000);
+    for _ in 0..2 {
+        assert_eq!(
+            proc.dispatch(20, [0x80000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(-ENOSYS)
+        );
+    }
+    assert_eq!(
+        String::from_utf8_lossy(&out.err),
+        "[run-elf] guest asked for epoll; it is not supported, epoll_create1 returned ENOSYS\n"
+    );
+}
