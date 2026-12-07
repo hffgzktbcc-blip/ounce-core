@@ -189,7 +189,7 @@ diff_case() {
   cleanup_native_tmp
 
   local oc_rc=0
-  local -a oc_cmd=("$OUNCE_CORE" run-elf --root=/ "--cpu=$CPU")
+  local -a oc_cmd=("$OUNCE_CORE" run-elf --root=/ "--cpu=$CPU" --max-insns=5000000000)
   if [ -n "$stdin_path" ]; then
     oc_cmd+=("--stdin=$stdin_path")
   fi
