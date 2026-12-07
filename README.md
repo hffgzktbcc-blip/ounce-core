@@ -40,8 +40,11 @@ It has caught real bugs that way. In one recorded case, Lua's `math.sin(1)` retu
 **On your machine**, install from [crates.io](https://crates.io/crates/ounce-core) (`cargo install ounce-core` or `cargo binstall ounce-core`), pull the Linux container, or download a release archive from [Releases](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest) (Linux x86-64, Linux arm64, macOS arm64, Windows x86-64; no Intel macOS archive).
 
 ```bash
-# Install from crates.io (or prebuilt binary via cargo-binstall):
-cargo install ounce-core            # or: cargo binstall ounce-core
+# From crates.io, built from source:
+cargo install ounce-core                         # Interpreter and Tier-3
+cargo install ounce-core --features native-jit   # adds Tier-4 (current stable Rust)
+# or the prebuilt release binary, which includes Tier-4:
+cargo binstall ounce-core
 
 # Linux container (x86_64 and arm64) with the bundled hello program:
 git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core.git && cd ounce-core
@@ -61,7 +64,7 @@ cargo run --release --locked -- run-elf tests/linux-elf/bin/hello.elf
 
 A clean `hello.elf` run prints `hello from aarch64 linux` on stdout, a short `[run-elf] engine=Tier-3 ...` line on stderr, and exits 0.
 
-The default build is the Interpreter and Tier-3. Release binaries and `cargo install ounce-core` include Tier-4; for `--report-json` and `cargo test` runner usage, see the [Quick Start](docs/QUICKSTART.md).
+The default build, including a plain `cargo install ounce-core`, is the Interpreter and Tier-3. Release binaries include Tier-4; from crates.io, use `cargo install ounce-core --features native-jit`. For `--report-json` and `cargo test` runner usage, see the [Quick Start](docs/QUICKSTART.md).
 
 ## Use it in your CI
 

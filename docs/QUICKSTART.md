@@ -40,8 +40,9 @@ Every release also ships per-target SPDX 2.3 SBOMs (`ounce-core-<target>.spdx.js
 From `v0.13.1` onward, Ounce-Core is published on [crates.io](https://crates.io/crates/ounce-core). Install from source with Cargo or fetch the prebuilt release binary for your platform (Linux x86-64 or arm64, macOS arm64, Windows x86-64) with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall):
 
 ```sh
-cargo install ounce-core
-# or prebuilt release binary:
+cargo install ounce-core                         # source build: Interpreter and Tier-3
+cargo install ounce-core --features native-jit   # source build with Tier-4 (current stable Rust)
+# or the prebuilt release binary, which includes Tier-4:
 cargo binstall ounce-core
 ```
 

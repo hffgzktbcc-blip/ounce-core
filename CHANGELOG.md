@@ -9,6 +9,13 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 - Docs: removed historical material no check, workflow or live page reads: old handoffs, outreach and community drafts, the independent-corpus notes, the two family roadmaps, the 20 Nov repository review, `docs/superpowers/` and release notes for v0.5.0 to v0.8.1, v0.10.0 and the diagnosis 0.2.0 proof (all stay in git history).
 - Docs: [docs/WORKBENCH_UI.md](docs/WORKBENCH_UI.md) is now the single page for `ounce-core ui`, the scripted `site/lab.html` preview and the WebAssembly playground. It replaces `docs/INTERACTIVE_LAB.md` and `docs/PLAYGROUND.md`; every command and limit moved over unchanged and the links in the docs map, DETAILS, VISION and the playground page point to it. The legal and provenance pages stay separate because they cover different questions.
 
+## v1.0.1 (2026-12-07)
+
+- Fixed: the crates.io package builds with `--features native-jit` and `--features nce` again. `ounce-recompiler` and `ounce-nce` had changed since their published `0.1.0` without a version bump; both are now `0.2.0`, which `ounce-core` requires. `0.1.0` is unchanged, so `0.13.1` installs are not affected. `ounce-core` `1.0.0` was not published to crates.io.
+- Changed: the crates.io package no longer includes agent, CI and repository-hosting files.
+- Docs: README and Quick Start said a plain `cargo install ounce-core` includes Tier-4. It does not; add `--features native-jit`. Release binaries include Tier-4.
+- Tests: `scripts/check_packaged_features.py` builds the packaged crate outside the workspace with `native-jit` and `nce`, and CI runs it.
+
 ## v1.0.0 (2026-12-07)
 
 - Tested: expanded `ubuntu-24.04-arm` CI coverage (`ubuntu_glibc_dynamic_cli_tools_run_under_root`) to run `/usr/bin/git --version` (plus `/usr/bin/file`, `/usr/bin/jq`, and `/usr/bin/sqlite3` when installed on the runner) under `--root=/` across `Interpreter`, `Tier3`, and `Tier4`.

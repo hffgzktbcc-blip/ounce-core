@@ -1,6 +1,6 @@
 [package]
 name = "ounce-core"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 # Default features support Rust 1.89+; --workspace / --features native-jit requires current stable Rust.
 rust-version = "1.89"
@@ -9,8 +9,13 @@ description = "ARM64 execution and verification lab: run programs on three CPU e
 repository = "https://github.com/hffgzktbcc-blip/ounce-core"
 homepage = "https://hffgzktbcc-blip.github.io/ounce-core/"
 readme = "README.md"
-# Keep the crates.io package under 10 MiB: media and historical docs are not needed to build.
-exclude = ["docs/media/", "docs/history/", "assets/*.png", "docs/*.png", "site/"]
+# Keep the crates.io package under 10 MiB: media and historical docs are not needed to build,
+# and agent, CI and repository-hosting files are not part of the crate.
+exclude = [
+    "docs/media/", "docs/history/", "assets/*.png", "docs/*.png", "site/",
+    ".claude/", ".devcontainer/", ".github/", "docker/", "action.yml",
+    ".git-blame-ignore-revs", ".gitattributes", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "STATUS.md",
+]
 
 # cargo-binstall: asset names must match the archive_name values in .github/workflows/release.yml.
 [package.metadata.binstall]
@@ -54,8 +59,8 @@ nce = ["dep:ounce-nce"]
 
 [dependencies]
 byteorder = "1.5.0"
-ounce-nce = { path = "crates/ounce-nce", version = "0.1.0", optional = true }
-ounce-recompiler = { path = "crates/ounce-recompiler", version = "0.1.0", optional = true }
+ounce-nce = { path = "crates/ounce-nce", version = "0.2.0", optional = true }
+ounce-recompiler = { path = "crates/ounce-recompiler", version = "0.2.0", optional = true }
 serde_json = "1"
 sha2 = "0.11.3"
 thiserror = "2.0.21"

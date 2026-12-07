@@ -14,7 +14,8 @@ class ScopeTest(unittest.TestCase):
 
     def test_runtime_and_policy_changes_keep_full_regression(self):
         for path in ['src/cpu/decoder.rs', 'crates/ounce-nce/src/exec.rs', 'Cargo.lock',
-                     '.github/workflows/ci.yml', 'scripts/ci_scope.py', 'clippy.toml']:
+                     '.github/workflows/ci.yml', 'scripts/ci_scope.py', 'clippy.toml',
+                     'scripts/check_packaged_features.py']:
             with self.subTest(path=path):
                 self.assertTrue(classify([path])['runtime'])
 
@@ -31,7 +32,7 @@ class ScopeTest(unittest.TestCase):
         script = textwrap.dedent(workflow.split("python3 - <<'PYTHON'\n", 1)[1].split('          PYTHON', 1)[0])
         results = {name: {'result': 'skipped'} for name in
                    ('changes', 'legal-guardrails', 'tooling', 'release-notice-packaging', 'lint', 'msrv', 'test',
-                    'native-jit', 'nce')}
+                    'native-jit', 'nce', 'packaged-crate')}
         for name in ('changes', 'legal-guardrails', 'tooling', 'release-notice-packaging'):
             results[name]['result'] = 'success'
         results['changes']['outputs'] = {'runtime': 'false'}
@@ -52,7 +53,8 @@ class ScopeTest(unittest.TestCase):
         for job in results:
             results[job]['result'] = 'success'
         self.assertEqual(run(), 0)
-        for job in ('lint', 'msrv'):  # warnings and the stated minimum Rust are enforced, not advisory
+        # warnings, the stated minimum Rust and the packaged crate are enforced, not advisory
+        for job in ('lint', 'msrv', 'packaged-crate'):
             results[job]['result'] = 'failure'
             self.assertNotEqual(run(), 0)
             results[job]['result'] = 'success'
