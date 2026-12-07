@@ -4135,6 +4135,143 @@ fn renameat_and_renameat2_move_replace_exchange_and_validate() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn linkat_creates_hard_links_and_preserves_inode_across_unlink() {
+    use super::syscalls::{EEXIST, EINVAL, ENOENT, EPERM, EROFS, EXDEV, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let dir = std::env::temp_dir().join(format!("ounce-linkat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ro.txt"), b"ro").unwrap();
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    let write_str = |m: &mut Memory, addr: u64, s: &str| {
+        let mut b = s.as_bytes().to_vec();
+        b.push(0);
+        m.write_bytes(addr, &b).unwrap();
+    };
+
+    // Create /tmp/orig with content
+    write_str(&mut mem, 0x1000, "/tmp/orig");
+    let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp/orig");
+    };
+    mem.write_bytes(0x2800, b"shared-inode").unwrap();
+    assert_eq!(
+        proc.dispatch(64, [fd as u64, 0x2800, 12, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(12)
+    );
+    assert_eq!(
+        proc.dispatch(57, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    // Hard link /tmp/orig -> /tmp/hard
+    write_str(&mut mem, 0x1100, "/tmp/hard");
+    assert_eq!(
+        proc.dispatch(37, [at_fdcwd, 0x1000, at_fdcwd, 0x1100, 0x400, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // Duplicate destination -> EEXIST; invalid flags -> EINVAL
+    assert_eq!(
+        proc.dispatch(37, [at_fdcwd, 0x1000, at_fdcwd, 0x1100, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EEXIST)
+    );
+    assert_eq!(
+        proc.dispatch(37, [at_fdcwd, 0x1000, at_fdcwd, 0x1100, 0x1, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+
+    // Both paths share st_ino and report st_nlink == 2
+    assert_eq!(
+        proc.dispatch(79, [at_fdcwd, 0x1000, 0x2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(79, [at_fdcwd, 0x1100, 0x2100, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let mut s1 = [0u8; 128];
+    let mut s2 = [0u8; 128];
+    mem.read_bytes(0x2000, &mut s1).unwrap();
+    mem.read_bytes(0x2100, &mut s2).unwrap();
+    assert_eq!(&s1[8..16], &s2[8..16]);
+    assert_eq!(u32::from_le_bytes(s1[20..24].try_into().unwrap()), 2);
+
+    // Unlink original; hard link still reads content and now has st_nlink == 1
+    assert_eq!(
+        proc.dispatch(35, [at_fdcwd, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(79, [at_fdcwd, 0x1100, 0x2100, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    mem.read_bytes(0x2100, &mut s2).unwrap();
+    assert_eq!(u32::from_le_bytes(s2[20..24].try_into().unwrap()), 1);
+    let Outcome::Return(fd2) = proc.dispatch(56, [at_fdcwd, 0x1100, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp/hard");
+    };
+    let mut got = [0u8; 12];
+    assert_eq!(
+        proc.dispatch(63, [fd2 as u64, 0x2900, 12, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(12)
+    );
+    mem.read_bytes(0x2900, &mut got).unwrap();
+    assert_eq!(&got, b"shared-inode");
+
+    // AT_EMPTY_PATH links an open scratch fd to a new path
+    write_str(&mut mem, 0x1200, "");
+    write_str(&mut mem, 0x1300, "/tmp/from_fd");
+    assert_eq!(
+        proc.dispatch(
+            37,
+            [fd2 as u64, 0x1200, at_fdcwd, 0x1300, 0x1000, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(57, [fd2 as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    // Directories -> EPERM; missing source -> ENOENT; --root -> --root -> EROFS; --root -> /tmp -> EXDEV
+    write_str(&mut mem, 0x1400, "/tmp/dir");
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1400, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    write_str(&mut mem, 0x1500, "/tmp/dir_link");
+    assert_eq!(
+        proc.dispatch(37, [at_fdcwd, 0x1400, at_fdcwd, 0x1500, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EPERM)
+    );
+    write_str(&mut mem, 0x1600, "/tmp/missing");
+    assert_eq!(
+        proc.dispatch(37, [at_fdcwd, 0x1600, at_fdcwd, 0x1500, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+    write_str(&mut mem, 0x1600, "/ro.txt");
+    write_str(&mut mem, 0x1700, "/ro_link.txt");
+    assert_eq!(
+        proc.dispatch(37, [at_fdcwd, 0x1600, at_fdcwd, 0x1700, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EROFS)
+    );
+    assert_eq!(
+        proc.dispatch(37, [at_fdcwd, 0x1600, at_fdcwd, 0x1500, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EXDEV)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
 
 /// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one

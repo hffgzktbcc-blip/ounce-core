@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Linux syscalls: implemented `linkat` (37) for hard links in the scratch area (including `AT_SYMLINK_FOLLOW`, `AT_EMPTY_PATH`, reference-counted `nlink` on `unlinkat`, `EPERM` on directories, `EXDEV` across filesystems, and `EROFS` on `--root`); fixes GNU `ln` and Python `os.link()`.
 - Linux syscalls: implemented `renameat` (38) and `renameat2` (276) for scratch files and directories (including `RENAME_NOREPLACE`, `RENAME_EXCHANGE`, descendant/cwd/dirfd updates, `EXDEV` across filesystems, and `EROFS` on `--root`); fixes GNU `mv` and Python `os.rename()`/`os.replace()`.
 - Linux syscalls: implemented `fchmod` (52), `fchmodat` (53), and `fchmodat2` (452) for scratch files/directories (returning `EROFS` on `--root` files); fixes GNU `cp -p` and `chmod`.
 - Linux syscalls: implemented `utimensat` (88), supporting both path and `futimens` (`pathname == NULL`) forms with timespec/flags validation and `EROFS` on `--root` files; fixes GNU `touch` and `cp -p`.
