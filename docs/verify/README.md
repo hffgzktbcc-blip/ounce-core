@@ -18,6 +18,10 @@ A pixel oracle or first-frame report checks the scenario it was registered for, 
 
 The dated [23 November 2026 Big Tech run](bigtech-2026-11-23.md) records library results against their stated oracles. Follow-up rerun scripts, pins and logs for BLAKE3, SGP4, s2n-bignum and simdjson landed in #612–#615; later reruns for other libraries may still be in flight (see STATUS.md).
 
+## Step-by-step comparison with a real CPU
+
+[`stepcheck/`](stepcheck/README.md) runs static ARM64 programs on a GitHub `ubuntu-24.04-arm` runner under `ptrace` single-step and compares every retired instruction's registers with `run-elf --cpu=interpreter` (`basic_math` in full, `crypto_kat` in 8 windows of 16,384 steps; 6 Dec 2026). Memory and syscall results are not compared.
+
 ## TinyCC self-compile
 
 [`tcc-selfhost/`](tcc-selfhost/README.md) is the first linux-arm run (29 Nov 2026, #676): TinyCC compiles itself under `run-elf`, and the object is byte-identical to a native AArch64 Linux reference on all three engines. The official same-day proof, including five GitHub `linux-arm` repeats and five maintainer-reported Apple M3 repeats, is [`tcc-selfhost-2026-11-29.md`](tcc-selfhost-2026-11-29.md).
