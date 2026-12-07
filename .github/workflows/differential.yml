@@ -38,7 +38,7 @@ on:
       target:
         description: >-
           What to run. "default" = the usual full differential run. Otherwise a scripts/verify/<name>.sh
-          suite (arm-routines, blake3, heavy, libwebp, s2n-bignum, secp256k1, sgp4, simdjson, tcc, testfloat, rsbench, xsbench, xxhash), "crates" (the test suites of six real
+          suite (arm-routines, blake3, heavy, libwebp, s2n-bignum, secp256k1, sgp4, simdjson, stepcheck, tcc, testfloat, rsbench, xsbench, xxhash), "crates" (the test suites of six real
           Rust crates, run-elf against native) or "crate-<name>" for one of them (for example crate-smallvec, crate-byteorder),
           or a harness name from docs/verify/differential.json (for example lz4, xxhash, zlib, lua, sqlite).
           A suite wins over a harness of the same name; "harness-<name>" always picks the harness (for example
@@ -436,6 +436,8 @@ jobs:
             ${{ env.EVIDENCE_ROOT }}/verdict.json
             ${{ env.EVIDENCE_ROOT }}/run.log
             ${{ env.EVIDENCE_ROOT }}/work/**/report.json
+            ${{ env.EVIDENCE_ROOT }}/work/**/*.json.gz
+            ${{ env.EVIDENCE_ROOT }}/work/**/native.log
             ${{ env.EVIDENCE_ROOT }}/work/**/out.*
             ${{ env.EVIDENCE_ROOT }}/work/**/err.*
             ${{ env.EVIDENCE_ROOT }}/work/**/*.stdout
