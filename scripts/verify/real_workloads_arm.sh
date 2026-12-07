@@ -160,6 +160,8 @@ xz -c "$WORK_DIR/data/fox.in" > "$WORK_DIR/data/fox.xz"
 PASS=0
 FAIL=0
 ROWS=""
+CURRENT_CASE="setup"
+trap 'echo "Received SIGTERM during case: $CURRENT_CASE" >&2; free -m >&2 || true; exit 143' TERM
 
 cleanup_native_tmp() {
   rm -rf /tmp/ounce_rw_cp.out /tmp/ounce_rw_dir /tmp/ounce_rw_touch /tmp/ounce_rw_sym \
@@ -172,6 +174,7 @@ diff_case() {
   local stdin_path="$2"
   local prog="$3"
   shift 3
+  CURRENT_CASE="$name"
 
   local safe_name="${name//\//_}"
   local nat_out="$WORK_DIR/out/${safe_name}.native.out"
@@ -189,7 +192,7 @@ diff_case() {
   cleanup_native_tmp
 
   local oc_rc=0
-  local -a oc_cmd=("$OUNCE_CORE" run-elf --root=/ "--cpu=$CPU")
+  local -a oc_cmd=(timeout --kill-after=5 120 "$OUNCE_CORE" run-elf --root=/ "--cpu=$CPU")
   if [ -n "$stdin_path" ]; then
     oc_cmd+=("--stdin=$stdin_path")
   fi
