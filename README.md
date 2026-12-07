@@ -2,7 +2,7 @@
 
 # Ounce-Core checks how ARM64 programs behave
 
-A safe-Rust ARM64 Linux user-mode emulator and differential verifier: run static, PIE, and dynamic (`musl` and Ubuntu `glibc`) ELFs on three emulated engines — Interpreter, Tier-3, and Tier-4 — plus an optional `--cpu=native` host mode, compare results against a named hardware reference, and automatically bisect differences with `diverge --root-cause`.
+This safe-Rust ARM64 Linux user-mode emulator and differential verifier runs static, PIE, and dynamic (`musl` and Ubuntu `glibc`) ELFs on three emulated engines — Interpreter, Tier-3, and Tier-4 — plus an optional `--cpu=native` host mode. It compares results against a named hardware reference and automatically bisects differences with `diverge --root-cause`.
 
 [![CI](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml)
 [![Differential](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml)
@@ -69,7 +69,7 @@ The default build, including a plain `cargo install ounce-core`, is the Interpre
 ## Use it in your CI
 
 ```yaml
-      - uses: hffgzktbcc-blip/ounce-core@v1.0.0
+      - uses: hffgzktbcc-blip/ounce-core@v1.0.1
         with:
           programs: build/myprog                # an AArch64 Linux ELF
 ```
@@ -82,9 +82,9 @@ The job fails if the engines disagree, a run does not finish, or Tier-4 falls ba
 - **Engines:** Interpreter, Tier-3 (a decoded-instruction block cache; the name is historical), and Tier-4 (Cranelift JIT, `--features native-jit`), all in 100% safe Rust in the core emulator. `run-elf --cpu=native` (`--features nce`, AArch64 Linux and macOS `-static-pie`) runs on the host CPU with synchronous `SIGILL`/`SIGBUS`/guarded `SIGSEGV` delivery ([limits](docs/LIMITS.md#native-execution---cpunative)).
 - **CPU extensions & fault model:** fixed 128-bit VL unpredicated and predicated SVE subsets PRs 1–5 ([#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648): `P0–P15`, `LD1`/`ST1`, `LDR`/`STR Pt/Zt`, `INDEX`/`SEL`/`COMPACT`, `BRKA`/`BRKB`, `CNTP`, integer & `softfp` FP arithmetic/min-max/FMA/horizontal reductions; `AT_HWCAP` still does not advertise SVE yet), `FEAT_FlagM` + `FEAT_FlagM2` (`CFINV`, `SETF8`, `SETF16`, `RMIF`, `AXFLAG`, `XAFLAG`, advertising `HWCAP_FLAGM`/`HWCAP2_FLAGM2`/`ID_AA64ISAR0_EL1.TS=2`), `FEAT_AES`/`SHA1`/`SHA2`/`SHA3`/`SHA512`/`SM3`/`SM4`, `FEAT_BF16`/`I8MM`/`FP16`/`FCMA`, and spec-accurate `SIGILL`/`SIGBUS` signal delivery.
 - **Root-cause bisection & performance:** `diverge --root-cause` automatically binary-searches instruction traces to pinpoint the first diverging PC, instruction word, and register/memory delta. The L1 decode cache and single-page MMU fast path deliver >2x Interpreter speedup on `XSBench`.
-- **v1.0.0 readiness:** `v1.0.0` is prepared on `main` (release scheduled `2026-12-07`), with Stages 1 & 2 of [#481](https://github.com/hffgzktbcc-blip/ounce-core/issues/481) frozen (`ounce.run.v1`, core `run-elf` CLI flags, cleaned-up `src/lib.rs` API); `ounce.trace.v1` remains unfrozen pending a second active consumer.
+- **v1.0 release:** `v1.0.1` is live (released `2026-12-07`), with Stages 1 & 2 of [#481](https://github.com/hffgzktbcc-blip/ounce-core/issues/481) frozen (`ounce.run.v1`, core `run-elf` CLI flags, cleaned-up `src/lib.rs` API); `ounce.trace.v1` remains unfrozen pending a second active consumer.
 - **Checked workloads:** real C libraries and VMs (`Lua`, `SQLite`, `libpng`, `LZ4`, `xxHash`, `miniz`), `Arm optimized-routines`, Berkeley `SoftFloat-3` / `TestFloat-3e`, 58 Linux ARM64 ELF harnesses in [`differential.yml`](.github/workflows/differential.yml), real `crates.io` test suites (`byteorder` 680/680, `bitflags` 48/48, `cfg-if` 3/3, `memchr`, `regex-syntax`, `bytes`, `smallvec`, `miniz_oxide`), `ubuntu-24.04-arm` hardware fuzzing (1M random words + TestFloat), and scientific/paper checks (`AlphaFold2 FAPE`, `AlphaGenome`, `AlphaGo`, `MuZero`, `GraphCast`, `RDKit`, and more). Counts and references live in the [evidence table](docs/DETAILS.md#where-each-headline-number-comes-from); caveats live in [LIMITS](docs/LIMITS.md).
-- **Not yet:** full SVE (beyond the 128-bit VL auto-vectorisation subsets), SVE2, SME, or MTE; true parallel threads; `fork` / networking; arbitrary Linux applications. No external developer has independently reproduced these results yet ([how to rerun a result](docs/REPRODUCE.md)).
+- **Not yet:** full SVE (beyond the 128-bit VL auto-vectorisation subsets), SVE2, SME, or MTE; true parallel threads; `fork` / networking; arbitrary Linux applications. No external developer has independently reproduced these results yet ([how to rerun a result](docs/REPRODUCE.md); [paste your receipt in #896](https://github.com/hffgzktbcc-blip/ounce-core/issues/896)).
 
 What is in flight lives in [STATUS.md](STATUS.md), not here.
 
