@@ -1,4 +1,4 @@
-"""Process the synthetic sample with the real FastF1 Telemetry class (3.6.1) and print the results.
+"""Process real race telemetry (fetch_openf1.py) with the FastF1 3.6.1 Telemetry class and print results.
 
 Usage: `python3 f1_fastf1.py <sample-dir> [site-packages-dir]`. No network and no cache:
 only fastf1.core.Telemetry methods on data built from the CSV files.
@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 from fastf1.core import Telemetry
 
-BASE = pd.Timestamp("2026-01-01")
+BASE = pd.Timestamp("2024-03-02 15:00:00")  # session start, UTC
 # merge_channels and resample_channels only need the session's time zero.
 SESSION = SimpleNamespace(t0_date=BASE)
 
@@ -24,7 +24,7 @@ def load(path, driver):
     session_time = pd.to_timedelta(df.pop("SessionTimeMs"), unit="ms")
     df.insert(0, "SessionTime", session_time)
     df.insert(1, "Date", BASE + session_time)
-    df.insert(2, "Time", session_time - pd.Timedelta(milliseconds=3600000))
+    df.insert(2, "Time", session_time)
     df["Source"] = "car" if "Speed" in df.columns else "pos"
     if "Brake" in df.columns:
         df["Brake"] = df["Brake"].astype(bool)
@@ -52,9 +52,9 @@ def main(sample):
         r = m.resample_channels(rule="500ms")
         r = r.add_distance()
         print("  resampled rows=%d dist_m=%.6f speed_mean=%.6f" % (len(r), r["Distance"].iloc[-1], r["Speed"].mean()))
-        grid = np.linspace(0.0, 3500.0, 8)
+        grid = np.linspace(0.0, 4900.0, 8)
         at = np.interp(grid, t["Distance"].to_numpy(), t["Time"].dt.total_seconds().to_numpy())
-        print("  t_at_500m " + " ".join("%.6f" % x for x in at))
+        print("  t_at_700m " + " ".join("%.6f" % x for x in at))
 
 
 if __name__ == "__main__":
