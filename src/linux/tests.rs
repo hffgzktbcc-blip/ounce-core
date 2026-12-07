@@ -3574,6 +3574,65 @@ fn numa_mempolicy_syscalls_return_enosys_and_are_named() {
     }
 }
 
+#[test]
+fn memfd_create_allocates_anonymous_rw_file_and_validates_args() {
+    use super::syscalls::{EFAULT, EINVAL, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    // NULL name -> EFAULT; unknown flag -> EINVAL; name > 249 bytes -> EINVAL.
+    assert_eq!(
+        proc.dispatch(279, [0, 1, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+    mem.write_bytes(0x1000, b"libffi\0").unwrap();
+    assert_eq!(
+        proc.dispatch(279, [0x1000, 0x400, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    let mut long_name = vec![b'a'; 251];
+    long_name[250] = 0;
+    mem.write_bytes(0x1100, &long_name).unwrap();
+    assert_eq!(
+        proc.dispatch(279, [0x1100, 1, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+
+    // Valid memfd_create with MFD_CLOEXEC returns an open read/write fd.
+    let Outcome::Return(fd) = proc.dispatch(279, [0x1000, 1, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("memfd_create failed");
+    };
+    assert!(fd >= 3);
+    // F_GETFD reports FD_CLOEXEC (1).
+    assert_eq!(
+        proc.dispatch(25, [fd as u64, 1, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(1)
+    );
+    mem.write_bytes(0x2000, b"hello-memfd").unwrap();
+    assert_eq!(
+        proc.dispatch(64, [fd as u64, 0x2000, 11, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(11)
+    );
+    assert_eq!(
+        proc.dispatch(62, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(63, [fd as u64, 0x2100, 11, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(11)
+    );
+    let mut got = [0u8; 11];
+    mem.read_bytes(0x2100, &mut got).unwrap();
+    assert_eq!(&got, b"hello-memfd");
+    assert_eq!(
+        proc.dispatch(57, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+}
+
 const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
 
 /// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one
