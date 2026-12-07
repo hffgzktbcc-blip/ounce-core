@@ -54,6 +54,9 @@ pub const SYS_GETCWD: u64 = 17;
 pub const SYS_FACCESSAT: u64 = 48;
 pub const SYS_CHDIR: u64 = 49;
 pub const SYS_FCHDIR: u64 = 50;
+pub const SYS_FCHMOD: u64 = 52;
+pub const SYS_FCHMODAT: u64 = 53;
+pub const SYS_FCHMODAT2: u64 = 452;
 pub const SYS_CLOSE: u64 = 57;
 pub const SYS_LSEEK: u64 = 62;
 pub const SYS_READ: u64 = 63;
@@ -1149,6 +1152,9 @@ impl Process {
             SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_FSTAT => self.sys_fstat(a[0], a[1], mmu),
+            SYS_FCHMOD => self.sys_fchmod(a[0], a[1] as u32),
+            SYS_FCHMODAT => self.sys_fchmodat(a[0] as i64, a[1], a[2] as u32, 0, mmu),
+            SYS_FCHMODAT2 => self.sys_fchmodat(a[0] as i64, a[1], a[2] as u32, a[3] as i32, mmu),
             SYS_UTIMENSAT => self.sys_utimensat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_STATX => self.sys_statx(a[0] as i64, a[1], a[2] as i32, a[3] as u32, a[4], mmu),
             // fsync/fdatasync: the scratch file system is already in memory, so there is nothing to flush.
@@ -2667,6 +2673,64 @@ impl Process {
         }
     }
 
+    fn sys_fchmod(&mut self, fd: u64, mode: u32) -> i64 {
+        let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
+        let Some(kind) = desc(&self.files, &self.descs, fd32).map(|f| f.kind) else {
+            return -EBADF;
+        };
+        match kind {
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr => 0,
+            FileKind::Inode(ino) => {
+                let Some(inode) = self.inodes.get_mut(&ino) else {
+                    return -EBADF;
+                };
+                match inode.kind {
+                    InodeKind::HostFile(_) | InodeKind::HostDir(_) | InodeKind::ProcAuxv => -EROFS,
+                    InodeKind::DevNull => 0,
+                    InodeKind::Regular(_) | InodeKind::Directory | InodeKind::Pipe(_) => {
+                        inode.mode = (inode.mode & !0o7777) | (mode & 0o7777);
+                        0
+                    }
+                }
+            }
+        }
+    }
+
+    fn sys_fchmodat(&mut self, dirfd: i64, path_ptr: u64, mode: u32, flags: i32, mmu: &Memory) -> i64 {
+        if flags & !AT_SYMLINK_NOFOLLOW != 0 {
+            return -EINVAL;
+        }
+        let path_str = match read_path(path_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if !is_allowed_path(&norm) {
+            return match self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0) {
+                Ok(_) => -EROFS,
+                Err(e) => e,
+            };
+        }
+        if norm == "/proc/self/auxv" {
+            return -EROFS;
+        }
+        if norm == "/dev/null" || norm == "/tmp" || norm == "/var/tmp" {
+            return 0;
+        }
+        if let Some(&ino) = self.dentries.get(&norm)
+            && let Some(inode) = self.inodes.get_mut(&ino)
+        {
+            inode.mode = (inode.mode & !0o7777) | (mode & 0o7777);
+            0
+        } else {
+            -ENOENT
+        }
+    }
+
     fn sys_writev(&mut self, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> i64 {
         let (fd, iov, cnt) = (a[0], a[1], a[2]);
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
@@ -3521,6 +3585,7 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         447 => "memfd_secret",
         449 => "futex_waitv",
         450 => "set_mempolicy_home_node",
+        452 => "fchmodat2",
         454 => "futex_wake",
         455 => "futex_wait",
         456 => "futex_requeue",

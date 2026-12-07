@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Linux syscalls: implemented `fchmod` (52), `fchmodat` (53), and `fchmodat2` (452) for scratch files/directories (returning `EROFS` on `--root` files); fixes GNU `cp -p` and `chmod`.
 - Linux syscalls: implemented `utimensat` (88), supporting both path and `futimens` (`pathname == NULL`) forms with timespec/flags validation and `EROFS` on `--root` files; fixes GNU `touch` and `cp -p`.
 - Linux syscalls: implemented `memfd_create` (279) allocating an anonymous read/write in-memory scratch file (supporting `MFD_CLOEXEC`, `MFD_ALLOW_SEALING`, `MFD_NOEXEC_SEAL`, `MFD_EXEC`, and validating name length and flags).
 - Linux syscalls: `open_host` and `read_under_root` under `--root` now reject non-regular host files (character/block devices such as `/dev/urandom` or `/dev/zero`, FIFOs, sockets) with `ENODEV` and bound reads with `Read::take`, preventing host OOM when guests under `--root=/` (such as SQLite creating temporary index files) open infinite device nodes.
