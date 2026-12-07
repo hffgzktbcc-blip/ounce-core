@@ -1,6 +1,13 @@
 """An output match alone must never certify an ELF execution."""
+import argparse
 import json
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
+
+import verify_linux_elf
 from verify_linux_elf import (
     checks_failed,
     diverge_verdict,
@@ -109,6 +116,86 @@ class NativeVerdictTests(unittest.TestCase):
         self.assertFalse(native_host_supported('Linux', 'x86_64'))
         self.assertFalse(native_host_supported('Darwin', 'arm64'))
         self.assertFalse(native_host_supported('Windows', 'ARM64'))
+
+
+class ReferenceSelectionTests(unittest.TestCase):
+    """Which program output the engines are compared with, with compilers and programs stubbed."""
+
+    HOST = b'host build output\n'
+    ELF = b'exact ELF output\n'
+
+    def run_harness(self, policy, system, machine, engine_out, elf_rc=0, qemu_out=None):
+        real_run = subprocess.run
+
+        def fake_run(argv, *args, **kwargs):
+            argv = [str(x) for x in argv]
+            if argv[0] == 'git':
+                return real_run(argv, *args, **kwargs)
+            out, err, rc = b'', b'', 0
+            if argv[0] in ('hostcc', 'elfcc'):
+                if '-o' in argv:
+                    (Path(kwargs['cwd']) / argv[argv.index('-o') + 1]).write_bytes(b'binary')
+            elif argv[0].endswith('host-ref.exe'):
+                out = self.HOST
+            elif argv[0].endswith('kissfft.elf'):
+                out, rc = self.ELF, elf_rc
+            elif argv[0] == 'qemu':
+                out = qemu_out
+            else:
+                out, err = engine_out, b'[run-elf] engine=Tier-3 instructions=1 syscalls=1\n'
+            return subprocess.CompletedProcess(argv, rc, out, err)
+
+        harness = {'dir': 'kissfft-harness', 'files': ['kfft_cases.c'], 'host_main': 'host/host_main.c'}
+        if policy:
+            harness['elf_reference'] = policy
+        args = argparse.Namespace(harness='kissfft', engines=['tier3'], diverge=False, seconds=30, budget=100,
+                                  qemu='qemu' if qemu_out is not None else None, upstream_dir=None)
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / 'work'
+            work.mkdir()
+            ounce = Path(tmp) / 'ounce-core'
+            ounce.write_bytes(b'runtime')
+            with mock.patch.object(verify_linux_elf.subprocess, 'run', fake_run), \
+                    mock.patch.object(verify_linux_elf.platform, 'system', return_value=system), \
+                    mock.patch.object(verify_linux_elf.platform, 'machine', return_value=machine):
+                return verify_linux_elf.run_single_opt(args, harness, [['hostcc'], ['elfcc']], ounce, work, 'O1')
+
+    def test_aarch64_policy_on_arm64_linux_compares_engines_with_the_exact_elf(self):
+        report = self.run_harness('aarch64', 'Linux', 'aarch64', engine_out=self.ELF)
+        self.assertIsNone(report.get('error'))
+        self.assertEqual(report['reference'], 'elf-direct')
+        self.assertEqual(report['checks'], {'tier3': 'identical'})
+        self.assertFalse(report['failed'])
+        names = [s['name'] for s in report['steps']]
+        self.assertIn('elf-direct-run', names)
+        self.assertNotIn('host-run', names)
+
+    def test_engine_matching_only_the_host_build_fails_on_arm64_linux(self):
+        report = self.run_harness('aarch64', 'Linux', 'aarch64', engine_out=self.HOST)
+        self.assertEqual(report['checks'], {'tier3': 'different'})
+        self.assertTrue(report['failed'])
+
+    def test_qemu_is_compared_with_the_exact_elf_output(self):
+        report = self.run_harness('aarch64', 'Linux', 'aarch64', engine_out=self.ELF, qemu_out=self.ELF)
+        self.assertEqual(report['checks'], {'qemu-vs-elf-direct': 'identical', 'tier3': 'identical'})
+        report = self.run_harness('aarch64', 'Linux', 'aarch64', engine_out=self.ELF, qemu_out=self.HOST)
+        self.assertEqual(report['checks']['qemu-vs-elf-direct'], 'different')
+        self.assertTrue(report['failed'])
+
+    def test_elf_that_fails_on_hardware_is_an_error_not_a_pass(self):
+        report = self.run_harness('aarch64', 'Linux', 'aarch64', engine_out=self.ELF, elf_rc=-4)
+        self.assertIn('elf-direct-run', report['error'])
+        self.assertTrue(report['failed'])
+        self.assertEqual(report['checks'], {})
+
+    def test_other_policies_and_hosts_keep_the_host_build_reference(self):
+        for policy, system, machine in ((None, 'Linux', 'aarch64'), ('aarch64', 'Darwin', 'arm64')):
+            report = self.run_harness(policy, system, machine, engine_out=self.HOST, qemu_out=self.HOST)
+            self.assertEqual(report['checks'], {'qemu-vs-host': 'identical', 'tier3': 'identical'})
+            self.assertNotIn('reference', report)
+            names = [s['name'] for s in report['steps']]
+            self.assertIn('host-run', names)
+            self.assertNotIn('elf-direct-run', names)
 
 
 class OptMatrixTests(unittest.TestCase):

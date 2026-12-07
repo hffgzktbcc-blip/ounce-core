@@ -1,9 +1,10 @@
 /* KISS FFT (BSD-3) differential cases in single precision: complex forward/inverse transforms of
  * generated signals for sizes with radix 2, 3, 4, 5 and generic factors, real-input transforms, and
  * a forward/inverse round trip. Floating-point results are printed as raw IEEE bit patterns.
- * The expected output comes from running the same AArch64 ELF under qemu-user (`elf_reference`:
- * "qemu"), because the compiler may contract multiply-adds on AArch64 and the C library's sin/cos
- * differ between hosts, so a host x86-64 build is not a bit-exact reference for this program.
+ * The expected output comes from the same AArch64 ELF the engines run (`elf_reference`: "aarch64"):
+ * executed directly on an AArch64 Linux host, and under qemu-user on a non-ARM64 host. A second build
+ * is not a bit-exact reference: compilers contract multiply-adds differently (GCC and zig cc builds
+ * of this program printed different float bits on AArch64 Linux).
  * A mathematical check (DFT of a pure tone, Parseval's identity) is printed as an independent oracle. */
 #include <stdio.h>
 #include <string.h>
