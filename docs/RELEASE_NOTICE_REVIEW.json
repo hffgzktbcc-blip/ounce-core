@@ -1658,7 +1658,7 @@
     }
   ],
   "serialization": "Aggregate normalizes line endings and trailing whitespace. Per-source hashes identify original notice bytes.",
-  "cargo_manifest_sha256": "d1a4a8acb35d3c859dd287d788faf38c11fc29c504b90ffc6983cdb3147838ad",
+  "cargo_manifest_sha256": "907177883fc65364764185245cfa3264524afcf7098ac5229ab36515f38e5f9e",
   "notice_supplements": [
     {
       "path": "licenses/objc2-MIT.txt",
