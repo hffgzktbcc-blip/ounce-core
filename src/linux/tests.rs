@@ -3408,6 +3408,195 @@ fn host_root_fstat_matches_newfstatat_dev_ino_and_nlink() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn copy_file_range_copies_between_files_and_validates_args() {
+    use super::syscalls::{EINVAL, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    mem.write_bytes(0x1000, b"/tmp/src.bin\0").unwrap();
+    mem.write_bytes(0x1100, b"/tmp/dst.bin\0").unwrap();
+    let Outcome::Return(src_fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open src");
+    };
+    let Outcome::Return(dst_fd) = proc.dispatch(56, [at_fdcwd, 0x1100, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open dst");
+    };
+    mem.write_bytes(0x2000, b"0123456789abcdef").unwrap();
+    assert_eq!(
+        proc.dispatch(64, [src_fd as u64, 0x2000, 16, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(16)
+    );
+    // Reset src offset to 0 and copy 10 bytes using implicit offsets.
+    assert_eq!(
+        proc.dispatch(62, [src_fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(285, [src_fd as u64, 0, dst_fd as u64, 0, 10, 0], &mut mem, &mut out),
+        Outcome::Return(10)
+    );
+    // Copy remaining 6 bytes via explicit off_in=10, off_out=10.
+    mem.write_u64(0x2100, 10).unwrap();
+    mem.write_u64(0x2108, 10).unwrap();
+    assert_eq!(
+        proc.dispatch(
+            285,
+            [src_fd as u64, 0x2100, dst_fd as u64, 0x2108, 100, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(6)
+    );
+    assert_eq!(mem.read_u64(0x2100).unwrap(), 16);
+    assert_eq!(mem.read_u64(0x2108).unwrap(), 16);
+    // Non-zero flags -> EINVAL; overlapping same-inode copy -> EINVAL.
+    assert_eq!(
+        proc.dispatch(285, [src_fd as u64, 0, dst_fd as u64, 0, 4, 1], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    mem.write_u64(0x2100, 0).unwrap();
+    mem.write_u64(0x2108, 2).unwrap();
+    assert_eq!(
+        proc.dispatch(
+            285,
+            [src_fd as u64, 0x2100, src_fd as u64, 0x2108, 4, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(-EINVAL)
+    );
+    // Verify copied bytes in dst_fd.
+    assert_eq!(
+        proc.dispatch(62, [dst_fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(63, [dst_fd as u64, 0x2200, 16, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(16)
+    );
+    let mut got = [0u8; 16];
+    mem.read_bytes(0x2200, &mut got).unwrap();
+    assert_eq!(&got, b"0123456789abcdef");
+}
+
+#[test]
+fn copy_file_range_checks_ebadf_o_append_eisdir_eoverflow_and_host_root() {
+    use super::syscalls::{EBADF, EINVAL, EISDIR, EOVERFLOW, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+
+    let dir = std::env::temp_dir().join(format!("ounce-cfr-host-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("host.txt"), b"from-host-root").unwrap();
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    mem.write_bytes(0x1000, b"/tmp/cfr_src.bin\0").unwrap();
+    mem.write_bytes(0x1100, b"/tmp/cfr_dst.bin\0").unwrap();
+    mem.write_bytes(0x1200, b"/tmp\0").unwrap();
+    mem.write_bytes(0x1300, b"/host.txt\0").unwrap();
+
+    let Outcome::Return(src_rw) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open src");
+    };
+    mem.write_bytes(0x2000, b"payload").unwrap();
+    assert_eq!(
+        proc.dispatch(64, [src_rw as u64, 0x2000, 7, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(7)
+    );
+    let Outcome::Return(src_wo) = proc.dispatch(56, [at_fdcwd, 0x1000, 1, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("open src O_WRONLY");
+    };
+    let Outcome::Return(dst_ro) = proc.dispatch(56, [at_fdcwd, 0x1100, 0o100, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open dst O_RDONLY");
+    };
+    let Outcome::Return(dst_append) = proc.dispatch(56, [at_fdcwd, 0x1100, 0o2002, 0o644, 0, 0], &mut mem, &mut out)
+    else {
+        panic!("open dst O_APPEND");
+    };
+    let Outcome::Return(dst_rw) = proc.dispatch(56, [at_fdcwd, 0x1100, 2, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("open dst O_RDWR");
+    };
+    let Outcome::Return(dir_fd) = proc.dispatch(56, [at_fdcwd, 0x1200, 0o40000, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp dir");
+    };
+    let Outcome::Return(host_fd) = proc.dispatch(56, [at_fdcwd, 0x1300, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("open /host.txt");
+    };
+
+    // O_WRONLY fd_in, O_RDONLY fd_out, and O_APPEND fd_out -> EBADF.
+    assert_eq!(
+        proc.dispatch(285, [src_wo as u64, 0, dst_rw as u64, 0, 4, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+    assert_eq!(
+        proc.dispatch(285, [src_rw as u64, 0, dst_ro as u64, 0, 4, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+    assert_eq!(
+        proc.dispatch(285, [src_rw as u64, 0, dst_append as u64, 0, 4, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+
+    // Directory as fd_in or fd_out (always O_RDONLY) -> EISDIR, not EBADF.
+    assert_eq!(
+        proc.dispatch(285, [dir_fd as u64, 0, dst_rw as u64, 0, 4, 0], &mut mem, &mut out),
+        Outcome::Return(-EISDIR)
+    );
+    assert_eq!(
+        proc.dispatch(285, [src_rw as u64, 0, dir_fd as u64, 0, 4, 0], &mut mem, &mut out),
+        Outcome::Return(-EISDIR)
+    );
+
+    // loff_t overflow on out_off + n -> EOVERFLOW.
+    mem.write_u64(0x2100, 0).unwrap();
+    mem.write_u64(0x2108, i64::MAX as u64 - 2).unwrap();
+    assert_eq!(
+        proc.dispatch(
+            285,
+            [src_rw as u64, 0x2100, dst_rw as u64, 0x2108, 4, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(-EOVERFLOW)
+    );
+
+    // Non-file stream -> EINVAL.
+    assert_eq!(
+        proc.dispatch(285, [0, 0, dst_rw as u64, 0, 4, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+
+    // Copy from --root host file into scratch /tmp file.
+    assert_eq!(
+        proc.dispatch(285, [host_fd as u64, 0, dst_rw as u64, 0, 14, 0], &mut mem, &mut out),
+        Outcome::Return(14)
+    );
+    assert_eq!(
+        proc.dispatch(62, [dst_rw as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(63, [dst_rw as u64, 0x2200, 14, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(14)
+    );
+    let mut got = [0u8; 14];
+    mem.read_bytes(0x2200, &mut got).unwrap();
+    assert_eq!(&got, b"from-host-root");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
 
 /// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one
