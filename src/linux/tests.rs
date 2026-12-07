@@ -3633,6 +3633,68 @@ fn memfd_create_allocates_anonymous_rw_file_and_validates_args() {
     );
 }
 
+#[test]
+fn utimensat_handles_futimens_paths_and_validation() {
+    use super::syscalls::{EBADF, EINVAL, ENOENT, EROFS, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let dir = std::env::temp_dir().join(format!("ounce-utimensat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ro.txt"), b"ro").unwrap();
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    // Create /tmp/t and call futimens(fd, NULL) and utimensat(AT_FDCWD, "/tmp/t", times, 0)
+    mem.write_bytes(0x1000, b"/tmp/t\0").unwrap();
+    let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp/t");
+    };
+    assert_eq!(
+        proc.dispatch(88, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // Valid timespec array (sec=100, nsec=500; sec=0, nsec=UTIME_NOW)
+    mem.write_u64(0x2000, 100).unwrap();
+    mem.write_u64(0x2008, 500).unwrap();
+    mem.write_u64(0x2010, 0).unwrap();
+    mem.write_u64(0x2018, 0x3fff_ffff).unwrap();
+    assert_eq!(
+        proc.dispatch(88, [at_fdcwd, 0x1000, 0x2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // Invalid tv_nsec -> EINVAL; bad flags -> EINVAL; bad fd -> EBADF
+    mem.write_u64(0x2008, 2_000_000_000).unwrap();
+    assert_eq!(
+        proc.dispatch(88, [at_fdcwd, 0x1000, 0x2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(88, [at_fdcwd, 0x1000, 0, 0x1, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(88, [99, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+    // Missing scratch file -> ENOENT; --root file -> EROFS
+    mem.write_bytes(0x1100, b"/tmp/nope\0").unwrap();
+    assert_eq!(
+        proc.dispatch(88, [at_fdcwd, 0x1100, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+    mem.write_bytes(0x1200, b"/ro.txt\0").unwrap();
+    assert_eq!(
+        proc.dispatch(88, [at_fdcwd, 0x1200, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EROFS)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
 
 /// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one
