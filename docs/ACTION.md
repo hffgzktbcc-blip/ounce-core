@@ -1,12 +1,12 @@
 # Ounce-Core ARM64 Check: a GitHub Action
 
-`action.yml` at the root of this repository is a reusable GitHub Action. It installs a published Ounce-Core release, runs your bounded AArch64 Linux programs (static, PIE, or dynamically linked with `--root`) on the Ounce-Core engines, and fails the job when they disagree or do not finish. It writes an [`ounce.run.v1` report](OUNCE_RUN_V1_SCHEMA.md) (or a `diverge` report) per program and a job summary.
+`action.yml` at the root of this repository is a reusable GitHub Action. It installs a published Ounce-Core release, runs your bounded AArch64 Linux programs (static, PIE, or dynamically linked) on the Ounce-Core engines, and fails the job when they disagree or do not finish. It writes an [`ounce.run.v1` report](OUNCE_RUN_V1_SCHEMA.md) (or a `diverge` report) per program and a job summary. `--root` works with `run-elf`, so use it with `mode: run`. The default `diverge` mode rejects `--root`.
 
-**Status (1 December 2026):** the action ships in v0.13.0 and later. Pin `uses: hffgzktbcc-blip/ounce-core@v0.13.1`, the newest release. The owner listed it on the GitHub Marketplace as [**Ounce-Core ARM64 Check**](https://github.com/marketplace/actions/ounce-core-arm64-check) on 1 December 2026.
+**Status (8 December 2026):** the action ships in v0.13.0 and later. Pin `uses: hffgzktbcc-blip/ounce-core@v1.0.1`, the newest release (published 7 December 2026). The owner listed it on the GitHub Marketplace as [**Ounce-Core ARM64 Check**](https://github.com/marketplace/actions/ounce-core-arm64-check) on 1 December 2026.
 
 ## What a pass means
 
-A pass means the engines (interpreter, Tier-3 and, when available, Tier-4) produced the same exit status, output and stop reason for the inputs you gave them. On an `ubuntu-24.04-arm` runner, `diverge` also runs the program natively and compares that too. A pass is evidence for those inputs. It is not proof that your program is correct on real ARM64 hardware, and Ounce-Core runs bounded AArch64 Linux programs, not arbitrary Linux applications. Read [LIMITS.md](LIMITS.md) first, in particular [what the Linux ELF runner supports](LIMITS.md#known-gaps-in-what-the-linux-elf-runner-and-cpu-models-execute): static, PIE and dynamically linked programs (a dynamic program needs `--root` for its interpreter and libraries); no `fork`; threads run one at a time; no SVE, SME or MTE. No outside developer has independently reproduced the project's published results yet.
+A pass means the engines (interpreter, Tier-3 and, when available, Tier-4) produced the same exit status, output and stop reason for the inputs you gave them. On an `ubuntu-24.04-arm` runner, `diverge` also runs the program natively and compares that too. A pass is evidence for those inputs. It is not proof that your program is correct on real ARM64 hardware, and Ounce-Core runs bounded AArch64 Linux programs, not arbitrary Linux applications. Read [LIMITS.md](LIMITS.md) first, in particular [what the Linux ELF runner supports](LIMITS.md#known-gaps-in-what-the-linux-elf-runner-and-cpu-models-execute): static, PIE and dynamically linked programs (a dynamic program needs `--root` for its interpreter and libraries, so check it with `mode: run`); no `fork`; threads run one at a time; limited, unadvertised 128-bit SVE; no full SVE/SVE2; no SME or MTE. No outside developer has independently reproduced the project's published results yet.
 
 ## Use it
 
@@ -25,19 +25,19 @@ jobs:
       - name: Build a static AArch64 Linux program
         run: ./build-aarch64.sh            # produces build/myprog
       - name: Compare Ounce-Core's engines on it
-        uses: hffgzktbcc-blip/ounce-core@v0.13.1
+        uses: hffgzktbcc-blip/ounce-core@v1.0.1
         with:
           programs: build/myprog
           version: v0.12.0                 # pin the Ounce-Core release for repeatable CI
 ```
 
-The simplest input is a static AArch64 Linux ELF (`-static`; `-no-pie` is the well-tested layout). `run-elf` also loads a PIE, and a dynamically linked musl program when you pass `--root` (for example `extra-args: --root rootfs`) so the interpreter and shared libraries are visible. It does not refuse a PIE with status 72. The [`cargo test` section of the README](../README.md#run-cargo-test-through-ounce-core) shows the link flags for Rust on `aarch64-unknown-linux-musl`; a small static program built with them on Linux x86-64 passed `diverge` and `run` with this action's logic (28 November 2026, a one-off local run, not a CI job).
+The simplest input is a static AArch64 Linux ELF (`-static`; `-no-pie` is the well-tested layout). `run-elf` also loads a PIE, and a dynamically linked musl program when you pass `--root` (`mode: run` with `extra-args: --root rootfs`) so the interpreter and shared libraries are visible. It does not refuse a PIE with status 72. The [`cargo test` section of the Quick Start](QUICKSTART.md#cargo-test-for-aarch64-linux-musl-through-ounce-core) shows the link flags for Rust on `aarch64-unknown-linux-musl`; a small static program built with them on Linux x86-64 passed `diverge` and `run` with this action's logic (28 November 2026, a one-off local run, not a CI job).
 
 Check an exit status and keep the reports:
 
 ```yaml
       - id: ounce
-        uses: hffgzktbcc-blip/ounce-core@v0.13.1
+        uses: hffgzktbcc-blip/ounce-core@v1.0.1
         with:
           mode: run                        # run each program on each engine in `engines`
           programs: |
@@ -60,7 +60,7 @@ Check an exit status and keep the reports:
 | `mode` | `diverge` | `diverge` runs each program on every engine and fails if they disagree ([`ounce-core diverge`](DIVERGE.md)). `run` runs each program on each engine in `engines` and checks the stop reason and exit status (`ounce-core run-elf`). |
 | `engines` | empty | Comma-separated `interpreter`, `tier3`, `tier4`. Empty means all three in `diverge` mode (Tier-4 is reported as not checked when the binary lacks it) and `tier3` in `run` mode. `diverge` needs two or more. |
 | `args` | empty | Guest program arguments, split like a shell command line. |
-| `extra-args` | empty | Extra options for `diverge` or `run-elf`, split like a shell command line, for example `--root rootfs`. |
+| `extra-args` | empty | Extra options for `diverge` or `run-elf`, split like a shell command line, for example `--root rootfs` with `mode: run`. `--root` works with `run-elf`, so use it with `mode: run`. The default `diverge` mode rejects `--root`. |
 | `max-insns` | empty | Instruction budget per run (`--budget` for `diverge`, `--max-insns` for `run-elf`). Empty uses the Ounce-Core default. |
 | `expected-exit` | empty | Exit status the guest must return. Empty means `0` in `run` mode and "not checked" in `diverge` mode, where the engines only have to agree. |
 | `require-clean-exit` | `true` | Fail when a program does not finish by exiting (budget exhausted, fault, unsupported syscall or instruction), even if every engine agrees. |
@@ -75,7 +75,7 @@ Check an exit status and keep the reports:
 
 | Output | Meaning |
 | --- | --- |
-| `result` | `pass`, `fail` (a check failed) or `error` (Ounce-Core could not run a program, or could not be installed). The action step fails unless this is `pass`; use `continue-on-error` if you want to read it afterwards. |
+| `result` | `pass`, `fail` (a check failed) or `error` (Ounce-Core could not run a program, or could not be installed). If the install step fails, `result` is left empty. The action step fails unless this is `pass`; use `continue-on-error` if you want to read it afterwards. |
 | `report-path` | Absolute path of the report directory. `diverge` writes `<program>.diverge.json`; `run` writes `<program>.<engine>.run.json`. |
 | `checked`, `failed` | Number of checks run and how many failed or could not run. |
 | `version` | The release tag installed, or `source`. |
