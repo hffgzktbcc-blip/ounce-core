@@ -78,9 +78,11 @@ static void selftest(void) {
     CHECK(t.v[6] == 0xABull && t.v[7] == 0xCD00000000000000ull);
 
     // Writer: only changed registers, canonical order, fixed width.
-    char *buf = NULL;
-    size_t len = 0;
-    FILE *f = open_memstream(&buf, &len);
+    // tmpfile, not open_memstream: the latter is POSIX only and this file also builds on Windows.
+    char buf[1024];
+    FILE *f = tmpfile(); // binary mode, so "\n" stays one byte on Windows
+    CHECK(f != NULL);
+    if (!f) return;
     ScState a = t, b = t;
     b.x[0] = 5;
     b.sp += 16;
@@ -89,15 +91,16 @@ static void selftest(void) {
     b.v[7] = 2;
     CHECK(sc_trace_step(f, 3, 0x200010, 0xD10043FFu, &a, &b) == 4);
     CHECK(sc_trace_step(f, 4, 0x200014, 0xD503201Fu, &b, &b) == 0);
+    rewind(f);
+    buf[fread(buf, 1, sizeof buf - 1, f)] = '\0';
     fclose(f);
     const char *want =
         ",\n{\"i\":3,\"pc\":\"0x0000000000200010\",\"opcode\":\"0xd10043ff\",\"regs\":{\"x0\":\"0x0000000000000005\","
         "\"sp\":\"0x00007ffeffffee60\",\"nzcv\":\"0x80000000\","
         "\"v3\":\"0x00000000000000020000000000000001\"}},"
         "\n{\"i\":4,\"pc\":\"0x0000000000200014\",\"opcode\":\"0xd503201f\",\"regs\":{}}";
-    CHECK(buf && strcmp(buf, want) == 0);
-    if (buf && strcmp(buf, want) != 0) fprintf(stderr, "got:  %s\nwant: %s\n", buf, want);
-    free(buf);
+    CHECK(strcmp(buf, want) == 0);
+    if (strcmp(buf, want) != 0) fprintf(stderr, "got:  %s\nwant: %s\n", buf, want);
 }
 
 // A tiny program as the kernel would show it. Native stack pointer 0x0000fffffffff6d0, emulator 0x00007ffeffffee50.
