@@ -4,6 +4,7 @@
 # `ounce-core run-elf --root=/` and fails on any exit-code or stdout mismatch.
 set -euo pipefail
 
+START_TS=$(date +%s)
 OUNCE_CORE="target/release/ounce-core"
 WORK_DIR="$PWD/target/real-workloads-arm-work"
 CPU="tier4"
@@ -239,7 +240,29 @@ CURRENT_CASE="setup"
 MAX_INSNS=6000000000
 CASE_TIMEOUT=300
 REQUIRE_LINE=""
-trap 'echo "Received SIGTERM during case: $CURRENT_CASE" >&2; free -m >&2 || true; exit 143' TERM
+# Bash runs this as soon as the foreground command returns, before diff_case can report it, and $?
+# still holds that command's exit status.
+on_term() {
+  local rc=$? reason
+  reason=$(kill_reason "$rc")
+  echo "Received SIGTERM during case: $CURRENT_CASE (script wall time $(($(date +%s) - START_TS))s)" >&2
+  echo "Interrupted command exit status: $rc${reason:+ ($reason)}" >&2
+  free -m >&2 || true
+  dmesg 2>/dev/null | grep -iE 'oom|killed process' | tail -n 5 >&2 || true
+  exit 143
+}
+trap on_term TERM
+
+# What terminated ounce-core, judged from the exit status of its `timeout` wrapper.
+# Prints nothing for an ordinary exit.
+kill_reason() {
+  case "$1" in
+    124) echo "per-case timeout limit reached (${CASE_TIMEOUT}s)" ;;
+    137) echo "SIGKILL: kernel OOM killer or timeout --kill-after=5 escalation" ;;
+    143) echo "SIGTERM: external/runner cancellation or job-level timeout" ;;
+    *) if [ "$1" -gt 128 ]; then echo "signal $(($1 - 128))"; fi ;;
+  esac
+}
 
 cleanup_native_tmp() {
   rm -rf /tmp/ounce_rw_cp.out /tmp/ounce_rw_dir /tmp/ounce_rw_touch /tmp/ounce_rw_sym \
@@ -288,7 +311,9 @@ diff_case() {
 
   local status="PASS"
   if [ "$nat_rc" -ne 0 ] || [ "$oc_rc" -ne 0 ]; then
-    status="FAIL (exit native=$nat_rc ounce=$oc_rc)"
+    local reason
+    reason=$(kill_reason "$oc_rc")
+    status="FAIL (exit native=$nat_rc ounce=$oc_rc${reason:+; $reason})"
   elif ! cmp -s "$nat_out" "$oc_out"; then
     status="FAIL (stdout diff)"
   elif [ -n "$REQUIRE_LINE" ] && ! grep -qx -- "$REQUIRE_LINE" "$nat_out"; then
