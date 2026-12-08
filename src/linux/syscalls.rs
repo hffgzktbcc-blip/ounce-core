@@ -3802,6 +3802,18 @@ impl Process {
                 }
             }
         };
+        // Pages wholly past the end of the file are reserved but hold nothing (see `Memory::map_past_eof`).
+        let in_file = match file_map {
+            Some((ino, ..)) => {
+                let size = match self.inodes.get(&ino).map(|inode| &inode.kind) {
+                    Some(InodeKind::Regular(data) | InodeKind::HostFile(data)) => data.len() as u64,
+                    _ => 0,
+                };
+                align_up(size.saturating_sub(offset)).min(len)
+            }
+            None => len,
+        };
+        let backed = backed.min(in_file);
         let old = self.accounted_bytes(mmu, base, len);
         if self.mmap_total.saturating_sub(old) + backed > MAX_MMAP_TOTAL {
             return Ok(-ENOMEM);
@@ -3823,10 +3835,11 @@ impl Process {
                 Some(InodeKind::Regular(data) | InodeKind::HostFile(data)) => &data[start..end],
                 _ => &[],
             };
-            mmu.map_range(base, len as usize, Permission::READ_WRITE);
+            mmu.map_range(base, in_file as usize, Permission::READ_WRITE);
             mmu.write_bytes(base, bytes)
                 .map_err(|e| format!("mmap: copying the file: {e}"))?;
-            mmu.protect_range(base, len as usize, protection(prot));
+            mmu.protect_range(base, in_file as usize, protection(prot));
+            mmu.map_past_eof(base + in_file, len - in_file, protection(prot));
         } else if backed != 0 {
             mmu.map_range(base, len as usize, protection(prot));
         }
@@ -3838,7 +3851,7 @@ impl Process {
     /// Validates a file-backed `mmap` request after `offset` alignment, `fd` lookup, and `len` page-alignment,
     /// returning `(ino, start, end, shared_write)` into the inode's byte slice. The mapping is a snapshot copy
     /// (which is what `MAP_PRIVATE` promises; read-only `MAP_SHARED` uses the same copy and does not see later
-    /// writes). `shared_write` is returned so `sys_mmap` can report it as unsupported only after every errno check.
+    /// writes; pages past the end of the file raise `SIGBUS`). `shared_write` is returned so `sys_mmap` can report it as unsupported only after every errno check.
     fn validate_file_mmap(
         &self,
         file_flags: u32,
@@ -3893,7 +3906,7 @@ impl Process {
         }
         let old = Self::mapped_pages(mmu, addr, len) * PAGE;
         if prot != 0 {
-            let additional = len - old;
+            let additional = len - old - mmu.past_eof_bytes(addr, len);
             if len > MAX_MMAP_CALL || self.mmap_total + additional > MAX_MMAP_TOTAL {
                 return -ENOMEM;
             }
