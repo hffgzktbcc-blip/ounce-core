@@ -45,6 +45,7 @@ pub const SYS_FCNTL: u64 = 25;
 pub const SYS_IOCTL: u64 = 29;
 pub const SYS_MKDIRAT: u64 = 34;
 pub const SYS_UNLINKAT: u64 = 35;
+pub const SYS_LINKAT: u64 = 37;
 pub const SYS_RENAMEAT: u64 = 38;
 pub const SYS_RENAMEAT2: u64 = 276;
 pub const SYS_MADVISE: u64 = 233;
@@ -1142,6 +1143,7 @@ impl Process {
             7 | 10 | 13 | 16 => self.fd_fs(a[0]).map_or(-EBADF, |fs| xattr_result(nr, fs)),
             SYS_MKDIRAT => self.sys_mkdirat(a[0] as i64, a[1], a[2] as u32, mmu),
             SYS_UNLINKAT => self.sys_unlinkat(a[0] as i64, a[1], a[2] as i32, mmu),
+            SYS_LINKAT => self.sys_linkat(a[0] as i64, a[1], a[2] as i64, a[3], a[4] as i32, mmu),
             SYS_RENAMEAT => self.sys_renameat2(a[0] as i64, a[1], a[2] as i64, a[3], 0, mmu),
             SYS_RENAMEAT2 => self.sys_renameat2(a[0] as i64, a[1], a[2] as i64, a[3], a[4] as u32, mmu),
             SYS_FTRUNCATE => self.sys_ftruncate(a[0], a[1]),
@@ -1676,9 +1678,155 @@ impl Process {
         }
         self.dentries.remove(&norm);
         if let Some(inode) = self.inodes.get_mut(&ino) {
-            inode.nlink = 0;
+            inode.nlink = if is_dir { 0 } else { inode.nlink.saturating_sub(1) };
         }
         self.cleanup_inode(ino);
+        0
+    }
+
+    fn sys_linkat(
+        &mut self,
+        olddirfd: i64,
+        oldpath_ptr: u64,
+        newdirfd: i64,
+        newpath_ptr: u64,
+        flags: i32,
+        mmu: &Memory,
+    ) -> i64 {
+        const AT_SYMLINK_FOLLOW: i32 = 0x400;
+        const AT_EMPTY_PATH_I32: i32 = 0x1000;
+        if flags & !(AT_SYMLINK_FOLLOW | AT_EMPTY_PATH_I32) != 0 {
+            return -EINVAL;
+        }
+        let old_raw = match read_path(oldpath_ptr, mmu) {
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let new_raw = match read_path(newpath_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let new_norm = match self.resolve(newdirfd, &new_raw) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let old_ino = if old_raw.is_empty() {
+            if flags & AT_EMPTY_PATH_I32 == 0 {
+                return -ENOENT;
+            }
+            let Ok(fd32) = u32::try_from(olddirfd) else {
+                return -EBADF;
+            };
+            let Some(file) = desc(&self.files, &self.descs, fd32) else {
+                return -EBADF;
+            };
+            let FileKind::Inode(ino) = file.kind else {
+                return -EXDEV;
+            };
+            let Some(inode) = self.inodes.get(&ino) else {
+                return -EBADF;
+            };
+            match &inode.kind {
+                InodeKind::HostFile(_) | InodeKind::HostDir(_) => {
+                    return if !is_allowed_path(&new_norm) { -EROFS } else { -EXDEV };
+                }
+                InodeKind::Directory => return -EPERM,
+                InodeKind::DevNull | InodeKind::ProcAuxv => {
+                    return if !is_scratch_tree(&new_norm) { -EROFS } else { -EXDEV };
+                }
+                InodeKind::Pipe(_) => return -EXDEV,
+                InodeKind::Regular(_) => {
+                    if inode.nlink == 0 {
+                        return -ENOENT;
+                    }
+                    if !is_scratch_tree(&new_norm) {
+                        return if !is_allowed_path(&new_norm) { -EXDEV } else { -EROFS };
+                    }
+                    ino
+                }
+            }
+        } else {
+            let old_norm = match self.resolve(olddirfd, &old_raw) {
+                Ok(n) => n,
+                Err(e) => return e,
+            };
+            let old_scratch = is_scratch_tree(&old_norm);
+            let new_scratch = is_scratch_tree(&new_norm);
+            if !old_scratch {
+                if !is_allowed_path(&old_norm)
+                    && let Err(e) = self.host_lookup(&old_norm, flags & AT_SYMLINK_FOLLOW != 0)
+                {
+                    return e;
+                }
+                return if !new_scratch && !is_allowed_path(&old_norm) && !is_allowed_path(&new_norm) {
+                    -EROFS
+                } else {
+                    -EXDEV
+                };
+            }
+            if !new_scratch {
+                let exists = old_norm == "/tmp" || old_norm == "/var/tmp" || self.dentries.contains_key(&old_norm);
+                if !exists {
+                    return if self.scratch_ancestor_not_dir(&old_norm) {
+                        -ENOTDIR
+                    } else {
+                        -ENOENT
+                    };
+                }
+                return -EXDEV;
+            }
+            if old_norm == "/tmp" || old_norm == "/var/tmp" {
+                return -EPERM;
+            }
+            let Some(&ino) = self.dentries.get(&old_norm) else {
+                return if self.scratch_ancestor_not_dir(&old_norm) {
+                    -ENOTDIR
+                } else {
+                    -ENOENT
+                };
+            };
+            if matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory)) {
+                return -EPERM;
+            }
+            if old_raw.ends_with('/') {
+                return -ENOTDIR;
+            }
+            ino
+        };
+        if new_norm == "/tmp" || new_norm == "/var/tmp" {
+            return -EEXIST;
+        }
+        let new_parent = new_norm
+            .rsplit_once('/')
+            .map(|(p, _)| if p.is_empty() { "/" } else { p })
+            .unwrap_or("/");
+        if new_parent != "/tmp" && new_parent != "/var/tmp" {
+            match self.dentries.get(new_parent).and_then(|ino| self.inodes.get(ino)) {
+                Some(inode) if matches!(inode.kind, InodeKind::Directory) => {}
+                Some(_) => return -ENOTDIR,
+                None => {
+                    return if self.scratch_ancestor_not_dir(&new_norm) {
+                        -ENOTDIR
+                    } else {
+                        -ENOENT
+                    };
+                }
+            }
+        }
+        if self.dentries.contains_key(&new_norm) {
+            return -EEXIST;
+        }
+        if new_raw.ends_with('/') {
+            return -ENOENT;
+        }
+        if self.dentries.len() >= MAX_SCRATCH_FILES + 4 {
+            return -ENOSPC;
+        }
+        if let Some(inode) = self.inodes.get_mut(&old_ino) {
+            inode.nlink = inode.nlink.saturating_add(1);
+        }
+        self.dentries.insert(new_norm, old_ino);
         0
     }
 
