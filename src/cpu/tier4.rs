@@ -2222,6 +2222,21 @@ mod tests {
         }
     }
 
+    /// `LDR (literal)` runs in the interpreter fallback; the tiers must agree on the registers it writes.
+    #[test]
+    fn load_literal_all_tiers() {
+        let e = check_all_tiers(
+            &[
+                0x14000005, 0xccddeeff, 0x8899aabb, 0x89abcdef, 0x01234567, 0x92800009, 0x9280000a, 0x18ffff49,
+                0x98ffff2a, 0xd503201f, 0x9280000b, 0x5800020b, 0x980001cc, 0xd503201f, 0x4f07e7e1, 0x4f07e7e2,
+                0x1cfffe21, 0x5c000102, 0xd503201f, 0xd503201f, 0x9cfffda3, 0xd503201f, 0xd4000001, 0xd503201f,
+                0xd503201f, 0x87654321, 0x7fedcba9, 0x76543210, 0xfedcba98,
+            ],
+            |_| {},
+        );
+        assert!(e.fallback_insns >= 7);
+    }
+
     /// Exact Arm FPCR=0 scalar results, including the x86 default-NaN sign regression (#362).
     #[test]
     fn scalar_arithmetic_nan_bits_all_tiers() {
