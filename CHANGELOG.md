@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Fixed: three groups of words that the Apple M3 rejects now raise `SIGILL`. Unallocated branch-register words, `ERET` and `DRPS` could run as `BR`, `BLR` or `RET` (for example `0xD6DF0140` ran as `br x10`). Reserved logical-immediate words and unallocated SIMD&FP load/store words stopped the run as unimplemented.
 - Added: writable `MAP_SHARED` mappings of regular files, and `msync`; `mmap` stopped the run as unsupported before. Stores reach the file at the next system call and file writes reach the mapping. A second mapping of the same file, a size change while it is mapped and `mremap` of it still stop the run (see `docs/LIMITS.md`).
 - Fixed: touching a page of a file mapping that lies wholly past the end of the file raises `SIGBUS` (`BUS_ADRERR`; status 135 with no handler), as on Linux; the page read as zeros before. The rest of the last file page still reads as zeros. The end of the file is the one at the time of `mmap`.
 - Fixed: `read`/`readv` on an empty pipe or `AF_UNIX` socket without `O_NONBLOCK` blocks the calling guest thread until another thread writes or closes, as on Linux; it returned `EAGAIN` before. `fcntl(F_SETFL)` now sets and clears `O_NONBLOCK`, which it ignored before. When every guest thread is blocked, the run stops as a diagnosed deadlock (a lone thread doing such a read would wait for ever on Linux). `write` to a full pipe or socket still returns `EAGAIN`, `ppoll` still does not wait, and `ioctl(FIONBIO)` is still `ENOTTY`.
