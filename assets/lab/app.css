@@ -27,6 +27,21 @@ p{margin:0}
 code,.mono{font-family:var(--mono);font-size:.9em}
 .lede{color:var(--muted)}
 .top{margin-bottom:var(--s6)}
+.notice{display:inline-block;margin:0 0 var(--s3);padding:var(--s2) var(--s3);border-radius:var(--r);background:var(--warn-bg);border:1px solid var(--warn);color:var(--warn);font-size:14px}
+.boxes{display:grid;grid-template-columns:1fr 1fr;gap:var(--s3);margin-top:var(--s4)}
+.box{border:1px solid var(--line);border-radius:10px;padding:var(--s4);background:var(--surface)}
+.box.ok{background:var(--ok-bg);border-color:var(--ok);color:var(--ok)}
+.box.bad{background:var(--bad-bg);border-color:var(--bad);color:var(--bad)}
+.box.none{background:var(--sunk);border-color:var(--muted);color:var(--muted)}
+.box h3{margin:0 0 var(--s1);font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:inherit}
+.box .box-head{font-size:16px;font-weight:700;color:var(--text);margin-bottom:var(--s1)}
+.box p{font-size:14px;color:var(--text)}
+.box .box-note{margin-top:var(--s2);font-size:13px;color:var(--muted)}
+.orbits-card,.receipt-card{margin-top:var(--s4);border:1px solid var(--line);border-radius:10px;padding:var(--s4);background:var(--surface)}
+.orbits-card h3,.receipt-card h3{margin:0 0 var(--s2);font-size:14px;color:var(--text)}
+.chips{display:flex;flex-wrap:wrap;gap:var(--s2);margin:var(--s2) 0 var(--s3)}
+.chip{display:inline-block;padding:2px var(--s2);border-radius:6px;background:var(--sunk);border:1px solid var(--line);font-size:13px}
+.table-wrap{overflow-x:auto}
 .step{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:var(--s5);margin-bottom:var(--s4)}
 .step[hidden],.recent[hidden]{display:none}
 .num{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:var(--sunk);color:var(--muted);font-size:13px;font-weight:650;flex:none}
@@ -127,5 +142,6 @@ dl.facts dt{color:var(--muted)}dl.facts dd{margin:0;overflow-wrap:anywhere}
   .verdict{padding:var(--s4)}
   .verdict .label{font-size:26px}
   dl.facts{grid-template-columns:1fr}
+  .boxes{grid-template-columns:1fr}
   .actions>button{width:100%}
 }
