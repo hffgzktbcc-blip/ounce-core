@@ -820,7 +820,7 @@ impl Process {
                 .unwrap_or_default();
             children.sort();
             entries.extend(children);
-            (InodeKind::HostDir(entries), 0o40555)
+            (InodeKind::HostDir(entries), 0o40000 | host_perm(&meta, 0o555))
         } else {
             if flags & O_DIRECTORY != 0 {
                 return -ENOTDIR;
@@ -852,7 +852,7 @@ impl Process {
             if data.len() as u64 > remaining {
                 return -ENOMEM; // the file grew between the size check and the read
             }
-            (InodeKind::HostFile(data), 0o100444)
+            (InodeKind::HostFile(data), 0o100000 | host_perm(&meta, 0o444))
         };
         let key = self.next_ino;
         self.next_ino += 1;
@@ -3170,9 +3170,9 @@ impl Process {
                 let len = std::fs::read_link(&real).map_or(0, |t| t.to_string_lossy().len());
                 (0o120777, 1, len as i64)
             } else if meta.is_dir() {
-                (0o40555, 2, 4096)
+                (0o40000 | host_perm(&meta, 0o555), 2, 4096)
             } else {
-                (0o100444, 1, meta.len() as i64)
+                (0o100000 | host_perm(&meta, 0o444), 1, meta.len() as i64)
             };
             return Ok(StatMeta::new(11, ino, mode, nlink, 0, size));
         }
@@ -4363,6 +4363,20 @@ fn host_ino(meta: &std::fs::Metadata) -> u64 {
     {
         let _ = meta;
         0
+    }
+}
+
+/// The host entry's permission bits, as a read-only mount shows them; `fallback` where the host has none.
+fn host_perm(meta: &std::fs::Metadata, fallback: u32) -> u32 {
+    #[cfg(unix)]
+    {
+        let _ = fallback;
+        std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o7777
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        fallback
     }
 }
 
