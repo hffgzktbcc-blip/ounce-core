@@ -3522,6 +3522,50 @@ fn host_root_fstat_matches_newfstatat_dev_ino_and_nlink() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn host_root_stat_reports_the_host_permission_bits() {
+    use super::syscalls::{Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("ounce-root-mode-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("tool"), b"x").unwrap();
+    for (name, mode) in [("tool", 0o751), ("sub", 0o710)] {
+        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    for (path, want) in [(b"/tool\0".as_slice(), 0o100751u32), (b"/sub\0".as_slice(), 0o40710)] {
+        mem.write_bytes(0x1000, path).unwrap();
+        assert_eq!(
+            proc.dispatch(79, [at_fdcwd, 0x1000, 0x2000, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(0)
+        );
+        let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0, 0, 0, 0], &mut mem, &mut out) else {
+            panic!("openat failed");
+        };
+        assert_eq!(
+            proc.dispatch(80, [fd as u64, 0x2100, 0, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(0)
+        );
+        for statbuf in [0x2000u64, 0x2100] {
+            let mut mode = [0u8; 4];
+            mem.read_bytes(statbuf + 16, &mut mode).unwrap();
+            assert_eq!(u32::from_le_bytes(mode), want, "st_mode of {path:?}");
+        }
+        let _ = proc.dispatch(57, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn copy_file_range_copies_between_files_and_validates_args() {
     use super::syscalls::{EINVAL, Outcome, Process};
