@@ -66,10 +66,12 @@ pub const TEST_PANIC_SYSCALL: u64 = 0x7ff;
 pub const SYS_PREAD64: u64 = 67;
 pub const SYS_PWRITE64: u64 = 68;
 pub const SYS_COPY_FILE_RANGE: u64 = 285;
+pub const SYS_MEMFD_CREATE: u64 = 279;
 pub const SYS_PPOLL: u64 = 73;
 pub const SYS_READLINKAT: u64 = 78;
 pub const SYS_NEWFSTATAT: u64 = 79;
 pub const SYS_FSTAT: u64 = 80;
+pub const SYS_UTIMENSAT: u64 = 88;
 pub const SYS_FSYNC: u64 = 82;
 pub const SYS_FDATASYNC: u64 = 83;
 pub const SYS_EXIT: u64 = 93;
@@ -1142,10 +1144,12 @@ impl Process {
             SYS_PREAD64 => self.sys_pread64(a[0], a[1], a[2], a[3], mmu),
             SYS_PWRITE64 => self.sys_pwrite64(a[0], a[1], a[2], a[3], mmu),
             SYS_COPY_FILE_RANGE => self.sys_copy_file_range(a, mmu),
+            SYS_MEMFD_CREATE => self.sys_memfd_create(a[0], a[1] as u32, mmu),
             SYS_PPOLL => self.sys_ppoll(a, mmu),
             SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_FSTAT => self.sys_fstat(a[0], a[1], mmu),
+            SYS_UTIMENSAT => self.sys_utimensat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_STATX => self.sys_statx(a[0] as i64, a[1], a[2] as i32, a[3] as u32, a[4], mmu),
             // fsync/fdatasync: the scratch file system is already in memory, so there is nothing to flush.
             // An open descriptor (stdio or a scratch inode) returns 0; a closed or unknown one is EBADF.
@@ -1436,6 +1440,58 @@ impl Process {
             ) {
                 Ok(fd) => fd as i64,
                 Err(e) => e,
+            }
+        }
+    }
+
+    fn sys_memfd_create(&mut self, name_ptr: u64, flags: u32, mmu: &Memory) -> i64 {
+        const MFD_CLOEXEC: u32 = 0x0001;
+        const MFD_ALLOW_SEALING: u32 = 0x0002;
+        const MFD_NOEXEC_SEAL: u32 = 0x0008;
+        const MFD_EXEC: u32 = 0x0010;
+        const ALLOWED_FLAGS: u32 = MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL | MFD_EXEC;
+        if flags & !ALLOWED_FLAGS != 0 {
+            return -EINVAL;
+        }
+        if name_ptr == 0 {
+            return -EFAULT;
+        }
+        let name = match read_path(name_ptr, mmu) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        if name.len() > 249 {
+            return -EINVAL;
+        }
+        if self.scratch_inode_count() >= MAX_SCRATCH_FILES {
+            return -ENOSPC;
+        }
+        let ino = self.next_ino;
+        self.next_ino += 1;
+        self.inodes.insert(
+            ino,
+            Inode {
+                kind: InodeKind::Regular(Vec::new()),
+                ino,
+                mode: 0o100777,
+                nlink: 0,
+            },
+        );
+        let cloexec = flags & MFD_CLOEXEC != 0;
+        match self.alloc_fd(
+            OpenFile {
+                kind: FileKind::Inode(ino),
+                offset: 0,
+                flags: O_RDWR,
+                dir: None,
+            },
+            cloexec,
+            0,
+        ) {
+            Ok(fd) => fd as i64,
+            Err(e) => {
+                self.inodes.remove(&ino);
+                e
             }
         }
     }
@@ -2555,6 +2611,59 @@ impl Process {
         match self.stat_at_meta(dirfd, path_ptr, flags, mmu) {
             Ok(m) => self.write_statx_meta(statxbuf, m, mmu),
             Err(e) => e,
+        }
+    }
+
+    fn sys_utimensat(&self, dirfd: i64, path_ptr: u64, times_ptr: u64, flags: i32, mmu: &Memory) -> i64 {
+        const UTIME_NOW: i64 = 0x3fff_ffff;
+        const UTIME_OMIT: i64 = 0x3fff_fffe;
+        if flags & !AT_SYMLINK_NOFOLLOW != 0 {
+            return -EINVAL;
+        }
+        if times_ptr != 0 {
+            let mut raw = [0u8; 32];
+            if mmu.read_bytes(times_ptr, &mut raw).is_err() {
+                return -EFAULT;
+            }
+            for chunk in [8..16, 24..32] {
+                let nsec = i64::from_le_bytes(raw[chunk].try_into().unwrap());
+                if !((0..1_000_000_000).contains(&nsec) || nsec == UTIME_NOW || nsec == UTIME_OMIT) {
+                    return -EINVAL;
+                }
+            }
+        }
+        if path_ptr == 0 {
+            if flags != 0 {
+                return -EINVAL;
+            }
+            return match self.fd_fs(dirfd as u64) {
+                Some(GuestFs::Root | GuestFs::Proc) => -EROFS,
+                Some(GuestFs::Scratch | GuestFs::Terminal) => 0,
+                None => -EBADF,
+            };
+        }
+        let path_str = match read_path(path_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if !is_allowed_path(&norm) {
+            return match self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0) {
+                Ok(_) => -EROFS,
+                Err(e) => e,
+            };
+        }
+        if norm == "/proc/self/auxv" {
+            return -EROFS;
+        }
+        if norm == "/dev/null" || norm == "/tmp" || norm == "/var/tmp" || self.dentries.contains_key(&norm) {
+            0
+        } else {
+            -ENOENT
         }
     }
 
