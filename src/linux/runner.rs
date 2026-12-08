@@ -3,7 +3,7 @@
 use super::elf::{self, ElfError};
 use super::layout::Layout;
 use super::signals::SyncFault;
-use super::syscalls::{EAGAIN, Outcome, Output, Process, SYS_READ, SYS_READV};
+use super::syscalls::{EAGAIN, MSG_DONTWAIT, Outcome, Output, Process, SYS_READ, SYS_READV};
 use super::threads::{SYS_TGKILL, SYS_TKILL, Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
 use crate::cpu::{Cpu, CpuEngine, CpuError, CpuTier, StepResult};
@@ -268,7 +268,8 @@ pub(super) fn handle_svc(
         };
     }
     // signals are the process's: a tkill/tgkill aimed at any live thread goes to the process
-    if nr == SYS_TKILL && threads.is_live(args[0]) {
+    // (129 is `kill`, which Linux also accepts with a thread's id)
+    if (nr == SYS_TKILL || nr == 129) && threads.is_live(args[0]) {
         args[0] = super::syscalls::PID;
     } else if nr == SYS_TGKILL && threads.is_live(args[1]) {
         args[1] = super::syscalls::PID;
@@ -300,8 +301,9 @@ pub(super) fn handle_svc(
         Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
     };
     // `dispatch` answers EAGAIN for any empty pipe or socket; without O_NONBLOCK the thread waits instead
-    let blocked =
-        matches!(nr, SYS_READ | SYS_READV) && outcome == Outcome::Return(-EAGAIN) && proc.is_blocking_stream(args[0]);
+    // (207 is `recvfrom`, which MSG_DONTWAIT keeps from waiting)
+    let waits = matches!(nr, SYS_READ | SYS_READV) || (nr == 207 && args[3] & MSG_DONTWAIT == 0);
+    let blocked = waits && outcome == Outcome::Return(-EAGAIN) && proc.is_blocking_stream(args[0]);
     if let Some(log) = trace {
         if blocked {
             log(&format!("syscall {nr} {args:#x?} -> blocked"));
@@ -751,6 +753,7 @@ fn run_traced(
     proc.strict_syscalls = opts.strict_syscalls;
     proc.set_auxv(auxv_bytes);
     proc.set_exe(execfn);
+    proc.set_exe_image(elf_bytes);
     proc.set_stdin(stdin.to_vec());
     if let Some(dir) = &opts.root
         && let Err(e) = proc.set_host_root(dir)

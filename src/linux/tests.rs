@@ -5935,10 +5935,10 @@ fn socketpair_is_a_two_way_stream_like_linux() {
             other => panic!("{other:?}"),
         };
 
-    // AF_INET, unknown protocol, SOCK_DGRAM (not implemented), unknown flag bit, bad pointer
-    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [2, 1, 0, 0x1000, 0, 0]), -97);
+    // AF_INET (cannot pair), unknown protocol, SOCK_SEQPACKET (not implemented), unknown flag bit, bad pointer
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [2, 1, 0, 0x1000, 0, 0]), -95);
     assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 7, 0x1000, 0, 0]), -93);
-    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 2, 0, 0x1000, 0, 0]), -94);
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 5, 0, 0x1000, 0, 0]), -94);
     assert_eq!(
         call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 0x11, 0, 0x1000, 0, 0]),
         -EINVAL
@@ -6228,4 +6228,201 @@ fn a_blocking_read_nothing_can_satisfy_is_a_diagnosed_deadlock() {
         let second = s.call(63, [r, 0x1200, 8, 0, 0, 0]);
         assert!(matches!(second, SvcAction::Stop(SvcStop::Budget { .. })));
     }
+}
+
+/// A process, 64 KiB of guest memory at 0x1000, and a call that returns the syscall's value.
+fn parity_guest() -> (super::syscalls::Process, crate::mmu::Memory) {
+    let mut mem = crate::mmu::Memory::new();
+    mem.map_range(0x1000, 0x10000, crate::mmu::Permission::READ_WRITE);
+    (super::syscalls::Process::new(0x10_0000), mem)
+}
+
+fn parity_call(proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory, nr: u64, a: &[i64]) -> i64 {
+    let mut args = [0u64; 6];
+    for (slot, v) in args.iter_mut().zip(a) {
+        *slot = *v as u64;
+    }
+    match proc.dispatch(nr, args, mem, &mut Capture::default()) {
+        super::syscalls::Outcome::Return(v) => v,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn kill_targets_the_only_process_with_linux_errnos_and_si_user() {
+    use super::syscalls::Outcome;
+    let (mut proc, mut mem) = parity_guest();
+    let mut cpu = crate::cpu::Cpu::new();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    assert_eq!(sys!(129, 1, 0), 0);
+    assert_eq!(sys!(129, 0, 0), 0);
+    assert_eq!(sys!(129, 1, 65), -22);
+    assert_eq!(sys!(129, 1, -1), -22);
+    assert_eq!(sys!(129, 999_999, 0), -3);
+    assert_eq!(sys!(129, 999_999, 65), -3);
+    // -1 is every process but the caller, and any other negative pid is a group with nobody in it
+    assert_eq!(sys!(129, -1, 0), -3);
+    assert_eq!(sys!(129, -999, 0), -3);
+
+    // SIGUSR1 with a handler, blocked, sent twice: one delivery, si_code SI_USER, sender pid 1
+    mem.write_u64(0x2000, 0x5000).unwrap(); // sa_handler
+    mem.write_u64(0x2008, 4).unwrap(); // SA_SIGINFO
+    assert_eq!(sys!(134, 10, 0x2000, 0, 8), 0);
+    mem.write_u64(0x2100, 1 << 9).unwrap();
+    assert_eq!(sys!(135, 0, 0x2100, 0, 8), 0);
+    assert_eq!(sys!(129, 1, 10), 0);
+    assert_eq!(sys!(129, 0, 10), 0);
+    assert_eq!(sys!(135, 1, 0x2100, 0, 8), 0);
+    let deliver = |proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory, cpu: &mut crate::cpu::Cpu| {
+        cpu.regs.sp = 0x10000;
+        assert_eq!(proc.deliver_raised(cpu, mem, true), None);
+        let info = cpu.regs.read_x(1);
+        (
+            cpu.regs.pc,
+            mem.read_u32(info + 8).unwrap() as i32,
+            mem.read_u32(info + 16).unwrap(),
+        )
+    };
+    assert_eq!(deliver(&mut proc, &mut mem, &mut cpu), (0x5000, 0, 1));
+    // the handler's mask holds SIGUSR1 until sigreturn: lift it, as the return would
+    assert_eq!(sys!(135, 1, 0x2100, 0, 8), 0);
+    cpu.regs.pc = 0;
+    assert_eq!(proc.deliver_raised(&mut cpu, &mut mem, true), None);
+    assert_eq!(
+        cpu.regs.pc, 0,
+        "a standard signal sent twice while blocked is delivered once"
+    );
+    // tkill keeps SI_TKILL after a kill of the same signal
+    assert_eq!(sys!(130, 1, 10), 0);
+    assert_eq!(deliver(&mut proc, &mut mem, &mut cpu).1, -6);
+
+    // a default action that terminates
+    assert_eq!(
+        proc.dispatch(129, [1, 15, 0, 0, 0, 0], &mut mem, &mut Capture::default()),
+        Outcome::Exit(143)
+    );
+}
+
+#[test]
+fn proc_self_exe_opens_and_stats_the_program_like_linux() {
+    let (mut proc, mut mem) = parity_guest();
+    proc.set_exe("/prog");
+    let image = b"\x7fELF-the-program-image";
+    proc.set_exe_image(image);
+    mem.write_bytes(0x1000, b"/proc/self/exe\0").unwrap();
+    mem.write_bytes(0x1100, b"/proc/1/exe\0").unwrap();
+    mem.write_bytes(0x1200, b"/proc/self/exe/x\0").unwrap();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    const CWD: i64 = -100;
+    for path in [0x1000, 0x1100] {
+        // stat follows to a regular executable file with the image's size
+        assert_eq!(sys!(79, CWD, path, 0x3000, 0), 0);
+        assert_eq!(mem.read_u32(0x3010).unwrap(), 0o100755);
+        assert_eq!(mem.read_u64(0x3030).unwrap(), image.len() as u64);
+        let ino = mem.read_u64(0x3008).unwrap();
+        // lstat sees the link itself, which has size 0
+        assert_eq!(sys!(79, CWD, path, 0x3000, 0x100), 0);
+        assert_eq!(mem.read_u32(0x3010).unwrap(), 0o120777);
+        assert_eq!(mem.read_u64(0x3030).unwrap(), 0);
+
+        let fd = sys!(56, CWD, path, 0, 0);
+        assert_eq!(fd, 3);
+        assert_eq!(sys!(63, fd, 0x4000, 4), 4);
+        assert_eq!(mem.read_u32(0x4000).unwrap(), 0x464c_457f);
+        assert_eq!(sys!(80, fd, 0x3000), 0);
+        assert_eq!(mem.read_u64(0x3008).unwrap(), ino);
+        assert_eq!(sys!(64, fd, 0x4000, 1), -9);
+        assert_eq!(sys!(57, fd), 0);
+    }
+    assert_eq!(sys!(56, CWD, 0x1000, 0o100000, 0), -40); // O_NOFOLLOW: ELOOP
+    assert_eq!(sys!(56, CWD, 0x1000, 1, 0), -26); // O_WRONLY: ETXTBSY
+    assert_eq!(sys!(56, CWD, 0x1000, 2, 0), -26);
+    assert_eq!(sys!(56, CWD, 0x1000, 0o1000, 0), -26); // O_TRUNC
+    assert_eq!(sys!(56, CWD, 0x1000, 0o300, 0), -17); // O_CREAT | O_EXCL
+    assert_eq!(sys!(56, CWD, 0x1000, 0o40000, 0), -20); // O_DIRECTORY
+    assert_eq!(sys!(79, CWD, 0x1200, 0x3000, 0), -20);
+    assert_eq!(sys!(48, CWD, 0x1000, 4), 0); // faccessat R_OK
+    assert_eq!(sys!(48, CWD, 0x1100, 1), 0); // faccessat X_OK
+    assert_eq!(sys!(78, CWD, 0x1100, 0x4000, 64), 5); // readlinkat /proc/1/exe -> "/prog"
+}
+
+#[test]
+fn unix_datagram_socketpair_keeps_message_boundaries() {
+    let (mut proc, mut mem) = parity_guest();
+    mem.write_bytes(0x2000, b"abcdefgh").unwrap();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    // AF_INET has no socketpair: EOPNOTSUPP; an unknown family stays EAFNOSUPPORT
+    assert_eq!(sys!(199, 2, 1, 0, 0x1000), -95);
+    assert_eq!(sys!(199, 2, 1, 9999, 0x1000), -22);
+    assert_eq!(sys!(199, 99, 1, 0, 0x1000), -97);
+    // SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC
+    assert_eq!(sys!(199, 1, 2 | 0o4000 | 0o2000000, 0, 0x1000), 0);
+    assert_eq!(sys!(25, 3, 3), 0o4002);
+    assert_eq!(sys!(25, 3, 1), 1);
+    assert_eq!(sys!(63, 3, 0x3000, 64), -11);
+
+    assert_eq!(sys!(64, 4, 0x2000, 3), 3); // write "abc"
+    assert_eq!(sys!(206, 4, 0x2003, 5, 0, 0, 0), 5); // send "defgh"
+    assert_eq!(sys!(64, 4, 0x2000, 0), 0); // an empty datagram
+    assert_eq!(sys!(207, 3, 0x3000, 64, 2, 0, 0), 3); // MSG_PEEK
+    assert_eq!(sys!(63, 3, 0x3000, 2), 2); // the rest of "abc" is dropped
+    assert_eq!(sys!(207, 3, 0x3000, 64, 0, 0, 0), 5);
+    mem.write_u64(0x1100, 1 << 32 | 3).unwrap(); // pollfd {fd 3, POLLIN}
+    mem.write_u64(0x1110, 0).unwrap();
+    mem.write_u64(0x1118, 0).unwrap();
+    assert_eq!(sys!(73, 0x1100, 1, 0x1110, 0, 8), 1, "an empty datagram is readable");
+    assert_eq!(sys!(63, 3, 0x3000, 64), 0);
+    assert_eq!(sys!(63, 3, 0x3000, 64), -11);
+
+    // MSG_TRUNC reports the datagram's full length
+    assert_eq!(sys!(64, 4, 0x2000, 6), 6);
+    assert_eq!(sys!(207, 3, 0x3000, 2, 0x20, 0, 0), 6);
+    // readv takes one datagram across its buffers
+    assert_eq!(sys!(64, 4, 0x2000, 5), 5);
+    assert_eq!(sys!(64, 4, 0x2000, 3), 3);
+    for (i, v) in [0x3000u64, 2, 0x3100, 16].into_iter().enumerate() {
+        mem.write_u64(0x1200 + i as u64 * 8, v).unwrap();
+    }
+    assert_eq!(sys!(65, 3, 0x1200, 2), 5);
+    let mut tail = [0u8; 3];
+    mem.read_bytes(0x3100, &mut tail).unwrap();
+    assert_eq!(&tail, b"cde");
+    assert_eq!(sys!(63, 3, 0x3000, 64), 3);
+    // too big for one datagram
+    mem.map_range(0x10_0000, 0x4_0000, crate::mmu::Permission::READ_WRITE);
+    assert_eq!(sys!(64, 4, 0x10_0000, 212_961), -90);
+    assert_eq!(sys!(64, 4, 0x10_0000, 212_960), 212_960);
+    assert_eq!(sys!(63, 3, 0x10_0000, 0x4_0000), 212_960);
+
+    // the peer closes: queued data stays readable, then EAGAIN (no EOF); ECONNREFUSED, then ENOTCONN
+    assert_eq!(sys!(64, 4, 0x2000, 3), 3);
+    assert_eq!(sys!(57, 4), 0);
+    assert_eq!(sys!(63, 3, 0x3000, 64), 3);
+    assert_eq!(sys!(63, 3, 0x3000, 64), -11);
+    assert_eq!(
+        sys!(73, 0x1100, 1, 0x1110, 0, 8),
+        0,
+        "no POLLHUP or POLLIN on a datagram socket"
+    );
+    assert_eq!(sys!(64, 3, 0x2000, 1), -111);
+    assert_eq!(sys!(64, 3, 0x2000, 1), -107);
+
+    // a stream pair through send and recv; a non-socket is ENOTSOCK
+    assert_eq!(sys!(199, 1, 1, 0, 0x1000), 0);
+    let (a, b) = (
+        i64::from(mem.read_u32(0x1000).unwrap()),
+        i64::from(mem.read_u32(0x1004).unwrap()),
+    );
+    assert_eq!(sys!(206, a, 0x2000, 5, 0x4000, 0, 0), 5);
+    assert_eq!(sys!(207, b, 0x3000, 3, 2, 0, 0), 3);
+    assert_eq!(sys!(207, b, 0x3000, 64, 0x40, 0, 0), 5);
+    assert_eq!(sys!(207, b, 0x3000, 0, 0x40, 0, 0), -11);
+    assert_eq!(sys!(206, 1, 0x2000, 1, 0, 0, 0), -88);
+    assert_eq!(sys!(207, 99, 0x3000, 1, 0, 0, 0), -9);
 }

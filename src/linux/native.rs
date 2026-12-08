@@ -167,6 +167,7 @@ fn run_native_with(
     let mut proc = Process::with_layout(program.image.brk_start, program.layout);
     proc.set_auxv(auxv);
     proc.set_exe(execfn);
+    proc.set_exe_image(bytes);
     proc.strict_syscalls = strict_syscalls;
     proc.set_stdin(stdin.to_vec());
     drive(&mut engine, &mut cpu, &mut program.memory, &mut proc, out, stall)
