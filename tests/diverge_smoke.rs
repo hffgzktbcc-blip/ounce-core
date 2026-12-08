@@ -84,6 +84,48 @@ fn diverge_root_cause_succeeds_on_matching_elf() {
     assert_eq!(out.status.code(), Some(0));
 }
 
+#[test]
+fn diverge_forwards_root_and_stdin_to_run_elf() {
+    let bin_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin");
+    let root = std::env::temp_dir().join(format!("ounce-diverge-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    std::fs::copy(format!("{bin_dir}/fakeld.elf"), root.join("lib/fake-ld.so")).unwrap();
+
+    let dyn_out = Command::new(env!("CARGO_BIN_EXE_ounce-core"))
+        .args(["diverge", &format!("{bin_dir}/dynmain.elf"), "--root"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    let dyn_stdout = String::from_utf8_lossy(&dyn_out.stdout);
+    let dyn_stderr = String::from_utf8_lossy(&dyn_out.stderr);
+    assert_eq!(
+        dyn_out.status.code(),
+        Some(0),
+        "stdout:\n{dyn_stdout}\nstderr:\n{dyn_stderr}"
+    );
+    assert!(dyn_stdout.contains("interpreter: exit Some(0)"), "{dyn_stdout}");
+    assert!(dyn_stdout.contains("Tier-3: exit Some(0)"), "{dyn_stdout}");
+
+    let stdin_file = root.join("input.txt");
+    std::fs::write(&stdin_file, "hello stdin\n").unwrap();
+    let stdin_out = Command::new(env!("CARGO_BIN_EXE_ounce-core"))
+        .args([
+            "diverge",
+            &format!("{bin_dir}/basic_math.elf"),
+            &format!("--stdin={}", stdin_file.display()),
+        ])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        stdin_out.status.code(),
+        Some(0),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&stdin_out.stderr)
+    );
+}
+
 /// `trace-diff --elf` prints the actionable readout: step, `symbol+0xoff`, decoded instruction, the registers that
 /// differ side by side and the NZCV/FPCR split. The traces are real `_start` addresses and opcodes of
 /// `basic_math.elf`; the "actual" side is perturbed in step 2 (x0, nzcv and fpcr).
