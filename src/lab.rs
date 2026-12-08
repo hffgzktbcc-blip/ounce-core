@@ -432,6 +432,32 @@ fn verdict(runs: &[EngineRun]) -> Value {
     )
 }
 
+/// The verdict the page shows. Agreement counts only if there was output and a comparison was made;
+/// otherwise the check is `unchecked` ("Could not check"). `reference` is `Null` when none was asked for.
+fn check_verdict(runs: &[EngineRun], reference: &Value) -> Value {
+    let found = verdict(runs);
+    if found["kind"] != "agrees" {
+        return found;
+    }
+    let printed = |r: &EngineRun| r.texts.get(CONSOLE).map(|t| t.trim().to_string()).unwrap_or_default();
+    let status = reference["status"].as_str();
+    let why = if runs.iter().all(|r| printed(r).is_empty()) {
+        "The program printed nothing, so there is no result to check."
+    } else if runs
+        .iter()
+        .any(|r| printed(r).split_whitespace().any(|w| w == "points=0"))
+    {
+        "The program reported zero points (points=0), so it computed nothing to check. It may need input data, which the workbench does not supply."
+    } else if status.is_some_and(|s| s != "matches" && s != "differs") {
+        "The comparison with the recorded reference was asked for and did not happen."
+    } else if runs.len() < 2 && status.is_none() {
+        "Only one engine ran and no reference was compared, so the output was not compared with anything."
+    } else {
+        return found;
+    };
+    json!({"kind": "unchecked", "headline": "Could not check", "detail": why, "diff": null, "reference": false})
+}
+
 /// What one check should do. Defaults reproduce the original behaviour: both emulator tiers, the server's budget.
 struct CheckOptions {
     /// The page asked for a run on this computer's CPU, which `run-elf` cannot do; the result says so.
@@ -606,6 +632,11 @@ impl Lab {
                     .collect();
                 handles.into_iter().filter_map(|h| h.join().ok()).collect()
             });
+            let host = if reference {
+                host_reference(lab.verify_dir.as_deref(), &check_name, &runs)
+            } else {
+                Value::Null
+            };
             let result = json!({
                 "schema_version": "ounce-core/workbench-check-v1",
                 "id": check_id,
@@ -618,8 +649,8 @@ impl Lab {
                 "budget": budget,
                 "started": started,
                 "engines": runs.iter().map(EngineRun::to_json).collect::<Vec<_>>(),
-                "verdict": verdict(&runs),
-                "host_reference": if reference { host_reference(lab.verify_dir.as_deref(), &check_name, &runs) } else { Value::Null },
+                "verdict": check_verdict(&runs, &host),
+                "host_reference": host,
                 "status": "done"
             });
             let _ = std::fs::write(
@@ -1063,6 +1094,38 @@ mod tests {
         let v = verdict(&runs);
         assert_eq!(v["kind"], "agrees");
         assert_eq!(v["reference"], false);
+    }
+
+    #[test]
+    fn agreement_on_nothing_to_check_is_never_a_pass() {
+        let both = |files: &[(&str, &str)]| [run("tier3", "exited", files), run("tier4", "exited", files)];
+        // What the orbit program prints when it is given no input data.
+        let orbit = both(&[(CONSOLE, "points=0 ok=0\n")]);
+        for runs in [both(&[]), both(&[(CONSOLE, " \n")]), orbit] {
+            let v = check_verdict(&runs, &Value::Null);
+            assert_eq!(v["kind"], "unchecked", "{v}");
+            assert_eq!(v["headline"], "Could not check");
+            assert_eq!(check_verdict(&runs, &json!({"status": "matches"}))["kind"], "unchecked");
+        }
+        assert_eq!(check_verdict(&[], &Value::Null)["kind"], "unchecked");
+        let some = both(&[(CONSOLE, "points=10 ok=10\n")]);
+        assert_eq!(check_verdict(&some, &Value::Null)["kind"], "agrees");
+    }
+
+    #[test]
+    fn a_skipped_comparison_is_never_a_pass() {
+        let both = [
+            run("tier3", "exited", &[(CONSOLE, "a\n")]),
+            run("tier4", "exited", &[(CONSOLE, "a\n")]),
+        ];
+        for status in ["unavailable", "unknown-program", "not-run", "no-output"] {
+            let v = check_verdict(&both, &json!({"status": status}));
+            assert_eq!(v["kind"], "unchecked", "{status}");
+        }
+        // One engine and no reference: nothing was compared with anything.
+        let one = [run("tier3", "exited", &[(CONSOLE, "a\n")])];
+        assert_eq!(check_verdict(&one, &Value::Null)["kind"], "unchecked");
+        assert_eq!(check_verdict(&one, &json!({"status": "matches"}))["kind"], "agrees");
     }
 
     #[test]

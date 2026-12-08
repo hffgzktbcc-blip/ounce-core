@@ -26,7 +26,11 @@ Compared per run: how it stopped (`exited`, `budget`, `unimplemented`, `fault`, 
 console output (SHA-256, first differing line). If the file name matches a harness in `docs/verify/differential.json`
 and you ask for it, the output is also checked against that harness's recorded host reference. Verdicts: `agrees`
 (Tier-3 and Tier-4 agree), `diverges` (with the first differing line), `fails`, `unfinished` (nothing to compare:
-still running at the limit); the host-reference check reports `matches` or `differs` on its own.
+still running at the limit), `unchecked`; the host-reference check reports `matches` or `differs` on its own.
+
+`unchecked` shows as a grey **Could not check**, never as a pass, even if the engines agree: the program printed
+nothing, its output contains `points=0`, a requested reference comparison did not happen, or only one engine ran with
+no reference. A program that reports an empty result in some other wording is not detected.
 
 Limits, stated on the page too: one run of one program is evidence about that run, not a proof; programs that
 read input, timers or randomness can differ between runs; the first difference is an output line, not an
@@ -53,7 +57,7 @@ Ounce-Core's only GUI; the native Mac app that used to embed it was removed on 2
    * *Compare with the recorded reference*. For the known test programs
      (matched by file name, like `scripts/verify_differential.py`), compares the program's result file with
      `<verify dir>/<harness>/expected-host.txt`. For a Linux program the name may end in `.elf` or have no extension, and what it printed is compared with the same file (the recorded output is that of a native build of the same source, not of this computer). A program that is not a known harness, or a harness with no recorded file (the ELF-only ones), says so instead of comparing. Disabled with a reason when the data is not installed.
-3. **Result.** One large verdict, in plain words: **Results match**, **Results differ** or **Could not run this program**, then a
+3. **Result.** One large verdict, in plain words: **Results match**, **Results differ**, **Could not run this program** or **Could not check**, then a
    headline, one paragraph, and "What to do next" with buttons. *Evidence* (per-engine outcomes, first
    difference, recorded-reference comparison) and *Details* (hash, step limit, logs) are
    collapsed below.
@@ -89,7 +93,7 @@ takes focus when a result arrives), and respects reduced motion. The page uses n
 | --- | --- |
 | `POST /api/checks?name=NAME&native=0\|1` | Unchanged. New optional query: `engines=tier3,tier4` (any non-empty subset), `budget=N` (positive integer, overrides the server's `--budget`), `reference=1` (run the recorded-reference comparison). Bad values return `400` with a plain message. |
 | `GET /api/checks`, `GET /api/checks/ID` | Unchanged. A check now also carries `budget` and, when requested, `host_reference` (`status` is `matches`, `differs`, `unknown-program`, `no-output`, `not-run` or `unavailable`). |
-| `POST /api/checks` with a Linux program | A static AArch64 Linux ELF is accepted and run with `run-elf --cpu=tier3\|tier4 --max-insns=BUDGET`. `native=1` is ignored for it and the result carries `native_note` saying why. The result has `format` (`nro` or `elf`). Other files get `400` with a plain message (an x86-64 ELF is named as such). For an ELF the compared evidence is its stdout, Tier-3 against Tier-4. A run that ends without a `run-elf: DIAGNOSIS:` line counts as finished whatever its exit code; a diagnosis maps to the same stop kinds as for `.nro` (missing syscall = `unhandled-svc`, undecodable instruction = `unimplemented`, budget = unfinished). The verdict kinds and the *Results match / differ / could not run* labels are unchanged. |
+| `POST /api/checks` with a Linux program | A static AArch64 Linux ELF is accepted and run with `run-elf --cpu=tier3\|tier4 --max-insns=BUDGET`. `native=1` is ignored for it and the result carries `native_note` saying why. The result has `format` (`nro` or `elf`). Other files get `400` with a plain message (an x86-64 ELF is named as such). For an ELF the compared evidence is its stdout, Tier-3 against Tier-4. A run that ends without a `run-elf: DIAGNOSIS:` line counts as finished whatever its exit code; a diagnosis maps to the same stop kinds as for `.nro` (missing syscall = `unhandled-svc`, undecodable instruction = `unimplemented`, budget = unfinished). The `unchecked` kind (*Could not check*) applies to these checks too. |
 | `GET /api/checks/ID/program` | New. The program the check was started with (`application/octet-stream`); `404` for an unknown id. |
 | `GET /api/config` | New. `{native, default_budget, timeout_seconds, engines, reference_data}` (`native` is always `false`). Needs the session key like every `/api/` call. |
 
