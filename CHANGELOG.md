@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- `run-elf`: running code from a page without `PROT_EXEC` now raises `SIGSEGV` (`SEGV_ACCERR`) on the interpreter, Tier-3 and Tier-4, as on Linux AArch64; before, it ran. The stack is executable only with `PT_GNU_STACK` `PF_X`.
+- `run-elf`: `eventfd2`, `preadv` and `pwritev` are implemented.
 - Fixed: `kill` to the program itself (its pid or `0`) raises the signal as `tkill` does, with `si_code` `SI_USER`; it returned `ENOSYS` before. Every other pid, `-1` included, is `ESRCH`.
 - Fixed: `/proc/self/exe` (and `/proc/1/exe`) opens the program image read-only and `stat`s as it, while `lstat` sees the link; both failed with `ENOENT` before.
 - Added: `AF_UNIX` `SOCK_DGRAM` (and `SOCK_RAW`) `socketpair`, keeping message boundaries, and `sendto`/`recvfrom` (`send`/`recv`) on socket pairs. `socketpair` of `AF_INET` answers `EOPNOTSUPP` as Linux does, not `EAFNOSUPPORT`.

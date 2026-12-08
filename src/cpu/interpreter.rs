@@ -162,7 +162,7 @@ impl Cpu {
             self.last_error = Some(err.to_string());
             return Err(err);
         }
-        let raw = mmu.read_u32(pc).map_err(|e| {
+        let raw = mmu.fetch_u32(pc).map_err(|e| {
             let err = CpuError::Memory(e);
             self.last_error = Some(err.to_string());
             err
@@ -264,7 +264,7 @@ impl Cpu {
             return Err(CpuError::Memory(MemoryError::Misaligned { addr: pc, size: 4 }));
         }
         if self.regs.pstate.btype != 0 {
-            let raw_inst = mmu.read_u32(pc)?;
+            let raw_inst = mmu.fetch_u32(pc)?;
             let btype = std::mem::take(&mut self.regs.pstate.btype);
             if !pauth::bti_compatible(raw_inst, btype, self.pauth.bt0) {
                 return Err(CpuError::BranchTarget { pc, btype });

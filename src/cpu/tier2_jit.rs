@@ -84,7 +84,7 @@ impl Tier2Block {
             if (cur_pc & 3) != 0 {
                 break;
             }
-            let Ok(raw) = mmu.read_u32(cur_pc) else {
+            let Ok(raw) = mmu.fetch_u32(cur_pc) else {
                 break;
             };
             let inst = decode(raw);

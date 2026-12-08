@@ -739,6 +739,10 @@ fn run_traced(
             );
         }
     };
+    if elf::executable_stack(elf_bytes) {
+        let stack = layout.stack_size as usize;
+        mmu.protect_range(layout.stack_bottom(), stack, crate::mmu::Permission::READ_WRITE_EXECUTE);
+    }
     let mut engine = CpuEngine::new(opts.tier);
     let engine_name = engine.name();
     let mut cpu = Cpu::new();

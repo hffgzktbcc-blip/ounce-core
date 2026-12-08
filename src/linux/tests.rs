@@ -6426,3 +6426,133 @@ fn unix_datagram_socketpair_keeps_message_boundaries() {
     assert_eq!(sys!(206, 1, 0x2000, 1, 0, 0, 0), -88);
     assert_eq!(sys!(207, 99, 0x3000, 1, 0, 0, 0), -9);
 }
+
+/// `nx.c`: instruction fetch needs `PROT_EXEC`, also for code that already ran. The expected text is the
+/// fixture's output on Linux AArch64 (arm64 Docker on an Apple M3); code 2 is `SEGV_ACCERR`.
+#[test]
+fn calling_into_a_page_without_prot_exec_faults_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/nx.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["nx"], tier);
+        assert_eq!(
+            out,
+            "rwx v=127 code=0 at_pc=0 off=0\n\
+             r v=99 code=2 at_pc=1 off=0\n\
+             rx v=127 code=0 at_pc=0 off=0\n\
+             none v=99 code=2 at_pc=1 off=0\n\
+             rw v=99 code=2 at_pc=1 off=0\n\
+             x v=127 code=0 at_pc=0 off=0\n\
+             cross-rwx v=127 code=0 at_pc=0 off=0\n\
+             cross-rw v=99 code=2 at_pc=1 off=4\n\
+             stack v=99 code=2 at_pc=1 off=0\n",
+            "{tier:?}: {r:?}"
+        );
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+    }
+}
+
+/// `eventfd2`; every result was recorded on Linux AArch64 (arm64 Docker on an Apple M3).
+#[test]
+fn eventfd_counts_like_linux() {
+    let (mut proc, mut mem) = parity_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    assert_eq!(sys!(19, 0, 2), -22, "unknown flag");
+    assert_eq!(sys!(19, 0, 0o4000 | 0o2000000), 3);
+    assert_eq!(sys!(25, 3, 3), 0o4002);
+    assert_eq!(sys!(25, 3, 1), 1);
+    assert_eq!(sys!(63, 3, 0x3000, 8), -11);
+    assert_eq!(sys!(63, 3, 0x3000, 4), -22);
+    assert_eq!(sys!(64, 3, 0x2000, 4), -22);
+    mem.write_u64(0x2000, u64::MAX).unwrap();
+    assert_eq!(sys!(64, 3, 0x2000, 8), -22);
+    // ppoll {fd 3, POLLIN|POLLOUT}
+    mem.write_u64(0x1100, 5 << 32 | 3).unwrap();
+    mem.write_u64(0x1110, 0).unwrap();
+    mem.write_u64(0x1118, 0).unwrap();
+    assert_eq!(sys!(73, 0x1100, 1, 0x1110, 0, 8), 1);
+    assert_eq!(mem.read_u16(0x1106).unwrap(), 4, "empty: POLLOUT only");
+    mem.write_u64(0x2000, u64::MAX - 1).unwrap();
+    assert_eq!(sys!(64, 3, 0x2000, 8), 8);
+    assert_eq!(sys!(64, 3, 0x2000, 8), -11, "the counter would overflow");
+    assert_eq!(sys!(73, 0x1100, 1, 0x1110, 0, 8), 1);
+    assert_eq!(mem.read_u16(0x1106).unwrap(), 1, "full: POLLIN only");
+    assert_eq!(sys!(63, 3, 0x3000, 8), 8);
+    assert_eq!(mem.read_u64(0x3000).unwrap(), u64::MAX - 1);
+    assert_eq!(sys!(63, 3, 0x3000, 8), -11);
+    assert_eq!(sys!(62, 3, 0, 0), 0, "lseek");
+    assert_eq!(sys!(67, 3, 0x3000, 8, 0), -29, "pread");
+    assert_eq!(sys!(80, 3, 0x1200), 0);
+    assert_eq!(mem.read_u32(0x1210).unwrap(), 0o600, "st_mode");
+    assert!(!proc.is_blocking_stream(3), "EFD_NONBLOCK");
+
+    // EFD_SEMAPHORE takes one at a time; readv reads the counter once
+    assert_eq!(sys!(19, 3, 1 | 0o4000), 4);
+    assert_eq!(sys!(63, 4, 0x3000, 16), 8);
+    assert_eq!(mem.read_u64(0x3000).unwrap(), 1);
+    for (i, v) in [0x3000u64, 8, 0x3100, 8].into_iter().enumerate() {
+        mem.write_u64(0x1200 + i as u64 * 8, v).unwrap();
+    }
+    assert_eq!(sys!(65, 4, 0x1200, 2), 8);
+    assert_eq!(sys!(63, 4, 0x3000, 8), 8);
+    assert_eq!(sys!(63, 4, 0x3000, 8), -11);
+    // without EFD_NONBLOCK an empty read waits
+    assert_eq!(sys!(19, 0, 0), 5);
+    assert!(proc.is_blocking_stream(5));
+    assert_eq!(sys!(57, 5), 0);
+}
+
+/// `preadv`/`pwritev`; every result was recorded on Linux AArch64 (arm64 Docker on an Apple M3).
+#[test]
+fn preadv_and_pwritev_use_the_given_offset_and_leave_the_file_offset() {
+    let (mut proc, mut mem) = parity_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    mem.write_bytes(0x2000, b"ABCDWXYZ").unwrap();
+    for (i, v) in [0x2000u64, 4, 0x2004, 4, 0x3000, 4, 0x3100, 4].into_iter().enumerate() {
+        mem.write_u64(0x1200 + i as u64 * 8, v).unwrap();
+    }
+    let (w, r) = (0x1200i64, 0x1220i64);
+    mem.write_bytes(0x1000, b"/tmp/v\0").unwrap();
+    assert_eq!(sys!(56, -100, 0x1000, 0o102, 0o600), 3);
+    assert_eq!(sys!(70, 3, w, 2, 2), 8);
+    assert_eq!(sys!(62, 3, 0, 1), 0, "the file offset did not move");
+    assert_eq!(sys!(69, 3, r, 2, 2), 8);
+    let mut got = [0u8; 4];
+    mem.read_bytes(0x3000, &mut got).unwrap();
+    assert_eq!(&got, b"ABCD");
+    mem.read_bytes(0x3100, &mut got).unwrap();
+    assert_eq!(&got, b"WXYZ");
+    assert_eq!(sys!(69, 3, r, 2, 8), 2, "short read at the end");
+    assert_eq!(sys!(69, 3, r, 2, -1), -22);
+    assert_eq!(sys!(70, 3, w, 2, -1), -22);
+    assert_eq!(sys!(69, 3, r, 0, 0), 0);
+    assert_eq!(sys!(69, 3, r, 2000, 0), -22);
+    assert_eq!(sys!(69, 99, r, 2, 0), -9);
+    assert_eq!(sys!(59, 0x1300, 0), 0);
+    assert_eq!(sys!(69, 4, r, 2, 0), -29);
+    assert_eq!(sys!(70, 5, w, 2, 0), -29);
+    assert_eq!(sys!(19, 0, 0o4000), 6);
+    assert_eq!(sys!(69, 6, r, 2, 0), -29);
+    // with O_APPEND, Linux appends whatever offset pwritev was given
+    assert_eq!(sys!(25, 3, 4, 0o2000), 0);
+    assert_eq!(sys!(70, 3, w, 2, 0), 8);
+    assert_eq!(sys!(62, 3, 0, 2), 18);
+}
+
+/// Without this, a `-z execstack` program (GCC nested-function trampolines) would fault on its own stack.
+#[test]
+fn only_pt_gnu_stack_with_pf_x_asks_for_an_executable_stack() {
+    let mut e = vec![0u8; 64 + 56];
+    e[32] = 64; // e_phoff
+    e[54] = 56; // e_phentsize
+    e[56] = 1; // e_phnum
+    e[64..68].copy_from_slice(&0x6474_e551u32.to_le_bytes());
+    e[68] = 6; // RW
+    assert!(!elf::executable_stack(&e));
+    e[68] = 7; // RWX
+    assert!(elf::executable_stack(&e));
+    assert!(!elf::executable_stack(&e[..40]));
+}
