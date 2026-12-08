@@ -45,6 +45,7 @@ pub const SYS_FCNTL: u64 = 25;
 pub const SYS_IOCTL: u64 = 29;
 pub const SYS_MKDIRAT: u64 = 34;
 pub const SYS_UNLINKAT: u64 = 35;
+pub const SYS_SYMLINKAT: u64 = 36;
 pub const SYS_LINKAT: u64 = 37;
 pub const SYS_RENAMEAT: u64 = 38;
 pub const SYS_RENAMEAT2: u64 = 276;
@@ -179,6 +180,8 @@ enum InodeKind {
     DevNull,
     ProcAuxv,
     Directory,
+    /// A symbolic link in the scratch area, storing its target path verbatim.
+    Symlink(String),
     /// A file under `--root`, read in full when opened (read-only; freed with its last descriptor)
     HostFile(Vec<u8>),
     /// A directory under `--root`: its entries (name, `d_type`), `.` and `..` first, then sorted
@@ -497,7 +500,7 @@ impl Process {
                         InodeKind::Pipe(buf) => {
                             f.flags & O_ACCMODE != O_WRONLY && (!buf.is_empty() || !self.pipe_has_writers(ino))
                         }
-                        InodeKind::Directory | InodeKind::HostDir(_) => false,
+                        InodeKind::Directory | InodeKind::HostDir(_) | InodeKind::Symlink(_) => false,
                         InodeKind::HostFile(_) => true,
                     }
                 } else {
@@ -519,9 +522,11 @@ impl Process {
                 if let Some(inode) = self.inodes.get(&ino) {
                     match &inode.kind {
                         InodeKind::DevNull => true,
-                        InodeKind::ProcAuxv | InodeKind::Directory | InodeKind::HostFile(_) | InodeKind::HostDir(_) => {
-                            false
-                        }
+                        InodeKind::ProcAuxv
+                        | InodeKind::Directory
+                        | InodeKind::HostFile(_)
+                        | InodeKind::HostDir(_)
+                        | InodeKind::Symlink(_) => false,
                         InodeKind::Regular(_) => f.flags & O_ACCMODE != O_RDONLY,
                         InodeKind::Pipe(buf) => {
                             f.flags & O_ACCMODE != O_RDONLY
@@ -634,6 +639,7 @@ impl Process {
             .map(|i| match &i.kind {
                 InodeKind::Regular(data) => data.len(),
                 InodeKind::Pipe(buf) => buf.len(),
+                InodeKind::Symlink(target) => target.len(),
                 _ => 0,
             })
             .sum()
@@ -721,7 +727,8 @@ impl Process {
         lookup_in_root(self.host_root.as_ref().ok_or(-ENOENT)?, norm, follow_last)
     }
 
-    /// `readlinkat(dirfd, path, buf, bufsiz)`: the text of a symlink under `--root`, cut to `bufsiz`, no NUL.
+    /// `readlinkat(dirfd, path, buf, bufsiz)`: the text of a symlink in the scratch area or under `--root`,
+    /// cut to `bufsiz`, no NUL.
     fn sys_readlinkat(&self, dirfd: i64, path_ptr: u64, buf: u64, bufsiz: u64, mmu: &mut Memory) -> i64 {
         let path = match read_path(path_ptr, mmu) {
             Ok(p) if p.is_empty() => return -ENOENT,
@@ -735,9 +742,24 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
+        let norm = match self.resolve_scratch_links(&norm, path.ends_with('/')) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         if is_allowed_path(&norm) {
-            // the scratch area has no symlinks
-            return if self.path_fs(&norm).is_some() {
+            if let Some(&ino) = self.dentries.get(&norm)
+                && let Some(inode) = self.inodes.get(&ino)
+            {
+                if let InodeKind::Symlink(target) = &inode.kind {
+                    let n = target.len().min(bufsiz as usize);
+                    if mmu.write_bytes(buf, &target.as_bytes()[..n]).is_err() {
+                        return -EFAULT;
+                    }
+                    return n as i64;
+                }
+                return -EINVAL;
+            }
+            return if matches!(norm.as_str(), "/dev/null" | "/proc/self/auxv" | "/tmp" | "/var/tmp") {
                 -EINVAL
             } else {
                 -ENOENT
@@ -881,6 +903,7 @@ impl Process {
                     {
                         let d_type = match self.inodes.get(&child_ino).map(|i| &i.kind) {
                             Some(InodeKind::Directory) => 4u8,
+                            Some(InodeKind::Symlink(_)) => 10u8,
                             _ => 8u8,
                         };
                         listing.push((name.to_string(), d_type));
@@ -932,6 +955,64 @@ impl Process {
         Ok(normalize_path(&format!("{base}/{raw}")))
     }
 
+    /// Walks a normalized guest path, expanding any scratch symlinks along the way (and redirecting to
+    /// `--root` if a scratch symlink points outside the scratch tree). `follow_last` controls whether a
+    /// final symlink component is followed. Returns `-ELOOP` after 40 symlink expansions or `-ENOTDIR`
+    /// if an intermediate scratch component is neither a directory nor a symlink.
+    fn resolve_scratch_links(&self, norm: &str, follow_last: bool) -> Result<String, i64> {
+        if !is_scratch_tree(norm) {
+            return Ok(norm.to_string());
+        }
+        let split_parts = |text: &str| {
+            text.split('/')
+                .filter(|c| !c.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let mut todo: VecDeque<String> = split_parts(norm).into();
+        let mut done: Vec<String> = Vec::new();
+        let mut links = 0u32;
+        while let Some(comp) = todo.pop_front() {
+            match comp.as_str() {
+                "." => continue,
+                ".." => {
+                    done.pop();
+                    continue;
+                }
+                _ => {}
+            }
+            done.push(comp);
+            let cur = format!("/{}", done.join("/"));
+            if is_scratch_tree(&cur)
+                && cur != "/tmp"
+                && cur != "/var/tmp"
+                && let Some(&ino) = self.dentries.get(&cur)
+                && let Some(inode) = self.inodes.get(&ino)
+            {
+                match &inode.kind {
+                    InodeKind::Symlink(target) if follow_last || !todo.is_empty() => {
+                        links += 1;
+                        if links > 40 {
+                            return Err(-ELOOP);
+                        }
+                        if target.starts_with('/') {
+                            done.clear();
+                        } else {
+                            done.pop();
+                        }
+                        for c in split_parts(target).into_iter().rev() {
+                            todo.push_front(c);
+                        }
+                    }
+                    InodeKind::Directory | InodeKind::Symlink(_) => {}
+                    _ if !todo.is_empty() => return Err(-ENOTDIR),
+                    _ => {}
+                }
+            }
+        }
+        Ok(format!("/{}", done.join("/")))
+    }
+
     /// The guest path of directory descriptor `fd`.
     fn dir_path(&self, fd: i64) -> Result<String, i64> {
         let file = u32::try_from(fd)
@@ -962,6 +1043,10 @@ impl Process {
             Err(e) => return e,
         };
         let norm = match self.resolve(AT_FDCWD, &path) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve_scratch_links(&norm, true) {
             Ok(n) => n,
             Err(e) => return e,
         };
@@ -996,6 +1081,10 @@ impl Process {
             Err(e) => return e,
         };
         let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve_scratch_links(&norm, true) {
             Ok(n) => n,
             Err(e) => return e,
         };
@@ -1143,6 +1232,7 @@ impl Process {
             7 | 10 | 13 | 16 => self.fd_fs(a[0]).map_or(-EBADF, |fs| xattr_result(nr, fs)),
             SYS_MKDIRAT => self.sys_mkdirat(a[0] as i64, a[1], a[2] as u32, mmu),
             SYS_UNLINKAT => self.sys_unlinkat(a[0] as i64, a[1], a[2] as i32, mmu),
+            SYS_SYMLINKAT => self.sys_symlinkat(a[0], a[1] as i64, a[2], mmu),
             SYS_LINKAT => self.sys_linkat(a[0] as i64, a[1], a[2] as i64, a[3], a[4] as i32, mmu),
             SYS_RENAMEAT => self.sys_renameat2(a[0] as i64, a[1], a[2] as i64, a[3], 0, mmu),
             SYS_RENAMEAT2 => self.sys_renameat2(a[0] as i64, a[1], a[2] as i64, a[3], a[4] as u32, mmu),
@@ -1318,6 +1408,12 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
+        let follow_last =
+            (flags & O_NOFOLLOW == 0) && (!(flags & O_CREAT != 0 && flags & O_EXCL != 0) || path_str.ends_with('/'));
+        let norm = match self.resolve_scratch_links(&norm, follow_last) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         if !is_allowed_path(&norm) {
             return if self.host_root.is_some() {
                 self.open_host(&norm, flags)
@@ -1387,6 +1483,14 @@ impl Process {
             };
         }
         if let Some(&ino) = self.dentries.get(&norm) {
+            let is_symlink = matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Symlink(_)));
+            if is_symlink {
+                return if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
+                    -EEXIST
+                } else {
+                    -ELOOP
+                };
+            }
             let is_dir = matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory));
             if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
                 return -EEXIST;
@@ -1586,6 +1690,10 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
+        let norm = match self.resolve_scratch_links(&norm, false) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         if !is_allowed_path(&norm) {
             if self.host_root.is_some() {
                 if self.host_lookup(&norm, false).is_ok() {
@@ -1651,6 +1759,10 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
+        let norm = match self.resolve_scratch_links(&norm, false) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         if !is_allowed_path(&norm) {
             return if self.host_path(&norm).is_some() {
                 -EROFS
@@ -1684,6 +1796,72 @@ impl Process {
         0
     }
 
+    fn sys_symlinkat(&mut self, target_ptr: u64, newdirfd: i64, linkpath_ptr: u64, mmu: &Memory) -> i64 {
+        let target = match read_path(target_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let link_raw = match read_path(linkpath_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve(newdirfd, &link_raw) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve_scratch_links(&norm, false) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if !is_scratch_tree(&norm) {
+            return -EROFS;
+        }
+        if norm == "/tmp" || norm == "/var/tmp" || self.dentries.contains_key(&norm) {
+            return -EEXIST;
+        }
+        if link_raw.ends_with('/') {
+            return -ENOENT;
+        }
+        let parent = norm
+            .rsplit_once('/')
+            .map(|(p, _)| if p.is_empty() { "/" } else { p })
+            .unwrap_or("/");
+        if parent != "/tmp" && parent != "/var/tmp" {
+            match self.dentries.get(parent).and_then(|ino| self.inodes.get(ino)) {
+                Some(inode) if matches!(inode.kind, InodeKind::Directory) => {}
+                Some(_) => return -ENOTDIR,
+                None => {
+                    return if self.scratch_ancestor_not_dir(&norm) {
+                        -ENOTDIR
+                    } else {
+                        -ENOENT
+                    };
+                }
+            }
+        }
+        if self.dentries.len() >= MAX_SCRATCH_FILES + 4 {
+            return -ENOSPC;
+        }
+        if self.total_scratch_bytes() + target.len() > MAX_TOTAL_SCRATCH_BYTES {
+            return -ENOSPC;
+        }
+        let ino = self.next_ino;
+        self.next_ino += 1;
+        self.inodes.insert(
+            ino,
+            Inode {
+                kind: InodeKind::Symlink(target),
+                ino,
+                mode: 0o120777,
+                nlink: 1,
+            },
+        );
+        self.dentries.insert(norm, ino);
+        0
+    }
+
     fn sys_linkat(
         &mut self,
         olddirfd: i64,
@@ -1708,6 +1886,10 @@ impl Process {
             Err(e) => return e,
         };
         let new_norm = match self.resolve(newdirfd, &new_raw) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let new_norm = match self.resolve_scratch_links(&new_norm, false) {
             Ok(n) => n,
             Err(e) => return e,
         };
@@ -1736,7 +1918,7 @@ impl Process {
                     return if !is_scratch_tree(&new_norm) { -EROFS } else { -EXDEV };
                 }
                 InodeKind::Pipe(_) => return -EXDEV,
-                InodeKind::Regular(_) => {
+                InodeKind::Regular(_) | InodeKind::Symlink(_) => {
                     if inode.nlink == 0 {
                         return -ENOENT;
                     }
@@ -1748,6 +1930,10 @@ impl Process {
             }
         } else {
             let old_norm = match self.resolve(olddirfd, &old_raw) {
+                Ok(n) => n,
+                Err(e) => return e,
+            };
+            let old_norm = match self.resolve_scratch_links(&old_norm, flags & AT_SYMLINK_FOLLOW != 0) {
                 Ok(n) => n,
                 Err(e) => return e,
             };
@@ -1874,7 +2060,15 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
+        let old_norm = match self.resolve_scratch_links(&old_norm, false) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         let new_norm = match self.resolve(newdirfd, &new_raw) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let new_norm = match self.resolve_scratch_links(&new_norm, false) {
             Ok(n) => n,
             Err(e) => return e,
         };
@@ -2100,6 +2294,7 @@ impl Process {
                         n as i64
                     }
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
+                    InodeKind::Symlink(_) => -EBADF,
                 }
             }
         }
@@ -2158,6 +2353,7 @@ impl Process {
                     }
                     InodeKind::Pipe(_) => -ESPIPE,
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
+                    InodeKind::Symlink(_) => -EBADF,
                 }
             }
         }
@@ -2239,6 +2435,7 @@ impl Process {
                     InodeKind::DevNull => count as i64,
                     InodeKind::ProcAuxv => -EACCES,
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
+                    InodeKind::Symlink(_) => -EBADF,
                     InodeKind::HostFile(_) => -EBADF,
                     InodeKind::Pipe(pipe_buf) => {
                         if !has_readers {
@@ -2315,6 +2512,7 @@ impl Process {
                     InodeKind::DevNull => count as i64,
                     InodeKind::ProcAuxv => -EACCES,
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
+                    InodeKind::Symlink(_) => -EBADF,
                     InodeKind::HostFile(_) => -EBADF,
                     InodeKind::Pipe(_) => -ESPIPE,
                     InodeKind::Regular(content) => {
@@ -2549,6 +2747,7 @@ impl Process {
                     InodeKind::ProcAuxv => self.auxv_data.len() as i64,
                     InodeKind::Regular(d) | InodeKind::HostFile(d) => d.len() as i64,
                     InodeKind::Directory | InodeKind::HostDir(_) => 4096,
+                    InodeKind::Symlink(_) => return -EINVAL,
                 }
             }
         };
@@ -2784,6 +2983,7 @@ impl Process {
             return None;
         }
         let norm = self.resolve(AT_FDCWD, path).ok()?;
+        let norm = self.resolve_scratch_links(&norm, true).ok()?;
         if norm == "/proc/self/auxv" {
             Some(GuestFs::Proc)
         } else if is_allowed_path(&norm) {
@@ -2804,9 +3004,11 @@ impl Process {
             FileKind::Inode(ino) => match self.inodes.get(&ino)?.kind {
                 InodeKind::ProcAuxv => GuestFs::Proc,
                 InodeKind::HostFile(_) | InodeKind::HostDir(_) => GuestFs::Root,
-                InodeKind::Regular(_) | InodeKind::Pipe(_) | InodeKind::DevNull | InodeKind::Directory => {
-                    GuestFs::Scratch
-                }
+                InodeKind::Regular(_)
+                | InodeKind::Pipe(_)
+                | InodeKind::DevNull
+                | InodeKind::Directory
+                | InodeKind::Symlink(_) => GuestFs::Scratch,
             },
         })
     }
@@ -2892,6 +3094,9 @@ impl Process {
                     InodeKind::HostFile(d) => Ok(StatMeta::new(11, inode.ino, inode.mode, 1, 0, d.len() as i64)),
                     InodeKind::Pipe(buf) => Ok(StatMeta::new(1, ino, inode.mode, 1, 0, buf.len() as i64)),
                     InodeKind::Directory => Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, 4096)),
+                    InodeKind::Symlink(target) => {
+                        Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, target.len() as i64))
+                    }
                     InodeKind::HostDir(_) => Ok(StatMeta::new(11, inode.ino, inode.mode, 2, 0, 4096)),
                 }
             }
@@ -2913,6 +3118,7 @@ impl Process {
             return Err(-ENOENT);
         }
         let norm = self.resolve(dirfd, &path_str)?;
+        let norm = self.resolve_scratch_links(&norm, flags & AT_SYMLINK_NOFOLLOW == 0 || path_str.ends_with('/'))?;
         if !is_allowed_path(&norm) {
             let real = self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0)?;
             let Ok(meta) = std::fs::symlink_metadata(&real) else {
@@ -2944,6 +3150,7 @@ impl Process {
             let size = match &inode.kind {
                 InodeKind::Regular(d) => d.len() as i64,
                 InodeKind::Directory => 4096,
+                InodeKind::Symlink(target) => target.len() as i64,
                 _ => 0,
             };
             return Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, size));
@@ -3009,6 +3216,11 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
+        let norm = match self.resolve_scratch_links(&norm, flags & AT_SYMLINK_NOFOLLOW == 0 || path_str.ends_with('/'))
+        {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         if !is_allowed_path(&norm) {
             return match self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0) {
                 Ok(_) => -EROFS,
@@ -3039,6 +3251,7 @@ impl Process {
                 match inode.kind {
                     InodeKind::HostFile(_) | InodeKind::HostDir(_) | InodeKind::ProcAuxv => -EROFS,
                     InodeKind::DevNull => 0,
+                    InodeKind::Symlink(_) => -EOPNOTSUPP,
                     InodeKind::Regular(_) | InodeKind::Directory | InodeKind::Pipe(_) => {
                         inode.mode = (inode.mode & !0o7777) | (mode & 0o7777);
                         0
@@ -3061,6 +3274,11 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
+        let norm = match self.resolve_scratch_links(&norm, flags & AT_SYMLINK_NOFOLLOW == 0 || path_str.ends_with('/'))
+        {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
         if !is_allowed_path(&norm) {
             return match self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0) {
                 Ok(_) => -EROFS,
@@ -3076,6 +3294,9 @@ impl Process {
         if let Some(&ino) = self.dentries.get(&norm)
             && let Some(inode) = self.inodes.get_mut(&ino)
         {
+            if matches!(inode.kind, InodeKind::Symlink(_)) {
+                return -EOPNOTSUPP;
+            }
             inode.mode = (inode.mode & !0o7777) | (mode & 0o7777);
             0
         } else {

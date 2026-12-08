@@ -4272,6 +4272,164 @@ fn linkat_creates_hard_links_and_preserves_inode_across_unlink() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn symlinkat_creates_reads_follows_and_detects_loops_in_scratch() {
+    use super::syscalls::{EEXIST, ELOOP, ENOENT, EROFS, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let dir = std::env::temp_dir().join(format!("ounce-symlinkat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ro.txt"), b"from-root").unwrap();
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    let write_str = |m: &mut Memory, addr: u64, s: &str| {
+        let mut b = s.as_bytes().to_vec();
+        b.push(0);
+        m.write_bytes(addr, &b).unwrap();
+    };
+
+    // Create /tmp/real.txt with content
+    write_str(&mut mem, 0x1000, "/tmp/real.txt");
+    let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp/real.txt");
+    };
+    mem.write_bytes(0x2800, b"symlink-ok").unwrap();
+    assert_eq!(
+        proc.dispatch(64, [fd as u64, 0x2800, 10, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(10)
+    );
+    assert_eq!(
+        proc.dispatch(57, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    // Relative symlink /tmp/rel -> real.txt
+    write_str(&mut mem, 0x1100, "real.txt");
+    write_str(&mut mem, 0x1200, "/tmp/rel");
+    assert_eq!(
+        proc.dispatch(36, [0x1100, at_fdcwd, 0x1200, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // Duplicate -> EEXIST; under --root -> EROFS
+    assert_eq!(
+        proc.dispatch(36, [0x1100, at_fdcwd, 0x1200, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EEXIST)
+    );
+    write_str(&mut mem, 0x1300, "/ro_link");
+    assert_eq!(
+        proc.dispatch(36, [0x1100, at_fdcwd, 0x1300, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EROFS)
+    );
+
+    // readlinkat returns "real.txt"
+    assert_eq!(
+        proc.dispatch(78, [at_fdcwd, 0x1200, 0x2000, 64, 0, 0], &mut mem, &mut out),
+        Outcome::Return(8)
+    );
+    let mut got = [0u8; 8];
+    mem.read_bytes(0x2000, &mut got).unwrap();
+    assert_eq!(&got, b"real.txt");
+
+    // lstat reports S_IFLNK (0o120777) and size 8; stat follows to regular file of size 10
+    assert_eq!(
+        proc.dispatch(79, [at_fdcwd, 0x1200, 0x2100, 0x100, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let mut st = [0u8; 128];
+    mem.read_bytes(0x2100, &mut st).unwrap();
+    assert_eq!(u32::from_le_bytes(st[16..20].try_into().unwrap()), 0o120777);
+    assert_eq!(i64::from_le_bytes(st[48..56].try_into().unwrap()), 8);
+
+    assert_eq!(
+        proc.dispatch(79, [at_fdcwd, 0x1200, 0x2100, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    mem.read_bytes(0x2100, &mut st).unwrap();
+    assert_eq!(u32::from_le_bytes(st[16..20].try_into().unwrap()) & 0o170000, 0o100000);
+    assert_eq!(i64::from_le_bytes(st[48..56].try_into().unwrap()), 10);
+
+    // O_NOFOLLOW -> ELOOP; O_CREAT|O_EXCL -> EEXIST; normal open reads target
+    assert_eq!(
+        proc.dispatch(56, [at_fdcwd, 0x1200, 0o100000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ELOOP)
+    );
+    assert_eq!(
+        proc.dispatch(56, [at_fdcwd, 0x1200, 0o302, 0o644, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EEXIST)
+    );
+    let Outcome::Return(lfd) = proc.dispatch(56, [at_fdcwd, 0x1200, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("open symlink");
+    };
+    let mut data = [0u8; 10];
+    assert_eq!(
+        proc.dispatch(63, [lfd as u64, 0x2900, 10, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(10)
+    );
+    mem.read_bytes(0x2900, &mut data).unwrap();
+    assert_eq!(&data, b"symlink-ok");
+    assert_eq!(
+        proc.dispatch(57, [lfd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    // Symlink in scratch pointing into --root opens the host file
+    write_str(&mut mem, 0x1400, "/ro.txt");
+    write_str(&mut mem, 0x1500, "/tmp/to_root");
+    assert_eq!(
+        proc.dispatch(36, [0x1400, at_fdcwd, 0x1500, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let Outcome::Return(rfd) = proc.dispatch(56, [at_fdcwd, 0x1500, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp/to_root");
+    };
+    let mut rdata = [0u8; 9];
+    assert_eq!(
+        proc.dispatch(63, [rfd as u64, 0x2900, 9, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(9)
+    );
+    mem.read_bytes(0x2900, &mut rdata).unwrap();
+    assert_eq!(&rdata, b"from-root");
+    assert_eq!(
+        proc.dispatch(57, [rfd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    // Symlink loop -> ELOOP; unlink removes symlink without removing target
+    write_str(&mut mem, 0x1600, "/tmp/loop_b");
+    write_str(&mut mem, 0x1700, "/tmp/loop_a");
+    assert_eq!(
+        proc.dispatch(36, [0x1600, at_fdcwd, 0x1700, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(36, [0x1700, at_fdcwd, 0x1600, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(56, [at_fdcwd, 0x1700, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ELOOP)
+    );
+    assert_eq!(
+        proc.dispatch(35, [at_fdcwd, 0x1200, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(79, [at_fdcwd, 0x1200, 0x2100, 0x100, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+    assert_eq!(
+        proc.dispatch(79, [at_fdcwd, 0x1000, 0x2100, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
 
 /// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one
