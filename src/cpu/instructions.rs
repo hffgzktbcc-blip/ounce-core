@@ -56,6 +56,15 @@ pub enum Instruction {
         is_page: bool, // true if ADRP
     },
 
+    /// `LDR`/`LDRSW` (literal): load from `PC + offset` into `Wt`/`Xt`, or `St`/`Dt`/`Qt` when `simd`.
+    LoadLiteral {
+        rt: u8,
+        offset: i64,
+        size_bytes: u8, // 4, 8 or 16
+        is_signed: bool,
+        simd: bool,
+    },
+
     /// Add / Subtract (Immediate): `ADD/SUB{S} Xd|Wd, Xn|Wn|SP, #imm{, LSL #12}`
     AddSubImm {
         rd: u8,

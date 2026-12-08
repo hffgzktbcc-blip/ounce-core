@@ -519,6 +519,27 @@ pub fn decode(raw: u32) -> Instruction {
         return Instruction::Nop;
     }
 
+    // 12y. LDR / LDRSW (literal): opc 011 V 00 imm19 Rt
+    if (raw & 0x3B00_0000) == 0x1800_0000 {
+        let opc = raw >> 30;
+        let simd = raw & (1 << 26) != 0;
+        let (size_bytes, is_signed) = match (simd, opc) {
+            (false, 0) => (4, false),
+            (false, 1) => (8, false),
+            (false, 2) => (4, true),
+            (true, 0..=2) => (4 << opc, false),
+            // V = 1 with opc 11 is unallocated (V = 0 with opc 11 is PRFM, decoded above)
+            _ => return Instruction::Undefined { raw },
+        };
+        return Instruction::LoadLiteral {
+            rt: (raw & 0x1F) as u8,
+            offset: sign_extend(u64::from((raw >> 5) & 0x7FFFF), 19) << 2,
+            size_bytes,
+            is_signed,
+            simd,
+        };
+    }
+
     // 13. Load / Store Single Register (Immediate unsigned offset, V == 0)
     if (raw & 0x3F000000) == 0x39000000 {
         if (raw >> 30) == 3 && ((raw >> 22) & 0x3) == 2 {
