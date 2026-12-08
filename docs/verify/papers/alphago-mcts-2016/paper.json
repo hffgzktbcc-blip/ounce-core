@@ -44,7 +44,7 @@
     "tolerance": "exact bit-identical integer and IEEE-754 output between native and ounce-core"
   },
   "not_checked": [
-    "CNN policy/value network weights or distributed asynchronous GPU evaluation"
+    "Does NOT reproduce the published AlphaGo paper, CNN policy/value network weights, or distributed asynchronous GPU evaluation"
   ],
-  "what_a_pass_means": "ounce-core executes AlphaGo's PUCT fsqrt/double arithmetic, Zobrist hashing, and Go capture/scoring logic identically to native hardware."
+  "what_a_pass_means": "Machine check only: ounce-core executes our own freestanding C program (alphago_mcts.c) bit-for-bit identically to native compilation of the same C source; not a reproduction of the AlphaGo paper or model."
 }

@@ -21,15 +21,15 @@ clang --target=aarch64-linux-gnu -O1 -ffreestanding -fno-builtin -fno-stack-prot
 
 status=0
 "$bin" run-elf "$out/muzero.elf" --cpu=tier3 --report-json="$out/report.json" > "$out/stdout.txt" 2> "$out/stderr.txt" || status=$?
-if [ "$status" -ne 0 ]; then echo "NOT REPRODUCED: program exited $status" >&2; cat "$out/stdout.txt" >&2; exit 1; fi
+if [ "$status" -ne 0 ]; then echo "DOES NOT MATCH OWN C: program exited $status" >&2; cat "$out/stdout.txt" >&2; exit 1; fi
 if ! diff -u "$here/expected.txt" "$out/stdout.txt" > "$out/diff.txt"; then
-  echo "NOT REPRODUCED: output differs from expected.txt" >&2; cat "$out/diff.txt" >&2; exit 1;
+  echo "DOES NOT MATCH OWN C: output differs from expected.txt" >&2; cat "$out/diff.txt" >&2; exit 1;
 fi
 
 native="not compared (no host compiler)"
 if clang -O1 -ffp-contract=off -DHOST "$here/muzero.c" -o "$out/muzero_host" 2>/dev/null; then
   "$out/muzero_host" > "$out/host_stdout.txt"
-  cmp -s "$out/host_stdout.txt" "$out/stdout.txt" || { echo "NOT REPRODUCED: native output differs from ounce-core's" >&2; diff "$out/host_stdout.txt" "$out/stdout.txt" >&2; exit 1; }
+  cmp -s "$out/host_stdout.txt" "$out/stdout.txt" || { echo "DOES NOT MATCH OWN C: native output differs from ounce-core's" >&2; diff "$out/host_stdout.txt" "$out/stdout.txt" >&2; exit 1; }
   native="identical to a native $(uname -m) build"
 fi
-echo "REPRODUCED: MuZero 2020 value transform + support projection + MinMax Q, Tier-3, output $native (report: $out/report.json)"
+echo "MATCHES OWN C (not paper reproduction): MuZero-style value transform + support projection + MinMax Q C program (muzero.c), Tier-3, output $native (report: $out/report.json)"
