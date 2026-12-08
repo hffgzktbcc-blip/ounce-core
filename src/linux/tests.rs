@@ -1,6 +1,8 @@
 use super::runner::{Options, Report, Stop, describe_regs, run};
 use super::syscalls::Output;
+use super::{elf, layout::Layout};
 use crate::cpu::CpuTier;
+use crate::mmu::memory::{Memory, Permission};
 
 const HELLO: &[u8] = include_bytes!("../../tests/linux-elf/bin/hello.elf");
 const EXITCODE: &[u8] = include_bytes!("../../tests/linux-elf/bin/exitcode.elf");
@@ -5477,4 +5479,49 @@ fn membarrier_follows_the_registration_rules() {
             "command {cmd} flags {flags}"
         );
     }
+}
+
+/// A real zig-built musl program with one mutated byte (`str x8, [x19, #0x98]` became
+/// `str x8, [x3, #0xf8]`), which stores into its own R+X segment. Linux on an Apple M3 kills it with
+/// SIGSEGV; mapping text writable let the store land and the run died later with SIGILL. An unhandled
+/// `SIGSEGV` is `memory_fault`, status 71, in the v1 contract.
+/// The fixture is that file with `strip --strip-debug -R .comment` (it embedded local build paths);
+/// program headers, entry point and `PT_LOAD` bytes are unchanged.
+#[test]
+fn store_into_the_text_segment_is_a_memory_fault() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/text-store-segv.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["primes", "1000"], tier);
+        assert!(matches!(r.stop, Stop::Failed { status: 71, .. }), "{tier:?}: {r:?}");
+        assert_eq!(r.detail.stop_kind, "memory_fault", "{tier:?}: {r:?}");
+        assert_eq!(r.detail.pc, Some(0x101_251c), "{tier:?}: the store itself");
+        assert_eq!(
+            r.detail.fault_addr,
+            Some(0x101_2338),
+            "{tier:?}: the word it would overwrite"
+        );
+        assert!(out.is_empty(), "{tier:?}: {out}");
+    }
+}
+
+/// Each `PT_LOAD` page gets its segment's `p_flags`, as the Linux loader maps it.
+#[test]
+fn loaded_segments_keep_their_permissions() {
+    let layout = Layout::emulated();
+    let mut mmu = Memory::new();
+    elf::load(
+        include_bytes!("../../tests/linux-elf/bin/text-store-segv.elf"),
+        &mut mmu,
+        &layout,
+    )
+    .unwrap();
+    assert_eq!(
+        mmu.regions(),
+        vec![
+            (0x100_0000, 0x100_3000, Permission::READ_ONLY),
+            (0x101_2000, 0x101_8000, Permission::READ_EXECUTE),
+            (0x102_7000, 0x102_8000, Permission::READ_WRITE),
+            (0x103_7000, 0x104_0000, Permission::READ_WRITE),
+        ]
+    );
 }
