@@ -379,8 +379,17 @@ fn check_documents(what: &str, docs: &[(String, &Value)], spec: &Value, baseline
 
 #[test]
 fn run_v1_keys_and_json_types_are_pinned() {
-    let base = baseline("run-v1-keys.json");
-    let docs: Vec<(String, &Value)> = cases()
+    let mut base = baseline("run-v1-keys.json");
+    // Only a run on Tier-4 gives the instruction-mix keys a number; without Tier-4 they can only be null.
+    let tier4 = run_bytes("mix", "run-elf", &elf(&ELF_EXIT_0), &["--cpu=tier4"], &[])
+        .report
+        .expect("tier4 report");
+    if tier4["tier"] != "tier4" {
+        for key in ["insns_native", "insns_fallback"] {
+            base["keys"][key] = serde_json::json!(["null"]);
+        }
+    }
+    let mut docs: Vec<(String, &Value)> = cases()
         .iter()
         .map(|c| {
             (
@@ -392,6 +401,7 @@ fn run_v1_keys_and_json_types_are_pinned() {
             )
         })
         .collect();
+    docs.push(("run-elf --cpu=tier4".to_string(), &tier4));
     check_documents("ounce.run.v1 report", &docs, &base["keys"], "run-v1-keys.json");
     for (label, doc) in &docs {
         assert_eq!(doc["schema"], base["schema"], "[{label}]");

@@ -136,6 +136,9 @@ pub struct Report {
     pub syscalls: u64,
     pub engine: &'static str,
     pub detail: StopDetail,
+    /// Tier-4's instruction mix; `None` unless Tier-4 ran.
+    pub insns_native: Option<u64>,
+    pub insns_fallback: Option<u64>,
 }
 
 impl Report {
@@ -172,6 +175,8 @@ impl Report {
             insns_executed: self.instructions,
             // the native engine does not count instructions: `insns_executed` is 0 there, not a count
             insns_counted: tier != "nce",
+            insns_native: self.insns_native,
+            insns_fallback: self.insns_fallback,
             guest_exit_status: match self.stop {
                 Stop::Exited(code) => Some(code & 0xff),
                 Stop::Failed { .. } => None,
@@ -213,6 +218,8 @@ fn fail(
         syscalls,
         engine,
         detail,
+        insns_native: None,
+        insns_fallback: None,
     }
 }
 
@@ -369,6 +376,8 @@ fn svc_stop_report(
             syscalls,
             engine,
             detail: detail_at("clean_exit", pc, cpu),
+            insns_native: None,
+            insns_fallback: None,
         },
         SvcStop::Panic { nr, why } => {
             let why = format!("{why} in syscall {nr}");
@@ -538,6 +547,8 @@ fn native_run(
                 stop_kind: "clean_exit",
                 ..StopDetail::default()
             },
+            insns_native: None,
+            insns_fallback: None,
         },
         Err(e) => {
             let (status, detail) = native_failure(&e);
@@ -716,9 +727,10 @@ fn run_traced(
     let mut threads = super::threads::Threads::new();
     // While a trace records, the engine runs one instruction at a time; the thread quantum still counts whole slices.
     let mut quantum_used = 0usize;
-    loop {
+    // Every stop breaks out with its report, so the engine counters are read in one place.
+    let mut report = loop {
         if insns >= opts.max_instructions {
-            return fail(
+            break fail(
                 format!(
                     "instruction budget of {} exhausted at pc={:#x} (raise with --max-insns=N)",
                     opts.max_instructions, cpu.regs.pc
@@ -743,7 +755,7 @@ fn run_traced(
             let pending = rec.pre(&cpu, &mmu);
             let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut mmu, 1)) {
                 Ok(r) => r,
-                Err(why) => return internal_error(&why, "engine", &cpu, &mmu, engine_name, insns, syscalls),
+                Err(why) => break internal_error(&why, "engine", &cpu, &mmu, engine_name, insns, syscalls),
             };
             match n {
                 1 => rec.post(&cpu, pending),
@@ -762,7 +774,7 @@ fn run_traced(
         } else {
             let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut mmu, slice)) {
                 Ok(r) => r,
-                Err(why) => return internal_error(&why, "engine", &cpu, &mmu, engine_name, insns, syscalls),
+                Err(why) => break internal_error(&why, "engine", &cpu, &mmu, engine_name, insns, syscalls),
             };
             if let Some(rec) = recorder.as_deref_mut() {
                 rec.count_unrecorded(n as u64);
@@ -787,7 +799,7 @@ fn run_traced(
                 ) {
                     SvcAction::Continue => continue,
                     SvcAction::Stop(stop) => {
-                        return svc_stop_report(stop, Some(&cpu), Some(&mmu), engine_name, insns, syscalls);
+                        break svc_stop_report(stop, Some(&cpu), Some(&mmu), engine_name, insns, syscalls);
                     }
                 }
             }
@@ -805,7 +817,7 @@ fn run_traced(
                     } else {
                         "SIGBUS (bus error)"
                     };
-                    return fail(
+                    break fail(
                         format!("guest terminated by {name}: {diagnosis}"),
                         128 + sig,
                         detail,
@@ -814,12 +826,17 @@ fn run_traced(
                         syscalls,
                     );
                 }
-                return fail(diagnosis, EXIT_FAULT, detail, engine_name, insns, syscalls);
+                break fail(diagnosis, EXIT_FAULT, detail, engine_name, insns, syscalls);
             }
             // the slice ran out: the next runnable thread gets the CPU
             _ => threads.preempt(&mut cpu),
         }
+    };
+    if let Some((native, fallback)) = engine.tier4_counters() {
+        report.insns_native = Some(native);
+        report.insns_fallback = Some(fallback);
     }
+    report
 }
 
 /// Re-steps the faulting instruction on the interpreter to learn why it failed. Registers are captured

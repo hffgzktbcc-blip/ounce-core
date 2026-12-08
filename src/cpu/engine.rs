@@ -141,6 +141,15 @@ impl CpuEngine {
         }
     }
 
+    /// Tier-4's (native, interpreter fallback) instruction counts, or `None` on every other engine.
+    pub fn tier4_counters(&self) -> Option<(u64, u64)> {
+        match self {
+            #[cfg(feature = "native-jit")]
+            CpuEngine::Tier4(e) => Some((e.native_insns, e.fallback_insns)),
+            _ => None,
+        }
+    }
+
     pub fn run_slice(&mut self, cpu: &mut Cpu, mmu: &mut Memory, max_instructions: usize) -> (usize, BlockExit) {
         // A pending BTI check (indirect branch into a guarded page) runs before any native block;
         // Tier-4 does not check landing pads itself yet.

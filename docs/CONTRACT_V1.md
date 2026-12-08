@@ -155,6 +155,7 @@ Stage 2 freezes the core `run-elf` CLI flags and the public Rust library surface
   - `run_elf(bytes: &[u8], options: &RunOptions) -> StopReport` (static and static-PIE ELFs in memory; `CleanExit`, `UnhandledSvc`, `LoaderError`, `BudgetExhausted` tested).
 - **Unfrozen additions (not part of the Stage 2 freeze):** `run-elf --strict-syscalls` (stop with status 70 on an unknown Linux syscall number, the behaviour before this flag; see [LIMITS](LIMITS.md)). `run-elf --inherit-env` (guest environment is the host's, with `TMPDIR=/tmp`) and `run-elf --host-cwd` (guest working directory is the host's, status 2 unless `--root` contains it); both are status 2 with `--cpu=native`. The `ounce-core cargo-test` command is unfrozen too.
 - **Unfrozen:** `ounce.trace.v1` remains unfrozen until a second active consumer exists.
+- **Unfrozen additive report keys:** `insns_native` and `insns_fallback` (number or null; a number only when `tier` is `tier4`) are in `ounce.run.v1` beside the 19 frozen keys, and are public fields on `StopReport`.
 
 ## What the tests do and do not show
 

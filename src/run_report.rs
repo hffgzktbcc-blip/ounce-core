@@ -37,6 +37,9 @@ pub struct RunReport {
     pub insns_executed: u64,
     /// `false` when the engine does not count instructions (tier `nce`), so `insns_executed` is not a count.
     pub insns_counted: bool,
+    /// Instructions run by Tier-4 compiled code and by its interpreter fallback; `None` unless Tier-4 ran.
+    pub insns_native: Option<u64>,
+    pub insns_fallback: Option<u64>,
     /// Status the guest passed to `exit`/`exit_group` (low 8 bits), or `None` when the run stopped without exiting.
     pub guest_exit_status: Option<i32>,
     pub message: Option<String>,
@@ -78,6 +81,8 @@ pub fn to_json(report: &RunReport) -> serde_json::Value {
         "svc_id": report.svc_id,
         "insns_executed": report.insns_executed,
         "insns_counted": report.insns_counted,
+        "insns_native": report.insns_native,
+        "insns_fallback": report.insns_fallback,
         "guest_exit_status": report.guest_exit_status,
         "message": report.message,
     })
@@ -177,6 +182,8 @@ mod tests {
             svc_id: None,
             insns_executed: 42,
             insns_counted: true,
+            insns_native: None,
+            insns_fallback: None,
             guest_exit_status: None,
             message: Some("test stop".to_string()),
         }
