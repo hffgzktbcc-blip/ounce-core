@@ -19,6 +19,9 @@ pub const EXIT_LOAD_ERROR: i32 = 72;
 /// Exit status when the instruction budget ran out.
 pub const EXIT_BUDGET: i32 = 73;
 
+/// Default guest instruction budget, shared by `run-elf`, `diverge`, `cargo-test` and `ui`.
+pub const DEFAULT_INSTRUCTION_BUDGET: u64 = 2_000_000_000;
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub tier: CpuTier,
@@ -37,7 +40,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             tier: CpuTier::Tier3,
-            max_instructions: 2_000_000_000,
+            max_instructions: DEFAULT_INSTRUCTION_BUDGET,
             trace_syscalls: false,
             deterministic: false,
             root: None,

@@ -2,14 +2,14 @@
 //! `cargo test --target aarch64-unknown-linux-musl <args>` and passes the runner, linker and rustflags as
 //! `--config` overrides, so every test binary runs under `ounce-core run-elf` on any host. It writes no file.
 
+use crate::linux::runner::DEFAULT_INSTRUCTION_BUDGET;
 use std::process::Command;
 
 const TARGET: &str = "aarch64-unknown-linux-musl";
-/// The instruction budget for each test binary: a real test suite needs far more than `run-elf`'s own default.
-const DEFAULT_MAX_INSNS: u64 = 100_000_000_000;
 
-const USAGE: &str = "usage: ounce-core cargo-test [--max-insns=N] [--cpu=interpreter|tier3|tier4] [cargo test args...]\n\
+const USAGE: &str = "usage: ounce-core cargo-test [--budget N | --max-insns=N] [--cpu=interpreter|tier3|tier4] [cargo test args...]\n\
   Runs `cargo test --target aarch64-unknown-linux-musl` with each test binary run by `ounce-core run-elf --deterministic`.\n\
+  Each test binary gets 2000000000 instructions; pass --budget N (or --max-insns=N) for larger suites.\n\
   Needs: rustup target add aarch64-unknown-linux-musl";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -19,10 +19,10 @@ struct Args {
     cargo_args: Vec<String>,
 }
 
-/// Reads `--max-insns=N` and `--cpu=` from the front; the first other argument starts the `cargo test` arguments.
+/// Reads `--max-insns=N` (or `--budget N`, `--budget=N`) and `--cpu=` from the front; the first other argument starts the `cargo test` arguments.
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut parsed = Args {
-        max_insns: DEFAULT_MAX_INSNS,
+        max_insns: DEFAULT_INSTRUCTION_BUDGET,
         cpu: None,
         cargo_args: Vec::new(),
     };
@@ -30,10 +30,13 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     while i < args.len() {
         let a = &args[i];
         if let Some(v) = a.strip_prefix("--max-insns=") {
-            parsed.max_insns = v
-                .replace('_', "")
-                .parse()
-                .map_err(|_| format!("bad --max-insns value '{v}'"))?;
+            parsed.max_insns = parse_budget("--max-insns", v)?;
+        } else if let Some(v) = a.strip_prefix("--budget=") {
+            parsed.max_insns = parse_budget("--budget", v)?;
+        } else if a == "--budget" {
+            i += 1;
+            let v = args.get(i).ok_or("--budget needs a value")?;
+            parsed.max_insns = parse_budget("--budget", v)?;
         } else if let Some(v) = a.strip_prefix("--cpu=") {
             if !matches!(v, "interpreter" | "tier3" | "tier4") {
                 return Err(format!(
@@ -48,6 +51,13 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     }
     parsed.cargo_args = args[i..].to_vec();
     Ok(parsed)
+}
+
+fn parse_budget(flag: &str, value: &str) -> Result<u64, String> {
+    value
+        .replace('_', "")
+        .parse()
+        .map_err(|_| format!("bad {flag} value '{value}'"))
 }
 
 /// A TOML basic string.
@@ -149,7 +159,7 @@ mod tests {
     #[test]
     fn defaults_and_leading_options() {
         let a = parse_args(&v(&["--lib", "--", "--nocapture"])).unwrap();
-        assert_eq!(a.max_insns, 100_000_000_000);
+        assert_eq!(a.max_insns, 2_000_000_000);
         assert_eq!((a.cpu, a.cargo_args), (None, v(&["--lib", "--", "--nocapture"])));
         let a = parse_args(&v(&["--max-insns=5_000", "--cpu=tier4", "foo"])).unwrap();
         assert_eq!(
@@ -160,8 +170,18 @@ mod tests {
         let a = parse_args(&v(&["foo", "--max-insns=1"])).unwrap();
         assert_eq!(
             (a.max_insns, a.cargo_args),
-            (100_000_000_000, v(&["foo", "--max-insns=1"]))
+            (2_000_000_000, v(&["foo", "--max-insns=1"]))
         );
+    }
+
+    #[test]
+    fn budget_is_an_alias_for_max_insns() {
+        for args in [&["--budget=7_000", "foo"][..], &["--budget", "7_000", "foo"][..]] {
+            let a = parse_args(&v(args)).unwrap();
+            assert_eq!((a.max_insns, a.cargo_args), (7000, v(&["foo"])));
+        }
+        assert!(parse_args(&v(&["--budget=lots"])).unwrap_err().contains("--budget"));
+        assert!(parse_args(&v(&["--budget"])).unwrap_err().contains("--budget"));
     }
 
     #[test]
