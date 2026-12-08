@@ -119,6 +119,7 @@ pub const SYS_RT_SIGPROCMASK: u64 = 135;
 pub const SYS_GETPGID: u64 = 155;
 pub const SYS_UNAME: u64 = 160;
 pub const SYS_UMASK: u64 = 166;
+pub const SYS_EPOLL_CREATE1: u64 = 20;
 pub const SYS_GETCPU: u64 = 168;
 pub const SYS_GETRUSAGE: u64 = 165;
 pub const SYS_GETTIMEOFDAY: u64 = 169;
@@ -336,6 +337,7 @@ pub struct Process {
     next_ino: u64,
     rng: u64,
     warned_clone_thread: bool,
+    warned_epoll: bool,
     /// `--root=DIR` (canonical): guest paths outside the scratch area name files under it, read-only
     host_root: Option<std::path::PathBuf>,
     /// The working directory: a normalized absolute guest path (`/` at start)
@@ -460,6 +462,7 @@ impl Process {
             next_ino: 10,
             rng: RNG_SEED,
             warned_clone_thread: false,
+            warned_epoll: false,
             host_root: None,
             cwd: "/".to_string(),
             umask: 0o022,
@@ -1383,6 +1386,18 @@ impl Process {
                         flags
                     );
                     out.write(2, msg.as_bytes());
+                }
+                -ENOSYS
+            }
+            // There is no epoll, as on a kernel built without CONFIG_EPOLL. Runtimes that probe for it (CPython's
+            // `selectors`, imported by SciPy) fall back to `poll`; the note keeps the refusal visible.
+            SYS_EPOLL_CREATE1 => {
+                if !self.warned_epoll {
+                    self.warned_epoll = true;
+                    out.write(
+                        2,
+                        b"[run-elf] guest asked for epoll; it is not supported, epoll_create1 returned ENOSYS\n",
+                    );
                 }
                 -ENOSYS
             }
