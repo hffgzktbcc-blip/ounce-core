@@ -16,7 +16,7 @@
     unsure: "Not sure",
   };
   const FAULTS = ["unhandled-svc", "unimplemented", "fault", "break", "halt", "loader"];
-  const SHORT = { tier3: "Tier-3", tier4: "Tier-4" };
+  const SHORT = { interpreter: "Interpreter", tier3: "Tier-3", tier4: "Tier-4" };
 
   // Home folders never leave the machine in a report: /Users/sam/x and /home/sam/x become ~/x.
   const scrub = text => String(text == null ? "" : text)
