@@ -779,6 +779,20 @@ impl Process {
         matches!(path, "/dev/null" | "/proc/self/auxv") || (path == "/dev/urandom" && self.dentries.contains_key(path))
     }
 
+    /// Whether `fd` is a pipe or socket without `O_NONBLOCK`: a read of it that found nothing (`EAGAIN`) must
+    /// wait instead of returning to the guest.
+    pub(super) fn is_blocking_stream(&self, fd: u64) -> bool {
+        let Some(file) = u32::try_from(fd).ok().and_then(|fd| desc(&self.files, &self.descs, fd)) else {
+            return false;
+        };
+        let FileKind::Inode(ino) = file.kind else { return false };
+        file.flags & O_NONBLOCK == 0
+            && matches!(
+                self.inodes.get(&ino).map(|i| &i.kind),
+                Some(InodeKind::Pipe(_) | InodeKind::Socket { .. })
+            )
+    }
+
     fn pipe_has_writers(&self, ino: u64) -> bool {
         self.descs
             .values()
@@ -3104,7 +3118,8 @@ impl Process {
             3 => self.descs.get(&slot.desc).map_or(-EBADF, |f| f.flags as i64),
             4 => {
                 if let Some(f) = self.descs.get_mut(&slot.desc) {
-                    f.flags = (f.flags & !O_APPEND) | (arg as u32 & O_APPEND);
+                    let settable = O_APPEND | O_NONBLOCK;
+                    f.flags = (f.flags & !settable) | (arg as u32 & settable);
                 }
                 0
             }
