@@ -3102,7 +3102,7 @@ mod tests {
             0xD6DF_0140u32, // opc 0110: was run as BR x10
             0xD67F_0140,    // opc 0011
             0xD6FF_0140,    // opc 0111
-            0xD79F_0140,    // opc 1100
+            0xD79F_01C0,    // opc 1100
             0xD75F_094B,    // opc 1010 with the authenticated-branch op3
             0xD69F_03E0,    // ERET, UNDEFINED at EL0
             0xD6BF_03E0,    // DRPS, UNDEFINED at EL0
