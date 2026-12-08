@@ -20,7 +20,7 @@ Every field is a flat scalar or `null`, preserving compatibility with the publis
 | `engine` | `string` | `"ounce-core"` or `"ounce-runtime"` |
 | `engine_version` | `string` | Semver from `CARGO_PKG_VERSION` |
 | `tier` | `string` | `"interpreter"` \| `"tier3"` \| `"tier4"` \| `"nce"` |
-| `silent_fallback` | `bool` | `true` if a requested tier (`tier4`/`nce`) fell back to a lower tier. `run-elf --cpu=native` never falls back: it runs natively (tier `nce`) or stops with `loader_error` |
+| `silent_fallback` | `bool` | `true` when the engine that ran is not the engine requested (e.g. Tier-4 without `native-jit`). It does not report per-instruction fallback; see `insns_native`/`insns_fallback`. (`run-elf --cpu=native` never falls back: it runs natively as tier `nce` or stops with `loader_error`.) |
 | `stop_kind` | `string` | Canonical stop reason (see table below) |
 | `exit_code` | `integer` | Stable schema exit code (`0`, `10`–`17`) |
 | `pc` | `u64 \| null` | Faulting or stopping program counter |
