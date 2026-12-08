@@ -1,19 +1,65 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use ounce_core::{run_elf, EngineKind, RunOptions, StopClass};
+use ounce_core::{run_elf, EngineKind, RunOptions, StopClass, StopReport};
 
-/// Wraps up to 64 fuzzed AArch64 instruction words (followed by `exit_group(0)`) in a minimal
-/// static AArch64 ELF64 binary loaded at 0x400000 with entry at 0x400078.
+const BASE: u64 = 0x0040_0000;
+/// Read/write scratch segment the fuzzed words can load from and store to.
+const DATA_BASE: u64 = 0x0050_0000;
+const DATA_FILE_OFF: usize = 0x1000;
+const DATA_LEN: usize = 256;
+
+/// Points x0, x1 and x2 into the scratch segment so fuzzed loads and stores can reach it.
+const PROLOGUE: [u32; 3] = [
+    0xd2a0_0a00, // movz x0, #0x50, lsl #16
+    0x9101_0001, // add x1, x0, #0x40
+    0x9102_0002, // add x2, x0, #0x80
+];
+
+/// `eor x30, x<rn>, x30, ror #59`: folds one register into the digest held in x30.
+fn fold(rn: u32) -> u32 {
+    0xcac0_0000 | (30 << 16) | (59 << 10) | (rn << 5) | 30
+}
+
+/// Folds x0..x30, NZCV, FPSR, v0..v31 and the scratch segment into x30, then stops on `udf #0`.
+/// The report's `lr` is then the state digest, so it is compared along with `pc` and `sp`.
+fn epilogue() -> Vec<u32> {
+    let mut code: Vec<u32> = (0..30).map(fold).collect();
+    code.extend([0xd53b_4200, fold(0)]); // mrs x0, nzcv
+    code.extend([0xd53b_4420, fold(0)]); // mrs x0, fpsr
+    for v in 0..32u32 {
+        code.extend([0x9e66_0000 | (v << 5), fold(0)]); // fmov x0, d<v>
+        code.extend([0x9eae_0000 | (v << 5), fold(0)]); // fmov x0, v<v>.d[1]
+    }
+    code.extend([
+        0xd2a0_0a00,                                // movz x0, #0x50, lsl #16
+        0xd280_0001 | ((DATA_LEN as u32 / 8) << 5), // movz x1, #words
+        0xf840_8402,                                // loop: ldr x2, [x0], #8
+        fold(2),
+        0xd100_0421, // sub x1, x1, #1
+        0xb5ff_ffa1, // cbnz x1, loop
+        0x0000_0000, // udf #0
+    ]);
+    code
+}
+
+/// Wraps up to 64 fuzzed AArch64 instruction words, between the prologue and the state-digest
+/// epilogue, in a minimal static AArch64 ELF64 binary loaded at 0x400000 with entry at 0x4000b0 (the
+/// first byte after the headers).
 fn wrap_static_aarch64_elf(words: &[u8]) -> Vec<u8> {
-    const BASE: u64 = 0x0040_0000;
-    const HDR_LEN: usize = 64 + 56; // Elf64_Ehdr + 1 Elf64_Phdr
-                                    // Epilogue: movz x8, #94 (SYS_exit_group); movz x0, #0; svc #0
-    const EPILOGUE: [u32; 3] = [0xd280_0bc8, 0xd280_0000, 0xd400_0001];
+    const HDR_LEN: usize = 64 + 2 * 56; // Elf64_Ehdr + 2 Elf64_Phdr
 
-    let aligned_len = (words.len() / 4) * 4;
-    let total_len = HDR_LEN + aligned_len + EPILOGUE.len() * 4;
-    let mut elf = vec![0u8; total_len];
+    let mut text = Vec::new();
+    for insn in PROLOGUE {
+        text.extend_from_slice(&insn.to_le_bytes());
+    }
+    text.extend_from_slice(&words[..(words.len() / 4) * 4]);
+    for insn in epilogue() {
+        text.extend_from_slice(&insn.to_le_bytes());
+    }
+    let text_len = HDR_LEN + text.len();
+    assert!(text_len <= DATA_FILE_OFF);
+    let mut elf = vec![0u8; DATA_FILE_OFF + DATA_LEN];
 
     // Elf64_Ehdr
     elf[0..4].copy_from_slice(b"\x7fELF");
@@ -27,24 +73,27 @@ fn wrap_static_aarch64_elf(words: &[u8]) -> Vec<u8> {
     elf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
     elf[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
     elf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
-    elf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+    elf[56..58].copy_from_slice(&2u16.to_le_bytes()); // e_phnum
 
-    // Elf64_Phdr (PT_LOAD, PF_R | PF_X)
-    let ph = 64;
-    elf[ph..ph + 4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
-    elf[ph + 4..ph + 8].copy_from_slice(&5u32.to_le_bytes()); // PF_R | PF_X
-    elf[ph + 8..ph + 16].copy_from_slice(&0u64.to_le_bytes()); // p_offset
-    elf[ph + 16..ph + 24].copy_from_slice(&BASE.to_le_bytes()); // p_vaddr
-    elf[ph + 24..ph + 32].copy_from_slice(&BASE.to_le_bytes()); // p_paddr
-    elf[ph + 32..ph + 40].copy_from_slice(&(total_len as u64).to_le_bytes()); // p_filesz
-    elf[ph + 40..ph + 48].copy_from_slice(&(total_len as u64).to_le_bytes()); // p_memsz
-    elf[ph + 48..ph + 56].copy_from_slice(&4096u64.to_le_bytes()); // p_align
+    // Two PT_LOAD headers: code (PF_R | PF_X) and scratch data (PF_R | PF_W).
+    let segments = [
+        (64, 5u32, 0u64, BASE, text_len as u64),
+        (120, 6u32, DATA_FILE_OFF as u64, DATA_BASE, DATA_LEN as u64),
+    ];
+    for (ph, flags, offset, vaddr, len) in segments {
+        elf[ph..ph + 4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        elf[ph + 4..ph + 8].copy_from_slice(&flags.to_le_bytes());
+        elf[ph + 8..ph + 16].copy_from_slice(&offset.to_le_bytes()); // p_offset
+        elf[ph + 16..ph + 24].copy_from_slice(&vaddr.to_le_bytes()); // p_vaddr
+        elf[ph + 24..ph + 32].copy_from_slice(&vaddr.to_le_bytes()); // p_paddr
+        elf[ph + 32..ph + 40].copy_from_slice(&len.to_le_bytes()); // p_filesz
+        elf[ph + 40..ph + 48].copy_from_slice(&len.to_le_bytes()); // p_memsz
+        elf[ph + 48..ph + 56].copy_from_slice(&4096u64.to_le_bytes()); // p_align
+    }
 
-    elf[HDR_LEN..HDR_LEN + aligned_len].copy_from_slice(&words[..aligned_len]);
-    let mut off = HDR_LEN + aligned_len;
-    for insn in EPILOGUE {
-        elf[off..off + 4].copy_from_slice(&insn.to_le_bytes());
-        off += 4;
+    elf[HDR_LEN..text_len].copy_from_slice(&text);
+    for (i, byte) in elf[DATA_FILE_OFF..].iter_mut().enumerate() {
+        *byte = (i as u8).wrapping_mul(37).wrapping_add(11);
     }
     elf
 }
@@ -55,27 +104,37 @@ fuzz_target!(|data: &[u8]| {
     }
     let slice = &data[..data.len().min(256)];
     let elf = wrap_static_aarch64_elf(slice);
-    let interp = run_elf(
-        &elf,
-        &RunOptions {
-            engine: EngineKind::Interpreter,
-            max_instructions: 128,
-            deterministic: true,
-            guest_args: Vec::new(),
-        },
-    );
-    let tier3 = run_elf(
-        &elf,
-        &RunOptions {
-            engine: EngineKind::Tier3,
-            max_instructions: 128,
-            deterministic: true,
-            guest_args: Vec::new(),
-        },
-    );
+    let run = |engine| {
+        run_elf(
+            &elf,
+            &RunOptions {
+                engine,
+                max_instructions: 1024,
+                deterministic: true,
+                guest_args: Vec::new(),
+            },
+        )
+    };
+    let interp = run(EngineKind::Interpreter);
+    let tier3 = run(EngineKind::Tier3);
     assert_ne!(interp.stop_class(), StopClass::LoaderError);
     assert_ne!(tier3.stop_class(), StopClass::LoaderError);
-    if interp.stop_class() == StopClass::CleanExit && tier3.stop_class() == StopClass::CleanExit {
-        assert_eq!(interp.guest_exit_status, tier3.guest_exit_status);
+    assert_eq!(interp.stop_class(), tier3.stop_class(), "{interp:?}\n{tier3:?}");
+    // A budget stop lands wherever the engine's slice ended, so only its class is compared.
+    if interp.stop_class() == StopClass::BudgetExhausted {
+        return;
     }
+    let state = |r: &StopReport| {
+        (
+            r.stop_kind,
+            r.guest_exit_status,
+            r.pc,
+            r.lr,
+            r.sp,
+            r.opcode,
+            r.fault_addr,
+            r.svc_id,
+        )
+    };
+    assert_eq!(state(&interp), state(&tier3), "{interp:?}\n{tier3:?}");
 });
