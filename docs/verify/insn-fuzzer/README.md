@@ -1,15 +1,16 @@
 # Single-instruction fuzzer: Ounce-Core vs real AArch64 hardware
 
 Runs one A64 instruction at a time on the host CPU and in Ounce-Core's Tier-3 interpreter (`Cpu::step`) with identical
-register inputs, then compares every X register, V register, NZCV and FPSR. Hosts: Apple Silicon (macOS) and Linux AArch64 (the `ubuntu-24.04-arm` runner, Neoverse-N2); pick one with the workflow's `runner` input.
+register inputs, then compares every X register, V register, NZCV and FPSR. Two optional families add the memory a load/store
+writes (the host data window) and the SVE predicate registers P0-P15 (see "Memory and SVE predicate families"). Hosts: Apple Silicon (macOS) and Linux AArch64 (the `ubuntu-24.04-arm` runner, Neoverse-N2); pick one with the workflow's `runner` input.
 
 ## Method
 - `fuzz_host.c` (this directory). A seeded xoshiro256** PRNG picks a word, then random inputs for X0-X30, NZCV and
   V0-V31. The word goes into a `MAP_JIT` page (`pthread_jit_write_protect_np`, `sys_icache_invalidate`) behind a
   position-independent template that loads all registers, runs the word, and stores all registers back. FPCR is the
   host default (0) and FPSR is cleared before each case. Words that raise SIGILL are reported as `U` lines.
-- Words are drawn from the Advanced SIMD and scalar FP data-processing space (bits 27:25 = 111), so there are no
-  loads/stores, branches or system instructions. Each case picks one of 16 families (scalar FP, three-same, two-reg misc, across
+- By default, words are drawn from the Advanced SIMD and scalar FP data-processing space (bits 27:25 = 111), so there are no
+  loads/stores, branches or system instructions (`--family mem` and `--family sve` below add the first and SVE). Each case picks one of 16 families (scalar FP, three-same, two-reg misc, across
   lanes, three-different, by-element, shift-immediate, scalar variants, permute/extract/copy, modified immediate) and fixes that
   family's top-level bits; the rest are random. Register values are biased: FP special values (NaN/sNaN/inf/denormal/max/
   min) as f16, f32 or f64 lanes, small and edge integers per lane width, random bits, and aliased registers.
@@ -18,6 +19,89 @@ register inputs, then compares every X register, V register, NZCV and FPSR. Host
   (IOC/DZC/OFC/UFC/IXC/IDC) are counted separately as "flag-only differences" (the interpreter models them for most FP ops now; see below).
 - Run: `cargo build --release && docs/verify/insn-fuzzer/run.sh <seed> <words>`. Nothing is stored on disk (about 1.6 KB per
   case); the same seed and word count reproduce the same trace on the same host.
+
+## Memory and SVE predicate families
+`fuzz_host --family mem|sve` (workflow input `family`) adds two families on top of the 16 above. The default family list and its
+seeded word sequence are unchanged, and older traces still replay unchanged.
+
+**`mem`: loads and stores, memory contents compared.** Two families: 16 = single-register and pair loads/stores, 17 = AdvSIMD
+structure loads/stores. Covered: `LDR`/`STR` (unsigned offset, unscaled `LDUR`/`STUR`/`LDTR`/`STTR`, pre-index, post-index,
+register offset with every extend and shift; byte, half, word, doubleword, signed variants, SIMD&FP B/H/S/D/Q), `LDP`/`STP`/`LDNP`/`STNP`
+(offset, pre, post; GPR and SIMD&FP, `LDPSW`), `LD1`-`LD4`/`ST1`-`ST4` (multiple structures, single structure, replicate, each with and
+without post-index). Any load/store word from `word_mask`/`word_value` is handled the same way.
+- The host owns one data page (random bytes in its first 256 bytes before every case) followed by a `PROT_NONE` guard page.
+  The harness picks the start address T of the access inside the window (aligned or not), then sets `X[Rn] = T - offset` (mod 2^64) so
+  base plus offset lands on T for every addressing mode. A register-offset form keeps a random index register, so the extend and
+  shift are exercised by the wrap-around. Every access is at most 64 bytes, inside the window.
+- The trace records the window before and after (`M <addr> <hex>` sections); `fuzz-replay` maps a window at the host's address,
+  sets the same registers and compares X, V, NZCV, FPSR and every window byte. A mismatch names the first differing address.
+- About 1 case in 16 aims at the guard page. The host faults (SIGSEGV on Linux, SIGBUS on macOS), prints an `S segv|bus` line, and
+  `fuzz-replay` requires the emulator to fault too ("host faulted ... emulator also faulted" in the summary). An emulator that
+  completes the word is a mismatch.
+- The harness rewrites registers where the result is architecturally UNPREDICTABLE or cannot be reproduced, and the trace holds
+  the word that ran: base register SP or x18 (the host stack, macOS's reserved register) is replaced; register-offset index equal to
+  the base is replaced; with writeback, `Rt` (or `Rt2`) equal to the base is replaced for GPRs; `LDP` with `Rt == Rt2` is replaced.
+- Not run, reported as `K mem-unsupported` lines and counted in the summary: literal loads, exclusives, atomics and `CAS`,
+  `LDAPR`/`STLR`-family, PAC loads, MTE (`STGP`), memory copy/set. Prefetch (`PRFM`, `PRFUM`, register form) words that the random
+  generator happens to draw do run, but a prefetch has no architectural effect on the compared state, so this proves only that
+  the emulator decodes them like the host (allocated or UNDEFINED); atomics, exclusives, prefetch behaviour and MTE/PAC remain uncovered.
+- A word the host calls UNDEFINED in the load/store group now counts as "emulator runs a word the host calls UNDEFINED" when the
+  interpreter decodes it, even though it then faults on the unmapped zero address.
+
+**`sve`: SVE words with predicates compared.** Words come from the non-memory SVE groups (top byte 04, 05, 25, 44, 45, 64, 65). The
+host sets random predicates P0-P15 (`ldr p, [x, #n, mul vl]` as raw `.inst` words, so macOS builds the file unchanged), stores them
+after the word and records both (`P` sections); `fuzz-replay` sets the same predicates and compares P0-P15 next to X, V, NZCV and FPSR.
+Z registers are compared as the 128-bit V value, which is the whole Z register at this vector length.
+- Only a Linux host that reports SVE at VL = 16 bytes qualifies (`prctl(PR_SVE_GET_VL)`; the `ubuntu-24.04-arm` Neoverse-N2 runner
+  has 128-bit vectors). Otherwise `fuzz_host --family sve` prints `H sve_vl=N skip=<reason>`, says so on stderr, and `fuzz-replay`
+  reports `SKIPPED (host)` and exits 0 (Apple Silicon has no non-streaming SVE).
+- The same applies to any SVE word chosen with `word_mask`/`word_value`: it runs with predicates on a qualifying host, and is a
+  `K sve-unavailable` / `K sve-vl-not-128` line otherwise.
+- Skipped as `K` lines: SVE memory instructions (bit 31 set: contiguous, gather, scatter, prefetch), FFR users (`RDFFR`, `RDFFRS`,
+  `SETFFR`, `WRFFR`; first-fault and non-fault loads are memory instructions), and the forms that name SP (`ADDVL`, `ADDPL`,
+  `ADDSVL`, `ADDSPL`, scalar `DUP` and `CPY` from register 31): the host's SP is its own stack.
+- Predicate inputs are random, including bits that are not significant for the element size (a `.s` operation reads only every
+  fourth bit): that is the situation after `ptrue p0.b` followed by `.s` operations, and the architecture says the other bits are
+  ignored.
+
+Trace records (additive): `T ... <v> [M <addr> <hex>] [P <16 hex>] => ... <v> [M <hex>] [P <16 hex>]`; `S <segv|bus> <word> <inputs>`;
+`K <reason> <word>`; `H sve_vl=<bytes> [skip=<reason>]`. `fuzz-replay` prints `memory cases compared`, `predicate cases compared`,
+`host faulted`, `host skipped` and `host SVE vector length` lines when those records occur.
+
+```
+gh workflow run nightly-fuzz.yml -f runner=ubuntu-24.04-arm -f family=mem -f words=100000 -f seed=20261205
+gh workflow run nightly-fuzz.yml -f runner=ubuntu-24.04-arm -f family=sve -f words=100000 -f seed=20261205
+```
+
+### Results of the first runs (branch `fuzz-memory-sve-pred`, 100,000 words each)
+Reference: real hardware, `ubuntu-24.04-arm` (Neoverse-N2, VL = 16 bytes) and `macos-latest` (Apple Silicon). Emulator: Tier 3 and Tier 4 replay of
+the same trace.
+
+| Run (workflow `nightly-fuzz`) | Host, family, seed | Words the emulator compared | Mismatches | Emulator runs a word the host calls UNDEFINED |
+| --- | --- | --- | --- | --- |
+| 47622272911 | Neoverse-N2, mem, 20261205 | 61,410 (+4,035 guard-page faults, emulator faulted in all) | 0 | 0 |
+| 47622284841 | Apple Silicon, mem, 20261205 | 61,410 (+4,035 guard-page faults, emulator faulted in all) | 0 | 0 |
+| 47622279093 | Neoverse-N2, sve, 20261205 | 26,193 (P0-P15 compared) | 0 | 0 |
+| 47622436969 | Neoverse-N2, mem, 20261206 | 61,087 (+4,126 faults) | 0 | 0 |
+| 47622449466 | Apple Silicon, mem, 20261206 | 61,087 (+4,126 faults) | 0 | 0 |
+| 47622443382 | Neoverse-N2, sve, 20261206 | 26,416 | 0 | 0 |
+
+These runs are the second pass. The first pass on the same seed, before the fixes, found real emulator differences that the fixes in
+this branch correct, each with a regression test that fails without the fix. First pass: runs 47545879732 (Neoverse-N2, mem),
+47545884500 (Apple Silicon, mem) and 47545882168 (Neoverse-N2, sve), seed 20261205:
+- `mem`: 7,200 of 100,000 words that the host calls UNDEFINED and the decoder accepted (register-offset `option<1> = 0`, size 10/11 with
+  `opc` 11, PRFM pre/post-index and unprivileged forms, `LDNP` with `opc` 01), then 275 register-offset PRFM words with an unallocated
+  option (runs 47622057130 and 47622068508). Memory contents, registers and flags matched in all 61,410 cases from the start.
+- `sve`: 2,856 mismatching words (mostly flags; 1 of 26,344 compared cases had a predicate register differ, and the targeted run below found
+  98 `WHILE*` words with wrong predicates) and 159 words the emulator ran and the host calls UNDEFINED. Causes: the N/Z/C flags of the
+  compare, `BRK*` and predicate-logic S forms did not use the governing predicate; `FCM*` changed NZCV (hardware leaves it alone);
+  `PTRUES` set C where the hardware clears it; `WHILE*` stopped at the integer boundary instead of wrapping at the register width
+  (run 47621872126, `word_mask 0xFF20E000`: `whilele` at i64::MAX is all-true on hardware); predicated shift-by-immediate read the wrong
+  bits and decoded the shift-by-vector and wide forms as immediate shifts; the FP reductions added left to right instead of as a balanced
+  tree with the instruction's identity for inactive elements; `BRKAS`/`BRKBS` with the merging bit set are unallocated.
+
+The same seed passing is not independent evidence by itself, because the fixes were made against its mismatches. The seed 20261206
+runs above used words the fixes never saw and also show 0 mismatches. The Apple Silicon `sve` run reports `SKIPPED (host)`: there is no SVE to compare with.
 
 ## Skipped or excluded
 - UNDEFINED encodings (host SIGILL) are not compared. They are replayed only to count words the interpreter runs but the
@@ -199,8 +283,8 @@ FZ pass, 6 Dec 2026, commit `343b6fd`, `testfloat_fz=true` (every case repeated 
 the host fails the run.
 
 ## Not covered (explicit)
-- Loads/stores, branches, system, integer scalar data-processing, SME, crypto, atomics. Memory is never compared against the host: host traces contain no memory operations (`src/fuzz_replay.rs`); the data page is compared between engines only.
-- SVE is not in the default word space. A run can target an SVE encoding class with `word_mask` and `word_value` (the SVE permute runs did), which compares X0-X30, V0-V31 (the low 128 bits of each Z register at a 128-bit vector length), NZCV and FPSR.QC. The harness does not set or compare SVE predicate registers (they stay zero), so predicated forms get little coverage from it; `docs/verify/sve-kat/` covers the permutes with predicates.
+- Branches, system instructions, integer scalar data-processing, SME and crypto are not in the default word space. Loads/stores are covered only by `--family mem` (see above): atomics, exclusives, prefetch, literal loads, PAC and MTE loads/stores, memory copy/set and unprivileged-alias behaviour beyond the address calculation are not covered. Memory is compared only inside a 256-byte window of ordinary anonymous memory with the traced addresses; there is no check of alignment faults, device memory, memory ordering, or access beyond the window.
+- SVE is not in the default word space. `--family sve`, or an SVE class chosen with `word_mask` and `word_value` on a Linux host with a 128-bit vector length, compares X0-X30, V0-V31 (the whole Z register at VL = 128), P0-P15, NZCV and FPSR.QC. Not covered: FFR and every first-fault/non-fault word, SVE loads/stores, a vector length other than 128 bits, and SP-naming forms. On Apple Silicon (no SVE) SVE words are skipped, not compared. Runs made before this change left the predicates at zero.
 - Encoding classes the interpreter reports as unimplemented (BF16 and I8MM are implemented, so they are no longer on this list; top classes by count:
   0x4f00fc00, 0x0f00fc00, 0x6e20f800 in the recorded run; see the current summary the tool prints). FEAT_FP16, FCMA and
   RDM support is partial; unsupported forms remain coverage gaps.
