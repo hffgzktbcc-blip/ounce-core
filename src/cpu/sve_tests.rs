@@ -2181,3 +2181,140 @@ fn sve_brk_flag_setting_merging_form_is_unallocated() {
         Instruction::Sve(SveOp::Brk { .. })
     ));
 }
+
+// Widening loads and narrowing stores (#648 PR 8). Expected values are worked by hand from the Arm ARM
+// pseudocode; the hardware comparison is docs/verify/sve-kat. Words use Pg=P0, Rn=X0, Zt=Z0.
+
+#[test]
+fn sve_widening_ld1_every_dtype_all_tiers() {
+    // Memory at 0x2000 holds bytes 0x80, 0x81, ... so every sign extension is visible.
+    let cases: [(u32, u128); 12] = [
+        (1, 0x0087_0086_0085_0084_0083_0082_0081_0080),  // ld1b .h
+        (2, 0x0000_0083_0000_0082_0000_0081_0000_0080),  // ld1b .s
+        (3, 0x0000_0000_0000_0081_0000_0000_0000_0080),  // ld1b .d
+        (4, 0xFFFF_FFFF_8786_8584_FFFF_FFFF_8382_8180),  // ld1sw .d
+        (6, 0x0000_8786_0000_8584_0000_8382_0000_8180),  // ld1h .s
+        (7, 0x0000_0000_0000_8382_0000_0000_0000_8180),  // ld1h .d
+        (8, 0xFFFF_FFFF_FFFF_8382_FFFF_FFFF_FFFF_8180),  // ld1sh .d
+        (9, 0xFFFF_8786_FFFF_8584_FFFF_8382_FFFF_8180),  // ld1sh .s
+        (11, 0x0000_0000_8786_8584_0000_0000_8382_8180), // ld1w .d
+        (12, 0xFFFF_FFFF_FFFF_FF81_FFFF_FFFF_FFFF_FF80), // ld1sb .d
+        (13, 0xFFFF_FF83_FFFF_FF82_FFFF_FF81_FFFF_FF80), // ld1sb .s
+        (14, 0xFF87_FF86_FF85_FF84_FF83_FF82_FF81_FF80), // ld1sb .h
+    ];
+    for (dtype, expected) in cases {
+        let code = [0xA400_A000 | (dtype << 21), 0xD400_0001];
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &code, |cpu, mem| {
+                cpu.regs.p[0] = 0xFFFF;
+                cpu.regs.x[0] = 0x2000;
+                for i in 0..32 {
+                    mem.write_u8(0x2000 + i, 0x80 + i as u8).unwrap();
+                }
+            });
+            assert_eq!(cpu.regs.v[0], expected, "dtype {dtype} tier {tier}");
+        }
+    }
+}
+
+#[test]
+fn sve_widening_ld1_offsets_predicates_and_page_end_all_tiers() {
+    let code = [
+        0xA441_A000, // ld1b {z0.s}, p0/z, [x0, #1, mul vl]   (+4 bytes)
+        0xA50F_A001, // ld1sh {z1.d}, p0/z, [x0, #-1, mul vl] (-4 bytes)
+        0xA522_4002, // ld1sh {z2.s}, p0/z, [x0, x2, lsl #1]  (+6 bytes)
+        0xA440_A423, // ld1b {z3.s}, p1/z, [x1]               (last two bytes of mapped memory)
+        0xA5A0_A004, // ld1sb {z4.s}, p0/z, [x0]
+        0xD400_0001,
+    ];
+    for &tier in tiers() {
+        let (cpu, _) = run_program(tier, &code, |cpu, mem| {
+            cpu.regs.p[0] = 0xFFFF;
+            cpu.regs.p[1] = 0x0011; // .s lanes 0 and 1 only
+            cpu.regs.x[0] = 0x2004;
+            cpu.regs.x[1] = 0x2FFE; // mapped memory ends at 0x3000
+            cpu.regs.x[2] = 3;
+            cpu.regs.v[3] = u128::MAX;
+            for i in 0..32 {
+                mem.write_u8(0x2000 + i, 0x80 + i as u8).unwrap();
+            }
+            mem.write_u8(0x2007, 0x7F).unwrap(); // a positive value must not be sign-filled
+            mem.write_u16(0x2FFE, 0x2211).unwrap();
+        });
+        assert_eq!(cpu.regs.v[0], 0x0000_008B_0000_008A_0000_0089_0000_0088, "tier {tier}");
+        assert_eq!(cpu.regs.v[1], 0xFFFF_FFFF_FFFF_8382_FFFF_FFFF_FFFF_8180, "tier {tier}");
+        assert_eq!(cpu.regs.v[2], 0xFFFF_9190_FFFF_8F8E_FFFF_8D8C_FFFF_8B8A, "tier {tier}");
+        assert_eq!(cpu.regs.v[3], 0x0000_0022_0000_0011, "tier {tier}");
+        assert_eq!(cpu.regs.v[4], 0x0000_007F_FFFF_FF86_FFFF_FF85_FFFF_FF84, "tier {tier}");
+    }
+}
+
+#[test]
+fn sve_narrowing_st1_every_size_pair_all_tiers() {
+    // (msz, esize, bytes written, expected little-endian value)
+    let cases: [(u32, u32, usize, u64); 6] = [
+        (0, 1, 8, 0x0E0C_0A08_0604_0200), // st1b .h
+        (0, 2, 4, 0x0C08_0400),           // st1b .s
+        (0, 3, 2, 0x0800),                // st1b .d
+        (1, 2, 8, 0x0D0C_0908_0504_0100), // st1h .s
+        (1, 3, 4, 0x0908_0100),           // st1h .d
+        (2, 3, 8, 0x0B0A_0908_0302_0100), // st1w .d
+    ];
+    for (msz, esize, len, expected) in cases {
+        let code = [0xE400_E000 | (msz << 23) | (esize << 21), 0xD400_0001];
+        for &tier in tiers() {
+            let (_, mem) = run_program(tier, &code, |cpu, mem| {
+                cpu.regs.p[0] = 0xFFFF;
+                cpu.regs.x[0] = 0x2000;
+                cpu.regs.v[0] = 0x0F0E_0D0C_0B0A_0908_0706_0504_0302_0100;
+                mem.write_u64(0x2000, u64::MAX).unwrap();
+                mem.write_u64(0x2008, u64::MAX).unwrap();
+            });
+            let mut want = [0xFFu8; 16];
+            want[..len].copy_from_slice(&expected.to_le_bytes()[..len]);
+            let got: [u8; 16] = std::array::from_fn(|i| mem.read_u8(0x2000 + i as u64).unwrap());
+            assert_eq!(got, want, "st1 msz {msz} esize {esize} tier {tier}");
+        }
+    }
+}
+
+#[test]
+fn sve_narrowing_st1_offsets_and_predicates_all_tiers() {
+    let code = [
+        0xE441_E000, // st1b {z0.s}, p0, [x0, #1, mul vl]  (+4 bytes)
+        0xE4C2_4020, // st1h {z0.s}, p0, [x1, x2, lsl #1]  (+6 bytes)
+        0xE440_E4C0, // st1b {z0.s}, p1, [x6]              (.s lanes 0 and 1, at the end of memory)
+        0xD400_0001,
+    ];
+    for &tier in tiers() {
+        let (_, mem) = run_program(tier, &code, |cpu, _| {
+            cpu.regs.p[0] = 0xFFFF;
+            cpu.regs.p[1] = 0x0011;
+            cpu.regs.x[0] = 0x2000;
+            cpu.regs.x[1] = 0x2100;
+            cpu.regs.x[2] = 3;
+            cpu.regs.x[6] = 0x2FFE;
+            cpu.regs.v[0] = 0x0F0E_0D0C_0B0A_0908_0706_0504_0302_0100;
+        });
+        assert_eq!(mem.read_u64(0x2000).unwrap(), 0x0C08_0400_0000_0000, "tier {tier}");
+        assert_eq!(mem.read_u64(0x2106).unwrap(), 0x0D0C_0908_0504_0100, "tier {tier}");
+        assert_eq!(mem.read_u16(0x2FFE).unwrap(), 0x0400, "tier {tier}");
+    }
+}
+
+#[test]
+fn sve_ld1_st1_widening_neighbours_stay_unimplemented() {
+    for raw in [
+        0xA45F_4000u32, // LD1B .S with Rm=31
+        0xE45F_4000,    // ST1B .S with Rm=31
+        0xE481_4000,    // memory halfword from byte elements (unallocated)
+        0xE521_4000,    // memory word from halfword elements
+        0xE480_E000,    // same, immediate form
+        0xA450_A000,    // LDNF1B (non-fault load, not implemented)
+    ] {
+        assert!(
+            matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
+            "{raw:08x} must stay Unimplemented"
+        );
+    }
+}

@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: PR 8 for [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648) — fixed 128-bit VL SVE widening loads `LD1B`/`LD1H`/`LD1W` (zero-extending) and `LD1SB`/`LD1SH`/`LD1SW` (sign-extending) and narrowing stores `ST1B`/`ST1H`/`ST1W`, in `[Xn, Xm]` and `[Xn, #imm, MUL VL]` forms, on the interpreter, Tier-3, and Tier-4 (via Tier-3 fallback). Unit tests use hand-worked expected values; `sve-kat` now also covers every contiguous `LD1`/`ST1` size pair for comparison with SVE hardware. `AT_HWCAP` does not advertise SVE yet.
+
 - Added: signals raised with `tgkill`/`tkill` (as `raise` does) now enter their guest handler in single-threaded programs; the run stopped with exit status 70 before. A `BRK` now raises `SIGTRAP` for a guest handler on the interpreter, Tier-3 and Tier-4; without one it still stops with status 71.
 - Fixed: the ELF loader maps each `PT_LOAD` segment with its `p_flags`, so a write to code or read-only data is a memory fault, as on Linux. Segments were mapped writable before, and a program that overwrote its own code carried on and failed later with an unrelated `SIGILL`. A program that relied on writing there without `mprotect` now stops.
 - Fixed: `ounce-core ui` showed a green "Results match" when the engines agreed on nothing, for example a program that printed `points=0 ok=0` for lack of input. No output, `points=0`, a requested reference comparison that did not happen, or one engine with no reference now show a grey "Could not check" (verdict kind `unchecked`).

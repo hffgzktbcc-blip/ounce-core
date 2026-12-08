@@ -1,9 +1,10 @@
-/* sve-kat: known-answer test for the SVE permute and conversion instructions at a 128-bit vector length.
+/* sve-kat: known-answer test for the SVE permute, conversion and contiguous load/store instructions at a 128-bit vector length.
  *
  * Covers vector and predicate ZIP1/ZIP2/UZP1/UZP2/TRN1/TRN2 (.b .h .s .d), EXT with all 256 imm8 values,
  * one-register TBL with crafted indices (in range, count-1, count, count+1, all ones, high bits set) and
  * vector and predicate REV, and the predicated conversions SCVTF, UCVTF, FCVTZS, FCVTZU and FCVT in every
  * element-size pair (see the conversions section: FPCR RMode/FZ/FZ16/AHP/DN swept, FPSR flags digested).
+ * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -649,6 +650,136 @@ static void run_cvt(const char *name, const char *dsz, const char *ssz, cvt_fn f
     cvt_cases += n_iters;
 }
 
+/* ---- contiguous loads and stores, including widening LD1/LD1S and narrowing ST1 --------------------- */
+
+#define MEM_BYTES 96
+#define MEM_BASE 32
+#define MEM_ITERS 3000
+
+/* d: the 16-byte vector (loaded into for LD1, stored from for ST1); base/idx: the address operands. */
+typedef void (*mem_fn)(uint8_t *d, const uint8_t *pg, uint8_t *base, uint64_t idx);
+
+#define LD_FN(NAME, INSN)                                                                              \
+    static void NAME(uint8_t *d, const uint8_t *pg, uint8_t *base, uint64_t idx) {                     \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\t" INSN "\n\t"                                        \
+                                 "str q0, [%0]"                                                        \
+                         :                                                                             \
+                         : "r"(d), "r"(pg), "r"(base), "r"(idx)                                        \
+                         : "v0", "p0", "memory");                                                      \
+    }
+
+#define ST_FN(NAME, INSN)                                                                              \
+    static void NAME(uint8_t *d, const uint8_t *pg, uint8_t *base, uint64_t idx) {                     \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\t"                                                    \
+                                 "ldr q0, [%0]\n\t" INSN                                               \
+                         :                                                                             \
+                         : "r"(d), "r"(pg), "r"(base), "r"(idx)                                        \
+                         : "v0", "p0", "memory");                                                      \
+    }
+
+LD_FN(ld1b_b_r, "ld1b {z0.b}, p0/z, [%2, %3]")
+LD_FN(ld1b_b_m, "ld1b {z0.b}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1b_b_p, "ld1b {z0.b}, p0/z, [%2, #1, mul vl]")
+LD_FN(ld1b_h_r, "ld1b {z0.h}, p0/z, [%2, %3]")
+LD_FN(ld1b_h_m, "ld1b {z0.h}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1b_h_p, "ld1b {z0.h}, p0/z, [%2, #1, mul vl]")
+LD_FN(ld1b_s_r, "ld1b {z0.s}, p0/z, [%2, %3]")
+LD_FN(ld1b_s_m, "ld1b {z0.s}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1b_s_p, "ld1b {z0.s}, p0/z, [%2, #1, mul vl]")
+LD_FN(ld1b_d_r, "ld1b {z0.d}, p0/z, [%2, %3]")
+LD_FN(ld1b_d_m, "ld1b {z0.d}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1b_d_p, "ld1b {z0.d}, p0/z, [%2, #1, mul vl]")
+LD_FN(ld1sw_d_r, "ld1sw {z0.d}, p0/z, [%2, %3, lsl #2]")
+LD_FN(ld1sw_d_m, "ld1sw {z0.d}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1sw_d_p, "ld1sw {z0.d}, p0/z, [%2, #1, mul vl]")
+LD_FN(ld1h_h_r, "ld1h {z0.h}, p0/z, [%2, %3, lsl #1]")
+LD_FN(ld1h_h_m, "ld1h {z0.h}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1h_h_p, "ld1h {z0.h}, p0/z, [%2, #1, mul vl]")
+LD_FN(ld1h_s_r, "ld1h {z0.s}, p0/z, [%2, %3, lsl #1]")
+LD_FN(ld1h_s_m, "ld1h {z0.s}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1h_s_p, "ld1h {z0.s}, p0/z, [%2, #1, mul vl]")
+LD_FN(ld1h_d_r, "ld1h {z0.d}, p0/z, [%2, %3, lsl #1]")
+LD_FN(ld1h_d_m, "ld1h {z0.d}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1h_d_p, "ld1h {z0.d}, p0/z, [%2, #1, mul vl]")
+LD_FN(ld1sh_d_r, "ld1sh {z0.d}, p0/z, [%2, %3, lsl #1]")
+LD_FN(ld1sh_d_m, "ld1sh {z0.d}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1sh_d_p, "ld1sh {z0.d}, p0/z, [%2, #1, mul vl]")
+LD_FN(ld1sh_s_r, "ld1sh {z0.s}, p0/z, [%2, %3, lsl #1]")
+LD_FN(ld1sh_s_m, "ld1sh {z0.s}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1sh_s_p, "ld1sh {z0.s}, p0/z, [%2, #1, mul vl]")
+LD_FN(ld1w_s_r, "ld1w {z0.s}, p0/z, [%2, %3, lsl #2]")
+LD_FN(ld1w_s_m, "ld1w {z0.s}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1w_s_p, "ld1w {z0.s}, p0/z, [%2, #1, mul vl]")
+LD_FN(ld1w_d_r, "ld1w {z0.d}, p0/z, [%2, %3, lsl #2]")
+LD_FN(ld1w_d_m, "ld1w {z0.d}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1w_d_p, "ld1w {z0.d}, p0/z, [%2, #1, mul vl]")
+LD_FN(ld1sb_d_r, "ld1sb {z0.d}, p0/z, [%2, %3]")
+LD_FN(ld1sb_d_m, "ld1sb {z0.d}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1sb_d_p, "ld1sb {z0.d}, p0/z, [%2, #1, mul vl]")
+LD_FN(ld1sb_s_r, "ld1sb {z0.s}, p0/z, [%2, %3]")
+LD_FN(ld1sb_s_m, "ld1sb {z0.s}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1sb_s_p, "ld1sb {z0.s}, p0/z, [%2, #1, mul vl]")
+LD_FN(ld1sb_h_r, "ld1sb {z0.h}, p0/z, [%2, %3]")
+LD_FN(ld1sb_h_m, "ld1sb {z0.h}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1sb_h_p, "ld1sb {z0.h}, p0/z, [%2, #1, mul vl]")
+LD_FN(ld1d_d_r, "ld1d {z0.d}, p0/z, [%2, %3, lsl #3]")
+LD_FN(ld1d_d_m, "ld1d {z0.d}, p0/z, [%2, #-1, mul vl]")
+LD_FN(ld1d_d_p, "ld1d {z0.d}, p0/z, [%2, #1, mul vl]")
+ST_FN(st1b_b_r, "st1b {z0.b}, p0, [%2, %3]")
+ST_FN(st1b_b_m, "st1b {z0.b}, p0, [%2, #-1, mul vl]")
+ST_FN(st1b_b_p, "st1b {z0.b}, p0, [%2, #1, mul vl]")
+ST_FN(st1b_h_r, "st1b {z0.h}, p0, [%2, %3]")
+ST_FN(st1b_h_m, "st1b {z0.h}, p0, [%2, #-1, mul vl]")
+ST_FN(st1b_h_p, "st1b {z0.h}, p0, [%2, #1, mul vl]")
+ST_FN(st1b_s_r, "st1b {z0.s}, p0, [%2, %3]")
+ST_FN(st1b_s_m, "st1b {z0.s}, p0, [%2, #-1, mul vl]")
+ST_FN(st1b_s_p, "st1b {z0.s}, p0, [%2, #1, mul vl]")
+ST_FN(st1b_d_r, "st1b {z0.d}, p0, [%2, %3]")
+ST_FN(st1b_d_m, "st1b {z0.d}, p0, [%2, #-1, mul vl]")
+ST_FN(st1b_d_p, "st1b {z0.d}, p0, [%2, #1, mul vl]")
+ST_FN(st1h_h_r, "st1h {z0.h}, p0, [%2, %3, lsl #1]")
+ST_FN(st1h_h_m, "st1h {z0.h}, p0, [%2, #-1, mul vl]")
+ST_FN(st1h_h_p, "st1h {z0.h}, p0, [%2, #1, mul vl]")
+ST_FN(st1h_s_r, "st1h {z0.s}, p0, [%2, %3, lsl #1]")
+ST_FN(st1h_s_m, "st1h {z0.s}, p0, [%2, #-1, mul vl]")
+ST_FN(st1h_s_p, "st1h {z0.s}, p0, [%2, #1, mul vl]")
+ST_FN(st1h_d_r, "st1h {z0.d}, p0, [%2, %3, lsl #1]")
+ST_FN(st1h_d_m, "st1h {z0.d}, p0, [%2, #-1, mul vl]")
+ST_FN(st1h_d_p, "st1h {z0.d}, p0, [%2, #1, mul vl]")
+ST_FN(st1w_s_r, "st1w {z0.s}, p0, [%2, %3, lsl #2]")
+ST_FN(st1w_s_m, "st1w {z0.s}, p0, [%2, #-1, mul vl]")
+ST_FN(st1w_s_p, "st1w {z0.s}, p0, [%2, #1, mul vl]")
+ST_FN(st1w_d_r, "st1w {z0.d}, p0, [%2, %3, lsl #2]")
+ST_FN(st1w_d_m, "st1w {z0.d}, p0, [%2, #-1, mul vl]")
+ST_FN(st1w_d_p, "st1w {z0.d}, p0, [%2, #1, mul vl]")
+ST_FN(st1d_d_r, "st1d {z0.d}, p0, [%2, %3, lsl #3]")
+ST_FN(st1d_d_m, "st1d {z0.d}, p0, [%2, #-1, mul vl]")
+ST_FN(st1d_d_p, "st1d {z0.d}, p0, [%2, #1, mul vl]")
+
+static void run_mem(const char *name, int store, mem_fn fn) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < MEM_ITERS; i++) {
+        uint8_t mem[MEM_BYTES], vec[16], pg[2];
+        for (int b = 0; b < MEM_BYTES; b += 8) put64(mem + b, rng());
+        gen_vec(vec);
+        gen_pred(pg);
+        uint64_t idx = rng() % 4;
+        fn(vec, pg, mem + MEM_BASE, idx);
+        const uint8_t *out = store ? mem : vec;
+        size_t n = store ? MEM_BYTES : 16;
+        fnv_bytes(&dg, out, n);
+        if (i < DETAIL) {
+            printf("%s i=%u idx=%u", name, i, (unsigned)idx);
+            print_hex("pg", pg, 2);
+            print_hex("out", out, n);
+            printf("\n");
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", name, (unsigned)MEM_ITERS, dg.h);
+    total_cases += MEM_ITERS;
+}
+
 static int64_t read_vl(void) {
     int64_t vl;
     __asm__ volatile(SVE_DIR "rdvl %0, #1" : "=r"(vl));
@@ -709,6 +840,85 @@ int main(void) {
     RUN_CVT(fcvt, d, h, 16, 1) RUN_CVT(fcvt, s, d, 64, 1) RUN_CVT(fcvt, d, s, 32, 1)
     printf("cvt_cases=%" PRIu64 "\n", cvt_cases);
 
+
+    run_mem("ld1b.b.r", 0, ld1b_b_r);
+    run_mem("ld1b.b.m", 0, ld1b_b_m);
+    run_mem("ld1b.b.p", 0, ld1b_b_p);
+    run_mem("ld1b.h.r", 0, ld1b_h_r);
+    run_mem("ld1b.h.m", 0, ld1b_h_m);
+    run_mem("ld1b.h.p", 0, ld1b_h_p);
+    run_mem("ld1b.s.r", 0, ld1b_s_r);
+    run_mem("ld1b.s.m", 0, ld1b_s_m);
+    run_mem("ld1b.s.p", 0, ld1b_s_p);
+    run_mem("ld1b.d.r", 0, ld1b_d_r);
+    run_mem("ld1b.d.m", 0, ld1b_d_m);
+    run_mem("ld1b.d.p", 0, ld1b_d_p);
+    run_mem("ld1sw.d.r", 0, ld1sw_d_r);
+    run_mem("ld1sw.d.m", 0, ld1sw_d_m);
+    run_mem("ld1sw.d.p", 0, ld1sw_d_p);
+    run_mem("ld1h.h.r", 0, ld1h_h_r);
+    run_mem("ld1h.h.m", 0, ld1h_h_m);
+    run_mem("ld1h.h.p", 0, ld1h_h_p);
+    run_mem("ld1h.s.r", 0, ld1h_s_r);
+    run_mem("ld1h.s.m", 0, ld1h_s_m);
+    run_mem("ld1h.s.p", 0, ld1h_s_p);
+    run_mem("ld1h.d.r", 0, ld1h_d_r);
+    run_mem("ld1h.d.m", 0, ld1h_d_m);
+    run_mem("ld1h.d.p", 0, ld1h_d_p);
+    run_mem("ld1sh.d.r", 0, ld1sh_d_r);
+    run_mem("ld1sh.d.m", 0, ld1sh_d_m);
+    run_mem("ld1sh.d.p", 0, ld1sh_d_p);
+    run_mem("ld1sh.s.r", 0, ld1sh_s_r);
+    run_mem("ld1sh.s.m", 0, ld1sh_s_m);
+    run_mem("ld1sh.s.p", 0, ld1sh_s_p);
+    run_mem("ld1w.s.r", 0, ld1w_s_r);
+    run_mem("ld1w.s.m", 0, ld1w_s_m);
+    run_mem("ld1w.s.p", 0, ld1w_s_p);
+    run_mem("ld1w.d.r", 0, ld1w_d_r);
+    run_mem("ld1w.d.m", 0, ld1w_d_m);
+    run_mem("ld1w.d.p", 0, ld1w_d_p);
+    run_mem("ld1sb.d.r", 0, ld1sb_d_r);
+    run_mem("ld1sb.d.m", 0, ld1sb_d_m);
+    run_mem("ld1sb.d.p", 0, ld1sb_d_p);
+    run_mem("ld1sb.s.r", 0, ld1sb_s_r);
+    run_mem("ld1sb.s.m", 0, ld1sb_s_m);
+    run_mem("ld1sb.s.p", 0, ld1sb_s_p);
+    run_mem("ld1sb.h.r", 0, ld1sb_h_r);
+    run_mem("ld1sb.h.m", 0, ld1sb_h_m);
+    run_mem("ld1sb.h.p", 0, ld1sb_h_p);
+    run_mem("ld1d.d.r", 0, ld1d_d_r);
+    run_mem("ld1d.d.m", 0, ld1d_d_m);
+    run_mem("ld1d.d.p", 0, ld1d_d_p);
+    run_mem("st1b.b.r", 1, st1b_b_r);
+    run_mem("st1b.b.m", 1, st1b_b_m);
+    run_mem("st1b.b.p", 1, st1b_b_p);
+    run_mem("st1b.h.r", 1, st1b_h_r);
+    run_mem("st1b.h.m", 1, st1b_h_m);
+    run_mem("st1b.h.p", 1, st1b_h_p);
+    run_mem("st1b.s.r", 1, st1b_s_r);
+    run_mem("st1b.s.m", 1, st1b_s_m);
+    run_mem("st1b.s.p", 1, st1b_s_p);
+    run_mem("st1b.d.r", 1, st1b_d_r);
+    run_mem("st1b.d.m", 1, st1b_d_m);
+    run_mem("st1b.d.p", 1, st1b_d_p);
+    run_mem("st1h.h.r", 1, st1h_h_r);
+    run_mem("st1h.h.m", 1, st1h_h_m);
+    run_mem("st1h.h.p", 1, st1h_h_p);
+    run_mem("st1h.s.r", 1, st1h_s_r);
+    run_mem("st1h.s.m", 1, st1h_s_m);
+    run_mem("st1h.s.p", 1, st1h_s_p);
+    run_mem("st1h.d.r", 1, st1h_d_r);
+    run_mem("st1h.d.m", 1, st1h_d_m);
+    run_mem("st1h.d.p", 1, st1h_d_p);
+    run_mem("st1w.s.r", 1, st1w_s_r);
+    run_mem("st1w.s.m", 1, st1w_s_m);
+    run_mem("st1w.s.p", 1, st1w_s_p);
+    run_mem("st1w.d.r", 1, st1w_d_r);
+    run_mem("st1w.d.m", 1, st1w_d_m);
+    run_mem("st1w.d.p", 1, st1w_d_p);
+    run_mem("st1d.d.r", 1, st1d_d_r);
+    run_mem("st1d.d.m", 1, st1d_d_m);
+    run_mem("st1d.d.p", 1, st1d_d_p);
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
