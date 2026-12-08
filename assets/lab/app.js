@@ -32,7 +32,7 @@ let announced = null;       // id of the finished check whose result already too
 // The outcomes, in the words the workbench and saved results use.
 const LABELS = { match: "Results match", differ: "Results differ", fail: "Could not run this program", unchecked: "Could not check" };
 
-const engineName = e => e === "tier3" ? "Interpreter (Tier-3)" : e === "tier4" ? "Recompiler (Tier-4)" : "Directly on " + COMPUTER;
+const engineName = e => e === "interpreter" ? "Interpreter (reference)" : e === "tier3" ? "Tier-3" : e === "tier4" ? "Tier-4" : "Directly on " + COMPUTER;
 const fmt = n => Number(n).toLocaleString();
 
 // ---------- settings (step 2) ----------
@@ -135,7 +135,23 @@ function renderStaged() {
   describeSettings();
   $("first").hidden = !!staged || checks.length > 0;
   $("go").disabled = !staged || starting;
+  if ($("runOrbits")) $("runOrbits").disabled = starting;
+  if ($("runOrbitsEmpty")) $("runOrbitsEmpty").disabled = starting;
   $("goHelp").textContent = staged ? "" : "Choose a program first.";
+}
+
+async function startOrbits(noData = false) {
+  if (starting) return;
+  $("chooseError").hidden = true;
+  starting = true; renderStaged(); renderResult(); $("result").scrollIntoView({ block: "nearest" });
+  try {
+    const r = await api("/api/presets/real-orbits" + (noData ? "?no_data=1" : ""), { method: "POST" });
+    showCheck(r.id, true);
+  } catch (e) {
+    chooseError(e.message);
+  } finally {
+    starting = false; renderStaged(); renderResult();
+  }
 }
 
 async function startCheck() {
@@ -204,6 +220,16 @@ function outcome(d) {
   }
   switch (v.kind) {
     case "agrees": {
+      if (d.machine_check) {
+        const arm = d.machine_check.arm_hardware || {};
+        const armLine = arm.status === "matches"
+          ? "Live engines agreed and matched recorded real ARM hardware (" + arm.date + ", run " + arm.run_id + ")."
+          : "All live engines agreed.";
+        return { tone: "ok", label: LABELS.match,
+          headline: d.machine_check.headline || "Live engines agreed",
+          why: armLine + " Machine check only — see Science Check below.",
+          next: ["Read both the Machine Check and Science Check boxes below, or test \"Run without data\" to verify empty input shows \"Could not check\"."] };
+      }
       if (hr && hr.status === "matches") return { tone: "ok", label: LABELS.match,
         headline: "The output matches the recorded reference.",
         why: "The program finished and printed exactly the output recorded from a native build of the same program (" + hr.expected_lines + " lines for " + hr.harness + "). It was run on Ounce Core's engines only, not on " + COMPUTER + "." + (d.engines.length < 2 ? "" : " The engines also agreed with each other."), next: ["Nothing more to do."] };
@@ -317,6 +343,81 @@ function busyView(name, loading, d) {
     el("div", { class: "bar", "aria-hidden": "true" }));
 }
 
+function saveReceipt(d) {
+  if (!d.receipt) return;
+  const text = JSON.stringify({ id: d.id, name: d.name, machine_check: d.machine_check, science_check: d.science_check, receipt: d.receipt }, null, 2) + "\n";
+  const link = el("a", { href: URL.createObjectURL(new Blob([text], { type: "application/json" })), download: (d.id || "check") + "-receipt.json" });
+  document.body.append(link); link.click(); link.remove();
+}
+
+function renderBoxes(d) {
+  if (!d.machine_check && !d.science_check) return null;
+  const mc = d.machine_check || {};
+  const sc = d.science_check || {};
+  const arm = mc.arm_hardware || {};
+  const mcTone = mc.status === "matches" || mc.status === "live_agrees" ? "ok" : mc.status === "unchecked" ? "none" : "bad";
+  const armText = arm.recorded
+    ? "ARM hardware (" + (arm.status === "matches" ? "matched" : arm.status || "recorded") + " — recorded " + arm.date + ", run " + arm.run_id + ")"
+    : "ARM hardware: not compared";
+  const machineBox = el("div", { class: "box " + mcTone, id: "machineBox" },
+    el("h3", {}, "Machine Check"),
+    el("div", { class: "box-head" }, mc.headline || "Could not check"),
+    el("p", {}, mc.detail || ""),
+    el("p", { class: "box-note" }, "Live engines: " + ((mc.live_engines || []).join(", ") || "none") + " · " + armText)
+  );
+  const scienceBox = el("div", { class: "box none", id: "scienceBox" },
+    el("h3", {}, "Science Check"),
+    el("div", { class: "box-head" }, sc.headline || "Not compared with a paper."),
+    el("p", {}, sc.note || "No scientific or paper pass mark."),
+    el("p", { class: "box-note" }, "This never shows the science is true in nature.")
+  );
+  return el("div", { class: "boxes" }, machineBox, scienceBox);
+}
+
+function renderOrbits(d) {
+  const orb = d.orbits;
+  if (!orb || !orb.positions || !orb.positions.length) return null;
+  const chips = el("div", { class: "chips" }, (orb.satellites || []).map(s => el("span", { class: "chip" }, s)));
+  const rows = orb.positions.map(p => el("tr", {},
+    el("td", {}, p.satellite),
+    el("td", {}, p.minutes + " min"),
+    el("td", { class: "mono" }, String(p.x_km)),
+    el("td", { class: "mono" }, String(p.y_km)),
+    el("td", { class: "mono" }, String(p.z_km)),
+    el("td", { class: "mono" }, String(p.alt_km)),
+    el("td", { class: "mono" }, String(p.speed_kms))
+  ));
+  return el("div", { class: "orbits-card", id: "orbitsCard" },
+    el("h3", {}, fmt(orb.points) + " positions worked out live (" + fmt(orb.ok) + " ok)"),
+    chips,
+    el("div", { class: "table-wrap" }, el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Satellite"), el("th", {}, "Epoch offset"), el("th", {}, "X (km)"), el("th", {}, "Y (km)"), el("th", {}, "Z (km)"), el("th", {}, "Alt (km)"), el("th", {}, "Speed (km/s)"))),
+      el("tbody", {}, rows)
+    ))
+  );
+}
+
+function renderReceipt(d) {
+  const r = d.receipt;
+  if (!r) return null;
+  const m = r.machine || {};
+  const machineStr = [m.os, m.os_version, m.arch, m.chip].filter(Boolean).join(", ");
+  return el("div", { class: "receipt-card", id: "receiptCard" },
+    el("h3", {}, "Receipt"),
+    el("dl", { class: "facts" },
+      el("dt", {}, "Program"), el("dd", {}, r.program || d.name),
+      el("dt", {}, "Program SHA-256"), el("dd", { class: "mono" }, r.program_sha256 || "none"),
+      el("dt", {}, "Data"), el("dd", {}, r.data || "none"),
+      el("dt", {}, "Data SHA-256"), el("dd", { class: "mono" }, r.data_sha256 || "none (no data)"),
+      el("dt", {}, "Output SHA-256"), el("dd", { class: "mono" }, r.output_sha256 || "none"),
+      el("dt", {}, "Command"), el("dd", { class: "mono" }, r.command || ""),
+      el("dt", {}, "Machine"), el("dd", {}, machineStr || COMPUTER),
+      el("dt", {}, "Date"), el("dd", {}, r.date_utc || "")
+    ),
+    el("div", { class: "actions" }, el("button", { type: "button", onclick: () => saveReceipt(d) }, "Save Receipt…"))
+  );
+}
+
 function renderResult() {
   const sec = $("result"), body = $("resultBody");
   const showBusy = starting && !detail;
@@ -339,7 +440,14 @@ function renderResult() {
   if (o.report) acts.push(el("button", { type: "button", class: o.again ? "" : "primary", onclick: () => report(d, o) }, "Report This Problem"), el("button", { type: "button", onclick: ev => copy(reportText(d, o), ev.target) }, "Copy details"));
   acts.push(el("button", { type: "button", onclick: () => saveReport(d, o) }, "Save Report…"), el("button", { type: "button", onclick: reset }, "Check another program"));
   verdict.append(el("div", { class: "next" }, el("h3", {}, "What to do next"), o.next.map(t => el("p", {}, t)), el("div", { class: "actions" }, acts)));
-  body.append(verdict, el("div", { class: "more" },
+  body.append(verdict);
+  const boxes = renderBoxes(d);
+  if (boxes) body.append(boxes);
+  const orbitsCard = renderOrbits(d);
+  if (orbitsCard) body.append(orbitsCard);
+  const receiptCard = renderReceipt(d);
+  if (receiptCard) body.append(receiptCard);
+  body.append(el("div", { class: "more" },
     el("details", {}, el("summary", {}, "Evidence"), el("div", {}, evidence(d))),
     el("details", {}, el("summary", {}, "Details"), el("div", {}, details(d)))));
   if (announced !== d.id) { announced = d.id; verdict.focus({ preventScroll: false }); }
@@ -394,6 +502,8 @@ function wire() {
   $("another").onclick = () => $("file").click();
   for (const id of ["engines", "budget", "reference"]) $(id).addEventListener("input", () => { describeSettings(); saveSettings(); });
   $("go").onclick = startCheck;
+  if ($("runOrbits")) $("runOrbits").onclick = () => startOrbits(false);
+  if ($("runOrbitsEmpty")) $("runOrbitsEmpty").onclick = () => startOrbits(true);
   $("budget").addEventListener("keydown", e => { if (e.key === "Enter") startCheck(); });
 }
 
@@ -402,6 +512,7 @@ window.OunceWorkbench = {
   choose: () => $("file").click(),
   options, setOptions, queryString,
   pick: id => showCheck(id, true),
+  runRealOrbits: (noData = false) => startOrbits(noData),
   stage, reportRequest,
   reset,
 };

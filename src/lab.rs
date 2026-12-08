@@ -27,7 +27,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_UPLOAD: usize = 64 * 1024 * 1024;
 const MAX_HEADER: usize = 16 * 1024;
-const LOG_CAP: usize = 512 * 1024;
+const STDOUT_TEXT_CAP: usize = 4 * 1024 * 1024;
+const STDERR_CAP: usize = 512 * 1024;
+const PINNED_TLE_SHA256: &str = "dca6f900fd0501eb9fc0d769ce9d848d1320ffcd84af571f7515b831fe97b4cb";
+const PINNED_ARM_OUT_SHA256: &str = "530a725b7f1198bc24f4733e1040dc9e933f5caf2b065c1332d0766d35f9d26b";
+const ARM_RUN_DATE: &str = "2026-12-02";
+const ARM_RUN_ID: &str = "46833157538";
+const SCIENCE_NOTE: &str = "Recorded 2 Dec, outside ounce-core, not in the receipt: another program of the same model (Vallado Python 2.27) differed by at most 0.000049 m or 0.0125 m, depending on constants. No pass mark.";
 const PAGE: &str = include_str!("../assets/lab/index.html");
 const SCRIPT: &str = include_str!("../assets/lab/app.js");
 const REPORT_SCRIPT: &str = include_str!("../assets/lab/report.js");
@@ -194,21 +200,26 @@ fn classify_elf(stderr: &str) -> (&'static str, String) {
     (kind, line.to_string())
 }
 
-fn drain<R: Read>(reader: Option<R>) -> Vec<u8> {
+/// Reads the whole stream to compute an exact SHA-256 and byte count, keeping up to `capture_cap` bytes in memory.
+fn drain_hashed<R: Read>(reader: Option<R>, capture_cap: usize) -> (Vec<u8>, String, u64) {
     let mut out = Vec::new();
+    let mut hasher = Sha256::new();
+    let mut total: u64 = 0;
     if let Some(mut reader) = reader {
         let mut chunk = [0u8; 8192];
         while let Ok(n) = reader.read(&mut chunk) {
             if n == 0 {
                 break;
             }
-            if out.len() < LOG_CAP {
-                let take = n.min(LOG_CAP - out.len());
+            hasher.update(&chunk[..n]);
+            total += n as u64;
+            if out.len() < capture_cap {
+                let take = n.min(capture_cap - out.len());
                 out.extend_from_slice(&chunk[..take]);
             }
         }
     }
-    out
+    (out, hex(&hasher.finalize()), total)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -216,6 +227,17 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn run_engine(exe: &Path, program: &Path, engine: &str, budget: u64, timeout: u64) -> EngineRun {
+    run_engine_with_stdin(exe, program, engine, budget, timeout, None)
+}
+
+fn run_engine_with_stdin(
+    exe: &Path,
+    program: &Path,
+    engine: &str,
+    budget: u64,
+    timeout: u64,
+    stdin_path: Option<&Path>,
+) -> EngineRun {
     let mut run = EngineRun {
         engine: engine.to_string(),
         status: "error",
@@ -235,6 +257,9 @@ fn run_engine(exe: &Path, program: &Path, engine: &str, budget: u64, timeout: u6
         .arg(program)
         .arg(format!("--cpu={engine}"))
         .arg(format!("--max-insns={budget}"));
+    if let Some(stdin) = stdin_path {
+        command.arg(format!("--stdin={}", stdin.display()));
+    }
     command
         .env_remove("OUNCE_CPU")
         .stdin(Stdio::null())
@@ -249,8 +274,8 @@ fn run_engine(exe: &Path, program: &Path, engine: &str, budget: u64, timeout: u6
     };
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let readers = (
-        thread::spawn(move || drain(stdout)),
-        thread::spawn(move || drain(stderr)),
+        thread::spawn(move || drain_hashed(stdout, STDOUT_TEXT_CAP)),
+        thread::spawn(move || drain_hashed(stderr, STDERR_CAP)),
     );
     let deadline = start + Duration::from_secs(timeout + 15);
     loop {
@@ -271,8 +296,10 @@ fn run_engine(exe: &Path, program: &Path, engine: &str, budget: u64, timeout: u6
         }
     }
     run.seconds = start.elapsed().as_secs_f64();
-    let out_text = String::from_utf8_lossy(&readers.0.join().unwrap_or_default()).into_owned();
-    let err_text = String::from_utf8_lossy(&readers.1.join().unwrap_or_default()).into_owned();
+    let (out_bytes, out_sha, out_total) = readers.0.join().unwrap_or_default();
+    let (err_bytes, _, _) = readers.1.join().unwrap_or_default();
+    let out_text = String::from_utf8_lossy(&out_bytes).into_owned();
+    let err_text = String::from_utf8_lossy(&err_bytes).into_owned();
     let mut log = out_text.clone();
     log.push_str(&err_text);
     let (kind, line) = classify_elf(&err_text);
@@ -284,13 +311,9 @@ fn run_engine(exe: &Path, program: &Path, engine: &str, budget: u64, timeout: u6
         .map(|l| l.chars().take(240).collect())
         .collect();
     // What the program writes to stdout is its output, byte for byte.
-    let console = out_text;
-    if !console.is_empty() {
-        run.files.insert(
-            CONSOLE.into(),
-            (hex(&Sha256::digest(console.as_bytes())), console.len() as u64),
-        );
-        run.texts.insert(CONSOLE.into(), console);
+    if out_total > 0 {
+        run.files.insert(CONSOLE.into(), (out_sha, out_total));
+        run.texts.insert(CONSOLE.into(), out_text);
     }
     run
 }
@@ -416,18 +439,29 @@ fn verdict(runs: &[EngineRun]) -> Value {
             None,
         );
     }
-    if tiers.len() == 2 && !same_outcome(tiers[0], tiers[1]) {
-        return verdict(
-            "diverges",
-            "The two engines gave different results",
-            "An emulator bug between engines. Report this with .github/ISSUE_TEMPLATE/emulation_bug.yml, including the program and the first differing line.".into(),
-            first_diff(tiers[0], tiers[1]),
-        );
+    if tiers.len() >= 2 {
+        for other in tiers.iter().skip(1) {
+            if !same_outcome(tiers[0], other) {
+                return verdict(
+                    "diverges",
+                    "The engines gave different results",
+                    "An emulator bug between engines. Report this with .github/ISSUE_TEMPLATE/emulation_bug.yml, including the program and the first differing line.".into(),
+                    first_diff(tiers[0], other),
+                );
+            }
+        }
     }
+    let names = tiers.iter().map(|r| label(&r.engine)).collect::<Vec<_>>().join(", ");
     verdict(
         "agrees",
-        "Both engines agreed",
-        "Tier-3 and Tier-4 ended the same way and printed the same output. Turn on 'Compare with the recorded reference' to check a known test program's output. This is one run, not a proof.".into(),
+        if tiers.len() > 2 {
+            "All engines agreed"
+        } else {
+            "Both engines agreed"
+        },
+        format!(
+            "{names} ended the same way and printed the same output. Turn on 'Compare with the recorded reference' to check a known test program's output. This is one run, not a proof."
+        ),
         None,
     )
 }
@@ -571,6 +605,210 @@ fn host_info() -> Value {
     json!({"os": os, "os_version": version, "arch": std::env::consts::ARCH, "chip": chip})
 }
 
+struct OrbitsAssets {
+    program: Option<PathBuf>,
+    data: Option<PathBuf>,
+    arm_ref: Option<PathBuf>,
+}
+
+fn env_or_fallback(var: &str, candidates: &[PathBuf]) -> Option<PathBuf> {
+    if let Some(v) = std::env::var_os(var) {
+        let p = PathBuf::from(v);
+        return p.is_file().then_some(p);
+    }
+    candidates.iter().find(|p| p.is_file()).cloned()
+}
+
+fn resolve_orbits_assets() -> OrbitsAssets {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut prog_cands = Vec::new();
+    let mut data_cands = Vec::new();
+    let mut arm_cands = Vec::new();
+    if let Some(h) = home {
+        prog_cands.push(h.join("agent-bus/demo/work/sgp4_O2"));
+        data_cands.push(h.join("agent-bus/demo/work/spacetrack-tles.tle"));
+        data_cands.push(h.join("Projects/ounce-artifacts/spacetrack-sgp4/2026-12-02/spacetrack-tles.tle"));
+        arm_cands.push(h.join("Projects/ounce-artifacts/spacetrack-sgp4/2026-12-02/guest_output.txt"));
+    }
+    OrbitsAssets {
+        program: env_or_fallback("OUNCE_ORBITS_PROGRAM", &prog_cands),
+        data: env_or_fallback("OUNCE_ORBITS_DATA", &data_cands),
+        arm_ref: env_or_fallback("OUNCE_ORBITS_ARM_REF", &arm_cands),
+    }
+}
+
+fn sha256_file(path: &Path) -> std::io::Result<(String, u64)> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut total: u64 = 0;
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total += n as u64;
+    }
+    Ok((hex(&hasher.finalize()), total))
+}
+
+fn orbits_assets_ready() -> bool {
+    let assets = resolve_orbits_assets();
+    let Some(prog) = assets.program else {
+        return false;
+    };
+    let Some(data) = assets.data else {
+        return false;
+    };
+    let Ok(prog_bytes) = std::fs::read(&prog) else {
+        return false;
+    };
+    if detect(&prog_bytes).is_err() {
+        return false;
+    }
+    matches!(sha256_file(&data), Ok((sha, _)) if sha == PINNED_TLE_SHA256)
+}
+
+fn satellite_label(norad_id: &str) -> String {
+    match norad_id {
+        "20580" => "Hubble (20580)".into(),
+        "25544" => "ISS (25544)".into(),
+        "27424" => "Aqua (27424)".into(),
+        "33591" => "NOAA-19 (33591)".into(),
+        "39084" => "Landsat 8 (39084)".into(),
+        "41866" => "GOES-16 (41866)".into(),
+        other => format!("NORAD {other}"),
+    }
+}
+
+fn parse_tle_satellites(tle_text: &str) -> (Vec<String>, Vec<usize>) {
+    let mut sats = Vec::new();
+    let mut record_to_sat = Vec::new();
+    let lines: Vec<&str> = tle_text
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| l.len() > 60 && (l.starts_with('1') || l.starts_with('2')))
+        .collect();
+    for pair in lines.chunks_exact(2) {
+        if pair[0].starts_with('1') && pair[1].starts_with('2') {
+            let norad = pair[0].get(2..7).unwrap_or("").trim();
+            let lbl = if norad.is_empty() {
+                "Unknown".into()
+            } else {
+                satellite_label(norad)
+            };
+            let sat_idx = if let Some(pos) = sats.iter().position(|s| s == &lbl) {
+                pos
+            } else {
+                sats.push(lbl);
+                sats.len() - 1
+            };
+            record_to_sat.push(sat_idx);
+        }
+    }
+    (sats, record_to_sat)
+}
+
+fn decode_hex_f64(word: &str) -> Option<f64> {
+    if word.len() != 16 {
+        return None;
+    }
+    u64::from_str_radix(word, 16).ok().map(f64::from_bits)
+}
+
+fn round_to(v: f64, places: i32) -> f64 {
+    let scale = 10f64.powi(places);
+    (v * scale).round() / scale
+}
+
+fn parse_orbits_output(stdout: &str, satellites: &[String], record_to_sat: &[usize]) -> Value {
+    let mut points: u64 = 0;
+    let mut ok: u64 = 0;
+    let mut seen_sat = vec![false; satellites.len()];
+    let mut positions = Vec::new();
+    for line in stdout.lines() {
+        if let Some(rest) = line.strip_prefix("points=") {
+            for part in rest.split_whitespace() {
+                if let Some(v) = part.strip_prefix("points=") {
+                    points = v.parse().unwrap_or(points);
+                } else if let Some(v) = part.strip_prefix("ok=") {
+                    ok = v.parse().unwrap_or(ok);
+                }
+            }
+            if let Some((p_str, ok_str)) = rest.split_once(" ok=") {
+                points = p_str.trim().parse().unwrap_or(points);
+                ok = ok_str.trim().parse().unwrap_or(ok);
+            }
+            continue;
+        }
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() != 8 {
+            continue;
+        }
+        let Ok(rec_idx) = cols[0].parse::<usize>() else {
+            continue;
+        };
+        let Some(&sat_idx) = record_to_sat.get(rec_idx) else {
+            continue;
+        };
+        let Ok(minutes) = cols[1].parse::<i64>() else {
+            continue;
+        };
+        if sat_idx < satellites.len()
+            && !seen_sat[sat_idx]
+            && let (Some(x), Some(y), Some(z), Some(vx), Some(vy), Some(vz)) = (
+                decode_hex_f64(cols[2]),
+                decode_hex_f64(cols[3]),
+                decode_hex_f64(cols[4]),
+                decode_hex_f64(cols[5]),
+                decode_hex_f64(cols[6]),
+                decode_hex_f64(cols[7]),
+            )
+        {
+            seen_sat[sat_idx] = true;
+            let r = (x * x + y * y + z * z).sqrt();
+            let alt = r - 6371.0;
+            let speed = (vx * vx + vy * vy + vz * vz).sqrt();
+            positions.push(json!({
+                "satellite": satellites[sat_idx],
+                "minutes": minutes,
+                "x_km": round_to(x, 3),
+                "y_km": round_to(y, 3),
+                "z_km": round_to(z, 3),
+                "alt_km": round_to(alt, 1),
+                "speed_kms": round_to(speed, 3),
+            }));
+        }
+    }
+    json!({
+        "points": points,
+        "ok": ok,
+        "satellites": satellites,
+        "positions": positions,
+    })
+}
+
+/// Pure-Rust UTC date formatter from Unix seconds (Howard Hinnant's civil-from-days).
+fn utc_timestamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let sod = secs % 86_400;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    let h = sod / 3600;
+    let min = (sod % 3600) / 60;
+    let s = sod % 60;
+    format!("{year:04}-{m:02}-{d:02} {h:02}:{min:02}:{s:02} UTC")
+}
+
 struct Lab {
     exe: PathBuf,
     dir: PathBuf,
@@ -660,6 +898,396 @@ impl Lab {
             let mut checks = lab.checks.lock().unwrap();
             if let Some((_, value)) = checks.iter_mut().find(|(i, _)| *i == check_id) {
                 for key in ["engines", "verdict", "host_reference", "native_note", "status"] {
+                    value[key] = result[key].clone();
+                }
+            }
+        });
+        Ok(id)
+    }
+
+    fn push_unchecked_preset(
+        self: &Arc<Self>,
+        name: &str,
+        sha: String,
+        bytes_len: usize,
+        budget: u64,
+        why: &str,
+        cmd: &str,
+    ) -> Result<String, (u16, String)> {
+        let started = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let id = {
+            let mut n = self.counter.lock().unwrap();
+            *n += 1;
+            format!("{:04}-{}", *n, &sha[..10.min(sha.len())])
+        };
+        let work = self.dir.join(&id);
+        std::fs::create_dir_all(&work).map_err(|e| (500, format!("could not create {}: {e}", work.display())))?;
+        let verdict = json!({
+            "kind": "unchecked",
+            "headline": "Could not check",
+            "detail": why,
+            "diff": Value::Null,
+            "reference": false,
+        });
+        let result = json!({
+            "schema_version": "ounce-core/workbench-check-v1",
+            "preset": "real-orbits",
+            "id": id,
+            "name": name,
+            "sha256": sha,
+            "bytes": bytes_len,
+            "native": false,
+            "native_note": Value::Null,
+            "format": "elf",
+            "budget": budget,
+            "started": started,
+            "engines": [],
+            "verdict": verdict,
+            "host_reference": Value::Null,
+            "machine_check": {
+                "status": "unchecked",
+                "headline": "Could not check",
+                "detail": why,
+                "live_engines": [],
+                "live_agreed": false,
+                "arm_hardware": {
+                    "recorded": true,
+                    "date": ARM_RUN_DATE,
+                    "run_id": ARM_RUN_ID,
+                    "expected_sha256": PINNED_ARM_OUT_SHA256,
+                    "status": "not-compared",
+                }
+            },
+            "science_check": {
+                "status": "not_compared",
+                "headline": "Not compared with a paper.",
+                "note": SCIENCE_NOTE,
+            },
+            "orbits": {
+                "points": 0,
+                "ok": 0,
+                "satellites": [],
+                "positions": [],
+            },
+            "receipt": {
+                "program": name,
+                "program_sha256": sha,
+                "data": "none",
+                "data_sha256": Value::Null,
+                "output_sha256": Value::Null,
+                "command": cmd,
+                "machine": host_info(),
+                "date_utc": utc_timestamp(started),
+            },
+            "status": "done",
+        });
+        let _ = std::fs::write(
+            work.join("result.json"),
+            serde_json::to_vec_pretty(&result).unwrap_or_default(),
+        );
+        self.checks.lock().unwrap().push((id.clone(), result));
+        Ok(id)
+    }
+
+    fn start_real_orbits(self: &Arc<Self>, no_data: bool) -> Result<String, (u16, String)> {
+        let assets = resolve_orbits_assets();
+        let budget = self.budget.max(2_000_000_000);
+        let started = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let check_name = if no_data {
+            "Real satellite orbits (no data)"
+        } else {
+            "Real satellite orbits (Space-Track)"
+        };
+        let cmd_desc = if no_data {
+            "ounce-core run-elf sgp4_O2 --cpu=interpreter|tier3|tier4"
+        } else {
+            "ounce-core run-elf sgp4_O2 --cpu=interpreter|tier3|tier4 --stdin=spacetrack-tles.tle"
+        };
+
+        let Some(prog_path) = assets.program else {
+            return self.push_unchecked_preset(
+                check_name,
+                "0".repeat(64),
+                0,
+                budget,
+                "Could not check: the stored satellite orbit program (sgp4_O2) was not found on this computer.",
+                cmd_desc,
+            );
+        };
+        let Ok(prog_bytes) = std::fs::read(&prog_path) else {
+            return self.push_unchecked_preset(
+                check_name,
+                "0".repeat(64),
+                0,
+                budget,
+                "Could not check: failed to read the stored satellite orbit program.",
+                cmd_desc,
+            );
+        };
+        let prog_sha = hex(&Sha256::digest(&prog_bytes));
+        let prog_len = prog_bytes.len();
+        if let Err(reason) = detect(&prog_bytes) {
+            return self.push_unchecked_preset(
+                check_name,
+                prog_sha,
+                prog_len,
+                budget,
+                &format!("Could not check: {reason}"),
+                cmd_desc,
+            );
+        }
+
+        let (data_path_opt, data_sha_opt, satellites, record_to_sat) = if no_data {
+            (None, None, Vec::new(), Vec::new())
+        } else {
+            let Some(data_path) = assets.data else {
+                return self.push_unchecked_preset(
+                    check_name,
+                    prog_sha,
+                    prog_len,
+                    budget,
+                    "Could not check: stored Space-Track orbit records (spacetrack-tles.tle) were not found on this computer.",
+                    cmd_desc,
+                );
+            };
+            let Ok(tle_bytes) = std::fs::read(&data_path) else {
+                return self.push_unchecked_preset(
+                    check_name,
+                    prog_sha,
+                    prog_len,
+                    budget,
+                    "Could not check: failed to read stored Space-Track orbit records.",
+                    cmd_desc,
+                );
+            };
+            let data_sha = hex(&Sha256::digest(&tle_bytes));
+            if data_sha != PINNED_TLE_SHA256 {
+                return self.push_unchecked_preset(
+                    check_name,
+                    prog_sha,
+                    prog_len,
+                    budget,
+                    "Could not check: the local TLE file does not match the pinned 407-record Space-Track dataset.",
+                    cmd_desc,
+                );
+            }
+            let tle_text = String::from_utf8_lossy(&tle_bytes);
+            let (sats, rec_map) = parse_tle_satellites(&tle_text);
+            (Some(data_path), Some(data_sha), sats, rec_map)
+        };
+        let records = record_to_sat.len();
+
+        let id = {
+            let mut n = self.counter.lock().unwrap();
+            *n += 1;
+            format!("{:04}-{}", *n, &prog_sha[..10])
+        };
+        let work = self.dir.join(&id);
+        std::fs::create_dir_all(&work).map_err(|e| (500, format!("could not create {}: {e}", work.display())))?;
+        let program_copy = work.join("program.elf");
+        std::fs::write(&program_copy, &prog_bytes).map_err(|e| (500, format!("could not save the program: {e}")))?;
+
+        self.checks.lock().unwrap().push((
+            id.clone(),
+            json!({
+                "schema_version": "ounce-core/workbench-check-v1",
+                "preset": "real-orbits",
+                "id": id,
+                "name": check_name,
+                "sha256": prog_sha,
+                "bytes": prog_len,
+                "native": false,
+                "budget": budget,
+                "format": "elf",
+                "status": "running",
+                "started": started,
+                "engines": [],
+                "verdict": Value::Null,
+            }),
+        ));
+
+        let lab = Arc::clone(self);
+        let check_id = id.clone();
+        let arm_ref = assets.arm_ref;
+        thread::spawn(move || {
+            let engine_names = ["interpreter", "tier3", "tier4"];
+            let exe_ref = &lab.exe;
+            let prog_ref = &program_copy;
+            let timeout = lab.timeout;
+            let stdin_ref = data_path_opt.as_deref();
+            let runs: Vec<EngineRun> = thread::scope(|scope| {
+                let handles: Vec<_> = engine_names
+                    .iter()
+                    .map(|n| {
+                        scope.spawn(move || run_engine_with_stdin(exe_ref, prog_ref, n, budget, timeout, stdin_ref))
+                    })
+                    .collect();
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            });
+
+            let mut verdict = check_verdict(&runs, &Value::Null);
+            let stdout_text = runs
+                .iter()
+                .find(|r| r.finished())
+                .and_then(|r| r.texts.get(CONSOLE))
+                .map(String::as_str)
+                .unwrap_or("");
+            let orbits = parse_orbits_output(stdout_text, &satellites, &record_to_sat);
+            let pts = orbits["points"].as_u64().unwrap_or(0);
+            if pts == 0 && verdict["kind"] == "agrees" {
+                verdict = json!({
+                    "kind": "unchecked",
+                    "headline": "Could not check",
+                    "detail": "The orbit program computed 0 points because no orbit records were supplied.",
+                    "diff": Value::Null,
+                    "reference": false,
+                });
+            }
+
+            let live_out_sha = runs
+                .iter()
+                .find(|r| r.finished())
+                .and_then(|r| r.files.get(CONSOLE))
+                .map(|(s, _)| s.clone());
+            let live_agreed = verdict["kind"] == "agrees" && pts > 0;
+
+            let arm_status = if no_data || pts == 0 {
+                "not-compared"
+            } else if let (Some(arm_path), Some(out_sha)) = (arm_ref.as_deref(), live_out_sha.as_deref()) {
+                match sha256_file(arm_path) {
+                    Ok((ref_sha, _)) if ref_sha == PINNED_ARM_OUT_SHA256 && ref_sha == out_sha => "matches",
+                    Ok(_) => "differs",
+                    Err(_) => "unavailable",
+                }
+            } else {
+                "unavailable"
+            };
+
+            let machine_status = if no_data || pts == 0 {
+                "unchecked"
+            } else if !live_agreed {
+                if verdict["kind"] == "diverges" || arm_status == "differs" {
+                    "differs"
+                } else {
+                    "fails"
+                }
+            } else if arm_status == "matches" {
+                "matches"
+            } else {
+                "live_agrees"
+            };
+
+            let machine_detail = if no_data || pts == 0 {
+                "0 positions worked out because no satellite data was provided. Refused to mark as a pass.".to_string()
+            } else if machine_status == "matches" {
+                format!(
+                    "Live run across interpreter, Tier-3, and Tier-4 agreed on all {pts} positions ({records} Space-Track orbit records, {} satellites) and matched the recorded real ARM hardware output from {ARM_RUN_DATE} (run {ARM_RUN_ID}).",
+                    satellites.len()
+                )
+            } else if machine_status == "live_agrees" {
+                format!(
+                    "Live run across interpreter, Tier-3, and Tier-4 agreed on all {pts} positions ({records} Space-Track orbit records). Recorded 2 Dec ARM hardware output file was not present on disk to compare."
+                )
+            } else {
+                verdict["detail"]
+                    .as_str()
+                    .unwrap_or("Machine check did not pass.")
+                    .to_string()
+            };
+
+            let machine_check = json!({
+                "status": machine_status,
+                "headline": if machine_status == "unchecked" {
+                    "Could not check"
+                } else if machine_status == "matches" {
+                    "Live engines agreed and matched recorded ARM hardware"
+                } else if machine_status == "live_agrees" {
+                    "Live engines agreed"
+                } else {
+                    "Machine check failed or differed"
+                },
+                "detail": machine_detail,
+                "live_engines": engine_names,
+                "live_agreed": live_agreed,
+                "arm_hardware": {
+                    "recorded": true,
+                    "date": ARM_RUN_DATE,
+                    "run_id": ARM_RUN_ID,
+                    "expected_sha256": PINNED_ARM_OUT_SHA256,
+                    "status": arm_status,
+                },
+            });
+
+            let science_check = json!({
+                "status": "not_compared",
+                "headline": "Not compared with a paper.",
+                "note": SCIENCE_NOTE,
+            });
+
+            let data_label = if no_data {
+                "none (no-data honesty test)".to_string()
+            } else {
+                format!(
+                    "spacetrack-tles.tle ({} satellites, {records} orbit records, USSPACECOM via Space-Track.org)",
+                    satellites.len()
+                )
+            };
+
+            let receipt = json!({
+                "program": "sgp4_O2",
+                "program_sha256": prog_sha,
+                "data": data_label,
+                "data_sha256": data_sha_opt,
+                "output_sha256": live_out_sha,
+                "command": cmd_desc,
+                "machine": host_info(),
+                "date_utc": utc_timestamp(started),
+            });
+
+            let result = json!({
+                "schema_version": "ounce-core/workbench-check-v1",
+                "preset": "real-orbits",
+                "id": check_id,
+                "name": check_name,
+                "sha256": prog_sha,
+                "bytes": prog_len,
+                "native": false,
+                "native_note": Value::Null,
+                "format": "elf",
+                "budget": budget,
+                "started": started,
+                "engines": runs.iter().map(EngineRun::to_json).collect::<Vec<_>>(),
+                "verdict": verdict,
+                "host_reference": Value::Null,
+                "machine_check": machine_check,
+                "science_check": science_check,
+                "orbits": orbits,
+                "receipt": receipt,
+                "status": "done",
+            });
+            let _ = std::fs::write(
+                work.join("result.json"),
+                serde_json::to_vec_pretty(&result).unwrap_or_default(),
+            );
+            let mut checks = lab.checks.lock().unwrap();
+            if let Some((_, value)) = checks.iter_mut().find(|(i, _)| *i == check_id) {
+                for key in [
+                    "engines",
+                    "verdict",
+                    "host_reference",
+                    "native_note",
+                    "machine_check",
+                    "science_check",
+                    "orbits",
+                    "receipt",
+                    "status",
+                ] {
                     value[key] = result[key].clone();
                 }
             }
@@ -891,6 +1519,13 @@ fn route(lab: &Arc<Lab>, req: &Req) -> (u16, &'static str, Vec<u8>) {
                 Err((status, message)) => error(status, &message),
             }
         }
+        ("POST", "/api/presets/real-orbits") => {
+            let no_data = req.query.get("no_data").is_some_and(|v| v == "1");
+            match lab.start_real_orbits(no_data) {
+                Ok(id) => json_body(202, json!({"id": id})),
+                Err((status, message)) => error(status, &message),
+            }
+        }
         ("GET", "/api/config") => json_body(
             200,
             json!({
@@ -899,6 +1534,7 @@ fn route(lab: &Arc<Lab>, req: &Req) -> (u16, &'static str, Vec<u8>) {
                 "timeout_seconds": lab.timeout,
                 "engines": ["tier3", "tier4"],
                 "reference_data": lab.verify_dir.is_some(),
+                "orbits_ready": orbits_assets_ready(),
                 "version": env!("CARGO_PKG_VERSION"),
                 "commit": option_env!("OUNCE_GIT_COMMIT").unwrap_or(""),
                 "host": host_info(),
@@ -1442,6 +2078,85 @@ mod tests {
         );
         assert_eq!(get("/api/checks/nope/program").0, 404);
         assert_eq!(get("/api/checks/../secret.txt/program").0, 404);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn drain_hashed_computes_full_sha256_past_text_cap() {
+        let data = vec![b'x'; 700_000];
+        let expected_sha = hex(&Sha256::digest(&data));
+        let (captured, actual_sha, total) = drain_hashed(Some(std::io::Cursor::new(&data)), 1024);
+        assert_eq!(captured.len(), 1024);
+        assert_eq!(total, 700_000);
+        assert_eq!(actual_sha, expected_sha);
+    }
+
+    #[test]
+    fn orbits_output_and_tle_parser_decode_positions_and_names() {
+        let line1a = "1 25544U 98067A   26335.50000000  .00010000  00000-0  18000-3 0  9991";
+        let line2a = "2 25544  51.6400 100.0000 0005000  90.0000 270.0000 15.50000000000010";
+        let line1b = "1 41866U 16071A   26335.50000000 -.00000100  00000-0  00000-0 0  9991";
+        let line2b = "2 41866   0.0500  75.0000 0001000  10.0000  20.0000  1.00270000000010";
+        let (sats, rec_map) =
+            parse_tle_satellites(&format!("{line1a}\n{line2a}\n{line1a}\n{line2a}\n{line1b}\n{line2b}\n"));
+        assert_eq!(rec_map, vec![0, 0, 1]);
+        assert_eq!(sats, vec!["ISS (25544)", "GOES-16 (41866)"]);
+
+        let x = 6771.0_f64.to_bits();
+        let y = 0.0_f64.to_bits();
+        let z = 0.0_f64.to_bits();
+        let vx = 0.0_f64.to_bits();
+        let vy = 7.66_f64.to_bits();
+        let vz = 0.0_f64.to_bits();
+        let gx = 42164.0_f64.to_bits();
+        let gvy = 3.075_f64.to_bits();
+        let sample = format!(
+            "0 0 {x:016x} {y:016x} {z:016x} {vx:016x} {vy:016x} {vz:016x}\n\
+             2 0 {gx:016x} {y:016x} {z:016x} {vx:016x} {gvy:016x} {vz:016x}\n\
+             points=2 ok=2\n"
+        );
+        let parsed = parse_orbits_output(&sample, &sats, &rec_map);
+        assert_eq!(parsed["points"], 2);
+        assert_eq!(parsed["ok"], 2);
+        assert_eq!(parsed["positions"][0]["satellite"], "ISS (25544)");
+        assert_eq!(parsed["positions"][0]["alt_km"], 400.0);
+        assert_eq!(parsed["positions"][1]["satellite"], "GOES-16 (41866)");
+        assert_eq!(parsed["positions"][1]["alt_km"], 35793.0);
+    }
+
+    #[test]
+    fn real_orbits_missing_assets_is_unchecked_never_green() {
+        let dir = std::env::temp_dir().join(format!("ounce-lab-orbits-miss-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lab = Arc::new(Lab {
+            exe: PathBuf::from("x"),
+            dir: dir.clone(),
+            token: "tok".into(),
+            port: 1,
+            budget: 1,
+            timeout: 1,
+            verify_dir: None,
+            checks: Mutex::new(vec![]),
+            counter: Mutex::new(0),
+        });
+        let id = lab
+            .push_unchecked_preset(
+                "Real satellite orbits (Space-Track)",
+                "0".repeat(64),
+                0,
+                2_000_000_000,
+                "Could not check: missing stored data.",
+                "ounce-core run-elf sgp4_O2",
+            )
+            .unwrap();
+        let checks = lab.checks.lock().unwrap();
+        let (_, check) = checks.iter().find(|(i, _)| i == &id).unwrap();
+        assert_eq!(check["verdict"]["kind"], "unchecked");
+        assert_eq!(check["verdict"]["headline"], "Could not check");
+        assert_eq!(check["machine_check"]["status"], "unchecked");
+        assert_eq!(check["science_check"]["headline"], "Not compared with a paper.");
+        assert_eq!(utc_timestamp(1_700_000_000), "2023-11-14 22:13:20 UTC");
+        drop(checks);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
