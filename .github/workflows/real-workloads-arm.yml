@@ -1,0 +1,76 @@
+name: Real workloads (ubuntu-24.04-arm)
+
+# Differential check on GitHub's native AArch64 Linux runner: runs real Ubuntu 24.04
+# workloads (GNU coreutils, gzip/xz, C++ -O2, SQLite 100k rows + EXCLUSIVE WAL,
+# Python 3 stdlib + NumPy matmul/solve/FFT, and OpenBLAS cblas_dgemm) natively AND
+# under `ounce-core run-elf --root=/ --cpu=tier4`, failing on any exit or stdout diff.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'scripts/verify/real_workloads_arm.sh'
+      - '.github/workflows/real-workloads-arm.yml'
+  workflow_dispatch:
+  schedule:
+    - cron: '30 4 * * 1'
+
+concurrency:
+  group: real-workloads-arm-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  real-workloads:
+    name: Real workloads differential (ubuntu-24.04-arm)
+    if: github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: real-workloads-arm
+
+      - name: Cache compiled C++ and OpenBLAS driver ELFs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: target/real-workloads-arm-work/bin
+          key: ${{ runner.os }}-${{ runner.arch }}-real-workloads-${{ hashFiles('scripts/verify/real_workloads_arm.sh') }}
+
+      - name: Install workload packages (Ubuntu 24.04 arm64)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            g++ sqlite3 python3-numpy libopenblas-dev xz-utils shellcheck
+
+      - name: Lint runner script
+        run: shellcheck scripts/verify/real_workloads_arm.sh
+
+      - name: Build ounce-core (Tier-4)
+        run: cargo build --release --locked --features native-jit
+
+      - name: Run native vs ounce-core differential suite
+        run: |
+          bash scripts/verify/real_workloads_arm.sh \
+            --ounce-core target/release/ounce-core \
+            --work-dir target/real-workloads-arm-work \
+            --cpu tier4 \
+            --summary "$GITHUB_STEP_SUMMARY"

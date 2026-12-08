@@ -1,0 +1,36 @@
+[package]
+name = "ounce-core-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Standalone workspace so fuzzing stays isolated from the root workspace and Cargo.lock.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ounce-core = { path = "..", default-features = false, features = ["decode-oracle"] }
+
+[[bin]]
+name = "decode_a64"
+path = "fuzz_targets/decode_a64.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exec_a64_sequence"
+path = "fuzz_targets/exec_a64_sequence.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "elf_loader"
+path = "fuzz_targets/elf_loader.rs"
+test = false
+doc = false
+bench = false

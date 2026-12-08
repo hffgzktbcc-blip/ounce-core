@@ -1,6 +1,8 @@
 use super::runner::{Options, Report, Stop, describe_regs, run};
 use super::syscalls::Output;
+use super::{elf, layout::Layout};
 use crate::cpu::CpuTier;
+use crate::mmu::memory::{Memory, Permission};
 
 const HELLO: &[u8] = include_bytes!("../../tests/linux-elf/bin/hello.elf");
 const EXITCODE: &[u8] = include_bytes!("../../tests/linux-elf/bin/exitcode.elf");
@@ -3598,6 +3600,50 @@ fn host_root_fstat_matches_newfstatat_dev_ino_and_nlink() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn host_root_stat_reports_the_host_permission_bits() {
+    use super::syscalls::{Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("ounce-root-mode-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("tool"), b"x").unwrap();
+    for (name, mode) in [("tool", 0o751), ("sub", 0o710)] {
+        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    for (path, want) in [(b"/tool\0".as_slice(), 0o100751u32), (b"/sub\0".as_slice(), 0o40710)] {
+        mem.write_bytes(0x1000, path).unwrap();
+        assert_eq!(
+            proc.dispatch(79, [at_fdcwd, 0x1000, 0x2000, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(0)
+        );
+        let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0, 0, 0, 0], &mut mem, &mut out) else {
+            panic!("openat failed");
+        };
+        assert_eq!(
+            proc.dispatch(80, [fd as u64, 0x2100, 0, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(0)
+        );
+        for statbuf in [0x2000u64, 0x2100] {
+            let mut mode = [0u8; 4];
+            mem.read_bytes(statbuf + 16, &mut mode).unwrap();
+            assert_eq!(u32::from_le_bytes(mode), want, "st_mode of {path:?}");
+        }
+        let _ = proc.dispatch(57, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn copy_file_range_copies_between_files_and_validates_args() {
     use super::syscalls::{EINVAL, Outcome, Process};
@@ -5553,6 +5599,82 @@ fn membarrier_follows_the_registration_rules() {
             call(cmd, flags),
             Outcome::Return(-EINVAL),
             "command {cmd} flags {flags}"
+        );
+    }
+}
+
+/// A real zig-built musl program with one mutated byte (`str x8, [x19, #0x98]` became
+/// `str x8, [x3, #0xf8]`), which stores into its own R+X segment. Linux on an Apple M3 kills it with
+/// SIGSEGV; mapping text writable let the store land and the run died later with SIGILL. An unhandled
+/// `SIGSEGV` is `memory_fault`, status 71, in the v1 contract.
+/// The fixture is that file with `strip --strip-debug -R .comment` (it embedded local build paths);
+/// program headers, entry point and `PT_LOAD` bytes are unchanged.
+#[test]
+fn store_into_the_text_segment_is_a_memory_fault() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/text-store-segv.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["primes", "1000"], tier);
+        assert!(matches!(r.stop, Stop::Failed { status: 71, .. }), "{tier:?}: {r:?}");
+        assert_eq!(r.detail.stop_kind, "memory_fault", "{tier:?}: {r:?}");
+        assert_eq!(r.detail.pc, Some(0x101_251c), "{tier:?}: the store itself");
+        assert_eq!(
+            r.detail.fault_addr,
+            Some(0x101_2338),
+            "{tier:?}: the word it would overwrite"
+        );
+        assert!(out.is_empty(), "{tier:?}: {out}");
+    }
+}
+
+/// Each `PT_LOAD` page gets its segment's `p_flags`, as the Linux loader maps it.
+#[test]
+fn loaded_segments_keep_their_permissions() {
+    let layout = Layout::emulated();
+    let mut mmu = Memory::new();
+    elf::load(
+        include_bytes!("../../tests/linux-elf/bin/text-store-segv.elf"),
+        &mut mmu,
+        &layout,
+    )
+    .unwrap();
+    assert_eq!(
+        mmu.regions(),
+        vec![
+            (0x100_0000, 0x100_3000, Permission::READ_ONLY),
+            (0x101_2000, 0x101_8000, Permission::READ_EXECUTE),
+            (0x102_7000, 0x102_8000, Permission::READ_WRITE),
+            (0x103_7000, 0x104_0000, Permission::READ_WRITE),
+        ]
+    );
+}
+
+/// Two `PT_LOAD` headers sharing a page: the later one sets its permissions, as with Linux's
+/// per-segment `MAP_FIXED` mappings (checked in both orders on arm64 Linux).
+#[test]
+fn a_shared_page_takes_the_later_headers_permissions() {
+    let layout = Layout::emulated();
+    for (first, second, want) in [(6u32, 4u32, Permission::READ_ONLY), (4, 6, Permission::READ_WRITE)] {
+        // `tiny_elf` with its program header table moved to the end, where there is room for three.
+        let mut e = tiny_elf(&[0xd503_201f]);
+        let code_header = e[64..120].to_vec();
+        let phoff = e.len() as u64;
+        e[32..40].copy_from_slice(&phoff.to_le_bytes());
+        e[56..58].copy_from_slice(&3u16.to_le_bytes());
+        e.extend_from_slice(&code_header);
+        for (flags, vaddr) in [(first, 0x41_0000u64), (second, 0x41_0800)] {
+            e.extend_from_slice(&1u32.to_le_bytes());
+            e.extend_from_slice(&flags.to_le_bytes());
+            // p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align
+            for v in [0, vaddr, vaddr, 0, 0x100, 0x1000] {
+                e.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let mut mmu = Memory::new();
+        elf::load(&e, &mut mmu, &layout).unwrap();
+        assert_eq!(
+            mmu.regions().last(),
+            Some(&(0x41_0000, 0x41_1000, want)),
+            "flags {first} then {second}"
         );
     }
 }
