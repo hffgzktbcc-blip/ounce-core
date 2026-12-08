@@ -2,9 +2,7 @@
 
 # Ounce-Core checks how ARM64 programs behave
 
-This safe-Rust ARM64 Linux user-mode emulator and differential verifier runs static, PIE, and dynamic (`musl` and Ubuntu `glibc`) ELFs on three emulated engines — Interpreter, Tier-3, and Tier-4 — plus an optional `--cpu=native` host mode. It compares results against a named hardware reference and automatically bisects differences with `diverge --root-cause`.
-
-<sub>Safety scope: the `src/` runtime forbids `unsafe`. Two optional crates allow `unsafe` in isolated modules only: `crates/ounce-recompiler` (Tier-4, `native-jit` feature) in `exec`, for W^X executable memory and calls into generated code; and `crates/ounce-nce` (`nce` feature, `run-elf --cpu=native`) in `arena` and `exec`. See [DETAILS](docs/DETAILS.md).</sub>
+This safe-Rust ARM64 Linux user-mode emulator and differential verifier runs static, PIE, and dynamic (`musl` and Ubuntu `glibc`) ELFs on three emulated engines — Interpreter, Tier-3, and Tier-4 — plus an optional `--cpu=native` host mode. It compares results against a named hardware reference and automatically bisects differences with `diverge --root-cause`. <sub>Safety scope: the `src/` runtime forbids `unsafe`. Two optional crates allow `unsafe` in isolated modules only: `crates/ounce-recompiler` (Tier-4, `native-jit` feature) in `exec`, for W^X executable memory and calls into generated code; and `crates/ounce-nce` (`nce` feature, `run-elf --cpu=native`) in `arena` and `exec`. See [DETAILS](docs/DETAILS.md).</sub>
 
 [![CI](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml)
 [![Differential](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml)
