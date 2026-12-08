@@ -134,6 +134,11 @@ impl Threads {
         self.list[self.current].tid
     }
 
+    /// Whether only one guest thread exists.
+    pub fn is_single(&self) -> bool {
+        self.list.len() == 1
+    }
+
     /// Whether `tid` names a live thread of this process (for `tkill`/`tgkill`).
     pub fn is_live(&self, tid: u64) -> bool {
         self.list.iter().any(|t| u64::from(t.tid) == tid)

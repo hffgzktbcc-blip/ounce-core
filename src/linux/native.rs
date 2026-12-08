@@ -10,8 +10,8 @@
 //!   (`threads_match_the_interpreter`, the `threads.elf` fixture).
 //! - `SIG_IGN` and a default action that terminates work: `tgkill(SIGABRT)` exits 134
 //!   (`sigabrt_without_a_handler_exits_134_like_the_interpreter`, `an_ignored_signal_is_dropped_like_the_interpreter`).
-//! - A guest signal handler is not supported: a raised signal that has one ends the run with
-//!   [`NativeError::Unimplemented`] (`a_raised_signal_with_a_guest_handler_is_unimplemented`).
+//! - A raised signal (`tkill`/`tgkill`) reaches its guest handler while there is one thread, but a `BRK` does not
+//!   raise `SIGTRAP` here (`raised_signals_reach_guest_handlers_natively_but_brk_does_not`).
 //! - Synchronous `SIGILL`, `SIGBUS`, and guarded `SIGSEGV` faults reach registered guest handlers
 //!   (`sigill_and_sigbus_handlers_match_the_interpreter`, `sigsegv_with_a_guest_handler_matches_the_interpreter`).
 //!   `SIGSEGV` faults inside engine patch/context areas or the stack guard gap stay [`NativeError::Fault`].
@@ -756,8 +756,9 @@ mod tests {
 
         const THREADS: &[u8] = include_bytes!("../../tests/linux-elf/bin/threads.elf");
         const FAULT_SIGNALS: &[u8] = include_bytes!("../../tests/linux-elf/bin/fault_signals.elf");
+        const RAISED_SIGNALS: &[u8] = include_bytes!("../../tests/linux-elf/bin/raised_signals.elf");
 
-        // The three programs below were assembled with `llvm-mc -triple=aarch64`.
+        // The two programs below were assembled with `llvm-mc -triple=aarch64`.
         /// `tgkill(1, 1, SIGABRT)`, then `exit_group(2)` if it returns.
         #[rustfmt::skip]
         const SIGABRT_CODE: [u32; 8] = [
@@ -769,14 +770,6 @@ mod tests {
             0xd100_83ff, 0xd280_0022, 0xa900_7fe2, 0xa901_7fff, 0xd280_0140, 0x9100_03e1, 0xd280_0002, 0xd280_0103,
             0xd280_10c8, 0xd400_0001, 0xd280_1068, 0xd280_0020, 0xd280_0021, 0xd280_0142, 0xd400_0001, 0xd280_0bc8,
             0xd280_00a0, 0xd400_0001,
-        ];
-        /// As [`SIG_IGN_CODE`] but the handler is the address of the `adr` (any value above 1), and the guest
-        /// would `exit_group(3)` if the signal were delivered and returned.
-        #[rustfmt::skip]
-        const HANDLER_CODE: [u32; 18] = [
-            0xd100_83ff, 0x1000_0002, 0xa900_7fe2, 0xa901_7fff, 0xd280_0140, 0x9100_03e1, 0xd280_0002, 0xd280_0103,
-            0xd280_10c8, 0xd400_0001, 0xd280_1068, 0xd280_0020, 0xd280_0021, 0xd280_0142, 0xd400_0001, 0xd280_0bc8,
-            0xd280_0060, 0xd400_0001,
         ];
 
         /// Entry point of [`tiny_elf`]: the first instruction of its code.
@@ -900,19 +893,13 @@ mod tests {
             assert_eq!(r.exit_code, 5);
         }
 
-        /// A raised signal with a guest handler is not delivered natively: the run ends with the syscall
-        /// layer's `Unimplemented` diagnosis, at the `tgkill` (the 15th instruction, an `svc`).
+        /// `tests/linux-elf/src/raised_signals.c` exits with its own status at the first failed `tkill`/`tgkill`
+        /// check. Natively every one passes, and the run then stops at its first `BRK`: no `SIGTRAP` delivery here.
         #[test]
-        fn a_raised_signal_with_a_guest_handler_is_unimplemented() {
+        fn raised_signals_reach_guest_handlers_natively_but_brk_does_not() {
             let _guard = native_window_lock();
-            let elf = tiny_elf(&HANDLER_CODE);
-            let e = run_native(&elf, &["handler".into()], &[], &[], &mut Capture::default()).unwrap_err();
-            let NativeError::Unimplemented { pc, why, .. } = &e else {
-                panic!("expected Unimplemented, got {e:?}");
-            };
-            assert_eq!(*pc, TINY_ENTRY + 4 * 14, "the tgkill svc");
-            assert!(why.contains("guest handler") && why.contains("signal 10"), "{why}");
-            assert!(e.to_string().contains("guest handler"), "{e}");
+            let e = run_native(RAISED_SIGNALS, &["raised".into()], &[], &[], &mut Capture::default()).unwrap_err();
+            assert!(matches!(e, NativeError::Fault { signal: 5, .. }), "{e:?}");
         }
 
         /// `tests/linux-elf/src/fault_signals.c` installs SIGILL and SIGBUS handlers and then executes UDF and
@@ -1053,18 +1040,23 @@ mod tests {
             assert_eq!(r_ign.exit_code, 5);
         }
 
+        /// The `tgkill` enters the handler, which exits 7; a dropped signal would reach `exit_group(3)` instead.
         #[test]
-        fn pie_raised_signal_with_guest_handler_is_unimplemented() {
+        fn pie_raised_signal_reaches_the_guest_handler() {
             let _guard = native_window_lock();
             #[rustfmt::skip]
-            const HANDLER_CODE: [u32; 18] = [
-                0xd100_83ff, 0x1000_0002, 0xa900_7fe2, 0xa901_7fff, 0xd280_0140, 0x9100_03e1, 0xd280_0002, 0xd280_0103,
+            const HANDLER_CODE: [u32; 21] = [
+                0xd100_83ff, 0x1000_0222, 0xa900_7fe2, 0xa901_7fff, 0xd280_0140, 0x9100_03e1, 0xd280_0002, 0xd280_0103,
                 0xd280_10c8, 0xd400_0001, 0xd280_1068, 0xd280_0020, 0xd280_0021, 0xd280_0142, 0xd400_0001, 0xd280_0bc8,
                 0xd280_0060, 0xd400_0001,
+                // handler: exit_group(7)
+                0xd280_0bc8, 0xd280_00e0, 0xd400_0001,
             ];
             let elf = tiny_pie_elf(&HANDLER_CODE);
-            let e = run_native(&elf, &["handler".into()], &[], &[], &mut Capture::default()).unwrap_err();
-            assert!(matches!(e, NativeError::Unimplemented { .. }), "{e:?}");
+            let (_, want) = interpreted(&elf, "handler");
+            let r = run_native(&elf, &["handler".into()], &[], &[], &mut Capture::default()).unwrap();
+            assert_eq!(want, 7);
+            assert_eq!(r.exit_code, 7);
         }
 
         #[test]

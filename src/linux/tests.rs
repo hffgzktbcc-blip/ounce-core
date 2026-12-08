@@ -301,6 +301,79 @@ fn guest_handlers_receive_sigill_and_sigbus_on_every_tier() {
     }
 }
 
+/// `raised_signals.c`: `tgkill`/`tkill` and `BRK` reach a guest handler. The fixture checks `siginfo`, the saved
+/// registers, blocked-then-unblocked order and a self-raise; it also passes on Linux AArch64 hardware (Apple M3).
+#[test]
+fn raised_signals_and_brk_reach_guest_handlers_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/raised_signals.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["raised_signals"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(out, "raised signals and SIGTRAP delivery: ok\n", "{tier:?}");
+    }
+}
+
+/// With no `SIGTRAP` handler a `BRK` stays the status 71 stop it has always been (Linux itself reports 133).
+#[test]
+fn brk_without_a_handler_stays_a_breakpoint_stop_on_every_tier() {
+    let elf = tiny_elf(&[0xd420_0000]); // brk #0
+    for tier in TIERS {
+        let (r, _) = go(&elf, &["brk"], tier);
+        let Stop::Failed { diagnosis, status } = r.stop else {
+            panic!("expected failure: {r:?}")
+        };
+        assert_eq!(status, 71, "{tier:?}");
+        assert!(diagnosis.contains("BRK #0x0 breakpoint hit"), "{diagnosis}");
+    }
+}
+
+/// The signal mask is shared by all guest threads here, so a raised signal with a handler is delivered only
+/// while there is one thread; with more it stays a named stop rather than running on the wrong thread.
+#[test]
+fn a_raised_signal_with_a_handler_and_two_threads_is_unimplemented() {
+    use super::runner::{SvcAction, SvcStop, handle_svc};
+    use super::syscalls::{PID, Process};
+    use super::threads::Threads;
+    use crate::cpu::Cpu;
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mmu = Memory::new();
+    mmu.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut cpu = Cpu::new();
+    cpu.regs.sp = 0x5000;
+    let mut threads = Threads::new();
+    let mut out = Capture::default();
+    let mut syscalls = 0;
+    let mut call = |nr: u64, args: [u64; 6], cpu: &mut Cpu, mmu: &mut Memory, threads: &mut Threads| {
+        cpu.regs.write_x(8, nr);
+        for (i, a) in args.iter().enumerate() {
+            cpu.regs.write_x(i as u8, *a);
+        }
+        handle_svc(0, cpu, mmu, &mut proc, threads, &mut out, &mut syscalls, None)
+    };
+    mmu.write_u64(0x1000, 0x40_8000).unwrap(); // sa_handler
+    let installed = call(134, [10, 0x1000, 0, 8, 0, 0], &mut cpu, &mut mmu, &mut threads);
+    assert!(matches!(installed, SvcAction::Continue));
+    // clone with pthread_create's flags
+    let cloned = call(
+        220,
+        [0x3d0f00, 0x3000, 0x2000, 0x2100, 0x2200, 0],
+        &mut cpu,
+        &mut mmu,
+        &mut threads,
+    );
+    assert!(matches!(cloned, SvcAction::Continue));
+    let tid = u64::from(threads.current_tid());
+    let raised = call(131, [PID, tid, 10, 0, 0, 0], &mut cpu, &mut mmu, &mut threads);
+    let SvcAction::Stop(SvcStop::Unimplemented { why, .. }) = raised else {
+        panic!("expected a named stop")
+    };
+    assert!(
+        why.contains("signal 10") && why.contains("more than one thread"),
+        "{why}"
+    );
+}
+
 /// With no handler, a misaligned exclusive ends in SIGBUS (status 128 + 7). ounce-core does not advertise
 /// `HWCAP_USCAT` (FEAT_LSE2), so it applies the pre-LSE2 rule: any access not aligned to its size faults, not only
 /// one that crosses a 16-byte boundary (the Apple M3 and other LSE2 cores only fault on the crossing; see
@@ -1507,7 +1580,7 @@ fn tgkill_abort_sequence_ends_the_guest_with_status_134() {
         Outcome::Return(0)
     );
 
-    // a real guest handler is not delivered by this layer: the run stops and names the signal
+    // a guest handler: the syscall succeeds, and the signal waits for the runner, which has the CPU to enter it
     let mut proc = Process::new(0x10_0000);
     mem.write_u64(DATA + 0x100, 0x4000).unwrap();
     assert_eq!(
@@ -1519,10 +1592,15 @@ fn tgkill_abort_sequence_ends_the_guest_with_status_134() {
         ),
         Outcome::Return(0)
     );
-    match proc.dispatch(TGKILL, [PID, PID, 6, 0, 0, 0], &mut mem, &mut out) {
-        Outcome::Unimplemented(why) => assert!(why.contains("signal 6") && why.contains("handler"), "{why}"),
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(
+        proc.dispatch(TGKILL, [PID, PID, 6, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    mem.map_range(0x8000, 0x8000, Permission::READ_WRITE);
+    let mut cpu = crate::cpu::Cpu::new();
+    cpu.regs.sp = 0x1_0000;
+    assert_eq!(proc.deliver_raised(&mut cpu, &mut mem, true), None);
+    assert_eq!((cpu.regs.pc, cpu.regs.x[0]), (0x4000, 6), "in the handler");
 }
 
 /// MicroPython (and many other programs) look for a file with `stat` before using a built-in: it calls
