@@ -2203,7 +2203,7 @@ mod tests {
             (0xd61f_0000, 0),  // br x0
             (0xd63f_0000, 0),  // blr x0
             (0xd65f_0000, 0),  // ret x0
-            (0xd79f_01c0, 14), // br x14 (seed 20261111)
+            (0xd61f_01c0, 14), // br x14
         ] {
             let (mut cpu, mmu) = setup(&[word, 0xd400_0001]);
             cpu.regs.x[rn] = u64::MAX;
@@ -2220,6 +2220,19 @@ mod tests {
             assert_eq!(result, reference, "tier4 {word:08x}");
             assert!(engine.native_insns > 0);
         }
+    }
+
+    /// Seed 20261111 word: opc 1100 is unallocated (SIGILL on the Apple M3), so it faults at its own address.
+    #[test]
+    fn unallocated_branch_register_word_faults_on_itself_all_tiers() {
+        let (mut cpu, mmu) = setup(&[0xd79f_01c0, 0xd400_0001]);
+        cpu.regs.x[14] = u64::MAX;
+        let (c, m) = clone(&cpu, &mmu);
+        let reference = run_interp(c, m, 16);
+        assert_eq!(reference.exit, BlockExit::Fault { pc: CODE });
+        let (c, m) = clone(&cpu, &mmu);
+        assert_eq!(run_tier3(c, m, 16), reference, "tier3");
+        assert_eq!(run_tier4(cpu, mmu, 16).0, reference, "tier4");
     }
 
     /// `LDR (literal)` runs in the interpreter fallback; the tiers must agree on the registers it writes.
