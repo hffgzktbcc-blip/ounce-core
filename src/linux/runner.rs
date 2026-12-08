@@ -732,6 +732,7 @@ fn run_traced(
     };
     proc.strict_syscalls = opts.strict_syscalls;
     proc.set_auxv(auxv_bytes);
+    proc.set_exe(execfn);
     proc.set_stdin(stdin.to_vec());
     if let Some(dir) = &opts.root
         && let Err(e) = proc.set_host_root(dir)
