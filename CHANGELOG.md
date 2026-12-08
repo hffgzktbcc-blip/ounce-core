@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Docs: corrected claims about the Action's failure conditions and `--root`, the comparison references, `diverge --root-cause`, the XSBench speed figure, Tier-4 speed and the preprint's status; added missing evidence-table rows and fixed two broken links. The crate `description` changed (not published). No behaviour change.
 - Changed: `scripts/run_conformance.py` runs `conformance/arm64-v0.3.0` (12 cases) when `--suite` is omitted; it ran `arm64-v0.1.0` (1 case) before. Pass `--suite conformance/arm64-v0.1.0` for the old behaviour, including for the command in that suite's README, which is left unchanged to preserve the published version.
 - Added: `run_conformance.py --all` runs every `conformance/arm64-v*` suite and writes one report per suite. `--report` names a directory, or a `.json` file whose stem gets the suite name appended. It cannot be combined with `--suite`.
 - Added: `membarrier`. musl calls it from `dlopen`, so `import numpy` under a dynamically linked CPython stopped on syscall 283. Guest threads never run at the same time, so the accepted barriers have nothing to do.
