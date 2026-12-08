@@ -262,7 +262,8 @@ pub(super) fn handle_svc(
     *syscalls += 1;
     if nr == 139 {
         return match proc.signal_return(cpu, mmu) {
-            Ok(()) => SvcAction::Continue,
+            // the restored mask may unblock a signal the handler raised
+            Ok(()) => run_raised_handlers(pc, nr, cpu, mmu, proc, threads),
             Err(_) => SvcAction::Stop(SvcStop::BadSigreturn { pc }),
         };
     }
@@ -304,7 +305,7 @@ pub(super) fn handle_svc(
     match outcome {
         Outcome::Return(v) => {
             cpu.regs.write_x(0, v as u64);
-            SvcAction::Continue
+            run_raised_handlers(pc, nr, cpu, mmu, proc, threads)
         }
         Outcome::Exit(code) => SvcAction::Stop(SvcStop::Exited { code, pc }),
         Outcome::BudgetExhausted(why) => SvcAction::Stop(SvcStop::Budget { pc, why }),
@@ -314,6 +315,26 @@ pub(super) fn handle_svc(
             cpu.regs.write_x(0, proc.refuse_unknown(nr, out) as u64);
             SvcAction::Continue
         }
+    }
+}
+
+/// After a syscall, enters the guest handlers of any raised signal that is now pending and unblocked.
+fn run_raised_handlers(
+    pc: u64,
+    nr: u64,
+    cpu: &mut Cpu,
+    mmu: &mut Memory,
+    proc: &mut Process,
+    threads: &Threads,
+) -> SvcAction {
+    match proc.deliver_raised(cpu, mmu, threads.is_single()) {
+        None => SvcAction::Continue,
+        Some(Outcome::Exit(code)) => SvcAction::Stop(SvcStop::Exited { code, pc }),
+        Some(Outcome::Unimplemented(why)) => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
+        Some(other) => SvcAction::Stop(SvcStop::Panic {
+            nr,
+            why: format!("unexpected signal outcome {other:?}"),
+        }),
     }
 }
 
