@@ -153,6 +153,8 @@ pub fn run_elf(bytes: &[u8], options: &RunOptions) -> StopReport {
         root: None,
         envp: Vec::new(),
         cwd: None,
+        // The v1.0.0 library contract: an unknown syscall is `StopClass::UnhandledSvc`.
+        strict_syscalls: true,
     };
     let mut sink = NullOutput;
     let report = linux::runner::run(bytes, &argv, &linux_opts, &mut sink, &mut |_| {});

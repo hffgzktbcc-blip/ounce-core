@@ -88,7 +88,7 @@ provokes each reachable `stop_kind` with a real program and checks the pair agai
 | 11 | `memory_fault` | load from unmapped `0x10` |
 | 12 | `cpu_error` | `udf #0` (the guest dies of SIGILL, process status 132) |
 | 13 | `svc_break` | **not reachable**: only the removed Switch runtime (`svcBreak`) produced it |
-| 14 | `unhandled_svc` | `badsyscall.elf` (Linux syscall 280) |
+| 14 | `unhandled_svc` | `badsyscall.elf` (Linux syscall 280) with `--strict-syscalls` |
 | 15 | `cpu_halted` | **reserved, not currently emitted**: nothing in the tree constructs `StepResult::Halt` |
 | 16 | `budget_exhausted` | `b .` with `--max-insns=1000` |
 | 17 | `loader_error` | `run-elf` on a file that is not an ELF |
@@ -102,7 +102,7 @@ Pinned by `run_elf_process_exit_statuses`, `run_elf_usage_errors_are_status_2`, 
 | Command | Status | Meaning |
 |---|---|---|
 | `run-elf` | guest status & 0xff | the program's own `exit`/`exit_group` status (42 for `exitcode.elf`) |
-| | 70 / 71 / 72 / 73 | unimplemented syscall / instruction or memory fault / cannot load ELF / instruction budget (73 also reports a futex deadlock, `budget_exhausted`) |
+| | 70 / 71 / 72 / 73 | unimplemented syscall (an unknown syscall number only under `--strict-syscalls`; by default it returns `-ENOSYS`) / instruction or memory fault / cannot load ELF / instruction budget (73 also reports a futex deadlock, `budget_exhausted`) |
 | | 132 / 135 | the guest died of an unhandled `SIGILL` (`stop_kind` `cpu_error`) / `SIGBUS` (`stop_kind` `memory_fault`); pinned by `src/linux/tests.rs`, not by `contract_v1` |
 | | 2 | usage error: no ELF named, unknown option, bad `--max-insns` |
 | `trace-diff` | 0 / 1 / 2 | no divergence / divergence / bad input |
@@ -153,7 +153,7 @@ Stage 2 freezes the core `run-elf` CLI flags and the public Rust library surface
   - `RunOptions` (`engine`, `max_instructions`, `deterministic`, `guest_args`; unused Switch-era `headless` field removed pre-freeze) with `Default`.
   - `StopClass` (`CleanExit`, `UnimplementedInsn`, `MemoryFault`, `CpuError`, `UnhandledSvc`, `CpuHalted`, `BudgetExhausted`, `LoaderError`; unreachable Switch-era `WindowClosed`, `FrameLimit`, `SvcBreak` variants removed pre-freeze), `StopReport` (`run_report::RunReport`), `StopReport::stop_class()`, `StopReport::to_json()` (19-key `ounce.run.v1` object matching `tests/contract/run-v1-keys.json`).
   - `run_elf(bytes: &[u8], options: &RunOptions) -> StopReport` (static and static-PIE ELFs in memory; `CleanExit`, `UnhandledSvc`, `LoaderError`, `BudgetExhausted` tested).
-- **Unfrozen additions (not part of the Stage 2 freeze):** `run-elf --inherit-env` (guest environment is the host's, with `TMPDIR=/tmp`) and `run-elf --host-cwd` (guest working directory is the host's, status 2 unless `--root` contains it); both are status 2 with `--cpu=native`. The `ounce-core cargo-test` command is unfrozen too.
+- **Unfrozen additions (not part of the Stage 2 freeze):** `run-elf --strict-syscalls` (stop with status 70 on an unknown Linux syscall number, the behaviour before this flag; see [LIMITS](LIMITS.md)). `run-elf --inherit-env` (guest environment is the host's, with `TMPDIR=/tmp`) and `run-elf --host-cwd` (guest working directory is the host's, status 2 unless `--root` contains it); both are status 2 with `--cpu=native`. The `ounce-core cargo-test` command is unfrozen too.
 - **Unfrozen:** `ounce.trace.v1` remains unfrozen until a second active consumer exists.
 
 ## What the tests do and do not show

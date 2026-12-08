@@ -34,6 +34,8 @@ pub struct Options {
     pub envp: Vec<String>,
     /// `--host-cwd`: the guest's starting working directory (a guest path); `/` when `None`
     pub cwd: Option<String>,
+    /// `--strict-syscalls`: stop on an unknown syscall number (status 70) instead of returning `-ENOSYS`
+    pub strict_syscalls: bool,
 }
 
 impl Default for Options {
@@ -46,6 +48,7 @@ impl Default for Options {
             root: None,
             envp: Vec::new(),
             cwd: None,
+            strict_syscalls: false,
         }
     }
 }
@@ -299,6 +302,11 @@ pub(super) fn handle_svc(
         Outcome::Exit(code) => SvcAction::Stop(SvcStop::Exited { code, pc }),
         Outcome::BudgetExhausted(why) => SvcAction::Stop(SvcStop::Budget { pc, why }),
         Outcome::Unimplemented(why) => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
+        Outcome::UnknownSyscall(why) if proc.strict_syscalls => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
+        Outcome::UnknownSyscall(_) => {
+            cpu.regs.write_x(0, proc.refuse_unknown(nr, out) as u64);
+            SvcAction::Continue
+        }
     }
 }
 
@@ -486,11 +494,18 @@ fn run_native_elf(elf_bytes: &[u8], argv: &[String], opts: &Options, stdin: &[u8
             return not_started(format!("--cpu=native does not support {flag}"));
         }
     }
-    native_run(elf_bytes, argv, stdin, out, not_started)
+    native_run(elf_bytes, argv, stdin, out, opts.strict_syscalls, not_started)
 }
 
 #[cfg(not(feature = "nce"))]
-fn native_run(_: &[u8], _: &[String], _: &[u8], _: &mut dyn Output, not_started: impl Fn(String) -> Report) -> Report {
+fn native_run(
+    _: &[u8],
+    _: &[String],
+    _: &[u8],
+    _: &mut dyn Output,
+    _: bool,
+    not_started: impl Fn(String) -> Report,
+) -> Report {
     not_started("--cpu=native needs a build with --features nce".into())
 }
 
@@ -500,6 +515,7 @@ fn native_run(
     argv: &[String],
     stdin: &[u8],
     out: &mut dyn Output,
+    strict_syscalls: bool,
     not_started: impl Fn(String) -> Report,
 ) -> Report {
     if !cfg!(all(
@@ -512,7 +528,7 @@ fn native_run(
             std::env::consts::OS
         ));
     }
-    match super::native::run_native(elf_bytes, argv, &[], stdin, out) {
+    match super::native::run_native_strict(elf_bytes, argv, &[], stdin, out, strict_syscalls) {
         Ok(run) => Report {
             stop: Stop::Exited(run.exit_code),
             instructions: 0,
@@ -682,6 +698,7 @@ fn run_traced(
     } else {
         Process::new(image.brk_start)
     };
+    proc.strict_syscalls = opts.strict_syscalls;
     proc.set_auxv(auxv_bytes);
     proc.set_stdin(stdin.to_vec());
     if let Some(dir) = &opts.root
@@ -920,7 +937,7 @@ fn host_cwd_in_root(root: Option<&std::path::Path>) -> Result<String, String> {
     Ok(format!("/{}", rel.replace(std::path::MAIN_SEPARATOR, "/")))
 }
 
-const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [--inherit-env] [--host-cwd] [-- args...]";
+const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [--inherit-env] [--host-cwd] [--strict-syscalls] [-- args...]";
 
 /// CLI entry: `args` are everything after `run-elf`. Returns the process exit status.
 pub fn cli(args: &[String]) -> i32 {
@@ -969,6 +986,8 @@ pub fn cli(args: &[String]) -> i32 {
             inherit_env = true;
         } else if a == "--host-cwd" {
             host_cwd = true;
+        } else if a == "--strict-syscalls" {
+            opts.strict_syscalls = true;
         } else if a == "--deterministic" {
             opts.deterministic = true;
         } else if a == "--trace-syscalls" {

@@ -235,7 +235,13 @@ fn cases() -> &'static [Case] {
             "run-elf unknown syscall",
             70,
             ("unhandled_svc", 14),
-            run_program("e70", "run-elf", &bin("badsyscall"), &elf_args, &[]),
+            run_program(
+                "e70",
+                "run-elf",
+                &bin("badsyscall"),
+                &["--deterministic", "--strict-syscalls"],
+                &[],
+            ),
         );
         add(
             "run-elf unmapped load",
@@ -483,6 +489,27 @@ fn run_elf_process_exit_statuses() {
     for c in cases() {
         assert_eq!(c.outcome.status, c.status, "{}: stderr: {}", c.name, c.outcome.stderr);
     }
+}
+
+#[test]
+fn run_elf_unknown_syscall_returns_enosys_unless_strict() {
+    let program = fixture("tests/linux-elf/bin/badsyscall.elf");
+    let o = run_program("enosys", "run-elf", &program, &["--deterministic"], &[]);
+    assert_eq!(o.status, 0, "{}", o.stderr);
+    let report = o.report.expect("report");
+    assert_eq!(report["stop_kind"], "clean_exit");
+    assert_eq!(report["svc_id"], Value::Null);
+    let notes: Vec<&str> = o.stderr.lines().filter(|l| l.contains("syscall 280")).collect();
+    assert_eq!(
+        notes,
+        ["[run-elf] unimplemented Linux syscall 280 (bpf): returning -ENOSYS"]
+    );
+
+    let o = run_program("strict", "run-elf", &program, &["--strict-syscalls"], &[]);
+    assert_eq!(o.status, 70, "{}", o.stderr);
+    let report = o.report.expect("report");
+    assert_eq!(report["stop_kind"], "unhandled_svc");
+    assert_eq!(report["svc_id"], 280);
 }
 
 #[test]
