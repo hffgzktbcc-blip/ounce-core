@@ -13,6 +13,7 @@ const ET_DYN: u16 = 3;
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const PT_INTERP: u32 = 3;
+const PT_GNU_STACK: u32 = 0x6474_e551;
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
 
@@ -635,6 +636,25 @@ pub fn build_stack(
     execfn: &str,
 ) -> Result<u64, ElfError> {
     build_stack_with_auxv(mmu, layout, image, argv, envp, execfn).map(|(sp, _)| sp)
+}
+
+/// Whether the program asks for an executable stack: a `PT_GNU_STACK` header with `PF_X`.
+pub(super) fn executable_stack(bytes: &[u8]) -> bool {
+    let field = |at: usize, len: usize| -> Option<u64> {
+        let mut word = [0u8; 8];
+        word[..len].copy_from_slice(bytes.get(at..at.checked_add(len)?)?);
+        Some(u64::from_le_bytes(word))
+    };
+    let (Some(phoff), Some(size), Some(count)) = (field(32, 8), field(54, 2), field(56, 2)) else {
+        return false;
+    };
+    (0..count).any(|i| {
+        let Some(at) = phoff.checked_add(i * size).and_then(|at| usize::try_from(at).ok()) else {
+            return false;
+        };
+        field(at, 4) == Some(u64::from(PT_GNU_STACK))
+            && at.checked_add(4).and_then(|a| field(a, 4)).is_some_and(|f| f & 1 != 0)
+    })
 }
 
 /// Maps the stack and builds argc/argv/envp/auxv. Returns the initial `sp` and serialized `auxv` bytes.

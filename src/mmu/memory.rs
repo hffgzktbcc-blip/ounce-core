@@ -855,6 +855,26 @@ impl Memory {
         Ok(u64::from_le_bytes(self.read_in_page::<8>(addr)?))
     }
 
+    /// Instruction fetch: `read_u32`, but the page must be executable rather than readable.
+    #[inline]
+    pub(crate) fn fetch_u32(&self, addr: u64) -> Result<u32, MemoryError> {
+        let page = self.pages.get(&(addr >> 12)).ok_or(MemoryError::Unmapped { addr })?;
+        if !page.perm.execute {
+            return Err(MemoryError::PermissionDenied {
+                addr,
+                required: "EXECUTE",
+                actual: page.perm,
+            });
+        }
+        let offset = (addr as usize) & (PAGE_SIZE - 1);
+        if offset <= PAGE_SIZE - 4 && !self.has_arena() {
+            let mut word = [0u8; 4];
+            word.copy_from_slice(&page.data[offset..offset + 4]);
+            return Ok(u32::from_le_bytes(word));
+        }
+        self.read_u32(addr)
+    }
+
     // Scalar writes (Little Endian)
     #[inline]
     pub fn write_u8(&mut self, addr: u64, val: u8) -> Result<(), MemoryError> {

@@ -1470,7 +1470,7 @@ fn lower_block_with(pc: u64, mmu: &Memory, indirect_links: bool, exact_fp: bool)
         if count as usize == MAX_BLOCK_INSNS {
             break Terminator::Exit(l.exit(EXIT_FALLTHROUGH, cur, count));
         }
-        let Ok(raw) = mmu.read_u32(cur) else {
+        let Ok(raw) = mmu.fetch_u32(cur) else {
             if count == 0 {
                 return None;
             }

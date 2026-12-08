@@ -91,7 +91,7 @@ impl JitBlockCache {
             self.last_code_gen = code_gen;
         }
 
-        let raw_word = mmu.read_u32(pc)?;
+        let raw_word = mmu.fetch_u32(pc)?;
         if let Some(entry) = self.entries.get(&pc)
             && entry.raw == raw_word
         {
@@ -173,7 +173,7 @@ impl JitBlockCache {
         let mut cur_pc = start_pc;
 
         for _ in 0..64 {
-            let Ok(raw) = mmu.read_u32(cur_pc) else {
+            let Ok(raw) = mmu.fetch_u32(cur_pc) else {
                 break;
             };
             let decoded = decode(raw);

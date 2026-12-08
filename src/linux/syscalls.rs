@@ -58,6 +58,7 @@ pub const SYS_STATFS: u64 = 43;
 pub const SYS_FSTATFS: u64 = 44;
 pub const SYS_FTRUNCATE: u64 = 46;
 pub const SYS_OPENAT: u64 = 56;
+pub const SYS_EVENTFD2: u64 = 19;
 pub const SYS_PIPE2: u64 = 59;
 pub const SYS_GETDENTS64: u64 = 61;
 pub const SYS_GETCWD: u64 = 17;
@@ -78,6 +79,8 @@ pub const SYS_WRITEV: u64 = 66;
 pub const TEST_PANIC_SYSCALL: u64 = 0x7ff;
 pub const SYS_PREAD64: u64 = 67;
 pub const SYS_PWRITE64: u64 = 68;
+pub const SYS_PREADV: u64 = 69;
+pub const SYS_PWRITEV: u64 = 70;
 pub const SYS_COPY_FILE_RANGE: u64 = 285;
 pub const SYS_MEMFD_CREATE: u64 = 279;
 pub const SYS_PPOLL: u64 = 73;
@@ -211,6 +214,11 @@ struct Datagrams {
 enum InodeKind {
     Regular(Vec<u8>),
     Pipe(VecDeque<u8>),
+    /// `eventfd2`: the 64-bit counter. `semaphore`: `EFD_SEMAPHORE`, each read takes one.
+    EventFd {
+        count: u64,
+        semaphore: bool,
+    },
     DevNull,
     ProcAuxv,
     /// `/dev/urandom`: the same fixed-seed stream as `getrandom`
@@ -667,6 +675,7 @@ impl Process {
                             !rx.is_empty() || *reset || !self.inodes.contains_key(peer)
                         }
                         InodeKind::Regular(_) => f.flags & O_ACCMODE != O_WRONLY,
+                        InodeKind::EventFd { count, .. } => *count > 0,
                         InodeKind::Pipe(buf) => {
                             f.flags & O_ACCMODE != O_WRONLY && (!buf.is_empty() || !self.pipe_has_writers(ino))
                         }
@@ -705,6 +714,7 @@ impl Process {
                         | InodeKind::HostDir(_)
                         | InodeKind::Symlink(_) => false,
                         InodeKind::Regular(_) => f.flags & O_ACCMODE != O_RDONLY,
+                        InodeKind::EventFd { count, .. } => *count < u64::MAX - 1,
                         InodeKind::Pipe(buf) => {
                             f.flags & O_ACCMODE != O_RDONLY
                                 && (buf.len() < MAX_PIPE_BYTES || !self.pipe_has_readers(ino))
@@ -837,7 +847,11 @@ impl Process {
                 ino >= 4
                     && matches!(
                         i.kind,
-                        InodeKind::Regular(_) | InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::Directory
+                        InodeKind::Regular(_)
+                            | InodeKind::Pipe(_)
+                            | InodeKind::Socket { .. }
+                            | InodeKind::EventFd { .. }
+                            | InodeKind::Directory
                     )
             })
             .count()
@@ -910,7 +924,7 @@ impl Process {
         matches!(path, "/dev/null" | "/proc/self/auxv") || (path == "/dev/urandom" && self.dentries.contains_key(path))
     }
 
-    /// Whether `fd` is a pipe or socket without `O_NONBLOCK`: a read of it that found nothing (`EAGAIN`) must
+    /// Whether `fd` is a pipe, socket or eventfd without `O_NONBLOCK`: a read of it that found nothing (`EAGAIN`) must
     /// wait instead of returning to the guest.
     pub(super) fn is_blocking_stream(&self, fd: u64) -> bool {
         let Some(file) = u32::try_from(fd).ok().and_then(|fd| desc(&self.files, &self.descs, fd)) else {
@@ -920,7 +934,7 @@ impl Process {
         file.flags & O_NONBLOCK == 0
             && matches!(
                 self.inodes.get(&ino).map(|i| &i.kind),
-                Some(InodeKind::Pipe(_) | InodeKind::Socket { .. })
+                Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
             )
     }
 
@@ -1546,6 +1560,9 @@ impl Process {
             SYS_FTRUNCATE => self.sys_ftruncate(a[0], a[1]),
             SYS_OPENAT => self.sys_openat(a, mmu),
             SYS_PIPE2 => self.sys_pipe2(a[0], a[1], mmu),
+            SYS_EVENTFD2 => self.sys_eventfd2(a[0] as u32, a[1] as u32),
+            SYS_PREADV => self.sys_preadv(a[0], a[1], a[2], a[3], mmu),
+            SYS_PWRITEV => self.sys_pwritev(a[0], a[1], a[2], a[3], mmu, out),
             SYS_LSEEK => self.sys_lseek(a[0], a[1] as i64, a[2]),
             SYS_READ => self.sys_read(a[0], a[1], a[2], mmu),
             SYS_READV => self.sys_readv(a[0], a[1], a[2], mmu),
@@ -2447,7 +2464,7 @@ impl Process {
                 InodeKind::DevNull | InodeKind::ProcAuxv | InodeKind::Urandom => {
                     return if !is_scratch_tree(&new_norm) { -EROFS } else { -EXDEV };
                 }
-                InodeKind::Pipe(_) | InodeKind::Socket { .. } => return -EXDEV,
+                InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. } => return -EXDEV,
                 InodeKind::Regular(_) | InodeKind::Symlink(_) => {
                     if inode.nlink == 0 {
                         return -ENOENT;
@@ -2856,6 +2873,23 @@ impl Process {
                         pipe_buf.drain(..n);
                         n as i64
                     }
+                    InodeKind::EventFd {
+                        count: counter,
+                        semaphore,
+                    } => {
+                        if count < 8 {
+                            return -EINVAL;
+                        }
+                        if *counter == 0 {
+                            return -EAGAIN;
+                        }
+                        let value = if *semaphore { 1 } else { *counter };
+                        if mmu.write_bytes(buf, &value.to_le_bytes()).is_err() {
+                            return -EFAULT;
+                        }
+                        *counter -= value;
+                        8
+                    }
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
                     InodeKind::Symlink(_) => -EBADF,
                 }
@@ -2914,7 +2948,7 @@ impl Process {
                         }
                         avail as i64
                     }
-                    InodeKind::Pipe(_) | InodeKind::Socket { .. } => -ESPIPE,
+                    InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. } => -ESPIPE,
                     InodeKind::Urandom => {
                         let data = random_bytes(&mut self.rng, count);
                         if mmu.write_bytes(buf, &data).is_err() {
@@ -2966,7 +3000,8 @@ impl Process {
                 return if total > 0 { total } else { n };
             }
             total += n;
-            if (n as u64) < len {
+            // one `readv` of an eventfd reads its counter once
+            if (n as u64) < len || self.is_eventfd(fd) {
                 break;
             }
         }
@@ -3070,6 +3105,21 @@ impl Process {
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
                     InodeKind::Symlink(_) => -EBADF,
                     InodeKind::HostFile(_) => -EBADF,
+                    InodeKind::EventFd { count: counter, .. } => {
+                        let Some(&add) = data.first_chunk::<8>() else {
+                            return -EINVAL;
+                        };
+                        let add = u64::from_le_bytes(add);
+                        if add == u64::MAX {
+                            return -EINVAL;
+                        }
+                        // the counter stops at u64::MAX - 1; a blocking writer is not made to wait
+                        if add >= u64::MAX - *counter {
+                            return -EAGAIN;
+                        }
+                        *counter += add;
+                        8
+                    }
                     InodeKind::Pipe(pipe_buf) => {
                         if !has_readers {
                             return -EPIPE;
@@ -3144,7 +3194,7 @@ impl Process {
                 match &mut inode.kind {
                     InodeKind::DevNull | InodeKind::Urandom => count as i64,
                     InodeKind::ProcAuxv => -EACCES,
-                    InodeKind::Socket { .. } => -ESPIPE,
+                    InodeKind::Socket { .. } | InodeKind::EventFd { .. } => -ESPIPE,
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
                     InodeKind::Symlink(_) => -EBADF,
                     InodeKind::HostFile(_) => -EBADF,
@@ -3378,7 +3428,7 @@ impl Process {
                 match &inode.kind {
                     InodeKind::DevNull => 0,
                     InodeKind::Pipe(_) | InodeKind::Socket { .. } => return -ESPIPE,
-                    InodeKind::Urandom => return 0,
+                    InodeKind::Urandom | InodeKind::EventFd { .. } => return 0,
                     InodeKind::ProcAuxv => self.auxv_data.len() as i64,
                     InodeKind::Regular(d) | InodeKind::HostFile(d) => d.len() as i64,
                     InodeKind::Directory | InodeKind::HostDir(_) => 4096,
@@ -3660,6 +3710,7 @@ impl Process {
                 InodeKind::Regular(_)
                 | InodeKind::Pipe(_)
                 | InodeKind::Socket { .. }
+                | InodeKind::EventFd { .. }
                 | InodeKind::DevNull
                 | InodeKind::Urandom
                 | InodeKind::Directory
@@ -3750,6 +3801,7 @@ impl Process {
                     InodeKind::Pipe(buf) => Ok(StatMeta::new(1, ino, inode.mode, 1, 0, buf.len() as i64)),
                     InodeKind::Urandom => Ok(StatMeta::new(5, URANDOM_INO, 0o20666, 1, 0x0109, 0)),
                     InodeKind::Socket { .. } => Ok(StatMeta::new(7, ino, inode.mode, 1, 0, 0)),
+                    InodeKind::EventFd { .. } => Ok(StatMeta::new(7, ino, inode.mode, 1, 0, 0)),
                     InodeKind::Directory => Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, 4096)),
                     InodeKind::Symlink(target) => {
                         Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, target.len() as i64))
@@ -3925,7 +3977,11 @@ impl Process {
                     InodeKind::HostFile(_) | InodeKind::HostDir(_) | InodeKind::ProcAuxv => -EROFS,
                     InodeKind::DevNull | InodeKind::Urandom => 0,
                     InodeKind::Symlink(_) => -EOPNOTSUPP,
-                    InodeKind::Regular(_) | InodeKind::Directory | InodeKind::Pipe(_) | InodeKind::Socket { .. } => {
+                    InodeKind::Regular(_)
+                    | InodeKind::Directory
+                    | InodeKind::Pipe(_)
+                    | InodeKind::Socket { .. }
+                    | InodeKind::EventFd { .. } => {
                         inode.mode = (inode.mode & !0o7777) | (mode & 0o7777);
                         0
                     }
@@ -4011,6 +4067,114 @@ impl Process {
             return 0;
         }
         self.write_data(fd32, &data, out)
+    }
+
+    /// `preadv`: one positioned read per buffer. The file offset does not move.
+    fn sys_preadv(&mut self, fd: u64, iov: u64, cnt: u64, offset: u64, mmu: &mut Memory) -> i64 {
+        if offset > i64::MAX as u64 || cnt > MAX_IOV {
+            return -EINVAL;
+        }
+        // an empty read first, for the descriptor's errors (EBADF, ESPIPE, EISDIR) even with no buffers
+        let probe = self.sys_pread64(fd, 0, 0, offset, mmu);
+        if probe < 0 {
+            return probe;
+        }
+        let mut total = 0i64;
+        for i in 0..cnt {
+            let (Ok(base), Ok(len)) = (
+                mmu.read_u64(iov.wrapping_add(i * 16)),
+                mmu.read_u64(iov.wrapping_add(i * 16 + 8)),
+            ) else {
+                return -EFAULT;
+            };
+            if len == 0 {
+                continue;
+            }
+            let n = self.sys_pread64(fd, base, len, offset.saturating_add(total as u64), mmu);
+            if n < 0 {
+                return if total > 0 { total } else { n };
+            }
+            total += n;
+            if (n as u64) < len {
+                break;
+            }
+        }
+        total
+    }
+
+    /// `pwritev`: `writev` at `offset` (at the end with `O_APPEND`, as on Linux), leaving the file offset.
+    fn sys_pwritev(&mut self, fd: u64, iov: u64, cnt: u64, offset: u64, mmu: &mut Memory, out: &mut dyn Output) -> i64 {
+        if offset > i64::MAX as u64 {
+            return -EINVAL;
+        }
+        let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+            return -EBADF;
+        };
+        let saved = file.offset;
+        let unseekable = match file.kind {
+            FileKind::Stdin => false,
+            FileKind::Stdout | FileKind::Stderr => true,
+            FileKind::Inode(ino) => matches!(
+                self.inodes.get(&ino).map(|i| &i.kind),
+                Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
+            ),
+        };
+        if unseekable {
+            return -ESPIPE;
+        }
+        desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset = offset;
+        let written = self.sys_writev([fd, iov, cnt, 0, 0, 0], mmu, out);
+        desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset = saved;
+        written
+    }
+
+    fn is_eventfd(&self, fd: u64) -> bool {
+        let Some(file) = u32::try_from(fd).ok().and_then(|fd| desc(&self.files, &self.descs, fd)) else {
+            return false;
+        };
+        matches!(file.kind, FileKind::Inode(ino)
+            if matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::EventFd { .. })))
+    }
+
+    fn sys_eventfd2(&mut self, initval: u32, flags: u32) -> i64 {
+        const EFD_SEMAPHORE: u32 = 1;
+        if flags & !(EFD_SEMAPHORE | O_CLOEXEC | O_NONBLOCK) != 0 {
+            return -EINVAL;
+        }
+        if self.scratch_inode_count() >= MAX_SCRATCH_FILES {
+            return -ENOSPC;
+        }
+        if self.files.len() >= MAX_OPEN_FDS {
+            return -EMFILE;
+        }
+        let ino = self.next_ino;
+        self.next_ino += 1;
+        self.inodes.insert(
+            ino,
+            Inode {
+                kind: InodeKind::EventFd {
+                    count: u64::from(initval),
+                    semaphore: flags & EFD_SEMAPHORE != 0,
+                },
+                ino,
+                mode: 0o600,
+                nlink: 0,
+            },
+        );
+        let file = OpenFile {
+            kind: FileKind::Inode(ino),
+            offset: 0,
+            flags: O_RDWR | (flags & O_NONBLOCK),
+            dir: None,
+        };
+        match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
+            Ok(fd) => fd as i64,
+            Err(e) => {
+                self.cleanup_inode(ino);
+                e
+            }
+        }
     }
 
     fn sys_brk(&mut self, addr: u64, mmu: &mut Memory) -> i64 {
