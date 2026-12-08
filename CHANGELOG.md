@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: `ounce.run.v1` keys `insns_native` and `insns_fallback`, the instructions Tier-4 ran as compiled code and through its interpreter fallback; `null` when another engine ran. The 19 existing keys are unchanged. The library `StopReport` gains the same two public fields, so code that builds or exhaustively destructures it needs updating.
 - Changed: `run-elf` answers an unknown Linux syscall number with `-ENOSYS` and one stderr line per number, and the guest carries on; it stopped with exit status 70 (`unhandled_svc`) before. A run that stopped there can now exit 0. Pass `--strict-syscalls` for the old behaviour. The library `run_elf` is unchanged.
 - Changed: `scripts/run_conformance.py` runs `conformance/arm64-v0.3.0` (12 cases) when `--suite` is omitted; it ran `arm64-v0.1.0` (1 case) before. Pass `--suite conformance/arm64-v0.1.0` for the old behaviour, including for the command in that suite's README, which is left unchanged to preserve the published version.
 - Added: `run_conformance.py --all` runs every `conformance/arm64-v*` suite and writes one report per suite. `--report` names a directory, or a `.json` file whose stem gets the suite name appended. It cannot be combined with `--suite`.

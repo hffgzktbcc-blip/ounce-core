@@ -940,6 +940,59 @@ fn mmap_hints_do_not_overlap_reservations_and_fixed_maps_trim_them() {
     );
 }
 
+// ---- ounce.run.v1 Tier-4 instruction mix ----
+
+#[test]
+fn only_tier4_reports_an_instruction_mix() {
+    for tier in [CpuTier::Interpreter, CpuTier::Tier3] {
+        let (r, _) = go(HELLO, &["hello"], tier);
+        let json = r.to_run_report(tier).to_json();
+        for key in ["insns_native", "insns_fallback"] {
+            assert_eq!(json.get(key), Some(&serde_json::Value::Null), "{tier:?} {key}");
+        }
+    }
+}
+
+#[cfg(feature = "native-jit")]
+fn tier4_deterministic(elf: &[u8], max_instructions: u64) -> crate::run_report::RunReport {
+    let opts = Options {
+        tier: CpuTier::Tier4,
+        deterministic: true,
+        max_instructions,
+        ..Options::default()
+    };
+    let r = run(elf, &["t".to_string()], &opts, &mut Capture::default(), &mut |_| {});
+    let report = r.to_run_report(CpuTier::Tier4);
+    assert_eq!(report.tier, "tier4");
+    report
+}
+
+#[cfg(feature = "native-jit")]
+#[test]
+fn tier4_reports_a_cold_program_as_all_fallback_including_on_a_budget_stop() {
+    let exited = tier4_deterministic(HELLO, 100_000_000);
+    assert_eq!(exited.stop_kind, "clean_exit");
+    assert_eq!((exited.insns_native, exited.insns_fallback), (Some(0), Some(17)));
+
+    let stopped = tier4_deterministic(HELLO, 5);
+    assert_eq!(stopped.stop_kind, "budget_exhausted");
+    assert_eq!((stopped.insns_native, stopped.insns_fallback), (Some(0), Some(5)));
+}
+
+#[cfg(feature = "native-jit")]
+#[test]
+fn tier4_instruction_mix_adds_up_to_the_instructions_executed() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/crypto_kat.elf");
+    let report = tier4_deterministic(elf, 100_000_000);
+    assert_eq!(report.stop_kind, "clean_exit");
+    let (native, fallback) = (report.insns_native.unwrap(), report.insns_fallback.unwrap());
+    eprintln!("crypto_kat tier4: insns_native={native} insns_fallback={fallback}");
+    assert!(native > 0, "nothing ran natively");
+    assert_eq!(native + fallback, report.insns_executed);
+    // Observed on aarch64 (macOS); the same split was reported for x86_64.
+    assert_eq!((native, fallback), (7_712_237, 62_614));
+}
+
 // ---- ounce.run.v1 stop details (#473) ----
 
 fn go_t3(elf: &[u8]) -> Report {
@@ -4737,6 +4790,8 @@ fn a_native_run_reports_tier_nce_and_no_instruction_count() {
             stop_kind: "clean_exit",
             ..Default::default()
         },
+        insns_native: None,
+        insns_fallback: None,
     };
     let report = native.to_run_report(CpuTier::Native);
     assert_eq!(
