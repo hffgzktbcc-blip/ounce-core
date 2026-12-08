@@ -29,8 +29,8 @@ let busySince = 0;         // when the check on screen started showing its progr
 const MIN_BUSY_MS = 800;    // a very short check still shows its progress state, so the person sees it ran
 let announced = null;       // id of the finished check whose result already took focus
 
-// The three outcomes, in the words the workbench and saved results use.
-const LABELS = { match: "Results match", differ: "Results differ", fail: "Could not run this program" };
+// The outcomes, in the words the workbench and saved results use.
+const LABELS = { match: "Results match", differ: "Results differ", fail: "Could not run this program", unchecked: "Could not check" };
 
 const engineName = e => e === "tier3" ? "Interpreter (Tier-3)" : e === "tier4" ? "Recompiler (Tier-4)" : "Directly on " + COMPUTER;
 const fmt = n => Number(n).toLocaleString();
@@ -187,7 +187,7 @@ function describeRun(d) {
   return first ? FAULTS[first.stop.kind] : null;
 }
 
-// What to tell the person: one of three outcomes, in plain words, plus what to do next.
+// What to tell the person: one of four outcomes, in plain words, plus what to do next.
 // Linux programs run on Ounce Core's two engines only (`run-elf` has no native engine), so there is no run on this computer.
 function outcome(d) {
   const v = d.verdict, hr = d.host_reference;
@@ -206,13 +206,16 @@ function outcome(d) {
     case "agrees": {
       if (hr && hr.status === "matches") return { tone: "ok", label: LABELS.match,
         headline: "The output matches the recorded reference.",
-        why: "The program finished and printed exactly the output recorded from a native build of the same program (" + hr.expected_lines + " lines for " + hr.harness + "). It was run on Ounce Core's engines only, not on " + COMPUTER + ". The engines also agreed with each other.", next: ["Nothing more to do."] };
-      const one = d.engines.length < 2;
+        why: "The program finished and printed exactly the output recorded from a native build of the same program (" + hr.expected_lines + " lines for " + hr.harness + "). It was run on Ounce Core's engines only, not on " + COMPUTER + "." + (d.engines.length < 2 ? "" : " The engines also agreed with each other."), next: ["Nothing more to do."] };
       return { tone: "ok", label: LABELS.match,
-        headline: one ? "The program ran to the end." : "Both of Ounce Core's engines agreed.",
-        why: (one ? "It finished on the one engine you chose." : "Tier-3 and Tier-4 ended the same way and printed identical output.") + " Linux programs are not run on " + COMPUTER + ", so this does not show it matches real hardware.",
+        headline: "Both of Ounce Core's engines agreed.",
+        why: "Tier-3 and Tier-4 ended the same way and printed identical output. Linux programs are not run on " + COMPUTER + ", so this does not show it matches real hardware.",
         next: ["For one of the known test programs, turn on \"Compare with the recorded reference\" under Advanced and check again."] };
     }
+    case "unchecked": return { tone: "none", label: LABELS.unchecked,
+      headline: "Nothing here shows the result is right or wrong.",
+      why: v.detail,
+      next: ["Check that the program has the data it needs and prints its results. To compare, use both engines, or a known test program with its recorded reference."] };
     case "diverges": {
       const refd = hr && hr.status === "differs";
       return { tone: "bad", label: LABELS.differ,
@@ -275,7 +278,7 @@ async function copy(text, button) {
 
 function evidence(d) {
   const rows = d.engines.map(e => {
-    const tag = e.stop.kind === "exited" ? ["ok", "finished"] : ["warn", "did not finish"];
+    const tag = e.stop.kind === "exited" ? [d.verdict.kind === "unchecked" ? "mut" : "ok", "finished"] : ["warn", "did not finish"];
     return el("tr", {}, el("td", {}, engineName(e.engine)), el("td", {}, e.stop.line || e.stop.kind), el("td", {}, e.seconds + " s"), el("td", {}, el("span", { class: "pill " + tag[0] }, tag[1])));
   });
   const parts = [el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Engine"), el("th", {}, "How it ended"), el("th", {}, "Time"), el("th", {}, "Outcome"))), el("tbody", {}, rows))];
@@ -362,7 +365,7 @@ function reset() {
 
 function outcomeOf(c) {
   if (c.status === "running") return "Checking";
-  return { matches: LABELS.match, agrees: LABELS.match, diverges: LABELS.differ, fails: LABELS.fail, unfinished: LABELS.fail }[c.kind] || "Done";
+  return { matches: LABELS.match, agrees: LABELS.match, diverges: LABELS.differ, fails: LABELS.fail, unfinished: LABELS.fail, unchecked: LABELS.unchecked }[c.kind] || "Done";
 }
 
 function renderList() {

@@ -81,6 +81,7 @@ summary:hover{background:var(--sunk)}
 .verdict.ok{background:var(--ok-bg);border-color:var(--ok);color:var(--ok)}
 .verdict.warn{background:var(--warn-bg);border-color:var(--warn);color:var(--warn)}
 .verdict.bad{background:var(--bad-bg);border-color:var(--bad);color:var(--bad)}
+.verdict.none{background:var(--sunk);border-color:var(--muted);color:var(--muted)}
 .verdict.busy{background:var(--sunk);border-color:var(--line);color:var(--text)}
 .verdict .label{font-size:30px;line-height:1.15;font-weight:700;letter-spacing:-.01em}
 .verdict .headline{margin-top:var(--s2);font-size:17px;font-weight:600;color:var(--text)}
