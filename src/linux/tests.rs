@@ -13,6 +13,7 @@ const THREADS: &[u8] = include_bytes!("../../tests/linux-elf/bin/threads.elf");
 const MAPFILE: &[u8] = include_bytes!("../../tests/linux-elf/bin/mapfile.elf");
 const MEMORY: &[u8] = include_bytes!("../../tests/linux-elf/bin/memory.elf");
 const BADSYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/badsyscall.elf");
+const ENVCWD: &[u8] = include_bytes!("../../tests/linux-elf/bin/envcwd.elf");
 const BASIC_MATH: &[u8] = include_bytes!("../../tests/linux-elf/bin/basic_math.elf");
 
 #[derive(Default)]
@@ -3902,6 +3903,16 @@ fn native_options_that_need_the_emulated_runtime_are_refused() {
             root: Some(std::path::PathBuf::from(".")),
             ..Options::default()
         },
+        Options {
+            tier: CpuTier::Native,
+            envp: vec!["A=1".into()],
+            ..Options::default()
+        },
+        Options {
+            tier: CpuTier::Native,
+            cwd: Some("/".into()),
+            ..Options::default()
+        },
     ] {
         let r = run(HELLO, &["hello".into()], &opts, &mut Capture::default(), &mut |_| {});
         let Stop::Failed { diagnosis, .. } = &r.stop else {
@@ -4503,4 +4514,63 @@ fn ubuntu_glibc_dynamic_cli_tools_run_under_root() {
         }
     }
     assert!(failures.is_empty(), "CLI tool failures:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn environment_and_working_directory_reach_the_program() {
+    for t in TIERS {
+        // default: empty environment, working directory "/"
+        let (r, out) = go(ENVCWD, &["envcwd"], t);
+        assert_eq!(r.stop, Stop::Exited(0), "{r:?}");
+        assert_eq!(out, "cwd: /\n");
+        let root = std::env::temp_dir().join(format!("ounce_envcwd_{}_{t:?}", std::process::id()));
+        std::fs::create_dir_all(root.join("work/sub")).unwrap();
+        let mut opts = Options {
+            tier: t,
+            envp: vec!["A=1".into(), "TMPDIR=/tmp".into()],
+            root: Some(root.clone()),
+            cwd: Some("/work/./sub/".into()),
+            ..Options::default()
+        };
+        let mut cap = Capture::default();
+        let r = run(ENVCWD, &["envcwd".into()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(0), "{r:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&cap.out),
+            "env: A=1\nenv: TMPDIR=/tmp\ncwd: /work/sub\n"
+        );
+        // a directory the guest cannot see stops the run before the program starts
+        for missing in ["/work/nope", "/tmp/nope"] {
+            opts.cwd = Some(missing.into());
+            let r = run(ENVCWD, &["envcwd".into()], &opts, &mut Capture::default(), &mut |_| {});
+            let Stop::Failed { diagnosis, .. } = &r.stop else {
+                panic!("{missing}: {r:?}")
+            };
+            assert!(diagnosis.contains("--host-cwd"), "{diagnosis}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn run_elf_cli_inherit_env_and_host_cwd() {
+    use super::runner::cli;
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/envcwd.elf").to_string();
+    let run_cli = |flags: &[&str]| {
+        let mut a: Vec<String> = flags.iter().map(|s| s.to_string()).collect();
+        a.extend(["--".into(), fixture.clone()]);
+        cli(&a)
+    };
+    assert_eq!(run_cli(&["--inherit-env"]), 0);
+    // --host-cwd needs a --root that contains the working directory (the test runs in the package folder)
+    assert_eq!(run_cli(&["--host-cwd"]), 2);
+    assert_eq!(run_cli(&["--host-cwd", "--root=/"]), 0);
+    assert_eq!(run_cli(&["--host-cwd", "--root=."]), 0);
+    // a real folder that does not contain the working directory
+    let outside = format!("--root={}", std::env::temp_dir().canonicalize().unwrap().display());
+    assert_eq!(run_cli(&["--host-cwd", &outside]), 2);
+    // the native engine has neither
+    for flag in ["--inherit-env", "--host-cwd"] {
+        assert_eq!(run_cli(&["--cpu=native", flag]), 2);
+    }
 }

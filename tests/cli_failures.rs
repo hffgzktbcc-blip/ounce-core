@@ -342,7 +342,7 @@ fn help_and_info_describe_the_actual_execution_model() {
         .find(|line| line.contains("run-elf"))
         .unwrap_or_else(|| panic!("missing run-elf line:\n{help}"));
     for flag in [
-        "--cpu=interpreter|tier3|tier4",
+        "--cpu=interpreter|tier3|tier4|native",
         "--max-insns=N",
         "--trace-syscalls",
         "--deterministic",

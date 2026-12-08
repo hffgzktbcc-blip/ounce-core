@@ -29,6 +29,7 @@ macro_rules! println {
     };
 }
 
+mod cargo_test;
 mod census;
 mod cli;
 mod cli_flow;
@@ -150,6 +151,8 @@ pub fn run_elf(bytes: &[u8], options: &RunOptions) -> StopReport {
         trace_syscalls: false,
         deterministic: options.deterministic,
         root: None,
+        envp: Vec::new(),
+        cwd: None,
     };
     let mut sink = NullOutput;
     let report = linux::runner::run(bytes, &argv, &linux_opts, &mut sink, &mut |_| {});
@@ -226,6 +229,7 @@ pub fn cli_main() {
         "jit-selftest" => run_jit_selftest(),
         "replay-instruction" => std::process::exit(fuzz_replay::replay_bundle(&args[2..])),
         "run-elf" => std::process::exit(linux::runner::cli(&args[2..])),
+        "cargo-test" => std::process::exit(cargo_test::run(&args[2..])),
         "fuzz-replay" => {
             std::process::exit(fuzz_replay::run(&args[2..]));
         }
