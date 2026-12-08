@@ -44,7 +44,6 @@ jobs:
         env:
           PER_TARGET_SECS: ${{ github.event_name == 'pull_request' && '30' || '200' }}
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/build-out/artifacts"
           docker run --rm \
             --entrypoint /bin/bash \
             -e PER_TARGET_SECS="$PER_TARGET_SECS" \
@@ -53,11 +52,17 @@ jobs:
             -c '
               set -euo pipefail
               mkdir -p /out/artifacts
+              rc=0
               for target in decode_a64 exec_a64_sequence elf_loader; do
                 echo "=== Fuzzing $target for ${PER_TARGET_SECS}s ==="
                 mkdir -p "/out/corpus-$target"
-                "/out/$target" -max_total_time="$PER_TARGET_SECS" -artifact_prefix=/out/artifacts/ "/out/corpus-$target"
+                if ! "/out/$target" -max_total_time="$PER_TARGET_SECS" -artifact_prefix=/out/artifacts/ "/out/corpus-$target"; then
+                  rc=$?
+                  break
+                fi
               done
+              chmod -R a+rX /out/artifacts || true
+              exit "$rc"
             '
 
       - name: Upload crash artifacts
