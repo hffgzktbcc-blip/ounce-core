@@ -41,21 +41,30 @@ jobs:
 
       - name: Run fuzzers
         id: run
-        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          language: rust
-          sanitizer: address
-          mode: ${{ github.event_name == 'pull_request' && 'code-change' || 'batch' }}
-          fuzz-seconds: ${{ github.event_name == 'pull_request' && 90 || 600 }}
-          dry-run: false
-          output-sarif: false
+        env:
+          PER_TARGET_SECS: ${{ github.event_name == 'pull_request' && '30' || '200' }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/build-out/artifacts"
+          docker run --rm \
+            --entrypoint /bin/bash \
+            -e PER_TARGET_SECS="$PER_TARGET_SECS" \
+            -v "$GITHUB_WORKSPACE/build-out:/out" \
+            gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers:v1 \
+            -c '
+              set -euo pipefail
+              mkdir -p /out/artifacts
+              for target in decode_a64 exec_a64_sequence elf_loader; do
+                echo "=== Fuzzing $target for ${PER_TARGET_SECS}s ==="
+                mkdir -p "/out/corpus-$target"
+                "/out/$target" -max_total_time="$PER_TARGET_SECS" -artifact_prefix=/out/artifacts/ "/out/corpus-$target"
+              done
+            '
 
       - name: Upload crash artifacts
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: clusterfuzzlite-artifacts
-          path: ./out/artifacts
+          path: ./build-out/artifacts
           if-no-files-found: ignore
           retention-days: 30
