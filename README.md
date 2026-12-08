@@ -111,7 +111,7 @@ Starter ideas, all against real files on current `main`:
 - Add a syscall: constants and the `Process::dispatch` match in [`src/linux/syscalls.rs`](src/linux/syscalls.rs).
 - Add a Linux ELF program or verify target: [Add a Program](docs/ADD_A_PROGRAM.md), [`docs/verify/linux-elf/`](docs/verify/linux-elf/README.md) and [`docs/verify/differential.json`](docs/verify/differential.json).
 - Add or tidy a paper check under [`docs/verify/papers/`](docs/verify/papers/README.md).
-- Try a local lab session: `cargo run --release --locked -- lab` ([`src/lab.rs`](src/lab.rs), [`site/lab.html`](site/lab.html)).
+- Try the local workbench: `cargo run --release --locked -- ui` ([`src/lab.rs`](src/lab.rs), [`docs/WORKBENCH_UI.md`](docs/WORKBENCH_UI.md)).
 - Add a small `tests/linux-elf` fixture and wire it through the existing runner tests.
 
 ## More
