@@ -47,12 +47,12 @@
   </style>
 </head>
 <body>
-  <header><nav aria-label="Primary navigation"><strong>Ounce-Core</strong><div><a href="playground/">Playground</a><a href="results.html">Results</a><a href="contribute.html">Contribute</a><a href="https://github.com/hffgzktbcc-blip/ounce-core">GitHub</a></div></nav></header>
+  <header><nav aria-label="Primary navigation"><strong>Ounce-Core</strong><div><a href="playground/playground/">Playground</a><a href="results.html">Results</a><a href="contribute.html">Contribute</a><a href="https://github.com/hffgzktbcc-blip/ounce-core">GitHub</a></div></nav></header>
   <main>
     <section style="padding-top:0">
       <h1>Ounce-Core checks how ARM64 programs behave</h1>
       <p class="lead">Ounce-Core runs supported ARM64 programs through three CPU engines, compares their outputs with results recorded on real hardware, and helps you investigate differences.</p>
-      <p><a class="button" href="playground/">Try it in your browser</a></p>
+      <p><a class="button" href="#get-started">Run it locally</a></p>
       <video class="demo" id="hero-video" muted loop playsinline autoplay preload="metadata" poster="assets/ounce-core-poster.jpg" aria-label="A 90-second silent overview: one program, three engines, one reference, and the bugs it found.">
         <source src="assets/ounce-core-main.mp4" type="video/mp4">
       </video>
@@ -87,7 +87,7 @@
     <section id="get-started" aria-labelledby="try">
       <h2 id="try">Try it</h2>
       <p><strong>In your browser.</strong> Step through ARM64 code one instruction at a time. Nothing to install.</p>
-      <p><a class="button" href="playground/">Open the playground</a></p>
+      <p><a class="button" href="playground/playground/">Open the WebAssembly playground</a></p>
       <p><strong>On your machine, with Docker.</strong> A shallow clone gives you the bundled hello program. The published container runs on Linux x86_64 and arm64.</p>
       <pre><code>git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core.git
 cd ounce-core
