@@ -283,6 +283,7 @@ const MAP_PRIVATE: u64 = 2;
 const MAP_SHARED_VALIDATE: u64 = 3;
 const MAP_TYPE: u64 = 0xf;
 const MAP_FIXED: u64 = 0x10;
+const MAP_FIXED_NOREPLACE: u64 = 0x100000;
 const MAP_ANONYMOUS: u64 = 0x20;
 const PROT_READ: u64 = 1;
 const PROT_WRITE: u64 = 2;
@@ -3859,6 +3860,11 @@ impl Process {
         false
     }
 
+    fn overlaps_mapping(&self, start: u64, end: u64, mmu: &Memory) -> bool {
+        self.mappings.iter().any(|m| m.start < end && m.end > start)
+            || mmu.regions().into_iter().any(|(s, e, _)| s < end && e > start)
+    }
+
     fn accounted_bytes(&self, mmu: &Memory, start: u64, len: u64) -> u64 {
         self.mappings
             .iter()
@@ -3905,9 +3911,13 @@ impl Process {
         if backed > MAX_MMAP_CALL {
             return Ok(-ENOMEM);
         }
-        let base = if flags & MAP_FIXED != 0 {
+        let fixed_noreplace = flags & MAP_FIXED_NOREPLACE != 0;
+        let base = if flags & MAP_FIXED != 0 || fixed_noreplace {
             if addr % PAGE != 0 || addr < PAGE || addr.checked_add(len).is_none_or(|e| e > self.layout.stack_bottom()) {
                 return Ok(-EINVAL);
+            }
+            if fixed_noreplace && self.overlaps_mapping(addr, addr + len, mmu) {
+                return Ok(-EEXIST);
             }
             addr
         } else {
@@ -4033,7 +4043,7 @@ impl Process {
         if kind != MAP_SHARED && kind != MAP_PRIVATE && kind != MAP_SHARED_VALIDATE {
             return Err(-EINVAL);
         }
-        if kind == MAP_SHARED_VALIDATE && flags & !(MAP_TYPE | MAP_FIXED) != 0 {
+        if kind == MAP_SHARED_VALIDATE && flags & !(MAP_TYPE | MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
             return Err(-EOPNOTSUPP);
         }
         if offset > (i64::MAX as u64).saturating_sub(len) {

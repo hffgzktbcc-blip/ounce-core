@@ -1095,6 +1095,92 @@ fn mmap_hints_do_not_overlap_reservations_and_fixed_maps_trim_them() {
     );
 }
 
+#[test]
+fn mmap_fixed_noreplace_returns_eexist_without_clobbering_and_maps_free_addresses() {
+    use super::syscalls::{EEXIST, EINVAL, Outcome, Process, SYS_MMAP, SYS_MUNMAP};
+    use crate::mmu::Memory;
+    const MAP_FIXED_NOREPLACE: u64 = 0x100000;
+    const MAP_FIXED: u64 = 0x10;
+    const MAP_PRIVATE_ANON: u64 = 0x22;
+
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    let Outcome::Return(p) = proc.dispatch(
+        SYS_MMAP,
+        [0, 8192, 3, MAP_PRIVATE_ANON, u64::MAX, 0],
+        &mut mem,
+        &mut out,
+    ) else {
+        panic!()
+    };
+    assert!(p > 0);
+    let p = p as u64;
+    mem.write_u8(p, 0x5a).unwrap();
+    mem.write_u8(p + 4096, 0x7b).unwrap();
+
+    // Overlapping the start, second page, or combining MAP_FIXED | MAP_FIXED_NOREPLACE must return -EEXIST.
+    for (addr, flags) in [
+        (p, MAP_PRIVATE_ANON | MAP_FIXED_NOREPLACE),
+        (p + 4096, MAP_PRIVATE_ANON | MAP_FIXED_NOREPLACE),
+        (p, MAP_PRIVATE_ANON | MAP_FIXED | MAP_FIXED_NOREPLACE),
+    ] {
+        assert_eq!(
+            proc.dispatch(SYS_MMAP, [addr, 4096, 3, flags, u64::MAX, 0], &mut mem, &mut out),
+            Outcome::Return(-EEXIST),
+            "addr={addr:#x} flags={flags:#x}"
+        );
+    }
+    assert_eq!(mem.read_u8(p).unwrap(), 0x5a);
+    assert_eq!(mem.read_u8(p + 4096).unwrap(), 0x7b);
+
+    // PROT_NONE reservation must also block MAP_FIXED_NOREPLACE.
+    let Outcome::Return(r) = proc.dispatch(
+        SYS_MMAP,
+        [0, 4096, 0, MAP_PRIVATE_ANON, u64::MAX, 0],
+        &mut mem,
+        &mut out,
+    ) else {
+        panic!()
+    };
+    assert_eq!(
+        proc.dispatch(
+            SYS_MMAP,
+            [r as u64, 4096, 3, MAP_PRIVATE_ANON | MAP_FIXED_NOREPLACE, u64::MAX, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(-EEXIST)
+    );
+
+    // Unaligned address returns -EINVAL.
+    assert_eq!(
+        proc.dispatch(
+            SYS_MMAP,
+            [p + 128, 4096, 3, MAP_PRIVATE_ANON | MAP_FIXED_NOREPLACE, u64::MAX, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(-EINVAL)
+    );
+
+    // Freeing the second page lets MAP_FIXED_NOREPLACE succeed at that exact address.
+    assert_eq!(
+        proc.dispatch(SYS_MUNMAP, [p + 4096, 4096, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(
+            SYS_MMAP,
+            [p + 4096, 4096, 3, MAP_PRIVATE_ANON | MAP_FIXED_NOREPLACE, u64::MAX, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return((p + 4096) as i64)
+    );
+    assert_eq!(mem.read_u8(p).unwrap(), 0x5a);
+}
+
 // ---- ounce.run.v1 Tier-4 instruction mix ----
 
 #[test]
