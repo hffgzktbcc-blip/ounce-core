@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
 pub const EPERM: i64 = 1;
+pub(super) const E2BIG: i64 = 7;
 pub const EAFNOSUPPORT: i64 = 97;
 pub const ENOENT: i64 = 2;
 pub const ESRCH: i64 = 3;
@@ -396,6 +397,9 @@ pub struct Process {
     pub(super) signal_pending: u64,
     /// Pending signals whose sender was `kill` (`si_code` `SI_USER`), not `tkill`/`tgkill`.
     pub(super) signal_from_kill: u64,
+    /// The first 48 bytes of each `siginfo` that `rt_sigqueueinfo` queued, oldest first; `si_signo` names the signal.
+    /// A signal with an entry here has its `signal_pending` bit set.
+    pub(super) signal_queue: Vec<[u8; 48]>,
     pub(super) alt_stack: [u64; 3],
     pub(super) sigactions: [[u8; 32]; 65],
     started: Instant,
@@ -535,6 +539,7 @@ impl Process {
             signal_mask: 0,
             signal_pending: 0,
             signal_from_kill: 0,
+            signal_queue: Vec::new(),
             alt_stack: [0, 2, 0],
             started: Instant::now(),
             deterministic_ticks: None,
@@ -1537,6 +1542,7 @@ impl Process {
             129 => return self.sys_kill(a),
             130 => return self.sys_tkill(a),
             131 => return self.sys_tgkill(a),
+            138 => return self.sys_rt_sigqueueinfo(a, mmu),
             132 => self.sys_sigaltstack(a, mmu),
             SYS_CLOSE => self.close_fd(a[0] as u32),
             SYS_FCNTL => self.sys_fcntl(a[0], a[1], a[2], mmu),
@@ -5060,6 +5066,7 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         134 => "rt_sigaction",
         135 => "rt_sigprocmask",
         136 => "rt_sigpending",
+        138 => "rt_sigqueueinfo",
         139 => "rt_sigreturn",
         144 => "setgid",
         146 => "setuid",
