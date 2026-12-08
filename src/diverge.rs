@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 
 const ROOT_CAUSE_CHUNK: u64 = 16_384;
 const INCONCLUSIVE: &str = "inconclusive (budget reached)";
-const USAGE: &str = "usage: ounce-core diverge <program.elf> [--budget N] [--engine interpreter,tier3,tier4] [--root-cause] [--json out.json] [-- program_args...]";
+const USAGE: &str = "usage: ounce-core diverge <program.elf> [--budget N] [--engine interpreter,tier3,tier4] [--root DIR] [--stdin PATH] [--root-cause] [--json out.json] [-- program_args...]";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
@@ -18,6 +18,8 @@ struct Options {
     budget: u64,
     json: Option<PathBuf>,
     engines: Vec<Engine>,
+    root: Option<PathBuf>,
+    stdin: Option<PathBuf>,
     root_cause: bool,
     program_args: Vec<String>,
 }
@@ -91,6 +93,8 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
     let mut budget = DEFAULT_INSTRUCTION_BUDGET;
     let mut json = None;
     let mut engines = vec![Engine::Interpreter, Engine::Tier3, Engine::Tier4];
+    let mut root = None;
+    let mut stdin = None;
     let mut root_cause = false;
     let mut program_args = Vec::new();
     let mut it = args.iter();
@@ -110,6 +114,34 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
             "--help" => return Ok(None),
             "-h" if program.is_none() => return Ok(None),
             "--engine" => engines = parse_engines(it.next().ok_or("--engine needs a value")?)?,
+            "--root" => {
+                let v = it.next().ok_or("--root needs a directory")?;
+                if v.is_empty() {
+                    return Err("--root needs a directory".into());
+                }
+                root = Some(PathBuf::from(v));
+            }
+            other if other.starts_with("--root=") => {
+                let v = &other["--root=".len()..];
+                if v.is_empty() {
+                    return Err("--root needs a directory".into());
+                }
+                root = Some(PathBuf::from(v));
+            }
+            "--stdin" => {
+                let v = it.next().ok_or("--stdin needs a path")?;
+                if v.is_empty() {
+                    return Err("--stdin needs a path".into());
+                }
+                stdin = Some(PathBuf::from(v));
+            }
+            other if other.starts_with("--stdin=") => {
+                let v = &other["--stdin=".len()..];
+                if v.is_empty() {
+                    return Err("--stdin needs a path".into());
+                }
+                stdin = Some(PathBuf::from(v));
+            }
             "--root-cause" => root_cause = true,
             "--json" => json = Some(PathBuf::from(it.next().ok_or("--json needs a path")?)),
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
@@ -122,6 +154,8 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
         budget,
         json,
         engines,
+        root,
+        stdin,
         root_cause,
         program_args,
     }))
@@ -191,6 +225,12 @@ fn build_elf_command_args(options: &Options, engine: Engine) -> Vec<String> {
         "--deterministic".to_string(),
         format!("--max-insns={}", options.budget),
     ];
+    if let Some(root) = &options.root {
+        args.push(format!("--root={}", root.display()));
+    }
+    if let Some(stdin) = &options.stdin {
+        args.push(format!("--stdin={}", stdin.display()));
+    }
     if !options.program_args.is_empty() {
         args.push("--".to_string());
         args.extend(options.program_args.iter().cloned());
@@ -546,6 +586,16 @@ fn try_run_native_elf(options: &Options) -> Result<NativeRun, String> {
             std::env::consts::ARCH,
         ));
     }
+    if options.root.is_some() {
+        return Err("native host execution does not apply --root=DIR; compared emulated engines only".into());
+    }
+    let stdin = match &options.stdin {
+        Some(path) => {
+            let file = std::fs::File::open(path).map_err(|e| format!("cannot open --stdin {}: {e}", path.display()))?;
+            Stdio::from(file)
+        }
+        None => Stdio::null(),
+    };
     let exec_path = if options.program.components().count() == 1 {
         Path::new(".").join(&options.program)
     } else {
@@ -553,7 +603,7 @@ fn try_run_native_elf(options: &Options) -> Result<NativeRun, String> {
     };
     let out = Command::new(&exec_path)
         .args(&options.program_args)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -1017,5 +1067,50 @@ mod tests {
         let opts = parse(&args).unwrap().unwrap();
         assert!(opts.root_cause);
         assert_eq!(opts.budget, 5000);
+    }
+
+    #[test]
+    fn parse_and_build_accept_root_and_stdin_flags() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let opts = parse(&a(&[
+            "prog.elf",
+            "--root",
+            "/srv/root",
+            "--stdin=data.tle",
+            "--",
+            "arg1",
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(opts.root.as_deref(), Some(Path::new("/srv/root")));
+        assert_eq!(opts.stdin.as_deref(), Some(Path::new("data.tle")));
+        assert_eq!(
+            build_elf_command_args(&opts, Engine::Tier3),
+            [
+                "run-elf",
+                "prog.elf",
+                "--cpu=tier3",
+                "--deterministic",
+                "--max-insns=2000000000",
+                "--root=/srv/root",
+                "--stdin=data.tle",
+                "--",
+                "arg1",
+            ]
+        );
+        let eq_root = parse(&a(&["prog.elf", "--root=/alt", "--stdin", "in.bin"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(eq_root.root.as_deref(), Some(Path::new("/alt")));
+        assert_eq!(eq_root.stdin.as_deref(), Some(Path::new("in.bin")));
+
+        for bad in [
+            ["prog.elf", "--root"].as_slice(),
+            &["prog.elf", "--root="],
+            &["prog.elf", "--stdin"],
+            &["prog.elf", "--stdin="],
+        ] {
+            assert!(parse(&a(bad)).is_err(), "expected error for {bad:?}");
+        }
     }
 }
