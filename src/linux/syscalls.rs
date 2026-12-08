@@ -1,5 +1,6 @@
 //! Minimal Linux AArch64 syscall layer: `SVC #0` with the number in x8 and arguments in x0..x5.
-//! Anything not handled here is reported as [`Outcome::Unimplemented`] so the runner can name it.
+//! Anything not handled here is reported as [`Outcome::UnknownSyscall`] or [`Outcome::Unimplemented`] so the runner
+//! can name it.
 
 use super::elf::{PAGE, align_up};
 use super::layout::Layout;
@@ -290,8 +291,11 @@ pub enum Outcome {
     /// Value for x0 (negative errno on failure, as the kernel returns it).
     Return(i64),
     Exit(i32),
-    /// Syscall (or syscall mode) this layer does not implement; the string says which.
+    /// Syscall mode (or signal delivery) this layer does not implement; the string says which. Stops the run.
     Unimplemented(String),
+    /// A syscall number this layer does not implement. The runner answers `-ENOSYS`, or stops under
+    /// `--strict-syscalls`.
+    UnknownSyscall(String),
     /// The guest would wait past a host limit (today only real `nanosleep` time); the run stops as an
     /// exhausted budget and the string says why.
     BudgetExhausted(String),
@@ -339,6 +343,10 @@ pub struct Process {
     rng: u64,
     warned_clone_thread: bool,
     warned_epoll: bool,
+    /// `--strict-syscalls`: an unknown syscall number stops the run instead of returning `-ENOSYS`.
+    pub(super) strict_syscalls: bool,
+    /// Unknown syscall numbers already noted on stderr.
+    noted_unknown: std::collections::BTreeSet<u64>,
     /// `--root=DIR` (canonical): guest paths outside the scratch area name files under it, read-only
     host_root: Option<std::path::PathBuf>,
     /// The working directory: a normalized absolute guest path (`/` at start)
@@ -466,6 +474,8 @@ impl Process {
             rng: RNG_SEED,
             warned_clone_thread: false,
             warned_epoll: false,
+            strict_syscalls: false,
+            noted_unknown: Default::default(),
             host_root: None,
             cwd: "/".to_string(),
             umask: 0o022,
@@ -1132,6 +1142,16 @@ impl Process {
         }
     }
 
+    /// The default answer to an unknown syscall: one stderr line per number, so a guest loop cannot flood it.
+    pub(super) fn refuse_unknown(&mut self, nr: u64, out: &mut dyn Output) -> i64 {
+        if self.noted_unknown.insert(nr) {
+            let name = syscall_name(nr).map(|n| format!(" ({n})")).unwrap_or_default();
+            let msg = format!("[run-elf] unimplemented Linux syscall {nr}{name}: returning -ENOSYS\n");
+            out.write(2, msg.as_bytes());
+        }
+        -ENOSYS
+    }
+
     pub fn dispatch(&mut self, nr: u64, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> Outcome {
         // Unit tests only: a syscall number that panics, to prove a host panic becomes a structured stop.
         #[cfg(test)]
@@ -1406,7 +1426,7 @@ impl Process {
                 }
                 -ENOSYS
             }
-            _ => return Outcome::Unimplemented(describe_unimplemented(nr, &a)),
+            _ => return Outcome::UnknownSyscall(describe_unimplemented(nr, &a)),
         };
         Outcome::Return(r)
     }

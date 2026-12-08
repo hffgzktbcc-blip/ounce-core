@@ -121,7 +121,7 @@ can be looked at in the real window. Fixture names should say so (`TEST-FIXTURE-
 ### Not verified here
 
 On 2026-11-29 the page was driven in headless Chromium against a release build: `tests/linux-elf/bin/hello.elf`
-(*Results match*, both engines agreed) and `badsyscall.elf` (*Could not run this program*, with the Evidence and
+(*Results match*, both engines agreed) and `badsyscall.elf` (*Could not run this program* on that date, before unknown syscalls returned `-ENOSYS`; with the Evidence and
 Details panels open and the report's repro line `ounce-core run-elf badsyscall.elf --cpu=tier3 --max-insns=…`), with
 no page errors. The recorded-reference comparison is covered by unit tests, not an end-to-end run with a real harness.
 
