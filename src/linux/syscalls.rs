@@ -143,6 +143,7 @@ pub const SYS_MUNMAP: u64 = 215;
 pub const SYS_MREMAP: u64 = 216;
 pub const SYS_STATX: u64 = 291;
 pub const SYS_CLONE: u64 = 220;
+const SYS_MSYNC: u64 = 227;
 pub const SYS_MMAP: u64 = 222;
 pub const SYS_FADVISE64: u64 = 223;
 pub const SYS_MPROTECT: u64 = 226;
@@ -274,6 +275,9 @@ fn desc_mut<'a>(
 
 const MREMAP_MAYMOVE: u64 = 1;
 const MAP_SHARED: u64 = 1;
+const MS_ASYNC: u64 = 1;
+const MS_INVALIDATE: u64 = 2;
+const MS_SYNC: u64 = 4;
 const MADV_DONTNEED: u64 = 4;
 const MAP_PRIVATE: u64 = 2;
 const MAP_SHARED_VALIDATE: u64 = 3;
@@ -324,6 +328,21 @@ struct Mapping {
     start: u64,
     end: u64,
     private_anon: bool,
+    /// The inode of a file mapping.
+    file: Option<u64>,
+}
+
+/// One page of a `MAP_SHARED` mapping of a file opened for writing. Guest memory holds a copy of the file, kept
+/// coherent by `Process::sync_shared` around every system call: only a system call can look at the file.
+struct SharedPage {
+    ino: u64,
+    offset: usize,
+    /// The guest has had `PROT_WRITE` on it, so another mapping of the file would miss its stores.
+    writable: bool,
+    /// The file's size at `mmap`; the mapping cannot follow a change.
+    file_len: usize,
+    /// The page's file bytes at the last sync (none for a page past the end of the file).
+    shadow: Vec<u8>,
 }
 
 pub struct Process {
@@ -334,6 +353,8 @@ pub struct Process {
     mmap_total: u64,
     /// Virtual mappings (anonymous and file-backed), including unbacked PROT_NONE reservations.
     mappings: Vec<Mapping>,
+    /// Pages to keep coherent with their files, by address.
+    shared_pages: BTreeMap<u64, SharedPage>,
     pub(super) signal_mask: u64,
     /// Signals raised with `tgkill` while blocked, waiting for `rt_sigprocmask` to unblock them (bit `n - 1`).
     pub(super) signal_pending: u64,
@@ -471,6 +492,7 @@ impl Process {
             layout: Layout::emulated(),
             mmap_total: 0,
             mappings: Vec::new(),
+            shared_pages: BTreeMap::new(),
             sigactions: [[0; 32]; 65],
             signal_mask: 0,
             signal_pending: 0,
@@ -1249,6 +1271,19 @@ impl Process {
     }
 
     pub fn dispatch(&mut self, nr: u64, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> Outcome {
+        // Stores reach the file before the system call looks at it (or unmaps, or exits) ...
+        if let Err(why) = self.sync_shared(mmu) {
+            return Outcome::Unimplemented(why);
+        }
+        let outcome = self.dispatch_synced(nr, a, mmu, out);
+        // ... and what the call wrote reaches the mapping before the guest runs again.
+        match (self.sync_shared(mmu), outcome) {
+            (Err(why), Outcome::Return(_)) => Outcome::Unimplemented(why),
+            (_, outcome) => outcome,
+        }
+    }
+
+    fn dispatch_synced(&mut self, nr: u64, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> Outcome {
         // Unit tests only: a syscall number that panics, to prove a host panic becomes a structured stop.
         #[cfg(test)]
         if nr == TEST_PANIC_SYSCALL {
@@ -1263,9 +1298,26 @@ impl Process {
                 Ok(v) => v,
                 Err(why) => return Outcome::Unimplemented(why),
             },
-            SYS_MPROTECT => self.sys_mprotect(a, mmu),
+            SYS_MPROTECT => {
+                if a[2] & PROT_WRITE != 0
+                    && let Err(why) = self.allow_shared_stores(a[0], a[1])
+                {
+                    return Outcome::Unimplemented(why);
+                }
+                self.sys_mprotect(a, mmu)
+            }
             SYS_MUNMAP => self.sys_munmap(a[0], a[1], mmu),
+            SYS_MREMAP
+                if self
+                    .shared_pages
+                    .range(a[0]..a[0].saturating_add(a[1].max(1)))
+                    .next()
+                    .is_some() =>
+            {
+                return Outcome::Unimplemented("mremap of a MAP_SHARED mapping of a writable file".into());
+            }
             SYS_MREMAP => self.sys_mremap(a, mmu),
+            SYS_MSYNC => self.sys_msync(a[0], a[1], a[2], mmu),
             SYS_IOCTL => {
                 // Terminal queries are answered "not a tty" so stdio libraries choose full buffering.
                 if !self.is_fd_open(a[0]) {
@@ -3683,7 +3735,87 @@ impl Process {
             .sum()
     }
 
+    /// Merges each shared page with its file: bytes the guest stored go to the file, and the rest of the page takes
+    /// the file's bytes. The bytes of the last page past the end of the file stay in memory only, as on Linux.
+    fn sync_shared(&mut self, mmu: &mut Memory) -> Result<(), String> {
+        for (&addr, page) in &mut self.shared_pages {
+            // A file that is unlinked and closed is gone: nothing can look at it any more.
+            let Some(InodeKind::Regular(data)) = self.inodes.get_mut(&page.ino).map(|inode| &mut inode.kind) else {
+                continue;
+            };
+            if data.len() != page.file_len {
+                return Err("a file with a MAP_SHARED writable mapping changed size".into());
+            }
+            let len = page.shadow.len();
+            if len == 0 {
+                continue;
+            }
+            let Some(perm) = mmu.get_page(addr >> 12).map(|p| p.perm) else {
+                continue;
+            };
+            let file = &mut data[page.offset..page.offset + len];
+            let mut memory = [0u8; PAGE as usize];
+            if !perm.read {
+                mmu.protect_range(addr, PAGE as usize, Permission::READ_WRITE);
+            }
+            let read = mmu.read_bytes(addr, &mut memory[..len]);
+            if !perm.read {
+                mmu.protect_range(addr, PAGE as usize, perm);
+            }
+            read.map_err(|e| format!("syncing a MAP_SHARED mapping: {e}"))?;
+            let memory = &memory[..len];
+            if memory == page.shadow && file == page.shadow {
+                continue;
+            }
+            for ((byte, &mem), &was) in file.iter_mut().zip(memory).zip(&page.shadow) {
+                if mem != was {
+                    *byte = mem;
+                }
+            }
+            page.shadow.copy_from_slice(file);
+            if memory != file {
+                if !perm.write {
+                    mmu.protect_range(addr, PAGE as usize, Permission::READ_WRITE);
+                }
+                let written = mmu.write_bytes(addr, file);
+                if !perm.write {
+                    mmu.protect_range(addr, PAGE as usize, perm);
+                }
+                written.map_err(|e| format!("syncing a MAP_SHARED mapping: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `msync`: `dispatch` has already brought the file up to date, so only the errors are left.
+    fn sys_msync(&self, addr: u64, len: u64, flags: u64, mmu: &Memory) -> i64 {
+        if !addr.is_multiple_of(PAGE) || flags & !(MS_ASYNC | MS_INVALIDATE | MS_SYNC) != 0 {
+            return -EINVAL;
+        }
+        if flags & MS_ASYNC != 0 && flags & MS_SYNC != 0 {
+            return -EINVAL;
+        }
+        // Linux page-aligns with wrap-around, so a length near the top of the address space becomes 0.
+        let len = len.wrapping_add(PAGE - 1) & !(PAGE - 1);
+        match addr.checked_add(len) {
+            Some(end) if len == 0 || self.covered(addr, end, mmu) => 0,
+            _ => -ENOMEM,
+        }
+    }
+
+    /// `mprotect` adding `PROT_WRITE` to shared pages: stops if their file has another mapping.
+    fn allow_shared_stores(&mut self, addr: u64, len: u64) -> Result<(), String> {
+        for (_, page) in self.shared_pages.range_mut(addr..addr.saturating_add(len)) {
+            if self.mappings.iter().filter(|m| m.file == Some(page.ino)).count() > 1 {
+                return Err("mprotect: PROT_WRITE on a MAP_SHARED mapping of a file with a second mapping".into());
+            }
+            page.writable = true;
+        }
+        Ok(())
+    }
+
     fn forget_mapping(&mut self, start: u64, end: u64) {
+        self.shared_pages.retain(|&addr, _| addr < start || addr >= end);
         let mut ranges = Vec::new();
         for &m in &self.mappings {
             if m.end <= start || m.start >= end {
@@ -3694,6 +3826,7 @@ impl Process {
                         start: m.start,
                         end: start,
                         private_anon: m.private_anon,
+                        file: m.file,
                     });
                 }
                 if m.end > end {
@@ -3701,6 +3834,7 @@ impl Process {
                         start: end,
                         end: m.end,
                         private_anon: m.private_anon,
+                        file: m.file,
                     });
                 }
             }
@@ -3818,10 +3952,22 @@ impl Process {
         if self.mmap_total.saturating_sub(old) + backed > MAX_MMAP_TOTAL {
             return Ok(-ENOMEM);
         }
-        if let Some((_, _, _, true)) = file_map {
-            return Err(format!(
-                "mmap of file descriptor {fd} with MAP_SHARED and PROT_WRITE (stores would not reach the file)"
-            ));
+        // Each mapping is its own copy, so two of one file would not see each other's stores.
+        if let Some((ino, _, _, shared)) = file_map {
+            let end = base + len;
+            let stores_elsewhere = self
+                .shared_pages
+                .iter()
+                .any(|(&at, p)| p.ino == ino && p.writable && (at < base || at >= end));
+            let mapped_elsewhere = self
+                .mappings
+                .iter()
+                .any(|m| m.file == Some(ino) && (m.start < base || m.end > end));
+            if stores_elsewhere || shared && prot & PROT_WRITE != 0 && mapped_elsewhere {
+                return Err(format!(
+                    "mmap of file descriptor {fd}: a second mapping of a file with a MAP_SHARED writable mapping"
+                ));
+            }
         }
         mmu.unmap_range(base, len as usize);
         self.forget_mapping(base, base + len);
@@ -3829,8 +3975,9 @@ impl Process {
             start: base,
             end: base + len,
             private_anon: file_map.is_none() && flags & MAP_SHARED == 0,
+            file: file_map.map(|(ino, ..)| ino),
         });
-        if let Some((ino, start, end, false)) = file_map {
+        if let Some((ino, start, end, shared)) = file_map {
             let bytes = match self.inodes.get(&ino).map(|inode| &inode.kind) {
                 Some(InodeKind::Regular(data) | InodeKind::HostFile(data)) => &data[start..end],
                 _ => &[],
@@ -3838,6 +3985,25 @@ impl Process {
             mmu.map_range(base, in_file as usize, Permission::READ_WRITE);
             mmu.write_bytes(base, bytes)
                 .map_err(|e| format!("mmap: copying the file: {e}"))?;
+            if shared {
+                let file_len = match self.inodes.get(&ino).map(|inode| &inode.kind) {
+                    Some(InodeKind::Regular(data)) => data.len(),
+                    _ => 0,
+                };
+                let mut chunks = bytes.chunks(PAGE as usize);
+                for at in (0..len).step_by(PAGE as usize) {
+                    self.shared_pages.insert(
+                        base + at,
+                        SharedPage {
+                            ino,
+                            offset: (offset + at) as usize,
+                            writable: prot & PROT_WRITE != 0,
+                            file_len,
+                            shadow: chunks.next().unwrap_or_default().to_vec(),
+                        },
+                    );
+                }
+            }
             mmu.protect_range(base, in_file as usize, protection(prot));
             mmu.map_past_eof(base + in_file, len - in_file, protection(prot));
         } else if backed != 0 {
@@ -3849,9 +4015,10 @@ impl Process {
     }
 
     /// Validates a file-backed `mmap` request after `offset` alignment, `fd` lookup, and `len` page-alignment,
-    /// returning `(ino, start, end, shared_write)` into the inode's byte slice. The mapping is a snapshot copy
+    /// returning `(ino, start, end, shared)` into the inode's byte slice. The mapping is a snapshot copy
     /// (which is what `MAP_PRIVATE` promises; read-only `MAP_SHARED` uses the same copy and does not see later
-    /// writes; pages past the end of the file raise `SIGBUS`). `shared_write` is returned so `sys_mmap` can report it as unsupported only after every errno check.
+    /// writes; pages past the end of the file raise `SIGBUS`). `shared` marks a `MAP_SHARED` mapping of a descriptor
+    /// open for writing, which `sync_shared` keeps coherent with the file.
     fn validate_file_mmap(
         &self,
         file_flags: u32,
@@ -3886,7 +4053,7 @@ impl Process {
         };
         let size = data.len() as u64;
         let (start, end) = (offset.min(size) as usize, offset.saturating_add(len).min(size) as usize);
-        Ok((ino, start, end, shared_write))
+        Ok((ino, start, end, kind != MAP_PRIVATE && access == O_RDWR))
     }
 
     fn sys_mprotect(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
@@ -3993,11 +4160,17 @@ impl Process {
         if mmu.read_bytes(old, &mut data).is_err() {
             return -EFAULT;
         }
+        let file = self
+            .mappings
+            .iter()
+            .find(|m| m.start <= old && old < m.end)
+            .and_then(|m| m.file);
         self.forget_mapping(old, old + old_len);
         self.mappings.push(Mapping {
             start: base,
             end: base + new_len,
             private_anon: true,
+            file,
         });
         self.mmap_next = base + new_len;
         mmu.map_range(
