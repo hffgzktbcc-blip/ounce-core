@@ -154,6 +154,8 @@ jobs:
               fuzz-results/fuzz_host "${host_args[@]}" | "$bin" fuzz-replay --engine "$engine" --show 10 - || rc=1
             done
           } > fuzz-results/run.log 2>&1
+          # The mismatch issue must replay the same word stream (family, mask or corpus included).
+          echo "host_args=${host_args[*]}" >> "$GITHUB_OUTPUT"
           tail -n 60 fuzz-results/run.log
           # A long encoding-class histogram can push the summary lines out of the tail above, so
           # print the counts on their own, and repeat them on the run summary page.
@@ -281,6 +283,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SEED: ${{ steps.fuzz.outputs.seed }}
           WORDS: ${{ steps.fuzz.outputs.words }}
+          HOST_ARGS: ${{ steps.fuzz.outputs.host_args }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh label create nightly-fuzz --color d93f0b --description "Found by the nightly instruction fuzz" 2>/dev/null || true
@@ -289,7 +292,7 @@ jobs:
 
           - Seed: \`$SEED\`, words: \`$WORDS\`
           - Run: $RUN_URL (the \`run.log\` artifact lists the first mismatches)
-          - Reproduce on Apple Silicon: \`cc -O1 -o fuzz_host docs/verify/insn-fuzzer/fuzz_host.c && ./fuzz_host --seed $SEED --count $WORDS | target/release/ounce-core fuzz-replay --engine tier4 --show 10 -\`"
+          - Reproduce on Apple Silicon: \`cc -O1 -o fuzz_host docs/verify/insn-fuzzer/fuzz_host.c && ./fuzz_host $HOST_ARGS | target/release/ounce-core fuzz-replay --engine tier4 --show 10 -\`"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
           else
