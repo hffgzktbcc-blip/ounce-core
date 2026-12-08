@@ -1204,9 +1204,33 @@ pub fn decode(raw: u32) -> Instruction {
         };
     }
 
-    decode_extra(raw)
-        .or_else(|| decode_intvec(raw))
-        .unwrap_or(Instruction::Unimplemented { raw })
+    decode_extra(raw).or_else(|| decode_intvec(raw)).unwrap_or_else(|| {
+        if is_unallocated(raw) {
+            Instruction::Undefined { raw }
+        } else {
+            Instruction::Unimplemented { raw }
+        }
+    })
+}
+
+/// Words no decoder above knows that sit in an unallocated part of the A64 map, so they are guest faults
+/// (`SIGILL`) rather than gaps in ounce-core. Only these four groups are listed; checked against LLVM 22
+/// with all extensions enabled and sampled on an Apple M3.
+fn is_unallocated(raw: u32) -> bool {
+    // Data-processing (3 source): sf op54 11011 op31 Rm o0 Ra Rn Rd. op31 = 011 with sf = 1 is FEAT_CPA.
+    if raw & 0x1F00_0000 == 0x1B00_0000 {
+        let sf = raw >> 31 != 0;
+        let op54 = (raw >> 29) & 3;
+        let (op31, o0) = ((raw >> 21) & 7, (raw >> 15) & 1);
+        let allocated = op31 == 0 || (sf && matches!((op31, o0), (1 | 3 | 5, _) | (2 | 6, 0)));
+        return op54 != 0 || !allocated;
+    }
+    // The Advanced SIMD structure load/store space needs bit 31 clear.
+    raw & 0xBE00_0000 == 0x8C00_0000
+        // Branch space, bits 30:25 = 111011 (FEAT_CMPBR uses only 111010).
+        || raw & 0x7E00_0000 == 0x7600_0000
+        // bits 29:24 = 001001 hold the FEAT_LSUI forms, all of which have bit 21 clear.
+        || raw & 0x3F20_0000 == 0x0920_0000
 }
 
 /// FEAT_PAuth: the HINT-space forms, the data-processing (1-source) forms, `PACGA`, the
@@ -4353,6 +4377,87 @@ mod undefined_integer_tests {
                 ),
                 "{raw:#010x} decoded as {:?}",
                 decode(raw)
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod unallocated_group_tests {
+    use super::*;
+
+    fn assert_undefined(raw: u32) {
+        assert!(
+            matches!(decode(raw), Instruction::Undefined { .. }),
+            "{raw:#010x} decoded as {:?}",
+            decode(raw)
+        );
+    }
+
+    /// Words an Apple M3 rejects with SIGILL that mutated binaries reached, one per group, plus neighbours.
+    #[test]
+    fn mutated_binary_findings_are_undefined() {
+        for raw in [
+            0xdb13_1908u32, // data-processing 3-source, op54 = 10
+            0xcc88_0169,    // Advanced SIMD structure load/store space with bit 31 set
+            0x778a_8261,    // branch space, bits 30:25 = 111011
+            0x0920_58a5,    // bits 29:24 = 001001 with bit 21 set
+            0x8c00_0000,
+            0x8d40_0000,
+            0xcdff_ffff,
+            0x7600_0000,
+            0xf6ff_ffff,
+            0x4960_7c82,
+            0xc9ff_ffff,
+        ] {
+            assert_undefined(raw);
+        }
+    }
+
+    /// Every sf/op54/op31/o0 combination of the 3-source group. `op31` = 011 with `sf` = 1 is FEAT_CPA
+    /// `MADDPT`/`MSUBPT`, which exists but is not implemented, so it must not become a guest fault.
+    #[test]
+    fn data_processing_3_source_allocation() {
+        for bits in 0u32..128 {
+            let (sf, op54, op31, o0) = (bits >> 6, (bits >> 4) & 3, (bits >> 1) & 7, bits & 1);
+            let raw = sf << 31 | op54 << 29 | 0x1b00_0000 | op31 << 21 | 2 << 16 | o0 << 15 | 31 << 10 | 1 << 5;
+            let got = decode(raw);
+            let long_or_high = matches!((op31, o0), (1 | 5, _) | (2 | 6, 0));
+            if op54 == 0 && (op31 == 0 || (sf == 1 && long_or_high)) {
+                assert!(
+                    !matches!(got, Instruction::Undefined { .. } | Instruction::Unimplemented { .. }),
+                    "{raw:#010x} decoded as {got:?}"
+                );
+            } else if op54 == 0 && sf == 1 && op31 == 3 {
+                assert!(
+                    matches!(got, Instruction::Unimplemented { .. }),
+                    "{raw:#010x} decoded as {got:?}"
+                );
+            } else {
+                assert_undefined(raw);
+            }
+        }
+    }
+
+    /// Allocated words next to the groups above (assembled with clang) must not turn into SIGILL.
+    #[test]
+    fn allocated_neighbours_are_not_undefined() {
+        for raw in [
+            0x9b62_0c20u32, // maddpt x0, x1, x2, x3 (FEAT_CPA)
+            0x9b62_8c20,    // msubpt x0, x1, x2, x3 (FEAT_CPA)
+            0xc95f_7c20,    // ldtxr x0, [x1] (FEAT_LSUI)
+            0xc982_7c83,    // cast x2, x3, [x4] (FEAT_LSUI)
+            0x4980_7c82,    // caspt x0, x1, x2, x3, [x4] (FEAT_LSUI)
+            0x7401_0040,    // cbgt w0, w1, #8 (FEAT_CMPBR)
+            0xf500_8040,    // cbgt x0, #1, #8 (FEAT_CMPBR)
+            0x4c40_7020,    // ld1 {v0.16b}, [x1]
+            0x4820_7c82,    // casp x0, x1, x2, x3, [x4]
+            0xb708_0040,    // tbnz x0, #33, #8
+        ] {
+            let got = decode(raw);
+            assert!(
+                !matches!(got, Instruction::Undefined { .. }),
+                "{raw:#010x} decoded as {got:?}"
             );
         }
     }

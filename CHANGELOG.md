@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Fixed: four groups of unallocated A64 encodings raise `SIGILL` (status 132) on all emulated engines, where they stopped as unimplemented (status 71). Mutated binaries had reached `0xDB131908`, `0xCC880169`, `0x778A8261` and `0x092058A5`; an Apple M3 under Linux rejects all four. Real instructions next to them (FEAT_CPA, FEAT_LSUI, FEAT_CMPBR) still stop as unimplemented.
 - Fixed: the ELF loader maps each `PT_LOAD` segment with its `p_flags`, so a write to code or read-only data is a memory fault, as on Linux. Segments were mapped writable before, and a program that overwrote its own code carried on and failed later with an unrelated `SIGILL`. A program that relied on writing there without `mprotect` now stops.
 - Fixed: `ounce-core ui` showed a green "Results match" when the engines agreed on nothing, for example a program that printed `points=0 ok=0` for lack of input. No output, `points=0`, a requested reference comparison that did not happen, or one engine with no reference now show a grey "Could not check" (verdict kind `unchecked`).
 - Docs: corrected claims about the Action's failure conditions and `--root`, the comparison references, `diverge --root-cause`, the XSBench speed figure, Tier-4 speed and the preprint's status; added missing evidence-table rows and fixed two broken links. The crate `description` changed (not published). No behaviour change.
