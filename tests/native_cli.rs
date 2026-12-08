@@ -232,6 +232,22 @@ mod on_the_host_cpu {
         assert_eq!(out.stdout, b"ping");
         assert_eq!(out.status.code(), Some(5));
     }
+
+    #[test]
+    fn unsupported_getrusage_who_matches_linux_on_native_arm64() {
+        let program = bin("getrusage_invalid_who");
+        let host = Command::new(&program).output().unwrap();
+        assert_eq!(host.status.code(), Some(0), "{}", stderr(&host));
+        assert_eq!(host.stdout, b"getrusage(who=-3): errno=22\n");
+
+        let (emulated, _) = run_with(&[&program, "--cpu=interpreter"], &[], b"");
+        assert_eq!(emulated.status.code(), Some(0), "{}", stderr(&emulated));
+        assert_eq!(emulated.stdout, host.stdout);
+
+        let (native, _) = run_with(&[&program, "--cpu=native"], &[], b"");
+        assert_eq!(native.status.code(), Some(0), "{}", stderr(&native));
+        assert_eq!(native.stdout, host.stdout);
+    }
 }
 
 #[cfg(all(
