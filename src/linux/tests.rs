@@ -5525,3 +5525,34 @@ fn loaded_segments_keep_their_permissions() {
         ]
     );
 }
+
+/// Two `PT_LOAD` headers sharing a page: the later one sets its permissions, as with Linux's
+/// per-segment `MAP_FIXED` mappings (checked in both orders on arm64 Linux).
+#[test]
+fn a_shared_page_takes_the_later_headers_permissions() {
+    let layout = Layout::emulated();
+    for (first, second, want) in [(6u32, 4u32, Permission::READ_ONLY), (4, 6, Permission::READ_WRITE)] {
+        // `tiny_elf` with its program header table moved to the end, where there is room for three.
+        let mut e = tiny_elf(&[0xd503_201f]);
+        let code_header = e[64..120].to_vec();
+        let phoff = e.len() as u64;
+        e[32..40].copy_from_slice(&phoff.to_le_bytes());
+        e[56..58].copy_from_slice(&3u16.to_le_bytes());
+        e.extend_from_slice(&code_header);
+        for (flags, vaddr) in [(first, 0x41_0000u64), (second, 0x41_0800)] {
+            e.extend_from_slice(&1u32.to_le_bytes());
+            e.extend_from_slice(&flags.to_le_bytes());
+            // p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align
+            for v in [0, vaddr, vaddr, 0, 0x100, 0x1000] {
+                e.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let mut mmu = Memory::new();
+        elf::load(&e, &mut mmu, &layout).unwrap();
+        assert_eq!(
+            mmu.regions().last(),
+            Some(&(0x41_0000, 0x41_1000, want)),
+            "flags {first} then {second}"
+        );
+    }
+}
