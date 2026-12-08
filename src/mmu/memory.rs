@@ -194,11 +194,27 @@ impl PageTable {
     }
 }
 
+/// The fault of a store to a page with no bytes. A page past the end of a mapped file that the mapping
+/// does not allow writing is a permission fault, as on Linux, where the permission check comes first.
+fn absent_write(past_eof: &std::collections::BTreeMap<u64, Permission>, addr: u64) -> MemoryError {
+    match past_eof.get(&(addr >> 12)) {
+        Some(&actual) if !actual.write => MemoryError::PermissionDenied {
+            addr,
+            required: "WRITE",
+            actual,
+        },
+        _ => MemoryError::Unmapped { addr },
+    }
+}
+
 /// Virtual Memory Manager (VMM) supporting 64-bit sparse page tables.
 #[derive(Debug, Default)]
 pub struct Memory {
     /// Maps 4KB-aligned virtual page numbers (VA >> 12) to allocated pages
     pages: PageTable,
+    /// Pages of a file mapping that lie wholly past the end of the file, by page number, with the
+    /// mapping's permissions. They hold no bytes, so every access faults; Linux raises SIGBUS there.
+    past_eof: std::collections::BTreeMap<u64, Permission>,
     /// Number of mapped pages carrying the FEAT_BTI guarded bit.
     guarded_pages: usize,
     /// Bumped on writes and mapping changes that affect pages holding cached code.
@@ -220,6 +236,7 @@ impl Memory {
     pub fn new() -> Self {
         Self {
             pages: PageTable::default(),
+            past_eof: Default::default(),
             guarded_pages: 0,
             code_write_gen: 0,
             unmapped_code_gen: U64Map::default(),
@@ -361,6 +378,7 @@ impl Memory {
         }
 
         for page_idx in start_page..=last_page {
+            self.past_eof.remove(&page_idx);
             if self.pages.get(&page_idx).is_some_and(|old| old.guarded) {
                 self.guarded_pages -= 1;
             }
@@ -385,6 +403,31 @@ impl Memory {
         }
     }
 
+    /// Replaces `start..start + size` (page aligned) with pages that lie past the end of a mapped file.
+    pub(crate) fn map_past_eof(&mut self, start: u64, size: u64, perm: Permission) {
+        self.unmap_range(start, size as usize);
+        for page_idx in start >> 12..(start + size) >> 12 {
+            self.past_eof.insert(page_idx, perm);
+        }
+    }
+
+    /// The permissions of the page holding `addr`, if it lies past the end of a mapped file.
+    pub(crate) fn past_eof(&self, addr: u64) -> Option<Permission> {
+        self.past_eof.get(&(addr >> 12)).copied()
+    }
+
+    /// Whether an access to `addr` that found no page is Linux's `SIGBUS`: a page past the end of a mapped
+    /// file, unless the mapping is `PROT_NONE`.
+    pub(crate) fn is_bus_page(&self, addr: u64) -> bool {
+        self.past_eof(addr).is_some_and(|p| p.read || p.write || p.execute)
+    }
+
+    /// Bytes of `start..start + size` (page aligned) that lie past the end of a mapped file.
+    pub(crate) fn past_eof_bytes(&self, start: u64, size: u64) -> u64 {
+        let end = start.saturating_add(size);
+        (self.past_eof.range(start >> 12..end >> 12).count() * PAGE_SIZE) as u64
+    }
+
     /// Copy software-backed memory for a fault probe without changing the live guest.
     /// Native arenas cannot be copied this way.
     // `..Self::new()` supplies the `nce`-only `arena` field; without that feature it is redundant.
@@ -396,6 +439,7 @@ impl Memory {
         }
         Some(Self {
             pages: self.pages.clone(),
+            past_eof: self.past_eof.clone(),
             guarded_pages: self.guarded_pages,
             code_write_gen: self.code_write_gen,
             unmapped_code_gen: self.unmapped_code_gen.clone(),
@@ -407,7 +451,7 @@ impl Memory {
     /// Commit missing pages and change permissions without discarding existing bytes.
     pub fn commit_range(&mut self, start: u64, size: usize, perm: Permission) {
         for addr in (start..start + size as u64).step_by(PAGE_SIZE) {
-            if !self.is_mapped(addr) {
+            if !self.is_mapped(addr) && self.past_eof(addr).is_none() {
                 self.map_range(addr, PAGE_SIZE, perm);
             }
         }
@@ -417,6 +461,9 @@ impl Memory {
     /// Change only existing pages; holes remain unbacked. Invalidate compiled code.
     pub fn protect_range(&mut self, start: u64, size: usize, perm: Permission) {
         let end = start.saturating_add(size as u64);
+        for (_, old) in self.past_eof.range_mut(start >> 12..end.div_ceil(PAGE_SIZE as u64)) {
+            *old = perm;
+        }
         for (idx, page) in self.pages.iter_mut() {
             if idx << 12 >= start && idx << 12 < end {
                 if page.holds_code {
@@ -500,6 +547,7 @@ impl Memory {
         }
         let last = base_addr.saturating_add(size as u64 - 1) >> 12;
         let first = base_addr >> 12;
+        self.past_eof.retain(|i, _| !(first..=last).contains(i));
         // A range wider than the address space holds pages visits the mapped pages, not every index.
         let doomed: Vec<u64> = if last - first >= self.pages.len() as u64 {
             self.pages
@@ -663,7 +711,7 @@ impl Memory {
                 let page = self
                     .pages
                     .get(&(next >> 12))
-                    .ok_or(MemoryError::Unmapped { addr: next })?;
+                    .ok_or_else(|| absent_write(&self.past_eof, next))?;
                 if !page.perm.write {
                     return Err(MemoryError::PermissionDenied {
                         addr: next,
@@ -688,7 +736,7 @@ impl Memory {
             let page = self
                 .pages
                 .get_mut(&page_idx)
-                .ok_or(MemoryError::Unmapped { addr: curr_addr })?;
+                .ok_or_else(|| absent_write(&self.past_eof, curr_addr))?;
 
             if !page.perm.write {
                 return Err(MemoryError::PermissionDenied {
@@ -768,7 +816,7 @@ impl Memory {
             let page = self
                 .pages
                 .get_mut(&(addr >> 12))
-                .ok_or(MemoryError::Unmapped { addr })?;
+                .ok_or_else(|| absent_write(&self.past_eof, addr))?;
             if !page.perm.write {
                 return Err(MemoryError::PermissionDenied {
                     addr,

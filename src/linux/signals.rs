@@ -150,6 +150,7 @@ impl Process {
     /// - an access to unmapped or protected memory: `SIGSEGV` (`SEGV_MAPERR`/`SEGV_ACCERR`, `si_addr` = address);
     /// - a misaligned exclusive: `SIGBUS` with `BUS_ADRALN` and `si_addr` = address (`arch/arm64/mm/fault.c`,
     ///   `do_alignment_fault`);
+    /// - an access to a page of a file mapping wholly past the end of the file: `SIGBUS` with `BUS_ADRERR`;
     /// - an UNDEFINED encoding or an EL0 access to a system register Linux does not expose: `SIGILL` with
     ///   `ILL_ILLOPC` and `si_addr` = the faulting PC (`arch/arm64/kernel/traps.c`, `do_el0_undef`; `do_el0_sys`
     ///   falls back to it);
@@ -172,6 +173,8 @@ impl Process {
             return SyncFault::NotDelivered;
         };
         let (sig, addr, code) = match probe.step(&mut snapshot) {
+            // A file page past EOF holds no bytes, so the engine reports it as unmapped.
+            Err(CpuError::Memory(MemoryError::Unmapped { addr })) if mmu.is_bus_page(addr) => (7, addr, 2), // BUS_ADRERR
             Err(CpuError::Memory(MemoryError::Unmapped { addr })) => (
                 11u64,
                 addr,
@@ -214,7 +217,7 @@ impl Process {
         // esr_context (`setup_sigframe`: present whenever `fault_code` is set; SIGILL from `arm64_notify_die` has
         // none). The alignment-fault ESR: EC 0x24 (data abort from a lower EL), IL, DFSC 0x21, plus WnR (bit 6)
         // when the instruction is a store.
-        let esr = (sig == 7).then(|| {
+        let esr = (sig == 7 && code == 1).then(|| {
             let is_store = insn_word.or_else(|| mmu.read_u32(pc).ok()).is_some_and(|w| {
                 matches!(
                     crate::cpu::decoder::decode(w),

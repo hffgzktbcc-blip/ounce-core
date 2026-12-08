@@ -246,6 +246,10 @@ fn drive_with_clock(
                 const HOST_SIGBUS: i32 = if cfg!(target_os = "macos") { 10 } else { 7 };
                 let delivered = match signal {
                     4 => Some(proc.deliver_classified_fault(4, 1, pc, pc, engine.original_word(pc), cpu, mmu)),
+                    // A file page past EOF is decommitted, so the host faults there: BUS_ADRERR.
+                    s if (s == 11 || s == HOST_SIGBUS) && mmu.is_bus_page(addr) => {
+                        Some(proc.deliver_classified_fault(7, 2, addr, pc, engine.original_word(pc), cpu, mmu))
+                    }
                     s if s == HOST_SIGBUS => {
                         Some(proc.deliver_classified_fault(7, 1, addr, pc, engine.original_word(pc), cpu, mmu))
                     }

@@ -315,6 +315,35 @@ fn raised_signals_and_brk_reach_guest_handlers_on_every_tier() {
     }
 }
 
+/// `mmap_eof_sigbus.c`: a page of a file mapping wholly past the end of the file raises `SIGBUS` (`BUS_ADRERR`),
+/// the rest of the last file page reads as zero, and the unhandled fault ends the process with status 135. The
+/// expected text is the fixture's output on Linux AArch64 hardware (Apple M3).
+#[test]
+fn a_file_page_past_eof_raises_sigbus_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/mmap_eof_sigbus.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["mmap_eof_sigbus"], tier);
+        assert_eq!(
+            out,
+            "head: sig=0 code=0 off=0 val=65\n\
+             tail: sig=0 code=0 off=0 val=0\n\
+             past: sig=7 code=2 off=4096 val=-1\n\
+             far: sig=7 code=2 off=8200 val=-1\n\
+             private: sig=7 code=2 off=4100 val=-1\n\
+             offset: sig=7 code=2 off=1 val=-1\n\
+             store-rw: sig=7 code=2 off=4096\n\
+             store-ro: sig=11 code=2 off=4096\n\
+             none: sig=11 code=2 off=4096 val=-1\n\
+             unprotected: sig=7 code=2 off=4096 val=-1\n\
+             reprotect: sig=7 code=2 off=4096 val=-1\n\
+             write=-1\n\
+             unmapped: sig=11 code=1 off=4096 val=-1\n",
+            "{tier:?}: {r:?}"
+        );
+        assert!(matches!(r.stop, Stop::Failed { status: 135, .. }), "{tier:?}: {r:?}");
+    }
+}
+
 /// With no `SIGTRAP` handler a `BRK` stays the status 71 stop it has always been (Linux itself reports 133).
 #[test]
 fn brk_without_a_handler_stays_a_breakpoint_stop_on_every_tier() {
