@@ -44,6 +44,7 @@ if [ ! -x "$OUNCE_CORE" ]; then
 fi
 
 mkdir -p "$WORK_DIR/bin" "$WORK_DIR/data" "$WORK_DIR/out"
+umask 022
 
 # Build compiled C++ and OpenBLAS driver binaries once (reused across cached runs).
 if [ ! -x "$WORK_DIR/bin/cpp_o2.elf" ]; then
@@ -150,17 +151,94 @@ EOF
   gcc -O2 "$WORK_DIR/data/openblas_dgemm.c" -lopenblas -lm -o "$WORK_DIR/bin/openblas_dgemm.elf"
 fi
 
+# Preloaded into the coreutils file-operation cases. Guest /tmp lives only as long as the guest
+# process, so the program that created the files has to report them: at exit this prints each
+# scratch path's type, permission bits, contents, link target and directory entries to stdout.
+if [ ! -x "$WORK_DIR/bin/fs_inspect.so" ]; then
+  cat > "$WORK_DIR/data/fs_inspect.c" <<'EOF'
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* coreutils closes stdout before destructors run, so keep a duplicate. */
+static int out = -1;
+
+__attribute__((constructor)) static void save_stdout(void) { out = dup(1); }
+
+static void describe(const char *path) {
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        dprintf(out, "%s absent\n", path);
+        return;
+    }
+    unsigned mode = st.st_mode & 07777;
+    if (S_ISLNK(st.st_mode)) {
+        char target[4096];
+        ssize_t n = readlink(path, target, sizeof target);
+        dprintf(out, "%s symlink mode=%o target=%.*s\n", path, mode, n < 0 ? 0 : (int)n, target);
+    } else if (S_ISREG(st.st_mode)) {
+        dprintf(out, "%s file mode=%o size=%lld contents:\n", path, mode, (long long)st.st_size);
+        int fd = open(path, O_RDONLY);
+        char buf[4096];
+        ssize_t n = -1;
+        while (fd >= 0 && (n = read(fd, buf, sizeof buf)) > 0)
+            if (write(out, buf, (size_t)n) != n) break;
+        if (fd >= 0) close(fd);
+        dprintf(out, "\n%s end read=%s\n", path, n == 0 ? "ok" : "error");
+    } else if (S_ISDIR(st.st_mode)) {
+        dprintf(out, "%s dir mode=%o\n", path, mode);
+        struct dirent **names;
+        int count = scandir(path, &names, NULL, alphasort);
+        if (count < 0) dprintf(out, "%s unreadable\n", path);
+        for (int i = 0; i < count; ++i) {
+            const char *name = names[i]->d_name;
+            if (!(name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0)))) {
+                char child[4096];
+                snprintf(child, sizeof child, "%s/%s", path, name);
+                describe(child);
+            }
+            free(names[i]);
+        }
+        if (count >= 0) free(names);
+    } else {
+        dprintf(out, "%s other type=%o mode=%o\n", path, st.st_mode & S_IFMT, mode);
+    }
+}
+
+__attribute__((destructor)) static void inspect(void) {
+    dprintf(out, "fs-inspect:\n");
+    describe("/tmp/ounce_rw_cp.out");
+    describe("/tmp/ounce_rw_dir");
+    describe("/tmp/ounce_rw_touch");
+    describe("/tmp/ounce_rw_sym");
+}
+EOF
+  gcc -O2 -Wall -Werror -shared -fPIC "$WORK_DIR/data/fs_inspect.c" -o "$WORK_DIR/bin/fs_inspect.so"
+fi
+
 # Deterministic input fixtures (outside /tmp so both native and --root=/ see them).
 printf 'cherry\napple\nbanana\napple\ncherry\ncherry\ndate\nbanana\n' > "$WORK_DIR/data/sort.in"
 python3 -c 'import sys; open(sys.argv[1], "wb").write(("The quick brown fox jumps over the lazy dog 0123456789.\n" * 40).encode())' \
   "$WORK_DIR/data/fox.in"
 gzip -nc "$WORK_DIR/data/fox.in" > "$WORK_DIR/data/fox.gz"
 xz -c "$WORK_DIR/data/fox.in" > "$WORK_DIR/data/fox.xz"
+# A non-default mode, so `cp -p` has permission bits to preserve.
+cp "$WORK_DIR/data/fox.in" "$WORK_DIR/data/cp_src"
+chmod 751 "$WORK_DIR/data/cp_src"
 
 PASS=0
 FAIL=0
 ROWS=""
 CURRENT_CASE="setup"
+# python3/numpy-matmul-fft has taken about 3.0e9 instructions and 143 s on ubuntu-24.04-arm,
+# above run-elf's default budget of 2e9.
+MAX_INSNS=6000000000
+CASE_TIMEOUT=300
+REQUIRE_LINE=""
 trap 'echo "Received SIGTERM during case: $CURRENT_CASE" >&2; free -m >&2 || true; exit 143' TERM
 
 cleanup_native_tmp() {
@@ -192,7 +270,8 @@ diff_case() {
   cleanup_native_tmp
 
   local oc_rc=0
-  local -a oc_cmd=(timeout --kill-after=5 120 "$OUNCE_CORE" run-elf --root=/ "--cpu=$CPU")
+  local -a oc_cmd=(timeout --kill-after=5 "$CASE_TIMEOUT" "$OUNCE_CORE" run-elf --root=/ "--cpu=$CPU"
+    "--max-insns=$MAX_INSNS")
   if [ -n "$stdin_path" ]; then
     oc_cmd+=("--stdin=$stdin_path")
   fi
@@ -212,6 +291,8 @@ diff_case() {
     status="FAIL (exit native=$nat_rc ounce=$oc_rc)"
   elif ! cmp -s "$nat_out" "$oc_out"; then
     status="FAIL (stdout diff)"
+  elif [ -n "$REQUIRE_LINE" ] && ! grep -qx -- "$REQUIRE_LINE" "$nat_out"; then
+    status="FAIL (native stdout lacks '$REQUIRE_LINE')"
   fi
 
   if [ "$status" = "PASS" ]; then
@@ -240,10 +321,21 @@ diff_case "coreutils/sha256sum" "" "$(command -v sha256sum)" "$WORK_DIR/data/fox
 diff_case "coreutils/base64" "" "$(command -v base64)" "$WORK_DIR/data/fox.in"
 diff_case "coreutils/factor" "" "$(command -v factor)" 123456789012345 987654321098765
 diff_case "coreutils/seq" "" "$(command -v seq)" 1 50
-diff_case "coreutils/cp-p" "" "$(command -v cp)" -p "$WORK_DIR/data/fox.in" /tmp/ounce_rw_cp.out
-diff_case "coreutils/mkdir-p" "" "$(command -v mkdir)" -p /tmp/ounce_rw_dir/sub
-diff_case "coreutils/touch" "" "$(command -v touch)" /tmp/ounce_rw_touch
-diff_case "coreutils/ln-s" "" "$(command -v ln)" -s "$WORK_DIR/data/fox.in" /tmp/ounce_rw_sym
+# File operations: run through the dynamic loader with fs_inspect.so preloaded, so stdout carries
+# the resulting files, directories, links, contents and modes.
+fs_case() {
+  local name="$1" prog
+  prog="$(command -v "$2")"
+  shift 2
+  REQUIRE_LINE="fs-inspect:"
+  diff_case "$name" "" /lib/ld-linux-aarch64.so.1 --preload "$WORK_DIR/bin/fs_inspect.so" "$prog" "$@"
+  REQUIRE_LINE=""
+}
+
+fs_case "coreutils/cp-p" cp -p "$WORK_DIR/data/cp_src" /tmp/ounce_rw_cp.out
+fs_case "coreutils/mkdir-p" mkdir -p /tmp/ounce_rw_dir/sub
+fs_case "coreutils/touch" touch /tmp/ounce_rw_touch
+fs_case "coreutils/ln-s" ln -s "$WORK_DIR/data/fox.in" /tmp/ounce_rw_sym
 
 # 2. Compression: gzip and xz
 diff_case "gzip/compress" "$WORK_DIR/data/fox.in" "$(command -v gzip)" -nc
