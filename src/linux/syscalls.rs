@@ -16,7 +16,9 @@ pub const EAGAIN: i64 = 11;
 pub const ENOMEM: i64 = 12;
 pub const EACCES: i64 = 13;
 pub const EFAULT: i64 = 14;
+pub const EBUSY: i64 = 16;
 pub const EEXIST: i64 = 17;
+pub const EXDEV: i64 = 18;
 pub const ENODEV: i64 = 19;
 pub const ENOTDIR: i64 = 20;
 pub const EISDIR: i64 = 21;
@@ -43,6 +45,8 @@ pub const SYS_FCNTL: u64 = 25;
 pub const SYS_IOCTL: u64 = 29;
 pub const SYS_MKDIRAT: u64 = 34;
 pub const SYS_UNLINKAT: u64 = 35;
+pub const SYS_RENAMEAT: u64 = 38;
+pub const SYS_RENAMEAT2: u64 = 276;
 pub const SYS_MADVISE: u64 = 233;
 pub const SYS_STATFS: u64 = 43;
 pub const SYS_FSTATFS: u64 = 44;
@@ -54,6 +58,9 @@ pub const SYS_GETCWD: u64 = 17;
 pub const SYS_FACCESSAT: u64 = 48;
 pub const SYS_CHDIR: u64 = 49;
 pub const SYS_FCHDIR: u64 = 50;
+pub const SYS_FCHMOD: u64 = 52;
+pub const SYS_FCHMODAT: u64 = 53;
+pub const SYS_FCHMODAT2: u64 = 452;
 pub const SYS_CLOSE: u64 = 57;
 pub const SYS_LSEEK: u64 = 62;
 pub const SYS_READ: u64 = 63;
@@ -1135,6 +1142,8 @@ impl Process {
             7 | 10 | 13 | 16 => self.fd_fs(a[0]).map_or(-EBADF, |fs| xattr_result(nr, fs)),
             SYS_MKDIRAT => self.sys_mkdirat(a[0] as i64, a[1], a[2] as u32, mmu),
             SYS_UNLINKAT => self.sys_unlinkat(a[0] as i64, a[1], a[2] as i32, mmu),
+            SYS_RENAMEAT => self.sys_renameat2(a[0] as i64, a[1], a[2] as i64, a[3], 0, mmu),
+            SYS_RENAMEAT2 => self.sys_renameat2(a[0] as i64, a[1], a[2] as i64, a[3], a[4] as u32, mmu),
             SYS_FTRUNCATE => self.sys_ftruncate(a[0], a[1]),
             SYS_OPENAT => self.sys_openat(a, mmu),
             SYS_PIPE2 => self.sys_pipe2(a[0], a[1], mmu),
@@ -1149,6 +1158,9 @@ impl Process {
             SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_FSTAT => self.sys_fstat(a[0], a[1], mmu),
+            SYS_FCHMOD => self.sys_fchmod(a[0], a[1] as u32),
+            SYS_FCHMODAT => self.sys_fchmodat(a[0] as i64, a[1], a[2] as u32, 0, mmu),
+            SYS_FCHMODAT2 => self.sys_fchmodat(a[0] as i64, a[1], a[2] as u32, a[3] as i32, mmu),
             SYS_UTIMENSAT => self.sys_utimensat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_STATX => self.sys_statx(a[0] as i64, a[1], a[2] as i32, a[3] as u32, a[4], mmu),
             // fsync/fdatasync: the scratch file system is already in memory, so there is nothing to flush.
@@ -1667,6 +1679,204 @@ impl Process {
             inode.nlink = 0;
         }
         self.cleanup_inode(ino);
+        0
+    }
+
+    fn scratch_ancestor_not_dir(&self, norm: &str) -> bool {
+        let mut cur = norm;
+        while let Some((parent, _)) = cur.rsplit_once('/') {
+            if parent.is_empty() || parent == "/tmp" || parent == "/var/tmp" {
+                break;
+            }
+            if let Some(&ino) = self.dentries.get(parent)
+                && !matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory))
+            {
+                return true;
+            }
+            cur = parent;
+        }
+        false
+    }
+
+    fn sys_renameat2(
+        &mut self,
+        olddirfd: i64,
+        oldpath_ptr: u64,
+        newdirfd: i64,
+        newpath_ptr: u64,
+        flags: u32,
+        mmu: &Memory,
+    ) -> i64 {
+        const RENAME_NOREPLACE: u32 = 1;
+        const RENAME_EXCHANGE: u32 = 2;
+        if flags & !(RENAME_NOREPLACE | RENAME_EXCHANGE) != 0 || flags == (RENAME_NOREPLACE | RENAME_EXCHANGE) {
+            return -EINVAL;
+        }
+        let old_raw = match read_path(oldpath_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let new_raw = match read_path(newpath_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let old_norm = match self.resolve(olddirfd, &old_raw) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let new_norm = match self.resolve(newdirfd, &new_raw) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let old_scratch = is_scratch_tree(&old_norm);
+        let new_scratch = is_scratch_tree(&new_norm);
+        if !old_scratch && !new_scratch {
+            if !is_allowed_path(&old_norm) {
+                if let Err(e) = self.host_lookup(&old_norm, false) {
+                    return e;
+                }
+                if !is_allowed_path(&new_norm) {
+                    return -EROFS;
+                }
+                return -EXDEV;
+            }
+            return if old_norm == new_norm { -EROFS } else { -EXDEV };
+        }
+        if old_scratch != new_scratch {
+            if old_scratch {
+                let exists = old_norm == "/tmp" || old_norm == "/var/tmp" || self.dentries.contains_key(&old_norm);
+                if !exists {
+                    return if self.scratch_ancestor_not_dir(&old_norm) {
+                        -ENOTDIR
+                    } else {
+                        -ENOENT
+                    };
+                }
+            } else if !is_allowed_path(&old_norm)
+                && let Err(e) = self.host_lookup(&old_norm, false)
+            {
+                return e;
+            }
+            return -EXDEV;
+        }
+        if old_norm == "/tmp" || old_norm == "/var/tmp" || new_norm == "/tmp" || new_norm == "/var/tmp" {
+            return -EBUSY;
+        }
+        let Some(&old_ino) = self.dentries.get(&old_norm) else {
+            return if self.scratch_ancestor_not_dir(&old_norm) {
+                -ENOTDIR
+            } else {
+                -ENOENT
+            };
+        };
+        let old_is_dir = matches!(self.inodes.get(&old_ino).map(|i| &i.kind), Some(InodeKind::Directory));
+        if old_raw.ends_with('/') && !old_is_dir {
+            return -ENOTDIR;
+        }
+        let new_parent = new_norm
+            .rsplit_once('/')
+            .map(|(p, _)| if p.is_empty() { "/" } else { p })
+            .unwrap_or("/");
+        if new_parent != "/tmp" && new_parent != "/var/tmp" {
+            match self.dentries.get(new_parent).and_then(|ino| self.inodes.get(ino)) {
+                Some(inode) if matches!(inode.kind, InodeKind::Directory) => {}
+                Some(_) => return -ENOTDIR,
+                None => {
+                    return if self.scratch_ancestor_not_dir(&new_norm) {
+                        -ENOTDIR
+                    } else {
+                        -ENOENT
+                    };
+                }
+            }
+        }
+        if old_norm == new_norm {
+            return if flags & RENAME_NOREPLACE != 0 { -EEXIST } else { 0 };
+        }
+        if flags & RENAME_EXCHANGE != 0 {
+            let Some(&new_ino) = self.dentries.get(&new_norm) else {
+                return -ENOENT;
+            };
+            let new_is_dir = matches!(self.inodes.get(&new_ino).map(|i| &i.kind), Some(InodeKind::Directory));
+            if new_raw.ends_with('/') && !new_is_dir {
+                return -ENOTDIR;
+            }
+            if is_strict_ancestor(&old_norm, &new_norm) || is_strict_ancestor(&new_norm, &old_norm) {
+                return -EINVAL;
+            }
+            let old_dentries = std::mem::take(&mut self.dentries);
+            for (k, ino) in old_dentries {
+                let mapped = remap_path(&k, &old_norm, &new_norm)
+                    .or_else(|| remap_path(&k, &new_norm, &old_norm))
+                    .unwrap_or(k);
+                self.dentries.insert(mapped, ino);
+            }
+            if let Some(mapped) =
+                remap_path(&self.cwd, &old_norm, &new_norm).or_else(|| remap_path(&self.cwd, &new_norm, &old_norm))
+            {
+                self.cwd = mapped;
+            }
+            for desc in self.descs.values_mut() {
+                if let Some(dir) = desc.dir.as_deref()
+                    && let Some(mapped) =
+                        remap_path(dir, &old_norm, &new_norm).or_else(|| remap_path(dir, &new_norm, &old_norm))
+                {
+                    desc.dir = Some(mapped);
+                }
+            }
+            return 0;
+        }
+        if old_is_dir && is_strict_ancestor(&old_norm, &new_norm) {
+            return -EINVAL;
+        }
+        if let Some(&new_ino) = self.dentries.get(&new_norm) {
+            if flags & RENAME_NOREPLACE != 0 {
+                return -EEXIST;
+            }
+            let new_is_dir = matches!(self.inodes.get(&new_ino).map(|i| &i.kind), Some(InodeKind::Directory));
+            if new_raw.ends_with('/') && !new_is_dir {
+                return -ENOTDIR;
+            }
+            if new_ino == old_ino {
+                return 0;
+            }
+            if old_is_dir && !new_is_dir {
+                return -ENOTDIR;
+            }
+            if !old_is_dir && new_is_dir {
+                return -EISDIR;
+            }
+            if old_is_dir && new_is_dir {
+                let prefix = format!("{new_norm}/");
+                if self.dentries.keys().any(|k| k.starts_with(&prefix)) {
+                    return -ENOTEMPTY;
+                }
+            }
+            self.dentries.remove(&new_norm);
+            if let Some(inode) = self.inodes.get_mut(&new_ino) {
+                inode.nlink = if new_is_dir { 0 } else { inode.nlink.saturating_sub(1) };
+            }
+            self.cleanup_inode(new_ino);
+        } else if new_raw.ends_with('/') && !old_is_dir {
+            return -ENOTDIR;
+        }
+        let old_dentries = std::mem::take(&mut self.dentries);
+        for (k, ino) in old_dentries {
+            let mapped = remap_path(&k, &old_norm, &new_norm).unwrap_or(k);
+            self.dentries.insert(mapped, ino);
+        }
+        if let Some(mapped) = remap_path(&self.cwd, &old_norm, &new_norm) {
+            self.cwd = mapped;
+        }
+        for desc in self.descs.values_mut() {
+            if let Some(dir) = desc.dir.as_deref()
+                && let Some(mapped) = remap_path(dir, &old_norm, &new_norm)
+            {
+                desc.dir = Some(mapped);
+            }
+        }
         0
     }
 
@@ -2667,6 +2877,64 @@ impl Process {
         }
     }
 
+    fn sys_fchmod(&mut self, fd: u64, mode: u32) -> i64 {
+        let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
+        let Some(kind) = desc(&self.files, &self.descs, fd32).map(|f| f.kind) else {
+            return -EBADF;
+        };
+        match kind {
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr => 0,
+            FileKind::Inode(ino) => {
+                let Some(inode) = self.inodes.get_mut(&ino) else {
+                    return -EBADF;
+                };
+                match inode.kind {
+                    InodeKind::HostFile(_) | InodeKind::HostDir(_) | InodeKind::ProcAuxv => -EROFS,
+                    InodeKind::DevNull => 0,
+                    InodeKind::Regular(_) | InodeKind::Directory | InodeKind::Pipe(_) => {
+                        inode.mode = (inode.mode & !0o7777) | (mode & 0o7777);
+                        0
+                    }
+                }
+            }
+        }
+    }
+
+    fn sys_fchmodat(&mut self, dirfd: i64, path_ptr: u64, mode: u32, flags: i32, mmu: &Memory) -> i64 {
+        if flags & !AT_SYMLINK_NOFOLLOW != 0 {
+            return -EINVAL;
+        }
+        let path_str = match read_path(path_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if !is_allowed_path(&norm) {
+            return match self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0) {
+                Ok(_) => -EROFS,
+                Err(e) => e,
+            };
+        }
+        if norm == "/proc/self/auxv" {
+            return -EROFS;
+        }
+        if norm == "/dev/null" || norm == "/tmp" || norm == "/var/tmp" {
+            return 0;
+        }
+        if let Some(&ino) = self.dentries.get(&norm)
+            && let Some(inode) = self.inodes.get_mut(&ino)
+        {
+            inode.mode = (inode.mode & !0o7777) | (mode & 0o7777);
+            0
+        } else {
+            -ENOENT
+        }
+    }
+
     fn sys_writev(&mut self, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> i64 {
         let (fd, iov, cnt) = (a[0], a[1], a[2]);
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
@@ -3521,6 +3789,7 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         447 => "memfd_secret",
         449 => "futex_waitv",
         450 => "set_mempolicy_home_node",
+        452 => "fchmodat2",
         454 => "futex_wake",
         455 => "futex_wait",
         456 => "futex_requeue",
@@ -3687,11 +3956,24 @@ fn host_ino(meta: &std::fs::Metadata) -> u64 {
     }
 }
 
+fn is_scratch_tree(path: &str) -> bool {
+    path == "/tmp" || path.starts_with("/tmp/") || path == "/var/tmp" || path.starts_with("/var/tmp/")
+}
+
+fn is_strict_ancestor(parent: &str, child: &str) -> bool {
+    child.strip_prefix(parent).is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn remap_path(path: &str, from: &str, to: &str) -> Option<String> {
+    if path == from {
+        Some(to.to_string())
+    } else {
+        path.strip_prefix(from)
+            .and_then(|s| s.strip_prefix('/'))
+            .map(|rest| format!("{to}/{rest}"))
+    }
+}
+
 fn is_allowed_path(path: &str) -> bool {
-    path == "/dev/null"
-        || path == "/proc/self/auxv"
-        || path == "/tmp"
-        || path.starts_with("/tmp/")
-        || path == "/var/tmp"
-        || path.starts_with("/var/tmp/")
+    path == "/dev/null" || path == "/proc/self/auxv" || is_scratch_tree(path)
 }
