@@ -5,7 +5,7 @@
 //! - `RDVL`, `CNTB`/`CNTH`/`CNTW`/`CNTD`, `CNTP`, `INCB`/`INCH`/`INCW`/`INCD`, `DECB`/`DECH`/`DECW`/`DECD`, `ADDVL`, `ADDPL`
 //! - `PTRUE`/`PTRUES`, `PFALSE`, `PTEST`, `BRKA`/`BRKB`/`BRKAS`/`BRKBS`, `AND`/`BIC`/`EOR`/`ORR`/`NAND`/`NOR`/`ORN` (`S`) on predicates, `WHILELT`/`WHILELO`/`WHILELE`/`WHILELS`
 //! - `INDEX`, `SEL`, `COMPACT`, `MOVPRFX` (unpredicated and `/M`/`/Z`), `DUP` element/GPR/imm, `CPY` (`Pg/{M,Z}`, imm)
-//! - `LDR`/`STR Zt`, `LDR`/`STR Pt`, `LD1{B,H,W,D}`/`ST1{B,H,W,D}` (`Pg/Z` and `Pg`)
+//! - `LDR`/`STR Zt`, `LDR`/`STR Pt`, `LD1{B,H,W,D}`/`ST1{B,H,W,D}` (`Pg/Z` and `Pg`), widening `LD1`/`LD1S` and narrowing `ST1`
 //! - Unpredicated and predicated (`Pg/M`) `ADD`/`SUB`/`MUL`/`MLA`/`MLS`/`MAD`/`MSB`, `ABS`/`NEG`/`SMAX`/`UMAX`/`SMIN`/`UMIN`, `AND`/`ORR`/`EOR`/`BIC`, `LSL`/`LSR`/`ASR` `#imm`
 //! - `CMP{EQ,NE,GT,GE,HI,HS}` (vector-vector and vector-imm), `FCM{EQ,NE,GT,GE}`
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
@@ -193,6 +193,10 @@ pub enum SveOp {
         rn: u8,
         rm: u8,
         esize: u8,
+        /// log2 of the bytes moved to or from memory per element.
+        msz: u8,
+        /// Sign-extend (rather than zero-extend) into the element.
+        signed: bool,
     },
     St1Reg {
         zt: u8,
@@ -200,6 +204,8 @@ pub enum SveOp {
         rn: u8,
         rm: u8,
         esize: u8,
+        /// log2 of the bytes moved to or from memory per element.
+        msz: u8,
     },
     Ld1Imm {
         zt: u8,
@@ -207,6 +213,10 @@ pub enum SveOp {
         rn: u8,
         simm4: i8,
         esize: u8,
+        /// log2 of the bytes moved to or from memory per element.
+        msz: u8,
+        /// Sign-extend (rather than zero-extend) into the element.
+        signed: bool,
     },
     St1Imm {
         zt: u8,
@@ -214,6 +224,8 @@ pub enum SveOp {
         rn: u8,
         simm4: i8,
         esize: u8,
+        /// log2 of the bytes moved to or from memory per element.
+        msz: u8,
     },
     Add {
         zd: u8,
@@ -521,13 +533,13 @@ fn lane_mask(bits: u32) -> u64 {
     if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 }
 }
 
-fn esize_from_dtype(dtype: u32) -> Option<u8> {
-    match dtype {
-        0 => Some(0),
-        5 => Some(1),
-        10 => Some(2),
-        15 => Some(3),
-        _ => None,
+/// `(msz, esize, signed)` for the 4-bit `dtype` field of a contiguous `LD1` (all 16 values are allocated).
+fn ld1_dtype(dtype: u32) -> (u8, u8, bool) {
+    let (hi, lo) = ((dtype >> 2) as u8, (dtype & 3) as u8);
+    if lo >= hi {
+        (hi, lo, false) // LD1B/H/W/D, zero-extending
+    } else {
+        (3 - hi, 3 - lo, true) // LD1SW, LD1SH, LD1SB
     }
 }
 
@@ -609,43 +621,62 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             SveOp::StrZ { zt, rn, simm9 }
         });
     }
-    if (raw & 0xFE00_E000) == 0xA400_4000 || (raw & 0xFE00_E000) == 0xE400_4000 {
-        let esize = esize_from_dtype((raw >> 21) & 0xF)?;
+    // Contiguous LD1/ST1: scalar+scalar (`..._4000`) and scalar+immediate (`LD1` `..._A000`, `ST1` `..._E000`).
+    let reg_form = (raw & 0xFE00_E000) == 0xA400_4000 || (raw & 0xFE00_E000) == 0xE400_4000;
+    if reg_form || (raw & 0xFE10_E000) == 0xA400_A000 || (raw & 0xFE10_E000) == 0xE400_E000 {
+        let store = (raw >> 30) & 1 != 0;
+        let (msz, esize, signed) = if store {
+            let (msz, esize) = (((raw >> 23) & 3) as u8, ((raw >> 21) & 3) as u8);
+            if esize < msz {
+                return None;
+            }
+            (msz, esize, false)
+        } else {
+            ld1_dtype((raw >> 21) & 0xF)
+        };
         let rm = ((raw >> 16) & 31) as u8;
-        if rm == 31 {
+        if reg_form && rm == 31 {
             return None;
         }
-        let pg = ((raw >> 10) & 7) as u8;
-        let rn = ((raw >> 5) & 31) as u8;
-        let zt = (raw & 31) as u8;
-        return Some(if (raw >> 30) & 1 == 0 {
-            SveOp::Ld1Reg { zt, pg, rn, rm, esize }
-        } else {
-            SveOp::St1Reg { zt, pg, rn, rm, esize }
-        });
-    }
-    if (raw & 0xFE10_E000) == 0xA400_A000 || (raw & 0xFE10_E000) == 0xE400_E000 {
-        let esize = esize_from_dtype((raw >> 21) & 0xF)?;
         let simm4 = sign_extend((raw >> 16) & 0xF, 4) as i8;
         let pg = ((raw >> 10) & 7) as u8;
         let rn = ((raw >> 5) & 31) as u8;
         let zt = (raw & 31) as u8;
-        return Some(if (raw >> 30) & 1 == 0 {
-            SveOp::Ld1Imm {
+        return Some(match (store, reg_form) {
+            (false, true) => SveOp::Ld1Reg {
+                zt,
+                pg,
+                rn,
+                rm,
+                esize,
+                msz,
+                signed,
+            },
+            (true, true) => SveOp::St1Reg {
+                zt,
+                pg,
+                rn,
+                rm,
+                esize,
+                msz,
+            },
+            (false, false) => SveOp::Ld1Imm {
                 zt,
                 pg,
                 rn,
                 simm4,
                 esize,
-            }
-        } else {
-            SveOp::St1Imm {
+                msz,
+                signed,
+            },
+            (true, false) => SveOp::St1Imm {
                 zt,
                 pg,
                 rn,
                 simm4,
                 esize,
-            }
+                msz,
+            },
         });
     }
     if (raw & 0xFF20_FC00) == 0x0420_0000 || (raw & 0xFF20_FC00) == 0x0420_0400 {
@@ -1453,21 +1484,37 @@ fn lane_fp_op(cpu: &mut Cpu, zd: u8, zn: u8, zm: u8, esize: u8, op: BinOp, pg: O
     cpu.regs.write_q(zd, out);
 }
 
-fn exec_ld1(cpu: &mut Cpu, mem: &mut Memory, zt: u8, pg: u8, base: u64, esize: u8) -> Result<(), CpuError> {
+/// Byte offset of a `[Xn, #imm, MUL VL]` access: `imm` whole vectors' worth of memory elements.
+fn imm_vl_offset(simm4: i8, esize: u8, msz: u8) -> u64 {
+    (i64::from(simm4) * ((VL_BYTES >> esize) << msz) as i64) as u64
+}
+
+fn exec_ld1(
+    cpu: &mut Cpu,
+    mem: &mut Memory,
+    zt: u8,
+    pg: u8,
+    base: u64,
+    (esize, msz, signed): (u8, u8, bool),
+) -> Result<(), CpuError> {
     let pred = cpu.regs.p[pg as usize];
-    let bytes = 1u64 << esize;
+    let bytes = 1u64 << msz;
     let bits = 8u32 << esize;
     let lanes = (VL_BYTES >> esize) as u32;
     let mut out = 0u128;
     for i in 0..lanes {
         if lane_active(pred, i, esize) {
             let addr = base.wrapping_add(u64::from(i) * bytes);
-            let val = match esize {
+            let mut val = match msz {
                 0 => u64::from(mem.read_u8(addr)?),
                 1 => u64::from(mem.read_u16(addr)?),
                 2 => u64::from(mem.read_u32(addr)?),
                 _ => mem.read_u64(addr)?,
             };
+            if signed {
+                let shift = 64 - (8u32 << msz);
+                val = (((val << shift) as i64 >> shift) as u64) & lane_mask(bits);
+            }
             out |= u128::from(val) << (i * bits);
         }
     }
@@ -1475,9 +1522,9 @@ fn exec_ld1(cpu: &mut Cpu, mem: &mut Memory, zt: u8, pg: u8, base: u64, esize: u
     Ok(())
 }
 
-fn exec_st1(cpu: &Cpu, mem: &mut Memory, zt: u8, pg: u8, base: u64, esize: u8) -> Result<(), CpuError> {
+fn exec_st1(cpu: &Cpu, mem: &mut Memory, zt: u8, pg: u8, base: u64, (esize, msz): (u8, u8)) -> Result<(), CpuError> {
     let pred = cpu.regs.p[pg as usize];
-    let bytes = 1u64 << esize;
+    let bytes = 1u64 << msz;
     let bits = 8u32 << esize;
     let mask = lane_mask(bits);
     let lanes = (VL_BYTES >> esize) as u32;
@@ -1486,7 +1533,7 @@ fn exec_st1(cpu: &Cpu, mem: &mut Memory, zt: u8, pg: u8, base: u64, esize: u8) -
         if lane_active(pred, i, esize) {
             let addr = base.wrapping_add(u64::from(i) * bytes);
             let val = ((src >> (i * bits)) as u64) & mask;
-            match esize {
+            match msz {
                 0 => mem.write_u8(addr, val as u8)?,
                 1 => mem.write_u16(addr, val as u16)?,
                 2 => mem.write_u32(addr, val as u32)?,
@@ -1602,13 +1649,28 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             mem.write_u64(addr, q as u64)?;
             mem.write_u64(addr.wrapping_add(8), (q >> 64) as u64)?;
         }
-        SveOp::Ld1Reg { zt, pg, rn, rm, esize } => {
-            let base = cpu.regs.read_x_or_sp(rn).wrapping_add(cpu.regs.read_x(rm) << esize);
-            exec_ld1(cpu, mem, zt, pg, base, esize)?;
+        SveOp::Ld1Reg {
+            zt,
+            pg,
+            rn,
+            rm,
+            esize,
+            msz,
+            signed,
+        } => {
+            let base = cpu.regs.read_x_or_sp(rn).wrapping_add(cpu.regs.read_x(rm) << msz);
+            exec_ld1(cpu, mem, zt, pg, base, (esize, msz, signed))?;
         }
-        SveOp::St1Reg { zt, pg, rn, rm, esize } => {
-            let base = cpu.regs.read_x_or_sp(rn).wrapping_add(cpu.regs.read_x(rm) << esize);
-            exec_st1(cpu, mem, zt, pg, base, esize)?;
+        SveOp::St1Reg {
+            zt,
+            pg,
+            rn,
+            rm,
+            esize,
+            msz,
+        } => {
+            let base = cpu.regs.read_x_or_sp(rn).wrapping_add(cpu.regs.read_x(rm) << msz);
+            exec_st1(cpu, mem, zt, pg, base, (esize, msz))?;
         }
         SveOp::Ld1Imm {
             zt,
@@ -1616,12 +1678,11 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             rn,
             simm4,
             esize,
+            msz,
+            signed,
         } => {
-            let base = cpu
-                .regs
-                .read_x_or_sp(rn)
-                .wrapping_add((i64::from(simm4) * VL_BYTES as i64) as u64);
-            exec_ld1(cpu, mem, zt, pg, base, esize)?;
+            let base = cpu.regs.read_x_or_sp(rn).wrapping_add(imm_vl_offset(simm4, esize, msz));
+            exec_ld1(cpu, mem, zt, pg, base, (esize, msz, signed))?;
         }
         SveOp::St1Imm {
             zt,
@@ -1629,12 +1690,10 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             rn,
             simm4,
             esize,
+            msz,
         } => {
-            let base = cpu
-                .regs
-                .read_x_or_sp(rn)
-                .wrapping_add((i64::from(simm4) * VL_BYTES as i64) as u64);
-            exec_st1(cpu, mem, zt, pg, base, esize)?;
+            let base = cpu.regs.read_x_or_sp(rn).wrapping_add(imm_vl_offset(simm4, esize, msz));
+            exec_st1(cpu, mem, zt, pg, base, (esize, msz))?;
         }
         SveOp::Add { zd, zn, zm, esize } => {
             let r = lane_int_op(cpu.regs.read_q(zn), cpu.regs.read_q(zm), esize, false);
