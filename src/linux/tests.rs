@@ -6595,3 +6595,127 @@ fn only_pt_gnu_stack_with_pf_x_asks_for_an_executable_stack() {
     assert!(elf::executable_stack(&e));
     assert!(!elf::executable_stack(&e[..40]));
 }
+
+/// A `siginfo_t` as `sigqueue` builds it, at `at`: caller's pid, uid and value. `si_signo` is deliberately wrong.
+fn write_siginfo(mem: &mut crate::mmu::Memory, at: u64, code: i32, value: u64) {
+    mem.write_bytes(at, &[0; 128]).unwrap();
+    mem.write_u32(at, 77).unwrap();
+    mem.write_u32(at + 8, code as u32).unwrap();
+    mem.write_u32(at + 16, 4242).unwrap();
+    mem.write_u32(at + 20, 99).unwrap();
+    mem.write_u64(at + 24, value).unwrap();
+}
+
+/// Runs the next pending handler and returns `(signo, si_code, si_pid, si_uid, si_value)`.
+fn take_queued(proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory) -> Option<(u32, i32, u32, u32, u64)> {
+    let mut cpu = crate::cpu::Cpu::new();
+    cpu.regs.sp = 0x10000;
+    assert_eq!(proc.deliver_raised(&mut cpu, mem, true), None);
+    if cpu.regs.pc == 0 {
+        return None;
+    }
+    let info = cpu.regs.read_x(1);
+    Some((
+        mem.read_u32(info).unwrap(),
+        mem.read_u32(info + 8).unwrap() as i32,
+        mem.read_u32(info + 16).unwrap(),
+        mem.read_u32(info + 20).unwrap(),
+        mem.read_u64(info + 24).unwrap(),
+    ))
+}
+
+/// `rt_sigqueueinfo`; every expected value here was observed on Linux AArch64 hardware (Apple M3).
+#[test]
+fn rt_sigqueueinfo_delivers_the_callers_siginfo_and_queues_realtime_signals() {
+    use super::syscalls::Outcome;
+    let (mut proc, mut mem) = parity_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    mem.write_u64(0x2000, 0x5000).unwrap(); // sa_handler
+    mem.write_u64(0x2008, 4).unwrap(); // SA_SIGINFO
+    assert_eq!(sys!(134, 36, 0x2000, 0, 8), 0);
+    assert_eq!(sys!(134, 10, 0x2000, 0, 8), 0);
+
+    // unblocked: delivered at once, with the caller's siginfo and the syscall's signal number
+    write_siginfo(&mut mem, 0x3000, -1, 123_456);
+    assert_eq!(sys!(138, 1, 36, 0x3000), 0);
+    assert_eq!(take_queued(&mut proc, &mut mem), Some((36, -1, 4242, 99, 123_456)));
+    proc.signal_mask = 0; // as the handler's sigreturn would
+
+    // errors, in the kernel's order
+    assert_eq!(sys!(138, 1, 65, 0x3000), -22);
+    assert_eq!(sys!(138, 1, -1, 0x3000), -22);
+    assert_eq!(sys!(138, 1, 0, 0x3000), 0);
+    assert_eq!(sys!(138, 1, 36, 0), -14);
+    for pid in [999_999, 0, -1] {
+        assert_eq!(sys!(138, pid, 36, 0x3000), -3, "pid {pid}");
+    }
+    assert_eq!(sys!(138, 999_999, 65, 0x3000), -3);
+    for code in [0, -6] {
+        write_siginfo(&mut mem, 0x3000, code, 1);
+        assert_eq!(sys!(138, 999_999, 36, 0x3000), -1, "si_code {code} to another process");
+    }
+    write_siginfo(&mut mem, 0x3000, -100, 1);
+    mem.write_u64(0x3030, 0x55).unwrap();
+    assert_eq!(sys!(138, 1, 36, 0x3000), -7, "unknown layout with a non-zero tail");
+    assert_eq!(proc.signal_pending, 0);
+
+    // blocked: pending, then every instance of a real-time signal in order, one of a standard signal (the first)
+    mem.write_u64(0x2100, 1 << 35 | 1 << 9).unwrap();
+    assert_eq!(sys!(135, 0, 0x2100, 0, 8), 0);
+    for k in 1..=3 {
+        write_siginfo(&mut mem, 0x3000, -1, 100 + k);
+        assert_eq!(sys!(138, 1, 36, 0x3000), 0);
+        write_siginfo(&mut mem, 0x3000, -1, 200 + k);
+        assert_eq!(sys!(138, 1, 10, 0x3000), 0);
+    }
+    assert_eq!(take_queued(&mut proc, &mut mem), None);
+    assert_eq!(sys!(136, 0x4000, 8), 0);
+    assert_eq!(mem.read_u64(0x4000).unwrap(), 1 << 35 | 1 << 9);
+    for (mask, value) in [(1 << 9, 101), (1 << 9, 102), (1 << 9, 103), (1 << 35, 201)] {
+        proc.signal_mask = mask;
+        let got = take_queued(&mut proc, &mut mem).unwrap();
+        assert_eq!(got.4, value);
+    }
+    proc.signal_mask = 0;
+    assert_eq!(take_queued(&mut proc, &mut mem), None);
+
+    // ignoring the signal discards what is queued
+    assert_eq!(sys!(135, 0, 0x2100, 0, 8), 0);
+    write_siginfo(&mut mem, 0x3000, -1, 7);
+    assert_eq!(sys!(138, 1, 36, 0x3000), 0);
+    mem.write_u64(0x2200, 1).unwrap(); // SIG_IGN
+    assert_eq!(sys!(134, 36, 0x2200, 0, 8), 0);
+    assert_eq!(sys!(135, 1, 0x2100, 0, 8), 0);
+    assert!(proc.signal_queue.is_empty());
+    assert_eq!(sys!(134, 36, 0x2000, 0, 8), 0);
+    assert_eq!(sys!(130, 1, 36), 0);
+    assert_eq!(take_queued(&mut proc, &mut mem).map(|g| g.1), Some(-6));
+    proc.signal_mask = 0;
+
+    // the queue is bounded: EAGAIN, as past RLIMIT_SIGPENDING
+    assert_eq!(sys!(135, 0, 0x2100, 0, 8), 0);
+    for _ in 0..1024 {
+        assert_eq!(sys!(138, 1, 36, 0x3000), 0);
+    }
+    assert_eq!(sys!(138, 1, 36, 0x3000), -11);
+    assert_eq!(sys!(138, 1, 10, 0x3000), 0);
+
+    // a positive si_code with data past the common 48 bytes is not modelled: a stop, not a guessed errno
+    write_siginfo(&mut mem, 0x3000, 1, 1);
+    mem.write_u64(0x3030, 0x55).unwrap();
+    assert!(matches!(
+        proc.dispatch(138, [1, 36, 0x3000, 0, 0, 0], &mut mem, &mut Capture::default()),
+        Outcome::Unimplemented(_)
+    ));
+
+    // more than one thread: the existing stop
+    proc.signal_mask = 0;
+    let mut cpu = crate::cpu::Cpu::new();
+    cpu.regs.sp = 0x10000;
+    assert!(matches!(
+        proc.deliver_raised(&mut cpu, &mut mem, false),
+        Some(Outcome::Unimplemented(_))
+    ));
+}

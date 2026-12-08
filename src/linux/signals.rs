@@ -1,7 +1,7 @@
 //! Linux AArch64 signal delivery: synchronous SIGSEGV, SIGBUS, SIGILL and SIGTRAP, and signals raised with
-//! `tkill`/`tgkill`. Frames follow the Linux UAPI rt_sigframe/ucontext layout; guest handlers may return or
+//! `tkill`/`tgkill`, `kill` or `rt_sigqueueinfo`. Frames follow the Linux UAPI rt_sigframe/ucontext layout; guest handlers may return or
 //! siglongjmp away.
-use super::syscalls::{EFAULT, EINVAL, ESRCH, Outcome, PID, Process, UID};
+use super::syscalls::{E2BIG, EAGAIN, EFAULT, EINVAL, EPERM, ESRCH, Outcome, PID, Process, UID};
 use crate::cpu::{Cpu, CpuError, Instruction};
 use crate::mmu::{Memory, MemoryError, Permission};
 
@@ -20,6 +20,12 @@ const FRAME_SIZE: u64 = 4688;
 const SI_TKILL: i32 = -6;
 /// `si_code` of a signal sent with `kill`.
 const SI_USER: i32 = 0;
+/// Most `siginfo`s `rt_sigqueueinfo` holds for blocked signals before `EAGAIN`, in place of `RLIMIT_SIGPENDING`.
+const SIGNAL_QUEUE_LIMIT: usize = 1024;
+
+fn signo(info: &[u8; 48]) -> u64 {
+    u64::from(u32::from_le_bytes(info[0..4].try_into().unwrap()))
+}
 const MC: u64 = 128 + 176;
 const FP: u64 = MC + 288;
 
@@ -104,6 +110,60 @@ impl Process {
         self.deliver_pending().unwrap_or(Outcome::Return(0))
     }
 
+    /// `rt_sigqueueinfo(pid, sig, info)`, as `sigqueue` calls it, aimed at the guest itself. The handler gets the
+    /// caller's `siginfo` with `si_signo` replaced. A real-time signal (32 and up) is delivered once per call; a
+    /// standard signal already pending keeps what it has. Errors are checked in the kernel's order.
+    pub(super) fn sys_rt_sigqueueinfo(&mut self, a: [u64; 6], mmu: &Memory) -> Outcome {
+        let (pid, sig) = (a[0] as i32, a[1] as i32);
+        let mut info = [0u8; 48];
+        if mmu.read_bytes(a[2], &mut info).is_err() {
+            return Outcome::Return(-EFAULT);
+        }
+        info[0..4].copy_from_slice(&sig.to_le_bytes());
+        let code = i32::from_le_bytes(info[8..12].try_into().unwrap());
+        // For an `si_code` the kernel has no layout for, the rest of the 128 bytes must be zero.
+        if !matches!(code, -7..=0 | -60) {
+            let mut tail = [0u8; 80];
+            if mmu.read_bytes(a[2].wrapping_add(48), &mut tail).is_err() {
+                return Outcome::Return(-EFAULT);
+            }
+            if tail != [0; 80] {
+                // which positive codes have a layout depends on the signal and the kernel version
+                return if code > 0 {
+                    Outcome::Unimplemented(format!(
+                        "rt_sigqueueinfo with si_code {code} and data past byte 48 of siginfo"
+                    ))
+                } else {
+                    Outcome::Return(-E2BIG)
+                };
+            }
+        }
+        // only a process itself may claim to be the kernel, `kill` or `tkill`
+        if (code >= 0 || code == SI_TKILL) && pid != PID as i32 {
+            return Outcome::Return(-EPERM);
+        }
+        // unlike `kill`, `0` is not the caller's process group here
+        if pid != PID as i32 {
+            return Outcome::Return(-ESRCH);
+        }
+        if !(0..=64).contains(&sig) {
+            return Outcome::Return(-EINVAL);
+        }
+        if sig == 0 {
+            return Outcome::Return(0);
+        }
+        let bit = 1 << (sig - 1);
+        if sig < 32 && self.signal_pending & bit != 0 {
+            return Outcome::Return(0);
+        }
+        if self.signal_queue.len() >= SIGNAL_QUEUE_LIMIT && sig >= 32 {
+            return Outcome::Return(-EAGAIN);
+        }
+        self.signal_queue.push(info);
+        self.signal_pending |= bit;
+        self.deliver_pending().unwrap_or(Outcome::Return(0))
+    }
+
     /// Delivers the lowest pending, unblocked signal that has an effect. A default action that terminates the
     /// process ends the guest with status `128 + signal`, as a shell reports it. Returns `None` when nothing
     /// ends or stops the run. A signal with a guest handler stays pending for [`Process::deliver_raised`], which
@@ -122,6 +182,7 @@ impl Process {
                 return None;
             }
             self.signal_pending &= !(1 << bit);
+            self.signal_queue.retain(|info| signo(info) != sig);
             match handler {
                 1 => {} // SIG_IGN
                 _ => match sig {
@@ -158,13 +219,23 @@ impl Process {
                     "delivery of signal {sig} to a guest handler with more than one thread (tgkill)"
                 )));
             }
-            self.signal_pending &= !(1 << (sig - 1));
+            let queued = self
+                .signal_queue
+                .iter()
+                .position(|info| signo(info) == sig)
+                .map(|i| self.signal_queue.remove(i));
+            if !self.signal_queue.iter().any(|info| signo(info) == sig) {
+                self.signal_pending &= !(1 << (sig - 1));
+            }
             // siginfo's `_kill` member is {si_pid, si_uid}
             let sender = PID | UID << 32;
             let pc = cpu.regs.pc;
             let from_kill = self.signal_from_kill & (1 << (sig - 1)) != 0;
             let code = if from_kill { SI_USER } else { SI_TKILL };
-            if !self.push_signal_frame(sig, code as u32, sender, 0, None, pc, cpu, mmu) {
+            if !self.push_signal_frame(sig, code as u32, sender, 0, None, pc, cpu, mmu)
+                // siginfo is at the new stack pointer
+                || queued.is_some_and(|info| mmu.write_bytes(cpu.regs.sp, &info).is_err())
+            {
                 return Some(Outcome::Unimplemented(format!(
                     "no writable stack for the handler of signal {sig} (tgkill)"
                 )));

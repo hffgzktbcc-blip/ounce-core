@@ -268,8 +268,8 @@ pub(super) fn handle_svc(
         };
     }
     // signals are the process's: a tkill/tgkill aimed at any live thread goes to the process
-    // (129 is `kill`, which Linux also accepts with a thread's id)
-    if (nr == SYS_TKILL || nr == 129) && threads.is_live(args[0]) {
+    // (129 `kill` and 138 `rt_sigqueueinfo` take a thread's id too, as on Linux)
+    if matches!(nr, SYS_TKILL | 129 | 138) && threads.is_live(args[0]) {
         args[0] = super::syscalls::PID;
     } else if nr == SYS_TGKILL && threads.is_live(args[1]) {
         args[1] = super::syscalls::PID;
