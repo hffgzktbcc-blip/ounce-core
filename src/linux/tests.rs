@@ -315,6 +315,78 @@ fn raised_signals_and_brk_reach_guest_handlers_on_every_tier() {
     }
 }
 
+#[test]
+fn rt_sigpending_reports_blocked_raised_signals_and_validates_args() {
+    use super::syscalls::{EFAULT, EINVAL, Outcome, PID, Process, SYS_RT_SIGACTION, SYS_RT_SIGPROCMASK};
+    use crate::mmu::{Memory, Permission};
+    const SYS_TGKILL: u64 = 131;
+    const SYS_RT_SIGPENDING: u64 = 136;
+    const SIGUSR2: u64 = 12;
+
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    mem.map_range(0x10000, 4096, Permission::READ_WRITE);
+
+    let set_ptr = 0x10000u64;
+    let pend_ptr = 0x10100u64;
+    let action_ptr = 0x10200u64;
+
+    // Block SIGUSR2 and raise it while blocked.
+    mem.write_u64(set_ptr, 1 << (SIGUSR2 - 1)).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPROCMASK, [0, set_ptr, 0, 8, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_TGKILL, [PID, PID, SIGUSR2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    // rt_sigpending must report SIGUSR2 pending.
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPENDING, [pend_ptr, 8, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u64(pend_ptr).unwrap(), 1 << (SIGUSR2 - 1));
+
+    // Error handling and partial sigsetsize matching Linux do_sigpending.
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPENDING, [pend_ptr, 16, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPENDING, [0, 8, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPENDING, [0x9000_0000, 8, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+    mem.write_u32(pend_ptr + 0x20, 0).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPENDING, [pend_ptr + 0x20, 4, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u32(pend_ptr + 0x20).unwrap(), 1 << (SIGUSR2 - 1));
+
+    // Ignore and unblock SIGUSR2; pending set becomes empty.
+    mem.write_u64(action_ptr, 1).unwrap(); // SIG_IGN
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGACTION, [SIGUSR2, action_ptr, 0, 8, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPROCMASK, [1, set_ptr, 0, 8, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPENDING, [pend_ptr, 8, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u64(pend_ptr).unwrap(), 0);
+}
+
 /// `mmap_eof_sigbus.c`: a page of a file mapping wholly past the end of the file raises `SIGBUS` (`BUS_ADRERR`),
 /// the rest of the last file page reads as zero, and the unhandled fault ends the process with status 135. The
 /// expected text is the fixture's output on Linux AArch64 hardware (Apple M3).

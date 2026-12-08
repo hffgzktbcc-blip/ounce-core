@@ -120,6 +120,7 @@ pub const SYS_SCHED_GETAFFINITY: u64 = 123;
 pub const SYS_SCHED_YIELD: u64 = 124;
 pub const SYS_RT_SIGACTION: u64 = 134;
 pub const SYS_RT_SIGPROCMASK: u64 = 135;
+pub const SYS_RT_SIGPENDING: u64 = 136;
 pub const SYS_GETPGID: u64 = 155;
 pub const SYS_UNAME: u64 = 160;
 pub const SYS_UMASK: u64 = 166;
@@ -1388,6 +1389,18 @@ impl Process {
                     0
                 } else {
                     -EFAULT
+                }
+            }
+            SYS_RT_SIGPENDING => {
+                if a[1] > 8 {
+                    -EINVAL
+                } else {
+                    let pending = self.signal_pending & self.signal_mask;
+                    if mmu.write_bytes(a[0], &pending.to_le_bytes()[..a[1] as usize]).is_err() {
+                        -EFAULT
+                    } else {
+                        0
+                    }
                 }
             }
             130 => return self.sys_tkill(a),
@@ -4591,6 +4604,7 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         132 => "sigaltstack",
         134 => "rt_sigaction",
         135 => "rt_sigprocmask",
+        136 => "rt_sigpending",
         139 => "rt_sigreturn",
         144 => "setgid",
         146 => "setuid",
