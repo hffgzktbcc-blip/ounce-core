@@ -1216,7 +1216,7 @@ pub fn decode(raw: u32) -> Instruction {
 }
 
 /// Words no decoder above knows that sit in an unallocated part of the A64 map, so they are guest faults
-/// (`SIGILL`) rather than gaps in ounce-core. Only these four groups are listed; checked against LLVM 22
+/// (`SIGILL`) rather than gaps in ounce-core. Only the groups below are listed; checked against LLVM
 /// with all extensions enabled and sampled on an Apple M3.
 fn is_unallocated(raw: u32) -> bool {
     // Data-processing (3 source): sf op54 11011 op31 Rm o0 Ra Rn Rd. op31 = 011 with sf = 1 is FEAT_CPA.
@@ -1246,6 +1246,12 @@ fn is_unallocated(raw: u32) -> bool {
         // With bit 21 set, only the register offset form (bits 11:10 = 10) remains.
         let bad_index = !unsigned_offset && bit21 && idx != 0b10;
         return bad_size || bad_index;
+    }
+    // Advanced SIMD extract, 0 Q 101110 op2 0 Rm 0 imm4 0 Rn Rd: only EXT is allocated, with op2 = 00 and,
+    // when Q = 0, imm4 < 8. Checked on all words of the class against LLVM.
+    if raw & 0xBF20_8400 == 0x2E00_0000 {
+        let q = raw & (1 << 30) != 0;
+        return raw & 0x00C0_0000 != 0 || (!q && raw & (1 << 14) != 0);
     }
     // The Advanced SIMD structure load/store space needs bit 31 clear.
     raw & 0xBE00_0000 == 0x8C00_0000
@@ -4570,6 +4576,28 @@ mod unallocated_group_tests {
         }
     }
 
+    /// The Advanced SIMD extract class, `0 Q 101110 op2 0 Rm 0 imm4 0 Rn Rd`: only `EXT` is allocated
+    /// (`op2` = 00, and `imm4` < 8 when `Q` = 0). Every other word is unallocated.
+    #[test]
+    fn simd_extract_class_allocation() {
+        assert_undefined(0x6e8a_2863); // mutated-binary finding: op2 = 10
+        for bits in 0u32..4096 {
+            let (q, op2, rm, imm4) = (bits >> 11, (bits >> 9) & 3, (bits >> 4) & 31, bits & 15);
+            for (rn, rd) in [(0, 0), (3, 3), (31, 31)] {
+                let raw = 0x2e00_0000 | q << 30 | op2 << 22 | rm << 16 | imm4 << 11 | rn << 5 | rd;
+                if op2 == 0 && (q == 1 || imm4 < 8) {
+                    assert!(
+                        matches!(decode(raw), Instruction::SimdExt { .. }),
+                        "{raw:#010x} decoded as {:?}",
+                        decode(raw)
+                    );
+                } else {
+                    assert_undefined(raw);
+                }
+            }
+        }
+    }
+
     /// Allocated words next to the groups above (assembled with clang) must not turn into SIGILL.
     #[test]
     fn allocated_neighbours_are_not_undefined() {
@@ -4584,6 +4612,12 @@ mod unallocated_group_tests {
             0x4c40_7020,    // ld1 {v0.16b}, [x1]
             0x4820_7c82,    // casp x0, x1, x2, x3, [x4]
             0xb708_0040,    // tbnz x0, #33, #8
+            0x6e0a_2863,    // ext v3.16b, v3.16b, v10.16b, #5
+            0x4e8a_2863,    // trn1 v3.4s, v3.4s, v10.4s (bit 29 clear: permute)
+            0x4e0a_0063,    // tbl v3.16b, {v3.16b}, v10.16b
+            0x6eaa_2c63,    // uqsub v3.4s, v3.4s, v10.4s (bit 21 set: three same)
+            0x6e8a_8463,    // sqrdmlah v3.4s, v3.4s, v10.4s (bit 15 set)
+            0x6e0c_2543,    // mov v3.s[1], v10.s[1] (bit 10 set: copy)
         ] {
             let got = decode(raw);
             assert!(
