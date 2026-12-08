@@ -298,7 +298,7 @@ impl NceEngine {
             self.written.push(0);
         }
         let mut bytes = vec![0u8; (end - start) as usize];
-        mmu.read_bytes(start, &mut bytes).map_err(|e| e.to_string())?;
+        mmu.fetch_bytes(start, &mut bytes).map_err(|e| e.to_string())?;
         let mut words: Vec<u32> = bytes
             .chunks_exact(4)
             .map(|c| u32::from_le_bytes(c.try_into().unwrap()))

@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Fixed: a `PROT_EXEC`-only page (from `mmap`, `mprotect` or an ELF segment with `PF_X` alone) is execute-only: it runs, a data load raises `SIGSEGV` (`SEGV_ACCERR`) and a system call that has to read it returns `EFAULT`, as on the Apple M3; the load succeeded before.
 - `run-elf`: running code from a page without `PROT_EXEC` now raises `SIGSEGV` (`SEGV_ACCERR`) on the interpreter, Tier-3 and Tier-4, as on Linux AArch64; before, it ran. The stack is executable only with `PT_GNU_STACK` `PF_X`.
 - `run-elf`: `eventfd2`, `preadv` and `pwritev` are implemented.
 - Fixed: `kill` to the program itself (its pid or `0`) raises the signal as `tkill` does, with `si_code` `SI_USER`; it returned `ENOSYS` before. Every other pid, `-1` included, is `ESRCH`.

@@ -4634,7 +4634,8 @@ impl Process {
             return -ENOMEM;
         };
         let mut data = vec![0u8; old_len as usize];
-        if mmu.read_bytes(old, &mut data).is_err() {
+        // An execute-only mapping still moves: the kernel remaps its pages without reading them.
+        if mmu.read_bytes(old, &mut data).is_err() && mmu.fetch_bytes(old, &mut data).is_err() {
             return -EFAULT;
         }
         let file = self
@@ -5158,7 +5159,8 @@ fn describe_unimplemented(nr: u64, a: &[u64; 6]) -> String {
 
 fn protection(prot: u64) -> Permission {
     Permission {
-        read: prot & (PROT_READ | PROT_WRITE | PROT_EXEC) != 0,
+        // AArch64: a writable page is also readable; `PROT_EXEC` alone is execute-only.
+        read: prot & (PROT_READ | PROT_WRITE) != 0,
         write: prot & PROT_WRITE != 0,
         execute: prot & PROT_EXEC != 0,
     }

@@ -6451,6 +6451,45 @@ fn calling_into_a_page_without_prot_exec_faults_on_every_tier() {
     }
 }
 
+/// `xonly.c`: an execute-only page runs, but loads, stores and syscall copy-in from it fault. The expected text is
+/// the fixture's output on Linux AArch64 (arm64 Docker on an Apple M3); code 2 is `SEGV_ACCERR`.
+#[test]
+fn reading_an_execute_only_page_faults_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/xonly.elf");
+    let expected = "rw-read v=192 code=0 off=0\n\
+        x-call v=127 code=0 off=0\n\
+        x-ldrb v=0 code=2 off=4\n\
+        x-ldr64 v=0 code=2 off=8\n\
+        x-hot v=0 code=2 off=3\n\
+        x-store v=0 code=2 off=16\n\
+        x-write-syscall v=14 code=0 off=0\n\
+        w-read v=192 code=0 off=0\n\
+        wx-read v=192 code=0 off=0\n\
+        rx-read v=192 code=0 off=0\n\
+        mmap-x-read v=0 code=2 off=0\n\
+        mremap-x v=0 code=0 off=0\n\
+        self-load v=0 code=2 off=0\n\
+        misaligned-store-wnr v=1 code=1 off=1\n\
+        own-text v=0 code=0 off=0\n";
+    // The same program with its code segment linked execute-only (`p_flags` PF_X, not PF_R | PF_X).
+    let mut xo_segment = elf.to_vec();
+    let phoff = u64::from_le_bytes(elf[32..40].try_into().unwrap()) as usize;
+    let phnum = usize::from(u16::from_le_bytes(elf[56..58].try_into().unwrap()));
+    let text = (0..phnum)
+        .map(|i| phoff + i * 56)
+        .find(|&o| elf[o..o + 8] == [1, 0, 0, 0, 5, 0, 0, 0])
+        .expect("an R+X PT_LOAD");
+    xo_segment[text + 4] = 1;
+    let xo_expected = expected.replace("own-text v=0 code=0", "own-text v=0 code=2");
+    for tier in TIERS {
+        for (elf, expected) in [(&elf[..], expected), (&xo_segment[..], &xo_expected)] {
+            let (r, out) = go(elf, &["xonly"], tier);
+            assert_eq!(out, expected, "{tier:?}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        }
+    }
+}
+
 /// `eventfd2`; every result was recorded on Linux AArch64 (arm64 Docker on an Apple M3).
 #[test]
 fn eventfd_counts_like_linux() {
