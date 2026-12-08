@@ -657,6 +657,17 @@ impl Memory {
     /// Read raw byte slice from virtual memory.
     #[inline]
     pub fn read_bytes(&self, addr: u64, buf: &mut [u8]) -> Result<(), MemoryError> {
+        self.copy_out(addr, buf, false)
+    }
+
+    /// Reads instruction bytes: every page must be executable, and need not be readable.
+    #[inline]
+    pub(crate) fn fetch_bytes(&self, addr: u64, buf: &mut [u8]) -> Result<(), MemoryError> {
+        self.copy_out(addr, buf, true)
+    }
+
+    #[inline(always)]
+    fn copy_out(&self, addr: u64, buf: &mut [u8], fetch: bool) -> Result<(), MemoryError> {
         if !buf.is_empty() && addr.checked_add((buf.len() - 1) as u64).is_none() {
             return Err(MemoryError::Unmapped { addr });
         }
@@ -673,10 +684,10 @@ impl Memory {
                 .get(&page_idx)
                 .ok_or(MemoryError::Unmapped { addr: curr_addr })?;
 
-            if !page.perm.read {
+            if !(if fetch { page.perm.execute } else { page.perm.read }) {
                 return Err(MemoryError::PermissionDenied {
                     addr: curr_addr,
-                    required: "READ",
+                    required: if fetch { "EXECUTE" } else { "READ" },
                     actual: page.perm,
                 });
             }
@@ -855,7 +866,7 @@ impl Memory {
         Ok(u64::from_le_bytes(self.read_in_page::<8>(addr)?))
     }
 
-    /// Instruction fetch: `read_u32`, but the page must be executable rather than readable.
+    /// Instruction fetch: the page must be executable, and need not be readable.
     #[inline]
     pub(crate) fn fetch_u32(&self, addr: u64) -> Result<u32, MemoryError> {
         let page = self.pages.get(&(addr >> 12)).ok_or(MemoryError::Unmapped { addr })?;
@@ -872,7 +883,14 @@ impl Memory {
             word.copy_from_slice(&page.data[offset..offset + 4]);
             return Ok(u32::from_le_bytes(word));
         }
-        self.read_u32(addr)
+        let mut word = [0u8; 4];
+        self.fetch_bytes(addr, &mut word)?;
+        Ok(u32::from_le_bytes(word))
+    }
+
+    /// The word at `pc` for a diagnostic or trace, if the guest could either execute or read it.
+    pub(crate) fn peek_u32(&self, pc: u64) -> Option<u32> {
+        self.fetch_u32(pc).or_else(|_| self.read_u32(pc)).ok()
     }
 
     // Scalar writes (Little Endian)

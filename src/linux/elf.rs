@@ -16,6 +16,7 @@ const PT_INTERP: u32 = 3;
 const PT_GNU_STACK: u32 = 0x6474_e551;
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
+const PF_R: u32 = 4;
 
 const AT_NULL: u64 = 0;
 const AT_PHDR: u64 = 3;
@@ -295,6 +296,7 @@ struct Seg {
     vaddr: u64,
     filesz: u64,
     memsz: u64,
+    read: bool,
     exec: bool,
     write: bool,
 }
@@ -421,6 +423,7 @@ fn plan(bytes: &[u8], dyn_base: u64, layout: &Layout) -> Result<LoadPlan, ElfErr
                     vaddr,
                     filesz,
                     memsz,
+                    read: flags & PF_R != 0,
                     exec: flags & PF_X != 0,
                     write: flags & PF_W != 0,
                 });
@@ -506,7 +509,7 @@ fn apply(bytes: &[u8], plan: LoadPlan, mmu: &mut Memory) -> Result<Image, ElfErr
     for s in &segs {
         let first = s.vaddr & !(PAGE - 1);
         let perm = Permission {
-            read: true,
+            read: s.read || s.write,
             write: s.write,
             execute: s.exec,
         };

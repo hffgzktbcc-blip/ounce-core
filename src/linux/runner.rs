@@ -470,7 +470,7 @@ fn internal_error(
     syscalls: u64,
 ) -> Report {
     let pc = cpu.regs.pc;
-    let opcode = mmu.read_u32(pc).ok();
+    let opcode = mmu.peek_u32(pc);
     let word = opcode.map_or_else(|| "unreadable".to_string(), |w| format!("{w:#010x}"));
     let diagnosis = format!(
         "internal error: ounce-core panicked in the {place} at pc={pc:#x} (instruction word {word}) after {instructions} instructions: {why}. This is an ounce-core bug, not a guest failure; please report it"
@@ -894,7 +894,7 @@ fn diagnose_fault(cpu: &mut Cpu, mmu: &mut Memory, pc: u64, symbols: &elf::Symbo
     let fp = cpu.regs.read_x(29);
     detail.fault_symbol = symbols.resolve(pc);
     detail.backtrace = run_report::format_backtrace(pc, lr, fp, mmu, |addr| symbols.resolve(addr));
-    let word = mmu.read_u32(pc).ok();
+    let word = mmu.peek_u32(pc);
     let word_text = match word {
         Some(w) => format!("instruction word {w:#010x}"),
         None => "unreadable instruction word".to_string(),

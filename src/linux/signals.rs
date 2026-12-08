@@ -245,7 +245,7 @@ impl Process {
         // none). The alignment-fault ESR: EC 0x24 (data abort from a lower EL), IL, DFSC 0x21, plus WnR (bit 6)
         // when the instruction is a store.
         let esr = (sig == 7 && code == 1).then(|| {
-            let is_store = insn_word.or_else(|| mmu.read_u32(pc).ok()).is_some_and(|w| {
+            let is_store = insn_word.or_else(|| mmu.peek_u32(pc)).is_some_and(|w| {
                 matches!(
                     crate::cpu::decoder::decode(w),
                     Instruction::LoadStoreExclusive { is_load: false, .. }
