@@ -117,10 +117,8 @@ impl Engine for NceEngine {
     }
 }
 
-/// Loads `bytes` (a static ELF) into a native window, runs it on the host CPU and answers its syscalls.
-/// Guest writes to fd 1 and 2 go to `out`. Linux AArch64 only; elsewhere the window cannot be reserved
-/// and this returns [`NativeError::Load`]. Each call reserves fixed addresses, so two runs of programs
-/// whose windows overlap must not be alive at once.
+/// [`run_native_strict`] with the default syscall handling.
+#[cfg(test)]
 pub fn run_native(
     bytes: &[u8],
     args: &[String],
@@ -128,7 +126,23 @@ pub fn run_native(
     stdin: &[u8],
     out: &mut dyn Output,
 ) -> Result<NativeRun, NativeError> {
-    run_native_with(bytes, args, env, stdin, out, STALL_LIMIT)
+    run_native_strict(bytes, args, env, stdin, out, false)
+}
+
+/// Loads `bytes` (a static ELF) into a native window, runs it on the host CPU and answers its syscalls.
+/// Guest writes to fd 1 and 2 go to `out`. Linux AArch64 only; elsewhere the window cannot be reserved
+/// and this returns [`NativeError::Load`]. Each call reserves fixed addresses, so two runs of programs
+/// whose windows overlap must not be alive at once.
+/// `strict_syscalls` is `--strict-syscalls`.
+pub(super) fn run_native_strict(
+    bytes: &[u8],
+    args: &[String],
+    env: &[String],
+    stdin: &[u8],
+    out: &mut dyn Output,
+    strict_syscalls: bool,
+) -> Result<NativeRun, NativeError> {
+    run_native_with(bytes, args, env, stdin, out, STALL_LIMIT, strict_syscalls)
 }
 
 fn run_native_with(
@@ -138,6 +152,7 @@ fn run_native_with(
     stdin: &[u8],
     out: &mut dyn Output,
     stall: Duration,
+    strict_syscalls: bool,
 ) -> Result<NativeRun, NativeError> {
     let mut program = elf::load_native(bytes).map_err(|e| NativeError::Load(e.to_string()))?;
     let execfn = args.first().map_or("a.out", String::as_str);
@@ -151,6 +166,7 @@ fn run_native_with(
     cpu.regs.sp = sp;
     let mut proc = Process::with_layout(program.image.brk_start, program.layout);
     proc.set_auxv(auxv);
+    proc.strict_syscalls = strict_syscalls;
     proc.set_stdin(stdin.to_vec());
     drive(&mut engine, &mut cpu, &mut program.memory, &mut proc, out, stall)
 }
@@ -318,6 +334,23 @@ mod tests {
         mmu.write_bytes(0x8000, b"hi").unwrap();
         let mut proc = Process::new(0x20_0000);
         drive_with_clock(engine, &mut Cpu::new(), &mut mmu, &mut proc, out, stall, || 0, elapsed)
+    }
+
+    #[test]
+    fn an_unknown_syscall_returns_enosys_to_the_native_guest_by_default() {
+        let mut step = 0;
+        let mut engine = Fake(|cpu: &mut Cpu, _: &mut Memory| {
+            step += 1;
+            match step {
+                1 => svc(cpu, 9999, &[]),
+                _ => {
+                    assert_eq!(cpu.regs.read_x(0) as i64, -38, "x0 holds -ENOSYS");
+                    svc(cpu, 94, &[3])
+                }
+            }
+        });
+        let r = run_fake(&mut engine, &mut Capture::default(), STALL_LIMIT).unwrap();
+        assert_eq!(r.exit_code, 3);
     }
 
     #[test]
@@ -619,7 +652,17 @@ mod tests {
         assert_eq!(e, NativeError::UnhandledSvc { pc: 0x1000, id: 5 });
 
         let mut engine = Fake(|cpu: &mut Cpu, _: &mut Memory| svc(cpu, 9999, &[]));
-        let e = run_fake(&mut engine, &mut Capture::default(), STALL_LIMIT).unwrap_err();
+        let mut proc = Process::new(0x20_0000);
+        proc.strict_syscalls = true;
+        let e = drive(
+            &mut engine,
+            &mut Cpu::new(),
+            &mut Memory::new(),
+            &mut proc,
+            &mut Capture::default(),
+            STALL_LIMIT,
+        )
+        .unwrap_err();
         assert!(
             matches!(
                 e,
@@ -935,6 +978,7 @@ mod tests {
                 &[],
                 &mut Capture::default(),
                 Duration::from_millis(300),
+                false,
             )
             .unwrap_err();
             assert!(matches!(e, NativeError::Stalled { pc: TINY_ENTRY, .. }), "{e:?}");

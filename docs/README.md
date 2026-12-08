@@ -37,7 +37,7 @@ Before starting any work run `scripts/done.sh <issue number or keyword>` (search
 - [history/IMPROVEMENT_IDEAS.md](history/IMPROVEMENT_IDEAS.md): dated ideas hunt, not a backlog
 - [community/OUTSIDE_REPRODUCTION_2026.md](community/OUTSIDE_REPRODUCTION_2026.md): dated snapshot
 - [history/](history/): provenance memos and records, the completed-plan log, the commit-ID map
-- Dated research and audits: [research/OUNCE_CORE_AARCH64_VERIFICATION_2026.md](research/OUNCE_CORE_AARCH64_VERIFICATION_2026.md), [audits/](audits/)
+- Dated research and audits: [research/OUNCE_CORE_AARCH64_VERIFICATION_2026.md](research/OUNCE_CORE_AARCH64_VERIFICATION_2026.md) (preprint: self-published, not peer reviewed; it describes a Switch homebrew runtime removed on 29 Nov 2026), [audits/](audits/)
 
 ## Keep live documentation clear and current
 

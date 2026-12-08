@@ -1,5 +1,5 @@
 {
-  "_comment": "Stage 1 FROZEN contract baseline for ounce.run.v1 (issue #481, owner decision 2026-12-04). The 7 dead Switch-only keys were removed pre-v1.0, and insns_counted was confirmed. tests/contract_v1.rs requires every report to have exactly these 19 keys, each with a value of one of the listed JSON types, and every listed type to occur in at least one representative run. Removing, renaming or retyping a key fails the test. Adding a key fails it too, on purpose: add the key here (and to docs/OUNCE_RUN_V1_SCHEMA.md and docs/CONTRACT_V1.md) in the same change, so the addition is a conscious, reviewed one.",
+  "_comment": "Stage 1 FROZEN contract baseline for ounce.run.v1 (issue #481, owner decision 2026-12-04). The 7 dead Switch-only keys were removed pre-v1.0, and insns_counted was confirmed. insns_native and insns_fallback are unfrozen additive keys. tests/contract_v1.rs requires every report to have exactly these 19 frozen keys plus those two, each with a value of one of the listed JSON types, and every listed type to occur in at least one representative run. Removing, renaming or retyping a key fails the test. Adding a key fails it too, on purpose: add the key here (and to docs/OUNCE_RUN_V1_SCHEMA.md and docs/CONTRACT_V1.md) in the same change, so the addition is a conscious, reviewed one.",
   "schema": "ounce.run.v1",
   "keys": {
     "schema": ["string"],
@@ -20,6 +20,8 @@
     "insns_executed": ["number"],
     "insns_counted": ["bool"],
     "guest_exit_status": ["null", "number"],
+    "insns_native": ["null", "number"],
+    "insns_fallback": ["null", "number"],
     "message": ["null", "string"]
   },
   "stop_kinds": {
@@ -41,5 +43,5 @@
     "svc_break": "only the removed Switch homebrew runtime (svcBreak) produced it",
     "cpu_halted": "nothing constructs StepResult::Halt in this tree, so no program can produce it"
   },
-  "added_after_v0_9_0": ["lr", "sp", "fault_symbol", "backtrace", "insns_counted", "guest_exit_status"]
+  "added_after_v0_9_0": ["lr", "sp", "fault_symbol", "backtrace", "insns_counted", "guest_exit_status", "insns_native", "insns_fallback"]
 }

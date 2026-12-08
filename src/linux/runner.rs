@@ -19,6 +19,9 @@ pub const EXIT_LOAD_ERROR: i32 = 72;
 /// Exit status when the instruction budget ran out.
 pub const EXIT_BUDGET: i32 = 73;
 
+/// Default guest instruction budget, shared by `run-elf`, `diverge`, `cargo-test` and `ui`.
+pub const DEFAULT_INSTRUCTION_BUDGET: u64 = 2_000_000_000;
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub tier: CpuTier,
@@ -31,18 +34,21 @@ pub struct Options {
     pub envp: Vec<String>,
     /// `--host-cwd`: the guest's starting working directory (a guest path); `/` when `None`
     pub cwd: Option<String>,
+    /// `--strict-syscalls`: stop on an unknown syscall number (status 70) instead of returning `-ENOSYS`
+    pub strict_syscalls: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
             tier: CpuTier::Tier3,
-            max_instructions: 2_000_000_000,
+            max_instructions: DEFAULT_INSTRUCTION_BUDGET,
             trace_syscalls: false,
             deterministic: false,
             root: None,
             envp: Vec::new(),
             cwd: None,
+            strict_syscalls: false,
         }
     }
 }
@@ -130,6 +136,9 @@ pub struct Report {
     pub syscalls: u64,
     pub engine: &'static str,
     pub detail: StopDetail,
+    /// Tier-4's instruction mix; `None` unless Tier-4 ran.
+    pub insns_native: Option<u64>,
+    pub insns_fallback: Option<u64>,
 }
 
 impl Report {
@@ -166,6 +175,8 @@ impl Report {
             insns_executed: self.instructions,
             // the native engine does not count instructions: `insns_executed` is 0 there, not a count
             insns_counted: tier != "nce",
+            insns_native: self.insns_native,
+            insns_fallback: self.insns_fallback,
             guest_exit_status: match self.stop {
                 Stop::Exited(code) => Some(code & 0xff),
                 Stop::Failed { .. } => None,
@@ -207,6 +218,8 @@ fn fail(
         syscalls,
         engine,
         detail,
+        insns_native: None,
+        insns_fallback: None,
     }
 }
 
@@ -296,6 +309,11 @@ pub(super) fn handle_svc(
         Outcome::Exit(code) => SvcAction::Stop(SvcStop::Exited { code, pc }),
         Outcome::BudgetExhausted(why) => SvcAction::Stop(SvcStop::Budget { pc, why }),
         Outcome::Unimplemented(why) => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
+        Outcome::UnknownSyscall(why) if proc.strict_syscalls => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
+        Outcome::UnknownSyscall(_) => {
+            cpu.regs.write_x(0, proc.refuse_unknown(nr, out) as u64);
+            SvcAction::Continue
+        }
     }
 }
 
@@ -358,6 +376,8 @@ fn svc_stop_report(
             syscalls,
             engine,
             detail: detail_at("clean_exit", pc, cpu),
+            insns_native: None,
+            insns_fallback: None,
         },
         SvcStop::Panic { nr, why } => {
             let why = format!("{why} in syscall {nr}");
@@ -483,11 +503,18 @@ fn run_native_elf(elf_bytes: &[u8], argv: &[String], opts: &Options, stdin: &[u8
             return not_started(format!("--cpu=native does not support {flag}"));
         }
     }
-    native_run(elf_bytes, argv, stdin, out, not_started)
+    native_run(elf_bytes, argv, stdin, out, opts.strict_syscalls, not_started)
 }
 
 #[cfg(not(feature = "nce"))]
-fn native_run(_: &[u8], _: &[String], _: &[u8], _: &mut dyn Output, not_started: impl Fn(String) -> Report) -> Report {
+fn native_run(
+    _: &[u8],
+    _: &[String],
+    _: &[u8],
+    _: &mut dyn Output,
+    _: bool,
+    not_started: impl Fn(String) -> Report,
+) -> Report {
     not_started("--cpu=native needs a build with --features nce".into())
 }
 
@@ -497,6 +524,7 @@ fn native_run(
     argv: &[String],
     stdin: &[u8],
     out: &mut dyn Output,
+    strict_syscalls: bool,
     not_started: impl Fn(String) -> Report,
 ) -> Report {
     if !cfg!(all(
@@ -509,7 +537,7 @@ fn native_run(
             std::env::consts::OS
         ));
     }
-    match super::native::run_native(elf_bytes, argv, &[], stdin, out) {
+    match super::native::run_native_strict(elf_bytes, argv, &[], stdin, out, strict_syscalls) {
         Ok(run) => Report {
             stop: Stop::Exited(run.exit_code),
             instructions: 0,
@@ -519,6 +547,8 @@ fn native_run(
                 stop_kind: "clean_exit",
                 ..StopDetail::default()
             },
+            insns_native: None,
+            insns_fallback: None,
         },
         Err(e) => {
             let (status, detail) = native_failure(&e);
@@ -679,6 +709,7 @@ fn run_traced(
     } else {
         Process::new(image.brk_start)
     };
+    proc.strict_syscalls = opts.strict_syscalls;
     proc.set_auxv(auxv_bytes);
     proc.set_stdin(stdin.to_vec());
     if let Some(dir) = &opts.root
@@ -696,9 +727,10 @@ fn run_traced(
     let mut threads = super::threads::Threads::new();
     // While a trace records, the engine runs one instruction at a time; the thread quantum still counts whole slices.
     let mut quantum_used = 0usize;
-    loop {
+    // Every stop breaks out with its report, so the engine counters are read in one place.
+    let mut report = loop {
         if insns >= opts.max_instructions {
-            return fail(
+            break fail(
                 format!(
                     "instruction budget of {} exhausted at pc={:#x} (raise with --max-insns=N)",
                     opts.max_instructions, cpu.regs.pc
@@ -723,7 +755,7 @@ fn run_traced(
             let pending = rec.pre(&cpu, &mmu);
             let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut mmu, 1)) {
                 Ok(r) => r,
-                Err(why) => return internal_error(&why, "engine", &cpu, &mmu, engine_name, insns, syscalls),
+                Err(why) => break internal_error(&why, "engine", &cpu, &mmu, engine_name, insns, syscalls),
             };
             match n {
                 1 => rec.post(&cpu, pending),
@@ -742,7 +774,7 @@ fn run_traced(
         } else {
             let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut mmu, slice)) {
                 Ok(r) => r,
-                Err(why) => return internal_error(&why, "engine", &cpu, &mmu, engine_name, insns, syscalls),
+                Err(why) => break internal_error(&why, "engine", &cpu, &mmu, engine_name, insns, syscalls),
             };
             if let Some(rec) = recorder.as_deref_mut() {
                 rec.count_unrecorded(n as u64);
@@ -767,7 +799,7 @@ fn run_traced(
                 ) {
                     SvcAction::Continue => continue,
                     SvcAction::Stop(stop) => {
-                        return svc_stop_report(stop, Some(&cpu), Some(&mmu), engine_name, insns, syscalls);
+                        break svc_stop_report(stop, Some(&cpu), Some(&mmu), engine_name, insns, syscalls);
                     }
                 }
             }
@@ -785,7 +817,7 @@ fn run_traced(
                     } else {
                         "SIGBUS (bus error)"
                     };
-                    return fail(
+                    break fail(
                         format!("guest terminated by {name}: {diagnosis}"),
                         128 + sig,
                         detail,
@@ -794,12 +826,17 @@ fn run_traced(
                         syscalls,
                     );
                 }
-                return fail(diagnosis, EXIT_FAULT, detail, engine_name, insns, syscalls);
+                break fail(diagnosis, EXIT_FAULT, detail, engine_name, insns, syscalls);
             }
             // the slice ran out: the next runnable thread gets the CPU
             _ => threads.preempt(&mut cpu),
         }
+    };
+    if let Some((native, fallback)) = engine.tier4_counters() {
+        report.insns_native = Some(native);
+        report.insns_fallback = Some(fallback);
     }
+    report
 }
 
 /// Re-steps the faulting instruction on the interpreter to learn why it failed. Registers are captured
@@ -917,7 +954,7 @@ fn host_cwd_in_root(root: Option<&std::path::Path>) -> Result<String, String> {
     Ok(format!("/{}", rel.replace(std::path::MAIN_SEPARATOR, "/")))
 }
 
-const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [--inherit-env] [--host-cwd] [-- args...]";
+const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [--inherit-env] [--host-cwd] [--strict-syscalls] [-- args...]";
 
 /// CLI entry: `args` are everything after `run-elf`. Returns the process exit status.
 pub fn cli(args: &[String]) -> i32 {
@@ -966,6 +1003,8 @@ pub fn cli(args: &[String]) -> i32 {
             inherit_env = true;
         } else if a == "--host-cwd" {
             host_cwd = true;
+        } else if a == "--strict-syscalls" {
+            opts.strict_syscalls = true;
         } else if a == "--deterministic" {
             opts.deterministic = true;
         } else if a == "--trace-syscalls" {

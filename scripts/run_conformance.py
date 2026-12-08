@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Run the versioned one-instruction seed through a trace adapter (no shell)."""
+"""Run versioned one-instruction suites through a trace adapter (no shell)."""
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -105,24 +106,47 @@ def run(suite, command):
             'cases': observations, 'passed': all(o['passed'] for o in observations)}
 
 
+def report_targets(report):
+    """Pair every discovered suite with its own report path under or beside `report`."""
+    suites = [s for s in sorted((ROOT / 'conformance').glob('arm64-v*')) if (s / 'suite.json').is_file()]
+    if not suites:
+        raise ValueError('no suites found')
+    path = Path(report)
+    if path.is_dir() or report.endswith(('/', os.sep)) or path.suffix != '.json':
+        return [(s, path / f'{s.name}.json') for s in suites]
+    return [(s, path.with_name(f'{path.stem}-{s.name}.json')) for s in suites]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--suite', type=Path, default=ROOT / 'conformance/arm64-v0.1.0')
-    parser.add_argument('--report', type=Path, required=True)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--suite', type=Path, help='suite directory (default: conformance/arm64-v0.3.0)')
+    selection.add_argument('--all', action='store_true', help='run every conformance/arm64-v* suite')
+    parser.add_argument('--report', required=True,
+                        help='new report file; with --all, a directory or a .json name to suffix per suite')
     parser.add_argument('adapter', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.adapter[1:] if args.adapter[:1] == ['--'] else args.adapter
     if not command:
         parser.error('provide the trace adapter command after --')
     try:
-        if args.report.exists():
+        if args.all:
+            targets = report_targets(args.report)
+        else:
+            targets = [(args.suite or ROOT / 'conformance/arm64-v0.3.0', Path(args.report))]
+        if any(path.exists() for _, path in targets):
             raise ValueError('report already exists; preserve prior evidence')
-        report = run(args.suite, command)
-        with args.report.open('x') as stream:
-            json.dump(report, stream, indent=2)
-            stream.write('\n')
-        print('PASS' if report['passed'] else 'NONPASS', args.report)
-        return 0 if report['passed'] else 1
+        passed = True
+        for suite, path in targets:
+            report = run(suite, command)
+            if args.all:
+                path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('x') as stream:
+                json.dump(report, stream, indent=2)
+                stream.write('\n')
+            print('PASS' if report['passed'] else 'NONPASS', path)
+            passed = passed and report['passed']
+        return 0 if passed else 1
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
         return 2

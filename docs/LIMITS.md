@@ -54,6 +54,12 @@ These are verified against the source at `main` (`68d2c28`, 1 Dec 2026, v0.13.0,
 
 Not established at all: running arbitrary ARM64 or Linux applications, and automatic root-cause finding.
 
+## Unknown Linux syscalls
+
+`run-elf` answers a syscall number it does not implement with `-ENOSYS` and one stderr line (`[run-elf] unimplemented Linux syscall 280 (bpf): returning -ENOSYS`), printed once per number, and the guest carries on. The run can then exit 0 although the guest asked for something it did not get, so read stderr, or pass `--strict-syscalls` to stop at the first such call with exit status 70 (`unhandled_svc`). The report has no field for these calls. A real kernel may implement the call, so a guest that takes its fallback path can behave differently from the same program on Linux.
+
+`--strict-syscalls` covers unknown numbers only. An unimplemented mode of a known syscall, delivery of a raised signal to a guest handler and a non-zero `SVC #imm` stop with status 70 with or without it. The library `run_elf` is always strict. `diverge`, `ui` and `cargo-test` do not pass the flag.
+
 ## Native execution (`--cpu=native`)
 
 `run-elf --cpu=native` runs the program's own instructions on the host CPU. It needs a build with `--features nce` on an AArch64 Linux or AArch64 macOS host; anything else stops with exit status 72 and never runs the program on another engine. On macOS, `__PAGEZERO` reserves `0x0..0x100000000`, so static-PIE (`ET_DYN`, `-static-pie`) or `ET_EXEC` linked above 4 GiB run natively, while low-address non-PIE `ET_EXEC` binaries (e.g. `0x400000`) stop with exit status 72. What it does not do or show:

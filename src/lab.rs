@@ -13,6 +13,7 @@
 //! or `Origin` is not this server are refused (DNS rebinding, cross-site posts); uploads are capped; the program
 //! never runs in this process.
 
+use crate::linux::runner::DEFAULT_INSTRUCTION_BUDGET;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
@@ -51,7 +52,7 @@ impl Options {
             port: 0,
             open_browser: true,
             dir: default_dir(),
-            budget: 2_000_000_000,
+            budget: DEFAULT_INSTRUCTION_BUDGET,
             timeout_secs: 120,
             parent_pipe: false,
             verify_dir: default_verify_dir(),

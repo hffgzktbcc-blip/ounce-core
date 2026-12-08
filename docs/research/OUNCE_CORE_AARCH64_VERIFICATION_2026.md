@@ -2,7 +2,7 @@
 
 **Ounce-Core maintainers**  
 **Technical preprint · Version 0.1 · 9 November 2026**  
-**Status:** Public project research report; not peer reviewed or independently replicated.  
+**Status:** Self-published project research report; not peer reviewed or independently replicated. It describes a Switch homebrew runtime that was removed on 29 November 2026.  
 **Source snapshot:** [`3be8699889a7734d7e7615f9cede335b4823ee93`](https://github.com/hffgzktbcc-blip/ounce-core/tree/3be8699889a7734d7e7615f9cede335b4823ee93). Results cited below were generated at multiple earlier commits; the snapshot is a documentation anchor, not a claim that every experiment ran at this exact commit.
 
 > **Reading note (20 November 2026):** This reports the 9 November research snapshot, not an up-to-date capability checklist. The subsequent [Ounce-Core v0.10.0 release](https://github.com/hffgzktbcc-blip/ounce-core/releases/tag/v0.10.0) documents newer bounded results. The findings and numeric measurements below remain attributed to their original dates; no independent outside reproduction is claimed.
@@ -170,6 +170,6 @@ Ounce-Core demonstrates a practicable way to treat AArch64 execution as an exper
 
 ## Suggested citation
 
-Ounce-Core maintainers. (2026). *Ounce-Core: An Evidence-First Laboratory for Differential Verification of AArch64 Execution* (technical preprint, version 0.1). Ounce-Core project website. https://hffgzktbcc-blip.github.io/ounce-core/research.html
+Ounce-Core maintainers. (2026). *Ounce-Core: An Evidence-First Laboratory for Differential Verification of AArch64 Execution* (technical preprint, version 0.1; self-published, not peer reviewed; describes a Switch homebrew runtime removed on 29 Nov 2026). Ounce-Core project website. https://hffgzktbcc-blip.github.io/ounce-core/research.html
 
 **Editorial note:** No DOI, journal acceptance, institutional affiliation, peer-review status or independent replication is claimed. Factual corrections and independent rerun artifacts are welcome through GitHub issues.
