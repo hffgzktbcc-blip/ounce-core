@@ -21,6 +21,9 @@ pub const EBUSY: i64 = 16;
 pub const EEXIST: i64 = 17;
 pub const EXDEV: i64 = 18;
 pub const ENODEV: i64 = 19;
+const ECONNRESET: i64 = 104;
+const EPROTONOSUPPORT: i64 = 93;
+const ESOCKTNOSUPPORT: i64 = 94;
 pub const ENOTDIR: i64 = 20;
 pub const EISDIR: i64 = 21;
 pub const EINVAL: i64 = 22;
@@ -175,6 +178,8 @@ pub const MAX_TOTAL_SCRATCH_BYTES: usize = 64 * 1024 * 1024;
 #[allow(dead_code)]
 const AT_FDCWD: i64 = -100;
 const AT_EMPTY_PATH: u64 = 0x1000;
+/// Inodes 1 to 3 are `/dev/null`, `/proc/self/auxv` and `/tmp`; scratch files start at 10.
+const URANDOM_INO: u64 = 4;
 
 #[derive(Debug, Clone)]
 enum InodeKind {
@@ -182,6 +187,15 @@ enum InodeKind {
     Pipe(VecDeque<u8>),
     DevNull,
     ProcAuxv,
+    /// `/dev/urandom`: the same fixed-seed stream as `getrandom`
+    Urandom,
+    /// One end of an `AF_UNIX` stream `socketpair`: the bytes waiting for this end, and the other end's inode
+    /// (gone once its last descriptor closes). `reset`: it closed with unread data, so one read is ECONNRESET.
+    Socket {
+        rx: VecDeque<u8>,
+        peer: u64,
+        reset: bool,
+    },
     Directory,
     /// A symbolic link in the scratch area, storing its target path verbatim.
     Symlink(String),
@@ -351,6 +365,8 @@ pub struct Process {
     host_root: Option<std::path::PathBuf>,
     /// The working directory: a normalized absolute guest path (`/` at start)
     cwd: String,
+    /// What `/proc/self/exe` links to: the program path as a normalized absolute guest path (empty: no link)
+    exe: String,
     /// The file mode creation mask (`umask`); new scratch files get `mode & !umask`
     umask: u32,
     /// `membarrier(REGISTER_PRIVATE_EXPEDITED)` has been called.
@@ -425,6 +441,17 @@ impl Process {
         dentries.insert("/proc/self/auxv".to_string(), 2);
 
         inodes.insert(
+            URANDOM_INO,
+            Inode {
+                kind: InodeKind::Urandom,
+                ino: URANDOM_INO,
+                mode: 0o20666,
+                nlink: 1,
+            },
+        );
+        dentries.insert("/dev/urandom".to_string(), URANDOM_INO);
+
+        inodes.insert(
             3,
             Inode {
                 kind: InodeKind::Directory,
@@ -478,9 +505,15 @@ impl Process {
             noted_unknown: Default::default(),
             host_root: None,
             cwd: "/".to_string(),
+            exe: String::new(),
             umask: 0o022,
             membarrier_private: false,
         }
+    }
+
+    /// Sets what `/proc/self/exe` links to, from the program path the guest sees in `AT_EXECFN`.
+    pub(super) fn set_exe(&mut self, execfn: &str) {
+        self.exe = self.resolve(AT_FDCWD, execfn).unwrap_or_default();
     }
 
     pub fn set_auxv(&mut self, data: Vec<u8>) {
@@ -512,7 +545,10 @@ impl Process {
             FileKind::Inode(ino) => {
                 if let Some(inode) = self.inodes.get(&ino) {
                     match &inode.kind {
-                        InodeKind::DevNull | InodeKind::ProcAuxv => true,
+                        InodeKind::DevNull | InodeKind::ProcAuxv | InodeKind::Urandom => true,
+                        InodeKind::Socket { rx, peer, reset } => {
+                            !rx.is_empty() || *reset || !self.inodes.contains_key(peer)
+                        }
                         InodeKind::Regular(_) => f.flags & O_ACCMODE != O_WRONLY,
                         InodeKind::Pipe(buf) => {
                             f.flags & O_ACCMODE != O_WRONLY && (!buf.is_empty() || !self.pipe_has_writers(ino))
@@ -538,7 +574,11 @@ impl Process {
             FileKind::Inode(ino) => {
                 if let Some(inode) = self.inodes.get(&ino) {
                     match &inode.kind {
-                        InodeKind::DevNull => true,
+                        InodeKind::DevNull | InodeKind::Urandom => true,
+                        InodeKind::Socket { peer, .. } => match self.inodes.get(peer).map(|i| &i.kind) {
+                            Some(InodeKind::Socket { rx, .. }) => rx.len() < MAX_PIPE_BYTES,
+                            _ => true,
+                        },
                         InodeKind::ProcAuxv
                         | InodeKind::Directory
                         | InodeKind::HostFile(_)
@@ -645,8 +685,12 @@ impl Process {
         if !still_open
             && let Some(inode) = self.inodes.get(&ino)
             && inode.nlink == 0
+            && let Some(inode) = self.inodes.remove(&ino)
+            && let InodeKind::Socket { rx, peer, .. } = inode.kind
+            && !rx.is_empty()
+            && let Some(InodeKind::Socket { reset, .. }) = self.inodes.get_mut(&peer).map(|i| &mut i.kind)
         {
-            self.inodes.remove(&ino);
+            *reset = true;
         }
     }
 
@@ -655,7 +699,7 @@ impl Process {
             .values()
             .map(|i| match &i.kind {
                 InodeKind::Regular(data) => data.len(),
-                InodeKind::Pipe(buf) => buf.len(),
+                InodeKind::Pipe(buf) | InodeKind::Socket { rx: buf, .. } => buf.len(),
                 InodeKind::Symlink(target) => target.len(),
                 _ => 0,
             })
@@ -669,7 +713,7 @@ impl Process {
                 ino >= 4
                     && matches!(
                         i.kind,
-                        InodeKind::Regular(_) | InodeKind::Pipe(_) | InodeKind::Directory
+                        InodeKind::Regular(_) | InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::Directory
                     )
             })
             .count()
@@ -707,6 +751,34 @@ impl Process {
         }
     }
 
+    /// `POLLHUP` when the other end of a socket has closed, plus `POLLERR` while ECONNRESET is pending.
+    fn socket_poll_flags(&self, fd: u64) -> i16 {
+        let kind = u32::try_from(fd)
+            .ok()
+            .and_then(|fd| desc(&self.files, &self.descs, fd))
+            .and_then(|f| match f.kind {
+                FileKind::Inode(ino) => self.inodes.get(&ino),
+                _ => None,
+            })
+            .map(|i| &i.kind);
+        let Some(InodeKind::Socket { peer, reset, .. }) = kind else {
+            return 0;
+        };
+        let hup = if self.inodes.contains_key(peer) { 0 } else { 0x0010 };
+        hup | if *reset { 0x0008 } else { 0 }
+    }
+
+    /// A path served from memory: a fixed node or the scratch tree. Any other path is looked up under `--root`.
+    fn is_allowed_path(&self, path: &str) -> bool {
+        self.is_fixed_node(path) || is_scratch_tree(path)
+    }
+
+    /// The files outside the scratch tree that every guest has. `/dev/urandom` gives way to a `--root` tree
+    /// that has its own (see `set_host_root`).
+    fn is_fixed_node(&self, path: &str) -> bool {
+        matches!(path, "/dev/null" | "/proc/self/auxv") || (path == "/dev/urandom" && self.dentries.contains_key(path))
+    }
+
     fn pipe_has_writers(&self, ino: u64) -> bool {
         self.descs
             .values()
@@ -730,6 +802,9 @@ impl Process {
             ));
         }
         self.host_root = Some(canonical);
+        if self.host_lookup("/dev/urandom", false).is_ok() {
+            self.dentries.remove("/dev/urandom");
+        }
         Ok(())
     }
 
@@ -763,7 +838,14 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if is_allowed_path(&norm) {
+        if norm == "/proc/self/exe" && !self.exe.is_empty() {
+            let n = self.exe.len().min(bufsiz as usize);
+            if mmu.write_bytes(buf, &self.exe.as_bytes()[..n]).is_err() {
+                return -EFAULT;
+            }
+            return n as i64;
+        }
+        if self.is_allowed_path(&norm) {
             if let Some(&ino) = self.dentries.get(&norm)
                 && let Some(inode) = self.inodes.get(&ino)
             {
@@ -776,7 +858,7 @@ impl Process {
                 }
                 return -EINVAL;
             }
-            return if matches!(norm.as_str(), "/dev/null" | "/proc/self/auxv" | "/tmp" | "/var/tmp") {
+            return if self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp" {
                 -EINVAL
             } else {
                 -ENOENT
@@ -1067,10 +1149,10 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        let is_dir = if is_allowed_path(&norm) {
+        let is_dir = if self.is_allowed_path(&norm) {
             if norm == "/tmp" || norm == "/var/tmp" {
                 true
-            } else if norm == "/dev/null" || norm == "/proc/self/auxv" {
+            } else if self.is_fixed_node(&norm) {
                 false
             } else if let Some(&ino) = self.dentries.get(&norm) {
                 matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory))
@@ -1105,8 +1187,8 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if is_allowed_path(&norm) {
-            let known = matches!(norm.as_str(), "/dev/null" | "/proc/self/auxv" | "/tmp" | "/var/tmp")
+        if self.is_allowed_path(&norm) {
+            let known = (self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp")
                 || self.dentries.contains_key(&norm);
             return if known { 0 } else { -ENOENT };
         }
@@ -1358,6 +1440,7 @@ impl Process {
             // no networking: socket(2) fails as for an unsupported address family (musl's user lookup then reads
             // /etc/passwd, as without nscd)
             198 => -EAFNOSUPPORT,
+            199 => self.sys_socketpair(a[0], a[1], a[2], a[3], mmu),
             // sendfile(2) is not offered; EINVAL is what Linux returns for descriptors it cannot splice, and callers
             // such as busybox then copy with read/write
             71 => -EINVAL,
@@ -1482,7 +1565,7 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if !is_allowed_path(&norm) {
+        if !self.is_allowed_path(&norm) {
             return if self.host_root.is_some() {
                 self.open_host(&norm, flags)
             } else {
@@ -1490,14 +1573,14 @@ impl Process {
             };
         }
         let wants_dir = flags & O_DIRECTORY != 0;
-        if norm == "/dev/null" {
+        if norm == "/dev/null" || norm == "/dev/urandom" {
             if wants_dir {
                 return -ENOTDIR;
             }
             let cloexec = flags & O_CLOEXEC != 0;
             return match self.alloc_fd(
                 OpenFile {
-                    kind: FileKind::Inode(1),
+                    kind: FileKind::Inode(if norm == "/dev/null" { 1 } else { URANDOM_INO }),
                     offset: 0,
                     flags,
                     dir: None,
@@ -1682,6 +1765,77 @@ impl Process {
         }
     }
 
+    /// `socketpair(domain, type, protocol, sv)`: connected `AF_UNIX` `SOCK_STREAM` ends only.
+    fn sys_socketpair(&mut self, domain: u64, kind: u64, protocol: u64, sv: u64, mmu: &mut Memory) -> i64 {
+        let kind = kind as u32;
+        let flags = kind & !0xf;
+        if flags & !(O_CLOEXEC | O_NONBLOCK) != 0 {
+            return -EINVAL;
+        }
+        if domain as u32 != 1 {
+            return -EAFNOSUPPORT;
+        }
+        if protocol as u32 > 1 {
+            return -EPROTONOSUPPORT;
+        }
+        if kind & 0xf != 1 {
+            return -ESOCKTNOSUPPORT;
+        }
+        if self.scratch_inode_count() + 2 > MAX_SCRATCH_FILES {
+            return -ENOSPC;
+        }
+        if self.files.len() + 2 > MAX_OPEN_FDS {
+            return -EMFILE;
+        }
+        let first = self.next_ino;
+        self.next_ino += 2;
+        for (ino, peer) in [(first, first + 1), (first + 1, first)] {
+            let kind = InodeKind::Socket {
+                rx: VecDeque::new(),
+                peer,
+                reset: false,
+            };
+            self.inodes.insert(
+                ino,
+                Inode {
+                    kind,
+                    ino,
+                    mode: 0o140777,
+                    nlink: 0,
+                },
+            );
+        }
+        let mut fds = [0u32; 2];
+        for i in 0..2 {
+            let file = OpenFile {
+                kind: FileKind::Inode(first + i as u64),
+                offset: 0,
+                flags: O_RDWR | (flags & O_NONBLOCK),
+                dir: None,
+            };
+            match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
+                Ok(fd) => fds[i] = fd,
+                Err(e) => {
+                    if i == 1 {
+                        self.close_fd(fds[0]);
+                    }
+                    self.inodes.remove(&first);
+                    self.inodes.remove(&(first + 1));
+                    return e;
+                }
+            }
+        }
+        let mut bytes = [0u8; 8];
+        bytes[..4].copy_from_slice(&(fds[0] as i32).to_le_bytes());
+        bytes[4..].copy_from_slice(&(fds[1] as i32).to_le_bytes());
+        if mmu.write_bytes(sv, &bytes).is_err() {
+            self.close_fd(fds[0]);
+            self.close_fd(fds[1]);
+            return -EFAULT;
+        }
+        0
+    }
+
     fn sys_pipe2(&mut self, pipefd_ptr: u64, flags: u64, mmu: &mut Memory) -> i64 {
         if flags & !u64::from(O_CLOEXEC | O_NONBLOCK) != 0 {
             return -EINVAL;
@@ -1762,7 +1916,7 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if !is_allowed_path(&norm) {
+        if !self.is_allowed_path(&norm) {
             if self.host_root.is_some() {
                 if self.host_lookup(&norm, false).is_ok() {
                     return -EEXIST;
@@ -1788,12 +1942,7 @@ impl Process {
                 -ENOENT
             };
         }
-        if norm == "/dev/null"
-            || norm == "/proc/self/auxv"
-            || norm == "/tmp"
-            || norm == "/var/tmp"
-            || self.dentries.contains_key(&norm)
-        {
+        if self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp" || self.dentries.contains_key(&norm) {
             return -EEXIST;
         }
         if let Err(e) = self.check_scratch_parent(&norm) {
@@ -1831,14 +1980,14 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if !is_allowed_path(&norm) {
+        if !self.is_allowed_path(&norm) {
             return if self.host_path(&norm).is_some() {
                 -EROFS
             } else {
                 -ENOENT
             };
         }
-        if norm == "/dev/null" || norm == "/proc/self/auxv" || norm == "/tmp" || norm == "/var/tmp" {
+        if self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp" {
             return -EPERM;
         }
         let Some(&ino) = self.dentries.get(&norm) else {
@@ -1979,19 +2128,27 @@ impl Process {
             };
             match &inode.kind {
                 InodeKind::HostFile(_) | InodeKind::HostDir(_) => {
-                    return if !is_allowed_path(&new_norm) { -EROFS } else { -EXDEV };
+                    return if !self.is_allowed_path(&new_norm) {
+                        -EROFS
+                    } else {
+                        -EXDEV
+                    };
                 }
                 InodeKind::Directory => return -EPERM,
-                InodeKind::DevNull | InodeKind::ProcAuxv => {
+                InodeKind::DevNull | InodeKind::ProcAuxv | InodeKind::Urandom => {
                     return if !is_scratch_tree(&new_norm) { -EROFS } else { -EXDEV };
                 }
-                InodeKind::Pipe(_) => return -EXDEV,
+                InodeKind::Pipe(_) | InodeKind::Socket { .. } => return -EXDEV,
                 InodeKind::Regular(_) | InodeKind::Symlink(_) => {
                     if inode.nlink == 0 {
                         return -ENOENT;
                     }
                     if !is_scratch_tree(&new_norm) {
-                        return if !is_allowed_path(&new_norm) { -EXDEV } else { -EROFS };
+                        return if !self.is_allowed_path(&new_norm) {
+                            -EXDEV
+                        } else {
+                            -EROFS
+                        };
                     }
                     ino
                 }
@@ -2008,12 +2165,12 @@ impl Process {
             let old_scratch = is_scratch_tree(&old_norm);
             let new_scratch = is_scratch_tree(&new_norm);
             if !old_scratch {
-                if !is_allowed_path(&old_norm)
+                if !self.is_allowed_path(&old_norm)
                     && let Err(e) = self.host_lookup(&old_norm, flags & AT_SYMLINK_FOLLOW != 0)
                 {
                     return e;
                 }
-                return if !new_scratch && !is_allowed_path(&old_norm) && !is_allowed_path(&new_norm) {
+                return if !new_scratch && !self.is_allowed_path(&old_norm) && !self.is_allowed_path(&new_norm) {
                     -EROFS
                 } else {
                     -EXDEV
@@ -2143,11 +2300,11 @@ impl Process {
         let old_scratch = is_scratch_tree(&old_norm);
         let new_scratch = is_scratch_tree(&new_norm);
         if !old_scratch && !new_scratch {
-            if !is_allowed_path(&old_norm) {
+            if !self.is_allowed_path(&old_norm) {
                 if let Err(e) = self.host_lookup(&old_norm, false) {
                     return e;
                 }
-                if !is_allowed_path(&new_norm) {
+                if !self.is_allowed_path(&new_norm) {
                     return -EROFS;
                 }
                 return -EXDEV;
@@ -2164,7 +2321,7 @@ impl Process {
                         -ENOENT
                     };
                 }
-            } else if !is_allowed_path(&old_norm)
+            } else if !self.is_allowed_path(&old_norm)
                 && let Err(e) = self.host_lookup(&old_norm, false)
             {
                 return e;
@@ -2346,6 +2503,32 @@ impl Process {
                         desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset += avail as u64;
                         avail as i64
                     }
+                    InodeKind::Urandom => {
+                        let data = random_bytes(&mut self.rng, count);
+                        if mmu.write_bytes(buf, &data).is_err() {
+                            return -EFAULT;
+                        }
+                        count as i64
+                    }
+                    InodeKind::Socket { rx, peer, reset } => {
+                        let peer = *peer;
+                        if count == 0 {
+                            return 0;
+                        }
+                        if rx.is_empty() {
+                            if std::mem::take(reset) {
+                                return -ECONNRESET;
+                            }
+                            return if self.inodes.contains_key(&peer) { -EAGAIN } else { 0 };
+                        }
+                        let n = count.min(rx.len());
+                        let chunk: Vec<u8> = rx.iter().take(n).copied().collect();
+                        if mmu.write_bytes(buf, &chunk).is_err() {
+                            return -EFAULT;
+                        }
+                        rx.drain(..n);
+                        n as i64
+                    }
                     InodeKind::Pipe(pipe_buf) => {
                         if count == 0 {
                             return 0;
@@ -2368,7 +2551,7 @@ impl Process {
         }
     }
 
-    fn sys_pread64(&self, fd: u64, buf: u64, count: u64, offset: u64, mmu: &mut Memory) -> i64 {
+    fn sys_pread64(&mut self, fd: u64, buf: u64, count: u64, offset: u64, mmu: &mut Memory) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
         let Some(file) = desc(&self.files, &self.descs, fd32) else {
             return -EBADF;
@@ -2419,7 +2602,14 @@ impl Process {
                         }
                         avail as i64
                     }
-                    InodeKind::Pipe(_) => -ESPIPE,
+                    InodeKind::Pipe(_) | InodeKind::Socket { .. } => -ESPIPE,
+                    InodeKind::Urandom => {
+                        let data = random_bytes(&mut self.rng, count);
+                        if mmu.write_bytes(buf, &data).is_err() {
+                            return -EFAULT;
+                        }
+                        count as i64
+                    }
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
                     InodeKind::Symlink(_) => -EBADF,
                 }
@@ -2500,8 +2690,26 @@ impl Process {
                     return -EBADF;
                 };
                 match &mut inode.kind {
-                    InodeKind::DevNull => count as i64,
+                    InodeKind::DevNull | InodeKind::Urandom => count as i64,
                     InodeKind::ProcAuxv => -EACCES,
+                    InodeKind::Socket { peer, .. } => {
+                        let peer = *peer;
+                        let Some(InodeKind::Socket { rx, .. }) = self.inodes.get_mut(&peer).map(|i| &mut i.kind) else {
+                            return -EPIPE;
+                        };
+                        if data.is_empty() {
+                            return 0;
+                        }
+                        let n = data.len().min(MAX_PIPE_BYTES.saturating_sub(rx.len()));
+                        if n == 0 {
+                            return -EAGAIN;
+                        }
+                        if total_scratch + n > MAX_TOTAL_SCRATCH_BYTES {
+                            return -ENOSPC;
+                        }
+                        rx.extend(&data[..n]);
+                        n as i64
+                    }
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
                     InodeKind::Symlink(_) => -EBADF,
                     InodeKind::HostFile(_) => -EBADF,
@@ -2577,8 +2785,9 @@ impl Process {
                     return -EBADF;
                 };
                 match &mut inode.kind {
-                    InodeKind::DevNull => count as i64,
+                    InodeKind::DevNull | InodeKind::Urandom => count as i64,
                     InodeKind::ProcAuxv => -EACCES,
+                    InodeKind::Socket { .. } => -ESPIPE,
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
                     InodeKind::Symlink(_) => -EBADF,
                     InodeKind::HostFile(_) => -EBADF,
@@ -2811,7 +3020,8 @@ impl Process {
                 };
                 match &inode.kind {
                     InodeKind::DevNull => 0,
-                    InodeKind::Pipe(_) => return -ESPIPE,
+                    InodeKind::Pipe(_) | InodeKind::Socket { .. } => return -ESPIPE,
+                    InodeKind::Urandom => return 0,
                     InodeKind::ProcAuxv => self.auxv_data.len() as i64,
                     InodeKind::Regular(d) | InodeKind::HostFile(d) => d.len() as i64,
                     InodeKind::Directory | InodeKind::HostDir(_) => 4096,
@@ -2930,16 +3140,7 @@ impl Process {
             return -EINVAL;
         }
         let n = len.min(MAX_GETRANDOM);
-        let mut data = Vec::with_capacity(n as usize);
-        while (data.len() as u64) < n {
-            let mut x = self.rng;
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            self.rng = x;
-            data.extend_from_slice(&x.wrapping_mul(0x2545_F491_4F6C_DD1D).to_le_bytes());
-        }
-        data.truncate(n as usize);
+        let data = random_bytes(&mut self.rng, n as usize);
         if mmu.write_bytes(buf, &data).is_err() {
             return -EFAULT;
         }
@@ -2995,7 +3196,7 @@ impl Process {
                 if self.is_fd_writable(fd as u64) {
                     r |= events & (0x0004 | 0x0100);
                 }
-                r
+                r | self.socket_poll_flags(fd as u64)
             };
             if mmu.write_bytes(entry_addr + 6, &revents.to_le_bytes()).is_err() {
                 return -EFAULT;
@@ -3080,7 +3281,7 @@ impl Process {
         let norm = self.resolve_scratch_links(&norm, true).ok()?;
         if norm == "/proc/self/auxv" {
             Some(GuestFs::Proc)
-        } else if is_allowed_path(&norm) {
+        } else if self.is_allowed_path(&norm) {
             let scratch =
                 norm == "/dev/null" || norm == "/tmp" || norm == "/var/tmp" || self.dentries.contains_key(&norm);
             scratch.then_some(GuestFs::Scratch)
@@ -3100,7 +3301,9 @@ impl Process {
                 InodeKind::HostFile(_) | InodeKind::HostDir(_) => GuestFs::Root,
                 InodeKind::Regular(_)
                 | InodeKind::Pipe(_)
+                | InodeKind::Socket { .. }
                 | InodeKind::DevNull
+                | InodeKind::Urandom
                 | InodeKind::Directory
                 | InodeKind::Symlink(_) => GuestFs::Scratch,
             },
@@ -3187,6 +3390,8 @@ impl Process {
                     InodeKind::Regular(d) => Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, d.len() as i64)),
                     InodeKind::HostFile(d) => Ok(StatMeta::new(11, inode.ino, inode.mode, 1, 0, d.len() as i64)),
                     InodeKind::Pipe(buf) => Ok(StatMeta::new(1, ino, inode.mode, 1, 0, buf.len() as i64)),
+                    InodeKind::Urandom => Ok(StatMeta::new(5, URANDOM_INO, 0o20666, 1, 0x0109, 0)),
+                    InodeKind::Socket { .. } => Ok(StatMeta::new(7, ino, inode.mode, 1, 0, 0)),
                     InodeKind::Directory => Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, 4096)),
                     InodeKind::Symlink(target) => {
                         Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, target.len() as i64))
@@ -3213,7 +3418,7 @@ impl Process {
         }
         let norm = self.resolve(dirfd, &path_str)?;
         let norm = self.resolve_scratch_links(&norm, flags & AT_SYMLINK_NOFOLLOW == 0 || path_str.ends_with('/'))?;
-        if !is_allowed_path(&norm) {
+        if !self.is_allowed_path(&norm) {
             let real = self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0)?;
             let Ok(meta) = std::fs::symlink_metadata(&real) else {
                 return Err(-ENOENT);
@@ -3231,6 +3436,9 @@ impl Process {
         }
         if norm == "/dev/null" {
             return Ok(StatMeta::new(5, 1, 0o20666, 1, 0x0103, 0));
+        }
+        if norm == "/dev/urandom" {
+            return Ok(StatMeta::new(5, URANDOM_INO, 0o20666, 1, 0x0109, 0));
         }
         if norm == "/proc/self/auxv" {
             return Ok(StatMeta::new(6, 2, 0o100444, 1, 0, self.auxv_data.len() as i64));
@@ -3315,7 +3523,7 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if !is_allowed_path(&norm) {
+        if !self.is_allowed_path(&norm) {
             return match self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0) {
                 Ok(_) => -EROFS,
                 Err(e) => e,
@@ -3344,9 +3552,9 @@ impl Process {
                 };
                 match inode.kind {
                     InodeKind::HostFile(_) | InodeKind::HostDir(_) | InodeKind::ProcAuxv => -EROFS,
-                    InodeKind::DevNull => 0,
+                    InodeKind::DevNull | InodeKind::Urandom => 0,
                     InodeKind::Symlink(_) => -EOPNOTSUPP,
-                    InodeKind::Regular(_) | InodeKind::Directory | InodeKind::Pipe(_) => {
+                    InodeKind::Regular(_) | InodeKind::Directory | InodeKind::Pipe(_) | InodeKind::Socket { .. } => {
                         inode.mode = (inode.mode & !0o7777) | (mode & 0o7777);
                         0
                     }
@@ -3373,7 +3581,7 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if !is_allowed_path(&norm) {
+        if !self.is_allowed_path(&norm) {
             return match self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0) {
                 Ok(_) => -EROFS,
                 Err(e) => e,
@@ -3382,7 +3590,7 @@ impl Process {
         if norm == "/proc/self/auxv" {
             return -EROFS;
         }
-        if norm == "/dev/null" || norm == "/tmp" || norm == "/var/tmp" {
+        if norm == "/dev/null" || norm == "/dev/urandom" || norm == "/tmp" || norm == "/var/tmp" {
             return 0;
         }
         if let Some(&ino) = self.dentries.get(&norm)
@@ -4451,6 +4659,17 @@ fn remap_path(path: &str, from: &str, to: &str) -> Option<String> {
     }
 }
 
-fn is_allowed_path(path: &str) -> bool {
-    path == "/dev/null" || path == "/proc/self/auxv" || is_scratch_tree(path)
+/// The next `n` bytes of the guest's fixed-seed random stream (whole 8-byte steps, cut to `n`).
+fn random_bytes(rng: &mut u64, n: usize) -> Vec<u8> {
+    let mut data = Vec::with_capacity(n + 7);
+    while data.len() < n {
+        let mut x = *rng;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *rng = x;
+        data.extend_from_slice(&x.wrapping_mul(0x2545_F491_4F6C_DD1D).to_le_bytes());
+    }
+    data.truncate(n);
+    data
 }

@@ -5678,3 +5678,174 @@ fn a_shared_page_takes_the_later_headers_permissions() {
         );
     }
 }
+
+/// Expected values are those of Linux 6.x on an Apple M3 under Docker (`linux/arm64`).
+#[test]
+fn socketpair_is_a_two_way_stream_like_linux() {
+    use super::syscalls::{
+        EAGAIN, EINVAL, EPIPE, ESPIPE, Outcome, Process, SYS_CLOSE, SYS_FSTAT, SYS_LSEEK, SYS_PPOLL, SYS_READ,
+        SYS_WRITE,
+    };
+    use crate::mmu::{Memory, Permission};
+
+    const SYS_SOCKETPAIR: u64 = 199;
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call =
+        |proc: &mut Process, mem: &mut Memory, nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, mem, &mut out) {
+            Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        };
+
+    // AF_INET, unknown protocol, SOCK_DGRAM (not implemented), unknown flag bit, bad pointer
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [2, 1, 0, 0x1000, 0, 0]), -97);
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 7, 0x1000, 0, 0]), -93);
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 2, 0, 0x1000, 0, 0]), -94);
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 0x11, 0, 0x1000, 0, 0]),
+        -EINVAL
+    );
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 0, 0x9000, 0, 0]), -14);
+    assert!(
+        !proc.is_fd_open(3) && !proc.is_fd_open(4),
+        "a failed call leaves no descriptor"
+    );
+
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 1, 0x1000, 0, 0]), 0);
+    let a = mem.read_u32(0x1000).unwrap() as u64;
+    let b = mem.read_u32(0x1004).unwrap() as u64;
+    assert_eq!((a, b), (3, 4));
+    assert_eq!(call(&mut proc, &mut mem, SYS_FSTAT, [a, 0x2000, 0, 0, 0, 0]), 0);
+    assert_eq!(mem.read_u32(0x2010).unwrap(), 0o140777);
+    assert_eq!(call(&mut proc, &mut mem, SYS_LSEEK, [a, 0, 0, 0, 0, 0]), -ESPIPE);
+    assert_eq!(call(&mut proc, &mut mem, SYS_READ, [a, 0x2000, 8, 0, 0, 0]), -EAGAIN);
+
+    // poll(POLLIN | POLLOUT) on `fd`: the returned events
+    let poll = |proc: &mut Process, mem: &mut Memory, fd: u64| {
+        mem.write_bytes(0x3000, &(fd as u32).to_le_bytes()).unwrap();
+        mem.write_bytes(0x3004, &[5, 0, 0, 0]).unwrap();
+        proc.dispatch(SYS_PPOLL, [0x3000, 1, 0, 0, 0, 0], mem, &mut Capture::default());
+        let mut r = [0u8; 2];
+        mem.read_bytes(0x3006, &mut r).unwrap();
+        u16::from_le_bytes(r)
+    };
+    assert_eq!(poll(&mut proc, &mut mem, a), 0x4);
+
+    // Both directions carry bytes, and an end never reads its own writes
+    mem.write_bytes(0x1100, b"pingpong").unwrap();
+    assert_eq!(call(&mut proc, &mut mem, SYS_WRITE, [b, 0x1100, 4, 0, 0, 0]), 4);
+    assert_eq!(call(&mut proc, &mut mem, SYS_WRITE, [a, 0x1104, 4, 0, 0, 0]), 4);
+    assert_eq!(poll(&mut proc, &mut mem, a), 0x5);
+    for (fd, want) in [(a, b"ping"), (b, b"pong")] {
+        assert_eq!(call(&mut proc, &mut mem, SYS_READ, [fd, 0x2000, 8, 0, 0, 0]), 4);
+        let mut got = [0u8; 4];
+        mem.read_bytes(0x2000, &mut got).unwrap();
+        assert_eq!(&got, want);
+    }
+
+    // Peer closed with nothing unread: end of file, EPIPE even for an empty write, POLLHUP
+    assert_eq!(call(&mut proc, &mut mem, SYS_CLOSE, [b, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(poll(&mut proc, &mut mem, a), 0x15);
+    assert_eq!(call(&mut proc, &mut mem, SYS_READ, [a, 0x2000, 8, 0, 0, 0]), 0);
+    assert_eq!(call(&mut proc, &mut mem, SYS_WRITE, [a, 0x1100, 1, 0, 0, 0]), -EPIPE);
+    assert_eq!(call(&mut proc, &mut mem, SYS_WRITE, [a, 0x1100, 0, 0, 0, 0]), -EPIPE);
+    assert_eq!(call(&mut proc, &mut mem, SYS_CLOSE, [a, 0, 0, 0, 0, 0]), 0);
+
+    // Peer closed with unread data: POLLERR, then ECONNRESET once, then end of file
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 0, 0x1000, 0, 0]), 0);
+    assert_eq!(call(&mut proc, &mut mem, SYS_WRITE, [3, 0x1100, 2, 0, 0, 0]), 2);
+    assert_eq!(call(&mut proc, &mut mem, SYS_CLOSE, [4, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(poll(&mut proc, &mut mem, 3), 0x1d);
+    assert_eq!(call(&mut proc, &mut mem, SYS_READ, [3, 0x2000, 8, 0, 0, 0]), -104);
+    assert_eq!(call(&mut proc, &mut mem, SYS_READ, [3, 0x2000, 8, 0, 0, 0]), 0);
+}
+
+#[test]
+fn dev_urandom_reads_deterministic_bytes_and_proc_self_exe_names_the_program() {
+    use super::syscalls::{
+        EINVAL, ENOENT, ENOTDIR, Outcome, Process, SYS_FSTAT, SYS_OPENAT, SYS_READ, SYS_READLINKAT, SYS_WRITE,
+    };
+    use crate::mmu::{Memory, Permission};
+
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let run = || {
+        let mut proc = Process::new(0x10_0000);
+        proc.set_exe("dir/./prog");
+        let mut mem = Memory::new();
+        mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+        mem.write_bytes(0x1000, b"/dev/urandom\0").unwrap();
+        mem.write_bytes(0x1100, b"/proc/self/exe\0").unwrap();
+        let mut call = |nr: u64, a: [u64; 6], mem: &mut Memory| match proc.dispatch(nr, a, mem, &mut Capture::default())
+        {
+            Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            call(SYS_OPENAT, [AT_FDCWD, 0x1000, 0o40000, 0, 0, 0], &mut mem),
+            -ENOTDIR
+        );
+        let fd = call(SYS_OPENAT, [AT_FDCWD, 0x1000, 2, 0, 0, 0], &mut mem);
+        assert_eq!(fd, 3);
+        assert_eq!(call(SYS_READ, [3, 0x2000, 1000, 0, 0, 0], &mut mem), 1000);
+        let mut bytes = vec![0u8; 1000];
+        mem.read_bytes(0x2000, &mut bytes).unwrap();
+        assert!(bytes[..16] != [0; 16] && bytes[..16] != bytes[16..32]);
+        assert_eq!(call(SYS_WRITE, [3, 0x2000, 3, 0, 0, 0], &mut mem), 3);
+        assert_eq!(call(SYS_FSTAT, [3, 0x3000, 0, 0, 0, 0], &mut mem), 0);
+        assert_eq!(mem.read_u32(0x3010).unwrap(), 0o20666);
+        assert_eq!(mem.read_u32(0x3020).unwrap(), 0x0109); // character device 1:9
+
+        // "/dir/prog": the program path, absolute and normalized, cut to bufsiz, no NUL
+        assert_eq!(call(SYS_READLINKAT, [AT_FDCWD, 0x1100, 0x2000, 64, 0, 0], &mut mem), 9);
+        let mut link = [0u8; 9];
+        mem.read_bytes(0x2000, &mut link).unwrap();
+        assert_eq!(&link, b"/dir/prog");
+        assert_eq!(call(SYS_READLINKAT, [AT_FDCWD, 0x1100, 0x2000, 1, 0, 0], &mut mem), 1);
+        assert_eq!(
+            call(SYS_READLINKAT, [AT_FDCWD, 0x1000, 0x2000, 64, 0, 0], &mut mem),
+            -EINVAL
+        );
+        bytes
+    };
+    assert_eq!(run(), run(), "same bytes on every run");
+
+    // With no program path set there is no link
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    mem.write_bytes(0x1000, b"/proc/self/exe\0").unwrap();
+    assert_eq!(
+        proc.dispatch(
+            SYS_READLINKAT,
+            [AT_FDCWD, 0x1000, 0x1800, 64, 0, 0],
+            &mut mem,
+            &mut Capture::default()
+        ),
+        Outcome::Return(-ENOENT)
+    );
+}
+
+/// A `--root` tree without its own `dev/urandom` still gets the built-in one.
+#[test]
+fn dev_urandom_is_built_in_under_a_root_that_has_none() {
+    use super::syscalls::{Outcome, Process, SYS_OPENAT};
+    use crate::mmu::{Memory, Permission};
+
+    let dir = std::env::temp_dir().join(format!("ounce-urandom-root-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    mem.write_bytes(0x1000, b"/dev/urandom\0").unwrap();
+    let ret = proc.dispatch(
+        SYS_OPENAT,
+        [-100i64 as u64, 0x1000, 0, 0, 0, 0],
+        &mut mem,
+        &mut Capture::default(),
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(ret, Outcome::Return(3));
+}
