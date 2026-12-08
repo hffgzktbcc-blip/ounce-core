@@ -4,6 +4,9 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Fixed: `kill` to the program itself (its pid or `0`) raises the signal as `tkill` does, with `si_code` `SI_USER`; it returned `ENOSYS` before. Every other pid, `-1` included, is `ESRCH`.
+- Fixed: `/proc/self/exe` (and `/proc/1/exe`) opens the program image read-only and `stat`s as it, while `lstat` sees the link; both failed with `ENOENT` before.
+- Added: `AF_UNIX` `SOCK_DGRAM` (and `SOCK_RAW`) `socketpair`, keeping message boundaries, and `sendto`/`recvfrom` (`send`/`recv`) on socket pairs. `socketpair` of `AF_INET` answers `EOPNOTSUPP` as Linux does, not `EAFNOSUPPORT`.
 - Fixed: three groups of words that the Apple M3 rejects now raise `SIGILL`. Unallocated branch-register words, `ERET` and `DRPS` could run as `BR`, `BLR` or `RET` (for example `0xD6DF0140` ran as `br x10`). Reserved logical-immediate words and unallocated SIMD&FP load/store words stopped the run as unimplemented.
 - Added: writable `MAP_SHARED` mappings of regular files, and `msync`; `mmap` stopped the run as unsupported before. Stores reach the file at the next system call and file writes reach the mapping. A second mapping of the same file, a size change while it is mapped and `mremap` of it still stop the run (see `docs/LIMITS.md`).
 - Fixed: touching a page of a file mapping that lies wholly past the end of the file raises `SIGBUS` (`BUS_ADRERR`; status 135 with no handler), as on Linux; the page read as zeros before. The rest of the last file page still reads as zeros. The end of the file is the one at the time of `mmap`.

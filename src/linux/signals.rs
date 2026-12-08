@@ -18,6 +18,8 @@ pub(super) enum SyncFault {
 const FRAME_SIZE: u64 = 4688;
 /// `si_code` of a signal sent with `tkill`/`tgkill`.
 const SI_TKILL: i32 = -6;
+/// `si_code` of a signal sent with `kill`.
+const SI_USER: i32 = 0;
 const MC: u64 = 128 + 176;
 const FP: u64 = MC + 288;
 
@@ -75,7 +77,30 @@ impl Process {
         if a[1] == 0 {
             return Outcome::Return(0);
         }
+        // Linux takes a thread's own queue before the process's, so this sender is the one reported
+        self.signal_from_kill &= !(1 << (a[1] - 1));
         self.signal_pending |= 1 << (a[1] - 1);
+        self.deliver_pending().unwrap_or(Outcome::Return(0))
+    }
+
+    /// `kill(pid, sig)` in a guest that is the only process: its own pid and `0` (its process group) name it.
+    /// `-1` is every process but the caller, so it and every other pid are `ESRCH`.
+    pub(super) fn sys_kill(&mut self, a: [u64; 6]) -> Outcome {
+        let (pid, sig) = (a[0] as i32, a[1] as i32);
+        if pid != 0 && pid != PID as i32 {
+            return Outcome::Return(-ESRCH);
+        }
+        if !(0..=64).contains(&sig) {
+            return Outcome::Return(-EINVAL);
+        }
+        if sig == 0 {
+            return Outcome::Return(0);
+        }
+        let bit = 1 << (sig - 1);
+        if self.signal_pending & bit == 0 {
+            self.signal_from_kill |= bit;
+        }
+        self.signal_pending |= bit;
         self.deliver_pending().unwrap_or(Outcome::Return(0))
     }
 
@@ -137,7 +162,9 @@ impl Process {
             // siginfo's `_kill` member is {si_pid, si_uid}
             let sender = PID | UID << 32;
             let pc = cpu.regs.pc;
-            if !self.push_signal_frame(sig, SI_TKILL as u32, sender, 0, None, pc, cpu, mmu) {
+            let from_kill = self.signal_from_kill & (1 << (sig - 1)) != 0;
+            let code = if from_kill { SI_USER } else { SI_TKILL };
+            if !self.push_signal_frame(sig, code as u32, sender, 0, None, pc, cpu, mmu) {
                 return Some(Outcome::Unimplemented(format!(
                     "no writable stack for the handler of signal {sig} (tgkill)"
                 )));

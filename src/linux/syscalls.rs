@@ -182,6 +182,30 @@ const AT_FDCWD: i64 = -100;
 const AT_EMPTY_PATH: u64 = 0x1000;
 /// Inodes 1 to 3 are `/dev/null`, `/proc/self/auxv` and `/tmp`; scratch files start at 10.
 const URANDOM_INO: u64 = 4;
+/// The program image behind `/proc/self/exe`, and the inode of that link itself.
+const EXE_INO: u64 = 5;
+const EXE_LINK_INO: u64 = 6;
+/// The largest `AF_UNIX` datagram Linux takes with its default send buffer, and the bytes one end may queue.
+const MAX_DGRAM: usize = 212_960;
+/// Datagrams one end may queue, so that empty ones cannot grow without bound.
+const MAX_QUEUED_DGRAMS: usize = 256;
+const MSG_PEEK: u64 = 0x2;
+const MSG_TRUNC: u64 = 0x20;
+pub(super) const MSG_DONTWAIT: u64 = 0x40;
+const MSG_NOSIGNAL: u64 = 0x4000;
+const ETXTBSY: i64 = 26;
+const ENOTSOCK: i64 = 88;
+const EMSGSIZE: i64 = 90;
+const ENOTCONN: i64 = 107;
+const ECONNREFUSED: i64 = 111;
+
+/// Message boundaries of a datagram socket: the length of each datagram queued in `rx`, and whether a send
+/// to a closed peer has already answered ECONNREFUSED.
+#[derive(Debug, Clone, Default)]
+struct Datagrams {
+    lens: VecDeque<usize>,
+    refused: bool,
+}
 
 #[derive(Debug, Clone)]
 enum InodeKind {
@@ -191,12 +215,14 @@ enum InodeKind {
     ProcAuxv,
     /// `/dev/urandom`: the same fixed-seed stream as `getrandom`
     Urandom,
-    /// One end of an `AF_UNIX` stream `socketpair`: the bytes waiting for this end, and the other end's inode
-    /// (gone once its last descriptor closes). `reset`: it closed with unread data, so one read is ECONNRESET.
+    /// One end of an `AF_UNIX` `socketpair`: the bytes waiting for this end, and the other end's inode
+    /// (gone once its last descriptor closes). `reset`: a stream peer closed with unread data, so one read is
+    /// ECONNRESET. `dgram`: set on a datagram pair.
     Socket {
         rx: VecDeque<u8>,
         peer: u64,
         reset: bool,
+        dgram: Option<Datagrams>,
     },
     Directory,
     /// A symbolic link in the scratch area, storing its target path verbatim.
@@ -360,6 +386,8 @@ pub struct Process {
     pub(super) signal_mask: u64,
     /// Signals raised with `tgkill` while blocked, waiting for `rt_sigprocmask` to unblock them (bit `n - 1`).
     pub(super) signal_pending: u64,
+    /// Pending signals whose sender was `kill` (`si_code` `SI_USER`), not `tkill`/`tgkill`.
+    pub(super) signal_from_kill: u64,
     pub(super) alt_stack: [u64; 3],
     pub(super) sigactions: [[u8; 32]; 65],
     started: Instant,
@@ -498,6 +526,7 @@ impl Process {
             sigactions: [[0; 32]; 65],
             signal_mask: 0,
             signal_pending: 0,
+            signal_from_kill: 0,
             alt_stack: [0, 2, 0],
             started: Instant::now(),
             deterministic_ticks: None,
@@ -540,6 +569,69 @@ impl Process {
         self.exe = self.resolve(AT_FDCWD, execfn).unwrap_or_default();
     }
 
+    /// Sets the bytes that opening `/proc/self/exe` reads.
+    pub(super) fn set_exe_image(&mut self, image: &[u8]) {
+        let kind = InodeKind::HostFile(image.to_vec());
+        let inode = Inode {
+            kind,
+            ino: EXE_INO,
+            mode: 0o100755,
+            nlink: 1,
+        };
+        self.inodes.insert(EXE_INO, inode);
+    }
+
+    /// Whether `norm` names the program's own `/proc/<self or pid>/exe` link.
+    fn is_exe_link(&self, norm: &str) -> bool {
+        !self.exe.is_empty()
+            && norm
+                .strip_prefix("/proc/")
+                .and_then(|rest| rest.strip_suffix("/exe"))
+                .is_some_and(|who| who == "self" || who.parse() == Ok(PID))
+    }
+
+    /// Whether `norm` names something below that link, which is a file, so `ENOTDIR`.
+    fn is_under_exe_link(&self, norm: &str) -> bool {
+        norm.match_indices("/exe/")
+            .any(|(at, _)| self.is_exe_link(&norm[..at + 4]))
+    }
+
+    fn exe_image_len(&self) -> Option<usize> {
+        match &self.inodes.get(&EXE_INO)?.kind {
+            InodeKind::HostFile(data) => Some(data.len()),
+            _ => None,
+        }
+    }
+
+    /// `openat` of the exe link: it opens the program image, read-only, as Linux does for a running program.
+    fn open_exe(&mut self, flags: u32, trailing_slash: bool) -> i64 {
+        if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
+            return -EEXIST;
+        }
+        if flags & O_NOFOLLOW != 0 && !trailing_slash {
+            return -ELOOP;
+        }
+        if self.exe_image_len().is_none() {
+            return -ENOENT;
+        }
+        if flags & O_DIRECTORY != 0 || trailing_slash {
+            return -ENOTDIR;
+        }
+        if flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0 {
+            return -ETXTBSY;
+        }
+        let file = OpenFile {
+            kind: FileKind::Inode(EXE_INO),
+            offset: 0,
+            flags,
+            dir: None,
+        };
+        match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
+            Ok(fd) => fd as i64,
+            Err(e) => e,
+        }
+    }
+
     pub fn set_auxv(&mut self, data: Vec<u8>) {
         self.auxv_data = data;
     }
@@ -570,7 +662,8 @@ impl Process {
                 if let Some(inode) = self.inodes.get(&ino) {
                     match &inode.kind {
                         InodeKind::DevNull | InodeKind::ProcAuxv | InodeKind::Urandom => true,
-                        InodeKind::Socket { rx, peer, reset } => {
+                        InodeKind::Socket { dgram: Some(d), .. } => !d.lens.is_empty(),
+                        InodeKind::Socket { rx, peer, reset, .. } => {
                             !rx.is_empty() || *reset || !self.inodes.contains_key(peer)
                         }
                         InodeKind::Regular(_) => f.flags & O_ACCMODE != O_WRONLY,
@@ -600,6 +693,9 @@ impl Process {
                     match &inode.kind {
                         InodeKind::DevNull | InodeKind::Urandom => true,
                         InodeKind::Socket { peer, .. } => match self.inodes.get(peer).map(|i| &i.kind) {
+                            Some(InodeKind::Socket { rx, dgram: Some(d), .. }) => {
+                                rx.len() < MAX_DGRAM && d.lens.len() < MAX_QUEUED_DGRAMS
+                            }
                             Some(InodeKind::Socket { rx, .. }) => rx.len() < MAX_PIPE_BYTES,
                             _ => true,
                         },
@@ -630,7 +726,9 @@ impl Process {
     /// Bytes held by open `--root` host files (each is freed with its last descriptor).
     fn host_file_bytes(&self) -> u64 {
         self.inodes
-            .values()
+            .iter()
+            .filter(|&(&ino, _)| ino != EXE_INO)
+            .map(|(_, i)| i)
             .map(|i| match &i.kind {
                 InodeKind::HostFile(d) => d.len() as u64,
                 _ => 0,
@@ -710,7 +808,9 @@ impl Process {
             && let Some(inode) = self.inodes.get(&ino)
             && inode.nlink == 0
             && let Some(inode) = self.inodes.remove(&ino)
-            && let InodeKind::Socket { rx, peer, .. } = inode.kind
+            && let InodeKind::Socket {
+                rx, peer, dgram: None, ..
+            } = inode.kind
             && !rx.is_empty()
             && let Some(InodeKind::Socket { reset, .. }) = self.inodes.get_mut(&peer).map(|i| &mut i.kind)
         {
@@ -785,7 +885,14 @@ impl Process {
                 _ => None,
             })
             .map(|i| &i.kind);
-        let Some(InodeKind::Socket { peer, reset, .. }) = kind else {
+        // a datagram socket reports neither when its peer closes
+        let Some(InodeKind::Socket {
+            peer,
+            reset,
+            dgram: None,
+            ..
+        }) = kind
+        else {
             return 0;
         };
         let hup = if self.inodes.contains_key(peer) { 0 } else { 0x0010 };
@@ -876,7 +983,7 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if norm == "/proc/self/exe" && !self.exe.is_empty() {
+        if self.is_exe_link(&norm) {
             let n = self.exe.len().min(bufsiz as usize);
             if mmu.write_bytes(buf, &self.exe.as_bytes()[..n]).is_err() {
                 return -EFAULT;
@@ -1225,6 +1332,16 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
+        if self.is_under_exe_link(&norm) {
+            return -ENOTDIR;
+        }
+        if self.is_exe_link(&norm) {
+            return match self.exe_image_len() {
+                None => -ENOENT,
+                Some(_) if mode & 2 != 0 => -EROFS,
+                Some(_) => 0,
+            };
+        }
         if self.is_allowed_path(&norm) {
             let known = (self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp")
                 || self.dentries.contains_key(&norm);
@@ -1403,6 +1520,7 @@ impl Process {
                     }
                 }
             }
+            129 => return self.sys_kill(a),
             130 => return self.sys_tkill(a),
             131 => return self.sys_tgkill(a),
             132 => self.sys_sigaltstack(a, mmu),
@@ -1521,6 +1639,8 @@ impl Process {
             // /etc/passwd, as without nscd)
             198 => -EAFNOSUPPORT,
             199 => self.sys_socketpair(a[0], a[1], a[2], a[3], mmu),
+            206 => return self.sys_sendto(a, mmu, out),
+            207 => return self.sys_recvfrom(a, mmu),
             // sendfile(2) is not offered; EINVAL is what Linux returns for descriptors it cannot splice, and callers
             // such as busybox then copy with read/write
             71 => -EINVAL,
@@ -1645,6 +1765,12 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
+        if self.is_under_exe_link(&norm) {
+            return -ENOTDIR;
+        }
+        if self.is_exe_link(&norm) {
+            return self.open_exe(flags, path_str.ends_with('/'));
+        }
         if !self.is_allowed_path(&norm) {
             return if self.host_root.is_some() {
                 self.open_host(&norm, flags)
@@ -1845,7 +1971,99 @@ impl Process {
         }
     }
 
-    /// `socketpair(domain, type, protocol, sv)`: connected `AF_UNIX` `SOCK_STREAM` ends only.
+    /// The inode of the socket behind `fd`, and whether it is a datagram one.
+    fn socket_of(&self, fd: u64) -> Result<(u64, bool), i64> {
+        let file = u32::try_from(fd).ok().and_then(|fd| desc(&self.files, &self.descs, fd));
+        let ino = match file.ok_or(-EBADF)?.kind {
+            FileKind::Inode(ino) => ino,
+            _ => return Err(-ENOTSOCK),
+        };
+        match self.inodes.get(&ino).map(|i| &i.kind) {
+            Some(InodeKind::Socket { dgram, .. }) => Ok((ino, dgram.is_some())),
+            _ => Err(-ENOTSOCK),
+        }
+    }
+
+    /// Takes the next datagram of socket `ino` into `bufs` (`(address, length)` pairs). What does not fit is
+    /// dropped; `MSG_TRUNC` returns the full length and `MSG_PEEK` leaves the datagram queued.
+    fn recv_datagram(&mut self, ino: u64, bufs: &[(u64, u64)], flags: u64, mmu: &mut Memory) -> i64 {
+        let Some(InodeKind::Socket { rx, dgram: Some(d), .. }) = self.inodes.get_mut(&ino).map(|i| &mut i.kind) else {
+            return -EBADF;
+        };
+        let Some(&len) = d.lens.front() else {
+            return -EAGAIN;
+        };
+        let message: Vec<u8> = rx.iter().take(len).copied().collect();
+        let mut done = 0;
+        for &(base, room) in bufs {
+            let n = (len - done).min(room.min(MAX_IO_CALL) as usize);
+            if mmu.write_bytes(base, &message[done..done + n]).is_err() {
+                return -EFAULT;
+            }
+            done += n;
+        }
+        if flags & MSG_PEEK == 0 {
+            rx.drain(..len);
+            d.lens.pop_front();
+        }
+        (if flags & MSG_TRUNC != 0 { len } else { done }) as i64
+    }
+
+    /// `sendto(fd, buf, len, flags, NULL, 0)` on a socketpair end, which is `send`.
+    fn sys_sendto(&mut self, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> Outcome {
+        if let Err(e) = self.socket_of(a[0]) {
+            return Outcome::Return(e);
+        }
+        if a[3] & !(MSG_DONTWAIT | MSG_NOSIGNAL) != 0 {
+            return Outcome::Unimplemented(format!("sendto flags {:#x}", a[3]));
+        }
+        if a[4] != 0 {
+            return Outcome::Unimplemented("sendto with a destination address".to_string());
+        }
+        Outcome::Return(self.sys_write(a, mmu, out))
+    }
+
+    /// `recvfrom(fd, buf, len, flags, addr, addrlen)` on a socketpair end; the peer has no address.
+    fn sys_recvfrom(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
+        let [fd, buf, len, flags, addr, addr_len] = a;
+        let (ino, datagram) = match self.socket_of(fd) {
+            Ok(s) => s,
+            Err(e) => return Outcome::Return(e),
+        };
+        let known = MSG_PEEK | MSG_DONTWAIT | MSG_NOSIGNAL | if datagram { MSG_TRUNC } else { 0 };
+        if flags & !known != 0 {
+            return Outcome::Unimplemented(format!("recvfrom flags {flags:#x}"));
+        }
+        let got = if datagram {
+            self.recv_datagram(ino, &[(buf, len)], flags, mmu)
+        } else {
+            self.recv_stream(ino, fd, buf, len.min(MAX_IO_CALL), flags, mmu)
+        };
+        if got >= 0 && addr != 0 && mmu.write_u32(addr_len, 0).is_err() {
+            return Outcome::Return(-EFAULT);
+        }
+        Outcome::Return(got)
+    }
+
+    fn recv_stream(&mut self, ino: u64, fd: u64, buf: u64, len: u64, flags: u64, mmu: &mut Memory) -> i64 {
+        let Some(InodeKind::Socket { rx, peer, .. }) = self.inodes.get(&ino).map(|i| &i.kind) else {
+            return -EBADF;
+        };
+        // unlike `read`, an empty receive waits for data
+        if len == 0 && rx.is_empty() && self.inodes.contains_key(peer) {
+            return -EAGAIN;
+        }
+        if flags & MSG_PEEK != 0 && !rx.is_empty() {
+            let chunk: Vec<u8> = rx.iter().take(len as usize).copied().collect();
+            return match mmu.write_bytes(buf, &chunk) {
+                Ok(()) => chunk.len() as i64,
+                Err(_) => -EFAULT,
+            };
+        }
+        self.sys_read(fd, buf, len, mmu)
+    }
+
+    /// `socketpair(domain, type, protocol, sv)`: connected `AF_UNIX` stream or datagram ends.
     fn sys_socketpair(&mut self, domain: u64, kind: u64, protocol: u64, sv: u64, mmu: &mut Memory) -> i64 {
         let kind = kind as u32;
         let flags = kind & !0xf;
@@ -1853,14 +2071,24 @@ impl Process {
             return -EINVAL;
         }
         if domain as u32 != 1 {
-            return -EAFNOSUPPORT;
+            // AF_INET and AF_INET6 exist but cannot make pairs
+            return match (domain as u32, kind & 0xf, protocol as u32) {
+                (2 | 10, _, 263..) => -EINVAL,
+                (2 | 10, 1, 0 | 6) | (2 | 10, 2, 0 | 17) => -EOPNOTSUPP,
+                (2 | 10, 1 | 2, _) => -EPROTONOSUPPORT,
+                (2 | 10, _, _) => -ESOCKTNOSUPPORT,
+                _ => -EAFNOSUPPORT,
+            };
         }
         if protocol as u32 > 1 {
             return -EPROTONOSUPPORT;
         }
-        if kind & 0xf != 1 {
-            return -ESOCKTNOSUPPORT;
-        }
+        // Linux makes an AF_UNIX SOCK_RAW (3) socket a datagram one
+        let datagram = match kind & 0xf {
+            1 => false,
+            2 | 3 => true,
+            _ => return -ESOCKTNOSUPPORT,
+        };
         if self.scratch_inode_count() + 2 > MAX_SCRATCH_FILES {
             return -ENOSPC;
         }
@@ -1874,6 +2102,7 @@ impl Process {
                 rx: VecDeque::new(),
                 peer,
                 reset: false,
+                dgram: datagram.then(Datagrams::default),
             };
             self.inodes.insert(
                 ino,
@@ -2590,10 +2819,13 @@ impl Process {
                         }
                         count as i64
                     }
-                    InodeKind::Socket { rx, peer, reset } => {
+                    InodeKind::Socket { rx, peer, reset, dgram } => {
                         let peer = *peer;
                         if count == 0 {
                             return 0;
+                        }
+                        if dgram.is_some() {
+                            return self.recv_datagram(ino, &[(buf, count as u64)], 0, mmu);
                         }
                         if rx.is_empty() {
                             if std::mem::take(reset) {
@@ -2701,6 +2933,23 @@ impl Process {
         if cnt > MAX_IOV {
             return -EINVAL;
         }
+        // one `readv` takes one datagram, however many buffers it fills
+        if let Ok((ino, true)) = self.socket_of(fd) {
+            let mut bufs = Vec::new();
+            for i in 0..cnt {
+                let (Ok(base), Ok(len)) = (
+                    mmu.read_u64(iov.wrapping_add(i * 16)),
+                    mmu.read_u64(iov.wrapping_add(i * 16 + 8)),
+                ) else {
+                    return -EFAULT;
+                };
+                bufs.push((base, len));
+            }
+            if bufs.iter().all(|&(_, len)| len == 0) {
+                return 0;
+            }
+            return self.recv_datagram(ino, &bufs, 0, mmu);
+        }
         let mut total = 0i64;
         for i in 0..cnt {
             let (Ok(base), Ok(len)) = (
@@ -2772,11 +3021,39 @@ impl Process {
                 match &mut inode.kind {
                     InodeKind::DevNull | InodeKind::Urandom => count as i64,
                     InodeKind::ProcAuxv => -EACCES,
-                    InodeKind::Socket { peer, .. } => {
-                        let peer = *peer;
-                        let Some(InodeKind::Socket { rx, .. }) = self.inodes.get_mut(&peer).map(|i| &mut i.kind) else {
-                            return -EPIPE;
+                    InodeKind::Socket { peer, dgram, .. } => {
+                        let (peer, datagram) = (*peer, dgram.is_some());
+                        if datagram && data.len() > MAX_DGRAM {
+                            return -EMSGSIZE;
+                        }
+                        let Some(InodeKind::Socket { rx, dgram: queue, .. }) =
+                            self.inodes.get_mut(&peer).map(|i| &mut i.kind)
+                        else {
+                            if !datagram {
+                                return -EPIPE;
+                            }
+                            let Some(InodeKind::Socket { dgram: Some(own), .. }) =
+                                self.inodes.get_mut(&ino).map(|i| &mut i.kind)
+                            else {
+                                return -EBADF;
+                            };
+                            return if std::mem::replace(&mut own.refused, true) {
+                                -ENOTCONN
+                            } else {
+                                -ECONNREFUSED
+                            };
                         };
+                        if let Some(queue) = queue {
+                            if queue.lens.len() >= MAX_QUEUED_DGRAMS || rx.len() + data.len() > MAX_DGRAM {
+                                return -EAGAIN;
+                            }
+                            if total_scratch + data.len() > MAX_TOTAL_SCRATCH_BYTES {
+                                return -ENOSPC;
+                            }
+                            rx.extend(data);
+                            queue.lens.push_back(data.len());
+                            return data.len() as i64;
+                        }
                         if data.is_empty() {
                             return 0;
                         }
@@ -3499,6 +3776,19 @@ impl Process {
         }
         let norm = self.resolve(dirfd, &path_str)?;
         let norm = self.resolve_scratch_links(&norm, flags & AT_SYMLINK_NOFOLLOW == 0 || path_str.ends_with('/'))?;
+        if self.is_under_exe_link(&norm) {
+            return Err(-ENOTDIR);
+        }
+        if self.is_exe_link(&norm) {
+            if path_str.ends_with('/') {
+                return Err(-ENOTDIR);
+            }
+            if flags & AT_SYMLINK_NOFOLLOW != 0 {
+                return Ok(StatMeta::new(6, EXE_LINK_INO, 0o120777, 1, 0, 0));
+            }
+            let size = self.exe_image_len().ok_or(-ENOENT)?;
+            return Ok(StatMeta::new(11, EXE_INO, 0o100755, 1, 0, size as i64));
+        }
         if !self.is_allowed_path(&norm) {
             let real = self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0)?;
             let Ok(meta) = std::fs::symlink_metadata(&real) else {
