@@ -344,6 +344,57 @@ fn a_file_page_past_eof_raises_sigbus_on_every_tier() {
     }
 }
 
+/// `mmap_shared_write.c`: stores to a writable `MAP_SHARED` file mapping reach the file and file writes reach the
+/// mapping. The expected text is the fixture's output on Linux AArch64 (arm64 Docker on an Apple M3).
+#[test]
+fn a_shared_writable_file_mapping_is_coherent_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/mmap_shared_write.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["mmap_shared_write"], tier);
+        assert_eq!(
+            out,
+            "store->pread=abcd\n\
+             pwrite->load=wxyz\n\
+             msync=0 async=0 unaligned=22 flags=22 empty=0\n\
+             tail: len=8292 load=T\n\
+             kernel-store->pread=PIPE\n\
+             store->write(pipe)=abQd\n\
+             none->read=none\n\
+             munmap->pread=M\n\
+             rest->pread=S\n\
+             after=SU\n\
+             mprotect->pread=late\n\
+             msync-anon=0 msync-hole=12\n\
+             unlinked msync=0 load=z\n",
+            "{tier:?}: {r:?}"
+        );
+        assert!(matches!(r.stop, Stop::Exited(0)), "{tier:?}: {r:?}");
+    }
+}
+
+/// What a copy of the file cannot keep coherent stops the run instead of going on with wrong bytes.
+#[test]
+fn a_shared_writable_file_mapping_stops_where_it_cannot_stay_coherent() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/mmap_shared_write.elf");
+    for (mode, why) in [
+        ("grow", "changed size"),
+        ("shrink", "changed size"),
+        ("twice", "second mapping"),
+        ("mremap", "mremap"),
+        ("protect", "second mapping"),
+    ] {
+        for tier in TIERS {
+            let (r, out) = go(elf, &["mmap_shared_write", mode], tier);
+            assert_eq!(out, "", "{mode} {tier:?}: {r:?}");
+            let report = format!("{r:?}");
+            assert!(
+                report.contains("MAP_SHARED") && report.contains(why),
+                "{mode} {tier:?}: {report}"
+            );
+        }
+    }
+}
+
 /// With no `SIGTRAP` handler a `BRK` stays the status 71 stop it has always been (Linux itself reports 133).
 #[test]
 fn brk_without_a_handler_stays_a_breakpoint_stop_on_every_tier() {
@@ -2654,10 +2705,10 @@ fn mmap_of_a_file_maps_its_bytes_and_runs_its_code() {
     }
 }
 
-/// A writable MAP_SHARED mapping of a file would need stores to reach the file: the run stops and says so rather
-/// than handing out a private copy.
+/// A writable MAP_SHARED file mapping succeeds on a descriptor open for reading and writing, and the argument
+/// errors still come first.
 #[test]
-fn writable_shared_file_mapping_is_reported_as_unsupported() {
+fn writable_shared_file_mapping_succeeds_after_the_errno_checks() {
     use super::syscalls::{Outcome, Process};
     use crate::mmu::{Memory, Permission};
     const AT_FDCWD: u64 = -100i64 as u64;
@@ -2672,11 +2723,9 @@ fn writable_shared_file_mapping_is_reported_as_unsupported() {
     };
     assert!(fd >= 3, "{fd}");
     // mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
-    let Outcome::Unimplemented(why) = proc.dispatch(222, [0, 4096, 3, 1, fd as u64, 0], &mut mem, &mut out) else {
-        panic!("a writable shared file mapping must not succeed")
-    };
-    assert!(why.contains("MAP_SHARED and PROT_WRITE"), "{why}");
-    // Invalid len or MAP_FIXED address must return -EINVAL rather than aborting as Unimplemented.
+    let mapped = proc.dispatch(222, [0, 4096, 3, 1, fd as u64, 0], &mut mem, &mut out);
+    assert!(matches!(mapped, Outcome::Return(a) if a > 0), "{mapped:?}");
+    // Invalid len or MAP_FIXED address is -EINVAL.
     assert_eq!(
         proc.dispatch(222, [0, 0, 3, 1, fd as u64, 0], &mut mem, &mut out),
         Outcome::Return(-super::syscalls::EINVAL)
