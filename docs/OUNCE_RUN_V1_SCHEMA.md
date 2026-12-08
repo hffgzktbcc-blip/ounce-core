@@ -30,9 +30,11 @@ Every field is a flat scalar or `null`, preserving compatibility with the publis
 | `fault_addr` | `u64 \| null` | Virtual address for `memory_fault` |
 | `fault_symbol` | `string \| null` | Resolved ELF `.symtab` symbol (`name` or `name+0xoffset`) for `pc` on fault stops (`run-elf` with unstripped `.symtab`); `null` when stripped or on non-fault stops. Additive field (#475) |
 | `backtrace` | `string \| null` | Bounded AArch64 `X29`/`LR` frame-pointer chain (up to 16 frames, formatted as `0x<addr> (<sym>) <- ...`) on fault stops; `null` on non-fault stops. Additive field (#475) |
-| `svc_id` | `u32 \| null` | Supervisor call number for `unhandled_svc`. `run-elf`: the Linux syscall number (`x8`) of an unimplemented syscall, or the immediate of a non-zero `SVC #imm` |
+| `svc_id` | `u32 \| null` | Supervisor call number for `unhandled_svc`. `run-elf`: the Linux syscall number (`x8`) of an unimplemented syscall (an unknown number only under `--strict-syscalls`), or the immediate of a non-zero `SVC #imm` |
 | `insns_executed` | `u64` | Total guest instructions executed. An instruction that faults did not complete and is not counted, but the ones before it in the same run are: a fault at the fourth instruction reports 3 (before this was fixed, the removed `run` / `run-nro` reported only the instructions of earlier slices, often 0). With `--deterministic` it is the same on every run, host and CPU tier for a single-threaded program; a `run-elf` program with several guest threads switches threads at different instructions on different engines, so its counts differ between engines |
 | `insns_counted` | `bool` | `true` when `insns_executed` is a count of executed instructions; `false` for tier `nce` (`run-elf --cpu=native`), which does not count them and reports `insns_executed` `0`. Do not read that `0` as a count. Added after v0.13.1 and frozen in Stage 1 ([CONTRACT_V1](CONTRACT_V1.md)) |
+| `insns_native` | `u64 \| null` | Instructions executed natively by Tier-4 compiled code (`null` when the engine that ran is not `tier4`). Additive field |
+| `insns_fallback` | `u64 \| null` | Instructions executed via Tier-4's interpreter fallback (`null` when the engine that ran is not `tier4`). Additive field |
 | `guest_exit_status` | `i32 \| null` | Status the guest passed to `exit` / `exit_group` (low 8 bits). `null` for any stop other than `clean_exit`. `exit_code` says how the engine stopped (`0` for every clean exit); this field is the program's own pass/fail. Additive field |
 | `message` | `string \| null` | Optional human-readable error/halt detail |
 
@@ -49,7 +51,7 @@ Every field is a flat scalar or `null`, preserving compatibility with the publis
 | `memory_fault` | `11` | Unmapped read/write, permission violation, or alignment fault |
 | `cpu_error` | `12` | Breakpoint (`BRK`), BTI fault, JIT CPU fault, or (`run-elf`) a guest that dies of an unhandled `SIGILL` (process status 132) |
 | `svc_break` | `13` | Not emitted: only the removed Switch runtime's `svcBreak` produced it |
-| `unhandled_svc` | `14` | Unimplemented Linux system call, or a non-zero `SVC #imm` |
+| `unhandled_svc` | `14` | `run-elf` process status 70: an unknown Linux syscall number under `--strict-syscalls` only (by default it returns `-ENOSYS` and the run continues); also, with or without the flag, an unimplemented syscall mode, delivery of a raised signal to a guest handler, or a non-zero `SVC #imm`. The library `run_elf` is always strict |
 | `cpu_halted` | `15` | Reserved, not currently emitted: no engine produces it today |
 | `budget_exhausted` | `16` | Instruction budget exhausted |
 | `loader_error` | `17` | `run-elf` could not load the ELF |

@@ -38,6 +38,19 @@ fn go(elf: &[u8], args: &[&str], tier: CpuTier) -> (Report, String) {
     (r, String::from_utf8_lossy(&cap.out).into_owned())
 }
 
+/// `go` with `--strict-syscalls`: an unknown syscall number stops the run.
+fn go_strict(elf: &[u8], args: &[&str], tier: CpuTier) -> (Report, String) {
+    let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let mut cap = Capture::default();
+    let opts = Options {
+        tier,
+        strict_syscalls: true,
+        ..Options::default()
+    };
+    let r = run(elf, &argv, &opts, &mut cap, &mut |_| {});
+    (r, String::from_utf8_lossy(&cap.out).into_owned())
+}
+
 /// Guest stdout is LF; `include_str!` of a `*.expected` fixture can be CRLF on a Windows checkout.
 fn normalize_newlines(s: &str) -> String {
     s.replace("\r\n", "\n")
@@ -94,9 +107,54 @@ fn brk_mmap_munmap_writev() {
 }
 
 #[test]
+fn unknown_syscall_returns_enosys_and_the_guest_carries_on() {
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            ..Options::default()
+        };
+        let r = run(BADSYS, &["badsyscall".to_string()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(r.detail.stop_kind, "clean_exit");
+        assert_eq!(String::from_utf8_lossy(&cap.out), "before\nafter\n");
+        assert_eq!(
+            String::from_utf8_lossy(&cap.err),
+            "[run-elf] unimplemented Linux syscall 280 (bpf): returning -ENOSYS\n"
+        );
+    }
+}
+
+/// The guest reads `-ENOSYS` in `x0`; the note is printed once per syscall number, so a loop cannot flood stderr.
+#[test]
+fn unknown_syscall_puts_enosys_in_x0_and_notes_each_number_once() {
+    let elf = tiny_elf(&[
+        0xD280_2308, // mov x8, #280
+        0xD400_0001, // svc #0
+        0xD400_0001, // svc #0 (x8 still 280)
+        0xCB00_03E0, // neg x0, x0
+        0xD280_0BA8, // mov x8, #93
+        0xD400_0001, // svc #0
+    ]);
+    let mut cap = Capture::default();
+    let r = run(
+        &elf,
+        &["enosys".to_string()],
+        &Options::default(),
+        &mut cap,
+        &mut |_| {},
+    );
+    assert_eq!(r.stop, Stop::Exited(38), "{r:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&cap.err),
+        "[run-elf] unimplemented Linux syscall 280 (bpf): returning -ENOSYS\n"
+    );
+}
+
+#[test]
 fn unknown_syscall_is_diagnosed_by_number() {
     for t in TIERS {
-        let (r, out) = go(BADSYS, &["badsyscall"], t);
+        let (r, out) = go_strict(BADSYS, &["badsyscall"], t);
         assert_eq!(out, "before\n");
         let Stop::Failed { diagnosis, status } = r.stop else {
             panic!("expected failure: {r:?}")
@@ -128,13 +186,13 @@ fn syscall_name_is_included_in_the_unimplemented_diagnosis() {
     let mut out = Capture::default();
     assert_eq!(syscall_name(179), Some("sysinfo"));
     for (nr, name) in [(167u64, "prctl"), (280, "bpf")] {
-        let Outcome::Unimplemented(msg) = proc.dispatch(nr, [1, 2, 3, 4, 5, 6], &mut mem, &mut out) else {
+        let Outcome::UnknownSyscall(msg) = proc.dispatch(nr, [1, 2, 3, 4, 5, 6], &mut mem, &mut out) else {
             panic!("{name} must stay unimplemented");
         };
         let expect = format!("unimplemented Linux syscall {nr} ({name}); args x0..x5 = 0x1, 0x2, 0x3, 0x4, 0x5, 0x6");
         assert_eq!(msg, expect);
     }
-    let Outcome::Unimplemented(msg) = proc.dispatch(0, [0; 6], &mut mem, &mut out) else {
+    let Outcome::UnknownSyscall(msg) = proc.dispatch(0, [0; 6], &mut mem, &mut out) else {
         panic!("syscall 0 must stay unimplemented");
     };
     assert_eq!(
@@ -882,6 +940,59 @@ fn mmap_hints_do_not_overlap_reservations_and_fixed_maps_trim_them() {
     );
 }
 
+// ---- ounce.run.v1 Tier-4 instruction mix ----
+
+#[test]
+fn only_tier4_reports_an_instruction_mix() {
+    for tier in [CpuTier::Interpreter, CpuTier::Tier3] {
+        let (r, _) = go(HELLO, &["hello"], tier);
+        let json = r.to_run_report(tier).to_json();
+        for key in ["insns_native", "insns_fallback"] {
+            assert_eq!(json.get(key), Some(&serde_json::Value::Null), "{tier:?} {key}");
+        }
+    }
+}
+
+#[cfg(feature = "native-jit")]
+fn tier4_deterministic(elf: &[u8], max_instructions: u64) -> crate::run_report::RunReport {
+    let opts = Options {
+        tier: CpuTier::Tier4,
+        deterministic: true,
+        max_instructions,
+        ..Options::default()
+    };
+    let r = run(elf, &["t".to_string()], &opts, &mut Capture::default(), &mut |_| {});
+    let report = r.to_run_report(CpuTier::Tier4);
+    assert_eq!(report.tier, "tier4");
+    report
+}
+
+#[cfg(feature = "native-jit")]
+#[test]
+fn tier4_reports_a_cold_program_as_all_fallback_including_on_a_budget_stop() {
+    let exited = tier4_deterministic(HELLO, 100_000_000);
+    assert_eq!(exited.stop_kind, "clean_exit");
+    assert_eq!((exited.insns_native, exited.insns_fallback), (Some(0), Some(17)));
+
+    let stopped = tier4_deterministic(HELLO, 5);
+    assert_eq!(stopped.stop_kind, "budget_exhausted");
+    assert_eq!((stopped.insns_native, stopped.insns_fallback), (Some(0), Some(5)));
+}
+
+#[cfg(feature = "native-jit")]
+#[test]
+fn tier4_instruction_mix_adds_up_to_the_instructions_executed() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/crypto_kat.elf");
+    let report = tier4_deterministic(elf, 100_000_000);
+    assert_eq!(report.stop_kind, "clean_exit");
+    let (native, fallback) = (report.insns_native.unwrap(), report.insns_fallback.unwrap());
+    eprintln!("crypto_kat tier4: insns_native={native} insns_fallback={fallback}");
+    assert!(native > 0, "nothing ran natively");
+    assert_eq!(native + fallback, report.insns_executed);
+    // Observed on aarch64 (macOS); the same split was reported for x86_64.
+    assert_eq!((native, fallback), (7_712_237, 62_614));
+}
+
 // ---- ounce.run.v1 stop details (#473) ----
 
 fn go_t3(elf: &[u8]) -> Report {
@@ -913,7 +1024,7 @@ fn clean_exit_reports_the_guest_status_separately_from_the_engine_exit_code() {
 
 #[test]
 fn unimplemented_syscall_reports_its_number_as_svc_id() {
-    let (r, _) = go(BADSYS, &["badsyscall"], CpuTier::Tier3);
+    let (r, _) = go_strict(BADSYS, &["badsyscall"], CpuTier::Tier3);
     let report = r.to_run_report(CpuTier::Tier3);
     assert_eq!(
         (report.stop_kind, report.exit_code, report.svc_id),
@@ -4679,6 +4790,8 @@ fn a_native_run_reports_tier_nce_and_no_instruction_count() {
             stop_kind: "clean_exit",
             ..Default::default()
         },
+        insns_native: None,
+        insns_fallback: None,
     };
     let report = native.to_run_report(CpuTier::Native);
     assert_eq!(
