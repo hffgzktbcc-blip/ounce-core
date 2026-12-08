@@ -3,7 +3,7 @@
 use super::elf::{self, ElfError};
 use super::layout::Layout;
 use super::signals::SyncFault;
-use super::syscalls::{Outcome, Output, Process};
+use super::syscalls::{EAGAIN, Outcome, Output, Process, SYS_READ, SYS_READV};
 use super::threads::{SYS_TGKILL, SYS_TKILL, Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
 use crate::cpu::{Cpu, CpuEngine, CpuError, CpuTier, StepResult};
@@ -299,9 +299,27 @@ pub(super) fn handle_svc(
         Ok(o) => o,
         Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
     };
+    // `dispatch` answers EAGAIN for any empty pipe or socket; without O_NONBLOCK the thread waits instead
+    let blocked =
+        matches!(nr, SYS_READ | SYS_READV) && outcome == Outcome::Return(-EAGAIN) && proc.is_blocking_stream(args[0]);
     if let Some(log) = trace {
-        log(&format!("syscall {nr} {args:#x?} -> {outcome:?}"));
+        if blocked {
+            log(&format!("syscall {nr} {args:#x?} -> blocked"));
+        } else {
+            log(&format!("syscall {nr} {args:#x?} -> {outcome:?}"));
+        }
     }
+    if blocked {
+        // x0 still holds the descriptor: back up onto the `svc` so the read runs again when the thread resumes
+        cpu.regs.pc = pc;
+        *syscalls -= 1;
+        return match threads.block_on_io(cpu) {
+            Step::Deadlock(why) => SvcAction::Stop(SvcStop::Budget { pc, why }),
+            _ => SvcAction::Continue,
+        };
+    }
+    // the call may have written to or closed a pipe or socket: let blocked readers try again
+    threads.io_changed();
     match outcome {
         Outcome::Return(v) => {
             cpu.regs.write_x(0, v as u64);

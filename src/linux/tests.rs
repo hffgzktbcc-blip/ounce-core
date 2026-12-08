@@ -5849,3 +5849,147 @@ fn dev_urandom_is_built_in_under_a_root_that_has_none() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(ret, Outcome::Return(3));
 }
+
+/// Drives `handle_svc` the way the engines do (`pc` already past the `svc`), for the blocking-read tests.
+struct Svc {
+    proc: super::syscalls::Process,
+    mmu: crate::mmu::Memory,
+    cpu: crate::cpu::Cpu,
+    threads: super::threads::Threads,
+    out: Capture,
+    syscalls: u64,
+}
+
+impl Svc {
+    const PC: u64 = 0x40_0000;
+
+    fn new() -> Self {
+        let mut mmu = crate::mmu::Memory::new();
+        mmu.map_range(0x1000, 0x4000, crate::mmu::Permission::READ_WRITE);
+        let mut cpu = crate::cpu::Cpu::new();
+        cpu.regs.sp = 0x5000;
+        Svc {
+            proc: super::syscalls::Process::new(0x10_0000),
+            mmu,
+            cpu,
+            threads: super::threads::Threads::new(),
+            out: Capture::default(),
+            syscalls: 0,
+        }
+    }
+
+    fn call(&mut self, nr: u64, args: [u64; 6]) -> super::runner::SvcAction {
+        self.cpu.regs.pc = Self::PC + 4;
+        self.cpu.regs.write_x(8, nr);
+        for (i, a) in args.iter().enumerate() {
+            self.cpu.regs.write_x(i as u8, *a);
+        }
+        super::runner::handle_svc(
+            0,
+            &mut self.cpu,
+            &mut self.mmu,
+            &mut self.proc,
+            &mut self.threads,
+            &mut self.out,
+            &mut self.syscalls,
+            None,
+        )
+    }
+
+    fn ret(&mut self, nr: u64, args: [u64; 6]) -> i64 {
+        assert!(matches!(self.call(nr, args), super::runner::SvcAction::Continue));
+        self.cpu.regs.read_x(0) as i64
+    }
+
+    /// A pipe (`pipe2`) or an `AF_UNIX` stream pair: (reading end, writing end).
+    fn channel(&mut self, socket: bool, flags: u64) -> (u64, u64) {
+        let made = if socket {
+            self.ret(199, [1, 1 | flags, 0, 0x1000, 0, 0])
+        } else {
+            self.ret(59, [0x1000, flags, 0, 0, 0, 0])
+        };
+        assert_eq!(made, 0);
+        let a = self.mmu.read_u32(0x1000).unwrap();
+        let b = self.mmu.read_u32(0x1004).unwrap();
+        (u64::from(a), u64::from(b))
+    }
+
+    /// `clone` with `pthread_create`'s flags; the caller keeps running.
+    fn spawn(&mut self) -> u32 {
+        self.ret(220, [0x3d0f00, 0x3000, 0x2000, 0x2100, 0x2200, 0]) as u32
+    }
+}
+
+#[test]
+fn blocking_read_on_an_empty_pipe_or_socket_lets_another_thread_write() {
+    for (socket, nr) in [(false, 63), (false, 65), (true, 63), (true, 65)] {
+        let mut s = Svc::new();
+        let (r, w) = s.channel(socket, 0);
+        let writer = s.spawn();
+        let reader = s.threads.current_tid();
+        s.mmu.write_u64(0x1100, 0x1200).unwrap(); // iovec for readv
+        s.mmu.write_u64(0x1108, 8).unwrap();
+        let args = if nr == 63 {
+            [r, 0x1200, 8, 0, 0, 0]
+        } else {
+            [r, 0x1100, 1, 0, 0, 0]
+        };
+        let before = s.syscalls;
+        assert!(matches!(s.call(nr, args), super::runner::SvcAction::Continue));
+        assert_eq!(s.threads.current_tid(), writer, "socket={socket} nr={nr}");
+        assert_eq!(s.syscalls, before, "a blocked read is counted only when it completes");
+        s.mmu.write_bytes(0x1300, b"hello").unwrap();
+        assert_eq!(s.ret(64, [w, 0x1300, 5, 0, 0, 0]), 5);
+        s.ret(124, [0; 6]); // sched_yield back to the reader
+        assert_eq!(s.threads.current_tid(), reader);
+        // the reader resumes on the svc itself, with the descriptor still in x0
+        assert_eq!(s.cpu.regs.pc, Svc::PC);
+        assert_eq!(s.cpu.regs.read_x(0), r);
+        assert_eq!(s.ret(nr, args), 5);
+        let mut got = [0u8; 5];
+        s.mmu.read_bytes(0x1200, &mut got).unwrap();
+        assert_eq!(&got, b"hello");
+    }
+}
+
+#[test]
+fn nonblocking_descriptors_still_get_eagain_and_a_closed_writer_gives_eof() {
+    for socket in [false, true] {
+        let mut s = Svc::new();
+        let (r, _) = s.channel(socket, 0o4000);
+        assert_eq!(s.ret(63, [r, 0x1200, 8, 0, 0, 0]), -11);
+
+        // O_NONBLOCK set and cleared later with fcntl(F_SETFL)
+        let (r, w) = s.channel(socket, 0);
+        let flags = s.ret(25, [r, 3, 0, 0, 0, 0]) as u64;
+        assert_eq!(s.ret(25, [r, 4, flags | 0o4000, 0, 0, 0]), 0);
+        assert_eq!(s.ret(25, [r, 3, 0, 0, 0, 0]) as u64, flags | 0o4000);
+        assert_eq!(s.ret(63, [r, 0x1200, 8, 0, 0, 0]), -11);
+        assert_eq!(s.ret(25, [r, 4, flags, 0, 0, 0]), 0);
+        assert_eq!(s.ret(25, [r, 3, 0, 0, 0, 0]) as u64, flags);
+
+        assert_eq!(s.ret(57, [w, 0, 0, 0, 0, 0]), 0);
+        assert_eq!(s.ret(63, [r, 0x1200, 8, 0, 0, 0]), 0);
+    }
+}
+
+#[test]
+fn a_blocking_read_nothing_can_satisfy_is_a_diagnosed_deadlock() {
+    use super::runner::{SvcAction, SvcStop};
+    for socket in [false, true] {
+        let mut s = Svc::new();
+        let (r, _) = s.channel(socket, 0);
+        let SvcAction::Stop(SvcStop::Budget { why, .. }) = s.call(63, [r, 0x1200, 8, 0, 0, 0]) else {
+            panic!("a lone blocking read must stop")
+        };
+        assert!(why.contains("deadlock") && why.contains("read"), "{why}");
+
+        // two threads, both blocked reading the same empty channel
+        let mut s = Svc::new();
+        let (r, _) = s.channel(socket, 0);
+        s.spawn();
+        assert!(matches!(s.call(63, [r, 0x1200, 8, 0, 0, 0]), SvcAction::Continue));
+        let second = s.call(63, [r, 0x1200, 8, 0, 0, 0]);
+        assert!(matches!(second, SvcAction::Stop(SvcStop::Budget { .. })));
+    }
+}
