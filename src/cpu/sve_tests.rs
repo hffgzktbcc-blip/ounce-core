@@ -2646,3 +2646,87 @@ fn sve2_sqabs_sqneg_match_typed_saturating_expectation_on_all_tiers() {
         }
     }
 }
+
+/// SVE2 unpredicated saturating doubling multiply high (`SQDMULH`, `SQRDMULH`), all four element sizes. Words
+/// come from `clang -march=armv9-a+sve2` for `Zd=z3, Zn=z7, Zm=z9` (bit 10 picks rounding). The expectation uses a
+/// different algebra from the emulator: `(a*b) >> (bits-1)`, and `(a*b + 2^(bits-2)) >> (bits-1)` for rounding,
+/// clamped to the signed maximum. A few lanes are also checked against hand-worked values.
+#[test]
+fn sve2_sqdmulh_sqrdmulh_match_expectation_and_hand_worked_values_on_all_tiers() {
+    let n1: u128 = 0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80;
+    let m1: u128 = 0x8000_7FFF_C000_4000_0003_FFFD_1234_EDCB;
+    let vectors: [(u128, u128); 5] = [
+        (n1, m1),
+        (m1, n1),
+        // The most negative value in every lane of every size, times itself: the one overflowing case.
+        (
+            0x8080_8080_8080_8080_8080_8080_8080_8080,
+            0x8080_8080_8080_8080_8080_8080_8080_8080,
+        ),
+        (
+            0x8000_8000_8000_8000_8000_8000_8000_8000,
+            0x8000_8000_8000_8000_8000_8000_8000_8000,
+        ),
+        (
+            0x0102_0304_0506_0708_090A_0B0C_0D0E_0F10,
+            0x7F7F_7F7F_8181_8181_0001_FFFF_4040_C0C0,
+        ),
+    ];
+    for round in [false, true] {
+        for esize in 0u32..4 {
+            let word = 0x0420_7000 | (esize << 22) | (9 << 16) | (u32::from(round) << 10) | (7 << 5) | 3;
+            let bits = 8u32 << esize;
+            for &(n, m) in &vectors {
+                let mut expect = 0u128;
+                for lane in 0..(128 / bits) {
+                    let sh = lane * bits;
+                    let ext = |v: u128| {
+                        let x = ((v >> sh) & ((1u128 << bits) - 1)) as i128;
+                        if x >> (bits - 1) != 0 { x - (1i128 << bits) } else { x }
+                    };
+                    let prod = ext(n) * ext(m);
+                    let add = if round { 1i128 << (bits - 2) } else { 0 };
+                    let r = ((prod + add) >> (bits - 1)).min((1i128 << (bits - 1)) - 1);
+                    expect |= ((r as u128) & ((1u128 << bits) - 1)) << sh;
+                }
+                for &tier in tiers() {
+                    let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                        cpu.regs.write_q(3, 0xA5A5_A5A5_A5A5_A5A5_5A5A_5A5A_5A5A_5A5A);
+                        cpu.regs.write_q(7, n);
+                        cpu.regs.write_q(9, m);
+                    });
+                    assert_eq!(
+                        cpu.regs.read_q(3),
+                        expect,
+                        "round={round} esize {esize} n {n:#x} m {m:#x} tier {tier}"
+                    );
+                    assert_eq!(cpu.regs.read_q(7), n, "Zn untouched, tier {tier}");
+                    assert_eq!(cpu.regs.read_q(9), m, "Zm untouched, tier {tier}");
+                }
+            }
+        }
+    }
+    // Hand-worked 16-bit lane 0 values (esize 1): 0x4000 * 0x4000 -> 2^29 >> 16 = 0x2000; 0x8000 * 0x8000
+    // overflows and sticks at 0x7FFF; 0x0003 * 0xFFFD (-3) = -18 -> floor(-18*2/65536) = -1 = 0xFFFF without
+    // rounding and 0 with rounding (-36 + 32768 >> 16 = 0).
+    for (round, a, b, want) in [
+        (false, 0x4000u128, 0x4000u128, 0x2000u128),
+        (false, 0x8000, 0x8000, 0x7FFF),
+        (true, 0x8000, 0x8000, 0x7FFF),
+        (false, 0x0003, 0xFFFD, 0xFFFF),
+        (true, 0x0003, 0xFFFD, 0x0000),
+    ] {
+        let word = 0x0420_7000 | (1 << 22) | (9 << 16) | (u32::from(round) << 10) | (7 << 5) | 3;
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(7, a);
+                cpu.regs.write_q(9, b);
+            });
+            assert_eq!(
+                cpu.regs.read_q(3) & 0xFFFF,
+                want,
+                "round={round} {a:#x}*{b:#x} tier {tier}"
+            );
+        }
+    }
+}

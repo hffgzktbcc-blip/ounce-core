@@ -398,6 +398,15 @@ pub enum SveOp {
         esize: u8,
         neg: bool,
     },
+    /// SVE2 unpredicated saturating doubling multiply returning the high half (`SQDMULH`, `SQRDMULH` with
+    /// rounding): per lane `saturate((2 * Zn * Zm [+ 2^(bits-1)]) >> bits)`, signed.
+    SatDoublingMulHigh {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        round: bool,
+    },
     PredShiftImm {
         zdn: u8,
         pg: u8,
@@ -961,6 +970,16 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             zn: ((raw >> 5) & 31) as u8,
             esize: ((raw >> 22) & 3) as u8,
             neg: ((raw >> 16) & 1) != 0,
+        });
+    }
+    // SVE2 SQDMULH / SQRDMULH (vectors): 0x04 | size | 1 | Zm | 011100 + R | Zn | Zd.
+    if (raw & 0xFF20_FC00) == 0x0420_7000 || (raw & 0xFF20_FC00) == 0x0420_7400 {
+        return Some(SveOp::SatDoublingMulHigh {
+            zd: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            round: ((raw >> 10) & 1) != 0,
         });
     }
     if (raw & 0xFF3C_E000) == 0x0418_0000 {
@@ -2224,6 +2243,30 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                     ((d >> shift) as u64) & mask
                 };
                 out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::SatDoublingMulHigh {
+            zd,
+            zn,
+            zm,
+            esize,
+            round,
+        } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let (n, m) = (cpu.regs.read_q(zn), cpu.regs.read_q(zm));
+            let smax = (1i128 << (bits - 1)) - 1;
+            let mut out = 0u128;
+            for i in 0..(128 / bits) {
+                let shift = i * bits;
+                let a = i128::from(sign_extend_u64(((n >> shift) as u64) & mask, bits));
+                let b = i128::from(sign_extend_u64(((m >> shift) as u64) & mask, bits));
+                // Double the product, add half a unit in the last place when rounding, keep the high half.
+                // Only most-negative * most-negative overflows (to 2^(bits-1)); it sticks at the maximum.
+                let wide = 2 * a * b + if round { 1i128 << (bits - 1) } else { 0 };
+                let r = (wide >> bits).min(smax);
+                out |= u128::from((r as u64) & mask) << shift;
             }
             cpu.regs.write_q(zd, out);
         }
