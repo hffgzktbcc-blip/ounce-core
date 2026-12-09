@@ -27,7 +27,7 @@ Decode and execute `SSHL`/`USHL` (vector, all lane sizes, plus scalar D): signed
 
 Native runs the code on the real ARM64 CPU, so it only shows the harness and toolchain are right; Tier-3 and Tier-4 are the real evidence for the emulator.
 
-NRO sha256: `b49d11be3b717d55c2e371e210158a3a28cb5ef0caed1ff69dfc4985a9e9a576`. Reference output sha256: `475443527521ef92f3a2b5d453e4253c72ea21af57e751e8e4c3676ea9b73e79`. `observed-ounce-core.txt` is the Tier-3 output (Tier-4 and native are identical to it).
+NRO sha256: `b49d11be3b717d55c2e371e210158a3a28cb5ef0caed1ff69dfc4985a9e9a576`. Reference output sha256: `475443527521ef92f3a2b5d453e4253c72ea21af57e751e8e4c3676ea9b73e79`. `expected-host.txt` is the reference output; the Tier-3 and Tier-4 outputs are byte-identical to it.
 
 Not covered: other NEON ops Monocypher does not reach, timing side channels (constant time is only checked functionally), larger Argon2 memory, other compilers or optimisation levels, and no keys other than published test vectors and synthetic fills.
 

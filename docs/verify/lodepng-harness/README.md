@@ -16,7 +16,7 @@ Build the NRO: devkitA64 with the `application` template Makefile, `SOURCES := .
 | Tier-4 JIT | byte-identical |
 | Native | not run (needs an ARM64 host; CI's ARM64 runners cover it) |
 
-No emulator bug found by this program. `observed-ounce-core.txt` is the Tier-4 output (Tier-3 is identical). NRO sha256: `4db8632325d91e01f01899310a421424797aabee90f85d22992b8a94bbc331c5`.
+No emulator bug found by this program. `expected-host.txt` is the reference output; the Tier-4 output is byte-identical to it (Tier-3 too). NRO sha256: `4db8632325d91e01f01899310a421424797aabee90f85d22992b8a94bbc331c5`.
 
 ## Not covered
 The C++ API, `lodepng_util`, disk I/O, ancillary chunks (text, iCCP, gAMA, tIME), 16-bit palettes, images over 160x90, real-world files, out-of-memory paths; integer-only code (no FP or vector instructions); one host (Linux x86-64).
