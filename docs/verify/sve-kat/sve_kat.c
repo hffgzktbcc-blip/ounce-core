@@ -5,7 +5,8 @@
  * vector and predicate REV, and the predicated conversions SCVTF, UCVTF, FCVTZS, FCVTZU and FCVT in every
  * element-size pair (see the conversions section: FPCR RMode/FZ/FZ16/AHP/DN swept, FPSR flags digested).
  * It also covers the six SVE2 bitwise ternary instructions (EOR3, BCAX, BSL, BSL1N, BSL2N, NBSL) and the
- * SVE2 absolute-difference-and-accumulate pair SABA and UABA in all four element sizes.
+ * SVE2 absolute-difference-and-accumulate pair SABA and UABA and the eight predicated halving add/subtract
+ * instructions (SHADD, UHADD, SHSUB, UHSUB, SRHADD, URHADD, SHSUBR, UHSUBR) in all four element sizes.
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
@@ -182,6 +183,30 @@ ABA(aba_uaba_b, "uaba", "b")
 ABA(aba_uaba_h, "uaba", "h")
 ABA(aba_uaba_s, "uaba", "s")
 ABA(aba_uaba_d, "uaba", "d")
+
+/* SVE2 predicated halving add/subtract: Zdn = (Zdn op Zm) >> 1 on active lanes. Zdn comes from the first input
+ * array, Zm from the second and the 16-bit predicate (random, so lanes switch on and off) from the third. */
+#define HALVE(NAME, MN, T)                                                                             \
+    static void NAME(uint8_t *d, const uint8_t *n, const uint8_t *m, const uint8_t *k) {               \
+        __asm__ volatile(SVE2_DIR "ldr q0, [%1]\n\t"                                                   \
+                                  "ldr q1, [%2]\n\t"                                                   \
+                                  "ldr p0, [%3]\n\t" MN " z0." T ", p0/m, z0." T ", z1." T "\n\t"      \
+                                  "str q0, [%0]"                                                       \
+                         :                                                                             \
+                         : "r"(d), "r"(n), "r"(m), "r"(k)                                              \
+                         : "v0", "v1", "p0", "memory");                                                \
+    }
+#define HALVE_ALL(OP)                                                                                  \
+    HALVE(hv_##OP##_b, #OP, "b") HALVE(hv_##OP##_h, #OP, "h") HALVE(hv_##OP##_s, #OP, "s")             \
+    HALVE(hv_##OP##_d, #OP, "d")
+HALVE_ALL(shadd)
+HALVE_ALL(uhadd)
+HALVE_ALL(shsub)
+HALVE_ALL(uhsub)
+HALVE_ALL(srhadd)
+HALVE_ALL(urhadd)
+HALVE_ALL(shsubr)
+HALVE_ALL(uhsubr)
 
 /* EXT takes its position as an immediate, so every value gets its own asm statement. */
 #define EXT_IMMS(X) \
@@ -1007,6 +1032,38 @@ int main(void) {
     run_tern("uaba", "h", aba_uaba_h);
     run_tern("uaba", "s", aba_uaba_s);
     run_tern("uaba", "d", aba_uaba_d);
+    run_tern("shadd", "b", hv_shadd_b);
+    run_tern("shadd", "h", hv_shadd_h);
+    run_tern("shadd", "s", hv_shadd_s);
+    run_tern("shadd", "d", hv_shadd_d);
+    run_tern("uhadd", "b", hv_uhadd_b);
+    run_tern("uhadd", "h", hv_uhadd_h);
+    run_tern("uhadd", "s", hv_uhadd_s);
+    run_tern("uhadd", "d", hv_uhadd_d);
+    run_tern("shsub", "b", hv_shsub_b);
+    run_tern("shsub", "h", hv_shsub_h);
+    run_tern("shsub", "s", hv_shsub_s);
+    run_tern("shsub", "d", hv_shsub_d);
+    run_tern("uhsub", "b", hv_uhsub_b);
+    run_tern("uhsub", "h", hv_uhsub_h);
+    run_tern("uhsub", "s", hv_uhsub_s);
+    run_tern("uhsub", "d", hv_uhsub_d);
+    run_tern("srhadd", "b", hv_srhadd_b);
+    run_tern("srhadd", "h", hv_srhadd_h);
+    run_tern("srhadd", "s", hv_srhadd_s);
+    run_tern("srhadd", "d", hv_srhadd_d);
+    run_tern("urhadd", "b", hv_urhadd_b);
+    run_tern("urhadd", "h", hv_urhadd_h);
+    run_tern("urhadd", "s", hv_urhadd_s);
+    run_tern("urhadd", "d", hv_urhadd_d);
+    run_tern("shsubr", "b", hv_shsubr_b);
+    run_tern("shsubr", "h", hv_shsubr_h);
+    run_tern("shsubr", "s", hv_shsubr_s);
+    run_tern("shsubr", "d", hv_shsubr_d);
+    run_tern("uhsubr", "b", hv_uhsubr_b);
+    run_tern("uhsubr", "h", hv_uhsubr_h);
+    run_tern("uhsubr", "s", hv_uhsubr_s);
+    run_tern("uhsubr", "d", hv_uhsubr_d);
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
