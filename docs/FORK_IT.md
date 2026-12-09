@@ -20,6 +20,6 @@ Starter ideas, all against real files on current `main`:
 
 - Add a syscall: constants and the `Process::dispatch` match in [`src/linux/syscalls.rs`](../src/linux/syscalls.rs).
 - Add a Linux ELF program or verify target: [Add a Program](ADD_A_PROGRAM.md), [`docs/verify/linux-elf/`](verify/linux-elf/README.md) and [`docs/verify/differential.json`](verify/differential.json).
-- Add or tidy a paper check under [`docs/verify/papers/`](verify/papers/README.md).
+- Add or tidy a paper check under [`docs/verify/paper-checks/`](verify/paper-checks/README.md).
 - Try the local workbench: `cargo run --release --locked -- ui` ([`src/lab.rs`](../src/lab.rs), [`docs/WORKBENCH_UI.md`](WORKBENCH_UI.md)).
 - Add a small `tests/linux-elf` fixture and wire it through the existing runner tests.

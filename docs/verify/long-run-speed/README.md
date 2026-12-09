@@ -4,7 +4,7 @@ Recorded 9 December 2026 on one Apple M3 Mac (macOS, Docker Desktop, arm64 Linux
 
 Binary: `ounce-core` v1.0.1 release build with `--features native-jit` from `main` at 6c19d58.
 
-Program: the `lucas-lehmer` [paper check](../papers/lucas-lehmer/check.sh), built as a static AArch64 ELF with the flags in [`papers/common/lib.sh`](../papers/common/lib.sh). ELF SHA-256 `d64f0059d895fda98c09dbe0f36a717d88267916ac003fed57b31f940acd9da3`. It runs 470,102,283 guest instructions (the Tier-4 report counts 441,531,322 of them as native and 28,570,961 as fallback). Its output matched `expected.txt` byte for byte on all three engines and in Docker.
+Program: the `lucas-lehmer` [paper check](../paper-checks/lucas-lehmer/check.sh), built as a static AArch64 ELF with the flags in [`papers/common/lib.sh`](../paper-checks/common/lib.sh). ELF SHA-256 `d64f0059d895fda98c09dbe0f36a717d88267916ac003fed57b31f940acd9da3`. It runs 470,102,283 guest instructions (the Tier-4 report counts 441,531,322 of them as native and 28,570,961 as fallback). Its output matched `expected.txt` byte for byte on all three engines and in Docker.
 
 ## What was measured
 
@@ -34,7 +34,7 @@ Program: the `lucas-lehmer` [paper check](../papers/lucas-lehmer/check.sh), buil
 
 ```
 cargo build --release --locked --features native-jit
-bash docs/verify/papers/lucas-lehmer/check.sh /tmp/ll-out target/release/ounce-core   # builds /tmp/ll-out/prog.elf
+bash docs/verify/paper-checks/lucas-lehmer/check.sh /tmp/ll-out target/release/ounce-core   # builds /tmp/ll-out/prog.elf
 for c in interpreter tier3 tier4; do /usr/bin/time -l target/release/ounce-core run-elf /tmp/ll-out/prog.elf --cpu=$c >/dev/null; done
 # native: pipe the ELF into one container and run it 101 times, then once; subtract and divide by 100
 N=101; docker run -i --rm --platform linux/arm64 alpine:latest sh -c "cat > /tmp/p.elf; chmod +x /tmp/p.elf; i=0; while [ \$i -lt $N ]; do /tmp/p.elf >/dev/null; i=\$((i+1)); done" < /tmp/ll-out/prog.elf

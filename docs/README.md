@@ -7,8 +7,8 @@ Ounce-Core runs 64-bit ARM Linux programs and lets you check the answer. This pa
 | I want to... | Read |
 |---|---|
 | Try it in a minute | [README quick start](../README.md#quick-start), then [Quick Start](QUICKSTART.md) for checksums, `--report-json` and `cargo test` |
-| See the science results | [Science you can check](../README.md#science-you-can-check); the receipts are in [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts) ([site map](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/SITEMAP.md)) |
-| Understand how results are verified | [verify/README.md](verify/README.md), the [paper checks](verify/papers/README.md), the [hardware fuzzer](verify/insn-fuzzer/README.md), and [what each headline number is compared with](DETAILS.md#where-each-headline-number-comes-from) |
+| See the science results | [science/ front door](../science/README.md), the [README table](../README.md#science-you-can-check); the receipts are in [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts) ([site map](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/SITEMAP.md)) |
+| Understand how results are verified | [verify/README.md](verify/README.md), the [paper checks](verify/paper-checks/README.md), the [hardware fuzzer](verify/insn-fuzzer/README.md), and [what each headline number is compared with](DETAILS.md#where-each-headline-number-comes-from) |
 | Know what does not work | [LIMITS.md](LIMITS.md) |
 | Rerun a published result | [REPRODUCE.md](REPRODUCE.md) |
 | See one real bug story | [Lua `sin(1)`: our own bug, caught by testing](community/LUA_FP_BUG_WALKTHROUGH.md) |
