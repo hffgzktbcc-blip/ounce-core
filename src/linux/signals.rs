@@ -220,6 +220,17 @@ impl Process {
         self.deliver_pending().unwrap_or(Outcome::Return(0))
     }
 
+    /// The tail of Linux's `do_sigaction`: once `sig` is set to `SIG_IGN`, or to `SIG_DFL` where the default action is
+    /// ignore (`SIGCHLD`, `SIGCONT`, `SIGURG`, `SIGWINCH`), what is pending for it is dropped, blocked or not, with
+    /// its queued `siginfo`. A later handler or `SIG_DFL` then finds nothing to deliver.
+    pub(super) fn discard_pending_if_ignored(&mut self, sig: u64) {
+        let handler = u64::from_le_bytes(self.sigactions[sig as usize][0..8].try_into().unwrap());
+        if handler == 1 || (handler == 0 && matches!(sig, 17 | 18 | 23 | 28)) {
+            self.signal_pending &= !(1 << (sig - 1));
+            self.signal_queue.retain(|info| signo(info) != sig);
+        }
+    }
+
     /// Delivers the lowest pending, unblocked signal that has an effect. A default action that terminates the
     /// process ends the guest with status `128 + signal`, as a shell reports it. Returns `None` when nothing
     /// ends or stops the run. A signal with a guest handler stays pending for [`Process::deliver_raised`], which
