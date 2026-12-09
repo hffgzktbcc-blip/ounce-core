@@ -2,8 +2,9 @@
 // SIMD) words with random register inputs on real AArch64 hardware (Apple Silicon macOS or Linux; see
 // README.md) and prints a text trace that
 // `ounce-core fuzz-replay` replays in the interpreter. See README.md.
-// `--family mem` fuzzes loads/stores against a host data page, `--family int` integer scalar words, `--family sve` SVE
-// words with random predicate registers (README.md, "Memory and SVE predicate families").
+// `--family mem` fuzzes loads/stores against a host data page, `--family int` integer scalar words, `--family atomic` LSE
+// atomics, `--family branch` conditional branches (taken or not) and `--family sve` SVE words with random predicate
+// registers (README.md, "Memory and SVE predicate families").
 //
 //   cc -O1 -o fuzz_host fuzz_host.c && ./fuzz_host --seed 1 --count 150000 | ounce-core fuzz-replay -
 //
@@ -15,7 +16,7 @@
 //   U <word>                                   host raised SIGILL (UNDEFINED encoding)
 //   T <word> <nzcv_in> <31 x> <32 v128> => <nzcv_out> <fpsr_out> <31 x> <32 v128>
 // Additive records (fuzz-replay parses older traces unchanged):
-//   T ... <32 v128> [M <addr> <256 bytes>] [P <16 preds>] => ... <32 v128> [M <256 bytes>] [P <16 preds>]
+//   T ... <32 v128> [M <addr> <256 bytes>] [P <16 preds>] => ... <32 v128> [M <256 bytes>] [P <16 preds>] [B <0|1>]
 //                                              data window / SVE predicates P0-P15 before and after the word
 //   S <segv|bus> <word> <nzcv_in> <31 x> <32 v128> [M <addr> <256 bytes>] [P ...]   host faulted (guard page)
 //   K <reason> <word>                          host did not run the word (out of scope, see README.md)
@@ -70,11 +71,12 @@ static int host_sve_vl(void) {
 #endif
 
 // Context layout (bytes): in.x @0, in.nzcv @248, in.v @256, out.x @768, out.nzcv @1016, out.fpsr @1024,
-// out.v @1040, in.p @1552, out.p @1584 (SVE predicates P0-P15, 2 bytes each at a 128-bit vector length).
+// out.v @1040, in.p @1552, out.p @1584 (SVE predicates P0-P15, 2 bytes each at a 128-bit vector length), taken @1616
+// (the "_br" copy only: 1 when the branch word jumped, 0 when it fell through).
 typedef struct {
     uint64_t x[31]; uint64_t nzcv; uint64_t v[64];
     uint64_t ox[31]; uint64_t onzcv; uint64_t ofpsr; uint64_t fpcr; uint64_t ov[64];
-    uint16_t pin[16]; uint16_t pout[16];
+    uint16_t pin[16]; uint16_t pout[16]; uint64_t taken;
 } __attribute__((aligned(16))) ctx_t;
 _Static_assert(__builtin_offsetof(ctx_t, nzcv) == 248, "nzcv");
 _Static_assert(__builtin_offsetof(ctx_t, v) == 256, "v");
@@ -84,6 +86,7 @@ _Static_assert(__builtin_offsetof(ctx_t, fpcr) == 1032, "fpcr");
 _Static_assert(__builtin_offsetof(ctx_t, ov) == 1040, "ov");
 _Static_assert(__builtin_offsetof(ctx_t, pin) == 1552, "pin");
 _Static_assert(__builtin_offsetof(ctx_t, pout) == 1584, "pout");
+_Static_assert(__builtin_offsetof(ctx_t, taken) == 1616, "taken");
 
 // Position-independent template copied into the JIT page: loads every register from the context
 // (x0), runs the test word at tmpl_word, stores every register back. FPCR is left at the host default (0).
@@ -97,6 +100,9 @@ void tmpl_end(void);
 void tmpl_sve_start(void);
 void tmpl_sve_word(void);
 void tmpl_sve_end(void);
+void tmpl_br_start(void);
+void tmpl_br_word(void);
+void tmpl_br_end(void);
 #define LDRP(n) ".inst 0x85800220 + ((" #n ">>3)<<16) + ((" #n "&7)<<10) + " #n "\n"   /* ldr pn, [x17, #n, mul vl] */
 #define STRP(n) ".inst 0xe5800040 + ((" #n ">>3)<<16) + ((" #n "&7)<<10) + " #n "\n"   /* str pn, [x2, #n, mul vl] */
 #define SVE_PRE "add x17, x16, #1552\n" \
@@ -105,7 +111,14 @@ void tmpl_sve_end(void);
 #define SVE_POST "add x2, x0, #816\n" \
     STRP(0) STRP(1) STRP(2) STRP(3) STRP(4) STRP(5) STRP(6) STRP(7) \
     STRP(8) STRP(9) STRP(10) STRP(11) STRP(12) STRP(13) STRP(14) STRP(15)
-#define TMPL(sfx, pre, post) \
+#define PUSH01 "stp x0, x1, [sp, #-16]!\n"
+// The "_br" copy (--family branch): the word is followed by a fall-through path and a landing pad 4 instructions after the
+// word. Both paths push x0/x1 like the plain template does, then set x1 to 0 (fell through) or 1 (jumped); x1 is saved
+// in the stack frame first, so no input register changes. The verdict is stored to ctx.taken once x0 points at the
+// output block. A branch word must use imm = +4 so that taken means "land on the pad".
+#define BR_FIRST PUSH01 "mov x1, #0\nb 7f\n" PUSH01 "mov x1, #1\n7:\n"
+#define BR_SECOND "str x1, [x0, #848]\n"
+#define TMPL(sfx, pre, post, first, second) \
     ".text\n.p2align 4\n" \
     ".globl " SYM "tmpl" sfx "_start\n" SYM "tmpl" sfx "_start:\n" \
     "sub sp, sp, #176\n" \
@@ -126,9 +139,10 @@ void tmpl_sve_end(void);
     "ldp x26, x27, [x16, #208]\nldp x28, x29, [x16, #224]\nldr x30, [x16, #240]\n" \
     "ldr x17, [x16, #136]\nldr x16, [x16, #128]\n" \
     ".globl " SYM "tmpl" sfx "_word\n" SYM "tmpl" sfx "_word:\nnop\n" \
-    "stp x0, x1, [sp, #-16]!\n" \
+    first \
     "ldr x0, [sp, #176]\n" \
     "add x0, x0, #768\n" \
+    second \
     "stp x2, x3, [x0, #16]\nstp x4, x5, [x0, #32]\nstp x6, x7, [x0, #48]\nstp x8, x9, [x0, #64]\n" \
     "stp x10, x11, [x0, #80]\nstp x12, x13, [x0, #96]\nstp x14, x15, [x0, #112]\nstp x16, x17, [x0, #128]\n" \
     "stp x18, x19, [x0, #144]\nstp x20, x21, [x0, #160]\nstp x22, x23, [x0, #176]\nstp x24, x25, [x0, #192]\n" \
@@ -145,8 +159,9 @@ void tmpl_sve_end(void);
     "ldp d8, d9, [sp, #96]\nldp d10, d11, [sp, #112]\nldp d12, d13, [sp, #128]\nldp d14, d15, [sp, #144]\n" \
     "add sp, sp, #176\nret\n" \
     ".globl " SYM "tmpl" sfx "_end\n" SYM "tmpl" sfx "_end:\nnop\n"
-__asm__(TMPL("", "", ""));
-__asm__(TMPL("_sve", SVE_PRE, SVE_POST));
+__asm__(TMPL("", "", "", PUSH01, ""));
+__asm__(TMPL("_sve", SVE_PRE, SVE_POST, PUSH01, ""));
+__asm__(TMPL("_br", "", "", BR_FIRST, BR_SECOND));
 
 static sigjmp_buf jb;
 // 0 = SIGILL (UNDEFINED), 1 = SIGSEGV, 2 = SIGBUS. A fault outside a test word is a bug in this program: the handler
@@ -242,8 +257,9 @@ static uint32_t gen_word(void) {
 }
 
 // ---- shared execution of one case ------------------------------------------------------------------
-static uint8_t *page; static size_t woff, woff_sve; static void (*fn)(ctx_t *), (*fn_sve)(ctx_t *);
+static uint8_t *page; static size_t woff, woff_sve, woff_br; static void (*fn)(ctx_t *), (*fn_sve)(ctx_t *), (*fn_br)(ctx_t *);
 #define SVE_OFF 8192   /* the "_sve" template copy sits this far into the JIT page */
+#define BR_OFF 4096    /* the "_br" template copy; the plain one is under 4096 bytes */
 static ctx_t c;
 static uint64_t nu, nt, nf, nk;
 
@@ -255,6 +271,7 @@ static uint8_t *data_page; static size_t data_ps;
 static uint8_t win_in[WIN];
 static int g_mem;    // this case carries a data window (M sections)
 static int g_pred;   // this case sets and reads SVE predicates (P sections, "_sve" template)
+static int g_br;     // this case is a branch word (B section, "_br" template)
 
 static void print_hex(const uint8_t *b, size_t n) { for (size_t i = 0; i < n; i++) printf("%02x", b[i]); }
 static void print_preds(const uint16_t *p) { printf(" P"); for (int i = 0; i < 16; i++) printf(" %04x", p[i]); }
@@ -269,7 +286,7 @@ static void print_inputs(void) {
 
 // Runs word `w` under FPCR `fpcr` with the registers in `c`, prints one trace line (T, TF when fpcr != 0, U, or S).
 static void run_case(uint32_t w, uint64_t fpcr) {
-    size_t off = g_pred ? woff_sve : woff;
+    size_t off = g_br ? woff_br : g_pred ? woff_sve : woff;
     JIT_WRITE(1);
     memcpy(page + off, &w, 4);
     JIT_WRITE(0);
@@ -285,7 +302,8 @@ static void run_case(uint32_t w, uint64_t fpcr) {
         return;
     }
     in_case = 1;
-    (g_pred ? fn_sve : fn)(&c);
+    c.taken = 0;
+    (g_br ? fn_br : g_pred ? fn_sve : fn)(&c);
     in_case = 0;
     nt++;
     if (fpcr) printf("TF %llx %08x", (unsigned long long)fpcr, w);
@@ -296,6 +314,7 @@ static void run_case(uint32_t w, uint64_t fpcr) {
     for (int i = 0; i < 32; i++) printf(" %016llx%016llx", (unsigned long long)c.ov[2 * i + 1], (unsigned long long)c.ov[2 * i]);
     if (g_mem) { printf(" M "); print_hex(data_page, WIN); }
     if (g_pred) print_preds(c.pout);
+    if (g_br) printf(" B %d", (int)(c.taken & 1));
     printf("\n");
 }
 
@@ -418,6 +437,21 @@ static uint32_t gen_atomic_word(void) {
     case 0: case 1: case 2: case 3: case 4: case 5: return fixed(w, 0x3B200C00, 0x38200000);   // LD<op>, ST<op>, SWP, LDAPR
     case 6: case 7: case 8: return fixed(w, 0x3FA07C00, 0x08A07C00);                           // CAS, CASA, CASL, CASAL (B, H, W, X)
     default: return fixed(w, 0xBFA07C00, 0x08207C00);                                          // CASP, CASPA, CASPL, CASPAL
+    }
+}
+
+// --family branch: the conditional branches with a register or flag condition (B.cond, BC.cond, CBZ, CBNZ, TBZ, TBNZ) and
+// plain B, every one with the offset fixed at +4 instructions, which is where the "_br" template's landing pad sits. The
+// host reports whether the branch was taken (`B 1`) or fell through (`B 0`) and the replay checks the emulator's pc the
+// same way. BL, BR, BLR, RET, the pointer-authentication branches and ADR/ADRP are not generated: they write or read a
+// host JIT address, which the emulator's address space does not share.
+static uint32_t gen_branch_word(void) {
+    uint32_t w = (uint32_t)rnd();
+    switch (rnd() % 8) {
+    case 0: case 1: case 2: return 0x54000080u | (w & 0x1F);                                   // B.cond (bit 4 = BC.cond), cond = w[3:0]
+    case 3: case 4: return 0x34000080u | (w & 0x8100001Fu);                                    // CBZ / CBNZ, W or X
+    case 5: case 6: return 0x36000080u | (w & 0x81F8001Fu);                                    // TBZ / TBNZ, any bit number
+    default: return 0x14000004u;                                                               // B +16
     }
 }
 
@@ -836,10 +870,10 @@ int main(int argc, char **argv) {
         // words with random predicate registers, or integer scalar words (see README.md)
         else if (!strcmp(argv[i], "--family")) family = argv[++i];
         else if (!strcmp(argv[i], "--corpus") && !strcmp(argv[i + 1], "edge")) { edge = 1; i++; }
-        else { fprintf(stderr, "usage: fuzz_host [--seed N] [--count N] [--fpcr-mix] [--family default|mem|sve|int|atomic] [--word-mask M --word-value V] [--case NAME (see conformance/arm64-v0.2.0/README.md)] | --corpus edge [--list-words] | --vectors OP [--rmode R] [--exact] [--fz] < testfloat_gen output\n"); return 2; }
+        else { fprintf(stderr, "usage: fuzz_host [--seed N] [--count N] [--fpcr-mix] [--family default|mem|sve|int|atomic|branch] [--word-mask M --word-value V] [--case NAME (see conformance/arm64-v0.2.0/README.md)] | --corpus edge [--list-words] | --vectors OP [--rmode R] [--exact] [--fz] < testfloat_gen output\n"); return 2; }
     }
-    if (strcmp(family, "default") && strcmp(family, "mem") && strcmp(family, "sve") && strcmp(family, "int") && strcmp(family, "atomic")) {
-        fprintf(stderr, "unknown --family %s (default, mem, sve, int or atomic)\n", family);
+    if (strcmp(family, "default") && strcmp(family, "mem") && strcmp(family, "sve") && strcmp(family, "int") && strcmp(family, "atomic") && strcmp(family, "branch")) {
+        fprintf(stderr, "unknown --family %s (default, mem, sve, int, atomic or branch)\n", family);
         return 2;
     }
     if (list_words) {
@@ -861,9 +895,15 @@ int main(int argc, char **argv) {
     memcpy(page, (void *)tmpl_start, tlen);
     size_t tlen_sve = (uintptr_t)tmpl_sve_end - (uintptr_t)tmpl_sve_start;
     memcpy(page + SVE_OFF, (void *)tmpl_sve_start, tlen_sve);
+    size_t tlen_br = (uintptr_t)tmpl_br_end - (uintptr_t)tmpl_br_start;
+    if (tlen >= BR_OFF || BR_OFF + tlen_br >= SVE_OFF) { fprintf(stderr, "template copies overlap in the JIT page\n"); return 1; }
+    memcpy(page + BR_OFF, (void *)tmpl_br_start, tlen_br);
     JIT_WRITE(0);
     ICACHE(page, tlen);
     ICACHE(page + SVE_OFF, tlen_sve);
+    ICACHE(page + BR_OFF, tlen_br);
+    fn_br = (void (*)(ctx_t *))(page + BR_OFF);
+    woff_br = BR_OFF + ((uintptr_t)tmpl_br_word - (uintptr_t)tmpl_br_start);
     fn = (void (*)(ctx_t *))page;
     fn_sve = (void (*)(ctx_t *))(page + SVE_OFF);
     woff_sve = SVE_OFF + ((uintptr_t)tmpl_sve_word - (uintptr_t)tmpl_sve_start);
@@ -913,8 +953,9 @@ int main(int argc, char **argv) {
     for (uint64_t n = 0; n < count; n++) {
         uint32_t w;
         g_mem = g_pred = 0;
+        g_br = !strcmp(family, "branch");
         {
-            w = !strcmp(family, "mem") ? gen_mem_word() : !strcmp(family, "sve") ? gen_sve_word() : !strcmp(family, "int") ? gen_int_word() : !strcmp(family, "atomic") ? gen_atomic_word() : gen_word();
+            w = !strcmp(family, "mem") ? gen_mem_word() : !strcmp(family, "sve") ? gen_sve_word() : !strcmp(family, "int") ? gen_int_word() : !strcmp(family, "atomic") ? gen_atomic_word() : !strcmp(family, "branch") ? gen_branch_word() : gen_word();
             if (wmask) w = (w & ~wmask) | wval;
             for (int i = 0; i < 31; i++) c.x[i] = rand_x();
             c.x[18] = 0; // macOS reserves x18 (the kernel clears it on a context switch); replay does not compare it

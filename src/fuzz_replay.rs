@@ -48,6 +48,8 @@ pub struct Case {
     pub mem: Option<MemBlock>,
     /// SVE predicate registers before and after the word (None when the host did not set them).
     pub pred: Option<PredBlock>,
+    /// Branch words (`--family branch`): whether the host took the branch (`B 1`) or fell through (`B 0`).
+    pub taken: Option<bool>,
     pub fpcr: u32,
     pub word: u32,
     pub nzcv_in: u32,
@@ -198,6 +200,7 @@ fn parse_inputs(t: &mut Tok, fpcr: u32, word: u32) -> Result<(Case, Sections), S
     let case = Case {
         mem: None,
         pred: None,
+        taken: None,
         fpcr,
         word,
         nzcv_in,
@@ -318,6 +321,14 @@ pub fn parse_line(line: &str) -> Result<Line, String> {
                 *v = hex(&mut t)?;
             }
             let sec_out = sections(&mut t, false)?;
+            if t.peek() == Some("B") {
+                t.next();
+                case.taken = Some(match t.next() {
+                    Some("0") => false,
+                    Some("1") => true,
+                    _ => return Err("B section needs 0 or 1".into()),
+                });
+            }
             if t.next().is_some() {
                 return Err("extra fields after T case".into());
             }
@@ -703,6 +714,17 @@ fn replay_details(c: &Case, engine: Engine) -> (Outcome, u64, Option<Box<State>>
             st.data[at],
             st.data.iter().zip(&m.after).filter(|(a, b)| a != b).count()
         ));
+    }
+    // The word sits at WORD_PC with `svc` fillers around it: a branch that falls through runs the svc at WORD_PC+4
+    // (pc ends at WORD_PC+8); one that jumps the fixed 4 instructions the host harness uses ends at WORD_PC+20.
+    if let Some(host_taken) = c.taken {
+        let emu_taken = st.pc != WORD_PC + 8;
+        if emu_taken != host_taken {
+            let said = |t: bool| if t { "taken" } else { "not taken" };
+            diffs.push(format!("branch: host {} emu {}", said(host_taken), said(emu_taken)));
+        } else if emu_taken && st.pc != WORD_PC + 20 {
+            diffs.push(format!("branch target: host +16 emu pc {:#x}", st.pc));
+        }
     }
     if let Some(p) = &c.pred {
         for i in 0..16 {
@@ -2091,6 +2113,44 @@ mod tests {
             Outcome::Ran(d, _) => assert_eq!(d, vec!["p0: host 0x0c01 emu 0x0c00".to_string()]),
             o => panic!("{o:?}"),
         }
+    }
+
+    /// A branch-family T line: all registers zero except x0, flags `nzcv`, the host's branch verdict as a `B` field.
+    fn bline(word: u32, x0: u64, nzcv: u32, host: &str) -> String {
+        let regs = |x0: u64| {
+            let mut r = vec!["0".to_string(); 31];
+            r[0] = format!("{x0:x}");
+            r.join(" ")
+        };
+        let vs = vec!["0".repeat(32); 32].join(" ");
+        format!("T {word:08x} {nzcv:x} {} {vs} => {nzcv:x} 0 {} {vs} B {host}", regs(x0), regs(x0))
+    }
+
+    #[test]
+    fn branch_taken_or_not_is_compared_with_the_host() {
+        // CBZ x0,+16 / CBNZ x0,+16 / B.EQ +16 / TBZ x0,#0,+16 / B +16: all jump 4 instructions when taken.
+        let (cbz, cbnz, beq, tbz, b) = (0xB400_0080u32, 0xB500_0080u32, 0x5400_0080u32, 0x3600_0080u32, 0x1400_0004u32);
+        for (word, x0, nzcv, taken) in [
+            (cbz, 0, 0, "1"),
+            (cbz, 5, 0, "0"),
+            (cbnz, 0, 0, "0"),
+            (cbnz, 5, 0, "1"),
+            (beq, 0, 0x4, "1"),
+            (beq, 0, 0x0, "0"),
+            (tbz, 1, 0, "0"),
+            (tbz, 2, 0, "1"),
+            (b, 0, 0, "1"),
+        ] {
+            assert_agrees(&bline(word, x0, nzcv, taken));
+        }
+        for engine in [Engine::Interp, Engine::Tier3] {
+            // the host says "not taken" for a CBZ on zero: that is a disagreement and must be reported
+            match replay_on(&case(&bline(cbz, 0, 0, "0")), engine).0 {
+                Outcome::Ran(d, _) => assert_eq!(d, vec!["branch: host not taken emu taken".to_string()], "{engine:?}"),
+                o => panic!("{o:?}"),
+            }
+        }
+        assert!(parse_line(&bline(cbz, 0, 0, "2")).is_err());
     }
 
     #[test]
