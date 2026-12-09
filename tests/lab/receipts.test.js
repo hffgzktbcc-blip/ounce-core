@@ -43,13 +43,20 @@ for (const s of ["247 of 324", "218 of 382", "102", "61", "9 of 10", "WASP-12", 
 assert(links(p2).includes(CORE + "pull/988") && links(p2).includes(ART + "tree/main/papers/2202.03401/2026-12-09"), "2202.03401 links");
 assert.notStrictEqual(page.receiptCheckView(p2.science).tone, "ok", "a partial match is not green");
 
-// Native-only paper receipts never show a green Machine Check: "Could not check", with a neutral Recorded badge.
-for (const r of [p1, p2]) {
-  const v = page.receiptCheckView(r.machine);
+// Paper Check #1 ran natively only: never a green Machine Check, "Could not check", with a neutral Recorded badge.
+{
+  const v = page.receiptCheckView(p1.machine);
   assert.strictEqual(v.tone, "none");
   assert.strictEqual(v.label, "Could not check");
   assert.strictEqual(v.badge, "Recorded");
-  assert(/Python stdlib/.test(text(r.machine)) && /not executed on ounce-core/i.test(text(r.machine)), "says what ran and where");
+  assert(/Python stdlib/.test(text(p1.machine)) && /not executed on ounce-core/i.test(text(p1.machine)), "says what ran and where");
+}
+// Paper Check #2 ran inside ounce-core on Tier-4 only (2 of 3 engines did not finish): "Partly matched", never green.
+{
+  const v = page.receiptCheckView(p2.machine);
+  assert.strictEqual(v.tone, "warn");
+  assert.strictEqual(v.label, "Partly matched");
+  assert(/Tier-4/.test(text(p2.machine)) && /did not finish/.test(text(p2.machine)) && /97,203,503,380/.test(text(p2.machine)), "says which engine and how big");
 }
 
 // Any check with 0 checked rows is "Could not check", whatever its status says.
