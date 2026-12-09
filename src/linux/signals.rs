@@ -1,7 +1,7 @@
 //! Linux AArch64 signal delivery: synchronous SIGSEGV, SIGBUS, SIGILL and SIGTRAP, and signals raised with
 //! `tkill`/`tgkill`, `kill` or `rt_sigqueueinfo`. Frames follow the Linux UAPI rt_sigframe/ucontext layout; guest handlers may return or
 //! siglongjmp away.
-use super::syscalls::{E2BIG, EAGAIN, EFAULT, EINVAL, EPERM, ESRCH, Outcome, PID, Process, UID};
+use super::syscalls::{E2BIG, EAGAIN, EFAULT, EINVAL, ENOMEM, EPERM, ESRCH, Outcome, PID, Process, UID};
 use crate::cpu::{Cpu, CpuError, Instruction};
 use crate::mmu::{Memory, MemoryError, Permission};
 
@@ -16,6 +16,12 @@ pub(super) enum SyncFault {
 }
 
 const FRAME_SIZE: u64 = 4688;
+/// `sigaltstack` modes and flags (`ss_flags`).
+const SS_ONSTACK: u64 = 1;
+const SS_DISABLE: u64 = 2;
+const SS_AUTODISARM: u64 = 1 << 31;
+/// Smallest alternate stack, `MINSIGSTKSZ` of arm64 Linux (checked on the Apple M3: 5119 is `ENOMEM`, 5120 works).
+const MINSIGSTKSZ: u64 = 5120;
 /// `si_code` of a signal sent with `tkill`/`tgkill`.
 const SI_TKILL: i32 = -6;
 /// `si_code` of a signal sent with `kill`.
@@ -30,18 +36,54 @@ const MC: u64 = 128 + 176;
 const FP: u64 = MC + 288;
 
 impl Process {
-    pub(super) fn sys_sigaltstack(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
-        if a[1] != 0 {
-            for i in 0..3 {
-                if mmu
-                    .write_u64(a[1].wrapping_add(i * 8), self.alt_stack[i as usize])
-                    .is_err()
-                {
-                    return -EFAULT;
-                }
-            }
+    /// Linux's `on_sig_stack`: `sp` is inside the alternate stack, `base < sp <= base + size`. A stack armed with
+    /// `SS_AUTODISARM` is never "on", as the kernel counts delivery onto it as disarming it.
+    fn on_alt_stack(&self, sp: u64) -> bool {
+        let [base, flags, size] = self.alt_stack;
+        flags & SS_AUTODISARM == 0 && sp > base && sp - base <= size
+    }
+
+    /// The `ss_flags` that `sigaltstack` reports for the stack at `sp`: `SS_DISABLE` with no stack, `SS_ONSTACK` while on
+    /// it, and the stored `SS_AUTODISARM` bit.
+    fn alt_stack_report_flags(&self, sp: u64) -> u64 {
+        let [_, flags, size] = self.alt_stack;
+        let state = if size == 0 {
+            SS_DISABLE
+        } else if self.on_alt_stack(sp) {
+            SS_ONSTACK
+        } else {
+            0
+        };
+        state | flags & SS_AUTODISARM
+    }
+
+    /// The change half of Linux's `do_sigaltstack`, with the stack pointer `sp` in force. The stored flags are the
+    /// caller's `ss_flags` as given; a disabled stack has no pointer and no size.
+    fn change_alt_stack(&mut self, ss: [u64; 3], sp: u64) -> i64 {
+        if self.on_alt_stack(sp) {
+            return -EPERM;
         }
-        if a[0] != 0 {
+        let mode = ss[1] & !SS_AUTODISARM;
+        if !matches!(mode, 0 | SS_ONSTACK | SS_DISABLE) {
+            return -EINVAL;
+        }
+        if self.alt_stack == ss {
+            return 0;
+        }
+        self.alt_stack = if mode == SS_DISABLE {
+            [0, ss[1], 0]
+        } else if ss[2] < MINSIGSTKSZ {
+            return -ENOMEM;
+        } else {
+            ss
+        };
+        0
+    }
+
+    /// `sigaltstack(ss, old_ss)`, in the kernel's order: read `ss` (`EFAULT`), change the stack, and only then write
+    /// `old_ss`, so a failing change leaves it untouched and a bad `old_ss` fails after the change took effect.
+    pub(super) fn sys_sigaltstack(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
+        let new = if a[0] != 0 {
             let (Ok(sp), Ok(flags), Ok(size)) = (
                 mmu.read_u64(a[0]),
                 mmu.read_u32(a[0].wrapping_add(8)),
@@ -49,13 +91,27 @@ impl Process {
             ) else {
                 return -EFAULT;
             };
-            if flags != 0 && flags != 2 {
-                return -EINVAL;
+            Some([sp, u64::from(flags), size])
+        } else {
+            None
+        };
+        let old = [
+            self.alt_stack[0],
+            self.alt_stack_report_flags(self.cur_sp),
+            self.alt_stack[2],
+        ];
+        if let Some(ss) = new {
+            let r = self.change_alt_stack(ss, self.cur_sp);
+            if r != 0 {
+                return r;
             }
-            if flags == 0 && size < 2048 {
-                return -12;
+        }
+        if a[1] != 0 {
+            for (i, word) in old.into_iter().enumerate() {
+                if mmu.write_u64(a[1].wrapping_add(i as u64 * 8), word).is_err() {
+                    return -EFAULT;
+                }
             }
-            self.alt_stack = [sp, flags as u64, size];
         }
         0
     }
@@ -354,8 +410,8 @@ impl Process {
         let bit = 1u64 << (sig - 1);
         let flags = u64::from_le_bytes(action[8..16].try_into().unwrap());
         let alt = self.alt_stack;
-        let on_alt = alt[1] != 2 && cpu.regs.sp >= alt[0] && cpu.regs.sp < alt[0].saturating_add(alt[2]);
-        let top = if flags & 0x08000000 != 0 && alt[1] != 2 && !on_alt {
+        // `sigsp`: SA_ONSTACK moves to the top of an enabled alternate stack unless `sp` is already on it
+        let top = if flags & 0x08000000 != 0 && alt[2] != 0 && !self.on_alt_stack(cpu.regs.sp) {
             alt[0].saturating_add(alt[2])
         } else {
             cpu.regs.sp
@@ -374,7 +430,7 @@ impl Process {
         data[8..12].copy_from_slice(&code.to_le_bytes());
         put(&mut data, 16, info);
         put(&mut data, 128 + 16, alt[0]);
-        put(&mut data, 128 + 24, if on_alt { 1 } else { alt[1] });
+        put(&mut data, 128 + 24, alt[1]); // `__save_altstack` stores the flags as stored, not SS_ONSTACK
         put(&mut data, 128 + 32, alt[2]);
         put(&mut data, 128 + 40, self.signal_mask);
         put(&mut data, MC, fault_address);
@@ -411,6 +467,10 @@ impl Process {
         }
         if flags & 0x80000000 != 0 {
             self.sigactions[sig as usize] = [0; 32];
+        }
+        if alt[1] & SS_AUTODISARM != 0 {
+            // the frame holds the armed stack; sigreturn re-arms it
+            self.alt_stack = [0, SS_DISABLE, 0];
         }
         cpu.regs.pstate.btype = 0;
         cpu.regs.sp = frame;
@@ -450,6 +510,13 @@ impl Process {
             regs.v[i] = u128::from_le_bytes(v);
         }
         self.signal_mask = mmu.read_u64(frame + 128 + 40)? & !(1 << 8 | 1 << 18);
+        // `restore_altstack`: the saved stack goes back through `do_sigaltstack`, whose errors it squashes
+        let saved = [
+            mmu.read_u64(frame + 128 + 16)?,
+            u64::from(mmu.read_u32(frame + 128 + 24)?),
+            mmu.read_u64(frame + 128 + 32)?,
+        ];
+        self.change_alt_stack(saved, regs.sp);
         cpu.regs = regs;
         Ok(())
     }

@@ -4,8 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Fixed: `sigaltstack` follows Linux and matches the Apple M3 on the interpreter, Tier-3 and Tier-4. `SS_ONSTACK` (`1`) enables the stack like `0`; `SS_AUTODISARM` is accepted, disarms the stack while its handler runs and is re-armed by `rt_sigreturn`; `old_ss` reports `SS_ONSTACK` while the program is on the stack and `SS_DISABLE` when there is none; changing the stack while on it is `EPERM`; a stack under 5120 bytes (arm64 `MINSIGSTKSZ`) is `ENOMEM` unless disabled; a failing call leaves `old_ss` untouched. `SS_ONSTACK` and `SS_AUTODISARM` were `EINVAL`, the handler never saw `SS_ONSTACK`, and any size of 2048 or more was accepted. The signal frame's `uc_stack.ss_flags` now holds the stored flags, as on Linux. One alternate stack per process remains (see `docs/LIMITS.md`).
 - Docs: linked the [ounce-artifacts site map](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/SITEMAP.md) from `README.md`.
-
 - Fixed: `openat` (and `open`) with a path pointer the program cannot read (NULL, unmapped, `PROT_NONE` or `PROT_EXEC`-only) returns `EFAULT`, as on the Apple M3; it returned `ENOENT` before. A readable pointer to a missing file is still `ENOENT`.
 - Fixed: unallocated words in the Advanced SIMD extract class (for example `0x6E8A2863`) now raise `SIGILL`, as on the Apple M3; they stopped the run as unimplemented before.
 - Fixed: a `PROT_EXEC`-only page (from `mmap`, `mprotect` or an ELF segment with `PF_X` alone) is execute-only: it runs, a data load raises `SIGSEGV` (`SEGV_ACCERR`) and a system call that has to read it returns `EFAULT`, as on the Apple M3; the load succeeded before.

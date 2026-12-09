@@ -296,6 +296,7 @@ pub(super) fn handle_svc(
             };
         }
     }
+    proc.cur_sp = cpu.regs.sp;
     let outcome = match guarded(|| proc.dispatch(nr, args, mmu, out)) {
         Ok(o) => o,
         Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
