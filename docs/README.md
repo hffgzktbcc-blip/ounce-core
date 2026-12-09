@@ -1,14 +1,30 @@
-# Find the right Ounce-Core document
+# Docs index
 
-**Live** files describe how the project works today. **History** files record what was true on a past date; they are not tasks and not rules. Daily-changing work lives only in [STATUS.md](../STATUS.md).
+Ounce-Core runs 64-bit ARM Linux programs and lets you check the answer. This page sorts every document in `docs/` by what you want to do. New here? Read the [project README](../README.md) first; it stands alone.
+
+## I want to...
+
+| I want to... | Read |
+|---|---|
+| Try it in a minute | [README quick start](../README.md#quick-start), then [Quick Start](QUICKSTART.md) for checksums, `--report-json` and `cargo test` |
+| See the science results | [Science you can check](../README.md#science-you-can-check); the receipts are in [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts) ([site map](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/SITEMAP.md)) |
+| Understand how results are verified | [verify/README.md](verify/README.md), the [paper checks](verify/papers/README.md), the [hardware fuzzer](verify/insn-fuzzer/README.md), and [what each headline number is compared with](DETAILS.md#where-each-headline-number-comes-from) |
+| Know what does not work | [LIMITS.md](LIMITS.md) |
+| Rerun a published result | [REPRODUCE.md](REPRODUCE.md) |
+| See one real bug story | [Lua `sin(1)`: our own bug, caught by testing](community/LUA_FP_BUG_WALKTHROUGH.md) |
+| Use it in CI | [ACTION.md](ACTION.md) |
+| Contribute | [CONTRIBUTING.md](../CONTRIBUTING.md), [fork it and try it](FORK_IT.md), [START_HERE](community/START_HERE.md) |
+| Read the long "what runs today" list | [WHAT_WORKS_TODAY.md](WHAT_WORKS_TODAY.md) |
+
+Everything below is the fuller map. **Live** files describe how the project works today. **History** files record what was true on a past date; they are not tasks and not rules. [STATUS.md](../STATUS.md) is the **internal work list** for maintainers and agents (daily-changing work lives only there); it is not a guide for visitors.
 
 Before starting any work run `scripts/done.sh <issue number or keyword>` (searches merged history, changelog and release notes) so shipped work is not redone. For every user-visible change, follow the [public documentation contract](PUBLIC_DOCS_CONTRACT.md): update the affected public docs in the same PR; the [docs impact check](../scripts/check_public_docs.py) will ask for an explanation if none change.
 
-## Start here
+## For maintainers and agents
 
 | Need | File |
 |---|---|
-| What is in flight, and decisions waiting on the owner | [../STATUS.md](../STATUS.md) |
+| What is in flight, and decisions waiting on the owner (internal work list) | [../STATUS.md](../STATUS.md) |
 | Working rules for agents | [../AGENTS.md](../AGENTS.md). Setup and traps: [AGENT_SETUP.md](AGENT_SETUP.md); shared dev container: [DEVCONTAINER.md](DEVCONTAINER.md) |
 | Run a program | [Quick Start](QUICKSTART.md), then [Add a Program](ADD_A_PROGRAM.md) for your own test |
 | What results do and do not prove | [LIMITS.md](LIMITS.md). Legal and clean-room scope: [CAPABILITY_SCOPE.md](CAPABILITY_SCOPE.md) |

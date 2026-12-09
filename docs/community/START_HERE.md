@@ -29,7 +29,7 @@ You can explore the project and propose a documentation fix without installing a
 
 The five steps above are browser-only. If you want to build and run the
 emulator yourself, [fork the repository](https://github.com/hffgzktbcc-blip/ounce-core/fork)
-and follow the two-minute path in the [README](../../README.md#fork-it-and-try-it):
+and follow the two-minute path in the [fork guide](../FORK_IT.md):
 clone your fork, `cargo build --release --locked`, run `tests/linux-elf/bin/hello.elf`,
-and `cargo test --release --locked`. The same README section says how to enable
+and `cargo test --release --locked`. The same guide says how to enable
 Actions on the fork and dispatch **Differential verification** or **CI**.

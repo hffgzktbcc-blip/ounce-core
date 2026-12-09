@@ -142,7 +142,7 @@ Any other code, ported or new, that genuinely needs `unsafe` goes into an isolat
 
 ## Commands and setup
 
-Install, build and first-run steps are in the [README](../README.md#fork-it-and-try-it). This is the full reference.
+Install, build and first-run steps are in the [quick start](../README.md#quick-start) and the [fork guide](FORK_IT.md). This is the full reference.
 
 ### Prerequisites
 
