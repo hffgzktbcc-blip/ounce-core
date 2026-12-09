@@ -10,7 +10,7 @@ writes (the host data window) and the SVE predicate registers P0-P15 (see "Memor
   position-independent template that loads all registers, runs the word, and stores all registers back. FPCR is the
   host default (0) and FPSR is cleared before each case. Words that raise SIGILL are reported as `U` lines.
 - By default, words are drawn from the Advanced SIMD and scalar FP data-processing space (bits 27:25 = 111), so there are no
-  loads/stores, branches or system instructions (`--family mem`, `--family int`, `--family atomic` and `--family sve` below add loads/stores, integer scalar words, atomics and SVE). Each case picks one of 16 families (scalar FP, three-same, two-reg misc, across
+  loads/stores, branches or system instructions (`--family mem`, `--family int`, `--family atomic`, `--family branch` and `--family sve` below add loads/stores, integer scalar words, atomics, conditional branches and SVE). Each case picks one of 16 families (scalar FP, three-same, two-reg misc, across
   lanes, three-different, by-element, shift-immediate, scalar variants, permute/extract/copy, modified immediate) and fixes that
   family's top-level bits; the rest are random. Register values are biased: FP special values (NaN/sNaN/inf/denormal/max/
   min) as f16, f32 or f64 lanes, small and edge integers per lane width, random bits, and aliased registers.
@@ -21,7 +21,7 @@ writes (the host data window) and the SVE predicate registers P0-P15 (see "Memor
   case); the same seed and word count reproduce the same trace on the same host.
 
 ## Memory, integer and SVE predicate families
-`fuzz_host --family mem|int|atomic|sve` (workflow input `family`) adds families on top of the 16 above (`int` and `atomic` are described after `mem`). The default family list and its
+`fuzz_host --family mem|int|atomic|branch|sve` (workflow input `family`) adds families on top of the 16 above (`int`, `atomic` and `branch` are described after `mem`). The default family list and its
 seeded word sequence are unchanged, and older traces still replay unchanged.
 
 **`mem`: loads and stores, memory contents compared.** Two families: 16 = single-register and pair loads/stores, 17 = AdvSIMD
@@ -80,6 +80,10 @@ that was the whole difference (45,752 and 45,837 other cases matched exactly, me
 too, and the same two traces give 0 differences on the interpreter, Tier-3 and Tier-4.
 
 Closed: seed 20261209 had one word the emulator could not finish, `0xb8bfc296` (`LDAPR w22, [x20]`): the chip ran it, the emulator faulted. The cause was `LDAPR` (and `LDAPUR`, `STLUR`, `LDAR`, `STLR`) faulting on any misaligned address, while the chip only faults when the access crosses a 16-byte block (about 2% of random `LDAPR` words are misaligned inside a block: 378 and 384 of 20,000 on two seeds). Fixed with the same rule as the atomics; the full seed now has 0 other errors and 0 differences on all three engines (45,753 words compared), and see `docs/verify/sigill-sigbus/` for the 15-form probe.
+
+**`branch`: conditional branches, taken or not taken compared.** Words are `B.cond` (all 16 conditions, random flags), `CBZ`/`CBNZ` (W and X, any register, with 0 over-represented in the inputs), `TBZ`/`TBNZ` (any bit number) and plain `B`, each with the offset fixed at +4 instructions. The host runs them from a third copy of its template (`_br`) that has a landing pad 4 instructions after the word: it records `B 1` if the branch jumped to the pad and `B 0` if it fell through, and every input register comes back unchanged. The replay puts the word between `svc` fillers and checks that the emulator's program counter ends at the same place; registers and flags are compared as usual. `BC.cond` (FEAT_HBC) is generated too: a chip without it gives `SIGILL`, and the emulator must refuse it as well. Not generated: `BL`, `BR`, `BLR`, `RET`, the pointer-authentication branches and `ADR`/`ADRP`, because they write or read an address, and the host's address (a JIT page) is not the emulator's. The branch offset is always the same +4, so this checks the decision (taken or not, which condition) and not the offset arithmetic.
+
+First runs (seed 20261209, 100,000 words): on the Apple M3 the interpreter, Tier-3 and Tier-4 each matched the chip on 81,288 executed words (48,246 taken, 33,042 not taken) with 0 differences; the other 18,712 words are `BC.cond`, which the chip rejects with `SIGILL` and the emulator refuses too. On a Neoverse-N2 (GitHub's `ubuntu-24.04-arm` runner, [run 48364406009](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/48364406009)) the same seed gave 81,288 matches and 0 differences on Tier-3 and Tier-4. Seed 7 on the M3 and Tier-4: 81,170 of 81,170. To show the check can fail, flipping the host's taken/not-taken answer on every 100th line of the M3 trace gave 819 reported mismatches (`branch: host taken emu not taken`). Unit test: `cargo test --lib branch_taken`. No difference was found, so no emulator change came out of this family.
 
 **`sve`: SVE words with predicates compared.** Words come from the non-memory SVE groups (top byte 04, 05, 25, 44, 45, 64, 65). The
 host sets random predicates P0-P15 (`ldr p, [x, #n, mul vl]` as raw `.inst` words, so macOS builds the file unchanged), stores them
@@ -318,7 +322,7 @@ FZ pass, 6 Dec 2026, commit `343b6fd`, `testfloat_fz=true` (every case repeated 
 the host fails the run.
 
 ## Not covered (explicit)
-- Branches, system instructions, SME and crypto are not in the default word space; integer scalar data-processing is only in `--family int`. Loads/stores are covered only by `--family mem` (see above): atomics, exclusives, prefetch, literal loads, PAC and MTE loads/stores, memory copy/set and unprivileged-alias behaviour beyond the address calculation are not covered. Memory is compared only inside a 256-byte window of ordinary anonymous memory with the traced addresses; there is no check of alignment faults, device memory, memory ordering, or access beyond the window.
+- System instructions, SME and crypto are not in the default word space; integer scalar data-processing is only in `--family int`; only conditional branches and `B` are covered (`--family branch`), not `BL`, register branches or link-register values. Loads/stores are covered only by `--family mem` (see above): atomics, exclusives, prefetch, literal loads, PAC and MTE loads/stores, memory copy/set and unprivileged-alias behaviour beyond the address calculation are not covered. Memory is compared only inside a 256-byte window of ordinary anonymous memory with the traced addresses; there is no check of alignment faults, device memory, memory ordering, or access beyond the window.
 - SVE is not in the default word space. `--family sve`, or an SVE class chosen with `word_mask` and `word_value` on a Linux host with a 128-bit vector length, compares X0-X30, V0-V31 (the whole Z register at VL = 128), P0-P15, NZCV and FPSR.QC. Not covered: FFR and every first-fault/non-fault word, SVE loads/stores, a vector length other than 128 bits, and SP-naming forms. On Apple Silicon (no SVE) SVE words are skipped, not compared. Runs made before this change left the predicates at zero.
 - Encoding classes the interpreter reports as unimplemented (BF16 and I8MM are implemented, so they are no longer on this list; top classes by count:
   0x4f00fc00, 0x0f00fc00, 0x6e20f800 in the recorded run; see the current summary the tool prints). FEAT_FP16, FCMA and
