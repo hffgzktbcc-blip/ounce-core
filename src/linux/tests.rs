@@ -2912,11 +2912,11 @@ fn statfs_reports_scratch_limits_and_a_read_only_root() {
         &[
             0x0102_1994,
             4096,
-            16384,
-            16384,
-            16384,
-            64,
-            64,
+            65536,
+            65536,
+            65536,
+            256,
+            256,
             0,
             255,
             4096,
@@ -2928,12 +2928,12 @@ fn statfs_reports_scratch_limits_and_a_read_only_root() {
         ]
     );
     assert_eq!(mem.read_u64(0x11078).unwrap(), u64::MAX);
-    // a 5000-byte scratch file takes two blocks and one of the 64 files
+    // a 5000-byte scratch file takes two blocks and one of the 256 files
     let p = path(&mut mem, "/tmp/f.bin");
     let fd = call(56, [AT_FDCWD, p, 0o102, 0o644, 0, 0], &mut mem) as u64;
     assert_eq!(call(64, [fd, 0x10800, 5000, 0, 0, 0], &mut mem), 5000);
     assert_eq!(call(SYS_FSTATFS, [fd, 0x11000, 0, 0, 0, 0], &mut mem), 0);
-    assert_eq!(&words(&mem)[2..7], &[16384, 16382, 16382, 64, 63]);
+    assert_eq!(&words(&mem)[2..7], &[65536, 65534, 65534, 256, 255]);
     // --root: unknown type (0), ST_VALID|ST_RDONLY|ST_NOSUID|ST_NODEV, nothing free
     let p = path(&mut mem, "/etc/hostname");
     assert_eq!(call(SYS_STATFS, [p, 0x11000, 0, 0, 0, 0], &mut mem), 0);
@@ -3190,6 +3190,73 @@ fn open_with_o_tmpfile_gives_a_nameless_scratch_file() {
         -ENOENT
     );
     assert_eq!(open(&mut proc, &mut mem, &mut out, "/tmp/nope", O_RDWR), -ENOENT);
+}
+
+/// The scratch area allows 256 files, 64 MiB per file and 256 MiB in total (it was 64 files, 16 MiB and 64 MiB), and
+/// refuses the next one past each edge with the Linux error: `ENOSPC` for the 257th file and for the total, `EFBIG` for
+/// one file over 64 MiB. `ftruncate` is used to grow files so the test is quick (the same limits apply to `write`).
+#[test]
+fn scratch_area_limits_are_256_files_64_mib_per_file_and_256_mib_total() {
+    use super::syscalls::{EFBIG, ENOSPC, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const MIB: u64 = 1024 * 1024;
+    fn call(proc: &mut Process, mem: &mut Memory, out: &mut Capture, nr: u64, a: [u64; 6]) -> i64 {
+        match proc.dispatch(nr, a, mem, out) {
+            Outcome::Return(v) => v,
+            other => panic!("syscall {nr}: {other:?}"),
+        }
+    }
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let create = |proc: &mut Process, mem: &mut Memory, out: &mut Capture, name: &str| -> i64 {
+        mem.write_bytes(0x10000, name.as_bytes()).unwrap();
+        mem.write_bytes(0x10000 + name.len() as u64, &[0]).unwrap();
+        // openat(AT_FDCWD, name, O_RDWR | O_CREAT, 0o600)
+        call(proc, mem, out, 56, [AT_FDCWD, 0x10000, 0o102, 0o600, 0, 0])
+    };
+    // one file up to exactly 64 MiB works; one byte more is EFBIG (it was 16 MiB)
+    let big = create(&mut proc, &mut mem, &mut out, "/tmp/big0");
+    assert!(big >= 3, "creating /tmp/big0 returned {big}");
+    assert_eq!(
+        call(&mut proc, &mut mem, &mut out, 46, [big as u64, 64 * MIB, 0, 0, 0, 0]),
+        0
+    );
+    assert_eq!(
+        call(
+            &mut proc,
+            &mut mem,
+            &mut out,
+            46,
+            [big as u64, 64 * MIB + 1, 0, 0, 0, 0]
+        ),
+        -EFBIG
+    );
+    // three more full files bring the total to exactly 256 MiB; any growth after that is ENOSPC
+    for i in 1..4 {
+        let fd = create(&mut proc, &mut mem, &mut out, &format!("/tmp/big{i}"));
+        assert!(fd >= 3, "creating /tmp/big{i} returned {fd}");
+        assert_eq!(
+            call(&mut proc, &mut mem, &mut out, 46, [fd as u64, 64 * MIB, 0, 0, 0, 0]),
+            0
+        );
+        assert_eq!(call(&mut proc, &mut mem, &mut out, 57, [fd as u64, 0, 0, 0, 0, 0]), 0); // close
+    }
+    let extra = create(&mut proc, &mut mem, &mut out, "/tmp/extra");
+    assert!(extra >= 3);
+    assert_eq!(
+        call(&mut proc, &mut mem, &mut out, 46, [extra as u64, 1, 0, 0, 0, 0]),
+        -ENOSPC
+    );
+    // empty files: with 5 already (4 big + extra), up to 256 are allowed and the 257th is ENOSPC (it was 64)
+    for i in 5..256 {
+        let fd = create(&mut proc, &mut mem, &mut out, &format!("/tmp/f{i}"));
+        assert!(fd >= 3, "creating file number {i} returned {fd}");
+        assert_eq!(call(&mut proc, &mut mem, &mut out, 57, [fd as u64, 0, 0, 0, 0, 0]), 0);
+    }
+    assert_eq!(create(&mut proc, &mut mem, &mut out, "/tmp/one-too-many"), -ENOSPC);
 }
 
 /// The working directory and `dirfd`: relative paths in `openat`, `newfstatat`, `faccessat` and `unlinkat` resolve
