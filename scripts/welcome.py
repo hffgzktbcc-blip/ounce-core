@@ -86,7 +86,7 @@ def format_welcome_comment(is_pr: bool, repo: str) -> str:
         '',
         'Helpful references for contributors:',
         f'- [Contribution guide](https://github.com/{repo}/blob/main/CONTRIBUTING.md)',
-        f'- [Try Ounce-Core this week](https://github.com/{repo}/blob/main/docs/community/TRY_THIS_WEEK.md)',
+        f'- [Try Ounce-Core this week](https://github.com/{repo}/blob/main/docs/REPRODUCE.md)',
     ])
 
     body = '\n'.join(lines).strip()

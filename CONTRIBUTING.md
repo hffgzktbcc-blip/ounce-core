@@ -188,7 +188,7 @@ Contributions prepared with AI assistants (LLMs, coding assistants, or agents) a
 
 ## Community guides
 
-New to the project? Read [Start here](docs/community/START_HERE.md) for a five-step path. The
+New to the project? Read [Start here](docs/REPRODUCE.md) for a five-step path. The
 [glossary](docs/community/GLOSSARY.md) explains the terms, and the
 [external test report template](docs/community/EXTERNAL_TEST_REPORT.md) is for reporting a
 rerun, whether it matched, mismatched or could not run.

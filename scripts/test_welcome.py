@@ -46,7 +46,7 @@ class TestWelcome(unittest.TestCase):
         self.assertIn('Thank you for opening your first issue in Ounce-Core.', comment)
         self.assertIn('scripts/gate.sh --check quick', comment)
         self.assertIn('CONTRIBUTING.md', comment)
-        self.assertIn('TRY_THIS_WEEK.md', comment)
+        self.assertIn('REPRODUCE.md', comment)
         self.assertNotIn('AI assistant', comment)
         # Check no emojis
         self.assertTrue(all(ord(char) < 128 for char in comment))
@@ -57,7 +57,7 @@ class TestWelcome(unittest.TestCase):
         self.assertIn('Thank you for opening your first pull request in Ounce-Core.', comment)
         self.assertIn('scripts/gate.sh --check quick', comment)
         self.assertIn('CONTRIBUTING.md', comment)
-        self.assertIn('TRY_THIS_WEEK.md', comment)
+        self.assertIn('REPRODUCE.md', comment)
         self.assertIn('AI assistant', comment)
         self.assertIn('AI-assisted contributions', comment)
         # Check no emojis

@@ -13,7 +13,7 @@ Ounce-Core runs 64-bit ARM Linux programs and lets you check the answer. This pa
 | Rerun a published result | [REPRODUCE.md](REPRODUCE.md) |
 | See one real bug story | [Lua `sin(1)`: our own bug, caught by testing](community/LUA_FP_BUG_WALKTHROUGH.md) |
 | Use it in CI | [ACTION.md](ACTION.md) |
-| Contribute | [CONTRIBUTING.md](../CONTRIBUTING.md), [fork it and try it](FORK_IT.md), [START_HERE](community/START_HERE.md) |
+| Contribute | [CONTRIBUTING.md](../CONTRIBUTING.md), [fork it and try it](FORK_IT.md), [Contribute and verify](REPRODUCE.md) |
 | Read the long "what runs today" list | [WHAT_WORKS_TODAY.md](WHAT_WORKS_TODAY.md) |
 
 Everything below is the fuller map. **Live** files describe how the project works today. **History** files record what was true on a past date; they are not tasks and not rules. [STATUS.md](../STATUS.md) is the **internal work list** for maintainers and agents (daily-changing work lives only there); it is not a guide for visitors.
@@ -42,7 +42,7 @@ Before starting any work run `scripts/done.sh <issue number or keyword>` (search
 - Apps: [workbench, lab and playground](WORKBENCH_UI.md)
 - Evidence and method: [verify/README.md](verify/README.md). Dated results stay under `verify/`
 - Legal and provenance: [PROVENANCE.md](PROVENANCE.md), [CLEAN_ROOM.md](CLEAN_ROOM.md), [LICENSE_DISPOSITION.md](LICENSE_DISPOSITION.md), [DEPENDENCY_LICENSE_AUDIT.md](DEPENDENCY_LICENSE_AUDIT.md)
-- Community: [START_HERE.md](community/START_HERE.md), [glossary](community/GLOSSARY.md), [verification guide](COMMUNITY_VERIFICATION_GUIDE.md), [report template](community/EXTERNAL_TEST_REPORT.md), [ways to try it](community/TRY_THIS_WEEK.md)
+- Community: [Contribute and verify](REPRODUCE.md), [glossary](community/GLOSSARY.md), [report template](community/EXTERNAL_TEST_REPORT.md), [ways to try it](REPRODUCE.md)
 - Design: [architecture/layers.json](architecture/layers.json), [VISION.md](VISION.md). Shipped notes: [design/m4-native-jit.md](design/m4-native-jit.md), [design/m4-native-linking.md](design/m4-native-linking.md)
 - Code layout: `src/main.rs` (dispatch) → `src/lib.rs` and `src/cli/` → `src/cpu`, `mmu`, `linux`; isolated unsafe-capable crates are in `crates/`. See [AGENT_SETUP.md](AGENT_SETUP.md#known-traps-each-one-has-cost-real-time).
 
