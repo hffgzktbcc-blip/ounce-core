@@ -6433,6 +6433,47 @@ fn kill_targets_the_only_process_with_linux_errnos_and_si_user() {
     );
 }
 
+/// `/proc/self/stat` (FINDINGS: the learner fuzzer saw `stat` and `access` fail with `ENOENT` where the Apple M3
+/// answers 0): it stats and accesses as a read-only proc file, opens read-only, reads one line of the 52 fields
+/// Linux prints (name cut to 15 bytes), and refuses writes.
+#[test]
+fn proc_self_stat_exists_and_reads_one_linux_shaped_line() {
+    let (mut proc, mut mem) = parity_guest();
+    proc.set_exe("/a/very-long-program-name");
+    mem.write_bytes(0x1000, b"/proc/self/stat\0").unwrap();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    const CWD: i64 = -100;
+    assert_eq!(sys!(79, CWD, 0x1000, 0x3000, 0), 0); // newfstatat
+    assert_eq!(mem.read_u32(0x3010).unwrap(), 0o100444);
+    assert_eq!(mem.read_u64(0x3030).unwrap(), 0); // proc files report size 0
+    assert_eq!(sys!(48, CWD, 0x1000, 4, 0), 0); // faccessat R_OK
+    assert_eq!(sys!(56, CWD, 0x1000, 0o40000, 0), -20); // O_DIRECTORY: ENOTDIR
+    let fd = sys!(56, CWD, 0x1000, 0, 0);
+    assert!(fd >= 3);
+    let n = sys!(63, fd, 0x4000, 4096);
+    assert!(n > 0);
+    let mut raw = vec![0u8; n as usize];
+    mem.read_bytes(0x4000, &mut raw).unwrap();
+    let line = String::from_utf8(raw).unwrap();
+    assert!(line.ends_with('\n'));
+    // "<pid> (<comm>) <state> <49 more numbers>": 52 fields, comm cut to 15 bytes
+    assert!(line.starts_with("1 (very-long-progr) R 0 1 1 0 -1 "), "{line}");
+    let after = line.trim_end().rsplit_once(") ").unwrap().1;
+    assert_eq!(after.split(' ').count(), 50, "{line}"); // state + 49 numbers = fields 3..=52
+    assert_eq!(sys!(63, fd, 0x4000, 4096), 0); // a second read is the end
+    assert_eq!(sys!(62, fd, 0, 2), -22); // SEEK_END: EINVAL, as on a seq_file
+    assert_eq!(sys!(62, fd, 0, 0), 0);
+    assert_eq!(sys!(63, fd, 0x4000, 4096), n); // rewound: the same line again
+    assert_eq!(sys!(64, fd, 0x4000, 1), -9); // not open for writing
+    // the guest is root, so O_WRONLY opens (as on the Apple M3), and the write then fails with EINVAL
+    let wfd = sys!(56, CWD, 0x1000, 1, 0);
+    assert!(wfd >= 3);
+    assert_eq!(sys!(64, wfd, 0x4000, 1), -22);
+    assert_eq!(sys!(35, CWD, 0x1000, 0), -1); // unlinkat: EPERM, as for /proc/self/auxv
+}
+
 #[test]
 fn proc_self_exe_opens_and_stats_the_program_like_linux() {
     let (mut proc, mut mem) = parity_guest();
