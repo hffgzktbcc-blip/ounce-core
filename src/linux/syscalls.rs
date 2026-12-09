@@ -1773,7 +1773,7 @@ impl Process {
         }
         let path_str = match read_path(path_ptr, mmu) {
             Ok(p) => p,
-            Err(_) => return -ENOENT,
+            Err(e) => return e,
         };
         if path_str.is_empty() {
             return -ENOENT;

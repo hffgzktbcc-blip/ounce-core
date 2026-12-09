@@ -753,8 +753,17 @@ fn non_linux_svc_is_rejected() {
 
 #[test]
 fn openat_and_readlinkat_are_enoent() {
-    // mov x8,#56; svc #0; mov x8,#93; neg x0 -> exit(-x0)  (exit status = ENOENT = 2)
-    let elf = tiny_elf(&[0xD280_0708, 0xD400_0001, 0x4B00_03E0, 0xD280_0BA8, 0xD400_0001]);
+    // mov x0,#-100 (AT_FDCWD); ldr x1,[sp,#8] (argv[0], a readable relative path that does not exist);
+    // mov x8,#56; svc #0; neg x0; mov x8,#93; svc #0 -> exit(-x0)  (exit status = ENOENT = 2)
+    let elf = tiny_elf(&[
+        0x9280_0C60,
+        0xF940_07E1,
+        0xD280_0708,
+        0xD400_0001,
+        0x4B00_03E0,
+        0xD280_0BA8,
+        0xD400_0001,
+    ]);
     let (r, _) = go(&elf, &["openat"], CpuTier::Tier3);
     assert_eq!(r.stop, Stop::Exited(2));
 }
@@ -6718,4 +6727,39 @@ fn rt_sigqueueinfo_delivers_the_callers_siginfo_and_queues_realtime_signals() {
         proc.deliver_raised(&mut cpu, &mut mem, false),
         Some(Outcome::Unimplemented(_))
     ));
+}
+
+#[test]
+fn openat_with_an_unreadable_path_pointer_is_efault_not_enoent() {
+    use super::syscalls::{EFAULT, ENOENT, Outcome, Process, SYS_OPENAT};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    // a readable page holds a path that does not exist; the others cannot be read by a system call
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    mem.write_bytes(0x1000, b"/nonexistent/file\0").unwrap();
+    mem.map_range(0x2000, 0x1000, Permission::READ_WRITE);
+    mem.write_bytes(0x2000, b"/tmp/x\0").unwrap();
+    mem.protect_range(0x2000, 0x1000, Permission::NONE);
+    mem.map_range(0x3000, 0x1000, Permission::READ_WRITE);
+    mem.write_bytes(0x3000, b"/tmp/x\0").unwrap();
+    mem.protect_range(
+        0x3000,
+        0x1000,
+        Permission {
+            read: false,
+            write: false,
+            execute: true,
+        },
+    );
+    let mut open = |path: u64| proc.dispatch(SYS_OPENAT, [-100i64 as u64, path, 0, 0, 0, 0], &mut mem, &mut out);
+
+    // a path that cannot be read is EFAULT: NULL, unmapped, PROT_NONE and execute-only
+    assert_eq!(open(0), Outcome::Return(-EFAULT), "NULL");
+    assert_eq!(open(0x9000), Outcome::Return(-EFAULT), "unmapped");
+    assert_eq!(open(0x2000), Outcome::Return(-EFAULT), "PROT_NONE");
+    assert_eq!(open(0x3000), Outcome::Return(-EFAULT), "PROT_EXEC only");
+    // a readable pointer to a missing file is still ENOENT
+    assert_eq!(open(0x1000), Outcome::Return(-ENOENT), "readable, missing file");
 }
