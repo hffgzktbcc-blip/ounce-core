@@ -462,7 +462,7 @@ pub enum Instruction {
     SimdVec4S { rd: u8, rn: u8, rm: u8, op: FpOp2 },
 
     /// FEAT_LRCPC `LDAPR` (offset 0) and FEAT_LRCPC2 `LDAPUR*` / `STLUR*`: a plain load/store at `[Xn, #offset]`
-    /// that, like `LDAR`/`STLR`, faults (SIGBUS) unless the address is aligned to the access size.
+    /// that, like `LDAR`/`STLR`, may be misaligned but faults (SIGBUS) if it crosses a 16-byte block.
     LoadStoreRcpc {
         rt: u8,
         rn: u8,

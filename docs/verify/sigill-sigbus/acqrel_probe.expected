@@ -1,0 +1,16 @@
+offset   0123456789abcdef  (. = runs, X = faults)
+ldapr_h  ...............X
+ldapr_w  .............XXX
+ldapr_x  .........XXXXXXX
+ldapur_h ...............X
+ldapur_w .............XXX
+ldapur_x .........XXXXXXX
+stlur_h  ...............X
+stlur_w  .............XXX
+stlur_x  .........XXXXXXX
+ldar_h   ...............X
+ldar_w   .............XXX
+ldar_x   .........XXXXXXX
+stlr_h   ...............X
+stlr_w   .............XXX
+stlr_x   .........XXXXXXX

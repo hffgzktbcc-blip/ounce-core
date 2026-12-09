@@ -105,7 +105,7 @@ impl Default for Cpu {
     }
 }
 
-/// A FEAT_LSE atomic (`LD<op>`, `ST<op>`, `SWP`, `CAS`, `CASP`) may be misaligned, but if its bytes are not all inside one
+/// A FEAT_LSE atomic (`LD<op>`, `ST<op>`, `SWP`, `CAS`, `CASP`) or `LDAPR`/`LDAPUR`/`STLUR`/`LDAR`/`STLR` may be misaligned, but if its bytes are not all inside one
 /// aligned 16-byte block the hardware takes an alignment fault (Linux: SIGBUS, BUS_ADRALN). Apple M3 behaviour, measured
 /// with the single-instruction fuzzer.
 fn check_lse_block(addr: u64, bytes: u64) -> Result<(), MemoryError> {
@@ -295,15 +295,10 @@ impl Cpu {
             is_64_target,
         } = inst
         {
-            // Without HWCAP_USCAT these must be aligned to their size, as LDAR/STLR (SIGBUS, BUS_ADRALN).
+            // Like LDAR/STLR: a misaligned access runs if it stays inside one aligned 16-byte block and faults
+            // (SIGBUS, BUS_ADRALN) if it crosses one. Apple M3 and Neoverse-N2.
             let addr = (self.regs.read_x_or_sp(rn) as i64).wrapping_add(offset) as u64;
-            if addr & (size_bytes as u64 - 1) != 0 {
-                return Err(MemoryError::Misaligned {
-                    addr,
-                    size: size_bytes as usize,
-                }
-                .into());
-            }
+            check_lse_block(addr, size_bytes as u64)?;
             inst = Instruction::LoadStoreImm {
                 rt,
                 rn,
@@ -2251,10 +2246,12 @@ impl Cpu {
                 is_exclusive,
             } => {
                 let addr = self.regs.read_x_or_sp(rn);
-                // Load/store-exclusive and load-acquire/store-release must be aligned to their size, or the
-                // hardware takes an alignment fault (Linux: SIGBUS, BUS_ADRALN). The check comes first, so a
-                // misaligned STXR faults whatever the monitor holds.
-                if addr & (size_bytes as u64 - 1) != 0 {
+                // Load/store-exclusive must be aligned to their size, or the hardware takes an alignment fault
+                // (Linux: SIGBUS, BUS_ADRALN). The check comes first, so a misaligned STXR faults whatever the
+                // monitor holds. Plain LDAR/STLR may be misaligned inside one 16-byte block, like LDAPR (measured).
+                if !is_exclusive {
+                    check_lse_block(addr, size_bytes as u64)?;
+                } else if addr & (size_bytes as u64 - 1) != 0 {
                     return Err(MemoryError::Misaligned {
                         addr,
                         size: size_bytes as usize,
@@ -5971,6 +5968,48 @@ mod fuzz_scalar_nan {
             "casp x (16 bytes) at offset 8 crosses the block"
         );
         assert!(run(0x4822_7c04, 0x1810).is_ok(), "casp x (16 bytes) aligned to 16");
+    }
+
+    /// Same rule for `LDAPR`, `LDAPUR`, `STLUR`, `LDAR` and `STLR`: on the Apple M3 (native and Linux in Docker) a
+    /// misaligned access inside one 16-byte block runs and one that crosses a block faults (15 forms x 16 offsets).
+    /// The interpreter used to fault on every misaligned one. Exclusives (`LDXR`) still fault unless aligned.
+    #[test]
+    fn acquire_release_accesses_fault_only_when_they_cross_a_16_byte_block() {
+        let run = |word: u32, addr: u64| {
+            let mut mmu = Memory::new();
+            let mut cpu = Cpu::new();
+            mmu.map_range(0x1000, 0x1000, Permission::READ_WRITE_EXECUTE);
+            mmu.write_u32(0x1000, word).unwrap();
+            cpu.regs.pc = 0x1000;
+            (cpu.regs.x[0], cpu.regs.x[4]) = (addr, 2);
+            cpu.step(&mut mmu).map(|_| ()).map_err(|e| e.to_string())
+        };
+        // ldapr w4,[x0]; ldapur w4,[x0]; stlur w4,[x0]; ldar w4,[x0]; stlr w4,[x0]
+        for (word, name) in [
+            (0xb8bf_c004u32, "ldapr"),
+            (0x9940_0004, "ldapur"),
+            (0x9900_0004, "stlur"),
+            (0x88df_fc04, "ldar"),
+            (0x889f_fc04, "stlr"),
+        ] {
+            assert!(run(word, 0x1800).is_ok(), "{name} aligned");
+            assert!(
+                run(word, 0x1801).is_ok(),
+                "{name} word at offset 1 stays inside the block"
+            );
+            assert!(
+                run(word, 0x180c).is_ok(),
+                "{name} word at offset 12 ends at the block edge"
+            );
+            assert!(run(word, 0x180d).is_err(), "{name} word at offset 13 crosses the block");
+            assert!(run(word, 0x180f).is_err(), "{name} word at offset 15 crosses the block");
+        }
+        // ldarh w4,[x0] at offset 15 crosses; ldapr x4,[x0] at offset 8 is aligned, at offset 9 crosses
+        assert!(run(0x48df_fc04, 0x180e).is_ok(), "ldarh at offset 14");
+        assert!(run(0x48df_fc04, 0x180f).is_err(), "ldarh at offset 15 crosses");
+        assert!(run(0xf8bf_c004, 0x1808).is_ok(), "ldapr x aligned at offset 8");
+        assert!(run(0xf8bf_c004, 0x1809).is_err(), "ldapr x at offset 9 crosses");
+        assert!(run(0x885f_7c04, 0x1801).is_err(), "ldxr w misaligned still faults");
     }
 }
 

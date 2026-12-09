@@ -556,7 +556,7 @@ fn misaligned_exclusives_without_a_handler_end_in_sigbus_on_every_tier() {
 }
 
 /// Issue #750 (Apple M3: SIGBUS, `si_addr` = buf+12, for all three): misaligned LDAPR/LDAPUR/STLUR end in
-/// SIGBUS like LDAR/STLR (the pre-LSE2 rule, as above).
+/// SIGBUS like LDAR/STLR when they cross a 16-byte block (a misaligned one inside a block runs, as the M3 does).
 #[test]
 fn misaligned_rcpc_accesses_without_a_handler_end_in_sigbus_on_every_tier() {
     let x8_sp_plus = |n: u32| 0x9100_03E8 | (n << 10); // add x8, sp, #n
