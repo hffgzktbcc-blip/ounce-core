@@ -2123,13 +2123,23 @@ mod tests {
             r.join(" ")
         };
         let vs = vec!["0".repeat(32); 32].join(" ");
-        format!("T {word:08x} {nzcv:x} {} {vs} => {nzcv:x} 0 {} {vs} B {host}", regs(x0), regs(x0))
+        format!(
+            "T {word:08x} {nzcv:x} {} {vs} => {nzcv:x} 0 {} {vs} B {host}",
+            regs(x0),
+            regs(x0)
+        )
     }
 
     #[test]
     fn branch_taken_or_not_is_compared_with_the_host() {
         // CBZ x0,+16 / CBNZ x0,+16 / B.EQ +16 / TBZ x0,#0,+16 / B +16: all jump 4 instructions when taken.
-        let (cbz, cbnz, beq, tbz, b) = (0xB400_0080u32, 0xB500_0080u32, 0x5400_0080u32, 0x3600_0080u32, 0x1400_0004u32);
+        let (cbz, cbnz, beq, tbz, b) = (
+            0xB400_0080u32,
+            0xB500_0080u32,
+            0x5400_0080u32,
+            0x3600_0080u32,
+            0x1400_0004u32,
+        );
         for (word, x0, nzcv, taken) in [
             (cbz, 0, 0, "1"),
             (cbz, 5, 0, "0"),
