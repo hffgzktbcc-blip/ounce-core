@@ -2,13 +2,13 @@
 
 **This directory holds the checks that still run on current `main`:** [paper checks](paper-checks/README.md), [Linux ELF programs](linux-elf/README.md), and [Big Tech library reruns](bigtech-2026-11-23.md). See [STATUS.md](../../STATUS.md) for current work; [PLAN.md](../PLAN.md) is a historical Core backlog. [LIMITS.md](../LIMITS.md) explains what a match does not prove.
 
-> **Switch corpus toolkit removed (29 November 2026, [#621](https://github.com/hffgzktbcc-blip/ounce-core/pull/621)).** `tools/ounce_verify.py`, `tests/test_ounce_verify.py`, `tests/corpus/`, the first-frame oracle runner (`scripts/verify_corpus_run.py`, `scripts/run_corpus_oracles.py`), the NRO diagnosis and repair scripts (`scripts/diagnose_corpus_run.py`, `scripts/qualify_corpus_repair.py`, `scripts/reproduce_failure.py`, `scripts/bisect_corpus_oracle.py`), and the native Mac app results viewer are gone from this tree. The last commit that has them is [`9078525`](https://github.com/hffgzktbcc-blip/ounce-core/tree/9078525/docs/verify). The historical [failure-to-reproduction walkthrough](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/docs/FAILURE_TO_REPRODUCTION.md) and [REPRODUCE.md at that commit](https://github.com/hffgzktbcc-blip/ounce-core/blob/9078525/docs/REPRODUCE.md) describe the NRO procedure. Do not run those commands on current `main`; the tools and inputs are not there.
+> The Switch corpus toolkit was removed on 29 November 2026 ([#621](https://github.com/hffgzktbcc-blip/ounce-core/pull/621)); its last commit is [`9078525`](https://github.com/hffgzktbcc-blip/ounce-core/tree/9078525/docs/verify). Do not run its old commands on current `main`.
 
 A pixel oracle or first-frame report checks the scenario it was registered for, not every later runtime change. Engine agreement is a regression check, not independent evidence. No outside developer has independently reproduced the project's published results yet.
 
 ## Paper checks
 
-[`papers/`](paper-checks/README.md) reproduces published results (known-answer vectors, error bounds, a results table) as small ARM64 programs run with `run-elf`, with a manifest of what is and is not checked. 108 are in the repository.
+[`paper-checks/`](paper-checks/README.md) reproduces published results (known-answer vectors, error bounds, a results table) as small ARM64 programs run with `run-elf`, with a manifest of what is and is not checked. 108 are in the repository.
 
 ## Linux ELF programs
 
@@ -39,7 +39,3 @@ Known today (run 42501194128, Linux ARM64 runner vs the committed Apple Silicon 
 - `vector-fp`: `fadd2d`/`fmul2d` with two quiet-NaN operands pick a different operand (NaN sign case 107, payload case 177). The cause is not established: the host compiler's operand order for commutative intrinsics is the leading suspect.
 
 Which behaviour the Arm Architecture Reference Manual requires is tracked in the issue linked from the PR.
-
-## Historical Switch corpus (removed)
-
-For the first-frame corpus, ounce-verify validator, diagnosis/repair/bisection flow, and the Mac app **File > Open Saved Results** viewer, check out `9078525` and read the copy of this file there. Those commands, `tests/corpus/oracles.json`, and the Mac CI `macos-app-preview` job are not part of current `main`.

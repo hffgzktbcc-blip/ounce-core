@@ -4,7 +4,7 @@
 
 ## How it works
 
-Compile the same C test twice: once for your host as the reference, and once as a static AArch64 Linux ELF. Run the ELF on Ounce-Core's engines and compare the outputs byte for byte. If they differ, record the first differing output and use targeted tests to investigate where the calculation diverged. You need no ARM64 machine, console SDK or console files; for a quick check of your own program without registering a harness, the [community verification guide](COMMUNITY_VERIFICATION_GUIDE.md) is shorter. Only a bounded subset of Linux programs can run ([limits](verify/linux-elf/README.md)).
+Compile the same C test twice: once for your host as the reference, and once as a static AArch64 Linux ELF. Run the ELF on Ounce-Core's engines and compare the outputs byte for byte. If they differ, record the first differing output and use targeted tests to investigate where the calculation diverged. You need no ARM64 machine, console SDK or console files; for a quick check of your own program without registering a harness, the [community verification guide](REPRODUCE.md) is shorter. Only a bounded subset of Linux programs can run ([limits](verify/linux-elf/README.md)).
 
 A match between emulator engines alone is not hardware validation. Add `--qemu qemu-aarch64` to compare against an independent AArch64 reference.
 
