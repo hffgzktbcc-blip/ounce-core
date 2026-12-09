@@ -384,7 +384,7 @@ jobs:
           ev="$RUNNER_TEMP/papers-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           mkdir -p "$ev"
           rc=0
-          bash docs/verify/papers/run_all.sh "$ev/checks" target/release/ounce-core 2>&1 | tee "$ev/run_all.log" || rc=$?
+          bash docs/verify/paper-checks/run_all.sh "$ev/checks" target/release/ounce-core 2>&1 | tee "$ev/run_all.log" || rc=$?
           pass=$(grep -c '^ok ' "$ev/run_all.log" || true)
           fail=$(grep -c '^FAIL ' "$ev/run_all.log" || true)
           nat=$(grep -l 'identical to a native' "$ev"/checks/*.log 2>/dev/null | wc -l | tr -d ' ')
