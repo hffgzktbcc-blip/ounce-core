@@ -7,7 +7,7 @@
  * It also covers the six SVE2 bitwise ternary instructions (EOR3, BCAX, BSL, BSL1N, BSL2N, NBSL) and the
  * SVE2 absolute-difference-and-accumulate pair SABA and UABA and the eight predicated halving add/subtract
  * instructions (SHADD, UHADD, SHSUB, UHSUB, SRHADD, URHADD, SHSUBR, UHSUBR) and the eight predicated saturating
- * add/subtract instructions (SQADD, UQADD, SQSUB, UQSUB, SUQADD, USQADD, SQSUBR, UQSUBR) in all four element sizes.
+ * add/subtract instructions (SQADD, UQADD, SQSUB, UQSUB, SUQADD, USQADD, SQSUBR, UQSUBR) and the predicated saturating absolute value / negate pair (SQABS, SQNEG) in all four element sizes.
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
@@ -218,6 +218,23 @@ HALVE_ALL(suqadd)
 HALVE_ALL(usqadd)
 HALVE_ALL(sqsubr)
 HALVE_ALL(uqsubr)
+
+/* SVE2 predicated saturating absolute value / negate: Zd (z0, merged) from n, Zn (z1) from m, random predicate. */
+#define UNSAT(NAME, MN, T)                                                                             \
+    static void NAME(uint8_t *d, const uint8_t *n, const uint8_t *m, const uint8_t *k) {               \
+        __asm__ volatile(SVE2_DIR "ldr q0, [%1]\n\t"                                                   \
+                                  "ldr q1, [%2]\n\t"                                                   \
+                                  "ldr p0, [%3]\n\t" MN " z0." T ", p0/m, z1." T "\n\t"              \
+                                  "str q0, [%0]"                                                       \
+                         :                                                                             \
+                         : "r"(d), "r"(n), "r"(m), "r"(k)                                              \
+                         : "v0", "v1", "p0", "memory");                                                \
+    }
+#define UNSAT_ALL(OP)                                                                                  \
+    UNSAT(un_##OP##_b, #OP, "b") UNSAT(un_##OP##_h, #OP, "h") UNSAT(un_##OP##_s, #OP, "s")             \
+    UNSAT(un_##OP##_d, #OP, "d")
+UNSAT_ALL(sqabs)
+UNSAT_ALL(sqneg)
 
 /* EXT takes its position as an immediate, so every value gets its own asm statement. */
 #define EXT_IMMS(X) \
@@ -1107,6 +1124,14 @@ int main(void) {
     run_tern("uqsubr", "h", hv_uqsubr_h);
     run_tern("uqsubr", "s", hv_uqsubr_s);
     run_tern("uqsubr", "d", hv_uqsubr_d);
+    run_tern("sqabs", "b", un_sqabs_b);
+    run_tern("sqabs", "h", un_sqabs_h);
+    run_tern("sqabs", "s", un_sqabs_s);
+    run_tern("sqabs", "d", un_sqabs_d);
+    run_tern("sqneg", "b", un_sqneg_b);
+    run_tern("sqneg", "h", un_sqneg_h);
+    run_tern("sqneg", "s", un_sqneg_s);
+    run_tern("sqneg", "d", un_sqneg_d);
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
