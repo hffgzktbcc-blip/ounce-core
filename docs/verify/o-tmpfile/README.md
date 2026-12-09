@@ -38,5 +38,5 @@ ounce-core run-elf probe.elf --cpu=interpreter   # also tier3, and tier4 with --
 ## What this does not say
 
 - Only the cases in the table were compared. `O_TMPFILE` on `/dev`, on a `--root` host directory, and giving the file a name later (`linkat` through `/proc/self/fd`) were not checked and are not supported.
-- The scratch-file limit (64 files) applies to these files too.
+- The scratch-file limit (now 256 files) applies to these files too.
 - One Apple M3, one run per engine. The engines share one decoder, so agreement between them is a regression check, not independent evidence.
