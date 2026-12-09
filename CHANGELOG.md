@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Docs: [Paper Check #2](docs/papers/2202.03401/RECEIPT.md) Machine Check: `check.py` run inside ounce-core on Tier-4 (97.2 billion instructions, about 45 min) printed the same 432 lines as the Apple M3 (Docker arm64); the interpreter and Tier-3 did not finish and are marked Could not check.
 - Docs: [long-run speed against the same program on the chip](docs/verify/long-run-speed/README.md): on one 470-million-instruction program, Tier-4 took about 2.9 s against about 0.04 s on the chip (roughly 70 times slower), Tier-3 about 4 s and the interpreter about 9 s. One Apple M3, one program, busy machine.
 - Docs: [startup time and memory against a Docker arm64 container](docs/verify/startup-memory/README.md): a 17-instruction program starts in 2.8 ms (Docker 70 to 73 ms) and peaks near 5 MiB, so the 256 MiB heap default is not paid up front. One Apple M3, tiny programs, no long-run speed claim.
 - Added: `ounce-core ui` lists three recorded receipts beside Real satellite orbits, read-only: Analogue Hawking (5,153,264,108 instructions on ounce-core matching the Apple M3), Paper Check #1 `s42496` (0 of 4 rows pass) and #2 `2202.03401` (247 of 324 rows pass); native paper runs show "Could not check" for the Machine Check, never green.
