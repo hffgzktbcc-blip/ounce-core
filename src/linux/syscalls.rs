@@ -34,6 +34,7 @@ pub const ENOTTY: i64 = 25;
 pub const EFBIG: i64 = 27;
 pub const EROFS: i64 = 30;
 pub const ENOSPC: i64 = 28;
+pub const ENXIO: i64 = 6;
 pub const ESPIPE: i64 = 29;
 pub const EPIPE: i64 = 32;
 pub const ENAMETOOLONG: i64 = 36;
@@ -186,6 +187,9 @@ const AT_FDCWD: i64 = -100;
 const AT_EMPTY_PATH: u64 = 0x1000;
 /// Inodes 1 to 3 are `/dev/null`, `/proc/self/auxv` and `/tmp`; scratch files start at 10.
 const URANDOM_INO: u64 = 4;
+/// `lseek` whence values beyond `SEEK_END`
+const SEEK_DATA: u64 = 3;
+const SEEK_HOLE: u64 = 4;
 /// The program image behind `/proc/self/exe`, and the inode of that link itself.
 const EXE_INO: u64 = 5;
 const EXE_LINK_INO: u64 = 6;
@@ -928,9 +932,11 @@ impl Process {
     }
 
     /// The files outside the scratch tree that every guest has. `/dev/urandom` gives way to a `--root` tree
-    /// that has its own (see `set_host_root`).
+    /// that has its own (see `set_host_root`). `/dev` is a directory of those device nodes, unless `--root` has a `/dev`.
     fn is_fixed_node(&self, path: &str) -> bool {
-        matches!(path, "/dev/null" | "/proc/self/auxv") || (path == "/dev/urandom" && self.dentries.contains_key(path))
+        matches!(path, "/dev/null" | "/proc/self/auxv")
+            || (path == "/dev/urandom" && self.dentries.contains_key(path))
+            || (path == "/dev" && self.host_lookup("/dev", false).is_err())
     }
 
     /// Whether `fd` is a pipe, socket or eventfd without `O_NONBLOCK`: a read of it that found nothing (`EAGAIN`) must
@@ -1847,7 +1853,7 @@ impl Process {
                 Err(e) => e,
             };
         }
-        if norm == "/tmp" || norm == "/var/tmp" {
+        if norm == "/tmp" || norm == "/var/tmp" || norm == "/dev" {
             if flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0 {
                 return -EISDIR;
             }
@@ -3436,11 +3442,16 @@ impl Process {
                     return -EBADF;
                 };
                 match &inode.kind {
+                    // Character devices answer SEEK_DATA/SEEK_HOLE with 0 and keep offset 0, as Linux does
+                    InodeKind::DevNull if matches!(whence, SEEK_DATA | SEEK_HOLE) => return 0,
                     InodeKind::DevNull => 0,
                     InodeKind::Pipe(_) | InodeKind::Socket { .. } => return -ESPIPE,
                     InodeKind::Urandom | InodeKind::EventFd { .. } => return 0,
                     InodeKind::ProcAuxv => self.auxv_data.len() as i64,
                     InodeKind::Regular(d) | InodeKind::HostFile(d) => d.len() as i64,
+                    InodeKind::Directory | InodeKind::HostDir(_) if matches!(whence, SEEK_DATA | SEEK_HOLE) => {
+                        return -EINVAL;
+                    }
                     InodeKind::Directory | InodeKind::HostDir(_) => 4096,
                     InodeKind::Symlink(_) => return -EINVAL,
                 }
@@ -3450,6 +3461,14 @@ impl Process {
             0 => offset,
             1 => cur.checked_add(offset).unwrap_or(-1),
             2 => len.checked_add(offset).unwrap_or(-1),
+            // Files are never sparse here: all of `[0, len)` is data and the only hole is the one at the end. A
+            // negative offset is `ENXIO` too, as on the reference.
+            SEEK_DATA | SEEK_HOLE => {
+                if offset < 0 || offset >= len {
+                    return -ENXIO;
+                }
+                if whence == SEEK_DATA { offset } else { len }
+            }
             _ => return -EINVAL,
         };
         if new_offset < 0 {
@@ -3700,8 +3719,11 @@ impl Process {
         if norm == "/proc/self/auxv" {
             Some(GuestFs::Proc)
         } else if self.is_allowed_path(&norm) {
-            let scratch =
-                norm == "/dev/null" || norm == "/tmp" || norm == "/var/tmp" || self.dentries.contains_key(&norm);
+            let scratch = norm == "/dev/null"
+                || norm == "/dev"
+                || norm == "/tmp"
+                || norm == "/var/tmp"
+                || self.dentries.contains_key(&norm);
             scratch.then_some(GuestFs::Scratch)
         } else {
             self.host_path(&norm).map(|_| GuestFs::Root)
@@ -3812,6 +3834,9 @@ impl Process {
                     InodeKind::Urandom => Ok(StatMeta::new(5, URANDOM_INO, 0o20666, 1, 0x0109, 0)),
                     InodeKind::Socket { .. } => Ok(StatMeta::new(7, ino, inode.mode, 1, 0, 0)),
                     InodeKind::EventFd { .. } => Ok(StatMeta::new(7, ino, inode.mode, 1, 0, 0)),
+                    InodeKind::Directory if file.dir.as_deref() == Some("/dev") => {
+                        Ok(StatMeta::new(5, ino, 0o40755, 2, 0, 4096))
+                    }
                     InodeKind::Directory => Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, 4096)),
                     InodeKind::Symlink(target) => {
                         Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, target.len() as i64))
@@ -3878,6 +3903,9 @@ impl Process {
         }
         if norm == "/tmp" || norm == "/var/tmp" {
             return Ok(StatMeta::new(10, 3, 0o40777, 2, 0, 4096));
+        }
+        if norm == "/dev" {
+            return Ok(StatMeta::new(5, 3, 0o40755, 2, 0, 4096));
         }
         if let Some(&ino) = self.dentries.get(&norm)
             && let Some(inode) = self.inodes.get(&ino)
@@ -3965,7 +3993,12 @@ impl Process {
         if norm == "/proc/self/auxv" {
             return -EROFS;
         }
-        if norm == "/dev/null" || norm == "/tmp" || norm == "/var/tmp" || self.dentries.contains_key(&norm) {
+        if norm == "/dev/null"
+            || norm == "/dev"
+            || norm == "/tmp"
+            || norm == "/var/tmp"
+            || self.dentries.contains_key(&norm)
+        {
             0
         } else {
             -ENOENT
@@ -4027,7 +4060,7 @@ impl Process {
         if norm == "/proc/self/auxv" {
             return -EROFS;
         }
-        if norm == "/dev/null" || norm == "/dev/urandom" || norm == "/tmp" || norm == "/var/tmp" {
+        if norm == "/dev/null" || norm == "/dev/urandom" || norm == "/dev" || norm == "/tmp" || norm == "/var/tmp" {
             return 0;
         }
         if let Some(&ino) = self.dentries.get(&norm)

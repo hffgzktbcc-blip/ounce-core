@@ -6764,6 +6764,199 @@ fn openat_with_an_unreadable_path_pointer_is_efault_not_enoent() {
     assert_eq!(open(0x1000), Outcome::Return(-ENOENT), "readable, missing file");
 }
 
+/// `lseek` `SEEK_DATA` (3) and `SEEK_HOLE` (4) on a non-sparse regular file. Reference: Linux 6.x arm64 in Docker
+/// on Apple M3 (`ENXIO` for every offset at or past the end, negative ones included; an empty file is all `ENXIO`;
+/// a successful call moves the file offset, a failed one leaves it).
+#[test]
+fn lseek_seek_data_and_seek_hole_on_regular_files_match_linux() {
+    use super::syscalls::{EBADF, EINVAL, Outcome, Process, SYS_LSEEK, SYS_OPENAT, SYS_WRITE};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const ENXIO: i64 = 6;
+    const DATA: u64 = 3;
+    const HOLE: u64 = 4;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call = |nr: u64, a: [u64; 6], mem: &mut Memory| match proc.dispatch(nr, a, mem, &mut out) {
+        Outcome::Return(v) => v,
+        other => panic!("{nr}: {other:?}"),
+    };
+    mem.write_bytes(0x10000, b"/tmp/seek.bin\0").unwrap();
+    mem.write_bytes(0x10800, &[b'x'; 5000]).unwrap();
+    let fd = call(SYS_OPENAT, [AT_FDCWD, 0x10000, 0o102, 0o644, 0, 0], &mut mem) as u64;
+
+    // 0-byte file: ENXIO for every offset, the file offset stays put
+    for off in [0i64, 1, -1] {
+        for whence in [DATA, HOLE] {
+            assert_eq!(
+                call(SYS_LSEEK, [fd, off as u64, whence, 0, 0, 0], &mut mem),
+                -ENXIO,
+                "empty {off} {whence}"
+            );
+        }
+    }
+    assert_eq!(call(SYS_LSEEK, [fd, 0, 1, 0, 0, 0], &mut mem), 0);
+
+    // 18-byte file, offset parked at the end by the write
+    assert_eq!(call(SYS_WRITE, [fd, 0x10800, 18, 0, 0, 0], &mut mem), 18);
+    let cur = |call: &mut dyn FnMut(u64, [u64; 6], &mut Memory) -> i64, mem: &mut Memory| {
+        call(SYS_LSEEK, [fd, 0, 1, 0, 0, 0], mem)
+    };
+    for (off, data, hole) in [(0i64, 0, 18), (9, 9, 18), (17, 17, 18)] {
+        assert_eq!(
+            call(SYS_LSEEK, [fd, off as u64, DATA, 0, 0, 0], &mut mem),
+            data,
+            "DATA({off})"
+        );
+        assert_eq!(cur(&mut call, &mut mem), data, "offset after DATA({off})");
+        assert_eq!(
+            call(SYS_LSEEK, [fd, off as u64, HOLE, 0, 0, 0], &mut mem),
+            hole,
+            "HOLE({off})"
+        );
+        assert_eq!(cur(&mut call, &mut mem), hole, "offset after HOLE({off})");
+    }
+    // at the end, past it and negative: ENXIO, offset unchanged
+    assert_eq!(call(SYS_LSEEK, [fd, 5, 0, 0, 0, 0], &mut mem), 5);
+    for off in [18i64, 19, 1 << 40, -1] {
+        for whence in [DATA, HOLE] {
+            assert_eq!(
+                call(SYS_LSEEK, [fd, off as u64, whence, 0, 0, 0], &mut mem),
+                -ENXIO,
+                "{off} {whence}"
+            );
+            assert_eq!(cur(&mut call, &mut mem), 5, "offset kept after a failed {off} {whence}");
+        }
+    }
+    // an unknown whence is still EINVAL, a bad descriptor EBADF
+    assert_eq!(call(SYS_LSEEK, [fd, 0, 5, 0, 0, 0], &mut mem), -EINVAL);
+    assert_eq!(call(SYS_LSEEK, [99, 0, DATA, 0, 0, 0], &mut mem), -EBADF);
+}
+
+/// Pipes are `ESPIPE`; `/dev/null` and `/dev/urandom` answer 0 and keep offset 0; a directory is `EINVAL`.
+#[test]
+fn lseek_seek_data_and_seek_hole_on_non_regular_files_match_linux() {
+    use super::syscalls::{EINVAL, ESPIPE, Outcome, Process, SYS_LSEEK, SYS_OPENAT, SYS_PIPE2};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call = |nr: u64, a: [u64; 6], mem: &mut Memory| match proc.dispatch(nr, a, mem, &mut out) {
+        Outcome::Return(v) => v,
+        other => panic!("{nr}: {other:?}"),
+    };
+    assert_eq!(call(SYS_PIPE2, [0x10100, 0, 0, 0, 0, 0], &mut mem), 0);
+    let rfd = mem.read_u32(0x10100).unwrap() as u64;
+    let wfd = mem.read_u32(0x10104).unwrap() as u64;
+    for fd in [rfd, wfd] {
+        for whence in [3u64, 4] {
+            assert_eq!(
+                call(SYS_LSEEK, [fd, 0, whence, 0, 0, 0], &mut mem),
+                -ESPIPE,
+                "pipe {fd} {whence}"
+            );
+        }
+    }
+    for path in [&b"/dev/urandom\0"[..], b"/dev/null\0"] {
+        mem.write_bytes(0x10000, path).unwrap();
+        let fd = call(SYS_OPENAT, [AT_FDCWD, 0x10000, 2, 0, 0, 0], &mut mem) as u64;
+        for off in [0u64, 5] {
+            for whence in [3u64, 4] {
+                assert_eq!(
+                    call(SYS_LSEEK, [fd, off, whence, 0, 0, 0], &mut mem),
+                    0,
+                    "{path:?} {off} {whence}"
+                );
+                assert_eq!(
+                    call(SYS_LSEEK, [fd, 0, 1, 0, 0, 0], &mut mem),
+                    0,
+                    "{path:?} offset stays 0"
+                );
+            }
+        }
+    }
+    mem.write_bytes(0x10000, b"/tmp\0").unwrap();
+    let dfd = call(SYS_OPENAT, [AT_FDCWD, 0x10000, 0o40000, 0, 0, 0], &mut mem) as u64;
+    for whence in [3u64, 4] {
+        assert_eq!(
+            call(SYS_LSEEK, [dfd, 0, whence, 0, 0, 0], &mut mem),
+            -EINVAL,
+            "directory {whence}"
+        );
+    }
+}
+
+/// `/dev` is a directory that lists the virtual device nodes, and those entries open. Reference: Linux 6.x arm64
+/// in Docker on Apple M3 (`stat("/dev")` is a `drwxr-xr-x` directory, `readdir` shows `.`, `..`, `null`, `urandom`;
+/// the real `/dev` has more entries, in a different order, so only the presence of these is compared).
+#[test]
+fn dev_is_a_virtual_directory_listing_null_and_urandom() {
+    use super::syscalls::{EISDIR, Outcome, Process, SYS_FSTAT, SYS_GETDENTS64, SYS_NEWFSTATAT, SYS_OPENAT, SYS_READ};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call = |nr: u64, a: [u64; 6], mem: &mut Memory| match proc.dispatch(nr, a, mem, &mut out) {
+        Outcome::Return(v) => v,
+        other => panic!("{nr}: {other:?}"),
+    };
+    mem.write_bytes(0x10000, b"/dev\0").unwrap();
+    // stat and fstat: a directory with mode 0755
+    assert_eq!(call(SYS_NEWFSTATAT, [AT_FDCWD, 0x10000, 0x11000, 0, 0, 0], &mut mem), 0);
+    assert_eq!(mem.read_u32(0x11010).unwrap(), 0o40755, "stat(/dev) mode");
+    assert_eq!(
+        call(SYS_OPENAT, [AT_FDCWD, 0x10000, 2, 0, 0, 0], &mut mem),
+        -EISDIR,
+        "O_RDWR on a directory"
+    );
+    let dfd = call(SYS_OPENAT, [AT_FDCWD, 0x10000, 0o40000, 0, 0, 0], &mut mem);
+    assert!(dfd >= 3, "opendir(/dev) = {dfd}");
+    let dfd = dfd as u64;
+    assert_eq!(call(SYS_FSTAT, [dfd, 0x11000, 0, 0, 0, 0], &mut mem), 0);
+    assert_eq!(mem.read_u32(0x11010).unwrap(), 0o40755, "fstat(/dev) mode");
+
+    let n = call(SYS_GETDENTS64, [dfd, 0x10800, 1024, 0, 0, 0], &mut mem);
+    assert!(n > 0, "getdents64(/dev) = {n}");
+    let mut names = Vec::new();
+    let mut off = 0;
+    while off < n as u64 {
+        let reclen = mem.read_u16(0x10800 + off + 16).unwrap() as u64;
+        let d_type = mem.read_u8(0x10800 + off + 18).unwrap();
+        let mut name = vec![0u8; (reclen - 19) as usize];
+        mem.read_bytes(0x10800 + off + 19, &mut name).unwrap();
+        let name = String::from_utf8(name.split(|&b| b == 0).next().unwrap().to_vec()).unwrap();
+        names.push((name, d_type));
+        off += reclen;
+    }
+    names.sort();
+    // d_type: DT_DIR 4 for the dots. The device nodes are DT_REG 8 on the reference: Docker's `/dev` is a tmpfs with
+    // the devices bind-mounted over placeholder files, so `readdir` sees files while `stat` sees character devices.
+    let want: Vec<(String, u8)> = [(".", 4), ("..", 4), ("null", 8), ("urandom", 8)]
+        .iter()
+        .map(|&(n, t)| (n.to_string(), t))
+        .collect();
+    assert_eq!(names, want);
+    assert_eq!(
+        call(SYS_GETDENTS64, [dfd, 0x10800, 1024, 0, 0, 0], &mut mem),
+        0,
+        "end of directory"
+    );
+
+    // both listed entries open from their absolute path
+    for path in [&b"/dev/urandom\0"[..], b"/dev/null\0"] {
+        mem.write_bytes(0x10000, path).unwrap();
+        let fd = call(SYS_OPENAT, [AT_FDCWD, 0x10000, 0, 0, 0, 0], &mut mem);
+        assert!(fd >= 3, "{path:?}");
+        assert!(call(SYS_READ, [fd as u64, 0x12000 - 16, 8, 0, 0, 0], &mut mem) >= 0);
+    }
+}
+
 /// `sigaltstack` against Linux's `do_sigaltstack` (`kernel/signal.c`), with the Apple M3 under Linux as the reference
 /// (`skeptic/2026-12-09/sigaltstack_parity_break`).
 mod sigaltstack {
