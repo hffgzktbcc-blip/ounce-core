@@ -7243,3 +7243,452 @@ mod sigaltstack {
         assert_eq!(g.proc.alt_stack, [BASE, 0, SIZE]);
     }
 }
+
+/// Guest memory for the `timerfd` tests, with the virtual clock of `--deterministic` (1 tick = 1 ms, advanced by
+/// `nanosleep`, `clock_gettime` and a blocking `read`), so no test waits for real time.
+fn timerfd_guest() -> (super::syscalls::Process, crate::mmu::Memory) {
+    let mut mem = crate::mmu::Memory::new();
+    mem.map_range(0x1000, 0x10000, crate::mmu::Permission::READ_WRITE);
+    (super::syscalls::Process::new_deterministic(0x10_0000), mem)
+}
+
+/// Writes an `itimerspec`: interval seconds and nanoseconds, then value seconds and nanoseconds.
+fn put_its(mem: &mut crate::mmu::Memory, addr: u64, v: [i64; 4]) {
+    for (i, x) in v.into_iter().enumerate() {
+        mem.write_u64(addr + i as u64 * 8, x as u64).unwrap();
+    }
+}
+
+fn get_its(mem: &crate::mmu::Memory, addr: u64) -> [i64; 4] {
+    std::array::from_fn(|i| mem.read_u64(addr + i as u64 * 8).unwrap() as i64)
+}
+
+/// `timerfd_create`; every result was recorded on Linux AArch64 (arm64 Docker on an Apple M3, see
+/// `skeptic/2026-12-09/timerfd/chip_output.txt` in ounce-artifacts).
+#[test]
+fn timerfd_create_validates_clock_and_flags_like_linux() {
+    let (mut proc, mut mem) = timerfd_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    // CLOCK_REALTIME, MONOTONIC and BOOTTIME only; the alarm clocks need CAP_WAKE_ALARM (EPERM); the clock id is an `int`
+    for (clk, want) in [
+        (-1, -22),
+        (0, 3),
+        (1, 3),
+        (2, -22),
+        (3, -22),
+        (4, -22),
+        (5, -22),
+        (6, -22),
+        (7, 3),
+        (8, -1),
+        (9, -1),
+        (10, -22),
+        (11, -22),
+        (12, -22),
+        (99, -22),
+        (0x1_0000_0001, 3),
+    ] {
+        let r = sys!(85, clk, 0);
+        assert_eq!(r, want, "clockid {clk:#x}");
+        if r >= 0 {
+            assert_eq!(sys!(57, r), 0);
+        }
+    }
+    for (flags, want) in [
+        (0x1000, -22),
+        (1, -22),
+        (2, -22),
+        (0x80_0000, -22),
+        (0x800 | 0x1000, -22),
+        (0x800 | 0x80000, 3),
+        (0x80000, 3),
+        (0x800, 3),
+        (0, 3),
+    ] {
+        let r = sys!(85, 1, flags);
+        assert_eq!(r, want, "flags {flags:#x}");
+        if r >= 0 {
+            assert_eq!(sys!(57, r), 0);
+        }
+    }
+    let (plain, both) = (sys!(85, 1, 0), sys!(85, 1, 0x800 | 0x80000));
+    assert_eq!((plain, both), (3, 4));
+    assert_eq!((sys!(25, plain, 1), sys!(25, both, 1)), (0, 1), "F_GETFD: FD_CLOEXEC");
+    assert_eq!((sys!(25, plain, 3), sys!(25, both, 3)), (0o2, 0o4002), "F_GETFL");
+    // descriptors are the lowest free number, and run out like any other (64 open descriptors)
+    let mut last = 0;
+    for _ in 0..70 {
+        last = sys!(85, 1, 0);
+        if last < 0 {
+            break;
+        }
+    }
+    assert_eq!(last, -24, "EMFILE once the descriptor table is full");
+    // a closed timerfd gives its slot and its state back: create and close never runs out
+    for fd in 5..64 {
+        assert_eq!(sys!(57, fd), 0);
+    }
+    for _ in 0..500 {
+        let fd = sys!(85, 1, 0);
+        assert!(fd >= 0, "{fd}");
+        assert_eq!(sys!(57, fd), 0);
+    }
+}
+
+/// Everything about a timerfd that does not depend on the clock; recorded on Linux AArch64 (Apple M3).
+#[test]
+fn timerfd_read_write_stat_and_argument_errors_like_linux() {
+    let (mut proc, mut mem) = timerfd_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    let (plain, b) = (sys!(85, 1, 0), sys!(85, 1, 0x800 | 0x80000));
+    assert_eq!((plain, b), (3, 4));
+    // read: the size is checked before anything else, an unarmed timer is EAGAIN, and a bad buffer is only seen at a read
+    assert_eq!(sys!(63, b, 0x3000, 0), -22);
+    assert_eq!(sys!(63, b, 0x3000, 7), -22);
+    assert_eq!(sys!(63, b, 0x3000, 9), -11);
+    assert_eq!(sys!(63, plain, 0x3000, 7), -22, "even where a read would block");
+    assert_eq!(sys!(63, b, 1, 8), -11, "nothing to read: no buffer access");
+    assert_eq!(sys!(63, b, 1, 7), -22);
+    assert_eq!(sys!(64, b, 0x3000, 8), -22, "write");
+    assert_eq!(sys!(62, b, 0, 0), 0, "lseek");
+    assert_eq!(sys!(67, b, 0x3000, 8, 0), -29, "pread");
+    assert_eq!(sys!(68, b, 0x3000, 8, 0), -29, "pwrite");
+    assert_eq!(sys!(80, b, 0x4000), 0);
+    assert_eq!(mem.read_u32(0x4010).unwrap(), 0o600, "st_mode");
+    // gettime of a timer that was never armed is all zero
+    put_its(&mut mem, 0x2100, [7, 7, 7, 7]);
+    assert_eq!(sys!(87, b, 0x2100), 0);
+    assert_eq!(get_its(&mem, 0x2100), [0; 4]);
+
+    // settime checks, in Linux's order: the new value is read (EFAULT), then flags and values (EINVAL), then the fd
+    let ok = [0, 0, 10, 0];
+    put_its(&mut mem, 0x2000, ok);
+    for flags in [0x100, 4, 8] {
+        assert_eq!(sys!(86, b, flags, 0x2000, 0), -22, "flags {flags:#x}");
+    }
+    let rt = sys!(85, 0, 0);
+    for fd in [b, rt] {
+        // TFD_TIMER_CANCEL_ON_SET alone or with ABSTIME is accepted on every clock
+        assert_eq!((sys!(86, fd, 2, 0x2000, 0), sys!(86, fd, 3, 0x2000, 0)), (0, 0));
+    }
+    for (i, bad) in [
+        [0, 0, 1, 1_000_000_000],
+        [0, 0, -1, 0],
+        [0, -1, 1, 0],
+        [-1, 0, 1, 0],
+        [0, 1_000_000_000, 1, 0],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        put_its(&mut mem, 0x2200, bad);
+        assert_eq!(sys!(86, b, 0, 0x2200, 0), -22, "bad itimerspec {i}");
+        assert_eq!(sys!(86, 999, 0, 0x2200, 0), -22, "values are checked before the fd");
+        assert_eq!(sys!(86, 999, 0x100, 0x2000, 0), -22, "flags are checked before the fd");
+    }
+    assert_eq!(sys!(86, b, 0, 0, 0), -14);
+    assert_eq!(sys!(86, b, 0, 1, 0), -14);
+    assert_eq!(
+        sys!(86, 999, 0, 0, 0),
+        -14,
+        "the new value is read before the fd is looked up"
+    );
+    assert_eq!(sys!(86, 999, 0, 0x2000, 0), -9);
+    assert_eq!(sys!(86, -1, 0, 0x2000, 0), -9);
+    assert_eq!(
+        sys!(86, 0x1_0000_0000 + b, 0, 0x2000, 0),
+        0,
+        "the descriptor is an `int`"
+    );
+    // descriptors that are not a timerfd
+    let efd = sys!(19, 0, 0);
+    for fd in [efd, 1] {
+        assert_eq!(sys!(86, fd, 0, 0x2000, 0), -22);
+        assert_eq!(sys!(87, fd, 0x2100), -22);
+        assert_eq!(sys!(87, fd, 0), -22, "the descriptor is checked before the pointer");
+    }
+    assert_eq!(sys!(86, efd, 0x100, 0x2000, 0), -22);
+    assert_eq!(sys!(86, efd, 0, 0, 0), -14);
+    assert_eq!(
+        (sys!(87, 999, 0x2100), sys!(87, -1, 0x2100), sys!(87, 999, 0)),
+        (-9, -9, -9)
+    );
+    assert_eq!(sys!(63, efd, 0x3000, 4), -22);
+    // gettime pointers
+    assert_eq!((sys!(87, b, 0), sys!(87, b, 1)), (-14, -14));
+    // an unwritable `old_value` is EFAULT, but the new value was already applied, as on Linux
+    assert_eq!(sys!(86, b, 0, 0x2000, 1), -14);
+    assert_eq!(sys!(87, b, 0x2100), 0);
+    assert_eq!(get_its(&mem, 0x2100), [0, 0, 10, 0]);
+}
+
+/// Advances the virtual clock by `ms` through `nanosleep`.
+fn timerfd_sleep(proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory, ms: u64) {
+    mem.write_u64(0x1300, ms / 1000).unwrap();
+    mem.write_u64(0x1308, ms % 1000 * 1_000_000).unwrap();
+    assert_eq!(parity_call(proc, mem, 101, &[0x1300, 0]), 0);
+}
+
+/// Arming, `old_value`, disarming and `timerfd_gettime` on the virtual clock; the Linux answers are from Apple M3.
+#[test]
+fn timerfd_settime_and_gettime_track_the_deterministic_clock() {
+    let (mut proc, mut mem) = timerfd_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    let t = sys!(85, 1, 0x800);
+    assert_eq!(t, 3);
+    // a relative timer counts down with the clock; the interval is reported as given
+    put_its(&mut mem, 0x2000, [3, 500, 10, 0]);
+    assert_eq!(sys!(86, t, 0, 0x2000, 0), 0);
+    timerfd_sleep(&mut proc, &mut mem, 4);
+    assert_eq!(sys!(87, t, 0x2100), 0);
+    assert_eq!(get_its(&mem, 0x2100), [3, 500, 9, 996_000_000]);
+    // `old_value` is what gettime would have said, and the new timer replaces the old one
+    put_its(&mut mem, 0x2000, [0, 0, 20, 0]);
+    put_its(&mut mem, 0x2100, [7, 7, 7, 7]);
+    assert_eq!(sys!(86, t, 0, 0x2000, 0x2100), 0);
+    assert_eq!(get_its(&mem, 0x2100), [3, 500, 9, 996_000_000]);
+    assert_eq!(sys!(87, t, 0x2100), 0);
+    assert_eq!(get_its(&mem, 0x2100), [0, 0, 20, 0]);
+    // an unexpired timer is not readable, and a read of it is EAGAIN
+    assert_eq!(sys!(63, t, 0x3000, 8), -11);
+    // disarming (a zero value) reports the old timer and leaves nothing armed
+    put_its(&mut mem, 0x2000, [0; 4]);
+    put_its(&mut mem, 0x2100, [7, 7, 7, 7]);
+    assert_eq!(sys!(86, t, 0, 0x2000, 0x2100), 0);
+    assert_eq!(get_its(&mem, 0x2100), [0, 0, 20, 0]);
+    put_its(&mut mem, 0x2100, [7, 7, 7, 7]);
+    assert_eq!(sys!(86, t, 0, 0x2000, 0x2100), 0);
+    assert_eq!(get_its(&mem, 0x2100), [0; 4], "disarming twice");
+    // a disarmed timer keeps the interval it was given
+    put_its(&mut mem, 0x2000, [5, 0, 0, 0]);
+    assert_eq!(sys!(86, t, 0, 0x2000, 0), 0);
+    assert_eq!(sys!(87, t, 0x2100), 0);
+    assert_eq!(get_its(&mem, 0x2100), [5, 0, 0, 0]);
+    assert_eq!(sys!(63, t, 0x3000, 8), -11);
+
+    // TFD_TIMER_ABSTIME: a time in the future counts down, one in the past is expired at once, zero disarms
+    // (the monotonic clock starts at 0, and a negative time is EINVAL, so let a few seconds pass first)
+    timerfd_sleep(&mut proc, &mut mem, 5000);
+    assert_eq!(sys!(113, 1, 0x2300), 0);
+    let (now_s, now_ns) = (
+        mem.read_u64(0x2300).unwrap() as i64,
+        mem.read_u64(0x2308).unwrap() as i64,
+    );
+    put_its(&mut mem, 0x2000, [0, 0, now_s + 100, now_ns]);
+    assert_eq!(sys!(86, t, 1, 0x2000, 0), 0);
+    assert_eq!(sys!(87, t, 0x2100), 0);
+    let left = get_its(&mem, 0x2100);
+    assert!(left[2] == 99 && left[3] > 900_000_000, "{left:?}");
+    assert_eq!(sys!(63, t, 0x3000, 8), -11);
+    put_its(&mut mem, 0x2000, [0, 0, now_s - 1, 0]);
+    assert_eq!(sys!(86, t, 1, 0x2000, 0), 0);
+    assert_eq!(sys!(87, t, 0x2100), 0);
+    assert_eq!(get_its(&mem, 0x2100), [0; 4], "expired one-shot");
+    assert_eq!(sys!(63, t, 0x3000, 8), 8);
+    assert_eq!(mem.read_u64(0x3000).unwrap(), 1);
+    put_its(&mut mem, 0x2000, [0; 4]);
+    assert_eq!(sys!(86, t, 1, 0x2000, 0), 0);
+    assert_eq!(sys!(63, t, 0x3000, 8), -11);
+    // CLOCK_REALTIME takes absolute times on its own epoch; CLOCK_BOOTTIME shares the monotonic one
+    let r = sys!(85, 0, 0x800);
+    assert_eq!(sys!(113, 0, 0x2300), 0);
+    let rs = mem.read_u64(0x2300).unwrap() as i64;
+    assert!(rs >= 1_700_000_000, "{rs}");
+    put_its(&mut mem, 0x2000, [0, 0, rs + 100, 0]);
+    assert_eq!(sys!(86, r, 1, 0x2000, 0), 0);
+    assert_eq!(sys!(87, r, 0x2100), 0);
+    assert!(get_its(&mem, 0x2100)[2] >= 99);
+    put_its(&mut mem, 0x2000, [0, 0, rs - 5, 0]);
+    assert_eq!(sys!(86, r, 1, 0x2000, 0), 0);
+    assert_eq!(sys!(63, r, 0x3000, 8), 8);
+    let bt = sys!(85, 7, 0x800);
+    put_its(&mut mem, 0x2000, [0, 0, 0, 10_000_000]);
+    assert_eq!(sys!(86, bt, 0, 0x2000, 0), 0);
+    timerfd_sleep(&mut proc, &mut mem, 60);
+    assert_eq!(sys!(63, bt, 0x3000, 8), 8);
+}
+
+/// `read`, `ppoll` and `readv` of an expiring timerfd on the virtual clock; the Linux answers are from Apple M3.
+#[test]
+fn timerfd_read_and_ppoll_follow_expirations_like_linux() {
+    let (mut proc, mut mem) = timerfd_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    let t = sys!(85, 1, 0x800);
+    let revents = |proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory, fd: i64, events: i64| {
+        mem.write_u64(0x1100, (events as u64) << 32 | fd as u64).unwrap();
+        mem.write_u64(0x1110, 0).unwrap();
+        mem.write_u64(0x1118, 0).unwrap();
+        let n = parity_call(proc, mem, 73, &[0x1100, 1, 0x1110, 0, 8]);
+        (n, mem.read_u16(0x1106).unwrap())
+    };
+    // one-shot: not readable before it expires, readable after, and a read takes the count and resets it
+    put_its(&mut mem, 0x2000, [0, 0, 0, 20_000_000]);
+    assert_eq!(sys!(86, t, 0, 0x2000, 0), 0);
+    assert_eq!(revents(&mut proc, &mut mem, t, 1), (0, 0));
+    assert_eq!(sys!(63, t, 0x3000, 8), -11);
+    timerfd_sleep(&mut proc, &mut mem, 80);
+    assert_eq!(revents(&mut proc, &mut mem, t, 1), (1, 1));
+    assert_eq!(sys!(87, t, 0x2100), 0);
+    assert_eq!(get_its(&mem, 0x2100), [0; 4]);
+    assert_eq!(revents(&mut proc, &mut mem, t, 1), (1, 1), "gettime does not consume");
+    assert_eq!(sys!(63, t, 0x3000, 8), 8);
+    assert_eq!(mem.read_u64(0x3000).unwrap(), 1);
+    assert_eq!(sys!(63, t, 0x3000, 8), -11);
+    assert_eq!(revents(&mut proc, &mut mem, t, 1), (0, 0));
+    // the events mask: only POLLIN is ever reported, and only when asked for
+    assert_eq!(sys!(86, t, 0, 0x2000, 0), 0);
+    timerfd_sleep(&mut proc, &mut mem, 80);
+    for (events, want) in [
+        (4, (0, 0)),
+        (0x41, (1, 1)),
+        (0, (0, 0)),
+        (0x40, (0, 0)),
+        (5, (1, 1)),
+        (2, (0, 0)),
+    ] {
+        assert_eq!(revents(&mut proc, &mut mem, t, events), want, "events {events:#x}");
+    }
+    // readv: the 8 bytes are scattered over the buffers, a total under 8 is EINVAL and takes nothing
+    for (i, v) in [0x3000u64, 4, 0x3100, 4, 0x3200, 4].into_iter().enumerate() {
+        mem.write_u64(0x1200 + i as u64 * 8, v).unwrap();
+    }
+    mem.write_u64(0x3000, 0x5555_5555_5555_5555).unwrap();
+    mem.write_u64(0x3100, 0x5555_5555_5555_5555).unwrap();
+    assert_eq!(sys!(65, t, 0x1220, 1), -22);
+    assert_eq!(sys!(65, t, 0x1200, 2), 8);
+    assert_eq!((mem.read_u32(0x3000).unwrap(), mem.read_u32(0x3100).unwrap()), (1, 0));
+    assert_eq!(sys!(63, t, 0x3000, 8), -11);
+    assert_eq!(sys!(86, t, 0, 0x2000, 0), 0);
+    timerfd_sleep(&mut proc, &mut mem, 80);
+    assert_eq!(sys!(65, t, 0x1220, 1), -22, "4 bytes");
+    assert_eq!(sys!(63, t, 0x3000, 8), 8, "the failed readv took nothing");
+    assert_eq!(sys!(86, t, 0, 0x2000, 0), 0);
+    timerfd_sleep(&mut proc, &mut mem, 80);
+    mem.write_u64(0x1200, 0x3000).unwrap();
+    mem.write_u64(0x1208, 16).unwrap();
+    assert_eq!(sys!(65, t, 0x1200, 1), 8, "a buffer larger than 8 gets 8");
+
+    // a periodic timer counts the intervals that went by: 10, 20 .. 70 ms of 75 ms is 7, and the next is in 5 ms
+    put_its(&mut mem, 0x2000, [0, 10_000_000, 0, 10_000_000]);
+    assert_eq!(sys!(86, t, 0, 0x2000, 0), 0);
+    timerfd_sleep(&mut proc, &mut mem, 75);
+    assert_eq!(sys!(87, t, 0x2100), 0);
+    assert_eq!(get_its(&mem, 0x2100), [0, 10_000_000, 0, 5_000_000]);
+    assert_eq!(sys!(63, t, 0x3000, 8), 8);
+    assert_eq!(mem.read_u64(0x3000).unwrap(), 7);
+    assert_eq!(sys!(63, t, 0x3000, 8), -11);
+    timerfd_sleep(&mut proc, &mut mem, 35);
+    assert_eq!(revents(&mut proc, &mut mem, t, 1), (1, 1));
+    // disarming throws unread expirations away, and so does re-arming
+    put_its(&mut mem, 0x2200, [0; 4]);
+    assert_eq!(sys!(86, t, 0, 0x2200, 0), 0);
+    assert_eq!(revents(&mut proc, &mut mem, t, 1), (0, 0));
+    assert_eq!(sys!(63, t, 0x3000, 8), -11);
+    put_its(&mut mem, 0x2000, [0, 0, 0, 20_000_000]);
+    assert_eq!(sys!(86, t, 0, 0x2000, 0), 0);
+    timerfd_sleep(&mut proc, &mut mem, 80);
+    put_its(&mut mem, 0x2200, [0, 0, 100, 0]);
+    assert_eq!(sys!(86, t, 0, 0x2200, 0), 0);
+    assert_eq!(
+        revents(&mut proc, &mut mem, t, 1),
+        (0, 0),
+        "re-armed: the old expiration is gone"
+    );
+    assert_eq!(sys!(63, t, 0x3000, 8), -11);
+}
+
+/// A blocking read waits for the timer: on the virtual clock it moves the clock to the expiry instead of waiting.
+#[test]
+fn timerfd_blocking_read_advances_the_virtual_clock() {
+    let (mut proc, mut mem) = timerfd_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    let mono = |proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory| {
+        assert_eq!(parity_call(proc, mem, 113, &[1, 0x2300]), 0);
+        mem.read_u64(0x2300).unwrap() * 1000 + mem.read_u64(0x2308).unwrap() / 1_000_000
+    };
+    let t = sys!(85, 1, 0);
+    put_its(&mut mem, 0x2000, [0, 0, 0, 30_000_000]);
+    assert_eq!(sys!(86, t, 0, 0x2000, 0), 0);
+    let t0 = mono(&mut proc, &mut mem);
+    mem.write_bytes(0x3000, &[0x55; 16]).unwrap();
+    assert_eq!(sys!(63, t, 0x3000, 16), 8, "a read of 16 bytes still returns 8");
+    assert_eq!(mem.read_u64(0x3000).unwrap(), 1);
+    assert_eq!(mem.read_u8(0x3008).unwrap(), 0x55);
+    let t1 = mono(&mut proc, &mut mem);
+    assert!(
+        (30..=33).contains(&(t1 - t0)),
+        "the clock moved to the expiry: {t0} -> {t1}"
+    );
+    // a periodic timer: each blocking read waits for the next interval
+    put_its(&mut mem, 0x2000, [0, 20_000_000, 0, 20_000_000]);
+    assert_eq!(sys!(86, t, 0, 0x2000, 0), 0);
+    let t2 = mono(&mut proc, &mut mem);
+    for _ in 0..2 {
+        assert_eq!(sys!(63, t, 0x3000, 8), 8);
+        assert_eq!(mem.read_u64(0x3000).unwrap(), 1);
+    }
+    let t3 = mono(&mut proc, &mut mem);
+    assert!((40..=43).contains(&(t3 - t2)), "{t2} -> {t3}");
+    // O_NONBLOCK set later turns the wait into EAGAIN
+    put_its(&mut mem, 0x2000, [0, 0, 100, 0]);
+    assert_eq!(sys!(86, t, 0, 0x2000, 0), 0);
+    assert_eq!(sys!(25, t, 4, 0o4000), 0);
+    assert_eq!(sys!(63, t, 0x3000, 8), -11);
+    // a bad buffer is EFAULT, and Linux has already taken the expirations
+    let u = sys!(85, 1, 0x800);
+    put_its(&mut mem, 0x2000, [0, 0, 0, 20_000_000]);
+    assert_eq!(sys!(86, u, 0, 0x2000, 0), 0);
+    timerfd_sleep(&mut proc, &mut mem, 80);
+    assert_eq!(sys!(63, u, 1, 8), -14);
+    assert_eq!(sys!(63, u, 0x3000, 8), -11, "the failed read consumed the expiration");
+}
+
+/// A timerfd blocking forever (never armed, or disarmed) is a deadlock that the runner reports, not a hang.
+#[test]
+fn timerfd_blocking_read_of_a_disarmed_timer_blocks_the_thread() {
+    let (mut proc, mut mem) = timerfd_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    let (blocking, nonblocking) = (sys!(85, 1, 0), sys!(85, 1, 0x800));
+    assert_eq!(sys!(63, blocking, 0x3000, 8), -11);
+    assert!(
+        proc.is_blocking_stream(blocking as u64),
+        "the runner parks the thread on this read"
+    );
+    assert!(!proc.is_blocking_stream(nonblocking as u64));
+}
+
+/// `dup` shares the timer; closing the last descriptor frees it.
+#[test]
+fn timerfd_dup_shares_the_timer_and_close_ends_it() {
+    let (mut proc, mut mem) = timerfd_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    let t = sys!(85, 1, 0x800);
+    let d = sys!(23, t);
+    assert_eq!(d, 4);
+    put_its(&mut mem, 0x2000, [0, 0, 0, 20_000_000]);
+    assert_eq!(sys!(86, t, 0, 0x2000, 0), 0);
+    timerfd_sleep(&mut proc, &mut mem, 80);
+    assert_eq!(sys!(63, d, 0x3000, 8), 8);
+    assert_eq!(sys!(63, t, 0x3000, 8), -11, "the duplicate took the expiration");
+    assert_eq!(sys!(57, t), 0);
+    assert_eq!(sys!(87, d, 0x2100), 0, "the duplicate keeps the timer");
+    assert_eq!(sys!(57, d), 0);
+    assert_eq!(
+        (sys!(87, d, 0x2100), sys!(86, d, 0, 0x2000, 0), sys!(63, d, 0x3000, 8)),
+        (-9, -9, -9)
+    );
+}
