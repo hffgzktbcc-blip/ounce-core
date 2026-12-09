@@ -6729,6 +6729,159 @@ fn rt_sigqueueinfo_delivers_the_callers_siginfo_and_queues_realtime_signals() {
     ));
 }
 
+/// `rt_sigaction` that leaves a signal ignored (`SIG_IGN`, or `SIG_DFL` where the default action is ignore) drops what
+/// is already pending for it, as `do_sigaction` does (`kernel/signal.c`). Each value was observed on Linux AArch64
+/// hardware (Apple M3), with `skeptic/2026-12-09/sig_ign_pending` in `ounce-artifacts` as the standalone check.
+#[test]
+fn rt_sigaction_ignoring_a_blocked_pending_signal_discards_it() {
+    use super::syscalls::Outcome;
+    const SIGUSR2: i64 = 12;
+    let (mut proc, mut mem) = parity_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    // sigaction structs: 0x2000 = handler, 0x2100 = SIG_IGN, 0x2200 = SIG_DFL (zero)
+    mem.write_u64(0x2000, 0x5000).unwrap();
+    mem.write_u64(0x2100, 1).unwrap();
+    let pending = |proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory| {
+        assert_eq!(parity_call(proc, mem, 136, &[0x4000, 8]), 0);
+        mem.read_u64(0x4000).unwrap()
+    };
+
+    // SIG_IGN on a blocked, pending SIGUSR2: gone from sigpending at once
+    assert_eq!(sys!(134, SIGUSR2, 0x2000, 0, 8), 0);
+    mem.write_u64(0x2400, 1 << (SIGUSR2 - 1)).unwrap();
+    assert_eq!(sys!(135, 0, 0x2400, 0, 8), 0);
+    assert_eq!(sys!(131, 1, 1, SIGUSR2), 0);
+    assert_eq!(pending(&mut proc, &mut mem), 1 << (SIGUSR2 - 1));
+    assert_eq!(sys!(134, SIGUSR2, 0x2100, 0, 8), 0);
+    assert_eq!(pending(&mut proc, &mut mem), 0, "SIG_IGN must drop the pending signal");
+
+    // restoring the handler (or SIG_DFL) and unblocking delivers nothing: no handler frame, no death
+    assert_eq!(sys!(134, SIGUSR2, 0x2000, 0, 8), 0);
+    assert_eq!(
+        proc.dispatch(135, [1, 0x2400, 0, 8, 0, 0], &mut mem, &mut Capture::default()),
+        Outcome::Return(0)
+    );
+    assert_eq!(take_queued(&mut proc, &mut mem), None);
+    assert_eq!(sys!(134, SIGUSR2, 0x2200, 0, 8), 0);
+    assert_eq!(sys!(135, 0, 0x2400, 0, 8), 0);
+    assert_eq!(sys!(131, 1, 1, SIGUSR2), 0);
+    assert_eq!(sys!(134, SIGUSR2, 0x2100, 0, 8), 0);
+    assert_eq!(sys!(134, SIGUSR2, 0x2200, 0, 8), 0);
+    assert_eq!(
+        proc.dispatch(135, [1, 0x2400, 0, 8, 0, 0], &mut mem, &mut Capture::default()),
+        Outcome::Return(0),
+        "the dropped SIGUSR2 must not kill the process once SIG_DFL is back"
+    );
+
+    // controls: SIG_DFL on a signal that terminates, or a new handler, keeps what is pending
+    assert_eq!(sys!(135, 0, 0x2400, 0, 8), 0);
+    assert_eq!(sys!(131, 1, 1, SIGUSR2), 0);
+    assert_eq!(sys!(134, SIGUSR2, 0x2200, 0, 8), 0);
+    assert_eq!(pending(&mut proc, &mut mem), 1 << (SIGUSR2 - 1));
+    assert_eq!(sys!(134, SIGUSR2, 0x2000, 0, 8), 0);
+    assert_eq!(pending(&mut proc, &mut mem), 1 << (SIGUSR2 - 1));
+    // so does a query that installs nothing
+    assert_eq!(sys!(134, SIGUSR2, 0, 0x4100, 8), 0);
+    assert_eq!(pending(&mut proc, &mut mem), 1 << (SIGUSR2 - 1));
+}
+
+/// A signal whose default action is ignore (`SIGCHLD`, `SIGURG`, `SIGWINCH`; `SIGCONT` too) is dropped when
+/// `rt_sigaction` sets `SIG_DFL`, even though the action is not changing.
+#[test]
+fn rt_sigaction_sig_dfl_discards_a_pending_signal_that_is_ignored_by_default() {
+    for sig in [17i64, 18, 23, 28] {
+        let (mut proc, mut mem) = parity_guest();
+        macro_rules! sys {
+            ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+        }
+        mem.write_u64(0x2000, 0x5000).unwrap(); // handler
+        mem.write_u64(0x2400, 1 << (sig - 1)).unwrap();
+        assert_eq!(sys!(135, 0, 0x2400, 0, 8), 0);
+        assert_eq!(sys!(131, 1, 1, sig), 0);
+        // a query alone, with the default in force, leaves a blocked signal pending (the kernel never ignores one)
+        assert_eq!(sys!(134, sig, 0, 0x4100, 8), 0);
+        assert_eq!(sys!(136, 0x4000, 8), 0);
+        assert_eq!(
+            mem.read_u64(0x4000).unwrap(),
+            1 << (sig - 1),
+            "signal {sig}: query only"
+        );
+        assert_eq!(sys!(134, sig, 0x2200, 0, 8), 0); // 0x2200 is zero: SIG_DFL
+        assert_eq!(sys!(136, 0x4000, 8), 0);
+        assert_eq!(
+            mem.read_u64(0x4000).unwrap(),
+            0,
+            "signal {sig}: SIG_DFL, default is ignore"
+        );
+        assert_eq!(sys!(134, sig, 0x2000, 0, 8), 0);
+        assert_eq!(sys!(135, 1, 0x2400, 0, 8), 0);
+        assert_eq!(
+            take_queued(&mut proc, &mut mem),
+            None,
+            "signal {sig} must not reach the handler"
+        );
+    }
+}
+
+/// Queued real-time signals go with it: every `rt_sigqueueinfo` instance is dropped by `SIG_IGN`.
+#[test]
+fn rt_sigaction_sig_ign_discards_queued_realtime_signals() {
+    let (mut proc, mut mem) = parity_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    mem.write_u64(0x2000, 0x5000).unwrap(); // handler
+    mem.write_u64(0x2008, 4).unwrap(); // SA_SIGINFO
+    mem.write_u64(0x2100, 1).unwrap(); // SIG_IGN
+    mem.write_u64(0x2400, 1 << 35).unwrap();
+    assert_eq!(sys!(134, 36, 0x2000, 0, 8), 0);
+    assert_eq!(sys!(135, 0, 0x2400, 0, 8), 0);
+    for k in 1..=3 {
+        write_siginfo(&mut mem, 0x3000, -1, 100 + k);
+        assert_eq!(sys!(138, 1, 36, 0x3000), 0);
+    }
+    assert_eq!(sys!(134, 36, 0x2100, 0, 8), 0);
+    assert_eq!(sys!(136, 0x4000, 8), 0);
+    assert_eq!(mem.read_u64(0x4000).unwrap(), 0);
+    assert!(proc.signal_queue.is_empty(), "queued siginfo must go with the signal");
+    assert_eq!(sys!(134, 36, 0x2000, 0, 8), 0);
+    assert_eq!(sys!(135, 1, 0x2400, 0, 8), 0);
+    assert_eq!(take_queued(&mut proc, &mut mem), None);
+    // other signals' queued siginfo stays
+    mem.write_u64(0x2400, 1 << 35 | 1 << 36).unwrap();
+    assert_eq!(sys!(135, 0, 0x2400, 0, 8), 0);
+    assert_eq!(sys!(134, 37, 0x2000, 0, 8), 0);
+    write_siginfo(&mut mem, 0x3000, -1, 7);
+    assert_eq!(sys!(138, 1, 37, 0x3000), 0);
+    write_siginfo(&mut mem, 0x3000, -1, 8);
+    assert_eq!(sys!(138, 1, 36, 0x3000), 0);
+    assert_eq!(sys!(134, 36, 0x2100, 0, 8), 0);
+    assert_eq!(proc.signal_queue.len(), 1);
+    assert_eq!(sys!(136, 0x4000, 8), 0);
+    assert_eq!(mem.read_u64(0x4000).unwrap(), 1 << 36);
+}
+
+/// `SIGKILL` and `SIGSTOP` cannot be given an action, so `SIG_IGN` is `EINVAL` and changes nothing.
+#[test]
+fn rt_sigaction_sig_ign_on_sigkill_and_sigstop_is_einval() {
+    let (mut proc, mut mem) = parity_guest();
+    mem.write_u64(0x2100, 1).unwrap(); // SIG_IGN
+    for sig in [9i64, 19] {
+        assert_eq!(
+            parity_call(&mut proc, &mut mem, 134, &[sig, 0x2100, 0, 8]),
+            -22,
+            "signal {sig}"
+        );
+        assert_eq!(
+            proc.sigactions[sig as usize][0..8],
+            [0; 8],
+            "signal {sig}: action unchanged"
+        );
+    }
+}
+
 #[test]
 fn openat_with_an_unreadable_path_pointer_is_efault_not_enoent() {
     use super::syscalls::{EFAULT, ENOENT, Outcome, Process, SYS_OPENAT};

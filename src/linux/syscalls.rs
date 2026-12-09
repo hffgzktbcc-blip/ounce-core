@@ -1510,6 +1510,7 @@ impl Process {
                     } else {
                         if a[1] != 0 {
                             self.sigactions[a[0] as usize] = action;
+                            self.discard_pending_if_ignored(a[0]);
                         }
                         0
                     }
