@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Docs: [ounce-core decoder against LLVM](docs/verify/decode-llvm/README.md): on 200,000 random words (two seeds) LLVM rejected none of the words ounce-core accepts; LLVM decodes about 8% of all random words that ounce-core does not (instructions ounce-core does not implement yet). Accept/reject and instruction names only, not operands. `tools/decode-oracle` gains `--dump` and `llvm_compare.py`. One LLVM version, one machine, no CI job.
 - Fixed: the `ounce-core ui` receipt for Paper Check #2 (`2202.03401`) no longer says its Machine Check "Could not check". It shows "Partly matched" (never green): Tier-4 printed the same 432 lines as the Apple M3, the interpreter and Tier-3 did not finish.
 - Docs: [Paper Check #2](docs/papers/2202.03401/RECEIPT.md) Machine Check: `check.py` run inside ounce-core on Tier-4 (97.2 billion instructions, about 45 min) printed the same 432 lines as the Apple M3 (Docker arm64); the interpreter and Tier-3 did not finish and are marked Could not check.
 - Docs: [what a program that needs a network or several processes sees](docs/verify/lab-gaps/README.md): a small probe run on all three engines and in an arm64 Docker container. Network sockets and `fork` are refused (so real MPI cannot start), threads, pipes and socket pairs work, and the guest sees 1 CPU. One Apple M3, one small program, no real MPI program run.

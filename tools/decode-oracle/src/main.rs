@@ -22,11 +22,13 @@ struct Args {
     count: usize,
     elfs: Vec<String>,
     out: Option<String>,
+    /// Write one `<hex word> <A|R> <variant>` line per random word, for tools/decode-oracle/llvm_compare.py.
+    dump: Option<String>,
 }
 
 fn usage() -> ! {
     eprintln!(
-        "usage: decode-oracle --word <hex> | --sweep --seed <u64> --count <usize> [--elf <path>...] [--out <path>]"
+        "usage: decode-oracle --word <hex> | --sweep --seed <u64> --count <usize> [--elf <path>...] [--out <path>] [--dump <path>]"
     );
     std::process::exit(2)
 }
@@ -39,6 +41,7 @@ fn parse_args() -> Args {
         count: 0,
         elfs: vec![],
         out: None,
+        dump: None,
     };
     let mut it = std::env::args().skip(1);
     let (mut have_seed, mut have_count) = (false, false);
@@ -64,6 +67,7 @@ fn parse_args() -> Args {
                 a.elfs.push(val());
             }
             "--out" => a.out = Some(val()),
+            "--dump" => a.dump = Some(val()),
             p if !p.starts_with("--") && !a.elfs.is_empty() => a.elfs.push(p.to_string()),
             _ => usage(),
         }
@@ -118,8 +122,20 @@ fn main() -> ExitCode {
 
     let mut random = Stats::default();
     let mut rng = SplitMix(args.seed);
+    let mut dump = String::new();
     for _ in 0..args.count {
-        random.add((rng.next() >> 32) as u32, "random");
+        let w = (rng.next() >> 32) as u32;
+        if args.dump.is_some() {
+            let (ok, variant) = check::ounce_verdict(w);
+            dump.push_str(&format!("{w:08x} {} {variant}\n", if ok { 'A' } else { 'R' }));
+        }
+        random.add(w, "random");
+    }
+    if let Some(p) = &args.dump
+        && let Err(e) = std::fs::write(p, &dump)
+    {
+        eprintln!("{p}: {e}");
+        return ExitCode::from(2);
     }
 
     let mut elf_stats: BTreeMap<String, Stats> = BTreeMap::new();
