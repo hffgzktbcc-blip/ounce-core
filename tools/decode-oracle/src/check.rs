@@ -596,6 +596,19 @@ fn variant_name(inst: &Instruction) -> String {
     d.split([' ', '{', '(']).next().unwrap_or("").to_string()
 }
 
+/// What the ounce-core decoder alone says about a word: (accepted, variant name).
+/// "Accepted" means anything other than `Unimplemented` or `Undefined`. A decoder panic counts as
+/// not accepted with the variant name `<panic>`. Used by the LLVM comparison dump.
+pub fn ounce_verdict(word: u32) -> (bool, String) {
+    match std::panic::catch_unwind(|| decode(word)) {
+        Ok(inst) => (
+            !matches!(inst, Instruction::Unimplemented { .. } | Instruction::Undefined { .. }),
+            variant_name(&inst),
+        ),
+        Err(_) => (false, "<panic>".into()),
+    }
+}
+
 enum Or {
     Ok(Box<O>, String),
     Hint(String),
@@ -677,5 +690,18 @@ fn tier_of(inst: &Instruction, o: &O, variant: &str) -> Tier {
         None => Tier::Unchecked(variant.to_string()),
         Some(v) if v.is_empty() => Tier::Pass,
         Some(v) => Tier::Fail(v),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ounce_verdict;
+
+    #[test]
+    fn verdict_accepts_nop_and_add_rejects_all_ones_and_zero() {
+        assert_eq!(ounce_verdict(0xd503_201f), (true, "Nop".to_string()));
+        assert!(ounce_verdict(0x8b02_0020).0, "add x0, x1, x2");
+        assert!(!ounce_verdict(0xffff_ffff).0, "all ones is unallocated");
+        assert!(!ounce_verdict(0x0000_0000).0, "udf #0 raises SIGILL");
     }
 }
