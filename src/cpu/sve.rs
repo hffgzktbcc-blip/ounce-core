@@ -379,6 +379,16 @@ pub enum SveOp {
         /// 0 = add, 1 = subtract, 2 = rounding add (adds 1 before the shift), 3 = reversed subtract (`Zm - Zdn`).
         kind: u8,
     },
+    /// SVE2 predicated saturating add/subtract (`SQADD`, `UQADD`, `SQSUB`, `UQSUB`, `SUQADD`, `USQADD`, `SQSUBR`,
+    /// `UQSUBR`): `Zdn = saturate(Zdn op Zm)`, inactive lanes keep `Zdn`.
+    SatPred {
+        zdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+        /// Bits 18:16 of the word: 0 SQADD, 1 UQADD, 2 SQSUB, 3 UQSUB, 4 SUQADD, 5 USQADD, 6 SQSUBR, 7 UQSUBR.
+        code: u8,
+    },
     PredShiftImm {
         zdn: u8,
         pg: u8,
@@ -922,6 +932,16 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             esize: ((raw >> 22) & 3) as u8,
             signed: u == 0,
             kind,
+        });
+    }
+    // SVE2 saturating add/subtract, predicated: 0x44 | size | 0 | 11 code(3) | 100 | Pg | Zm | Zdn.
+    if (raw & 0xFF38_E000) == 0x4418_8000 {
+        return Some(SveOp::SatPred {
+            zdn: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zm: ((raw >> 5) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            code: ((raw >> 16) & 7) as u8,
         });
     }
     if (raw & 0xFF3C_E000) == 0x0418_0000 {
@@ -2115,6 +2135,50 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                         _ => y - x,
                     };
                     ((exact >> 1) as u64) & mask
+                } else {
+                    a
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zdn, out);
+        }
+        SveOp::SatPred {
+            zdn,
+            pg,
+            zm,
+            esize,
+            code,
+        } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let (dn, m) = (cpu.regs.read_q(zdn), cpu.regs.read_q(zm));
+            let mut out = 0u128;
+            for i in 0..(128 / bits) {
+                let shift = i * bits;
+                let a = ((dn >> shift) as u64) & mask;
+                let r = if lane_active(pred, i, esize) {
+                    let b = ((m >> shift) as u64) & mask;
+                    let (sa, sb) = (
+                        i128::from(sign_extend_u64(a, bits)),
+                        i128::from(sign_extend_u64(b, bits)),
+                    );
+                    let (ua, ub) = (i128::from(a), i128::from(b));
+                    let smax = (1i128 << (bits - 1)) - 1;
+                    let smin = -(1i128 << (bits - 1));
+                    let umax = (1i128 << bits) - 1;
+                    // The exact result always fits i128 (lanes are at most 64 bits); clamp to the lane range.
+                    let (exact, lo, hi) = match code {
+                        0 => (sa + sb, smin, smax),
+                        1 => (ua + ub, 0, umax),
+                        2 => (sa - sb, smin, smax),
+                        3 => (ua - ub, 0, umax),
+                        4 => (sa + ub, smin, smax),
+                        5 => (ua + sb, 0, umax),
+                        6 => (sb - sa, smin, smax),
+                        _ => (ub - ua, 0, umax),
+                    };
+                    (exact.clamp(lo, hi) as u64) & mask
                 } else {
                     a
                 };
