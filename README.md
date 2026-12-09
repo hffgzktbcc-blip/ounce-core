@@ -120,7 +120,7 @@ Starter ideas, all against real files on current `main`:
 - [GitHub Action](docs/ACTION.md): check AArch64 Linux ELFs in CI
 - [Details](docs/DETAILS.md): evidence table, architecture, roadmap, commands
 - [Limits](docs/LIMITS.md): what results do and do not prove
-- [Evidence and saved results](https://github.com/hffgzktbcc-blip/ounce-artifacts): the ounce-artifacts repository
+- [Evidence and saved results](https://github.com/hffgzktbcc-blip/ounce-artifacts): the ounce-artifacts repository ([site map](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/SITEMAP.md) of every dated folder)
 - [Real crates](docs/REAL_CRATES.md): `byteorder` (680/680), `bitflags` (48/48), `cfg-if` (3/3), `memchr`, `regex-syntax`, `bytes`, `smallvec` and `miniz_oxide` test suites under `run-elf`, compared with native
 - [Reproduce a result](docs/REPRODUCE.md) · [Add a program](docs/ADD_A_PROGRAM.md) · [Contributing](CONTRIBUTING.md) (outside pull requests are welcome; start with [good first issues](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22))
 - [Docs map](docs/README.md) · [Vision](docs/VISION.md) · [Preprint](https://hffgzktbcc-blip.github.io/ounce-core/research.html) (self-published, not peer reviewed; describes a Switch homebrew runtime removed on 29 Nov 2026)
