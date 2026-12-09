@@ -3111,10 +3111,35 @@ mod tests {
         for ra in 0..32u32 {
             let smulh = 0x9B40_0000 | (ra << 10) | (4 << 16) | (3 << 5) | 2;
             let umulh = 0x9BC0_0000 | (ra << 10) | (4 << 16) | (3 << 5) | 2;
-            assert!(matches!(decode(smulh), Instruction::MultiplyHigh { rd: 2, rn: 3, rm: 4, is_signed: true }), "smulh Ra={ra}");
-            assert!(matches!(decode(umulh), Instruction::MultiplyHigh { rd: 2, rn: 3, rm: 4, is_signed: false }), "umulh Ra={ra}");
+            assert!(
+                matches!(
+                    decode(smulh),
+                    Instruction::MultiplyHigh {
+                        rd: 2,
+                        rn: 3,
+                        rm: 4,
+                        is_signed: true
+                    }
+                ),
+                "smulh Ra={ra}"
+            );
+            assert!(
+                matches!(
+                    decode(umulh),
+                    Instruction::MultiplyHigh {
+                        rd: 2,
+                        rn: 3,
+                        rm: 4,
+                        is_signed: false
+                    }
+                ),
+                "umulh Ra={ra}"
+            );
         }
-        assert!(!matches!(decode(0x9B44_FC62), Instruction::MultiplyHigh { .. }), "bit 15 set is not SMULH");
+        assert!(
+            !matches!(decode(0x9B44_FC62), Instruction::MultiplyHigh { .. }),
+            "bit 15 set is not SMULH"
+        );
     }
 
     /// Test 7 mutated binaries: the Apple M3 raises SIGILL on each of these words.
