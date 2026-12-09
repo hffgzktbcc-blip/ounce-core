@@ -389,6 +389,15 @@ pub enum SveOp {
         /// Bits 18:16 of the word: 0 SQADD, 1 UQADD, 2 SQSUB, 3 UQSUB, 4 SUQADD, 5 USQADD, 6 SQSUBR, 7 UQSUBR.
         code: u8,
     },
+    /// SVE2 predicated saturating absolute value / negate (`SQABS`, `SQNEG`): `Zd = saturate(|Zn|)` or
+    /// `saturate(-Zn)` per active lane; inactive lanes keep `Zd`.
+    SatUnary {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+        neg: bool,
+    },
     PredShiftImm {
         zdn: u8,
         pg: u8,
@@ -942,6 +951,16 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             zm: ((raw >> 5) & 31) as u8,
             esize: ((raw >> 22) & 3) as u8,
             code: ((raw >> 16) & 7) as u8,
+        });
+    }
+    // SVE2 saturating absolute value / negate, predicated: 0x44 | size | 001000 | neg | 101 | Pg | Zn | Zd.
+    if (raw & 0xFF3E_E000) == 0x4408_A000 {
+        return Some(SveOp::SatUnary {
+            zd: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            neg: ((raw >> 16) & 1) != 0,
         });
     }
     if (raw & 0xFF3C_E000) == 0x0418_0000 {
@@ -2185,6 +2204,28 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 out |= u128::from(r) << shift;
             }
             cpu.regs.write_q(zdn, out);
+        }
+        SveOp::SatUnary { zd, pg, zn, esize, neg } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let (d, n) = (cpu.regs.read_q(zd), cpu.regs.read_q(zn));
+            let smax = (1i128 << (bits - 1)) - 1;
+            let smin = -(1i128 << (bits - 1));
+            let mut out = 0u128;
+            for i in 0..(128 / bits) {
+                let shift = i * bits;
+                let r = if lane_active(pred, i, esize) {
+                    let v = i128::from(sign_extend_u64(((n >> shift) as u64) & mask, bits));
+                    // The most negative value has no positive counterpart, so both forms stick at the maximum.
+                    let exact = if neg { -v } else { v.abs() };
+                    (exact.clamp(smin, smax) as u64) & mask
+                } else {
+                    ((d >> shift) as u64) & mask
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zd, out);
         }
         SveOp::BitwisePred { zdn, pg, zm, esize, op } => {
             let bits = 8u32 << esize;

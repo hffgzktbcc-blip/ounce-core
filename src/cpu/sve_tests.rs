@@ -2580,3 +2580,69 @@ fn sve2_saturating_add_sub_match_typed_saturating_expectation_on_all_tiers() {
         }
     }
 }
+
+/// SVE2 predicated saturating absolute value and negate (`SQABS`, `SQNEG`), all four element sizes. Words come
+/// from `clang -march=armv9-a+sve2` for `Zd=z3, Pg=p1, Zn=z7` (bit 16 picks negate). The expectation uses Rust's
+/// own `saturating_abs` / `saturating_neg` per lane width, with lanes at the extremes (the most negative value
+/// must stick at the maximum) and a predicate that switches lanes on and off (an inactive lane must keep `Zd`).
+#[test]
+fn sve2_sqabs_sqneg_match_typed_saturating_expectation_on_all_tiers() {
+    macro_rules! lane {
+        ($neg:expr, $v:expr, $s:ty, $u:ty) => {{
+            let s = ($v as $u) as $s;
+            (if $neg { s.saturating_neg() } else { s.saturating_abs() } as $u) as u64
+        }};
+    }
+    let n1: u128 = 0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80;
+    let n2: u128 = 0x8000_0000_0000_0000_7FFF_FFFF_FFFF_FFFF_u128 ^ 0x0102_0304_0506_0708_090A_0B0C_0D0E_0F10;
+    let d_old: u128 = 0xA5A5_A5A5_A5A5_A5A5_5A5A_5A5A_5A5A_5A5A;
+    for neg in [false, true] {
+        for esize in 0u32..4 {
+            let word = 0x4408_A000 | (esize << 22) | (u32::from(neg) << 16) | (1 << 10) | (7 << 5) | 3;
+            let bits = 8u32 << esize;
+            let mut pred = 0u16;
+            for lane in 0..(128 / bits) {
+                if lane % 2 == 0 {
+                    pred |= 1 << (lane * (bits / 8));
+                }
+            }
+            // The all-0x80 vector puts the most negative value in every lane of every size.
+            for n in [
+                n1,
+                n2,
+                0x8080_8080_8080_8080_8080_8080_8080_8080_u128,
+                0x8000_8000_8000_8000_8000_8000_8000_8000_u128,
+            ] {
+                let mut expect = 0u128;
+                for lane in 0..(128 / bits) {
+                    let sh = lane * bits;
+                    let v = ((n >> sh) & ((1u128 << bits) - 1)) as u64;
+                    let r = if lane % 2 == 0 {
+                        match esize {
+                            0 => lane!(neg, v, i8, u8),
+                            1 => lane!(neg, v, i16, u16),
+                            2 => lane!(neg, v, i32, u32),
+                            _ => lane!(neg, v, i64, u64),
+                        }
+                    } else {
+                        ((d_old >> sh) & ((1u128 << bits) - 1)) as u64
+                    };
+                    expect |= u128::from(r) << sh;
+                }
+                for &tier in tiers() {
+                    let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                        cpu.regs.write_q(3, d_old);
+                        cpu.regs.write_q(7, n);
+                        cpu.regs.p[1] = pred;
+                    });
+                    assert_eq!(
+                        cpu.regs.read_q(3),
+                        expect,
+                        "neg={neg} esize {esize} n {n:#x} tier {tier}"
+                    );
+                    assert_eq!(cpu.regs.read_q(7), n, "Zn untouched, tier {tier}");
+                }
+            }
+        }
+    }
+}
