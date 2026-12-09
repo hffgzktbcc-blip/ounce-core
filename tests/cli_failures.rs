@@ -342,7 +342,7 @@ fn help_and_info_describe_the_actual_execution_model() {
         .find(|line| line.contains("run-elf"))
         .unwrap_or_else(|| panic!("missing run-elf line:\n{help}"));
     for flag in [
-        "--cpu=interpreter|tier3|tier4",
+        "--cpu=interpreter|tier3|tier4|native",
         "--max-insns=N",
         "--trace-syscalls",
         "--deterministic",
@@ -426,5 +426,39 @@ fn help_after_the_guest_separator_reaches_the_program() {
             !String::from_utf8_lossy(&output.stdout).contains("usage:"),
             "{args:?}: {output:?}"
         );
+    }
+}
+
+#[test]
+fn unallocated_words_from_mutated_binaries_end_in_sigill_on_every_engine() {
+    // A minimal static ELF: `movz x0, #0`, then the word. An Apple M3 under Linux dies with SIGILL (132).
+    for word in [0xdb13_1908u32, 0xcc88_0169, 0x778a_8261, 0x0920_58a5] {
+        let mut elf = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0];
+        elf.resize(16, 0);
+        elf.extend_from_slice(&[2, 0, 183, 0, 1, 0, 0, 0]); // ET_EXEC, EM_AARCH64, version
+        for v in [0x40_0078u64, 64, 0] {
+            elf.extend_from_slice(&v.to_le_bytes()); // entry, phoff, shoff
+        }
+        elf.extend_from_slice(&0u32.to_le_bytes()); // flags
+        for v in [64u16, 56, 1, 0, 0, 0] {
+            elf.extend_from_slice(&v.to_le_bytes());
+        }
+        elf.extend_from_slice(&[1, 0, 0, 0, 5, 0, 0, 0]); // PT_LOAD, R+X
+        for v in [0u64, 0x40_0000, 0x40_0000, 0x80, 0x80, 0x1000] {
+            elf.extend_from_slice(&v.to_le_bytes());
+        }
+        elf.extend_from_slice(&0xd280_0000u32.to_le_bytes());
+        elf.extend_from_slice(&word.to_le_bytes());
+        let path = std::env::temp_dir().join(format!("ounce_sigill_{word:08x}_{}.elf", std::process::id()));
+        std::fs::write(&path, &elf).unwrap();
+        for engine in ["interpreter", "tier3", "tier4"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_ounce-core"))
+                .args(["run-elf", path.to_str().unwrap(), &format!("--cpu={engine}")])
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(132), "{word:#010x} {engine}: {stderr}");
+        }
+        std::fs::remove_file(path).unwrap();
     }
 }

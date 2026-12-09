@@ -42,7 +42,7 @@
     "tolerance": "exact bit-identical integer and IEEE-754 output between native and ounce-core"
   },
   "not_checked": [
-    "Trained ERA5 multi-level weights or 6-mesh M0..M6 resolution"
+    "Does NOT reproduce the published GraphCast paper, ERA5 weather forecasts, trained neural network weights, or 6-mesh M0..M6 resolution"
   ],
-  "what_a_pass_means": "ounce-core executes GraphCast's 3D spherical geometry, fsqrt normalization, SiLU exponentials, and LayerNorm updates identically to native hardware."
+  "what_a_pass_means": "Machine check only: ounce-core executes our own freestanding C program (graphcast.c) bit-for-bit identically to native compilation of the same C source; not a reproduction of the GraphCast paper or model."
 }

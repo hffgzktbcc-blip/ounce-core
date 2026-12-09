@@ -15,15 +15,14 @@
 - Do not touch `Cargo.toml`, `Cargo.lock` or release metadata unless the ticket says so.
 - Verify before you claim: read the file, run the command, check CI on the head SHA.
 - Commit no keys, retail content or firmware. Commit without `Co-authored-by` trailers.
-- Commit as `SomeAssemblyRequired`, with no AI attribution trailers (`Co-authored-by`, "Generated with").
-- Code PRs wait on separate branches until `v1.0.0` is tagged on `main` (2026-12-07).
+- Commit as `hffgzktbcc-blip`, with no AI attribution trailers (`Co-authored-by`, "Generated with").
 - Keep replies brief and direct.
 - Owner-only: git tags, GitHub releases, Marketplace listing, crates.io publishing, merging outside contributors' PRs, closing issues, posts outside GitHub.
 
 ## Settled decisions
 
 - **v1.0.0 frozen contract ([#481](https://github.com/hffgzktbcc-blip/ounce-core/issues/481)):** the `ounce.run.v1` report schema, the core `run-elf` flags, and the public API of `src/lib.rs`. `ounce.trace.v1` stays unfrozen until a second consumer exists.
-- **Safe-Rust core:** `src/` is 100% safe Rust. `unsafe` lives only in dedicated crates under `crates/` (check with `bash scripts/check_unsafe_boundary.sh`).
+- **Safe-Rust core:** `src/` avoids `unsafe` (enforced by `bash scripts/check_unsafe_boundary.sh`). Optional unsafe code for native JIT/NCE lives only in dedicated crates under `crates/`.
 - **One roadmap:** `STATUS.md` is the only active roadmap and in-flight list. Other plans under `docs/` are historical context, not assignments.
 - **Out of scope:** Switch/NRO/Horizon code, a hosted hardware-checking API, an MCP server.
 

@@ -1,6 +1,8 @@
 use super::runner::{Options, Report, Stop, describe_regs, run};
 use super::syscalls::Output;
+use super::{elf, layout::Layout};
 use crate::cpu::CpuTier;
+use crate::mmu::memory::{Memory, Permission};
 
 const HELLO: &[u8] = include_bytes!("../../tests/linux-elf/bin/hello.elf");
 const EXITCODE: &[u8] = include_bytes!("../../tests/linux-elf/bin/exitcode.elf");
@@ -13,6 +15,7 @@ const THREADS: &[u8] = include_bytes!("../../tests/linux-elf/bin/threads.elf");
 const MAPFILE: &[u8] = include_bytes!("../../tests/linux-elf/bin/mapfile.elf");
 const MEMORY: &[u8] = include_bytes!("../../tests/linux-elf/bin/memory.elf");
 const BADSYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/badsyscall.elf");
+const ENVCWD: &[u8] = include_bytes!("../../tests/linux-elf/bin/envcwd.elf");
 const BASIC_MATH: &[u8] = include_bytes!("../../tests/linux-elf/bin/basic_math.elf");
 
 #[derive(Default)]
@@ -31,6 +34,19 @@ fn go(elf: &[u8], args: &[&str], tier: CpuTier) -> (Report, String) {
     let mut cap = Capture::default();
     let opts = Options {
         tier,
+        ..Options::default()
+    };
+    let r = run(elf, &argv, &opts, &mut cap, &mut |_| {});
+    (r, String::from_utf8_lossy(&cap.out).into_owned())
+}
+
+/// `go` with `--strict-syscalls`: an unknown syscall number stops the run.
+fn go_strict(elf: &[u8], args: &[&str], tier: CpuTier) -> (Report, String) {
+    let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let mut cap = Capture::default();
+    let opts = Options {
+        tier,
+        strict_syscalls: true,
         ..Options::default()
     };
     let r = run(elf, &argv, &opts, &mut cap, &mut |_| {});
@@ -93,9 +109,54 @@ fn brk_mmap_munmap_writev() {
 }
 
 #[test]
+fn unknown_syscall_returns_enosys_and_the_guest_carries_on() {
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            ..Options::default()
+        };
+        let r = run(BADSYS, &["badsyscall".to_string()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(r.detail.stop_kind, "clean_exit");
+        assert_eq!(String::from_utf8_lossy(&cap.out), "before\nafter\n");
+        assert_eq!(
+            String::from_utf8_lossy(&cap.err),
+            "[run-elf] unimplemented Linux syscall 280 (bpf): returning -ENOSYS\n"
+        );
+    }
+}
+
+/// The guest reads `-ENOSYS` in `x0`; the note is printed once per syscall number, so a loop cannot flood stderr.
+#[test]
+fn unknown_syscall_puts_enosys_in_x0_and_notes_each_number_once() {
+    let elf = tiny_elf(&[
+        0xD280_2308, // mov x8, #280
+        0xD400_0001, // svc #0
+        0xD400_0001, // svc #0 (x8 still 280)
+        0xCB00_03E0, // neg x0, x0
+        0xD280_0BA8, // mov x8, #93
+        0xD400_0001, // svc #0
+    ]);
+    let mut cap = Capture::default();
+    let r = run(
+        &elf,
+        &["enosys".to_string()],
+        &Options::default(),
+        &mut cap,
+        &mut |_| {},
+    );
+    assert_eq!(r.stop, Stop::Exited(38), "{r:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&cap.err),
+        "[run-elf] unimplemented Linux syscall 280 (bpf): returning -ENOSYS\n"
+    );
+}
+
+#[test]
 fn unknown_syscall_is_diagnosed_by_number() {
     for t in TIERS {
-        let (r, out) = go(BADSYS, &["badsyscall"], t);
+        let (r, out) = go_strict(BADSYS, &["badsyscall"], t);
         assert_eq!(out, "before\n");
         let Stop::Failed { diagnosis, status } = r.stop else {
             panic!("expected failure: {r:?}")
@@ -127,13 +188,13 @@ fn syscall_name_is_included_in_the_unimplemented_diagnosis() {
     let mut out = Capture::default();
     assert_eq!(syscall_name(179), Some("sysinfo"));
     for (nr, name) in [(167u64, "prctl"), (280, "bpf")] {
-        let Outcome::Unimplemented(msg) = proc.dispatch(nr, [1, 2, 3, 4, 5, 6], &mut mem, &mut out) else {
+        let Outcome::UnknownSyscall(msg) = proc.dispatch(nr, [1, 2, 3, 4, 5, 6], &mut mem, &mut out) else {
             panic!("{name} must stay unimplemented");
         };
         let expect = format!("unimplemented Linux syscall {nr} ({name}); args x0..x5 = 0x1, 0x2, 0x3, 0x4, 0x5, 0x6");
         assert_eq!(msg, expect);
     }
-    let Outcome::Unimplemented(msg) = proc.dispatch(0, [0; 6], &mut mem, &mut out) else {
+    let Outcome::UnknownSyscall(msg) = proc.dispatch(0, [0; 6], &mut mem, &mut out) else {
         panic!("syscall 0 must stay unimplemented");
     };
     assert_eq!(
@@ -240,6 +301,231 @@ fn guest_handlers_receive_sigill_and_sigbus_on_every_tier() {
         assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
         assert_eq!(out, "SIGILL and SIGBUS delivery, siginfo and CLREX: ok\n", "{tier:?}");
     }
+}
+
+/// `raised_signals.c`: `tgkill`/`tkill` and `BRK` reach a guest handler. The fixture checks `siginfo`, the saved
+/// registers, blocked-then-unblocked order and a self-raise; it also passes on Linux AArch64 hardware (Apple M3).
+#[test]
+fn raised_signals_and_brk_reach_guest_handlers_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/raised_signals.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["raised_signals"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(out, "raised signals and SIGTRAP delivery: ok\n", "{tier:?}");
+    }
+}
+
+#[test]
+fn rt_sigpending_reports_blocked_raised_signals_and_validates_args() {
+    use super::syscalls::{EFAULT, EINVAL, Outcome, PID, Process, SYS_RT_SIGACTION, SYS_RT_SIGPROCMASK};
+    use crate::mmu::{Memory, Permission};
+    const SYS_TGKILL: u64 = 131;
+    const SYS_RT_SIGPENDING: u64 = 136;
+    const SIGUSR2: u64 = 12;
+
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    mem.map_range(0x10000, 4096, Permission::READ_WRITE);
+
+    let set_ptr = 0x10000u64;
+    let pend_ptr = 0x10100u64;
+    let action_ptr = 0x10200u64;
+
+    // Block SIGUSR2 and raise it while blocked.
+    mem.write_u64(set_ptr, 1 << (SIGUSR2 - 1)).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPROCMASK, [0, set_ptr, 0, 8, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_TGKILL, [PID, PID, SIGUSR2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    // rt_sigpending must report SIGUSR2 pending.
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPENDING, [pend_ptr, 8, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u64(pend_ptr).unwrap(), 1 << (SIGUSR2 - 1));
+
+    // Error handling and partial sigsetsize matching Linux do_sigpending.
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPENDING, [pend_ptr, 16, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPENDING, [0, 8, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPENDING, [0x9000_0000, 8, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+    mem.write_u32(pend_ptr + 0x20, 0).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPENDING, [pend_ptr + 0x20, 4, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u32(pend_ptr + 0x20).unwrap(), 1 << (SIGUSR2 - 1));
+
+    // Ignore and unblock SIGUSR2; pending set becomes empty.
+    mem.write_u64(action_ptr, 1).unwrap(); // SIG_IGN
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGACTION, [SIGUSR2, action_ptr, 0, 8, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPROCMASK, [1, set_ptr, 0, 8, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPENDING, [pend_ptr, 8, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u64(pend_ptr).unwrap(), 0);
+}
+
+/// `mmap_eof_sigbus.c`: a page of a file mapping wholly past the end of the file raises `SIGBUS` (`BUS_ADRERR`),
+/// the rest of the last file page reads as zero, and the unhandled fault ends the process with status 135. The
+/// expected text is the fixture's output on Linux AArch64 hardware (Apple M3).
+#[test]
+fn a_file_page_past_eof_raises_sigbus_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/mmap_eof_sigbus.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["mmap_eof_sigbus"], tier);
+        assert_eq!(
+            out,
+            "head: sig=0 code=0 off=0 val=65\n\
+             tail: sig=0 code=0 off=0 val=0\n\
+             past: sig=7 code=2 off=4096 val=-1\n\
+             far: sig=7 code=2 off=8200 val=-1\n\
+             private: sig=7 code=2 off=4100 val=-1\n\
+             offset: sig=7 code=2 off=1 val=-1\n\
+             store-rw: sig=7 code=2 off=4096\n\
+             store-ro: sig=11 code=2 off=4096\n\
+             none: sig=11 code=2 off=4096 val=-1\n\
+             unprotected: sig=7 code=2 off=4096 val=-1\n\
+             reprotect: sig=7 code=2 off=4096 val=-1\n\
+             write=-1\n\
+             unmapped: sig=11 code=1 off=4096 val=-1\n",
+            "{tier:?}: {r:?}"
+        );
+        assert!(matches!(r.stop, Stop::Failed { status: 135, .. }), "{tier:?}: {r:?}");
+    }
+}
+
+/// `mmap_shared_write.c`: stores to a writable `MAP_SHARED` file mapping reach the file and file writes reach the
+/// mapping. The expected text is the fixture's output on Linux AArch64 (arm64 Docker on an Apple M3).
+#[test]
+fn a_shared_writable_file_mapping_is_coherent_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/mmap_shared_write.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["mmap_shared_write"], tier);
+        assert_eq!(
+            out,
+            "store->pread=abcd\n\
+             pwrite->load=wxyz\n\
+             msync=0 async=0 unaligned=22 flags=22 empty=0\n\
+             tail: len=8292 load=T\n\
+             kernel-store->pread=PIPE\n\
+             store->write(pipe)=abQd\n\
+             none->read=none\n\
+             munmap->pread=M\n\
+             rest->pread=S\n\
+             after=SU\n\
+             mprotect->pread=late\n\
+             msync-anon=0 msync-hole=12\n\
+             unlinked msync=0 load=z\n",
+            "{tier:?}: {r:?}"
+        );
+        assert!(matches!(r.stop, Stop::Exited(0)), "{tier:?}: {r:?}");
+    }
+}
+
+/// What a copy of the file cannot keep coherent stops the run instead of going on with wrong bytes.
+#[test]
+fn a_shared_writable_file_mapping_stops_where_it_cannot_stay_coherent() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/mmap_shared_write.elf");
+    for (mode, why) in [
+        ("grow", "changed size"),
+        ("shrink", "changed size"),
+        ("twice", "second mapping"),
+        ("mremap", "mremap"),
+        ("protect", "second mapping"),
+    ] {
+        for tier in TIERS {
+            let (r, out) = go(elf, &["mmap_shared_write", mode], tier);
+            assert_eq!(out, "", "{mode} {tier:?}: {r:?}");
+            let report = format!("{r:?}");
+            assert!(
+                report.contains("MAP_SHARED") && report.contains(why),
+                "{mode} {tier:?}: {report}"
+            );
+        }
+    }
+}
+
+/// With no `SIGTRAP` handler a `BRK` stays the status 71 stop it has always been (Linux itself reports 133).
+#[test]
+fn brk_without_a_handler_stays_a_breakpoint_stop_on_every_tier() {
+    let elf = tiny_elf(&[0xd420_0000]); // brk #0
+    for tier in TIERS {
+        let (r, _) = go(&elf, &["brk"], tier);
+        let Stop::Failed { diagnosis, status } = r.stop else {
+            panic!("expected failure: {r:?}")
+        };
+        assert_eq!(status, 71, "{tier:?}");
+        assert!(diagnosis.contains("BRK #0x0 breakpoint hit"), "{diagnosis}");
+    }
+}
+
+/// The signal mask is shared by all guest threads here, so a raised signal with a handler is delivered only
+/// while there is one thread; with more it stays a named stop rather than running on the wrong thread.
+#[test]
+fn a_raised_signal_with_a_handler_and_two_threads_is_unimplemented() {
+    use super::runner::{SvcAction, SvcStop, handle_svc};
+    use super::syscalls::{PID, Process};
+    use super::threads::Threads;
+    use crate::cpu::Cpu;
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mmu = Memory::new();
+    mmu.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut cpu = Cpu::new();
+    cpu.regs.sp = 0x5000;
+    let mut threads = Threads::new();
+    let mut out = Capture::default();
+    let mut syscalls = 0;
+    let mut call = |nr: u64, args: [u64; 6], cpu: &mut Cpu, mmu: &mut Memory, threads: &mut Threads| {
+        cpu.regs.write_x(8, nr);
+        for (i, a) in args.iter().enumerate() {
+            cpu.regs.write_x(i as u8, *a);
+        }
+        handle_svc(0, cpu, mmu, &mut proc, threads, &mut out, &mut syscalls, None)
+    };
+    mmu.write_u64(0x1000, 0x40_8000).unwrap(); // sa_handler
+    let installed = call(134, [10, 0x1000, 0, 8, 0, 0], &mut cpu, &mut mmu, &mut threads);
+    assert!(matches!(installed, SvcAction::Continue));
+    // clone with pthread_create's flags
+    let cloned = call(
+        220,
+        [0x3d0f00, 0x3000, 0x2000, 0x2100, 0x2200, 0],
+        &mut cpu,
+        &mut mmu,
+        &mut threads,
+    );
+    assert!(matches!(cloned, SvcAction::Continue));
+    let tid = u64::from(threads.current_tid());
+    let raised = call(131, [PID, tid, 10, 0, 0, 0], &mut cpu, &mut mmu, &mut threads);
+    let SvcAction::Stop(SvcStop::Unimplemented { why, .. }) = raised else {
+        panic!("expected a named stop")
+    };
+    assert!(
+        why.contains("signal 10") && why.contains("more than one thread"),
+        "{why}"
+    );
 }
 
 /// With no handler, a misaligned exclusive ends in SIGBUS (status 128 + 7). ounce-core does not advertise
@@ -881,6 +1167,145 @@ fn mmap_hints_do_not_overlap_reservations_and_fixed_maps_trim_them() {
     );
 }
 
+#[test]
+fn mmap_fixed_noreplace_returns_eexist_without_clobbering_and_maps_free_addresses() {
+    use super::syscalls::{EEXIST, EINVAL, Outcome, Process, SYS_MMAP, SYS_MUNMAP};
+    use crate::mmu::Memory;
+    const MAP_FIXED_NOREPLACE: u64 = 0x100000;
+    const MAP_FIXED: u64 = 0x10;
+    const MAP_PRIVATE_ANON: u64 = 0x22;
+
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    let Outcome::Return(p) = proc.dispatch(
+        SYS_MMAP,
+        [0, 8192, 3, MAP_PRIVATE_ANON, u64::MAX, 0],
+        &mut mem,
+        &mut out,
+    ) else {
+        panic!()
+    };
+    assert!(p > 0);
+    let p = p as u64;
+    mem.write_u8(p, 0x5a).unwrap();
+    mem.write_u8(p + 4096, 0x7b).unwrap();
+
+    // Overlapping the start, second page, or combining MAP_FIXED | MAP_FIXED_NOREPLACE must return -EEXIST.
+    for (addr, flags) in [
+        (p, MAP_PRIVATE_ANON | MAP_FIXED_NOREPLACE),
+        (p + 4096, MAP_PRIVATE_ANON | MAP_FIXED_NOREPLACE),
+        (p, MAP_PRIVATE_ANON | MAP_FIXED | MAP_FIXED_NOREPLACE),
+    ] {
+        assert_eq!(
+            proc.dispatch(SYS_MMAP, [addr, 4096, 3, flags, u64::MAX, 0], &mut mem, &mut out),
+            Outcome::Return(-EEXIST),
+            "addr={addr:#x} flags={flags:#x}"
+        );
+    }
+    assert_eq!(mem.read_u8(p).unwrap(), 0x5a);
+    assert_eq!(mem.read_u8(p + 4096).unwrap(), 0x7b);
+
+    // PROT_NONE reservation must also block MAP_FIXED_NOREPLACE.
+    let Outcome::Return(r) = proc.dispatch(
+        SYS_MMAP,
+        [0, 4096, 0, MAP_PRIVATE_ANON, u64::MAX, 0],
+        &mut mem,
+        &mut out,
+    ) else {
+        panic!()
+    };
+    assert_eq!(
+        proc.dispatch(
+            SYS_MMAP,
+            [r as u64, 4096, 3, MAP_PRIVATE_ANON | MAP_FIXED_NOREPLACE, u64::MAX, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(-EEXIST)
+    );
+
+    // Unaligned address returns -EINVAL.
+    assert_eq!(
+        proc.dispatch(
+            SYS_MMAP,
+            [p + 128, 4096, 3, MAP_PRIVATE_ANON | MAP_FIXED_NOREPLACE, u64::MAX, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(-EINVAL)
+    );
+
+    // Freeing the second page lets MAP_FIXED_NOREPLACE succeed at that exact address.
+    assert_eq!(
+        proc.dispatch(SYS_MUNMAP, [p + 4096, 4096, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(
+            SYS_MMAP,
+            [p + 4096, 4096, 3, MAP_PRIVATE_ANON | MAP_FIXED_NOREPLACE, u64::MAX, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return((p + 4096) as i64)
+    );
+    assert_eq!(mem.read_u8(p).unwrap(), 0x5a);
+}
+
+// ---- ounce.run.v1 Tier-4 instruction mix ----
+
+#[test]
+fn only_tier4_reports_an_instruction_mix() {
+    for tier in [CpuTier::Interpreter, CpuTier::Tier3] {
+        let (r, _) = go(HELLO, &["hello"], tier);
+        let json = r.to_run_report(tier).to_json();
+        for key in ["insns_native", "insns_fallback"] {
+            assert_eq!(json.get(key), Some(&serde_json::Value::Null), "{tier:?} {key}");
+        }
+    }
+}
+
+#[cfg(feature = "native-jit")]
+fn tier4_deterministic(elf: &[u8], max_instructions: u64) -> crate::run_report::RunReport {
+    let opts = Options {
+        tier: CpuTier::Tier4,
+        deterministic: true,
+        max_instructions,
+        ..Options::default()
+    };
+    let r = run(elf, &["t".to_string()], &opts, &mut Capture::default(), &mut |_| {});
+    let report = r.to_run_report(CpuTier::Tier4);
+    assert_eq!(report.tier, "tier4");
+    report
+}
+
+#[cfg(feature = "native-jit")]
+#[test]
+fn tier4_reports_a_cold_program_as_all_fallback_including_on_a_budget_stop() {
+    let exited = tier4_deterministic(HELLO, 100_000_000);
+    assert_eq!(exited.stop_kind, "clean_exit");
+    assert_eq!((exited.insns_native, exited.insns_fallback), (Some(0), Some(17)));
+
+    let stopped = tier4_deterministic(HELLO, 5);
+    assert_eq!(stopped.stop_kind, "budget_exhausted");
+    assert_eq!((stopped.insns_native, stopped.insns_fallback), (Some(0), Some(5)));
+}
+
+#[cfg(feature = "native-jit")]
+#[test]
+fn tier4_instruction_mix_adds_up_to_the_instructions_executed() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/crypto_kat.elf");
+    let report = tier4_deterministic(elf, 100_000_000);
+    assert_eq!(report.stop_kind, "clean_exit");
+    let (native, fallback) = (report.insns_native.unwrap(), report.insns_fallback.unwrap());
+    eprintln!("crypto_kat tier4: insns_native={native} insns_fallback={fallback}");
+    assert!(native > 0, "nothing ran natively");
+    assert_eq!(native + fallback, report.insns_executed);
+    // Observed on aarch64 (macOS); the same split was reported for x86_64.
+    assert_eq!((native, fallback), (7_712_237, 62_614));
+}
+
 // ---- ounce.run.v1 stop details (#473) ----
 
 fn go_t3(elf: &[u8]) -> Report {
@@ -912,7 +1337,7 @@ fn clean_exit_reports_the_guest_status_separately_from_the_engine_exit_code() {
 
 #[test]
 fn unimplemented_syscall_reports_its_number_as_svc_id() {
-    let (r, _) = go(BADSYS, &["badsyscall"], CpuTier::Tier3);
+    let (r, _) = go_strict(BADSYS, &["badsyscall"], CpuTier::Tier3);
     let report = r.to_run_report(CpuTier::Tier3);
     assert_eq!(
         (report.stop_kind, report.exit_code, report.svc_id),
@@ -1395,7 +1820,7 @@ fn tgkill_abort_sequence_ends_the_guest_with_status_134() {
         Outcome::Return(0)
     );
 
-    // a real guest handler is not delivered by this layer: the run stops and names the signal
+    // a guest handler: the syscall succeeds, and the signal waits for the runner, which has the CPU to enter it
     let mut proc = Process::new(0x10_0000);
     mem.write_u64(DATA + 0x100, 0x4000).unwrap();
     assert_eq!(
@@ -1407,10 +1832,15 @@ fn tgkill_abort_sequence_ends_the_guest_with_status_134() {
         ),
         Outcome::Return(0)
     );
-    match proc.dispatch(TGKILL, [PID, PID, 6, 0, 0, 0], &mut mem, &mut out) {
-        Outcome::Unimplemented(why) => assert!(why.contains("signal 6") && why.contains("handler"), "{why}"),
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(
+        proc.dispatch(TGKILL, [PID, PID, 6, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    mem.map_range(0x8000, 0x8000, Permission::READ_WRITE);
+    let mut cpu = crate::cpu::Cpu::new();
+    cpu.regs.sp = 0x1_0000;
+    assert_eq!(proc.deliver_raised(&mut cpu, &mut mem, true), None);
+    assert_eq!((cpu.regs.pc, cpu.regs.x[0]), (0x4000, 6), "in the handler");
 }
 
 /// MicroPython (and many other programs) look for a file with `stat` before using a built-in: it calls
@@ -2433,10 +2863,10 @@ fn mmap_of_a_file_maps_its_bytes_and_runs_its_code() {
     }
 }
 
-/// A writable MAP_SHARED mapping of a file would need stores to reach the file: the run stops and says so rather
-/// than handing out a private copy.
+/// A writable MAP_SHARED file mapping succeeds on a descriptor open for reading and writing, and the argument
+/// errors still come first.
 #[test]
-fn writable_shared_file_mapping_is_reported_as_unsupported() {
+fn writable_shared_file_mapping_succeeds_after_the_errno_checks() {
     use super::syscalls::{Outcome, Process};
     use crate::mmu::{Memory, Permission};
     const AT_FDCWD: u64 = -100i64 as u64;
@@ -2451,11 +2881,9 @@ fn writable_shared_file_mapping_is_reported_as_unsupported() {
     };
     assert!(fd >= 3, "{fd}");
     // mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
-    let Outcome::Unimplemented(why) = proc.dispatch(222, [0, 4096, 3, 1, fd as u64, 0], &mut mem, &mut out) else {
-        panic!("a writable shared file mapping must not succeed")
-    };
-    assert!(why.contains("MAP_SHARED and PROT_WRITE"), "{why}");
-    // Invalid len or MAP_FIXED address must return -EINVAL rather than aborting as Unimplemented.
+    let mapped = proc.dispatch(222, [0, 4096, 3, 1, fd as u64, 0], &mut mem, &mut out);
+    assert!(matches!(mapped, Outcome::Return(a) if a > 0), "{mapped:?}");
+    // Invalid len or MAP_FIXED address is -EINVAL.
     assert_eq!(
         proc.dispatch(222, [0, 0, 3, 1, fd as u64, 0], &mut mem, &mut out),
         Outcome::Return(-super::syscalls::EINVAL)
@@ -3408,6 +3836,50 @@ fn host_root_fstat_matches_newfstatat_dev_ino_and_nlink() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn host_root_stat_reports_the_host_permission_bits() {
+    use super::syscalls::{Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("ounce-root-mode-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("tool"), b"x").unwrap();
+    for (name, mode) in [("tool", 0o751), ("sub", 0o710)] {
+        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    for (path, want) in [(b"/tool\0".as_slice(), 0o100751u32), (b"/sub\0".as_slice(), 0o40710)] {
+        mem.write_bytes(0x1000, path).unwrap();
+        assert_eq!(
+            proc.dispatch(79, [at_fdcwd, 0x1000, 0x2000, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(0)
+        );
+        let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0, 0, 0, 0], &mut mem, &mut out) else {
+            panic!("openat failed");
+        };
+        assert_eq!(
+            proc.dispatch(80, [fd as u64, 0x2100, 0, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(0)
+        );
+        for statbuf in [0x2000u64, 0x2100] {
+            let mut mode = [0u8; 4];
+            mem.read_bytes(statbuf + 16, &mut mode).unwrap();
+            assert_eq!(u32::from_le_bytes(mode), want, "st_mode of {path:?}");
+        }
+        let _ = proc.dispatch(57, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn copy_file_range_copies_between_files_and_validates_args() {
     use super::syscalls::{EINVAL, Outcome, Process};
@@ -3742,6 +4214,751 @@ fn numa_mempolicy_syscalls_return_enosys_and_are_named() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn open_host_refuses_character_devices_like_dev_urandom_without_oom() {
+    use super::syscalls::{ENODEV, Outcome, Process, read_under_root};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(std::path::Path::new("/")).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    for dev in ["/dev/urandom\0", "/dev/zero\0"] {
+        mem.write_bytes(0x1000, dev.as_bytes()).unwrap();
+        assert_eq!(
+            proc.dispatch(56, [at_fdcwd, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(-ENODEV),
+            "opening {dev} under --root=/ must return -ENODEV instead of reading unbounded bytes"
+        );
+    }
+    assert!(read_under_root(std::path::Path::new("/"), "/dev/zero").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn open_host_refuses_fifo_under_root_without_blocking() {
+    use super::syscalls::{ENODEV, Outcome, Process, read_under_root};
+    use crate::mmu::{Memory, Permission};
+    let dir = std::env::temp_dir().join(format!("ounce-fifo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fifo = dir.join("pipe");
+    let status = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(status.success(), "mkfifo must succeed");
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+    mem.write_bytes(0x1000, b"/pipe\0").unwrap();
+    assert_eq!(
+        proc.dispatch(56, [at_fdcwd, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENODEV)
+    );
+    let err = read_under_root(&dir, "/pipe").unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn memfd_create_allocates_anonymous_rw_file_and_validates_args() {
+    use super::syscalls::{EFAULT, EINVAL, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    // NULL name -> EFAULT; unknown flag -> EINVAL; name > 249 bytes -> EINVAL.
+    assert_eq!(
+        proc.dispatch(279, [0, 1, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+    mem.write_bytes(0x1000, b"libffi\0").unwrap();
+    assert_eq!(
+        proc.dispatch(279, [0x1000, 0x400, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    let mut long_name = vec![b'a'; 251];
+    long_name[250] = 0;
+    mem.write_bytes(0x1100, &long_name).unwrap();
+    assert_eq!(
+        proc.dispatch(279, [0x1100, 1, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+
+    // Valid memfd_create with MFD_CLOEXEC returns an open read/write fd.
+    let Outcome::Return(fd) = proc.dispatch(279, [0x1000, 1, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("memfd_create failed");
+    };
+    assert!(fd >= 3);
+    // F_GETFD reports FD_CLOEXEC (1).
+    assert_eq!(
+        proc.dispatch(25, [fd as u64, 1, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(1)
+    );
+    mem.write_bytes(0x2000, b"hello-memfd").unwrap();
+    assert_eq!(
+        proc.dispatch(64, [fd as u64, 0x2000, 11, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(11)
+    );
+    assert_eq!(
+        proc.dispatch(62, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(63, [fd as u64, 0x2100, 11, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(11)
+    );
+    let mut got = [0u8; 11];
+    mem.read_bytes(0x2100, &mut got).unwrap();
+    assert_eq!(&got, b"hello-memfd");
+    assert_eq!(
+        proc.dispatch(57, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+}
+
+#[test]
+fn utimensat_handles_futimens_paths_and_validation() {
+    use super::syscalls::{EBADF, EINVAL, ENOENT, EROFS, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let dir = std::env::temp_dir().join(format!("ounce-utimensat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ro.txt"), b"ro").unwrap();
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    // Create /tmp/t and call futimens(fd, NULL) and utimensat(AT_FDCWD, "/tmp/t", times, 0)
+    mem.write_bytes(0x1000, b"/tmp/t\0").unwrap();
+    let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp/t");
+    };
+    assert_eq!(
+        proc.dispatch(88, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // Valid timespec array (sec=100, nsec=500; sec=0, nsec=UTIME_NOW)
+    mem.write_u64(0x2000, 100).unwrap();
+    mem.write_u64(0x2008, 500).unwrap();
+    mem.write_u64(0x2010, 0).unwrap();
+    mem.write_u64(0x2018, 0x3fff_ffff).unwrap();
+    assert_eq!(
+        proc.dispatch(88, [at_fdcwd, 0x1000, 0x2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // Invalid tv_nsec -> EINVAL; bad flags -> EINVAL; bad fd -> EBADF
+    mem.write_u64(0x2008, 2_000_000_000).unwrap();
+    assert_eq!(
+        proc.dispatch(88, [at_fdcwd, 0x1000, 0x2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(88, [at_fdcwd, 0x1000, 0, 0x1, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(88, [99, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+    // Missing scratch file -> ENOENT; --root file -> EROFS
+    mem.write_bytes(0x1100, b"/tmp/nope\0").unwrap();
+    assert_eq!(
+        proc.dispatch(88, [at_fdcwd, 0x1100, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+    mem.write_bytes(0x1200, b"/ro.txt\0").unwrap();
+    assert_eq!(
+        proc.dispatch(88, [at_fdcwd, 0x1200, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EROFS)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fchmod_and_fchmodat_update_scratch_mode_and_reject_rofs() {
+    use super::syscalls::{EBADF, EINVAL, ENOENT, EROFS, Outcome, Process, syscall_name};
+    use crate::mmu::{Memory, Permission};
+    assert_eq!(syscall_name(452), Some("fchmodat2"));
+    let dir = std::env::temp_dir().join(format!("ounce-fchmod-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ro.txt"), b"ro").unwrap();
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    mem.write_bytes(0x1000, b"/tmp/m\0").unwrap();
+    let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp/m");
+    };
+    assert_eq!(
+        proc.dispatch(52, [fd as u64, 0o750, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(80, [fd as u64, 0x2000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let mut st = [0u8; 128];
+    mem.read_bytes(0x2000, &mut st).unwrap();
+    assert_eq!(u32::from_le_bytes(st[16..20].try_into().unwrap()), 0o100750);
+
+    // fchmodat and fchmodat2 update mode; invalid flags on fchmodat2 -> EINVAL
+    assert_eq!(
+        proc.dispatch(53, [at_fdcwd, 0x1000, 0o600, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(452, [at_fdcwd, 0x1000, 0o640, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(452, [at_fdcwd, 0x1000, 0o640, 0x1, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(52, [99, 0o644, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+    mem.write_bytes(0x1100, b"/tmp/missing\0").unwrap();
+    assert_eq!(
+        proc.dispatch(53, [at_fdcwd, 0x1100, 0o644, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+    mem.write_bytes(0x1200, b"/ro.txt\0").unwrap();
+    assert_eq!(
+        proc.dispatch(53, [at_fdcwd, 0x1200, 0o644, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EROFS)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn renameat_and_renameat2_move_replace_exchange_and_validate() {
+    use super::syscalls::{EBUSY, EEXIST, EINVAL, EISDIR, ENOENT, ENOTDIR, ENOTEMPTY, EROFS, EXDEV, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let dir = std::env::temp_dir().join(format!("ounce-renameat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ro.txt"), b"ro").unwrap();
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    let write_str = |m: &mut Memory, addr: u64, s: &str| {
+        let mut b = s.as_bytes().to_vec();
+        b.push(0);
+        m.write_bytes(addr, &b).unwrap();
+    };
+    let create_file = |p: &mut Process, m: &mut Memory, o: &mut Capture, path: &str, data: &[u8]| {
+        write_str(m, 0x1000, path);
+        let Outcome::Return(fd) = p.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], m, o) else {
+            panic!("open {path}");
+        };
+        m.write_bytes(0x2800, data).unwrap();
+        assert_eq!(
+            p.dispatch(64, [fd as u64, 0x2800, data.len() as u64, 0, 0, 0], m, o),
+            Outcome::Return(data.len() as i64)
+        );
+        assert_eq!(p.dispatch(57, [fd as u64, 0, 0, 0, 0, 0], m, o), Outcome::Return(0));
+    };
+    let read_file = |p: &mut Process, m: &mut Memory, o: &mut Capture, path: &str| -> Vec<u8> {
+        write_str(m, 0x1000, path);
+        let Outcome::Return(fd) = p.dispatch(56, [at_fdcwd, 0x1000, 0, 0, 0, 0], m, o) else {
+            panic!("open {path}");
+        };
+        let Outcome::Return(n) = p.dispatch(63, [fd as u64, 0x2800, 64, 0, 0, 0], m, o) else {
+            panic!("read {path}");
+        };
+        assert_eq!(p.dispatch(57, [fd as u64, 0, 0, 0, 0, 0], m, o), Outcome::Return(0));
+        let mut buf = vec![0u8; n as usize];
+        m.read_bytes(0x2800, &mut buf).unwrap();
+        buf
+    };
+
+    // Basic file rename and replacement
+    create_file(&mut proc, &mut mem, &mut out, "/tmp/a.txt", b"alpha");
+    create_file(&mut proc, &mut mem, &mut out, "/tmp/b.txt", b"beta");
+    write_str(&mut mem, 0x1100, "/tmp/a.txt");
+    write_str(&mut mem, 0x1200, "/tmp/b.txt");
+    // RENAME_NOREPLACE rejects existing target (and same path)
+    assert_eq!(
+        proc.dispatch(276, [at_fdcwd, 0x1100, at_fdcwd, 0x1200, 1, 0], &mut mem, &mut out),
+        Outcome::Return(-EEXIST)
+    );
+    assert_eq!(
+        proc.dispatch(276, [at_fdcwd, 0x1100, at_fdcwd, 0x1100, 1, 0], &mut mem, &mut out),
+        Outcome::Return(-EEXIST)
+    );
+    // Invalid flags -> EINVAL
+    assert_eq!(
+        proc.dispatch(276, [at_fdcwd, 0x1100, at_fdcwd, 0x1200, 3, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(276, [at_fdcwd, 0x1100, at_fdcwd, 0x1200, 4, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    // RENAME_EXCHANGE swaps contents
+    assert_eq!(
+        proc.dispatch(276, [at_fdcwd, 0x1100, at_fdcwd, 0x1200, 2, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(read_file(&mut proc, &mut mem, &mut out, "/tmp/a.txt"), b"beta");
+    assert_eq!(read_file(&mut proc, &mut mem, &mut out, "/tmp/b.txt"), b"alpha");
+    // renameat replaces target and removes source
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1100, at_fdcwd, 0x1200, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(read_file(&mut proc, &mut mem, &mut out, "/tmp/b.txt"), b"beta");
+    assert_eq!(
+        proc.dispatch(56, [at_fdcwd, 0x1100, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+
+    // Directory rename updates descendants and cwd, rejects moving into self or over non-empty dir
+    write_str(&mut mem, 0x1300, "/tmp/d1");
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1300, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    create_file(&mut proc, &mut mem, &mut out, "/tmp/d1/child.txt", b"nested");
+    assert_eq!(
+        proc.dispatch(49, [0x1300, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    write_str(&mut mem, 0x1400, "/tmp/d1/sub");
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1300, at_fdcwd, 0x1400, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    write_str(&mut mem, 0x1400, "/tmp/d2");
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1400, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    create_file(&mut proc, &mut mem, &mut out, "/tmp/d2/keep.txt", b"k");
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1300, at_fdcwd, 0x1400, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOTEMPTY)
+    );
+    // File over dir -> EISDIR; dir over file -> ENOTDIR
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1200, at_fdcwd, 0x1400, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EISDIR)
+    );
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1300, at_fdcwd, 0x1200, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOTDIR)
+    );
+    // Move /tmp/d1 -> /tmp/d3 updates child and cwd
+    write_str(&mut mem, 0x1500, "/tmp/d3");
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1300, at_fdcwd, 0x1500, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(read_file(&mut proc, &mut mem, &mut out, "/tmp/d3/child.txt"), b"nested");
+    let Outcome::Return(n) = proc.dispatch(17, [0x2900, 64, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("getcwd");
+    };
+    let mut cwd = vec![0u8; n as usize];
+    mem.read_bytes(0x2900, &mut cwd).unwrap();
+    assert_eq!(&cwd, b"/tmp/d3\0");
+
+    // Mount roots -> EBUSY; --root -> --root -> EROFS; --root -> /tmp -> EXDEV
+    write_str(&mut mem, 0x1600, "/tmp");
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1600, at_fdcwd, 0x1500, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBUSY)
+    );
+    write_str(&mut mem, 0x1600, "/ro.txt");
+    write_str(&mut mem, 0x1700, "/ro2.txt");
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1600, at_fdcwd, 0x1700, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EROFS)
+    );
+    write_str(&mut mem, 0x1700, "/tmp/moved.txt");
+    assert_eq!(
+        proc.dispatch(38, [at_fdcwd, 0x1600, at_fdcwd, 0x1700, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EXDEV)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn linkat_creates_hard_links_and_preserves_inode_across_unlink() {
+    use super::syscalls::{EEXIST, EINVAL, ENOENT, EPERM, EROFS, EXDEV, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let dir = std::env::temp_dir().join(format!("ounce-linkat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ro.txt"), b"ro").unwrap();
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    let write_str = |m: &mut Memory, addr: u64, s: &str| {
+        let mut b = s.as_bytes().to_vec();
+        b.push(0);
+        m.write_bytes(addr, &b).unwrap();
+    };
+
+    // Create /tmp/orig with content
+    write_str(&mut mem, 0x1000, "/tmp/orig");
+    let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp/orig");
+    };
+    mem.write_bytes(0x2800, b"shared-inode").unwrap();
+    assert_eq!(
+        proc.dispatch(64, [fd as u64, 0x2800, 12, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(12)
+    );
+    assert_eq!(
+        proc.dispatch(57, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    // Hard link /tmp/orig -> /tmp/hard
+    write_str(&mut mem, 0x1100, "/tmp/hard");
+    assert_eq!(
+        proc.dispatch(37, [at_fdcwd, 0x1000, at_fdcwd, 0x1100, 0x400, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // Duplicate destination -> EEXIST; invalid flags -> EINVAL
+    assert_eq!(
+        proc.dispatch(37, [at_fdcwd, 0x1000, at_fdcwd, 0x1100, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EEXIST)
+    );
+    assert_eq!(
+        proc.dispatch(37, [at_fdcwd, 0x1000, at_fdcwd, 0x1100, 0x1, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+
+    // Both paths share st_ino and report st_nlink == 2
+    assert_eq!(
+        proc.dispatch(79, [at_fdcwd, 0x1000, 0x2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(79, [at_fdcwd, 0x1100, 0x2100, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let mut s1 = [0u8; 128];
+    let mut s2 = [0u8; 128];
+    mem.read_bytes(0x2000, &mut s1).unwrap();
+    mem.read_bytes(0x2100, &mut s2).unwrap();
+    assert_eq!(&s1[8..16], &s2[8..16]);
+    assert_eq!(u32::from_le_bytes(s1[20..24].try_into().unwrap()), 2);
+
+    // Unlink original; hard link still reads content and now has st_nlink == 1
+    assert_eq!(
+        proc.dispatch(35, [at_fdcwd, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(79, [at_fdcwd, 0x1100, 0x2100, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    mem.read_bytes(0x2100, &mut s2).unwrap();
+    assert_eq!(u32::from_le_bytes(s2[20..24].try_into().unwrap()), 1);
+    let Outcome::Return(fd2) = proc.dispatch(56, [at_fdcwd, 0x1100, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp/hard");
+    };
+    let mut got = [0u8; 12];
+    assert_eq!(
+        proc.dispatch(63, [fd2 as u64, 0x2900, 12, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(12)
+    );
+    mem.read_bytes(0x2900, &mut got).unwrap();
+    assert_eq!(&got, b"shared-inode");
+
+    // AT_EMPTY_PATH links an open scratch fd to a new path
+    write_str(&mut mem, 0x1200, "");
+    write_str(&mut mem, 0x1300, "/tmp/from_fd");
+    assert_eq!(
+        proc.dispatch(
+            37,
+            [fd2 as u64, 0x1200, at_fdcwd, 0x1300, 0x1000, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(57, [fd2 as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    // Directories -> EPERM; missing source -> ENOENT; --root -> --root -> EROFS; --root -> /tmp -> EXDEV
+    write_str(&mut mem, 0x1400, "/tmp/dir");
+    assert_eq!(
+        proc.dispatch(34, [at_fdcwd, 0x1400, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    write_str(&mut mem, 0x1500, "/tmp/dir_link");
+    assert_eq!(
+        proc.dispatch(37, [at_fdcwd, 0x1400, at_fdcwd, 0x1500, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EPERM)
+    );
+    write_str(&mut mem, 0x1600, "/tmp/missing");
+    assert_eq!(
+        proc.dispatch(37, [at_fdcwd, 0x1600, at_fdcwd, 0x1500, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+    write_str(&mut mem, 0x1600, "/ro.txt");
+    write_str(&mut mem, 0x1700, "/ro_link.txt");
+    assert_eq!(
+        proc.dispatch(37, [at_fdcwd, 0x1600, at_fdcwd, 0x1700, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EROFS)
+    );
+    assert_eq!(
+        proc.dispatch(37, [at_fdcwd, 0x1600, at_fdcwd, 0x1500, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EXDEV)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn symlinkat_creates_reads_follows_and_detects_loops_in_scratch() {
+    use super::syscalls::{EEXIST, ELOOP, ENOENT, EROFS, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let dir = std::env::temp_dir().join(format!("ounce-symlinkat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ro.txt"), b"from-root").unwrap();
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    let write_str = |m: &mut Memory, addr: u64, s: &str| {
+        let mut b = s.as_bytes().to_vec();
+        b.push(0);
+        m.write_bytes(addr, &b).unwrap();
+    };
+
+    // Create /tmp/real.txt with content
+    write_str(&mut mem, 0x1000, "/tmp/real.txt");
+    let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp/real.txt");
+    };
+    mem.write_bytes(0x2800, b"symlink-ok").unwrap();
+    assert_eq!(
+        proc.dispatch(64, [fd as u64, 0x2800, 10, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(10)
+    );
+    assert_eq!(
+        proc.dispatch(57, [fd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    // Relative symlink /tmp/rel -> real.txt
+    write_str(&mut mem, 0x1100, "real.txt");
+    write_str(&mut mem, 0x1200, "/tmp/rel");
+    assert_eq!(
+        proc.dispatch(36, [0x1100, at_fdcwd, 0x1200, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // Duplicate -> EEXIST; under --root -> EROFS
+    assert_eq!(
+        proc.dispatch(36, [0x1100, at_fdcwd, 0x1200, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EEXIST)
+    );
+    write_str(&mut mem, 0x1300, "/ro_link");
+    assert_eq!(
+        proc.dispatch(36, [0x1100, at_fdcwd, 0x1300, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EROFS)
+    );
+
+    // readlinkat returns "real.txt"
+    assert_eq!(
+        proc.dispatch(78, [at_fdcwd, 0x1200, 0x2000, 64, 0, 0], &mut mem, &mut out),
+        Outcome::Return(8)
+    );
+    let mut got = [0u8; 8];
+    mem.read_bytes(0x2000, &mut got).unwrap();
+    assert_eq!(&got, b"real.txt");
+
+    // lstat reports S_IFLNK (0o120777) and size 8; stat follows to regular file of size 10
+    assert_eq!(
+        proc.dispatch(79, [at_fdcwd, 0x1200, 0x2100, 0x100, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let mut st = [0u8; 128];
+    mem.read_bytes(0x2100, &mut st).unwrap();
+    assert_eq!(u32::from_le_bytes(st[16..20].try_into().unwrap()), 0o120777);
+    assert_eq!(i64::from_le_bytes(st[48..56].try_into().unwrap()), 8);
+
+    assert_eq!(
+        proc.dispatch(79, [at_fdcwd, 0x1200, 0x2100, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    mem.read_bytes(0x2100, &mut st).unwrap();
+    assert_eq!(u32::from_le_bytes(st[16..20].try_into().unwrap()) & 0o170000, 0o100000);
+    assert_eq!(i64::from_le_bytes(st[48..56].try_into().unwrap()), 10);
+
+    // O_NOFOLLOW -> ELOOP; O_CREAT|O_EXCL -> EEXIST; normal open reads target
+    assert_eq!(
+        proc.dispatch(56, [at_fdcwd, 0x1200, 0o100000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ELOOP)
+    );
+    assert_eq!(
+        proc.dispatch(56, [at_fdcwd, 0x1200, 0o302, 0o644, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EEXIST)
+    );
+    let Outcome::Return(lfd) = proc.dispatch(56, [at_fdcwd, 0x1200, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("open symlink");
+    };
+    let mut data = [0u8; 10];
+    assert_eq!(
+        proc.dispatch(63, [lfd as u64, 0x2900, 10, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(10)
+    );
+    mem.read_bytes(0x2900, &mut data).unwrap();
+    assert_eq!(&data, b"symlink-ok");
+    assert_eq!(
+        proc.dispatch(57, [lfd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    // Symlink in scratch pointing into --root opens the host file
+    write_str(&mut mem, 0x1400, "/ro.txt");
+    write_str(&mut mem, 0x1500, "/tmp/to_root");
+    assert_eq!(
+        proc.dispatch(36, [0x1400, at_fdcwd, 0x1500, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let Outcome::Return(rfd) = proc.dispatch(56, [at_fdcwd, 0x1500, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp/to_root");
+    };
+    let mut rdata = [0u8; 9];
+    assert_eq!(
+        proc.dispatch(63, [rfd as u64, 0x2900, 9, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(9)
+    );
+    mem.read_bytes(0x2900, &mut rdata).unwrap();
+    assert_eq!(&rdata, b"from-root");
+    assert_eq!(
+        proc.dispatch(57, [rfd as u64, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    // Symlink loop -> ELOOP; unlink removes symlink without removing target
+    write_str(&mut mem, 0x1600, "/tmp/loop_b");
+    write_str(&mut mem, 0x1700, "/tmp/loop_a");
+    assert_eq!(
+        proc.dispatch(36, [0x1600, at_fdcwd, 0x1700, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(36, [0x1700, at_fdcwd, 0x1600, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(56, [at_fdcwd, 0x1700, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ELOOP)
+    );
+    assert_eq!(
+        proc.dispatch(35, [at_fdcwd, 0x1200, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(79, [at_fdcwd, 0x1200, 0x2100, 0x100, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+    assert_eq!(
+        proc.dispatch(79, [at_fdcwd, 0x1000, 0x2100, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fcntl_getlk_reports_f_unlck_and_validates_flock() {
+    use super::syscalls::{EFAULT, EINVAL, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    mem.write_bytes(0x1000, b"/tmp/lock.db\0").unwrap();
+    let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp/lock.db");
+    };
+
+    // Valid F_GETLK with F_WRLCK (1) rewrites l_type to F_UNLCK (2)
+    let mut flock = [0u8; 32];
+    flock[0..2].copy_from_slice(&1i16.to_le_bytes()); // F_WRLCK
+    flock[2..4].copy_from_slice(&0i16.to_le_bytes()); // SEEK_SET
+    mem.write_bytes(0x2000, &flock).unwrap();
+    assert_eq!(
+        proc.dispatch(25, [fd as u64, 5, 0x2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let mut out_type = [0u8; 2];
+    mem.read_bytes(0x2000, &mut out_type).unwrap();
+    assert_eq!(i16::from_le_bytes(out_type), 2);
+
+    // F_OFD_GETLK (36) requires l_pid == 0 and writes F_UNLCK
+    flock[0..2].copy_from_slice(&0i16.to_le_bytes()); // F_RDLCK
+    flock[24..28].copy_from_slice(&123i32.to_le_bytes());
+    mem.write_bytes(0x2000, &flock).unwrap();
+    assert_eq!(
+        proc.dispatch(25, [fd as u64, 36, 0x2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    flock[24..28].copy_from_slice(&0i32.to_le_bytes());
+    mem.write_bytes(0x2000, &flock).unwrap();
+    assert_eq!(
+        proc.dispatch(25, [fd as u64, 36, 0x2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    mem.read_bytes(0x2000, &mut out_type).unwrap();
+    assert_eq!(i16::from_le_bytes(out_type), 2);
+
+    // F_UNLCK as input to F_GETLK -> EINVAL; unmapped pointer -> EFAULT
+    flock[0..2].copy_from_slice(&2i16.to_le_bytes());
+    mem.write_bytes(0x2000, &flock).unwrap();
+    assert_eq!(
+        proc.dispatch(25, [fd as u64, 5, 0x2000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(25, [fd as u64, 5, 0x9999_0000, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+}
+
 const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
 
 /// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one
@@ -3902,6 +5119,16 @@ fn native_options_that_need_the_emulated_runtime_are_refused() {
             root: Some(std::path::PathBuf::from(".")),
             ..Options::default()
         },
+        Options {
+            tier: CpuTier::Native,
+            envp: vec!["A=1".into()],
+            ..Options::default()
+        },
+        Options {
+            tier: CpuTier::Native,
+            cwd: Some("/".into()),
+            ..Options::default()
+        },
     ] {
         let r = run(HELLO, &["hello".into()], &opts, &mut Capture::default(), &mut |_| {});
         let Stop::Failed { diagnosis, .. } = &r.stop else {
@@ -3923,6 +5150,8 @@ fn a_native_run_reports_tier_nce_and_no_instruction_count() {
             stop_kind: "clean_exit",
             ..Default::default()
         },
+        insns_native: None,
+        insns_fallback: None,
     };
     let report = native.to_run_report(CpuTier::Native);
     assert_eq!(
@@ -4503,4 +5732,990 @@ fn ubuntu_glibc_dynamic_cli_tools_run_under_root() {
         }
     }
     assert!(failures.is_empty(), "CLI tool failures:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn environment_and_working_directory_reach_the_program() {
+    for t in TIERS {
+        // default: empty environment, working directory "/"
+        let (r, out) = go(ENVCWD, &["envcwd"], t);
+        assert_eq!(r.stop, Stop::Exited(0), "{r:?}");
+        assert_eq!(out, "cwd: /\n");
+        let root = std::env::temp_dir().join(format!("ounce_envcwd_{}_{t:?}", std::process::id()));
+        std::fs::create_dir_all(root.join("work/sub")).unwrap();
+        let mut opts = Options {
+            tier: t,
+            envp: vec!["A=1".into(), "TMPDIR=/tmp".into()],
+            root: Some(root.clone()),
+            cwd: Some("/work/./sub/".into()),
+            ..Options::default()
+        };
+        let mut cap = Capture::default();
+        let r = run(ENVCWD, &["envcwd".into()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(0), "{r:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&cap.out),
+            "env: A=1\nenv: TMPDIR=/tmp\ncwd: /work/sub\n"
+        );
+        // a directory the guest cannot see stops the run before the program starts
+        for missing in ["/work/nope", "/tmp/nope"] {
+            opts.cwd = Some(missing.into());
+            let r = run(ENVCWD, &["envcwd".into()], &opts, &mut Capture::default(), &mut |_| {});
+            let Stop::Failed { diagnosis, .. } = &r.stop else {
+                panic!("{missing}: {r:?}")
+            };
+            assert!(diagnosis.contains("--host-cwd"), "{diagnosis}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn run_elf_cli_inherit_env_and_host_cwd() {
+    use super::runner::cli;
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/envcwd.elf").to_string();
+    let run_cli = |flags: &[&str]| {
+        let mut a: Vec<String> = flags.iter().map(|s| s.to_string()).collect();
+        a.extend(["--".into(), fixture.clone()]);
+        cli(&a)
+    };
+    assert_eq!(run_cli(&["--inherit-env"]), 0);
+    // --host-cwd needs a --root that contains the working directory (the test runs in the package folder)
+    assert_eq!(run_cli(&["--host-cwd"]), 2);
+    assert_eq!(run_cli(&["--host-cwd", "--root=/"]), 0);
+    assert_eq!(run_cli(&["--host-cwd", "--root=."]), 0);
+    // a real folder that does not contain the working directory
+    let outside = format!("--root={}", std::env::temp_dir().canonicalize().unwrap().display());
+    assert_eq!(run_cli(&["--host-cwd", &outside]), 2);
+    // the native engine has neither
+    for flag in ["--inherit-env", "--host-cwd"] {
+        assert_eq!(run_cli(&["--cpu=native", flag]), 2);
+    }
+}
+
+/// `epoll_create1` is `ENOSYS`, so CPython's `selectors` falls back to `poll`; one note says so on stderr.
+#[test]
+fn epoll_create1_is_enosys_with_one_note() {
+    use super::syscalls::{ENOSYS, Outcome, Process};
+    use crate::mmu::Memory;
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    let mut proc = Process::new(0x1000);
+    for _ in 0..2 {
+        assert_eq!(
+            proc.dispatch(20, [0x80000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(-ENOSYS)
+        );
+    }
+    assert_eq!(
+        String::from_utf8_lossy(&out.err),
+        "[run-elf] guest asked for epoll; it is not supported, epoll_create1 returned ENOSYS\n"
+    );
+}
+
+/// `membarrier(2)`: guest threads run one at a time on one host thread, so a supported barrier has nothing to do.
+/// The command checks follow the kernel's: `PRIVATE_EXPEDITED` needs a prior registration (`EPERM`), and musl's
+/// `dlopen` depends on that answer. `QUERY` lists only what is accepted.
+#[test]
+fn membarrier_follows_the_registration_rules() {
+    use super::syscalls::{EINVAL, EPERM, Outcome, Process};
+    use crate::mmu::Memory;
+    const MEMBARRIER: u64 = 283;
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    let mut proc = Process::new(0x1000);
+    let mut call = |cmd: u64, flags: u64| proc.dispatch(MEMBARRIER, [cmd, flags, 0, 0, 0, 0], &mut mem, &mut out);
+    assert_eq!(call(0, 0), Outcome::Return(0x1f), "QUERY");
+    assert_eq!(call(8, 0), Outcome::Return(-EPERM), "PRIVATE_EXPEDITED unregistered");
+    for cmd in [1, 2, 4, 16, 8] {
+        assert_eq!(call(cmd, 0), Outcome::Return(0), "command {cmd}");
+    }
+    for (cmd, flags) in [(32, 0), (64, 0), (3, 0), (0, 1), (8, 1), (0xffff_ffff, 0)] {
+        assert_eq!(
+            call(cmd, flags),
+            Outcome::Return(-EINVAL),
+            "command {cmd} flags {flags}"
+        );
+    }
+}
+
+/// A real zig-built musl program with one mutated byte (`str x8, [x19, #0x98]` became
+/// `str x8, [x3, #0xf8]`), which stores into its own R+X segment. Linux on an Apple M3 kills it with
+/// SIGSEGV; mapping text writable let the store land and the run died later with SIGILL. An unhandled
+/// `SIGSEGV` is `memory_fault`, status 71, in the v1 contract.
+/// The fixture is that file with `strip --strip-debug -R .comment` (it embedded local build paths);
+/// program headers, entry point and `PT_LOAD` bytes are unchanged.
+#[test]
+fn store_into_the_text_segment_is_a_memory_fault() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/text-store-segv.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["primes", "1000"], tier);
+        assert!(matches!(r.stop, Stop::Failed { status: 71, .. }), "{tier:?}: {r:?}");
+        assert_eq!(r.detail.stop_kind, "memory_fault", "{tier:?}: {r:?}");
+        assert_eq!(r.detail.pc, Some(0x101_251c), "{tier:?}: the store itself");
+        assert_eq!(
+            r.detail.fault_addr,
+            Some(0x101_2338),
+            "{tier:?}: the word it would overwrite"
+        );
+        assert!(out.is_empty(), "{tier:?}: {out}");
+    }
+}
+
+/// Each `PT_LOAD` page gets its segment's `p_flags`, as the Linux loader maps it.
+#[test]
+fn loaded_segments_keep_their_permissions() {
+    let layout = Layout::emulated();
+    let mut mmu = Memory::new();
+    elf::load(
+        include_bytes!("../../tests/linux-elf/bin/text-store-segv.elf"),
+        &mut mmu,
+        &layout,
+    )
+    .unwrap();
+    assert_eq!(
+        mmu.regions(),
+        vec![
+            (0x100_0000, 0x100_3000, Permission::READ_ONLY),
+            (0x101_2000, 0x101_8000, Permission::READ_EXECUTE),
+            (0x102_7000, 0x102_8000, Permission::READ_WRITE),
+            (0x103_7000, 0x104_0000, Permission::READ_WRITE),
+        ]
+    );
+}
+
+/// Two `PT_LOAD` headers sharing a page: the later one sets its permissions, as with Linux's
+/// per-segment `MAP_FIXED` mappings (checked in both orders on arm64 Linux).
+#[test]
+fn a_shared_page_takes_the_later_headers_permissions() {
+    let layout = Layout::emulated();
+    for (first, second, want) in [(6u32, 4u32, Permission::READ_ONLY), (4, 6, Permission::READ_WRITE)] {
+        // `tiny_elf` with its program header table moved to the end, where there is room for three.
+        let mut e = tiny_elf(&[0xd503_201f]);
+        let code_header = e[64..120].to_vec();
+        let phoff = e.len() as u64;
+        e[32..40].copy_from_slice(&phoff.to_le_bytes());
+        e[56..58].copy_from_slice(&3u16.to_le_bytes());
+        e.extend_from_slice(&code_header);
+        for (flags, vaddr) in [(first, 0x41_0000u64), (second, 0x41_0800)] {
+            e.extend_from_slice(&1u32.to_le_bytes());
+            e.extend_from_slice(&flags.to_le_bytes());
+            // p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align
+            for v in [0, vaddr, vaddr, 0, 0x100, 0x1000] {
+                e.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let mut mmu = Memory::new();
+        elf::load(&e, &mut mmu, &layout).unwrap();
+        assert_eq!(
+            mmu.regions().last(),
+            Some(&(0x41_0000, 0x41_1000, want)),
+            "flags {first} then {second}"
+        );
+    }
+}
+
+/// Expected values are those of Linux 6.x on an Apple M3 under Docker (`linux/arm64`).
+#[test]
+fn socketpair_is_a_two_way_stream_like_linux() {
+    use super::syscalls::{
+        EAGAIN, EINVAL, EPIPE, ESPIPE, Outcome, Process, SYS_CLOSE, SYS_FSTAT, SYS_LSEEK, SYS_PPOLL, SYS_READ,
+        SYS_WRITE,
+    };
+    use crate::mmu::{Memory, Permission};
+
+    const SYS_SOCKETPAIR: u64 = 199;
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call =
+        |proc: &mut Process, mem: &mut Memory, nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, mem, &mut out) {
+            Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        };
+
+    // AF_INET (cannot pair), unknown protocol, SOCK_SEQPACKET (not implemented), unknown flag bit, bad pointer
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [2, 1, 0, 0x1000, 0, 0]), -95);
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 7, 0x1000, 0, 0]), -93);
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 5, 0, 0x1000, 0, 0]), -94);
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 0x11, 0, 0x1000, 0, 0]),
+        -EINVAL
+    );
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 0, 0x9000, 0, 0]), -14);
+    assert!(
+        !proc.is_fd_open(3) && !proc.is_fd_open(4),
+        "a failed call leaves no descriptor"
+    );
+
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 1, 0x1000, 0, 0]), 0);
+    let a = mem.read_u32(0x1000).unwrap() as u64;
+    let b = mem.read_u32(0x1004).unwrap() as u64;
+    assert_eq!((a, b), (3, 4));
+    assert_eq!(call(&mut proc, &mut mem, SYS_FSTAT, [a, 0x2000, 0, 0, 0, 0]), 0);
+    assert_eq!(mem.read_u32(0x2010).unwrap(), 0o140777);
+    assert_eq!(call(&mut proc, &mut mem, SYS_LSEEK, [a, 0, 0, 0, 0, 0]), -ESPIPE);
+    assert_eq!(call(&mut proc, &mut mem, SYS_READ, [a, 0x2000, 8, 0, 0, 0]), -EAGAIN);
+
+    // poll(POLLIN | POLLOUT) on `fd`: the returned events
+    let poll = |proc: &mut Process, mem: &mut Memory, fd: u64| {
+        mem.write_bytes(0x3000, &(fd as u32).to_le_bytes()).unwrap();
+        mem.write_bytes(0x3004, &[5, 0, 0, 0]).unwrap();
+        proc.dispatch(SYS_PPOLL, [0x3000, 1, 0, 0, 0, 0], mem, &mut Capture::default());
+        let mut r = [0u8; 2];
+        mem.read_bytes(0x3006, &mut r).unwrap();
+        u16::from_le_bytes(r)
+    };
+    assert_eq!(poll(&mut proc, &mut mem, a), 0x4);
+
+    // Both directions carry bytes, and an end never reads its own writes
+    mem.write_bytes(0x1100, b"pingpong").unwrap();
+    assert_eq!(call(&mut proc, &mut mem, SYS_WRITE, [b, 0x1100, 4, 0, 0, 0]), 4);
+    assert_eq!(call(&mut proc, &mut mem, SYS_WRITE, [a, 0x1104, 4, 0, 0, 0]), 4);
+    assert_eq!(poll(&mut proc, &mut mem, a), 0x5);
+    for (fd, want) in [(a, b"ping"), (b, b"pong")] {
+        assert_eq!(call(&mut proc, &mut mem, SYS_READ, [fd, 0x2000, 8, 0, 0, 0]), 4);
+        let mut got = [0u8; 4];
+        mem.read_bytes(0x2000, &mut got).unwrap();
+        assert_eq!(&got, want);
+    }
+
+    // Peer closed with nothing unread: end of file, EPIPE even for an empty write, POLLHUP
+    assert_eq!(call(&mut proc, &mut mem, SYS_CLOSE, [b, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(poll(&mut proc, &mut mem, a), 0x15);
+    assert_eq!(call(&mut proc, &mut mem, SYS_READ, [a, 0x2000, 8, 0, 0, 0]), 0);
+    assert_eq!(call(&mut proc, &mut mem, SYS_WRITE, [a, 0x1100, 1, 0, 0, 0]), -EPIPE);
+    assert_eq!(call(&mut proc, &mut mem, SYS_WRITE, [a, 0x1100, 0, 0, 0, 0]), -EPIPE);
+    assert_eq!(call(&mut proc, &mut mem, SYS_CLOSE, [a, 0, 0, 0, 0, 0]), 0);
+
+    // Peer closed with unread data: POLLERR, then ECONNRESET once, then end of file
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 0, 0x1000, 0, 0]), 0);
+    assert_eq!(call(&mut proc, &mut mem, SYS_WRITE, [3, 0x1100, 2, 0, 0, 0]), 2);
+    assert_eq!(call(&mut proc, &mut mem, SYS_CLOSE, [4, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(poll(&mut proc, &mut mem, 3), 0x1d);
+    assert_eq!(call(&mut proc, &mut mem, SYS_READ, [3, 0x2000, 8, 0, 0, 0]), -104);
+    assert_eq!(call(&mut proc, &mut mem, SYS_READ, [3, 0x2000, 8, 0, 0, 0]), 0);
+}
+
+#[test]
+fn dev_urandom_reads_deterministic_bytes_and_proc_self_exe_names_the_program() {
+    use super::syscalls::{
+        EINVAL, ENOENT, ENOTDIR, Outcome, Process, SYS_FSTAT, SYS_OPENAT, SYS_READ, SYS_READLINKAT, SYS_WRITE,
+    };
+    use crate::mmu::{Memory, Permission};
+
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let run = || {
+        let mut proc = Process::new(0x10_0000);
+        proc.set_exe("dir/./prog");
+        let mut mem = Memory::new();
+        mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+        mem.write_bytes(0x1000, b"/dev/urandom\0").unwrap();
+        mem.write_bytes(0x1100, b"/proc/self/exe\0").unwrap();
+        let mut call = |nr: u64, a: [u64; 6], mem: &mut Memory| match proc.dispatch(nr, a, mem, &mut Capture::default())
+        {
+            Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            call(SYS_OPENAT, [AT_FDCWD, 0x1000, 0o40000, 0, 0, 0], &mut mem),
+            -ENOTDIR
+        );
+        let fd = call(SYS_OPENAT, [AT_FDCWD, 0x1000, 2, 0, 0, 0], &mut mem);
+        assert_eq!(fd, 3);
+        assert_eq!(call(SYS_READ, [3, 0x2000, 1000, 0, 0, 0], &mut mem), 1000);
+        let mut bytes = vec![0u8; 1000];
+        mem.read_bytes(0x2000, &mut bytes).unwrap();
+        assert!(bytes[..16] != [0; 16] && bytes[..16] != bytes[16..32]);
+        assert_eq!(call(SYS_WRITE, [3, 0x2000, 3, 0, 0, 0], &mut mem), 3);
+        assert_eq!(call(SYS_FSTAT, [3, 0x3000, 0, 0, 0, 0], &mut mem), 0);
+        assert_eq!(mem.read_u32(0x3010).unwrap(), 0o20666);
+        assert_eq!(mem.read_u32(0x3020).unwrap(), 0x0109); // character device 1:9
+
+        // "/dir/prog": the program path, absolute and normalized, cut to bufsiz, no NUL
+        assert_eq!(call(SYS_READLINKAT, [AT_FDCWD, 0x1100, 0x2000, 64, 0, 0], &mut mem), 9);
+        let mut link = [0u8; 9];
+        mem.read_bytes(0x2000, &mut link).unwrap();
+        assert_eq!(&link, b"/dir/prog");
+        assert_eq!(call(SYS_READLINKAT, [AT_FDCWD, 0x1100, 0x2000, 1, 0, 0], &mut mem), 1);
+        assert_eq!(
+            call(SYS_READLINKAT, [AT_FDCWD, 0x1000, 0x2000, 64, 0, 0], &mut mem),
+            -EINVAL
+        );
+        bytes
+    };
+    assert_eq!(run(), run(), "same bytes on every run");
+
+    // With no program path set there is no link
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    mem.write_bytes(0x1000, b"/proc/self/exe\0").unwrap();
+    assert_eq!(
+        proc.dispatch(
+            SYS_READLINKAT,
+            [AT_FDCWD, 0x1000, 0x1800, 64, 0, 0],
+            &mut mem,
+            &mut Capture::default()
+        ),
+        Outcome::Return(-ENOENT)
+    );
+}
+
+/// A `--root` tree without its own `dev/urandom` still gets the built-in one.
+#[test]
+fn dev_urandom_is_built_in_under_a_root_that_has_none() {
+    use super::syscalls::{Outcome, Process, SYS_OPENAT};
+    use crate::mmu::{Memory, Permission};
+
+    let dir = std::env::temp_dir().join(format!("ounce-urandom-root-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    mem.write_bytes(0x1000, b"/dev/urandom\0").unwrap();
+    let ret = proc.dispatch(
+        SYS_OPENAT,
+        [-100i64 as u64, 0x1000, 0, 0, 0, 0],
+        &mut mem,
+        &mut Capture::default(),
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(ret, Outcome::Return(3));
+}
+
+/// Drives `handle_svc` the way the engines do (`pc` already past the `svc`), for the blocking-read tests.
+struct Svc {
+    proc: super::syscalls::Process,
+    mmu: crate::mmu::Memory,
+    cpu: crate::cpu::Cpu,
+    threads: super::threads::Threads,
+    out: Capture,
+    syscalls: u64,
+}
+
+impl Svc {
+    const PC: u64 = 0x40_0000;
+
+    fn new() -> Self {
+        let mut mmu = crate::mmu::Memory::new();
+        mmu.map_range(0x1000, 0x4000, crate::mmu::Permission::READ_WRITE);
+        let mut cpu = crate::cpu::Cpu::new();
+        cpu.regs.sp = 0x5000;
+        Svc {
+            proc: super::syscalls::Process::new(0x10_0000),
+            mmu,
+            cpu,
+            threads: super::threads::Threads::new(),
+            out: Capture::default(),
+            syscalls: 0,
+        }
+    }
+
+    fn call(&mut self, nr: u64, args: [u64; 6]) -> super::runner::SvcAction {
+        self.cpu.regs.pc = Self::PC + 4;
+        self.cpu.regs.write_x(8, nr);
+        for (i, a) in args.iter().enumerate() {
+            self.cpu.regs.write_x(i as u8, *a);
+        }
+        super::runner::handle_svc(
+            0,
+            &mut self.cpu,
+            &mut self.mmu,
+            &mut self.proc,
+            &mut self.threads,
+            &mut self.out,
+            &mut self.syscalls,
+            None,
+        )
+    }
+
+    fn ret(&mut self, nr: u64, args: [u64; 6]) -> i64 {
+        assert!(matches!(self.call(nr, args), super::runner::SvcAction::Continue));
+        self.cpu.regs.read_x(0) as i64
+    }
+
+    /// A pipe (`pipe2`) or an `AF_UNIX` stream pair: (reading end, writing end).
+    fn channel(&mut self, socket: bool, flags: u64) -> (u64, u64) {
+        let made = if socket {
+            self.ret(199, [1, 1 | flags, 0, 0x1000, 0, 0])
+        } else {
+            self.ret(59, [0x1000, flags, 0, 0, 0, 0])
+        };
+        assert_eq!(made, 0);
+        let a = self.mmu.read_u32(0x1000).unwrap();
+        let b = self.mmu.read_u32(0x1004).unwrap();
+        (u64::from(a), u64::from(b))
+    }
+
+    /// `clone` with `pthread_create`'s flags; the caller keeps running.
+    fn spawn(&mut self) -> u32 {
+        self.ret(220, [0x3d0f00, 0x3000, 0x2000, 0x2100, 0x2200, 0]) as u32
+    }
+}
+
+#[test]
+fn blocking_read_on_an_empty_pipe_or_socket_lets_another_thread_write() {
+    for (socket, nr) in [(false, 63), (false, 65), (true, 63), (true, 65)] {
+        let mut s = Svc::new();
+        let (r, w) = s.channel(socket, 0);
+        let writer = s.spawn();
+        let reader = s.threads.current_tid();
+        s.mmu.write_u64(0x1100, 0x1200).unwrap(); // iovec for readv
+        s.mmu.write_u64(0x1108, 8).unwrap();
+        let args = if nr == 63 {
+            [r, 0x1200, 8, 0, 0, 0]
+        } else {
+            [r, 0x1100, 1, 0, 0, 0]
+        };
+        let before = s.syscalls;
+        assert!(matches!(s.call(nr, args), super::runner::SvcAction::Continue));
+        assert_eq!(s.threads.current_tid(), writer, "socket={socket} nr={nr}");
+        assert_eq!(s.syscalls, before, "a blocked read is counted only when it completes");
+        s.mmu.write_bytes(0x1300, b"hello").unwrap();
+        assert_eq!(s.ret(64, [w, 0x1300, 5, 0, 0, 0]), 5);
+        s.ret(124, [0; 6]); // sched_yield back to the reader
+        assert_eq!(s.threads.current_tid(), reader);
+        // the reader resumes on the svc itself, with the descriptor still in x0
+        assert_eq!(s.cpu.regs.pc, Svc::PC);
+        assert_eq!(s.cpu.regs.read_x(0), r);
+        assert_eq!(s.ret(nr, args), 5);
+        let mut got = [0u8; 5];
+        s.mmu.read_bytes(0x1200, &mut got).unwrap();
+        assert_eq!(&got, b"hello");
+    }
+}
+
+#[test]
+fn nonblocking_descriptors_still_get_eagain_and_a_closed_writer_gives_eof() {
+    for socket in [false, true] {
+        let mut s = Svc::new();
+        let (r, _) = s.channel(socket, 0o4000);
+        assert_eq!(s.ret(63, [r, 0x1200, 8, 0, 0, 0]), -11);
+
+        // O_NONBLOCK set and cleared later with fcntl(F_SETFL)
+        let (r, w) = s.channel(socket, 0);
+        let flags = s.ret(25, [r, 3, 0, 0, 0, 0]) as u64;
+        assert_eq!(s.ret(25, [r, 4, flags | 0o4000, 0, 0, 0]), 0);
+        assert_eq!(s.ret(25, [r, 3, 0, 0, 0, 0]) as u64, flags | 0o4000);
+        assert_eq!(s.ret(63, [r, 0x1200, 8, 0, 0, 0]), -11);
+        assert_eq!(s.ret(25, [r, 4, flags, 0, 0, 0]), 0);
+        assert_eq!(s.ret(25, [r, 3, 0, 0, 0, 0]) as u64, flags);
+
+        assert_eq!(s.ret(57, [w, 0, 0, 0, 0, 0]), 0);
+        assert_eq!(s.ret(63, [r, 0x1200, 8, 0, 0, 0]), 0);
+    }
+}
+
+#[test]
+fn a_blocking_read_nothing_can_satisfy_is_a_diagnosed_deadlock() {
+    use super::runner::{SvcAction, SvcStop};
+    for socket in [false, true] {
+        let mut s = Svc::new();
+        let (r, _) = s.channel(socket, 0);
+        let SvcAction::Stop(SvcStop::Budget { why, .. }) = s.call(63, [r, 0x1200, 8, 0, 0, 0]) else {
+            panic!("a lone blocking read must stop")
+        };
+        assert!(why.contains("deadlock") && why.contains("read"), "{why}");
+
+        // two threads, both blocked reading the same empty channel
+        let mut s = Svc::new();
+        let (r, _) = s.channel(socket, 0);
+        s.spawn();
+        assert!(matches!(s.call(63, [r, 0x1200, 8, 0, 0, 0]), SvcAction::Continue));
+        let second = s.call(63, [r, 0x1200, 8, 0, 0, 0]);
+        assert!(matches!(second, SvcAction::Stop(SvcStop::Budget { .. })));
+    }
+}
+
+/// A process, 64 KiB of guest memory at 0x1000, and a call that returns the syscall's value.
+fn parity_guest() -> (super::syscalls::Process, crate::mmu::Memory) {
+    let mut mem = crate::mmu::Memory::new();
+    mem.map_range(0x1000, 0x10000, crate::mmu::Permission::READ_WRITE);
+    (super::syscalls::Process::new(0x10_0000), mem)
+}
+
+fn parity_call(proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory, nr: u64, a: &[i64]) -> i64 {
+    let mut args = [0u64; 6];
+    for (slot, v) in args.iter_mut().zip(a) {
+        *slot = *v as u64;
+    }
+    match proc.dispatch(nr, args, mem, &mut Capture::default()) {
+        super::syscalls::Outcome::Return(v) => v,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn kill_targets_the_only_process_with_linux_errnos_and_si_user() {
+    use super::syscalls::Outcome;
+    let (mut proc, mut mem) = parity_guest();
+    let mut cpu = crate::cpu::Cpu::new();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    assert_eq!(sys!(129, 1, 0), 0);
+    assert_eq!(sys!(129, 0, 0), 0);
+    assert_eq!(sys!(129, 1, 65), -22);
+    assert_eq!(sys!(129, 1, -1), -22);
+    assert_eq!(sys!(129, 999_999, 0), -3);
+    assert_eq!(sys!(129, 999_999, 65), -3);
+    // -1 is every process but the caller, and any other negative pid is a group with nobody in it
+    assert_eq!(sys!(129, -1, 0), -3);
+    assert_eq!(sys!(129, -999, 0), -3);
+
+    // SIGUSR1 with a handler, blocked, sent twice: one delivery, si_code SI_USER, sender pid 1
+    mem.write_u64(0x2000, 0x5000).unwrap(); // sa_handler
+    mem.write_u64(0x2008, 4).unwrap(); // SA_SIGINFO
+    assert_eq!(sys!(134, 10, 0x2000, 0, 8), 0);
+    mem.write_u64(0x2100, 1 << 9).unwrap();
+    assert_eq!(sys!(135, 0, 0x2100, 0, 8), 0);
+    assert_eq!(sys!(129, 1, 10), 0);
+    assert_eq!(sys!(129, 0, 10), 0);
+    assert_eq!(sys!(135, 1, 0x2100, 0, 8), 0);
+    let deliver = |proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory, cpu: &mut crate::cpu::Cpu| {
+        cpu.regs.sp = 0x10000;
+        assert_eq!(proc.deliver_raised(cpu, mem, true), None);
+        let info = cpu.regs.read_x(1);
+        (
+            cpu.regs.pc,
+            mem.read_u32(info + 8).unwrap() as i32,
+            mem.read_u32(info + 16).unwrap(),
+        )
+    };
+    assert_eq!(deliver(&mut proc, &mut mem, &mut cpu), (0x5000, 0, 1));
+    // the handler's mask holds SIGUSR1 until sigreturn: lift it, as the return would
+    assert_eq!(sys!(135, 1, 0x2100, 0, 8), 0);
+    cpu.regs.pc = 0;
+    assert_eq!(proc.deliver_raised(&mut cpu, &mut mem, true), None);
+    assert_eq!(
+        cpu.regs.pc, 0,
+        "a standard signal sent twice while blocked is delivered once"
+    );
+    // tkill keeps SI_TKILL after a kill of the same signal
+    assert_eq!(sys!(130, 1, 10), 0);
+    assert_eq!(deliver(&mut proc, &mut mem, &mut cpu).1, -6);
+
+    // a default action that terminates
+    assert_eq!(
+        proc.dispatch(129, [1, 15, 0, 0, 0, 0], &mut mem, &mut Capture::default()),
+        Outcome::Exit(143)
+    );
+}
+
+#[test]
+fn proc_self_exe_opens_and_stats_the_program_like_linux() {
+    let (mut proc, mut mem) = parity_guest();
+    proc.set_exe("/prog");
+    let image = b"\x7fELF-the-program-image";
+    proc.set_exe_image(image);
+    mem.write_bytes(0x1000, b"/proc/self/exe\0").unwrap();
+    mem.write_bytes(0x1100, b"/proc/1/exe\0").unwrap();
+    mem.write_bytes(0x1200, b"/proc/self/exe/x\0").unwrap();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    const CWD: i64 = -100;
+    for path in [0x1000, 0x1100] {
+        // stat follows to a regular executable file with the image's size
+        assert_eq!(sys!(79, CWD, path, 0x3000, 0), 0);
+        assert_eq!(mem.read_u32(0x3010).unwrap(), 0o100755);
+        assert_eq!(mem.read_u64(0x3030).unwrap(), image.len() as u64);
+        let ino = mem.read_u64(0x3008).unwrap();
+        // lstat sees the link itself, which has size 0
+        assert_eq!(sys!(79, CWD, path, 0x3000, 0x100), 0);
+        assert_eq!(mem.read_u32(0x3010).unwrap(), 0o120777);
+        assert_eq!(mem.read_u64(0x3030).unwrap(), 0);
+
+        let fd = sys!(56, CWD, path, 0, 0);
+        assert_eq!(fd, 3);
+        assert_eq!(sys!(63, fd, 0x4000, 4), 4);
+        assert_eq!(mem.read_u32(0x4000).unwrap(), 0x464c_457f);
+        assert_eq!(sys!(80, fd, 0x3000), 0);
+        assert_eq!(mem.read_u64(0x3008).unwrap(), ino);
+        assert_eq!(sys!(64, fd, 0x4000, 1), -9);
+        assert_eq!(sys!(57, fd), 0);
+    }
+    assert_eq!(sys!(56, CWD, 0x1000, 0o100000, 0), -40); // O_NOFOLLOW: ELOOP
+    assert_eq!(sys!(56, CWD, 0x1000, 1, 0), -26); // O_WRONLY: ETXTBSY
+    assert_eq!(sys!(56, CWD, 0x1000, 2, 0), -26);
+    assert_eq!(sys!(56, CWD, 0x1000, 0o1000, 0), -26); // O_TRUNC
+    assert_eq!(sys!(56, CWD, 0x1000, 0o300, 0), -17); // O_CREAT | O_EXCL
+    assert_eq!(sys!(56, CWD, 0x1000, 0o40000, 0), -20); // O_DIRECTORY
+    assert_eq!(sys!(79, CWD, 0x1200, 0x3000, 0), -20);
+    assert_eq!(sys!(48, CWD, 0x1000, 4), 0); // faccessat R_OK
+    assert_eq!(sys!(48, CWD, 0x1100, 1), 0); // faccessat X_OK
+    assert_eq!(sys!(78, CWD, 0x1100, 0x4000, 64), 5); // readlinkat /proc/1/exe -> "/prog"
+}
+
+#[test]
+fn unix_datagram_socketpair_keeps_message_boundaries() {
+    let (mut proc, mut mem) = parity_guest();
+    mem.write_bytes(0x2000, b"abcdefgh").unwrap();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    // AF_INET has no socketpair: EOPNOTSUPP; an unknown family stays EAFNOSUPPORT
+    assert_eq!(sys!(199, 2, 1, 0, 0x1000), -95);
+    assert_eq!(sys!(199, 2, 1, 9999, 0x1000), -22);
+    assert_eq!(sys!(199, 99, 1, 0, 0x1000), -97);
+    // SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC
+    assert_eq!(sys!(199, 1, 2 | 0o4000 | 0o2000000, 0, 0x1000), 0);
+    assert_eq!(sys!(25, 3, 3), 0o4002);
+    assert_eq!(sys!(25, 3, 1), 1);
+    assert_eq!(sys!(63, 3, 0x3000, 64), -11);
+
+    assert_eq!(sys!(64, 4, 0x2000, 3), 3); // write "abc"
+    assert_eq!(sys!(206, 4, 0x2003, 5, 0, 0, 0), 5); // send "defgh"
+    assert_eq!(sys!(64, 4, 0x2000, 0), 0); // an empty datagram
+    assert_eq!(sys!(207, 3, 0x3000, 64, 2, 0, 0), 3); // MSG_PEEK
+    assert_eq!(sys!(63, 3, 0x3000, 2), 2); // the rest of "abc" is dropped
+    assert_eq!(sys!(207, 3, 0x3000, 64, 0, 0, 0), 5);
+    mem.write_u64(0x1100, 1 << 32 | 3).unwrap(); // pollfd {fd 3, POLLIN}
+    mem.write_u64(0x1110, 0).unwrap();
+    mem.write_u64(0x1118, 0).unwrap();
+    assert_eq!(sys!(73, 0x1100, 1, 0x1110, 0, 8), 1, "an empty datagram is readable");
+    assert_eq!(sys!(63, 3, 0x3000, 64), 0);
+    assert_eq!(sys!(63, 3, 0x3000, 64), -11);
+
+    // MSG_TRUNC reports the datagram's full length
+    assert_eq!(sys!(64, 4, 0x2000, 6), 6);
+    assert_eq!(sys!(207, 3, 0x3000, 2, 0x20, 0, 0), 6);
+    // readv takes one datagram across its buffers
+    assert_eq!(sys!(64, 4, 0x2000, 5), 5);
+    assert_eq!(sys!(64, 4, 0x2000, 3), 3);
+    for (i, v) in [0x3000u64, 2, 0x3100, 16].into_iter().enumerate() {
+        mem.write_u64(0x1200 + i as u64 * 8, v).unwrap();
+    }
+    assert_eq!(sys!(65, 3, 0x1200, 2), 5);
+    let mut tail = [0u8; 3];
+    mem.read_bytes(0x3100, &mut tail).unwrap();
+    assert_eq!(&tail, b"cde");
+    assert_eq!(sys!(63, 3, 0x3000, 64), 3);
+    // too big for one datagram
+    mem.map_range(0x10_0000, 0x4_0000, crate::mmu::Permission::READ_WRITE);
+    assert_eq!(sys!(64, 4, 0x10_0000, 212_961), -90);
+    assert_eq!(sys!(64, 4, 0x10_0000, 212_960), 212_960);
+    assert_eq!(sys!(63, 3, 0x10_0000, 0x4_0000), 212_960);
+
+    // the peer closes: queued data stays readable, then EAGAIN (no EOF); ECONNREFUSED, then ENOTCONN
+    assert_eq!(sys!(64, 4, 0x2000, 3), 3);
+    assert_eq!(sys!(57, 4), 0);
+    assert_eq!(sys!(63, 3, 0x3000, 64), 3);
+    assert_eq!(sys!(63, 3, 0x3000, 64), -11);
+    assert_eq!(
+        sys!(73, 0x1100, 1, 0x1110, 0, 8),
+        0,
+        "no POLLHUP or POLLIN on a datagram socket"
+    );
+    assert_eq!(sys!(64, 3, 0x2000, 1), -111);
+    assert_eq!(sys!(64, 3, 0x2000, 1), -107);
+
+    // a stream pair through send and recv; a non-socket is ENOTSOCK
+    assert_eq!(sys!(199, 1, 1, 0, 0x1000), 0);
+    let (a, b) = (
+        i64::from(mem.read_u32(0x1000).unwrap()),
+        i64::from(mem.read_u32(0x1004).unwrap()),
+    );
+    assert_eq!(sys!(206, a, 0x2000, 5, 0x4000, 0, 0), 5);
+    assert_eq!(sys!(207, b, 0x3000, 3, 2, 0, 0), 3);
+    assert_eq!(sys!(207, b, 0x3000, 64, 0x40, 0, 0), 5);
+    assert_eq!(sys!(207, b, 0x3000, 0, 0x40, 0, 0), -11);
+    assert_eq!(sys!(206, 1, 0x2000, 1, 0, 0, 0), -88);
+    assert_eq!(sys!(207, 99, 0x3000, 1, 0, 0, 0), -9);
+}
+
+/// `nx.c`: instruction fetch needs `PROT_EXEC`, also for code that already ran. The expected text is the
+/// fixture's output on Linux AArch64 (arm64 Docker on an Apple M3); code 2 is `SEGV_ACCERR`.
+#[test]
+fn calling_into_a_page_without_prot_exec_faults_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/nx.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["nx"], tier);
+        assert_eq!(
+            out,
+            "rwx v=127 code=0 at_pc=0 off=0\n\
+             r v=99 code=2 at_pc=1 off=0\n\
+             rx v=127 code=0 at_pc=0 off=0\n\
+             none v=99 code=2 at_pc=1 off=0\n\
+             rw v=99 code=2 at_pc=1 off=0\n\
+             x v=127 code=0 at_pc=0 off=0\n\
+             cross-rwx v=127 code=0 at_pc=0 off=0\n\
+             cross-rw v=99 code=2 at_pc=1 off=4\n\
+             stack v=99 code=2 at_pc=1 off=0\n",
+            "{tier:?}: {r:?}"
+        );
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+    }
+}
+
+/// `xonly.c`: an execute-only page runs, but loads, stores and syscall copy-in from it fault. The expected text is
+/// the fixture's output on Linux AArch64 (arm64 Docker on an Apple M3); code 2 is `SEGV_ACCERR`.
+#[test]
+fn reading_an_execute_only_page_faults_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/xonly.elf");
+    let expected = "rw-read v=192 code=0 off=0\n\
+        x-call v=127 code=0 off=0\n\
+        x-ldrb v=0 code=2 off=4\n\
+        x-ldr64 v=0 code=2 off=8\n\
+        x-hot v=0 code=2 off=3\n\
+        x-store v=0 code=2 off=16\n\
+        x-write-syscall v=14 code=0 off=0\n\
+        w-read v=192 code=0 off=0\n\
+        wx-read v=192 code=0 off=0\n\
+        rx-read v=192 code=0 off=0\n\
+        mmap-x-read v=0 code=2 off=0\n\
+        mremap-x v=0 code=0 off=0\n\
+        self-load v=0 code=2 off=0\n\
+        misaligned-store-wnr v=1 code=1 off=1\n\
+        own-text v=0 code=0 off=0\n";
+    // The same program with its code segment linked execute-only (`p_flags` PF_X, not PF_R | PF_X).
+    let mut xo_segment = elf.to_vec();
+    let phoff = u64::from_le_bytes(elf[32..40].try_into().unwrap()) as usize;
+    let phnum = usize::from(u16::from_le_bytes(elf[56..58].try_into().unwrap()));
+    let text = (0..phnum)
+        .map(|i| phoff + i * 56)
+        .find(|&o| elf[o..o + 8] == [1, 0, 0, 0, 5, 0, 0, 0])
+        .expect("an R+X PT_LOAD");
+    xo_segment[text + 4] = 1;
+    let xo_expected = expected.replace("own-text v=0 code=0", "own-text v=0 code=2");
+    for tier in TIERS {
+        for (elf, expected) in [(&elf[..], expected), (&xo_segment[..], &xo_expected)] {
+            let (r, out) = go(elf, &["xonly"], tier);
+            assert_eq!(out, expected, "{tier:?}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        }
+    }
+}
+
+/// `eventfd2`; every result was recorded on Linux AArch64 (arm64 Docker on an Apple M3).
+#[test]
+fn eventfd_counts_like_linux() {
+    let (mut proc, mut mem) = parity_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    assert_eq!(sys!(19, 0, 2), -22, "unknown flag");
+    assert_eq!(sys!(19, 0, 0o4000 | 0o2000000), 3);
+    assert_eq!(sys!(25, 3, 3), 0o4002);
+    assert_eq!(sys!(25, 3, 1), 1);
+    assert_eq!(sys!(63, 3, 0x3000, 8), -11);
+    assert_eq!(sys!(63, 3, 0x3000, 4), -22);
+    assert_eq!(sys!(64, 3, 0x2000, 4), -22);
+    mem.write_u64(0x2000, u64::MAX).unwrap();
+    assert_eq!(sys!(64, 3, 0x2000, 8), -22);
+    // ppoll {fd 3, POLLIN|POLLOUT}
+    mem.write_u64(0x1100, 5 << 32 | 3).unwrap();
+    mem.write_u64(0x1110, 0).unwrap();
+    mem.write_u64(0x1118, 0).unwrap();
+    assert_eq!(sys!(73, 0x1100, 1, 0x1110, 0, 8), 1);
+    assert_eq!(mem.read_u16(0x1106).unwrap(), 4, "empty: POLLOUT only");
+    mem.write_u64(0x2000, u64::MAX - 1).unwrap();
+    assert_eq!(sys!(64, 3, 0x2000, 8), 8);
+    assert_eq!(sys!(64, 3, 0x2000, 8), -11, "the counter would overflow");
+    assert_eq!(sys!(73, 0x1100, 1, 0x1110, 0, 8), 1);
+    assert_eq!(mem.read_u16(0x1106).unwrap(), 1, "full: POLLIN only");
+    assert_eq!(sys!(63, 3, 0x3000, 8), 8);
+    assert_eq!(mem.read_u64(0x3000).unwrap(), u64::MAX - 1);
+    assert_eq!(sys!(63, 3, 0x3000, 8), -11);
+    assert_eq!(sys!(62, 3, 0, 0), 0, "lseek");
+    assert_eq!(sys!(67, 3, 0x3000, 8, 0), -29, "pread");
+    assert_eq!(sys!(80, 3, 0x1200), 0);
+    assert_eq!(mem.read_u32(0x1210).unwrap(), 0o600, "st_mode");
+    assert!(!proc.is_blocking_stream(3), "EFD_NONBLOCK");
+
+    // EFD_SEMAPHORE takes one at a time; readv reads the counter once
+    assert_eq!(sys!(19, 3, 1 | 0o4000), 4);
+    assert_eq!(sys!(63, 4, 0x3000, 16), 8);
+    assert_eq!(mem.read_u64(0x3000).unwrap(), 1);
+    for (i, v) in [0x3000u64, 8, 0x3100, 8].into_iter().enumerate() {
+        mem.write_u64(0x1200 + i as u64 * 8, v).unwrap();
+    }
+    assert_eq!(sys!(65, 4, 0x1200, 2), 8);
+    assert_eq!(sys!(63, 4, 0x3000, 8), 8);
+    assert_eq!(sys!(63, 4, 0x3000, 8), -11);
+    // without EFD_NONBLOCK an empty read waits
+    assert_eq!(sys!(19, 0, 0), 5);
+    assert!(proc.is_blocking_stream(5));
+    assert_eq!(sys!(57, 5), 0);
+}
+
+/// `preadv`/`pwritev`; every result was recorded on Linux AArch64 (arm64 Docker on an Apple M3).
+#[test]
+fn preadv_and_pwritev_use_the_given_offset_and_leave_the_file_offset() {
+    let (mut proc, mut mem) = parity_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    mem.write_bytes(0x2000, b"ABCDWXYZ").unwrap();
+    for (i, v) in [0x2000u64, 4, 0x2004, 4, 0x3000, 4, 0x3100, 4].into_iter().enumerate() {
+        mem.write_u64(0x1200 + i as u64 * 8, v).unwrap();
+    }
+    let (w, r) = (0x1200i64, 0x1220i64);
+    mem.write_bytes(0x1000, b"/tmp/v\0").unwrap();
+    assert_eq!(sys!(56, -100, 0x1000, 0o102, 0o600), 3);
+    assert_eq!(sys!(70, 3, w, 2, 2), 8);
+    assert_eq!(sys!(62, 3, 0, 1), 0, "the file offset did not move");
+    assert_eq!(sys!(69, 3, r, 2, 2), 8);
+    let mut got = [0u8; 4];
+    mem.read_bytes(0x3000, &mut got).unwrap();
+    assert_eq!(&got, b"ABCD");
+    mem.read_bytes(0x3100, &mut got).unwrap();
+    assert_eq!(&got, b"WXYZ");
+    assert_eq!(sys!(69, 3, r, 2, 8), 2, "short read at the end");
+    assert_eq!(sys!(69, 3, r, 2, -1), -22);
+    assert_eq!(sys!(70, 3, w, 2, -1), -22);
+    assert_eq!(sys!(69, 3, r, 0, 0), 0);
+    assert_eq!(sys!(69, 3, r, 2000, 0), -22);
+    assert_eq!(sys!(69, 99, r, 2, 0), -9);
+    assert_eq!(sys!(59, 0x1300, 0), 0);
+    assert_eq!(sys!(69, 4, r, 2, 0), -29);
+    assert_eq!(sys!(70, 5, w, 2, 0), -29);
+    assert_eq!(sys!(19, 0, 0o4000), 6);
+    assert_eq!(sys!(69, 6, r, 2, 0), -29);
+    // with O_APPEND, Linux appends whatever offset pwritev was given
+    assert_eq!(sys!(25, 3, 4, 0o2000), 0);
+    assert_eq!(sys!(70, 3, w, 2, 0), 8);
+    assert_eq!(sys!(62, 3, 0, 2), 18);
+}
+
+/// Without this, a `-z execstack` program (GCC nested-function trampolines) would fault on its own stack.
+#[test]
+fn only_pt_gnu_stack_with_pf_x_asks_for_an_executable_stack() {
+    let mut e = vec![0u8; 64 + 56];
+    e[32] = 64; // e_phoff
+    e[54] = 56; // e_phentsize
+    e[56] = 1; // e_phnum
+    e[64..68].copy_from_slice(&0x6474_e551u32.to_le_bytes());
+    e[68] = 6; // RW
+    assert!(!elf::executable_stack(&e));
+    e[68] = 7; // RWX
+    assert!(elf::executable_stack(&e));
+    assert!(!elf::executable_stack(&e[..40]));
+}
+
+/// A `siginfo_t` as `sigqueue` builds it, at `at`: caller's pid, uid and value. `si_signo` is deliberately wrong.
+fn write_siginfo(mem: &mut crate::mmu::Memory, at: u64, code: i32, value: u64) {
+    mem.write_bytes(at, &[0; 128]).unwrap();
+    mem.write_u32(at, 77).unwrap();
+    mem.write_u32(at + 8, code as u32).unwrap();
+    mem.write_u32(at + 16, 4242).unwrap();
+    mem.write_u32(at + 20, 99).unwrap();
+    mem.write_u64(at + 24, value).unwrap();
+}
+
+/// Runs the next pending handler and returns `(signo, si_code, si_pid, si_uid, si_value)`.
+fn take_queued(proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory) -> Option<(u32, i32, u32, u32, u64)> {
+    let mut cpu = crate::cpu::Cpu::new();
+    cpu.regs.sp = 0x10000;
+    assert_eq!(proc.deliver_raised(&mut cpu, mem, true), None);
+    if cpu.regs.pc == 0 {
+        return None;
+    }
+    let info = cpu.regs.read_x(1);
+    Some((
+        mem.read_u32(info).unwrap(),
+        mem.read_u32(info + 8).unwrap() as i32,
+        mem.read_u32(info + 16).unwrap(),
+        mem.read_u32(info + 20).unwrap(),
+        mem.read_u64(info + 24).unwrap(),
+    ))
+}
+
+/// `rt_sigqueueinfo`; every expected value here was observed on Linux AArch64 hardware (Apple M3).
+#[test]
+fn rt_sigqueueinfo_delivers_the_callers_siginfo_and_queues_realtime_signals() {
+    use super::syscalls::Outcome;
+    let (mut proc, mut mem) = parity_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    mem.write_u64(0x2000, 0x5000).unwrap(); // sa_handler
+    mem.write_u64(0x2008, 4).unwrap(); // SA_SIGINFO
+    assert_eq!(sys!(134, 36, 0x2000, 0, 8), 0);
+    assert_eq!(sys!(134, 10, 0x2000, 0, 8), 0);
+
+    // unblocked: delivered at once, with the caller's siginfo and the syscall's signal number
+    write_siginfo(&mut mem, 0x3000, -1, 123_456);
+    assert_eq!(sys!(138, 1, 36, 0x3000), 0);
+    assert_eq!(take_queued(&mut proc, &mut mem), Some((36, -1, 4242, 99, 123_456)));
+    proc.signal_mask = 0; // as the handler's sigreturn would
+
+    // errors, in the kernel's order
+    assert_eq!(sys!(138, 1, 65, 0x3000), -22);
+    assert_eq!(sys!(138, 1, -1, 0x3000), -22);
+    assert_eq!(sys!(138, 1, 0, 0x3000), 0);
+    assert_eq!(sys!(138, 1, 36, 0), -14);
+    for pid in [999_999, 0, -1] {
+        assert_eq!(sys!(138, pid, 36, 0x3000), -3, "pid {pid}");
+    }
+    assert_eq!(sys!(138, 999_999, 65, 0x3000), -3);
+    for code in [0, -6] {
+        write_siginfo(&mut mem, 0x3000, code, 1);
+        assert_eq!(sys!(138, 999_999, 36, 0x3000), -1, "si_code {code} to another process");
+    }
+    write_siginfo(&mut mem, 0x3000, -100, 1);
+    mem.write_u64(0x3030, 0x55).unwrap();
+    assert_eq!(sys!(138, 1, 36, 0x3000), -7, "unknown layout with a non-zero tail");
+    assert_eq!(proc.signal_pending, 0);
+
+    // blocked: pending, then every instance of a real-time signal in order, one of a standard signal (the first)
+    mem.write_u64(0x2100, 1 << 35 | 1 << 9).unwrap();
+    assert_eq!(sys!(135, 0, 0x2100, 0, 8), 0);
+    for k in 1..=3 {
+        write_siginfo(&mut mem, 0x3000, -1, 100 + k);
+        assert_eq!(sys!(138, 1, 36, 0x3000), 0);
+        write_siginfo(&mut mem, 0x3000, -1, 200 + k);
+        assert_eq!(sys!(138, 1, 10, 0x3000), 0);
+    }
+    assert_eq!(take_queued(&mut proc, &mut mem), None);
+    assert_eq!(sys!(136, 0x4000, 8), 0);
+    assert_eq!(mem.read_u64(0x4000).unwrap(), 1 << 35 | 1 << 9);
+    for (mask, value) in [(1 << 9, 101), (1 << 9, 102), (1 << 9, 103), (1 << 35, 201)] {
+        proc.signal_mask = mask;
+        let got = take_queued(&mut proc, &mut mem).unwrap();
+        assert_eq!(got.4, value);
+    }
+    proc.signal_mask = 0;
+    assert_eq!(take_queued(&mut proc, &mut mem), None);
+
+    // ignoring the signal discards what is queued
+    assert_eq!(sys!(135, 0, 0x2100, 0, 8), 0);
+    write_siginfo(&mut mem, 0x3000, -1, 7);
+    assert_eq!(sys!(138, 1, 36, 0x3000), 0);
+    mem.write_u64(0x2200, 1).unwrap(); // SIG_IGN
+    assert_eq!(sys!(134, 36, 0x2200, 0, 8), 0);
+    assert_eq!(sys!(135, 1, 0x2100, 0, 8), 0);
+    assert!(proc.signal_queue.is_empty());
+    assert_eq!(sys!(134, 36, 0x2000, 0, 8), 0);
+    assert_eq!(sys!(130, 1, 36), 0);
+    assert_eq!(take_queued(&mut proc, &mut mem).map(|g| g.1), Some(-6));
+    proc.signal_mask = 0;
+
+    // the queue is bounded: EAGAIN, as past RLIMIT_SIGPENDING
+    assert_eq!(sys!(135, 0, 0x2100, 0, 8), 0);
+    for _ in 0..1024 {
+        assert_eq!(sys!(138, 1, 36, 0x3000), 0);
+    }
+    assert_eq!(sys!(138, 1, 36, 0x3000), -11);
+    assert_eq!(sys!(138, 1, 10, 0x3000), 0);
+
+    // a positive si_code with data past the common 48 bytes is not modelled: a stop, not a guessed errno
+    write_siginfo(&mut mem, 0x3000, 1, 1);
+    mem.write_u64(0x3030, 0x55).unwrap();
+    assert!(matches!(
+        proc.dispatch(138, [1, 36, 0x3000, 0, 0, 0], &mut mem, &mut Capture::default()),
+        Outcome::Unimplemented(_)
+    ));
+
+    // more than one thread: the existing stop
+    proc.signal_mask = 0;
+    let mut cpu = crate::cpu::Cpu::new();
+    cpu.regs.sp = 0x10000;
+    assert!(matches!(
+        proc.deliver_raised(&mut cpu, &mut mem, false),
+        Some(Outcome::Unimplemented(_))
+    ));
 }

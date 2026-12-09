@@ -19,6 +19,12 @@ passed after the ELF path or after `--`), and compares:
 - Stop kind and `[run-elf]` diagnosis (`exited`, `budget`, `unhandled-svc`, `unimplemented`, `fault`, `loader`)
 - Silent Tier-4 fallback detection via `[run-elf] engine=<name>`
 
+The default budget is 2,000,000,000 instructions, the same as `run-elf`. When two engines both run
+out of budget, their stop diagnoses are not compared (the cutoff pc differs by engine). If exit code,
+`stdout` and `stderr` also match, the pair is reported as `inconclusive (budget reached)`, not as a
+disagreement: `diverge` exits `0`, skips `--root-cause` for that pair, and the JSON counts it in
+`inconclusive`. This is not evidence that the complete runs agree.
+
 `diverge` does **not** replay single instructions on the host CPU; it checks end-to-end
 deterministic run equivalence across engines. To find the first differing instruction, compare two
 `ounce.trace.v1` traces with `trace-diff` (below).

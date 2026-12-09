@@ -288,6 +288,8 @@ pub fn decode(raw: u32) -> Instruction {
                 is_64,
             };
         }
+        // Every bitmask that DecodeBitMasks rejects is a reserved encoding.
+        return Instruction::Undefined { raw };
     }
 
     // 7c. Bitfield: SBFM (00), BFM (01), UBFM (10)
@@ -439,8 +441,8 @@ pub fn decode(raw: u32) -> Instruction {
     }
 
     // 11. Branch to Register: BR, BLR, RET
-    // Pattern: 1101011 0000 11111 000000 Rn 00000
-    if (raw & 0xFE1FFC1F) == 0xD61F0000 {
+    // Pattern: 1101011 00 opc(2) 11111 000000 Rn 00000
+    if (raw & 0xFF9FFC1F) == 0xD61F0000 {
         let opc = (raw >> 21) & 0x3;
         let rn = ((raw >> 5) & 0x1F) as u8;
 
@@ -448,7 +450,7 @@ pub fn decode(raw: u32) -> Instruction {
             0 => BranchRegOp::Br,
             1 => BranchRegOp::Blr,
             2 => BranchRegOp::Ret,
-            _ => return Instruction::Unimplemented { raw },
+            _ => return Instruction::Undefined { raw },
         };
 
         return Instruction::BranchReg { rn, op };
@@ -517,6 +519,27 @@ pub fn decode(raw: u32) -> Instruction {
     // 12z. PRFM (literal): prefetch hint, no architectural effect (must not be decoded as a load of Rt)
     if (raw & 0xFF00_0000) == 0xD800_0000 {
         return Instruction::Nop;
+    }
+
+    // 12y. LDR / LDRSW (literal): opc 011 V 00 imm19 Rt
+    if (raw & 0x3B00_0000) == 0x1800_0000 {
+        let opc = raw >> 30;
+        let simd = raw & (1 << 26) != 0;
+        let (size_bytes, is_signed) = match (simd, opc) {
+            (false, 0) => (4, false),
+            (false, 1) => (8, false),
+            (false, 2) => (4, true),
+            (true, 0..=2) => (4 << opc, false),
+            // V = 1 with opc 11 is unallocated (V = 0 with opc 11 is PRFM, decoded above)
+            _ => return Instruction::Undefined { raw },
+        };
+        return Instruction::LoadLiteral {
+            rt: (raw & 0x1F) as u8,
+            offset: sign_extend(u64::from((raw >> 5) & 0x7FFFF), 19) << 2,
+            size_bytes,
+            is_signed,
+            simd,
+        };
     }
 
     // 13. Load / Store Single Register (Immediate unsigned offset, V == 0)
@@ -1183,9 +1206,59 @@ pub fn decode(raw: u32) -> Instruction {
         };
     }
 
-    decode_extra(raw)
-        .or_else(|| decode_intvec(raw))
-        .unwrap_or(Instruction::Unimplemented { raw })
+    decode_extra(raw).or_else(|| decode_intvec(raw)).unwrap_or_else(|| {
+        if is_unallocated(raw) {
+            Instruction::Undefined { raw }
+        } else {
+            Instruction::Unimplemented { raw }
+        }
+    })
+}
+
+/// Words no decoder above knows that sit in an unallocated part of the A64 map, so they are guest faults
+/// (`SIGILL`) rather than gaps in ounce-core. Only the groups below are listed; checked against LLVM
+/// with all extensions enabled and sampled on an Apple M3.
+fn is_unallocated(raw: u32) -> bool {
+    // Data-processing (3 source): sf op54 11011 op31 Rm o0 Ra Rn Rd. op31 = 011 with sf = 1 is FEAT_CPA.
+    if raw & 0x1F00_0000 == 0x1B00_0000 {
+        let sf = raw >> 31 != 0;
+        let op54 = (raw >> 29) & 3;
+        let (op31, o0) = ((raw >> 21) & 7, (raw >> 15) & 1);
+        let allocated = op31 == 0 || (sf && matches!((op31, o0), (1 | 3 | 5, _) | (2 | 6, 0)));
+        return op54 != 0 || !allocated;
+    }
+    // Branch (register), 1101011 opc(4): at EL0 only BR/BLR/RET (0000-0010) and BRAA/BLRAA (1000, 1001)
+    // execute. ERET and DRPS are UNDEFINED at EL0 and the other opc values are unallocated.
+    if raw & 0xFE00_0000 == 0xD600_0000 {
+        return !matches!((raw >> 21) & 0xF, 0b0000..=0b0010 | 0b1000 | 0b1001);
+    }
+    // SIMD&FP single-register load/store: size 111 1 0x opc.
+    if raw & 0x3E00_0000 == 0x3C00_0000 {
+        let unsigned_offset = raw & (1 << 24) != 0;
+        let bit21 = raw & (1 << 21) != 0;
+        let idx = (raw >> 10) & 3;
+        // Bit 21 set with bits 11:10 = 00 is the FEAT_LSFE atomic space, a real extension.
+        if !unsigned_offset && bit21 && idx == 0b00 {
+            return false;
+        }
+        // opc 1x is the 128-bit form, which exists only for size 00.
+        let bad_size = raw >> 30 != 0 && raw & (1 << 23) != 0;
+        // With bit 21 set, only the register offset form (bits 11:10 = 10) remains.
+        let bad_index = !unsigned_offset && bit21 && idx != 0b10;
+        return bad_size || bad_index;
+    }
+    // Advanced SIMD extract, 0 Q 101110 op2 0 Rm 0 imm4 0 Rn Rd: only EXT is allocated, with op2 = 00 and,
+    // when Q = 0, imm4 < 8. Checked on all words of the class against LLVM.
+    if raw & 0xBF20_8400 == 0x2E00_0000 {
+        let q = raw & (1 << 30) != 0;
+        return raw & 0x00C0_0000 != 0 || (!q && raw & (1 << 14) != 0);
+    }
+    // The Advanced SIMD structure load/store space needs bit 31 clear.
+    raw & 0xBE00_0000 == 0x8C00_0000
+        // Branch space, bits 30:25 = 111011 (FEAT_CMPBR uses only 111010).
+        || raw & 0x7E00_0000 == 0x7600_0000
+        // bits 29:24 = 001001 hold the FEAT_LSUI forms, all of which have bit 21 clear.
+        || raw & 0x3F20_0000 == 0x0920_0000
 }
 
 /// FEAT_PAuth: the HINT-space forms, the data-processing (1-source) forms, `PACGA`, the
@@ -3028,6 +3101,115 @@ mod tests {
         matches!(decode(raw), Instruction::Undefined { .. })
     }
 
+    /// Test 7 mutated binaries: the Apple M3 raises SIGILL on each of these words.
+    #[test]
+    fn unallocated_branch_register_words_are_undefined() {
+        for raw in [
+            0xD6DF_0140u32, // opc 0110: was run as BR x10
+            0xD67F_0140,    // opc 0011
+            0xD6FF_0140,    // opc 0111
+            0xD79F_01C0,    // opc 1100
+            0xD75F_094B,    // opc 1010 with the authenticated-branch op3
+            0xD69F_03E0,    // ERET, UNDEFINED at EL0
+            0xD6BF_03E0,    // DRPS, UNDEFINED at EL0
+            0xD69F_0BFF,    // ERETAA
+            0xD69F_0FFF,    // ERETAB
+            0xD680_0140,    // opc 0100 with other fields
+        ] {
+            assert!(is_undefined(raw), "{raw:#010x}");
+        }
+        for (raw, rn, op) in [
+            (0xD61F_0140u32, 10u8, BranchRegOp::Br),
+            (0xD63F_0140, 10, BranchRegOp::Blr),
+            (0xD65F_03C0, 30, BranchRegOp::Ret),
+        ] {
+            assert_eq!(decode(raw), Instruction::BranchReg { rn, op }, "{raw:#010x}");
+        }
+        // RETAA, RETAB, BRAAZ, BLRAAZ, BRAA, BRAB, BLRAA
+        for raw in [
+            0xD65F_0BFFu32,
+            0xD65F_0FFF,
+            0xD61F_095F,
+            0xD63F_095F,
+            0xD71F_094B,
+            0xD71F_0D4B,
+            0xD73F_094B,
+        ] {
+            assert!(matches!(decode(raw), Instruction::BranchRegAuth { .. }), "{raw:#010x}");
+        }
+    }
+
+    #[test]
+    fn reserved_logical_immediates_are_undefined() {
+        // eor w1, w16 with sf = 0 and N = 1; and w0 with N = 1; all-ones element (W and X).
+        for raw in [0x527A_0201u32, 0x1240_0000, 0x1200_FC00, 0x9240_FC00] {
+            assert!(is_undefined(raw), "{raw:#010x}");
+        }
+        for raw in [0x1200_0000u32, 0x5200_0000, 0x9240_0000, 0xD240_0000] {
+            assert!(matches!(decode(raw), Instruction::LogicalImm { .. }), "{raw:#010x}");
+        }
+    }
+
+    #[test]
+    fn unallocated_simd_load_store_words_are_undefined() {
+        for raw in [
+            0xFCBB_0FE8u32, // bit 21 set with bits 11:10 = 11
+            0xFC20_0400,    // bit 21 set with bits 11:10 = 01
+            0x3C20_0400,
+            0x7C20_0C00,
+            0xFC80_0000, // unscaled, size 11 opc 10
+            0x7C80_0000, // unscaled, size 01 opc 10
+            0xFCC0_0400, // post-index, size 11 opc 11
+            0xFCA0_6800, // register offset, size 11 opc 10
+            0x7D80_0000, // unsigned offset, size 01 opc 10
+            0xFDA0_0000, // unsigned offset, size 11 opc 10
+        ] {
+            assert!(is_undefined(raw), "{raw:#010x}");
+        }
+        // STUR/LDUR Q, B, H, S, D
+        for raw in [
+            0x3C80_0000u32,
+            0x3CC0_0000,
+            0x3C40_0000,
+            0x7C40_0000,
+            0xBC40_0000,
+            0xFC40_0000,
+        ] {
+            assert!(matches!(decode(raw), Instruction::SimdLoadStore { .. }), "{raw:#010x}");
+        }
+        // STR/LDR Q, B, H, S, D (register offset)
+        for raw in [
+            0x3CA0_6800u32,
+            0x3CE0_6800,
+            0x3C60_6800,
+            0x7C60_6800,
+            0xBC60_6800,
+            0xFC60_6800,
+        ] {
+            assert!(
+                matches!(decode(raw), Instruction::SimdLoadStoreReg { .. }),
+                "{raw:#010x}"
+            );
+        }
+        // LDR Q, B, H, S, D (unsigned offset) are neither undefined nor unimplemented.
+        for raw in [
+            0x3D80_0000u32,
+            0x3DC0_0000,
+            0x3D40_0000,
+            0x7D40_0000,
+            0xBD40_0000,
+            0xFD40_0000,
+        ] {
+            let inst = decode(raw);
+            assert!(
+                !matches!(inst, Instruction::Undefined { .. } | Instruction::Unimplemented { .. }),
+                "{raw:#010x}: {inst:?}"
+            );
+        }
+        // FEAT_MTE GMI is a real extension the M3 lacks, so it stays unimplemented.
+        assert!(matches!(decode(0x9AC2_1420), Instruction::Unimplemented { .. }));
+    }
+
     /// Unallocated integer load/store encodings found by `tools/decode-oracle` (seed 20261206) must be undefined.
     #[test]
     fn unallocated_single_register_load_store_is_undefined() {
@@ -4332,6 +4514,115 @@ mod undefined_integer_tests {
                 ),
                 "{raw:#010x} decoded as {:?}",
                 decode(raw)
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod unallocated_group_tests {
+    use super::*;
+
+    fn assert_undefined(raw: u32) {
+        assert!(
+            matches!(decode(raw), Instruction::Undefined { .. }),
+            "{raw:#010x} decoded as {:?}",
+            decode(raw)
+        );
+    }
+
+    /// Words an Apple M3 rejects with SIGILL that mutated binaries reached, one per group, plus neighbours.
+    #[test]
+    fn mutated_binary_findings_are_undefined() {
+        for raw in [
+            0xdb13_1908u32, // data-processing 3-source, op54 = 10
+            0xcc88_0169,    // Advanced SIMD structure load/store space with bit 31 set
+            0x778a_8261,    // branch space, bits 30:25 = 111011
+            0x0920_58a5,    // bits 29:24 = 001001 with bit 21 set
+            0x8c00_0000,
+            0x8d40_0000,
+            0xcdff_ffff,
+            0x7600_0000,
+            0xf6ff_ffff,
+            0x4960_7c82,
+            0xc9ff_ffff,
+        ] {
+            assert_undefined(raw);
+        }
+    }
+
+    /// Every sf/op54/op31/o0 combination of the 3-source group. `op31` = 011 with `sf` = 1 is FEAT_CPA
+    /// `MADDPT`/`MSUBPT`, which exists but is not implemented, so it must not become a guest fault.
+    #[test]
+    fn data_processing_3_source_allocation() {
+        for bits in 0u32..128 {
+            let (sf, op54, op31, o0) = (bits >> 6, (bits >> 4) & 3, (bits >> 1) & 7, bits & 1);
+            let raw = sf << 31 | op54 << 29 | 0x1b00_0000 | op31 << 21 | 2 << 16 | o0 << 15 | 31 << 10 | 1 << 5;
+            let got = decode(raw);
+            let long_or_high = matches!((op31, o0), (1 | 5, _) | (2 | 6, 0));
+            if op54 == 0 && (op31 == 0 || (sf == 1 && long_or_high)) {
+                assert!(
+                    !matches!(got, Instruction::Undefined { .. } | Instruction::Unimplemented { .. }),
+                    "{raw:#010x} decoded as {got:?}"
+                );
+            } else if op54 == 0 && sf == 1 && op31 == 3 {
+                assert!(
+                    matches!(got, Instruction::Unimplemented { .. }),
+                    "{raw:#010x} decoded as {got:?}"
+                );
+            } else {
+                assert_undefined(raw);
+            }
+        }
+    }
+
+    /// The Advanced SIMD extract class, `0 Q 101110 op2 0 Rm 0 imm4 0 Rn Rd`: only `EXT` is allocated
+    /// (`op2` = 00, and `imm4` < 8 when `Q` = 0). Every other word is unallocated.
+    #[test]
+    fn simd_extract_class_allocation() {
+        assert_undefined(0x6e8a_2863); // mutated-binary finding: op2 = 10
+        for bits in 0u32..4096 {
+            let (q, op2, rm, imm4) = (bits >> 11, (bits >> 9) & 3, (bits >> 4) & 31, bits & 15);
+            for (rn, rd) in [(0, 0), (3, 3), (31, 31)] {
+                let raw = 0x2e00_0000 | q << 30 | op2 << 22 | rm << 16 | imm4 << 11 | rn << 5 | rd;
+                if op2 == 0 && (q == 1 || imm4 < 8) {
+                    assert!(
+                        matches!(decode(raw), Instruction::SimdExt { .. }),
+                        "{raw:#010x} decoded as {:?}",
+                        decode(raw)
+                    );
+                } else {
+                    assert_undefined(raw);
+                }
+            }
+        }
+    }
+
+    /// Allocated words next to the groups above (assembled with clang) must not turn into SIGILL.
+    #[test]
+    fn allocated_neighbours_are_not_undefined() {
+        for raw in [
+            0x9b62_0c20u32, // maddpt x0, x1, x2, x3 (FEAT_CPA)
+            0x9b62_8c20,    // msubpt x0, x1, x2, x3 (FEAT_CPA)
+            0xc95f_7c20,    // ldtxr x0, [x1] (FEAT_LSUI)
+            0xc982_7c83,    // cast x2, x3, [x4] (FEAT_LSUI)
+            0x4980_7c82,    // caspt x0, x1, x2, x3, [x4] (FEAT_LSUI)
+            0x7401_0040,    // cbgt w0, w1, #8 (FEAT_CMPBR)
+            0xf500_8040,    // cbgt x0, #1, #8 (FEAT_CMPBR)
+            0x4c40_7020,    // ld1 {v0.16b}, [x1]
+            0x4820_7c82,    // casp x0, x1, x2, x3, [x4]
+            0xb708_0040,    // tbnz x0, #33, #8
+            0x6e0a_2863,    // ext v3.16b, v3.16b, v10.16b, #5
+            0x4e8a_2863,    // trn1 v3.4s, v3.4s, v10.4s (bit 29 clear: permute)
+            0x4e0a_0063,    // tbl v3.16b, {v3.16b}, v10.16b
+            0x6eaa_2c63,    // uqsub v3.4s, v3.4s, v10.4s (bit 21 set: three same)
+            0x6e8a_8463,    // sqrdmlah v3.4s, v3.4s, v10.4s (bit 15 set)
+            0x6e0c_2543,    // mov v3.s[1], v10.s[1] (bit 10 set: copy)
+        ] {
+            let got = decode(raw);
+            assert!(
+                !matches!(got, Instruction::Undefined { .. }),
+                "{raw:#010x} decoded as {got:?}"
             );
         }
     }

@@ -1,11 +1,10 @@
-# Workbench, lab and playground
+# Workbench and playground
 
-This page is the one place that documents the browser and local-page frontends. Two different things share the name "lab". Keep them apart: the local workbench served by `ounce-core ui` is real; `site/lab.html` is a scripted design preview.
+This page is the one place that documents the browser and local-page frontends.
 
 | Frontend | What it does | Where |
 | :--- | :--- | :--- |
 | Browser workbench | Checks a Linux ARM64 program on Tier-3 and Tier-4 (`ounce-core ui`) | [`src/lab.rs`](../src/lab.rs), [`assets/lab/`](../assets/lab/index.html), [the workbench section](#the-local-workbench-ounce-core-ui) |
-| Interactive lab | Design preview plus local file inspection | [`site/lab.html`](../site/lab.html) |
 | WebAssembly playground | Real AArch64 instruction stepping, compiled from the safe-Rust core | [`crates/ounce-learn`](../crates/ounce-learn), [the playground section](#real-arm64-browser-playground) |
 | CLI | The runtime and verification commands | [`src/main.rs`](../src/main.rs) |
 
@@ -26,7 +25,11 @@ Compared per run: how it stopped (`exited`, `budget`, `unimplemented`, `fault`, 
 console output (SHA-256, first differing line). If the file name matches a harness in `docs/verify/differential.json`
 and you ask for it, the output is also checked against that harness's recorded host reference. Verdicts: `agrees`
 (Tier-3 and Tier-4 agree), `diverges` (with the first differing line), `fails`, `unfinished` (nothing to compare:
-still running at the limit); the host-reference check reports `matches` or `differs` on its own.
+still running at the limit), `unchecked`; the host-reference check reports `matches` or `differs` on its own.
+
+`unchecked` shows as a grey **Could not check**, never as a pass, even if the engines agree: the program printed
+nothing, its output contains `points=0`, a requested reference comparison did not happen, or only one engine ran with
+no reference. A program that reports an empty result in some other wording is not detected.
 
 Limits, stated on the page too: one run of one program is evidence about that run, not a proof; programs that
 read input, timers or randomness can differ between runs; the first difference is an output line, not an
@@ -53,7 +56,7 @@ Ounce-Core's only GUI; the native Mac app that used to embed it was removed on 2
    * *Compare with the recorded reference*. For the known test programs
      (matched by file name, like `scripts/verify_differential.py`), compares the program's result file with
      `<verify dir>/<harness>/expected-host.txt`. For a Linux program the name may end in `.elf` or have no extension, and what it printed is compared with the same file (the recorded output is that of a native build of the same source, not of this computer). A program that is not a known harness, or a harness with no recorded file (the ELF-only ones), says so instead of comparing. Disabled with a reason when the data is not installed.
-3. **Result.** One large verdict, in plain words: **Results match**, **Results differ** or **Could not run this program**, then a
+3. **Result.** One large verdict, in plain words: **Results match**, **Results differ**, **Could not run this program** or **Could not check**, then a
    headline, one paragraph, and "What to do next" with buttons. *Evidence* (per-engine outcomes, first
    difference, recorded-reference comparison) and *Details* (hash, step limit, logs) are
    collapsed below.
@@ -89,7 +92,7 @@ takes focus when a result arrives), and respects reduced motion. The page uses n
 | --- | --- |
 | `POST /api/checks?name=NAME&native=0\|1` | Unchanged. New optional query: `engines=tier3,tier4` (any non-empty subset), `budget=N` (positive integer, overrides the server's `--budget`), `reference=1` (run the recorded-reference comparison). Bad values return `400` with a plain message. |
 | `GET /api/checks`, `GET /api/checks/ID` | Unchanged. A check now also carries `budget` and, when requested, `host_reference` (`status` is `matches`, `differs`, `unknown-program`, `no-output`, `not-run` or `unavailable`). |
-| `POST /api/checks` with a Linux program | A static AArch64 Linux ELF is accepted and run with `run-elf --cpu=tier3\|tier4 --max-insns=BUDGET`. `native=1` is ignored for it and the result carries `native_note` saying why. The result has `format` (`nro` or `elf`). Other files get `400` with a plain message (an x86-64 ELF is named as such). For an ELF the compared evidence is its stdout, Tier-3 against Tier-4. A run that ends without a `run-elf: DIAGNOSIS:` line counts as finished whatever its exit code; a diagnosis maps to the same stop kinds as for `.nro` (missing syscall = `unhandled-svc`, undecodable instruction = `unimplemented`, budget = unfinished). The verdict kinds and the *Results match / differ / could not run* labels are unchanged. |
+| `POST /api/checks` with a Linux program | A static AArch64 Linux ELF is accepted and run with `run-elf --cpu=tier3\|tier4 --max-insns=BUDGET`. `native=1` is ignored for it and the result carries `native_note` saying why. The result has `format` (`nro` or `elf`). Other files get `400` with a plain message (an x86-64 ELF is named as such). For an ELF the compared evidence is its stdout, Tier-3 against Tier-4. A run that ends without a `run-elf: DIAGNOSIS:` line counts as finished whatever its exit code; a diagnosis maps to the same stop kinds as for `.nro` (missing syscall = `unhandled-svc`, undecodable instruction = `unimplemented`, budget = unfinished). The `unchecked` kind (*Could not check*) applies to these checks too. |
 | `GET /api/checks/ID/program` | New. The program the check was started with (`application/octet-stream`); `404` for an unknown id. |
 | `GET /api/config` | New. `{native, default_budget, timeout_seconds, engines, reference_data}` (`native` is always `false`). Needs the session key like every `/api/` call. |
 
@@ -121,61 +124,17 @@ can be looked at in the real window. Fixture names should say so (`TEST-FIXTURE-
 ### Not verified here
 
 On 2026-11-29 the page was driven in headless Chromium against a release build: `tests/linux-elf/bin/hello.elf`
-(*Results match*, both engines agreed) and `badsyscall.elf` (*Could not run this program*, with the Evidence and
+(*Results match*, both engines agreed) and `badsyscall.elf` (*Could not run this program* on that date, before unknown syscalls returned `-ENOSYS`; with the Evidence and
 Details panels open and the report's repro line `ounce-core run-elf badsyscall.elf --cpu=tier3 --max-insns=…`), with
 no page errors. The recorded-reference comparison is covered by unit tests, not an end-to-end run with a real harness.
-
-## `site/lab.html`: scripted design preview
-
-A browser workbench that shows how Ounce-Core could present ARM64 verification to people who do not
-read assembly or use a command line. **It is a design preview.** The page's own banner says
-"Scripted workbench design preview": most of what it shows is scripted values, not the real engines.
-For real in-browser ARM64 execution use the [WebAssembly playground](#real-arm64-browser-playground).
-
-Run it locally with `./scripts/open_lab.sh` or `cargo run --release -- ui` (also `-- lab`), or
-`python3 -m http.server 8080 --directory site` and open `http://localhost:8080/lab.html`. The published
-copy is at <https://hffgzktbcc-blip.github.io/ounce-core/lab.html>.
-
-![Interactive lab screenshot](lab-screenshot.png)
-
-The screenshot is a headless Chromium render of the page as committed. It shows the layout, not
-verified results.
-
-### What is real in site/lab.html
-
-- **File intake, in your browser only.** Dropping a file computes its SHA-256 with the browser's Web
-  Crypto (`crypto.subtle.digest`) and reads the header in JavaScript: ELF machine (`0xB7` is
-  AArch64, other values are reported as other architectures). Nothing is uploaded. The page's messages about support (for
-  example "Supported by run-elf") come from the header check alone. They do not mean the file runs.
-- **Layout and wording.** The Simple / Advanced Lab switch, the maturity labels
-  (`research-only`, `bounded-verified`, `independently reproduced`, `publicly supported`) and the
-  inputs notice are fixed text on the page.
-
-### What is scripted in site/lab.html (not executed)
-
-- **The verification matrix and pass/fail cards.** They do not run the interpreter, Tier-3 or native
-  engine, and they do not compare against hardware. For real comparisons use
-  [REPRODUCE.md](REPRODUCE.md) and `python3 scripts/verify_linux_elf.py`; the results that are retained
-  are listed in [LIMITS.md](LIMITS.md).
-- **The divergence explorer.** It replays hand-written descriptions of historical bugs (such as the
-  `PRFM` register overwrite and the `FMLA` sign error). It does not locate a divergence in
-  anything you load. Arbitrary-program first divergence is not established.
-- **The step-through and register views.** They step a fixed, hand-written sample program
-  (it starts with `mov x0, #100`); register and flag values are scripted. The real instruction
-  stepper is in the playground.
-
-Nothing on this page is evidence for a compatibility, performance or correctness claim.
-
-The page loads its Tailwind script from `gstatic.com` at view time, so it needs network access to
-render as designed.
 
 ## Real ARM64 browser playground
 
 The playground compiles the same safe Rust CPU and memory source used by the
 native runtime to WebAssembly. A fresh browser loads the interpreter and steps
 actual instructions; JavaScript displays returned register snapshots. It does
-not substitute scripted register values. The older `site/lab.html` workbench is
-labeled as a design preview and links to this execution path.
+not substitute scripted register values. (The older scripted `site/lab.html`
+design preview has been removed.)
 
 [Open the live playground](https://hffgzktbcc-blip.github.io/ounce-core/playground/).
 

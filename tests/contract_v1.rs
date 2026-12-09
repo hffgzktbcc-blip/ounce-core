@@ -235,7 +235,13 @@ fn cases() -> &'static [Case] {
             "run-elf unknown syscall",
             70,
             ("unhandled_svc", 14),
-            run_program("e70", "run-elf", &bin("badsyscall"), &elf_args, &[]),
+            run_program(
+                "e70",
+                "run-elf",
+                &bin("badsyscall"),
+                &["--deterministic", "--strict-syscalls"],
+                &[],
+            ),
         );
         add(
             "run-elf unmapped load",
@@ -373,8 +379,17 @@ fn check_documents(what: &str, docs: &[(String, &Value)], spec: &Value, baseline
 
 #[test]
 fn run_v1_keys_and_json_types_are_pinned() {
-    let base = baseline("run-v1-keys.json");
-    let docs: Vec<(String, &Value)> = cases()
+    let mut base = baseline("run-v1-keys.json");
+    // Only a run on Tier-4 gives the instruction-mix keys a number; without Tier-4 they can only be null.
+    let tier4 = run_bytes("mix", "run-elf", &elf(&ELF_EXIT_0), &["--cpu=tier4"], &[])
+        .report
+        .expect("tier4 report");
+    if tier4["tier"] != "tier4" {
+        for key in ["insns_native", "insns_fallback"] {
+            base["keys"][key] = serde_json::json!(["null"]);
+        }
+    }
+    let mut docs: Vec<(String, &Value)> = cases()
         .iter()
         .map(|c| {
             (
@@ -386,6 +401,7 @@ fn run_v1_keys_and_json_types_are_pinned() {
             )
         })
         .collect();
+    docs.push(("run-elf --cpu=tier4".to_string(), &tier4));
     check_documents("ounce.run.v1 report", &docs, &base["keys"], "run-v1-keys.json");
     for (label, doc) in &docs {
         assert_eq!(doc["schema"], base["schema"], "[{label}]");
@@ -483,6 +499,27 @@ fn run_elf_process_exit_statuses() {
     for c in cases() {
         assert_eq!(c.outcome.status, c.status, "{}: stderr: {}", c.name, c.outcome.stderr);
     }
+}
+
+#[test]
+fn run_elf_unknown_syscall_returns_enosys_unless_strict() {
+    let program = fixture("tests/linux-elf/bin/badsyscall.elf");
+    let o = run_program("enosys", "run-elf", &program, &["--deterministic"], &[]);
+    assert_eq!(o.status, 0, "{}", o.stderr);
+    let report = o.report.expect("report");
+    assert_eq!(report["stop_kind"], "clean_exit");
+    assert_eq!(report["svc_id"], Value::Null);
+    let notes: Vec<&str> = o.stderr.lines().filter(|l| l.contains("syscall 280")).collect();
+    assert_eq!(
+        notes,
+        ["[run-elf] unimplemented Linux syscall 280 (bpf): returning -ENOSYS"]
+    );
+
+    let o = run_program("strict", "run-elf", &program, &["--strict-syscalls"], &[]);
+    assert_eq!(o.status, 70, "{}", o.stderr);
+    let report = o.report.expect("report");
+    assert_eq!(report["stop_kind"], "unhandled_svc");
+    assert_eq!(report["svc_id"], 280);
 }
 
 #[test]

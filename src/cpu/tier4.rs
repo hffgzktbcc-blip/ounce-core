@@ -1470,7 +1470,7 @@ fn lower_block_with(pc: u64, mmu: &Memory, indirect_links: bool, exact_fp: bool)
         if count as usize == MAX_BLOCK_INSNS {
             break Terminator::Exit(l.exit(EXIT_FALLTHROUGH, cur, count));
         }
-        let Ok(raw) = mmu.read_u32(cur) else {
+        let Ok(raw) = mmu.fetch_u32(cur) else {
             if count == 0 {
                 return None;
             }
@@ -2203,7 +2203,7 @@ mod tests {
             (0xd61f_0000, 0),  // br x0
             (0xd63f_0000, 0),  // blr x0
             (0xd65f_0000, 0),  // ret x0
-            (0xd79f_01c0, 14), // br x14 (seed 20261111)
+            (0xd61f_01c0, 14), // br x14
         ] {
             let (mut cpu, mmu) = setup(&[word, 0xd400_0001]);
             cpu.regs.x[rn] = u64::MAX;
@@ -2220,6 +2220,34 @@ mod tests {
             assert_eq!(result, reference, "tier4 {word:08x}");
             assert!(engine.native_insns > 0);
         }
+    }
+
+    /// Seed 20261111 word: opc 1100 is unallocated (SIGILL on the Apple M3), so it faults at its own address.
+    #[test]
+    fn unallocated_branch_register_word_faults_on_itself_all_tiers() {
+        let (mut cpu, mmu) = setup(&[0xd79f_01c0, 0xd400_0001]);
+        cpu.regs.x[14] = u64::MAX;
+        let (c, m) = clone(&cpu, &mmu);
+        let reference = run_interp(c, m, 16);
+        assert_eq!(reference.exit, BlockExit::Fault { pc: CODE });
+        let (c, m) = clone(&cpu, &mmu);
+        assert_eq!(run_tier3(c, m, 16), reference, "tier3");
+        assert_eq!(run_tier4(cpu, mmu, 16).0, reference, "tier4");
+    }
+
+    /// `LDR (literal)` runs in the interpreter fallback; the tiers must agree on the registers it writes.
+    #[test]
+    fn load_literal_all_tiers() {
+        let e = check_all_tiers(
+            &[
+                0x14000005, 0xccddeeff, 0x8899aabb, 0x89abcdef, 0x01234567, 0x92800009, 0x9280000a, 0x18ffff49,
+                0x98ffff2a, 0xd503201f, 0x9280000b, 0x5800020b, 0x980001cc, 0xd503201f, 0x4f07e7e1, 0x4f07e7e2,
+                0x1cfffe21, 0x5c000102, 0xd503201f, 0xd503201f, 0x9cfffda3, 0xd503201f, 0xd4000001, 0xd503201f,
+                0xd503201f, 0x87654321, 0x7fedcba9, 0x76543210, 0xfedcba98,
+            ],
+            |_| {},
+        );
+        assert!(e.fallback_insns >= 7);
     }
 
     /// Exact Arm FPCR=0 scalar results, including the x86 default-NaN sign regression (#362).

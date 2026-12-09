@@ -515,3 +515,128 @@ fn scalar_frint32z_and_frint64x() {
     let c = run1_fpcr(0x1e69_c0a4, 0, &[(5, 0x43e0_0000_0000_0000)]);
     assert_eq!((c.regs.v[4], c.regs.fpsr & 0x9f), (0xc3e0_0000_0000_0000, 0x01));
 }
+
+/// Unallocated load/store encodings the memory fuzzer found the decoder accepting: the host raised SIGILL on every
+/// one of these classes (`docs/verify/insn-fuzzer/README.md`, "Memory and SVE predicate families"). Neighbouring valid
+/// encodings must keep decoding.
+#[test]
+fn unallocated_load_store_encodings_are_rejected() {
+    use super::Instruction;
+    use super::decoder::decode;
+    let undefined = |w: u32| matches!(decode(w), Instruction::Undefined { .. });
+    for (w, why) in [
+        (0x38e9_a8e6, "LDRSB register offset, option 101"),
+        (0xf826_8838, "STR X register offset, option 100"),
+        (0xb876_99d6, "LDR W register offset, option 100"),
+        (0x3860_0800, "LDRB register offset, option 000"),
+        (0xb8f6_eb19, "size 10 opc 11 register offset"),
+        (0xf9c0_0000, "size 11 opc 11 unsigned offset"),
+        (0xb9c0_0000, "size 10 opc 11 unsigned offset"),
+        (0xb8c0_0000, "size 10 opc 11 unscaled"),
+        (0xf8c0_0400, "size 11 opc 11 post-index"),
+        (0xf880_0c00, "PRFM pre-index (only PRFUM and PRFM register exist)"),
+        (0xf880_0400, "PRFM post-index"),
+        (
+            0xf8a0_9800,
+            "PRFM register offset, option 100 (nightly-fuzz mem: host SIGILL)",
+        ),
+        (0xf8a0_2800, "PRFM register offset, option 001"),
+        (0xf8a0_0800, "PRFM register offset, option 000"),
+    ] {
+        assert!(undefined(w), "{w:#010x} ({why}) must be UNDEFINED");
+    }
+    // LDNP with opc 01 (there is no non-temporal LDPSW): LDNP W/X forms below stay valid.
+    assert!(undefined(0x6840_0000), "LDNP opc 01");
+    for (w, what) in [
+        (0xa840_0000, "LDNP X0, X0, [X0]"),
+        (0x2840_0000, "LDNP W0, W0, [X0]"),
+        (0x6940_0400, "LDPSW signed offset"),
+        (0xb980_0000, "LDRSW unsigned offset"),
+        (0xf880_0000, "PRFUM"),
+        (0xf8a0_6800, "PRFM register offset"),
+        (0xf940_0000, "LDR X0, [X0]"),
+        (0xf860_6800, "LDR X0, [X0, X0]"),
+        (0xf860_c800, "LDR X0, [X0, W0, SXTW]"),
+    ] {
+        assert!(!undefined(w), "{w:#010x} ({what}) must still decode");
+    }
+}
+
+/// The example words printed by the two failing nightly-fuzz runs of seed 20261205, family=mem (issue #867): the host
+/// raised SIGILL and the decoder of those runs accepted them. All are register-offset words: option<1> == 0, or size 1x with opc 11 (five of them).
+#[test]
+fn issue_867_nightly_words_are_undefined() {
+    use super::Instruction;
+    use super::decoder::decode;
+    for w in [
+        0x3838_ba74,
+        0x383d_a871,
+        0x3863_a90e,
+        0x3870_298a,
+        0x3874_083f,
+        0x387e_b808,
+        0x38a0_385c,
+        0x38aa_09dd,
+        0x38e9_9ad9,
+        0x38e9_a8e6,
+        0x38f7_1b47,
+        0x7821_38d4,
+        0x7824_b95c,
+        0x782a_a8fd,
+        0x7838_8987,
+        0x786e_2b86,
+        0x7873_9824,
+        0x787a_885a,
+        0x787d_390e,
+        0x78a0_a90c,
+        0x78a3_0b9f,
+        0x78b4_983c,
+        0x78bd_895b,
+        0x78e1_9b7d,
+        0x78e2_0a15,
+        0x78f3_38e0,
+        0x78fc_b889,
+        0x78fe_183d,
+        0xb826_bb47,
+        0xb838_a8c3,
+        0xb839_1a04,
+        0xb83f_9b51,
+        0xb863_39bc,
+        0xb866_29ea,
+        0xb86d_bb93,
+        0xb876_99d6,
+        0xb87f_a859,
+        0xb8a0_98f9,
+        0xb8ab_0936,
+        0xb8b9_1bbd,
+        0xb8ea_0bdc,
+        0xb8ed_5891,
+        0xb8f3_49fe,
+        0xb8f6_683e,
+        0xb8f6_eb19,
+        0xb8f8_ab66,
+        0xf826_8838,
+        0xf82a_ab4c,
+        0xf82e_ba2f,
+        0xf83c_0b0d,
+        0xf864_0aca,
+        0xf870_aa37,
+        0xf874_3841,
+        0xf8a3_3b69,
+        0xf8a4_1a36,
+        0xf8a8_98b7,
+        0xf8ac_2baf,
+        0xf8ae_89b7,
+        0xf8b0_ab9e,
+        0xf8b8_b913,
+        0xf8bd_094a,
+        0xf8f3_3ade,
+        0xf8f6_4a3e,
+        0xf8fb_1abb,
+    ] {
+        assert!(
+            matches!(decode(w), Instruction::Undefined { .. }),
+            "{w:#010x} must be UNDEFINED"
+        );
+    }
+}

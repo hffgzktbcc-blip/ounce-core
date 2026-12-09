@@ -1,5 +1,5 @@
 //! Guest threads for the Linux runner. One host thread runs every guest thread in turn: a thread runs until it
-//! blocks in `futex`, yields, exits, or uses up a fixed slice of instructions, then the next runnable thread in
+//! blocks in `futex` or on an empty pipe or socket, yields, exits, or uses up a fixed slice of instructions, then the next runnable thread in
 //! creation order runs. The schedule depends only on retired instructions, so it is the same on every run (and
 //! the engines agree on the output of any program without data races).
 //!
@@ -75,8 +75,16 @@ struct Thread {
     regs: Option<Box<CpuRegisters>>,
     clear_child_tid: u64,
     wait: Option<Wait>,
+    /// Blocked reading an empty pipe or socket; it retries once another syscall may have changed one.
+    io_blocked: bool,
     /// `prctl(PR_SET_NAME)`: at most 15 bytes, NUL-padded as the kernel keeps `comm`
     name: [u8; 16],
+}
+
+impl Thread {
+    fn runnable(&self) -> bool {
+        self.wait.is_none() && !self.io_blocked
+    }
 }
 
 /// What a thread syscall did.
@@ -116,6 +124,7 @@ impl Threads {
                 regs: None,
                 clear_child_tid: 0,
                 wait: None,
+                io_blocked: false,
                 name: [0; 16],
             }],
             current: 0,
@@ -132,6 +141,11 @@ impl Threads {
 
     pub fn current_tid(&self) -> u32 {
         self.list[self.current].tid
+    }
+
+    /// Whether only one guest thread exists.
+    pub fn is_single(&self) -> bool {
+        self.list.len() == 1
     }
 
     /// Whether `tid` names a live thread of this process (for `tkill`/`tgkill`).
@@ -154,7 +168,7 @@ impl Threads {
                 self.switch_from_current(cpu)
             }
             // while another thread can run, a sleep lets it: the sleeper continues after a turn
-            SYS_NANOSLEEP | SYS_CLOCK_NANOSLEEP if self.list.iter().filter(|t| t.wait.is_none()).count() > 1 => {
+            SYS_NANOSLEEP | SYS_CLOCK_NANOSLEEP if self.runnable_count() > 1 => {
                 cpu.regs.write_x(0, 0);
                 self.switch_from_current(cpu)
             }
@@ -166,8 +180,26 @@ impl Threads {
 
     /// Preemption at the end of a slice: the next runnable thread, if there is another, takes over.
     pub fn preempt(&mut self, cpu: &mut Cpu) {
-        if self.list.iter().filter(|t| t.wait.is_none()).count() > 1 {
+        if self.runnable_count() > 1 {
             let _ = self.switch_from_current(cpu);
+        }
+    }
+
+    fn runnable_count(&self) -> usize {
+        self.list.iter().filter(|t| t.runnable()).count()
+    }
+
+    /// The running thread found nothing to read on a blocking descriptor. The caller has already pointed `pc`
+    /// back at the `svc`.
+    pub fn block_on_io(&mut self, cpu: &mut Cpu) -> Step {
+        self.list[self.current].io_blocked = true;
+        self.switch_from_current(cpu)
+    }
+
+    /// A syscall ran that may have changed a pipe or socket: every blocked reader gets to try again.
+    pub fn io_changed(&mut self) {
+        for t in self.list.iter_mut() {
+            t.io_blocked = false;
         }
     }
 
@@ -210,6 +242,7 @@ impl Threads {
             regs: Some(regs),
             clear_child_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
             wait: None,
+            io_blocked: false,
             name,
         });
         Step::Return(i64::from(tid))
@@ -345,7 +378,7 @@ impl Threads {
     /// expire (there is nothing else to wait for); with no timed wait left the process is deadlocked.
     fn resume(&mut self, start: usize, cpu: &mut Cpu) -> Step {
         let n = self.list.len();
-        let pick = (0..n).map(|k| (start + k) % n).find(|&i| self.list[i].wait.is_none());
+        let pick = (0..n).map(|k| (start + k) % n).find(|&i| self.list[i].runnable());
         let pick = match pick {
             Some(i) => i,
             None => {
@@ -365,10 +398,13 @@ impl Threads {
                         let waits: Vec<String> = self
                             .list
                             .iter()
-                            .map(|t| format!("tid {} on {:#x}", t.tid, t.wait.as_ref().map_or(0, |w| w.addr)))
+                            .map(|t| match &t.wait {
+                                Some(w) => format!("tid {} in futex on {:#x}", t.tid, w.addr),
+                                None => format!("tid {} in read on an empty pipe or socket", t.tid),
+                            })
                             .collect();
                         return Step::Deadlock(format!(
-                            "deadlock: every guest thread waits in futex and none can wake it ({})",
+                            "deadlock: every guest thread is blocked and none can wake another ({})",
                             waits.join(", ")
                         ));
                     }

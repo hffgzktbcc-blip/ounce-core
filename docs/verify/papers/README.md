@@ -10,6 +10,8 @@ It does **not** show that the paper's wider claims are right: a wrong method rep
 This is one way ounce-core is used beyond homebrew. The programs are plain static Linux ARM64 ELF files, run with
 `ounce-core run-elf`. Nothing here needs a console, firmware or keys.
 
+**Note on AI paper entries (`alphago-mcts-2016`, `graphcast-2023`, `muzero-2020`):** these three checks only compare our own hand-written freestanding C implementations (`alphago_mcts.c`, `graphcast.c`, `muzero.c`) bit-for-bit against native compilation of those same C files (a machine check). They do **not** reproduce the published papers, datasets, or trained neural networks, and their `check.sh` scripts report `MATCHES OWN C (not paper reproduction)` instead of `REPRODUCED`.
+
 ## What is here
 
 108 checks, one folder each. Run them all with `docs/verify/papers/run_all.sh <new out dir> target/release/ounce-core` (it took about 25 minutes on a loaded machine; the slowest single check is about 45 s).

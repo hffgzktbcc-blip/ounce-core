@@ -4,6 +4,7 @@
 /// Every command word `main` dispatches on, used to suggest a correction for a typo.
 pub const COMMANDS: &[&str] = &[
     "run-elf",
+    "cargo-test",
     "ui",
     "lab",
     "diverge",

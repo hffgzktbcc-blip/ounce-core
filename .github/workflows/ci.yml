@@ -60,6 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          fetch-depth: 0 # check_status.py reads merged pull requests from history
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -70,6 +71,8 @@ jobs:
           python3 scripts/check_action_pins.py
           python3 scripts/agent_workflow.py next
           python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Fail when STATUS.md lists built work as waiting
+        run: python3 scripts/check_status.py
       - name: Check cargo-binstall assets exist in the latest release
         env:
           GITHUB_TOKEN: ${{ github.token }}

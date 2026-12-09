@@ -397,7 +397,7 @@ impl Recorder {
             return None;
         }
         let pc = cpu.regs.pc;
-        let opcode = mmu.read_u32(pc).ok()?;
+        let opcode = mmu.peek_u32(pc)?;
         let pre = State::capture(cpu);
         if !self.state_written {
             self.state_written = true;

@@ -2,14 +2,15 @@
 //! program. It runs `ounce-core run-elf --deterministic` on `interpreter`, `tier3` and `tier4` and compares exit codes,
 //! stdout/stderr and stop diagnoses, plus a native run when the host is Linux AArch64.
 
+use crate::linux::runner::DEFAULT_INSTRUCTION_BUDGET;
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const DEFAULT_BUDGET: u64 = 3_000_000;
 const ROOT_CAUSE_CHUNK: u64 = 16_384;
-const USAGE: &str = "usage: ounce-core diverge <program.elf> [--budget N] [--engine interpreter,tier3,tier4] [--root-cause] [--json out.json] [-- program_args...]";
+const INCONCLUSIVE: &str = "inconclusive (budget reached)";
+const USAGE: &str = "usage: ounce-core diverge <program.elf> [--budget N] [--engine interpreter,tier3,tier4] [--root DIR] [--stdin PATH] [--root-cause] [--json out.json] [-- program_args...]";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
@@ -17,6 +18,8 @@ struct Options {
     budget: u64,
     json: Option<PathBuf>,
     engines: Vec<Engine>,
+    root: Option<PathBuf>,
+    stdin: Option<PathBuf>,
     root_cause: bool,
     program_args: Vec<String>,
 }
@@ -87,9 +90,11 @@ fn parse_engines(list: &str) -> Result<Vec<Engine>, String> {
 /// (after the path a bare `-h` is a program argument).
 fn parse(args: &[String]) -> Result<Option<Options>, String> {
     let mut program = None;
-    let mut budget = DEFAULT_BUDGET;
+    let mut budget = DEFAULT_INSTRUCTION_BUDGET;
     let mut json = None;
     let mut engines = vec![Engine::Interpreter, Engine::Tier3, Engine::Tier4];
+    let mut root = None;
+    let mut stdin = None;
     let mut root_cause = false;
     let mut program_args = Vec::new();
     let mut it = args.iter();
@@ -109,6 +114,34 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
             "--help" => return Ok(None),
             "-h" if program.is_none() => return Ok(None),
             "--engine" => engines = parse_engines(it.next().ok_or("--engine needs a value")?)?,
+            "--root" => {
+                let v = it.next().ok_or("--root needs a directory")?;
+                if v.is_empty() {
+                    return Err("--root needs a directory".into());
+                }
+                root = Some(PathBuf::from(v));
+            }
+            other if other.starts_with("--root=") => {
+                let v = &other["--root=".len()..];
+                if v.is_empty() {
+                    return Err("--root needs a directory".into());
+                }
+                root = Some(PathBuf::from(v));
+            }
+            "--stdin" => {
+                let v = it.next().ok_or("--stdin needs a path")?;
+                if v.is_empty() {
+                    return Err("--stdin needs a path".into());
+                }
+                stdin = Some(PathBuf::from(v));
+            }
+            other if other.starts_with("--stdin=") => {
+                let v = &other["--stdin=".len()..];
+                if v.is_empty() {
+                    return Err("--stdin needs a path".into());
+                }
+                stdin = Some(PathBuf::from(v));
+            }
             "--root-cause" => root_cause = true,
             "--json" => json = Some(PathBuf::from(it.next().ok_or("--json needs a path")?)),
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
@@ -121,6 +154,8 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
         budget,
         json,
         engines,
+        root,
+        stdin,
         root_cause,
         program_args,
     }))
@@ -190,6 +225,12 @@ fn build_elf_command_args(options: &Options, engine: Engine) -> Vec<String> {
         "--deterministic".to_string(),
         format!("--max-insns={}", options.budget),
     ];
+    if let Some(root) = &options.root {
+        args.push(format!("--root={}", root.display()));
+    }
+    if let Some(stdin) = &options.stdin {
+        args.push(format!("--stdin={}", stdin.display()));
+    }
     if !options.program_args.is_empty() {
         args.push("--".to_string());
         args.extend(options.program_args.iter().cloned());
@@ -307,6 +348,8 @@ struct ElfReport {
     reference_label: String,
     mismatches: Vec<ElfMismatch>,
     per_engine_mismatches: Vec<(Engine, Vec<Value>)>,
+    /// Engines whose comparison with the first engine ended with both out of budget and no difference.
+    inconclusive: Vec<Engine>,
 }
 
 fn byte_diff_preview(expected: &[u8], observed: &[u8]) -> (usize, Value) {
@@ -341,7 +384,15 @@ struct ObservedRun<'a> {
     stderr: &'a [u8],
 }
 
-fn compare_pair(obs: &ObservedRun<'_>, exp: &ObservedRun<'_>) -> Vec<ElfMismatch> {
+struct PairComparison {
+    mismatches: Vec<ElfMismatch>,
+    /// Both sides ran out of budget and nothing observed before that differs.
+    inconclusive: bool,
+}
+
+fn compare_pair(obs: &ObservedRun<'_>, exp: &ObservedRun<'_>) -> PairComparison {
+    // Engines cut off at different pcs (Tier-4 checks the budget per block), so the diagnoses are not comparable.
+    let both_out_of_budget = exp.stop_kind == Some("budget") && obs.stop_kind == Some("budget");
     let mut diffs = Vec::new();
     if let (Some(es), Some(os)) = (exp.stop_kind, obs.stop_kind)
         && es != os
@@ -401,6 +452,7 @@ fn compare_pair(obs: &ObservedRun<'_>, exp: &ObservedRun<'_>) -> Vec<ElfMismatch
         });
     }
     if let (Some(ed), Some(od)) = (exp.diagnosis, obs.diagnosis)
+        && !both_out_of_budget
         && ed != od
     {
         diffs.push(ElfMismatch {
@@ -411,7 +463,10 @@ fn compare_pair(obs: &ObservedRun<'_>, exp: &ObservedRun<'_>) -> Vec<ElfMismatch
             json: serde_json::json!({"engine": obs.label, "reference": exp.label, "kind": "diagnosis", "expected": ed, "observed": od}),
         });
     }
-    diffs
+    PairComparison {
+        inconclusive: both_out_of_budget && diffs.is_empty(),
+        mismatches: diffs,
+    }
 }
 
 fn as_observed(r: &ElfRun) -> ObservedRun<'_> {
@@ -429,12 +484,17 @@ fn compare_elf_runs(runs: &[ElfRun], native: Option<&NativeRun>) -> ElfReport {
     let mut mismatches = Vec::new();
     let mut per_engine: Vec<(Engine, Vec<Value>)> = runs.iter().map(|r| (r.engine, Vec::new())).collect();
     let mut checked = 0u64;
+    let mut inconclusive = Vec::new();
 
     if let Some((first, rest)) = runs.split_first() {
         let ref_obs = as_observed(first);
         for (idx, run) in rest.iter().enumerate() {
             checked += 1;
-            for d in compare_pair(&as_observed(run), &ref_obs) {
+            let pair = compare_pair(&as_observed(run), &ref_obs);
+            if pair.inconclusive {
+                inconclusive.push(run.engine);
+            }
+            for d in pair.mismatches {
                 per_engine[idx + 1].1.push(d.json.clone());
                 mismatches.push(d);
             }
@@ -451,7 +511,7 @@ fn compare_elf_runs(runs: &[ElfRun], native: Option<&NativeRun>) -> ElfReport {
             stdout: &nat.stdout,
             stderr: &nat.stderr,
         };
-        for d in compare_pair(&as_observed(first), &nat_obs) {
+        for d in compare_pair(&as_observed(first), &nat_obs).mismatches {
             per_engine[0].1.push(d.json.clone());
             mismatches.push(d);
         }
@@ -468,6 +528,7 @@ fn compare_elf_runs(runs: &[ElfRun], native: Option<&NativeRun>) -> ElfReport {
         reference_label,
         mismatches,
         per_engine_mismatches: per_engine,
+        inconclusive,
     }
 }
 
@@ -525,6 +586,16 @@ fn try_run_native_elf(options: &Options) -> Result<NativeRun, String> {
             std::env::consts::ARCH,
         ));
     }
+    if options.root.is_some() {
+        return Err("native host execution does not apply --root=DIR; compared emulated engines only".into());
+    }
+    let stdin = match &options.stdin {
+        Some(path) => {
+            let file = std::fs::File::open(path).map_err(|e| format!("cannot open --stdin {}: {e}", path.display()))?;
+            Stdio::from(file)
+        }
+        None => Stdio::null(),
+    };
     let exec_path = if options.program.components().count() == 1 {
         Path::new(".").join(&options.program)
     } else {
@@ -532,7 +603,7 @@ fn try_run_native_elf(options: &Options) -> Result<NativeRun, String> {
     };
     let out = Command::new(&exec_path)
         .args(&options.program_args)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -694,6 +765,9 @@ fn diverge_elf(options: &Options, exe: &Path) -> Result<i32, String> {
     for (name, why) in &skipped {
         println!("\n{name}: NOT CHECKED. {why}");
     }
+    for engine in &report.inconclusive {
+        println!("\n{} vs {}: {INCONCLUSIVE}", engine.label(), runs[0].engine.label());
+    }
 
     let ref_run = &runs[0];
     let mut root_cause_json: Option<Value> = None;
@@ -725,7 +799,7 @@ fn diverge_elf(options: &Options, exe: &Path) -> Result<i32, String> {
         .iter()
         .zip(report.per_engine_mismatches.iter())
         .map(|(r, (_, ms))| {
-            serde_json::json!({
+            let mut entry = serde_json::json!({
                 "engine": r.engine.label(),
                 "checked": 1,
                 "mismatched": ms.len(),
@@ -735,13 +809,18 @@ fn diverge_elf(options: &Options, exe: &Path) -> Result<i32, String> {
                 "syscalls": r.syscalls,
                 "diagnosis": r.diagnosis,
                 "mismatches": ms,
-            })
+            });
+            if report.inconclusive.contains(&r.engine) {
+                entry["verdict"] = INCONCLUSIVE.into();
+            }
+            entry
         })
         .collect();
     let mut json = serde_json::json!({
         "mode": "elf",
         "checked": report.checked,
         "mismatched": report.mismatched,
+        "inconclusive": report.inconclusive.len(),
         "mismatches": report.mismatches.iter().map(|m| m.json.clone()).collect::<Vec<_>>(),
         "reference": {
             "engine": report.reference_label,
@@ -758,6 +837,13 @@ fn diverge_elf(options: &Options, exe: &Path) -> Result<i32, String> {
     write_json_report(options.json.as_deref(), &json)?;
 
     if report.mismatched == 0 {
+        if !report.inconclusive.is_empty() {
+            println!(
+                "\n{} of {} comparison(s) {INCONCLUSIVE}: only what ran before the cutoff was compared. Raise --budget to compare complete runs.",
+                report.inconclusive.len(),
+                report.checked,
+            );
+        }
         println!(
             "\nNo disagreement in what was checked ({} comparison{}, 0 disagreed). ELF mode compares exit codes, stdout/stderr, and stop diagnoses under --deterministic; it does not replay single instructions on hardware.",
             report.checked,
@@ -935,6 +1021,44 @@ mod tests {
     }
 
     #[test]
+    fn default_budget_is_the_shared_instruction_budget() {
+        let opts = parse(&["prog.elf".to_string()]).unwrap().unwrap();
+        assert_eq!(opts.budget, 2_000_000_000);
+    }
+
+    /// Engines cut off at different pcs by design (Tier-4 checks the budget per block), so two budget stops with the
+    /// same output are inconclusive, not a disagreement. Output that differs before the cutoff still is one.
+    #[test]
+    fn two_budget_stops_are_inconclusive_unless_output_differs() {
+        let mk = |engine, pc: &str, stdout: &[u8]| ElfRun {
+            engine,
+            exit_code: Some(73),
+            stop_kind: "budget",
+            instructions: 3_000_000,
+            syscalls: 2,
+            diagnosis: Some(format!("instruction budget of 3000000 exhausted at pc={pc}")),
+            stdout: stdout.to_vec(),
+            stderr: Vec::new(),
+        };
+        let reference = mk(Engine::Interpreter, "0x2118f8", b"same\n");
+        let tier4 = mk(Engine::Tier4, "0x211984", b"same\n");
+
+        let pair = compare_pair(&as_observed(&tier4), &as_observed(&reference));
+        assert!(pair.mismatches.is_empty(), "{:?}", pair.mismatches);
+        assert!(pair.inconclusive);
+
+        let report = compare_elf_runs(&[reference.clone(), tier4], None);
+        assert_eq!((report.checked, report.mismatched), (1, 0));
+        assert_eq!(report.inconclusive, vec![Engine::Tier4]);
+
+        let other_output = mk(Engine::Tier4, "0x211984", b"diff\n");
+        let report = compare_elf_runs(&[reference, other_output], None);
+        assert_eq!(report.mismatched, 1);
+        assert_eq!(report.mismatches[0].kind, "stdout");
+        assert!(report.inconclusive.is_empty());
+    }
+
+    #[test]
     fn parse_accepts_root_cause_flag() {
         let args: Vec<String> = ["prog.elf", "--root-cause", "--budget", "5000"]
             .into_iter()
@@ -943,5 +1067,50 @@ mod tests {
         let opts = parse(&args).unwrap().unwrap();
         assert!(opts.root_cause);
         assert_eq!(opts.budget, 5000);
+    }
+
+    #[test]
+    fn parse_and_build_accept_root_and_stdin_flags() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let opts = parse(&a(&[
+            "prog.elf",
+            "--root",
+            "/srv/root",
+            "--stdin=data.tle",
+            "--",
+            "arg1",
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(opts.root.as_deref(), Some(Path::new("/srv/root")));
+        assert_eq!(opts.stdin.as_deref(), Some(Path::new("data.tle")));
+        assert_eq!(
+            build_elf_command_args(&opts, Engine::Tier3),
+            [
+                "run-elf",
+                "prog.elf",
+                "--cpu=tier3",
+                "--deterministic",
+                "--max-insns=2000000000",
+                "--root=/srv/root",
+                "--stdin=data.tle",
+                "--",
+                "arg1",
+            ]
+        );
+        let eq_root = parse(&a(&["prog.elf", "--root=/alt", "--stdin", "in.bin"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(eq_root.root.as_deref(), Some(Path::new("/alt")));
+        assert_eq!(eq_root.stdin.as_deref(), Some(Path::new("in.bin")));
+
+        for bad in [
+            ["prog.elf", "--root"].as_slice(),
+            &["prog.elf", "--root="],
+            &["prog.elf", "--stdin"],
+            &["prog.elf", "--stdin="],
+        ] {
+            assert!(parse(&a(bad)).is_err(), "expected error for {bad:?}");
+        }
     }
 }

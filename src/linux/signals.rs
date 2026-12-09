@@ -1,6 +1,7 @@
-//! Synchronous Linux AArch64 SIGSEGV, SIGBUS and SIGILL delivery. Frames follow the Linux UAPI
-//! rt_sigframe/ucontext layout; guest handlers may return or siglongjmp away.
-use super::syscalls::{EFAULT, EINVAL, ESRCH, Outcome, PID, Process};
+//! Linux AArch64 signal delivery: synchronous SIGSEGV, SIGBUS, SIGILL and SIGTRAP, and signals raised with
+//! `tkill`/`tgkill`, `kill` or `rt_sigqueueinfo`. Frames follow the Linux UAPI rt_sigframe/ucontext layout; guest handlers may return or
+//! siglongjmp away.
+use super::syscalls::{E2BIG, EAGAIN, EFAULT, EINVAL, EPERM, ESRCH, Outcome, PID, Process, UID};
 use crate::cpu::{Cpu, CpuError, Instruction};
 use crate::mmu::{Memory, MemoryError, Permission};
 
@@ -8,13 +9,23 @@ use crate::mmu::{Memory, MemoryError, Permission};
 pub(super) enum SyncFault {
     /// A guest handler now runs.
     Delivered,
-    /// Not a guest fault, or `SIGSEGV` with no usable handler: the runner reports it as a CPU stop.
+    /// Not a guest fault, or `SIGSEGV`/`SIGTRAP` with no usable handler: the runner reports it as a CPU stop.
     NotDelivered,
     /// `SIGILL` or `SIGBUS` that no handler takes: the process dies of that signal, status `128 + signal`.
     Fatal(i32),
 }
 
 const FRAME_SIZE: u64 = 4688;
+/// `si_code` of a signal sent with `tkill`/`tgkill`.
+const SI_TKILL: i32 = -6;
+/// `si_code` of a signal sent with `kill`.
+const SI_USER: i32 = 0;
+/// Most `siginfo`s `rt_sigqueueinfo` holds for blocked signals before `EAGAIN`, in place of `RLIMIT_SIGPENDING`.
+const SIGNAL_QUEUE_LIMIT: usize = 1024;
+
+fn signo(info: &[u8; 48]) -> u64 {
+    u64::from(u32::from_le_bytes(info[0..4].try_into().unwrap()))
+}
 const MC: u64 = 128 + 176;
 const FP: u64 = MC + 288;
 
@@ -72,13 +83,91 @@ impl Process {
         if a[1] == 0 {
             return Outcome::Return(0);
         }
+        // Linux takes a thread's own queue before the process's, so this sender is the one reported
+        self.signal_from_kill &= !(1 << (a[1] - 1));
         self.signal_pending |= 1 << (a[1] - 1);
+        self.deliver_pending().unwrap_or(Outcome::Return(0))
+    }
+
+    /// `kill(pid, sig)` in a guest that is the only process: its own pid and `0` (its process group) name it.
+    /// `-1` is every process but the caller, so it and every other pid are `ESRCH`.
+    pub(super) fn sys_kill(&mut self, a: [u64; 6]) -> Outcome {
+        let (pid, sig) = (a[0] as i32, a[1] as i32);
+        if pid != 0 && pid != PID as i32 {
+            return Outcome::Return(-ESRCH);
+        }
+        if !(0..=64).contains(&sig) {
+            return Outcome::Return(-EINVAL);
+        }
+        if sig == 0 {
+            return Outcome::Return(0);
+        }
+        let bit = 1 << (sig - 1);
+        if self.signal_pending & bit == 0 {
+            self.signal_from_kill |= bit;
+        }
+        self.signal_pending |= bit;
+        self.deliver_pending().unwrap_or(Outcome::Return(0))
+    }
+
+    /// `rt_sigqueueinfo(pid, sig, info)`, as `sigqueue` calls it, aimed at the guest itself. The handler gets the
+    /// caller's `siginfo` with `si_signo` replaced. A real-time signal (32 and up) is delivered once per call; a
+    /// standard signal already pending keeps what it has. Errors are checked in the kernel's order.
+    pub(super) fn sys_rt_sigqueueinfo(&mut self, a: [u64; 6], mmu: &Memory) -> Outcome {
+        let (pid, sig) = (a[0] as i32, a[1] as i32);
+        let mut info = [0u8; 48];
+        if mmu.read_bytes(a[2], &mut info).is_err() {
+            return Outcome::Return(-EFAULT);
+        }
+        info[0..4].copy_from_slice(&sig.to_le_bytes());
+        let code = i32::from_le_bytes(info[8..12].try_into().unwrap());
+        // For an `si_code` the kernel has no layout for, the rest of the 128 bytes must be zero.
+        if !matches!(code, -7..=0 | -60) {
+            let mut tail = [0u8; 80];
+            if mmu.read_bytes(a[2].wrapping_add(48), &mut tail).is_err() {
+                return Outcome::Return(-EFAULT);
+            }
+            if tail != [0; 80] {
+                // which positive codes have a layout depends on the signal and the kernel version
+                return if code > 0 {
+                    Outcome::Unimplemented(format!(
+                        "rt_sigqueueinfo with si_code {code} and data past byte 48 of siginfo"
+                    ))
+                } else {
+                    Outcome::Return(-E2BIG)
+                };
+            }
+        }
+        // only a process itself may claim to be the kernel, `kill` or `tkill`
+        if (code >= 0 || code == SI_TKILL) && pid != PID as i32 {
+            return Outcome::Return(-EPERM);
+        }
+        // unlike `kill`, `0` is not the caller's process group here
+        if pid != PID as i32 {
+            return Outcome::Return(-ESRCH);
+        }
+        if !(0..=64).contains(&sig) {
+            return Outcome::Return(-EINVAL);
+        }
+        if sig == 0 {
+            return Outcome::Return(0);
+        }
+        let bit = 1 << (sig - 1);
+        if sig < 32 && self.signal_pending & bit != 0 {
+            return Outcome::Return(0);
+        }
+        if self.signal_queue.len() >= SIGNAL_QUEUE_LIMIT && sig >= 32 {
+            return Outcome::Return(-EAGAIN);
+        }
+        self.signal_queue.push(info);
+        self.signal_pending |= bit;
         self.deliver_pending().unwrap_or(Outcome::Return(0))
     }
 
     /// Delivers the lowest pending, unblocked signal that has an effect. A default action that terminates the
     /// process ends the guest with status `128 + signal`, as a shell reports it. Returns `None` when nothing
-    /// ends or stops the run. A guest handler for a raised signal, and the stop actions, are not implemented.
+    /// ends or stops the run. A signal with a guest handler stays pending for [`Process::deliver_raised`], which
+    /// has the CPU to run it on. The stop actions are not implemented.
     pub(super) fn deliver_pending(&mut self) -> Option<Outcome> {
         const UNBLOCKABLE: u64 = 1 << 8 | 1 << 18; // SIGKILL, SIGSTOP
         loop {
@@ -88,11 +177,15 @@ impl Process {
             }
             let bit = ready.trailing_zeros() as u64;
             let sig = bit + 1;
-            self.signal_pending &= !(1 << bit);
             let handler = u64::from_le_bytes(self.sigactions[sig as usize][0..8].try_into().unwrap());
+            if handler > 1 {
+                return None;
+            }
+            self.signal_pending &= !(1 << bit);
+            self.signal_queue.retain(|info| signo(info) != sig);
             match handler {
                 1 => {} // SIG_IGN
-                0 => match sig {
+                _ => match sig {
                     17 | 18 | 23 | 28 => {} // SIGCHLD, SIGCONT, SIGURG, SIGWINCH: ignored by default
                     19..=22 => {
                         return Some(Outcome::Unimplemented(format!(
@@ -101,27 +194,71 @@ impl Process {
                     }
                     _ => return Some(Outcome::Exit(128 + sig as i32)),
                 },
-                _ => {
-                    return Some(Outcome::Unimplemented(format!(
-                        "delivery of signal {sig} to a guest handler (tgkill)"
-                    )));
-                }
+            }
+        }
+    }
+
+    /// Enters the guest handler of every pending, unblocked signal that has one. Call it once the syscall's
+    /// result is in `x0`: each frame saves the registers as they are. As in the kernel, the lowest number is
+    /// framed first, so the highest runs first.
+    ///
+    /// `one_thread`: the signal mask is shared by all guest threads here, so with more than one the handler
+    /// could run on the wrong thread; that stays a stop.
+    pub(super) fn deliver_raised(&mut self, cpu: &mut Cpu, mmu: &mut Memory, one_thread: bool) -> Option<Outcome> {
+        loop {
+            if let Some(outcome) = self.deliver_pending() {
+                return Some(outcome);
+            }
+            let ready = self.signal_pending & !self.signal_mask;
+            if ready == 0 {
+                return None;
+            }
+            let sig = u64::from(ready.trailing_zeros()) + 1;
+            if !one_thread {
+                return Some(Outcome::Unimplemented(format!(
+                    "delivery of signal {sig} to a guest handler with more than one thread (tgkill)"
+                )));
+            }
+            let queued = self
+                .signal_queue
+                .iter()
+                .position(|info| signo(info) == sig)
+                .map(|i| self.signal_queue.remove(i));
+            if !self.signal_queue.iter().any(|info| signo(info) == sig) {
+                self.signal_pending &= !(1 << (sig - 1));
+            }
+            // siginfo's `_kill` member is {si_pid, si_uid}
+            let sender = PID | UID << 32;
+            let pc = cpu.regs.pc;
+            let from_kill = self.signal_from_kill & (1 << (sig - 1)) != 0;
+            let code = if from_kill { SI_USER } else { SI_TKILL };
+            if !self.push_signal_frame(sig, code as u32, sender, 0, None, pc, cpu, mmu)
+                // siginfo is at the new stack pointer
+                || queued.is_some_and(|info| mmu.write_bytes(cpu.regs.sp, &info).is_err())
+            {
+                return Some(Outcome::Unimplemented(format!(
+                    "no writable stack for the handler of signal {sig} (tgkill)"
+                )));
             }
         }
     }
 
     /// Turns the fault the engine reported at `pc` into the signal Linux raises for it, using the same
-    /// frame for all three:
+    /// frame for all of them:
     /// - an access to unmapped or protected memory: `SIGSEGV` (`SEGV_MAPERR`/`SEGV_ACCERR`, `si_addr` = address);
     /// - a misaligned exclusive: `SIGBUS` with `BUS_ADRALN` and `si_addr` = address (`arch/arm64/mm/fault.c`,
     ///   `do_alignment_fault`);
+    /// - an access to a page of a file mapping wholly past the end of the file: `SIGBUS` with `BUS_ADRERR`;
     /// - an UNDEFINED encoding or an EL0 access to a system register Linux does not expose: `SIGILL` with
     ///   `ILL_ILLOPC` and `si_addr` = the faulting PC (`arch/arm64/kernel/traps.c`, `do_el0_undef`; `do_el0_sys`
-    ///   falls back to it).
+    ///   falls back to it);
+    /// - a `BRK`: `SIGTRAP` with `TRAP_BRKPT` and `si_addr` = the PC, which stays on the `BRK`
+    ///   (`arch/arm64/kernel/debug-monitors.c`, `send_user_sigtrap`).
     ///
     /// `SIGILL` and `SIGBUS` are forced signals: with no handler, or with the signal ignored or blocked, the
     /// kernel resets the action to default and the process dies, so those return [`SyncFault::Fatal`].
-    /// `SIGSEGV` without a handler stays [`SyncFault::NotDelivered`] (reported as a memory fault).
+    /// `SIGSEGV` without a handler stays [`SyncFault::NotDelivered`] (reported as a memory fault), and so does
+    /// `SIGTRAP` (reported as a breakpoint stop).
     pub(super) fn deliver_fault(&mut self, cpu: &mut Cpu, mmu: &mut Memory, pc: u64) -> SyncFault {
         // Re-step a clone to learn why the instruction failed. Only guest faults become signals, never
         // unimplemented instructions or an engine disagreement. Preserve fault state.
@@ -134,6 +271,8 @@ impl Process {
             return SyncFault::NotDelivered;
         };
         let (sig, addr, code) = match probe.step(&mut snapshot) {
+            // A file page past EOF holds no bytes, so the engine reports it as unmapped.
+            Err(CpuError::Memory(MemoryError::Unmapped { addr })) if mmu.is_bus_page(addr) => (7, addr, 2), // BUS_ADRERR
             Err(CpuError::Memory(MemoryError::Unmapped { addr })) => (
                 11u64,
                 addr,
@@ -146,6 +285,7 @@ impl Process {
             Err(CpuError::Memory(MemoryError::PermissionDenied { addr, .. })) => (11, addr, 2u32),
             Err(CpuError::Memory(MemoryError::Misaligned { addr, .. })) => (7, addr, 1), // BUS_ADRALN
             Err(CpuError::Undefined { .. } | CpuError::IllegalSystemRegister { .. }) => (4, pc, 1), // ILL_ILLOPC
+            Err(CpuError::Breakpoint { .. }) => (5, pc, 1),                              // TRAP_BRKPT
             _ => return SyncFault::NotDelivered,
         };
         self.deliver_classified_fault(sig, code, addr, pc, None, cpu, mmu)
@@ -164,16 +304,54 @@ impl Process {
         cpu: &mut Cpu,
         mmu: &mut Memory,
     ) -> SyncFault {
-        let action = self.sigactions[sig as usize];
-        let handler = u64::from_le_bytes(action[0..8].try_into().unwrap());
-        let bit = 1u64 << (sig - 1);
-        if handler <= 1 || self.signal_mask & bit != 0 {
-            return if sig == 11 {
+        let handler = u64::from_le_bytes(self.sigactions[sig as usize][0..8].try_into().unwrap());
+        if handler <= 1 || self.signal_mask & (1 << (sig - 1)) != 0 {
+            return if matches!(sig, 5 | 11) {
                 SyncFault::NotDelivered
             } else {
                 SyncFault::Fatal(sig as i32)
             };
         }
+        // esr_context (`setup_sigframe`: present whenever `fault_code` is set; SIGILL from `arm64_notify_die` has
+        // none). The alignment-fault ESR: EC 0x24 (data abort from a lower EL), IL, DFSC 0x21, plus WnR (bit 6)
+        // when the instruction is a store.
+        let esr = (sig == 7 && code == 1).then(|| {
+            let is_store = insn_word.or_else(|| mmu.peek_u32(pc)).is_some_and(|w| {
+                matches!(
+                    crate::cpu::decoder::decode(w),
+                    Instruction::LoadStoreExclusive { is_load: false, .. }
+                        | Instruction::LoadStoreExclusivePair { is_load: false, .. }
+                        | Instruction::LoadStoreRcpc { is_load: false, .. }
+                )
+            });
+            0x24u64 << 26 | 1 << 25 | (is_store as u64) << 6 | 0x21
+        });
+        // fault_address: the faulting address, but 0 for SIGILL and SIGTRAP (as seen on hardware).
+        let fault_address = if matches!(sig, 4 | 5) { 0 } else { addr };
+        if self.push_signal_frame(sig, code, addr, fault_address, esr, pc, cpu, mmu) {
+            SyncFault::Delivered
+        } else {
+            SyncFault::NotDelivered
+        }
+    }
+
+    /// Writes the `rt_sigframe` for `sig` and points `cpu` at its handler; `pc` is where `rt_sigreturn` resumes.
+    /// `info` is the first word of siginfo's union. `false`: the stack cannot take the frame.
+    #[allow(clippy::too_many_arguments)]
+    fn push_signal_frame(
+        &mut self,
+        sig: u64,
+        code: u32,
+        info: u64,
+        fault_address: u64,
+        esr: Option<u64>,
+        pc: u64,
+        cpu: &mut Cpu,
+        mmu: &mut Memory,
+    ) -> bool {
+        let action = self.sigactions[sig as usize];
+        let handler = u64::from_le_bytes(action[0..8].try_into().unwrap());
+        let bit = 1u64 << (sig - 1);
         let flags = u64::from_le_bytes(action[8..16].try_into().unwrap());
         let alt = self.alt_stack;
         let on_alt = alt[1] != 2 && cpu.regs.sp >= alt[0] && cpu.regs.sp < alt[0].saturating_add(alt[2]);
@@ -184,23 +362,22 @@ impl Process {
         };
         // As `get_sigframe`: a 16-byte frame record {fp, lr} sits at the top and the rt_sigframe below it.
         let Some(record) = top.checked_sub(16).map(|v| v & !15) else {
-            return SyncFault::NotDelivered;
+            return false;
         };
         let Some(frame) = record.checked_sub(FRAME_SIZE) else {
-            return SyncFault::NotDelivered;
+            return false;
         };
         let mut data = vec![0u8; FRAME_SIZE as usize];
         let put =
             |data: &mut [u8], off: u64, v: u64| data[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());
         put(&mut data, 0, sig);
         data[8..12].copy_from_slice(&code.to_le_bytes());
-        put(&mut data, 16, addr);
+        put(&mut data, 16, info);
         put(&mut data, 128 + 16, alt[0]);
         put(&mut data, 128 + 24, if on_alt { 1 } else { alt[1] });
         put(&mut data, 128 + 32, alt[2]);
         put(&mut data, 128 + 40, self.signal_mask);
-        // fault_address: the faulting address, but 0 for SIGILL (`arm64_notify_die` clears it).
-        put(&mut data, MC, if sig == 4 { 0 } else { addr });
+        put(&mut data, MC, fault_address);
         for i in 0..31 {
             put(&mut data, MC + 8 + i * 8, cpu.regs.x[i as usize]);
         }
@@ -213,19 +390,7 @@ impl Process {
             data[(FP + 16) as usize + i * 16..(FP + 16) as usize + (i + 1) * 16]
                 .copy_from_slice(&cpu.regs.v[i].to_le_bytes());
         }
-        if sig == 7 {
-            // esr_context after fpsimd_context (`setup_sigframe`: present whenever `fault_code` is set; SIGILL
-            // from `arm64_notify_die` has none). The alignment-fault ESR: EC 0x24 (data abort from a lower EL),
-            // IL, DFSC 0x21, plus WnR (bit 6) when the instruction is a store.
-            let is_store = insn_word.or_else(|| mmu.read_u32(pc).ok()).is_some_and(|w| {
-                matches!(
-                    crate::cpu::decoder::decode(w),
-                    Instruction::LoadStoreExclusive { is_load: false, .. }
-                        | Instruction::LoadStoreExclusivePair { is_load: false, .. }
-                        | Instruction::LoadStoreRcpc { is_load: false, .. }
-                )
-            });
-            let esr = 0x24u64 << 26 | 1 << 25 | (is_store as u64) << 6 | 0x21;
+        if let Some(esr) = esr {
             put(&mut data, FP + 528, 0x4553_5201 | 16 << 32); // ESR_MAGIC, size 16
             put(&mut data, FP + 536, esr);
         }
@@ -233,7 +398,7 @@ impl Process {
             || mmu.write_u64(record, cpu.regs.x[29]).is_err()
             || mmu.write_u64(record + 8, cpu.regs.x[30]).is_err()
         {
-            return SyncFault::NotDelivered;
+            return false;
         }
         if !mmu.is_mapped(self.layout.trampoline) {
             mmu.map_range(self.layout.trampoline, 4096, Permission::READ_WRITE_EXECUTE);
@@ -262,7 +427,7 @@ impl Process {
         } else {
             self.layout.trampoline
         };
-        SyncFault::Delivered
+        true
     }
 
     pub(super) fn signal_return(&mut self, cpu: &mut Cpu, mmu: &Memory) -> Result<(), MemoryError> {
@@ -356,6 +521,15 @@ mod tests {
             proc.deliver_classified_fault(11, 1, 0, 0x40_1008, None, &mut cpu, &mut mmu),
             SyncFault::NotDelivered
         ));
+        // SIGTRAP with no handler, ignored, or blocked: the breakpoint stop, as before
+        for (handler, mask) in [(0, 0), (1, 0), (0x40_8000, 1 << 4)] {
+            set_sigaction(&mut proc, 5, handler, 0, 0, 0);
+            proc.signal_mask = mask;
+            assert!(matches!(
+                proc.deliver_classified_fault(5, 1, 0x40_100c, 0x40_100c, None, &mut cpu, &mut mmu),
+                SyncFault::NotDelivered
+            ));
+        }
     }
 
     #[test]

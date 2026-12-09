@@ -13,7 +13,10 @@ const ET_DYN: u16 = 3;
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const PT_INTERP: u32 = 3;
+const PT_GNU_STACK: u32 = 0x6474_e551;
 const PF_X: u32 = 1;
+const PF_W: u32 = 2;
+const PF_R: u32 = 4;
 
 const AT_NULL: u64 = 0;
 const AT_PHDR: u64 = 3;
@@ -280,8 +283,8 @@ pub fn align_up(v: u64) -> u64 {
 
 /// Parses `bytes` and maps its `PT_LOAD` segments into `mmu`.
 ///
-/// Mapping limit: the memory model has no per-page permission change, so segment pages are mapped RW,
-/// or RWX when any segment touching the page is executable. Read-only data is not write-protected.
+/// As in the Linux loader, each segment's pages are readable and take write and execute from its
+/// `p_flags`; where segments share a page, the later program header wins.
 pub fn load(bytes: &[u8], mmu: &mut Memory, layout: &Layout) -> Result<Image, ElfError> {
     load_at(bytes, mmu, layout.pie_base, layout)
 }
@@ -293,7 +296,9 @@ struct Seg {
     vaddr: u64,
     filesz: u64,
     memsz: u64,
+    read: bool,
     exec: bool,
+    write: bool,
 }
 
 /// Everything `load_at` learns from the headers before it touches memory. Building it maps nothing,
@@ -418,7 +423,9 @@ fn plan(bytes: &[u8], dyn_base: u64, layout: &Layout) -> Result<LoadPlan, ElfErr
                     vaddr,
                     filesz,
                     memsz,
+                    read: flags & PF_R != 0,
                     exec: flags & PF_X != 0,
+                    write: flags & PF_W != 0,
                 });
             }
             _ => {}
@@ -490,21 +497,23 @@ fn apply(bytes: &[u8], plan: LoadPlan, mmu: &mut Memory) -> Result<Image, ElfErr
         phentsize,
     } = plan;
     let loaded_bytes = pages.len() as u64 * PAGE;
-    for (&p, &exec) in &pages {
-        mmu.map_range(
-            p,
-            PAGE as usize,
-            if exec {
-                Permission::READ_WRITE_EXECUTE
-            } else {
-                Permission::READ_WRITE
-            },
-        );
+    // Writable while the file bytes are copied in; the segment permissions follow.
+    for &p in pages.keys() {
+        mmu.map_range(p, PAGE as usize, Permission::READ_WRITE);
     }
     for s in &segs {
         let data = &bytes[s.offset as usize..(s.offset + s.filesz) as usize];
         mmu.write_bytes(s.vaddr, data)
             .map_err(|e| ElfError::Malformed(format!("mapping segment: {e}")))?;
+    }
+    for s in &segs {
+        let first = s.vaddr & !(PAGE - 1);
+        let perm = Permission {
+            read: s.read || s.write,
+            write: s.write,
+            execute: s.exec,
+        };
+        mmu.protect_range(first, (align_up(s.vaddr + s.memsz) - first) as usize, perm);
     }
     let brk_start = pages.keys().next_back().map(|p| p + PAGE).unwrap();
     // AT_PHDR: address where the program headers are visible in memory, if a segment covers them.
@@ -630,6 +639,25 @@ pub fn build_stack(
     execfn: &str,
 ) -> Result<u64, ElfError> {
     build_stack_with_auxv(mmu, layout, image, argv, envp, execfn).map(|(sp, _)| sp)
+}
+
+/// Whether the program asks for an executable stack: a `PT_GNU_STACK` header with `PF_X`.
+pub(super) fn executable_stack(bytes: &[u8]) -> bool {
+    let field = |at: usize, len: usize| -> Option<u64> {
+        let mut word = [0u8; 8];
+        word[..len].copy_from_slice(bytes.get(at..at.checked_add(len)?)?);
+        Some(u64::from_le_bytes(word))
+    };
+    let (Some(phoff), Some(size), Some(count)) = (field(32, 8), field(54, 2), field(56, 2)) else {
+        return false;
+    };
+    (0..count).any(|i| {
+        let Some(at) = phoff.checked_add(i * size).and_then(|at| usize::try_from(at).ok()) else {
+            return false;
+        };
+        field(at, 4) == Some(u64::from(PT_GNU_STACK))
+            && at.checked_add(4).and_then(|a| field(a, 4)).is_some_and(|f| f & 1 != 0)
+    })
 }
 
 /// Maps the stack and builds argc/argv/envp/auxv. Returns the initial `sp` and serialized `auxv` bytes.

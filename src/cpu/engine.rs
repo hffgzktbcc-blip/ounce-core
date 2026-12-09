@@ -3,9 +3,10 @@
 //! name is a usage error (exit 2).
 //!
 //! Fallback policy (one for every command): an engine that is not built in or cannot run on this host never runs
-//! silently as another one. The run prints a one-line `[CPU]`/`[Tier-4]` warning on stderr, `ounce.run.v1` reports the
-//! engine that ran in `tier` and sets `silent_fallback` to true. Tier-4 needs the `native-jit` feature (and a host the
-//! recompiler supports); without it Tier-3 runs.
+//! silently as another one. The run prints a one-line `[CPU]`/`[Tier-4]` warning on stderr, and `ounce.run.v1` reports
+//! the engine that ran in `tier`. `silent_fallback` is true when the engine that ran is not the engine requested (e.g.
+//! Tier-4 without `native-jit`); it does not report per-instruction fallback (see `insns_native`/`insns_fallback`).
+//! Tier-4 needs the `native-jit` feature (and a host the recompiler supports); without it Tier-3 runs.
 //! `native` (native execution, `--features nce`, Linux AArch64 hosts) is being ported to `run-elf`: the loader
 //! and the engine exist, but no command runs it yet, so block-engine callers get Tier-3 for it.
 
@@ -138,6 +139,15 @@ impl CpuEngine {
             CpuEngine::Tier3(_) => "Tier-3",
             #[cfg(feature = "native-jit")]
             CpuEngine::Tier4(_) => "Tier-4",
+        }
+    }
+
+    /// Tier-4's (native, interpreter fallback) instruction counts, or `None` on every other engine.
+    pub fn tier4_counters(&self) -> Option<(u64, u64)> {
+        match self {
+            #[cfg(feature = "native-jit")]
+            CpuEngine::Tier4(e) => Some((e.native_insns, e.fallback_insns)),
+            _ => None,
         }
     }
 

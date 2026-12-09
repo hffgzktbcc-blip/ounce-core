@@ -162,7 +162,7 @@ impl Cpu {
             self.last_error = Some(err.to_string());
             return Err(err);
         }
-        let raw = mmu.read_u32(pc).map_err(|e| {
+        let raw = mmu.fetch_u32(pc).map_err(|e| {
             let err = CpuError::Memory(e);
             self.last_error = Some(err.to_string());
             err
@@ -244,6 +244,7 @@ impl Cpu {
                 | Instruction::LoadAuth { .. }
                 | Instruction::CompareBranch { .. }
                 | Instruction::LoadStoreImm { .. }
+                | Instruction::LoadLiteral { .. }
                 | Instruction::LoadStorePair { .. }
                 | Instruction::Svc { .. }
                 | Instruction::SystemReg { .. }
@@ -263,7 +264,7 @@ impl Cpu {
             return Err(CpuError::Memory(MemoryError::Misaligned { addr: pc, size: 4 }));
         }
         if self.regs.pstate.btype != 0 {
-            let raw_inst = mmu.read_u32(pc)?;
+            let raw_inst = mmu.fetch_u32(pc)?;
             let btype = std::mem::take(&mut self.regs.pstate.btype);
             if !pauth::bti_compatible(raw_inst, btype, self.pauth.bt0) {
                 return Err(CpuError::BranchTarget { pc, btype });
@@ -314,6 +315,28 @@ impl Cpu {
                 // Return control to Horizon kernel dispatcher
                 self.regs.advance_pc();
                 Ok(StepResult::Svc(imm))
+            }
+
+            Instruction::LoadLiteral {
+                rt,
+                offset,
+                size_bytes,
+                is_signed,
+                simd,
+            } => {
+                let addr = (pc as i64).wrapping_add(offset) as u64;
+                let mut buf = [0u8; 16];
+                mmu.read_bytes(addr, &mut buf[..usize::from(size_bytes)])?;
+                let value = u128::from_le_bytes(buf);
+                if simd {
+                    self.regs.write_q(rt, value);
+                } else if is_signed {
+                    self.regs.write_x(rt, i64::from(value as u32 as i32) as u64);
+                } else {
+                    self.regs.write_x(rt, value as u64);
+                }
+                self.regs.advance_pc();
+                Ok(StepResult::Continue)
             }
 
             Instruction::Adr { rd, imm, is_page } => {
@@ -3594,6 +3617,49 @@ mod tests {
             );
         }
         (cpu, mmu)
+    }
+
+    /// `LDR`/`LDRSW` (literal), W, X, S, D and Q, forward and backward. The expected registers were read from the
+    /// same instructions run on an Apple M3: W and S/D loads clear the rest of the register.
+    #[test]
+    fn load_literal_matches_apple_m3() {
+        let words: [u32; 29] = [
+            0x14000005, 0xccddeeff, 0x8899aabb, 0x89abcdef, 0x01234567, 0x92800009, 0x9280000a, 0x18ffff49, 0x98ffff2a,
+            0xd503201f, 0x9280000b, 0x5800020b, 0x980001cc, 0xd503201f, 0x4f07e7e1, 0x4f07e7e2, 0x1cfffe21, 0x5c000102,
+            0xd503201f, 0xd503201f, 0x9cfffda3, 0xd503201f, 0xd4000001, 0xd503201f, 0xd503201f, 0x87654321, 0x7fedcba9,
+            0x76543210, 0xfedcba98,
+        ];
+        let mut mmu = Memory::new();
+        let mut cpu = Cpu::new();
+        mmu.map_range(CODE, 0x1000, Permission::READ_WRITE_EXECUTE);
+        for (i, w) in words.iter().enumerate() {
+            mmu.write_u32(CODE + i as u64 * 4, *w).unwrap();
+        }
+        cpu.regs.pc = CODE;
+        loop {
+            match cpu.step(&mut mmu).unwrap() {
+                StepResult::Continue => {}
+                StepResult::Svc(_) => break,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(cpu.regs.read_x(9), 0x0000_0000_ccdd_eeff, "ldr w9");
+        assert_eq!(cpu.regs.read_x(10), 0xffff_ffff_ccdd_eeff, "ldrsw x10");
+        assert_eq!(cpu.regs.read_x(11), 0xfedc_ba98_7654_3210, "ldr x11");
+        assert_eq!(cpu.regs.read_x(12), 0x0000_0000_7fed_cba9, "ldrsw x12");
+        assert_eq!(cpu.regs.read_q(1), 0x0000_0000_ccdd_eeff, "ldr s1");
+        assert_eq!(cpu.regs.read_q(2), 0x7fed_cba9_8765_4321, "ldr d2");
+        assert_eq!(cpu.regs.read_q(3), 0x0123_4567_89ab_cdef_8899_aabb_ccdd_eeff, "ldr q3");
+    }
+
+    #[test]
+    fn load_literal_reserved_and_prefetch_encodings() {
+        // opc 11 with V = 1 is unallocated; opc 11 with V = 0 is PRFM (literal), a hint.
+        assert!(!matches!(
+            crate::cpu::decoder::decode(0xDC00_0000),
+            Instruction::LoadLiteral { .. }
+        ));
+        assert_eq!(crate::cpu::decoder::decode(0xD800_0000), Instruction::Nop);
     }
 
     #[test]

@@ -117,9 +117,27 @@ reproducible byte stream, not host entropy.
 
 ## `cargo test` for aarch64 Linux (musl) through Ounce-Core
 
-Cargo can run test binaries built for another target through a *runner*. Install the target
-(`rustup target add aarch64-unknown-linux-musl`), put `ounce-core` on your `PATH`, and create
-`.cargo/config.toml` in your project:
+Install the target once (`rustup target add aarch64-unknown-linux-musl`), put `ounce-core` on your
+`PATH`, and run this in your crate (no config file to write, same command on Linux and macOS):
+
+```sh
+ounce-core cargo-test                   # cargo test, every test binary runs under ounce-core
+ounce-core cargo-test --lib -- --nocapture   # arguments after the options go to cargo test
+ounce-core cargo-test --budget=5_000_000_000 --cpu=tier3
+```
+
+`cargo-test` runs `cargo test --target aarch64-unknown-linux-musl` and passes the runner
+(`ounce-core run-elf --deterministic --max-insns=N --root=/ --inherit-env --host-cwd --`), the
+`rust-lld` linker and static rustflags (`-C target-feature=+crt-static -C relocation-model=static`)
+as `--config` overrides, so it writes nothing to your project. Each test binary gets 2_000_000_000
+instructions (the same default as `run-elf`); for a larger suite pass `--budget N` or `--max-insns=N`.
+A test that runs out stops with exit status 73 and an `instruction budget ... exhausted` line. Tests see your environment (with `TMPDIR=/tmp`) and start in
+your crate's folder, which the guest reads through `--root=/`. Limits: the guest's `/tmp` and
+`/var/tmp` are private scratch, so on Linux, for a crate that lives under either, each test binary stops
+before it starts with a `--host-cwd` error (move the crate elsewhere), and the tests cannot write outside
+those two directories. If `RUSTFLAGS` is set, cargo ignores the rustflags above and `cargo-test` warns. Doc-tests run on the host, not under ounce-core.
+
+Manual setup, if you want the runner in your own `.cargo/config.toml`:
 
 ```toml
 [target.aarch64-unknown-linux-musl]

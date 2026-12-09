@@ -10,8 +10,8 @@
 //!   (`threads_match_the_interpreter`, the `threads.elf` fixture).
 //! - `SIG_IGN` and a default action that terminates work: `tgkill(SIGABRT)` exits 134
 //!   (`sigabrt_without_a_handler_exits_134_like_the_interpreter`, `an_ignored_signal_is_dropped_like_the_interpreter`).
-//! - A guest signal handler is not supported: a raised signal that has one ends the run with
-//!   [`NativeError::Unimplemented`] (`a_raised_signal_with_a_guest_handler_is_unimplemented`).
+//! - A raised signal (`tkill`/`tgkill`) reaches its guest handler while there is one thread, but a `BRK` does not
+//!   raise `SIGTRAP` here (`raised_signals_reach_guest_handlers_natively_but_brk_does_not`).
 //! - Synchronous `SIGILL`, `SIGBUS`, and guarded `SIGSEGV` faults reach registered guest handlers
 //!   (`sigill_and_sigbus_handlers_match_the_interpreter`, `sigsegv_with_a_guest_handler_matches_the_interpreter`).
 //!   `SIGSEGV` faults inside engine patch/context areas or the stack guard gap stay [`NativeError::Fault`].
@@ -117,10 +117,8 @@ impl Engine for NceEngine {
     }
 }
 
-/// Loads `bytes` (a static ELF) into a native window, runs it on the host CPU and answers its syscalls.
-/// Guest writes to fd 1 and 2 go to `out`. Linux AArch64 only; elsewhere the window cannot be reserved
-/// and this returns [`NativeError::Load`]. Each call reserves fixed addresses, so two runs of programs
-/// whose windows overlap must not be alive at once.
+/// [`run_native_strict`] with the default syscall handling.
+#[cfg(test)]
 pub fn run_native(
     bytes: &[u8],
     args: &[String],
@@ -128,7 +126,23 @@ pub fn run_native(
     stdin: &[u8],
     out: &mut dyn Output,
 ) -> Result<NativeRun, NativeError> {
-    run_native_with(bytes, args, env, stdin, out, STALL_LIMIT)
+    run_native_strict(bytes, args, env, stdin, out, false)
+}
+
+/// Loads `bytes` (a static ELF) into a native window, runs it on the host CPU and answers its syscalls.
+/// Guest writes to fd 1 and 2 go to `out`. Linux AArch64 only; elsewhere the window cannot be reserved
+/// and this returns [`NativeError::Load`]. Each call reserves fixed addresses, so two runs of programs
+/// whose windows overlap must not be alive at once.
+/// `strict_syscalls` is `--strict-syscalls`.
+pub(super) fn run_native_strict(
+    bytes: &[u8],
+    args: &[String],
+    env: &[String],
+    stdin: &[u8],
+    out: &mut dyn Output,
+    strict_syscalls: bool,
+) -> Result<NativeRun, NativeError> {
+    run_native_with(bytes, args, env, stdin, out, STALL_LIMIT, strict_syscalls)
 }
 
 fn run_native_with(
@@ -138,6 +152,7 @@ fn run_native_with(
     stdin: &[u8],
     out: &mut dyn Output,
     stall: Duration,
+    strict_syscalls: bool,
 ) -> Result<NativeRun, NativeError> {
     let mut program = elf::load_native(bytes).map_err(|e| NativeError::Load(e.to_string()))?;
     let execfn = args.first().map_or("a.out", String::as_str);
@@ -151,6 +166,9 @@ fn run_native_with(
     cpu.regs.sp = sp;
     let mut proc = Process::with_layout(program.image.brk_start, program.layout);
     proc.set_auxv(auxv);
+    proc.set_exe(execfn);
+    proc.set_exe_image(bytes);
+    proc.strict_syscalls = strict_syscalls;
     proc.set_stdin(stdin.to_vec());
     drive(&mut engine, &mut cpu, &mut program.memory, &mut proc, out, stall)
 }
@@ -229,6 +247,10 @@ fn drive_with_clock(
                 const HOST_SIGBUS: i32 = if cfg!(target_os = "macos") { 10 } else { 7 };
                 let delivered = match signal {
                     4 => Some(proc.deliver_classified_fault(4, 1, pc, pc, engine.original_word(pc), cpu, mmu)),
+                    // A file page past EOF is decommitted, so the host faults there: BUS_ADRERR.
+                    s if (s == 11 || s == HOST_SIGBUS) && mmu.is_bus_page(addr) => {
+                        Some(proc.deliver_classified_fault(7, 2, addr, pc, engine.original_word(pc), cpu, mmu))
+                    }
                     s if s == HOST_SIGBUS => {
                         Some(proc.deliver_classified_fault(7, 1, addr, pc, engine.original_word(pc), cpu, mmu))
                     }
@@ -318,6 +340,23 @@ mod tests {
         mmu.write_bytes(0x8000, b"hi").unwrap();
         let mut proc = Process::new(0x20_0000);
         drive_with_clock(engine, &mut Cpu::new(), &mut mmu, &mut proc, out, stall, || 0, elapsed)
+    }
+
+    #[test]
+    fn an_unknown_syscall_returns_enosys_to_the_native_guest_by_default() {
+        let mut step = 0;
+        let mut engine = Fake(|cpu: &mut Cpu, _: &mut Memory| {
+            step += 1;
+            match step {
+                1 => svc(cpu, 9999, &[]),
+                _ => {
+                    assert_eq!(cpu.regs.read_x(0) as i64, -38, "x0 holds -ENOSYS");
+                    svc(cpu, 94, &[3])
+                }
+            }
+        });
+        let r = run_fake(&mut engine, &mut Capture::default(), STALL_LIMIT).unwrap();
+        assert_eq!(r.exit_code, 3);
     }
 
     #[test]
@@ -619,7 +658,17 @@ mod tests {
         assert_eq!(e, NativeError::UnhandledSvc { pc: 0x1000, id: 5 });
 
         let mut engine = Fake(|cpu: &mut Cpu, _: &mut Memory| svc(cpu, 9999, &[]));
-        let e = run_fake(&mut engine, &mut Capture::default(), STALL_LIMIT).unwrap_err();
+        let mut proc = Process::new(0x20_0000);
+        proc.strict_syscalls = true;
+        let e = drive(
+            &mut engine,
+            &mut Cpu::new(),
+            &mut Memory::new(),
+            &mut proc,
+            &mut Capture::default(),
+            STALL_LIMIT,
+        )
+        .unwrap_err();
         assert!(
             matches!(
                 e,
@@ -713,8 +762,9 @@ mod tests {
 
         const THREADS: &[u8] = include_bytes!("../../tests/linux-elf/bin/threads.elf");
         const FAULT_SIGNALS: &[u8] = include_bytes!("../../tests/linux-elf/bin/fault_signals.elf");
+        const RAISED_SIGNALS: &[u8] = include_bytes!("../../tests/linux-elf/bin/raised_signals.elf");
 
-        // The three programs below were assembled with `llvm-mc -triple=aarch64`.
+        // The two programs below were assembled with `llvm-mc -triple=aarch64`.
         /// `tgkill(1, 1, SIGABRT)`, then `exit_group(2)` if it returns.
         #[rustfmt::skip]
         const SIGABRT_CODE: [u32; 8] = [
@@ -726,14 +776,6 @@ mod tests {
             0xd100_83ff, 0xd280_0022, 0xa900_7fe2, 0xa901_7fff, 0xd280_0140, 0x9100_03e1, 0xd280_0002, 0xd280_0103,
             0xd280_10c8, 0xd400_0001, 0xd280_1068, 0xd280_0020, 0xd280_0021, 0xd280_0142, 0xd400_0001, 0xd280_0bc8,
             0xd280_00a0, 0xd400_0001,
-        ];
-        /// As [`SIG_IGN_CODE`] but the handler is the address of the `adr` (any value above 1), and the guest
-        /// would `exit_group(3)` if the signal were delivered and returned.
-        #[rustfmt::skip]
-        const HANDLER_CODE: [u32; 18] = [
-            0xd100_83ff, 0x1000_0002, 0xa900_7fe2, 0xa901_7fff, 0xd280_0140, 0x9100_03e1, 0xd280_0002, 0xd280_0103,
-            0xd280_10c8, 0xd400_0001, 0xd280_1068, 0xd280_0020, 0xd280_0021, 0xd280_0142, 0xd400_0001, 0xd280_0bc8,
-            0xd280_0060, 0xd400_0001,
         ];
 
         /// Entry point of [`tiny_elf`]: the first instruction of its code.
@@ -857,19 +899,13 @@ mod tests {
             assert_eq!(r.exit_code, 5);
         }
 
-        /// A raised signal with a guest handler is not delivered natively: the run ends with the syscall
-        /// layer's `Unimplemented` diagnosis, at the `tgkill` (the 15th instruction, an `svc`).
+        /// `tests/linux-elf/src/raised_signals.c` exits with its own status at the first failed `tkill`/`tgkill`
+        /// check. Natively every one passes, and the run then stops at its first `BRK`: no `SIGTRAP` delivery here.
         #[test]
-        fn a_raised_signal_with_a_guest_handler_is_unimplemented() {
+        fn raised_signals_reach_guest_handlers_natively_but_brk_does_not() {
             let _guard = native_window_lock();
-            let elf = tiny_elf(&HANDLER_CODE);
-            let e = run_native(&elf, &["handler".into()], &[], &[], &mut Capture::default()).unwrap_err();
-            let NativeError::Unimplemented { pc, why, .. } = &e else {
-                panic!("expected Unimplemented, got {e:?}");
-            };
-            assert_eq!(*pc, TINY_ENTRY + 4 * 14, "the tgkill svc");
-            assert!(why.contains("guest handler") && why.contains("signal 10"), "{why}");
-            assert!(e.to_string().contains("guest handler"), "{e}");
+            let e = run_native(RAISED_SIGNALS, &["raised".into()], &[], &[], &mut Capture::default()).unwrap_err();
+            assert!(matches!(e, NativeError::Fault { signal: 5, .. }), "{e:?}");
         }
 
         /// `tests/linux-elf/src/fault_signals.c` installs SIGILL and SIGBUS handlers and then executes UDF and
@@ -935,6 +971,7 @@ mod tests {
                 &[],
                 &mut Capture::default(),
                 Duration::from_millis(300),
+                false,
             )
             .unwrap_err();
             assert!(matches!(e, NativeError::Stalled { pc: TINY_ENTRY, .. }), "{e:?}");
@@ -1009,18 +1046,23 @@ mod tests {
             assert_eq!(r_ign.exit_code, 5);
         }
 
+        /// The `tgkill` enters the handler, which exits 7; a dropped signal would reach `exit_group(3)` instead.
         #[test]
-        fn pie_raised_signal_with_guest_handler_is_unimplemented() {
+        fn pie_raised_signal_reaches_the_guest_handler() {
             let _guard = native_window_lock();
             #[rustfmt::skip]
-            const HANDLER_CODE: [u32; 18] = [
-                0xd100_83ff, 0x1000_0002, 0xa900_7fe2, 0xa901_7fff, 0xd280_0140, 0x9100_03e1, 0xd280_0002, 0xd280_0103,
+            const HANDLER_CODE: [u32; 21] = [
+                0xd100_83ff, 0x1000_0222, 0xa900_7fe2, 0xa901_7fff, 0xd280_0140, 0x9100_03e1, 0xd280_0002, 0xd280_0103,
                 0xd280_10c8, 0xd400_0001, 0xd280_1068, 0xd280_0020, 0xd280_0021, 0xd280_0142, 0xd400_0001, 0xd280_0bc8,
                 0xd280_0060, 0xd400_0001,
+                // handler: exit_group(7)
+                0xd280_0bc8, 0xd280_00e0, 0xd400_0001,
             ];
             let elf = tiny_pie_elf(&HANDLER_CODE);
-            let e = run_native(&elf, &["handler".into()], &[], &[], &mut Capture::default()).unwrap_err();
-            assert!(matches!(e, NativeError::Unimplemented { .. }), "{e:?}");
+            let (_, want) = interpreted(&elf, "handler");
+            let r = run_native(&elf, &["handler".into()], &[], &[], &mut Capture::default()).unwrap();
+            assert_eq!(want, 7);
+            assert_eq!(r.exit_code, 7);
         }
 
         #[test]

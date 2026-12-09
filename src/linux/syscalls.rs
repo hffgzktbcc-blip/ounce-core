@@ -1,5 +1,6 @@
 //! Minimal Linux AArch64 syscall layer: `SVC #0` with the number in x8 and arguments in x0..x5.
-//! Anything not handled here is reported as [`Outcome::Unimplemented`] so the runner can name it.
+//! Anything not handled here is reported as [`Outcome::UnknownSyscall`] or [`Outcome::Unimplemented`] so the runner
+//! can name it.
 
 use super::elf::{PAGE, align_up};
 use super::layout::Layout;
@@ -8,6 +9,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
 pub const EPERM: i64 = 1;
+pub(super) const E2BIG: i64 = 7;
 pub const EAFNOSUPPORT: i64 = 97;
 pub const ENOENT: i64 = 2;
 pub const ESRCH: i64 = 3;
@@ -16,8 +18,13 @@ pub const EAGAIN: i64 = 11;
 pub const ENOMEM: i64 = 12;
 pub const EACCES: i64 = 13;
 pub const EFAULT: i64 = 14;
+pub const EBUSY: i64 = 16;
 pub const EEXIST: i64 = 17;
+pub const EXDEV: i64 = 18;
 pub const ENODEV: i64 = 19;
+const ECONNRESET: i64 = 104;
+const EPROTONOSUPPORT: i64 = 93;
+const ESOCKTNOSUPPORT: i64 = 94;
 pub const ENOTDIR: i64 = 20;
 pub const EISDIR: i64 = 21;
 pub const EINVAL: i64 = 22;
@@ -43,17 +50,25 @@ pub const SYS_FCNTL: u64 = 25;
 pub const SYS_IOCTL: u64 = 29;
 pub const SYS_MKDIRAT: u64 = 34;
 pub const SYS_UNLINKAT: u64 = 35;
+pub const SYS_SYMLINKAT: u64 = 36;
+pub const SYS_LINKAT: u64 = 37;
+pub const SYS_RENAMEAT: u64 = 38;
+pub const SYS_RENAMEAT2: u64 = 276;
 pub const SYS_MADVISE: u64 = 233;
 pub const SYS_STATFS: u64 = 43;
 pub const SYS_FSTATFS: u64 = 44;
 pub const SYS_FTRUNCATE: u64 = 46;
 pub const SYS_OPENAT: u64 = 56;
+pub const SYS_EVENTFD2: u64 = 19;
 pub const SYS_PIPE2: u64 = 59;
 pub const SYS_GETDENTS64: u64 = 61;
 pub const SYS_GETCWD: u64 = 17;
 pub const SYS_FACCESSAT: u64 = 48;
 pub const SYS_CHDIR: u64 = 49;
 pub const SYS_FCHDIR: u64 = 50;
+pub const SYS_FCHMOD: u64 = 52;
+pub const SYS_FCHMODAT: u64 = 53;
+pub const SYS_FCHMODAT2: u64 = 452;
 pub const SYS_CLOSE: u64 = 57;
 pub const SYS_LSEEK: u64 = 62;
 pub const SYS_READ: u64 = 63;
@@ -65,11 +80,15 @@ pub const SYS_WRITEV: u64 = 66;
 pub const TEST_PANIC_SYSCALL: u64 = 0x7ff;
 pub const SYS_PREAD64: u64 = 67;
 pub const SYS_PWRITE64: u64 = 68;
+pub const SYS_PREADV: u64 = 69;
+pub const SYS_PWRITEV: u64 = 70;
 pub const SYS_COPY_FILE_RANGE: u64 = 285;
+pub const SYS_MEMFD_CREATE: u64 = 279;
 pub const SYS_PPOLL: u64 = 73;
 pub const SYS_READLINKAT: u64 = 78;
 pub const SYS_NEWFSTATAT: u64 = 79;
 pub const SYS_FSTAT: u64 = 80;
+pub const SYS_UTIMENSAT: u64 = 88;
 pub const SYS_FSYNC: u64 = 82;
 pub const SYS_FDATASYNC: u64 = 83;
 pub const SYS_EXIT: u64 = 93;
@@ -105,9 +124,12 @@ pub const SYS_SCHED_GETAFFINITY: u64 = 123;
 pub const SYS_SCHED_YIELD: u64 = 124;
 pub const SYS_RT_SIGACTION: u64 = 134;
 pub const SYS_RT_SIGPROCMASK: u64 = 135;
+pub const SYS_RT_SIGPENDING: u64 = 136;
 pub const SYS_GETPGID: u64 = 155;
 pub const SYS_UNAME: u64 = 160;
 pub const SYS_UMASK: u64 = 166;
+pub const SYS_EPOLL_CREATE1: u64 = 20;
+pub const SYS_MEMBARRIER: u64 = 283;
 pub const SYS_GETCPU: u64 = 168;
 pub const SYS_GETRUSAGE: u64 = 165;
 pub const SYS_GETTIMEOFDAY: u64 = 169;
@@ -126,6 +148,7 @@ pub const SYS_MUNMAP: u64 = 215;
 pub const SYS_MREMAP: u64 = 216;
 pub const SYS_STATX: u64 = 291;
 pub const SYS_CLONE: u64 = 220;
+const SYS_MSYNC: u64 = 227;
 pub const SYS_MMAP: u64 = 222;
 pub const SYS_FADVISE64: u64 = 223;
 pub const SYS_MPROTECT: u64 = 226;
@@ -161,14 +184,58 @@ pub const MAX_TOTAL_SCRATCH_BYTES: usize = 64 * 1024 * 1024;
 #[allow(dead_code)]
 const AT_FDCWD: i64 = -100;
 const AT_EMPTY_PATH: u64 = 0x1000;
+/// Inodes 1 to 3 are `/dev/null`, `/proc/self/auxv` and `/tmp`; scratch files start at 10.
+const URANDOM_INO: u64 = 4;
+/// The program image behind `/proc/self/exe`, and the inode of that link itself.
+const EXE_INO: u64 = 5;
+const EXE_LINK_INO: u64 = 6;
+/// The largest `AF_UNIX` datagram Linux takes with its default send buffer, and the bytes one end may queue.
+const MAX_DGRAM: usize = 212_960;
+/// Datagrams one end may queue, so that empty ones cannot grow without bound.
+const MAX_QUEUED_DGRAMS: usize = 256;
+const MSG_PEEK: u64 = 0x2;
+const MSG_TRUNC: u64 = 0x20;
+pub(super) const MSG_DONTWAIT: u64 = 0x40;
+const MSG_NOSIGNAL: u64 = 0x4000;
+const ETXTBSY: i64 = 26;
+const ENOTSOCK: i64 = 88;
+const EMSGSIZE: i64 = 90;
+const ENOTCONN: i64 = 107;
+const ECONNREFUSED: i64 = 111;
+
+/// Message boundaries of a datagram socket: the length of each datagram queued in `rx`, and whether a send
+/// to a closed peer has already answered ECONNREFUSED.
+#[derive(Debug, Clone, Default)]
+struct Datagrams {
+    lens: VecDeque<usize>,
+    refused: bool,
+}
 
 #[derive(Debug, Clone)]
 enum InodeKind {
     Regular(Vec<u8>),
     Pipe(VecDeque<u8>),
+    /// `eventfd2`: the 64-bit counter. `semaphore`: `EFD_SEMAPHORE`, each read takes one.
+    EventFd {
+        count: u64,
+        semaphore: bool,
+    },
     DevNull,
     ProcAuxv,
+    /// `/dev/urandom`: the same fixed-seed stream as `getrandom`
+    Urandom,
+    /// One end of an `AF_UNIX` `socketpair`: the bytes waiting for this end, and the other end's inode
+    /// (gone once its last descriptor closes). `reset`: a stream peer closed with unread data, so one read is
+    /// ECONNRESET. `dgram`: set on a datagram pair.
+    Socket {
+        rx: VecDeque<u8>,
+        peer: u64,
+        reset: bool,
+        dgram: Option<Datagrams>,
+    },
     Directory,
+    /// A symbolic link in the scratch area, storing its target path verbatim.
+    Symlink(String),
     /// A file under `--root`, read in full when opened (read-only; freed with its last descriptor)
     HostFile(Vec<u8>),
     /// A directory under `--root`: its entries (name, `d_type`), `.` and `..` first, then sorted
@@ -244,11 +311,15 @@ fn desc_mut<'a>(
 
 const MREMAP_MAYMOVE: u64 = 1;
 const MAP_SHARED: u64 = 1;
+const MS_ASYNC: u64 = 1;
+const MS_INVALIDATE: u64 = 2;
+const MS_SYNC: u64 = 4;
 const MADV_DONTNEED: u64 = 4;
 const MAP_PRIVATE: u64 = 2;
 const MAP_SHARED_VALIDATE: u64 = 3;
 const MAP_TYPE: u64 = 0xf;
 const MAP_FIXED: u64 = 0x10;
+const MAP_FIXED_NOREPLACE: u64 = 0x100000;
 const MAP_ANONYMOUS: u64 = 0x20;
 const PROT_READ: u64 = 1;
 const PROT_WRITE: u64 = 2;
@@ -275,8 +346,11 @@ pub enum Outcome {
     /// Value for x0 (negative errno on failure, as the kernel returns it).
     Return(i64),
     Exit(i32),
-    /// Syscall (or syscall mode) this layer does not implement; the string says which.
+    /// Syscall mode (or signal delivery) this layer does not implement; the string says which. Stops the run.
     Unimplemented(String),
+    /// A syscall number this layer does not implement. The runner answers `-ENOSYS`, or stops under
+    /// `--strict-syscalls`.
+    UnknownSyscall(String),
     /// The guest would wait past a host limit (today only real `nanosleep` time); the run stops as an
     /// exhausted budget and the string says why.
     BudgetExhausted(String),
@@ -291,6 +365,21 @@ struct Mapping {
     start: u64,
     end: u64,
     private_anon: bool,
+    /// The inode of a file mapping.
+    file: Option<u64>,
+}
+
+/// One page of a `MAP_SHARED` mapping of a file opened for writing. Guest memory holds a copy of the file, kept
+/// coherent by `Process::sync_shared` around every system call: only a system call can look at the file.
+struct SharedPage {
+    ino: u64,
+    offset: usize,
+    /// The guest has had `PROT_WRITE` on it, so another mapping of the file would miss its stores.
+    writable: bool,
+    /// The file's size at `mmap`; the mapping cannot follow a change.
+    file_len: usize,
+    /// The page's file bytes at the last sync (none for a page past the end of the file).
+    shadow: Vec<u8>,
 }
 
 pub struct Process {
@@ -301,9 +390,16 @@ pub struct Process {
     mmap_total: u64,
     /// Virtual mappings (anonymous and file-backed), including unbacked PROT_NONE reservations.
     mappings: Vec<Mapping>,
+    /// Pages to keep coherent with their files, by address.
+    shared_pages: BTreeMap<u64, SharedPage>,
     pub(super) signal_mask: u64,
     /// Signals raised with `tgkill` while blocked, waiting for `rt_sigprocmask` to unblock them (bit `n - 1`).
     pub(super) signal_pending: u64,
+    /// Pending signals whose sender was `kill` (`si_code` `SI_USER`), not `tkill`/`tgkill`.
+    pub(super) signal_from_kill: u64,
+    /// The first 48 bytes of each `siginfo` that `rt_sigqueueinfo` queued, oldest first; `si_signo` names the signal.
+    /// A signal with an entry here has its `signal_pending` bit set.
+    pub(super) signal_queue: Vec<[u8; 48]>,
     pub(super) alt_stack: [u64; 3],
     pub(super) sigactions: [[u8; 32]; 65],
     started: Instant,
@@ -323,12 +419,21 @@ pub struct Process {
     next_ino: u64,
     rng: u64,
     warned_clone_thread: bool,
+    warned_epoll: bool,
+    /// `--strict-syscalls`: an unknown syscall number stops the run instead of returning `-ENOSYS`.
+    pub(super) strict_syscalls: bool,
+    /// Unknown syscall numbers already noted on stderr.
+    noted_unknown: std::collections::BTreeSet<u64>,
     /// `--root=DIR` (canonical): guest paths outside the scratch area name files under it, read-only
     host_root: Option<std::path::PathBuf>,
     /// The working directory: a normalized absolute guest path (`/` at start)
     cwd: String,
+    /// What `/proc/self/exe` links to: the program path as a normalized absolute guest path (empty: no link)
+    exe: String,
     /// The file mode creation mask (`umask`); new scratch files get `mode & !umask`
     umask: u32,
+    /// `membarrier(REGISTER_PRIVATE_EXPEDITED)` has been called.
+    membarrier_private: bool,
     /// Guest address-space layout (stack, mmap area, trampoline)
     pub(super) layout: Layout,
 }
@@ -399,6 +504,17 @@ impl Process {
         dentries.insert("/proc/self/auxv".to_string(), 2);
 
         inodes.insert(
+            URANDOM_INO,
+            Inode {
+                kind: InodeKind::Urandom,
+                ino: URANDOM_INO,
+                mode: 0o20666,
+                nlink: 1,
+            },
+        );
+        dentries.insert("/dev/urandom".to_string(), URANDOM_INO);
+
+        inodes.insert(
             3,
             Inode {
                 kind: InodeKind::Directory,
@@ -418,9 +534,12 @@ impl Process {
             layout: Layout::emulated(),
             mmap_total: 0,
             mappings: Vec::new(),
+            shared_pages: BTreeMap::new(),
             sigactions: [[0; 32]; 65],
             signal_mask: 0,
             signal_pending: 0,
+            signal_from_kill: 0,
+            signal_queue: Vec::new(),
             alt_stack: [0, 2, 0],
             started: Instant::now(),
             deterministic_ticks: None,
@@ -447,9 +566,82 @@ impl Process {
             next_ino: 10,
             rng: RNG_SEED,
             warned_clone_thread: false,
+            warned_epoll: false,
+            strict_syscalls: false,
+            noted_unknown: Default::default(),
             host_root: None,
             cwd: "/".to_string(),
+            exe: String::new(),
             umask: 0o022,
+            membarrier_private: false,
+        }
+    }
+
+    /// Sets what `/proc/self/exe` links to, from the program path the guest sees in `AT_EXECFN`.
+    pub(super) fn set_exe(&mut self, execfn: &str) {
+        self.exe = self.resolve(AT_FDCWD, execfn).unwrap_or_default();
+    }
+
+    /// Sets the bytes that opening `/proc/self/exe` reads.
+    pub(super) fn set_exe_image(&mut self, image: &[u8]) {
+        let kind = InodeKind::HostFile(image.to_vec());
+        let inode = Inode {
+            kind,
+            ino: EXE_INO,
+            mode: 0o100755,
+            nlink: 1,
+        };
+        self.inodes.insert(EXE_INO, inode);
+    }
+
+    /// Whether `norm` names the program's own `/proc/<self or pid>/exe` link.
+    fn is_exe_link(&self, norm: &str) -> bool {
+        !self.exe.is_empty()
+            && norm
+                .strip_prefix("/proc/")
+                .and_then(|rest| rest.strip_suffix("/exe"))
+                .is_some_and(|who| who == "self" || who.parse() == Ok(PID))
+    }
+
+    /// Whether `norm` names something below that link, which is a file, so `ENOTDIR`.
+    fn is_under_exe_link(&self, norm: &str) -> bool {
+        norm.match_indices("/exe/")
+            .any(|(at, _)| self.is_exe_link(&norm[..at + 4]))
+    }
+
+    fn exe_image_len(&self) -> Option<usize> {
+        match &self.inodes.get(&EXE_INO)?.kind {
+            InodeKind::HostFile(data) => Some(data.len()),
+            _ => None,
+        }
+    }
+
+    /// `openat` of the exe link: it opens the program image, read-only, as Linux does for a running program.
+    fn open_exe(&mut self, flags: u32, trailing_slash: bool) -> i64 {
+        if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
+            return -EEXIST;
+        }
+        if flags & O_NOFOLLOW != 0 && !trailing_slash {
+            return -ELOOP;
+        }
+        if self.exe_image_len().is_none() {
+            return -ENOENT;
+        }
+        if flags & O_DIRECTORY != 0 || trailing_slash {
+            return -ENOTDIR;
+        }
+        if flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0 {
+            return -ETXTBSY;
+        }
+        let file = OpenFile {
+            kind: FileKind::Inode(EXE_INO),
+            offset: 0,
+            flags,
+            dir: None,
+        };
+        match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
+            Ok(fd) => fd as i64,
+            Err(e) => e,
         }
     }
 
@@ -482,12 +674,17 @@ impl Process {
             FileKind::Inode(ino) => {
                 if let Some(inode) = self.inodes.get(&ino) {
                     match &inode.kind {
-                        InodeKind::DevNull | InodeKind::ProcAuxv => true,
+                        InodeKind::DevNull | InodeKind::ProcAuxv | InodeKind::Urandom => true,
+                        InodeKind::Socket { dgram: Some(d), .. } => !d.lens.is_empty(),
+                        InodeKind::Socket { rx, peer, reset, .. } => {
+                            !rx.is_empty() || *reset || !self.inodes.contains_key(peer)
+                        }
                         InodeKind::Regular(_) => f.flags & O_ACCMODE != O_WRONLY,
+                        InodeKind::EventFd { count, .. } => *count > 0,
                         InodeKind::Pipe(buf) => {
                             f.flags & O_ACCMODE != O_WRONLY && (!buf.is_empty() || !self.pipe_has_writers(ino))
                         }
-                        InodeKind::Directory | InodeKind::HostDir(_) => false,
+                        InodeKind::Directory | InodeKind::HostDir(_) | InodeKind::Symlink(_) => false,
                         InodeKind::HostFile(_) => true,
                     }
                 } else {
@@ -508,11 +705,21 @@ impl Process {
             FileKind::Inode(ino) => {
                 if let Some(inode) = self.inodes.get(&ino) {
                     match &inode.kind {
-                        InodeKind::DevNull => true,
-                        InodeKind::ProcAuxv | InodeKind::Directory | InodeKind::HostFile(_) | InodeKind::HostDir(_) => {
-                            false
-                        }
+                        InodeKind::DevNull | InodeKind::Urandom => true,
+                        InodeKind::Socket { peer, .. } => match self.inodes.get(peer).map(|i| &i.kind) {
+                            Some(InodeKind::Socket { rx, dgram: Some(d), .. }) => {
+                                rx.len() < MAX_DGRAM && d.lens.len() < MAX_QUEUED_DGRAMS
+                            }
+                            Some(InodeKind::Socket { rx, .. }) => rx.len() < MAX_PIPE_BYTES,
+                            _ => true,
+                        },
+                        InodeKind::ProcAuxv
+                        | InodeKind::Directory
+                        | InodeKind::HostFile(_)
+                        | InodeKind::HostDir(_)
+                        | InodeKind::Symlink(_) => false,
                         InodeKind::Regular(_) => f.flags & O_ACCMODE != O_RDONLY,
+                        InodeKind::EventFd { count, .. } => *count < u64::MAX - 1,
                         InodeKind::Pipe(buf) => {
                             f.flags & O_ACCMODE != O_RDONLY
                                 && (buf.len() < MAX_PIPE_BYTES || !self.pipe_has_readers(ino))
@@ -534,7 +741,9 @@ impl Process {
     /// Bytes held by open `--root` host files (each is freed with its last descriptor).
     fn host_file_bytes(&self) -> u64 {
         self.inodes
-            .values()
+            .iter()
+            .filter(|&(&ino, _)| ino != EXE_INO)
+            .map(|(_, i)| i)
             .map(|i| match &i.kind {
                 InodeKind::HostFile(d) => d.len() as u64,
                 _ => 0,
@@ -613,8 +822,14 @@ impl Process {
         if !still_open
             && let Some(inode) = self.inodes.get(&ino)
             && inode.nlink == 0
+            && let Some(inode) = self.inodes.remove(&ino)
+            && let InodeKind::Socket {
+                rx, peer, dgram: None, ..
+            } = inode.kind
+            && !rx.is_empty()
+            && let Some(InodeKind::Socket { reset, .. }) = self.inodes.get_mut(&peer).map(|i| &mut i.kind)
         {
-            self.inodes.remove(&ino);
+            *reset = true;
         }
     }
 
@@ -623,7 +838,8 @@ impl Process {
             .values()
             .map(|i| match &i.kind {
                 InodeKind::Regular(data) => data.len(),
-                InodeKind::Pipe(buf) => buf.len(),
+                InodeKind::Pipe(buf) | InodeKind::Socket { rx: buf, .. } => buf.len(),
+                InodeKind::Symlink(target) => target.len(),
                 _ => 0,
             })
             .sum()
@@ -636,7 +852,11 @@ impl Process {
                 ino >= 4
                     && matches!(
                         i.kind,
-                        InodeKind::Regular(_) | InodeKind::Pipe(_) | InodeKind::Directory
+                        InodeKind::Regular(_)
+                            | InodeKind::Pipe(_)
+                            | InodeKind::Socket { .. }
+                            | InodeKind::EventFd { .. }
+                            | InodeKind::Directory
                     )
             })
             .count()
@@ -674,6 +894,55 @@ impl Process {
         }
     }
 
+    /// `POLLHUP` when the other end of a socket has closed, plus `POLLERR` while ECONNRESET is pending.
+    fn socket_poll_flags(&self, fd: u64) -> i16 {
+        let kind = u32::try_from(fd)
+            .ok()
+            .and_then(|fd| desc(&self.files, &self.descs, fd))
+            .and_then(|f| match f.kind {
+                FileKind::Inode(ino) => self.inodes.get(&ino),
+                _ => None,
+            })
+            .map(|i| &i.kind);
+        // a datagram socket reports neither when its peer closes
+        let Some(InodeKind::Socket {
+            peer,
+            reset,
+            dgram: None,
+            ..
+        }) = kind
+        else {
+            return 0;
+        };
+        let hup = if self.inodes.contains_key(peer) { 0 } else { 0x0010 };
+        hup | if *reset { 0x0008 } else { 0 }
+    }
+
+    /// A path served from memory: a fixed node or the scratch tree. Any other path is looked up under `--root`.
+    fn is_allowed_path(&self, path: &str) -> bool {
+        self.is_fixed_node(path) || is_scratch_tree(path)
+    }
+
+    /// The files outside the scratch tree that every guest has. `/dev/urandom` gives way to a `--root` tree
+    /// that has its own (see `set_host_root`).
+    fn is_fixed_node(&self, path: &str) -> bool {
+        matches!(path, "/dev/null" | "/proc/self/auxv") || (path == "/dev/urandom" && self.dentries.contains_key(path))
+    }
+
+    /// Whether `fd` is a pipe, socket or eventfd without `O_NONBLOCK`: a read of it that found nothing (`EAGAIN`) must
+    /// wait instead of returning to the guest.
+    pub(super) fn is_blocking_stream(&self, fd: u64) -> bool {
+        let Some(file) = u32::try_from(fd).ok().and_then(|fd| desc(&self.files, &self.descs, fd)) else {
+            return false;
+        };
+        let FileKind::Inode(ino) = file.kind else { return false };
+        file.flags & O_NONBLOCK == 0
+            && matches!(
+                self.inodes.get(&ino).map(|i| &i.kind),
+                Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
+            )
+    }
+
     fn pipe_has_writers(&self, ino: u64) -> bool {
         self.descs
             .values()
@@ -697,6 +966,9 @@ impl Process {
             ));
         }
         self.host_root = Some(canonical);
+        if self.host_lookup("/dev/urandom", false).is_ok() {
+            self.dentries.remove("/dev/urandom");
+        }
         Ok(())
     }
 
@@ -711,7 +983,8 @@ impl Process {
         lookup_in_root(self.host_root.as_ref().ok_or(-ENOENT)?, norm, follow_last)
     }
 
-    /// `readlinkat(dirfd, path, buf, bufsiz)`: the text of a symlink under `--root`, cut to `bufsiz`, no NUL.
+    /// `readlinkat(dirfd, path, buf, bufsiz)`: the text of a symlink in the scratch area or under `--root`,
+    /// cut to `bufsiz`, no NUL.
     fn sys_readlinkat(&self, dirfd: i64, path_ptr: u64, buf: u64, bufsiz: u64, mmu: &mut Memory) -> i64 {
         let path = match read_path(path_ptr, mmu) {
             Ok(p) if p.is_empty() => return -ENOENT,
@@ -725,9 +998,31 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if is_allowed_path(&norm) {
-            // the scratch area has no symlinks
-            return if self.path_fs(&norm).is_some() {
+        let norm = match self.resolve_scratch_links(&norm, path.ends_with('/')) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if self.is_exe_link(&norm) {
+            let n = self.exe.len().min(bufsiz as usize);
+            if mmu.write_bytes(buf, &self.exe.as_bytes()[..n]).is_err() {
+                return -EFAULT;
+            }
+            return n as i64;
+        }
+        if self.is_allowed_path(&norm) {
+            if let Some(&ino) = self.dentries.get(&norm)
+                && let Some(inode) = self.inodes.get(&ino)
+            {
+                if let InodeKind::Symlink(target) = &inode.kind {
+                    let n = target.len().min(bufsiz as usize);
+                    if mmu.write_bytes(buf, &target.as_bytes()[..n]).is_err() {
+                        return -EFAULT;
+                    }
+                    return n as i64;
+                }
+                return -EINVAL;
+            }
+            return if self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp" {
                 -EINVAL
             } else {
                 -ENOENT
@@ -785,10 +1080,13 @@ impl Process {
                 .unwrap_or_default();
             children.sort();
             entries.extend(children);
-            (InodeKind::HostDir(entries), 0o40555)
+            (InodeKind::HostDir(entries), 0o40000 | host_perm(&meta, 0o555))
         } else {
             if flags & O_DIRECTORY != 0 {
                 return -ENOTDIR;
+            }
+            if !meta.is_file() {
+                return -ENODEV;
             }
             if writes {
                 return -EROFS;
@@ -796,14 +1094,25 @@ impl Process {
             if meta.len() > MAX_HOST_FILE {
                 return -EFBIG;
             }
-            if self.host_file_bytes().saturating_add(meta.len()) > self.host_files_limit {
+            let remaining = self.host_files_limit.saturating_sub(self.host_file_bytes());
+            if meta.len() > remaining {
                 return -ENOMEM;
             }
-            let Ok(data) = std::fs::read(&real) else { return -EACCES };
-            if self.host_file_bytes().saturating_add(data.len() as u64) > self.host_files_limit {
+            let cap = MAX_HOST_FILE.min(remaining);
+            let Ok(file) = std::fs::File::open(&real) else {
+                return -EACCES;
+            };
+            let mut data = Vec::new();
+            if std::io::Read::read_to_end(&mut std::io::Read::take(file, cap.saturating_add(1)), &mut data).is_err() {
+                return -EACCES;
+            }
+            if data.len() as u64 > MAX_HOST_FILE {
+                return -EFBIG;
+            }
+            if data.len() as u64 > remaining {
                 return -ENOMEM; // the file grew between the size check and the read
             }
-            (InodeKind::HostFile(data), 0o100444)
+            (InodeKind::HostFile(data), 0o100000 | host_perm(&meta, 0o444))
         };
         let key = self.next_ino;
         self.next_ino += 1;
@@ -857,6 +1166,7 @@ impl Process {
                     {
                         let d_type = match self.inodes.get(&child_ino).map(|i| &i.kind) {
                             Some(InodeKind::Directory) => 4u8,
+                            Some(InodeKind::Symlink(_)) => 10u8,
                             _ => 8u8,
                         };
                         listing.push((name.to_string(), d_type));
@@ -908,6 +1218,64 @@ impl Process {
         Ok(normalize_path(&format!("{base}/{raw}")))
     }
 
+    /// Walks a normalized guest path, expanding any scratch symlinks along the way (and redirecting to
+    /// `--root` if a scratch symlink points outside the scratch tree). `follow_last` controls whether a
+    /// final symlink component is followed. Returns `-ELOOP` after 40 symlink expansions or `-ENOTDIR`
+    /// if an intermediate scratch component is neither a directory nor a symlink.
+    fn resolve_scratch_links(&self, norm: &str, follow_last: bool) -> Result<String, i64> {
+        if !is_scratch_tree(norm) {
+            return Ok(norm.to_string());
+        }
+        let split_parts = |text: &str| {
+            text.split('/')
+                .filter(|c| !c.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let mut todo: VecDeque<String> = split_parts(norm).into();
+        let mut done: Vec<String> = Vec::new();
+        let mut links = 0u32;
+        while let Some(comp) = todo.pop_front() {
+            match comp.as_str() {
+                "." => continue,
+                ".." => {
+                    done.pop();
+                    continue;
+                }
+                _ => {}
+            }
+            done.push(comp);
+            let cur = format!("/{}", done.join("/"));
+            if is_scratch_tree(&cur)
+                && cur != "/tmp"
+                && cur != "/var/tmp"
+                && let Some(&ino) = self.dentries.get(&cur)
+                && let Some(inode) = self.inodes.get(&ino)
+            {
+                match &inode.kind {
+                    InodeKind::Symlink(target) if follow_last || !todo.is_empty() => {
+                        links += 1;
+                        if links > 40 {
+                            return Err(-ELOOP);
+                        }
+                        if target.starts_with('/') {
+                            done.clear();
+                        } else {
+                            done.pop();
+                        }
+                        for c in split_parts(target).into_iter().rev() {
+                            todo.push_front(c);
+                        }
+                    }
+                    InodeKind::Directory | InodeKind::Symlink(_) => {}
+                    _ if !todo.is_empty() => return Err(-ENOTDIR),
+                    _ => {}
+                }
+            }
+        }
+        Ok(format!("/{}", done.join("/")))
+    }
+
     /// The guest path of directory descriptor `fd`.
     fn dir_path(&self, fd: i64) -> Result<String, i64> {
         let file = u32::try_from(fd)
@@ -941,10 +1309,14 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        let is_dir = if is_allowed_path(&norm) {
+        let norm = match self.resolve_scratch_links(&norm, true) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let is_dir = if self.is_allowed_path(&norm) {
             if norm == "/tmp" || norm == "/var/tmp" {
                 true
-            } else if norm == "/dev/null" || norm == "/proc/self/auxv" {
+            } else if self.is_fixed_node(&norm) {
                 false
             } else if let Some(&ino) = self.dentries.get(&norm) {
                 matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory))
@@ -975,8 +1347,22 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if is_allowed_path(&norm) {
-            let known = matches!(norm.as_str(), "/dev/null" | "/proc/self/auxv" | "/tmp" | "/var/tmp")
+        let norm = match self.resolve_scratch_links(&norm, true) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if self.is_under_exe_link(&norm) {
+            return -ENOTDIR;
+        }
+        if self.is_exe_link(&norm) {
+            return match self.exe_image_len() {
+                None => -ENOENT,
+                Some(_) if mode & 2 != 0 => -EROFS,
+                Some(_) => 0,
+            };
+        }
+        if self.is_allowed_path(&norm) {
+            let known = (self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp")
                 || self.dentries.contains_key(&norm);
             return if known { 0 } else { -ENOENT };
         }
@@ -1012,7 +1398,30 @@ impl Process {
         }
     }
 
+    /// The default answer to an unknown syscall: one stderr line per number, so a guest loop cannot flood it.
+    pub(super) fn refuse_unknown(&mut self, nr: u64, out: &mut dyn Output) -> i64 {
+        if self.noted_unknown.insert(nr) {
+            let name = syscall_name(nr).map(|n| format!(" ({n})")).unwrap_or_default();
+            let msg = format!("[run-elf] unimplemented Linux syscall {nr}{name}: returning -ENOSYS\n");
+            out.write(2, msg.as_bytes());
+        }
+        -ENOSYS
+    }
+
     pub fn dispatch(&mut self, nr: u64, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> Outcome {
+        // Stores reach the file before the system call looks at it (or unmaps, or exits) ...
+        if let Err(why) = self.sync_shared(mmu) {
+            return Outcome::Unimplemented(why);
+        }
+        let outcome = self.dispatch_synced(nr, a, mmu, out);
+        // ... and what the call wrote reaches the mapping before the guest runs again.
+        match (self.sync_shared(mmu), outcome) {
+            (Err(why), Outcome::Return(_)) => Outcome::Unimplemented(why),
+            (_, outcome) => outcome,
+        }
+    }
+
+    fn dispatch_synced(&mut self, nr: u64, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> Outcome {
         // Unit tests only: a syscall number that panics, to prove a host panic becomes a structured stop.
         #[cfg(test)]
         if nr == TEST_PANIC_SYSCALL {
@@ -1027,9 +1436,26 @@ impl Process {
                 Ok(v) => v,
                 Err(why) => return Outcome::Unimplemented(why),
             },
-            SYS_MPROTECT => self.sys_mprotect(a, mmu),
+            SYS_MPROTECT => {
+                if a[2] & PROT_WRITE != 0
+                    && let Err(why) = self.allow_shared_stores(a[0], a[1])
+                {
+                    return Outcome::Unimplemented(why);
+                }
+                self.sys_mprotect(a, mmu)
+            }
             SYS_MUNMAP => self.sys_munmap(a[0], a[1], mmu),
+            SYS_MREMAP
+                if self
+                    .shared_pages
+                    .range(a[0]..a[0].saturating_add(a[1].max(1)))
+                    .next()
+                    .is_some() =>
+            {
+                return Outcome::Unimplemented("mremap of a MAP_SHARED mapping of a writable file".into());
+            }
             SYS_MREMAP => self.sys_mremap(a, mmu),
+            SYS_MSYNC => self.sys_msync(a[0], a[1], a[2], mmu),
             SYS_IOCTL => {
                 // Terminal queries are answered "not a tty" so stdio libraries choose full buffering.
                 if !self.is_fd_open(a[0]) {
@@ -1101,11 +1527,25 @@ impl Process {
                     -EFAULT
                 }
             }
+            SYS_RT_SIGPENDING => {
+                if a[1] > 8 {
+                    -EINVAL
+                } else {
+                    let pending = self.signal_pending & self.signal_mask;
+                    if mmu.write_bytes(a[0], &pending.to_le_bytes()[..a[1] as usize]).is_err() {
+                        -EFAULT
+                    } else {
+                        0
+                    }
+                }
+            }
+            129 => return self.sys_kill(a),
             130 => return self.sys_tkill(a),
             131 => return self.sys_tgkill(a),
+            138 => return self.sys_rt_sigqueueinfo(a, mmu),
             132 => self.sys_sigaltstack(a, mmu),
             SYS_CLOSE => self.close_fd(a[0] as u32),
-            SYS_FCNTL => self.sys_fcntl(a[0], a[1], a[2]),
+            SYS_FCNTL => self.sys_fcntl(a[0], a[1], a[2], mmu),
             SYS_DUP => match u32::try_from(a[0]).ok().and_then(|fd| self.files.get(&fd)).copied() {
                 Some(slot) => self.install_fd(slot.desc, false, 0).map_or_else(|e| e, i64::from),
                 None => -EBADF,
@@ -1119,19 +1559,31 @@ impl Process {
             7 | 10 | 13 | 16 => self.fd_fs(a[0]).map_or(-EBADF, |fs| xattr_result(nr, fs)),
             SYS_MKDIRAT => self.sys_mkdirat(a[0] as i64, a[1], a[2] as u32, mmu),
             SYS_UNLINKAT => self.sys_unlinkat(a[0] as i64, a[1], a[2] as i32, mmu),
+            SYS_SYMLINKAT => self.sys_symlinkat(a[0], a[1] as i64, a[2], mmu),
+            SYS_LINKAT => self.sys_linkat(a[0] as i64, a[1], a[2] as i64, a[3], a[4] as i32, mmu),
+            SYS_RENAMEAT => self.sys_renameat2(a[0] as i64, a[1], a[2] as i64, a[3], 0, mmu),
+            SYS_RENAMEAT2 => self.sys_renameat2(a[0] as i64, a[1], a[2] as i64, a[3], a[4] as u32, mmu),
             SYS_FTRUNCATE => self.sys_ftruncate(a[0], a[1]),
             SYS_OPENAT => self.sys_openat(a, mmu),
             SYS_PIPE2 => self.sys_pipe2(a[0], a[1], mmu),
+            SYS_EVENTFD2 => self.sys_eventfd2(a[0] as u32, a[1] as u32),
+            SYS_PREADV => self.sys_preadv(a[0], a[1], a[2], a[3], mmu),
+            SYS_PWRITEV => self.sys_pwritev(a[0], a[1], a[2], a[3], mmu, out),
             SYS_LSEEK => self.sys_lseek(a[0], a[1] as i64, a[2]),
             SYS_READ => self.sys_read(a[0], a[1], a[2], mmu),
             SYS_READV => self.sys_readv(a[0], a[1], a[2], mmu),
             SYS_PREAD64 => self.sys_pread64(a[0], a[1], a[2], a[3], mmu),
             SYS_PWRITE64 => self.sys_pwrite64(a[0], a[1], a[2], a[3], mmu),
             SYS_COPY_FILE_RANGE => self.sys_copy_file_range(a, mmu),
+            SYS_MEMFD_CREATE => self.sys_memfd_create(a[0], a[1] as u32, mmu),
             SYS_PPOLL => self.sys_ppoll(a, mmu),
             SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_FSTAT => self.sys_fstat(a[0], a[1], mmu),
+            SYS_FCHMOD => self.sys_fchmod(a[0], a[1] as u32),
+            SYS_FCHMODAT => self.sys_fchmodat(a[0] as i64, a[1], a[2] as u32, 0, mmu),
+            SYS_FCHMODAT2 => self.sys_fchmodat(a[0] as i64, a[1], a[2] as u32, a[3] as i32, mmu),
+            SYS_UTIMENSAT => self.sys_utimensat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_STATX => self.sys_statx(a[0] as i64, a[1], a[2] as i32, a[3] as u32, a[4], mmu),
             // fsync/fdatasync: the scratch file system is already in memory, so there is nothing to flush.
             // An open descriptor (stdio or a scratch inode) returns 0; a closed or unknown one is EBADF.
@@ -1209,6 +1661,9 @@ impl Process {
             // no networking: socket(2) fails as for an unsupported address family (musl's user lookup then reads
             // /etc/passwd, as without nscd)
             198 => -EAFNOSUPPORT,
+            199 => self.sys_socketpair(a[0], a[1], a[2], a[3], mmu),
+            206 => return self.sys_sendto(a, mmu, out),
+            207 => return self.sys_recvfrom(a, mmu),
             // sendfile(2) is not offered; EINVAL is what Linux returns for descriptors it cannot splice, and callers
             // such as busybox then copy with read/write
             71 => -EINVAL,
@@ -1242,6 +1697,7 @@ impl Process {
             SYS_CLOCK_GETRES => self.sys_clock_getres(a[0], a[1], mmu),
             SYS_UNAME => sys_uname(a[0], mmu),
             SYS_UMASK => std::mem::replace(&mut self.umask, a[0] as u32 & 0o777) as i64,
+            SYS_MEMBARRIER => self.sys_membarrier(a[0] as i32, a[1] as u32),
             SYS_SCHED_SETAFFINITY => sys_sched_setaffinity(a[0], a[1], a[2], mmu),
             SYS_SCHED_GETAFFINITY => sys_sched_getaffinity(a[0], a[1], a[2], mmu),
             SYS_GETCPU => sys_getcpu(a[0], a[1], a[2], mmu),
@@ -1264,9 +1720,49 @@ impl Process {
                 }
                 -ENOSYS
             }
-            _ => return Outcome::Unimplemented(describe_unimplemented(nr, &a)),
+            // There is no epoll, as on a kernel built without CONFIG_EPOLL. Runtimes that probe for it (CPython's
+            // `selectors`, imported by SciPy) fall back to `poll`; the note keeps the refusal visible.
+            SYS_EPOLL_CREATE1 => {
+                if !self.warned_epoll {
+                    self.warned_epoll = true;
+                    out.write(
+                        2,
+                        b"[run-elf] guest asked for epoll; it is not supported, epoll_create1 returned ENOSYS\n",
+                    );
+                }
+                -ENOSYS
+            }
+            _ => return Outcome::UnknownSyscall(describe_unimplemented(nr, &a)),
         };
         Outcome::Return(r)
+    }
+
+    /// `membarrier(cmd, flags)`. Guest threads run one at a time on one host thread, so every thread already sees
+    /// the others' accesses in program order and a barrier has nothing to do. `SYNC_CORE` and `RSEQ` commands are
+    /// not offered.
+    fn sys_membarrier(&mut self, cmd: i32, flags: u32) -> i64 {
+        const GLOBAL: i32 = 1;
+        const GLOBAL_EXPEDITED: i32 = 2;
+        const REGISTER_GLOBAL_EXPEDITED: i32 = 4;
+        const PRIVATE_EXPEDITED: i32 = 8;
+        const REGISTER_PRIVATE_EXPEDITED: i32 = 16;
+        if flags != 0 {
+            return -EINVAL;
+        }
+        match cmd {
+            // QUERY: the mask of the commands below
+            0 => i64::from(
+                GLOBAL | GLOBAL_EXPEDITED | REGISTER_GLOBAL_EXPEDITED | PRIVATE_EXPEDITED | REGISTER_PRIVATE_EXPEDITED,
+            ),
+            GLOBAL | GLOBAL_EXPEDITED | REGISTER_GLOBAL_EXPEDITED => 0,
+            PRIVATE_EXPEDITED if !self.membarrier_private => -EPERM,
+            PRIVATE_EXPEDITED => 0,
+            REGISTER_PRIVATE_EXPEDITED => {
+                self.membarrier_private = true;
+                0
+            }
+            _ => -EINVAL,
+        }
     }
 
     fn sys_openat(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
@@ -1286,7 +1782,19 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if !is_allowed_path(&norm) {
+        let follow_last =
+            (flags & O_NOFOLLOW == 0) && (!(flags & O_CREAT != 0 && flags & O_EXCL != 0) || path_str.ends_with('/'));
+        let norm = match self.resolve_scratch_links(&norm, follow_last) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if self.is_under_exe_link(&norm) {
+            return -ENOTDIR;
+        }
+        if self.is_exe_link(&norm) {
+            return self.open_exe(flags, path_str.ends_with('/'));
+        }
+        if !self.is_allowed_path(&norm) {
             return if self.host_root.is_some() {
                 self.open_host(&norm, flags)
             } else {
@@ -1294,14 +1802,14 @@ impl Process {
             };
         }
         let wants_dir = flags & O_DIRECTORY != 0;
-        if norm == "/dev/null" {
+        if norm == "/dev/null" || norm == "/dev/urandom" {
             if wants_dir {
                 return -ENOTDIR;
             }
             let cloexec = flags & O_CLOEXEC != 0;
             return match self.alloc_fd(
                 OpenFile {
-                    kind: FileKind::Inode(1),
+                    kind: FileKind::Inode(if norm == "/dev/null" { 1 } else { URANDOM_INO }),
                     offset: 0,
                     flags,
                     dir: None,
@@ -1355,6 +1863,14 @@ impl Process {
             };
         }
         if let Some(&ino) = self.dentries.get(&norm) {
+            let is_symlink = matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Symlink(_)));
+            if is_symlink {
+                return if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
+                    -EEXIST
+                } else {
+                    -ELOOP
+                };
+            }
             let is_dir = matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory));
             if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
                 return -EEXIST;
@@ -1424,6 +1940,232 @@ impl Process {
                 Err(e) => e,
             }
         }
+    }
+
+    fn sys_memfd_create(&mut self, name_ptr: u64, flags: u32, mmu: &Memory) -> i64 {
+        const MFD_CLOEXEC: u32 = 0x0001;
+        const MFD_ALLOW_SEALING: u32 = 0x0002;
+        const MFD_NOEXEC_SEAL: u32 = 0x0008;
+        const MFD_EXEC: u32 = 0x0010;
+        const ALLOWED_FLAGS: u32 = MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL | MFD_EXEC;
+        if flags & !ALLOWED_FLAGS != 0 {
+            return -EINVAL;
+        }
+        if name_ptr == 0 {
+            return -EFAULT;
+        }
+        let name = match read_path(name_ptr, mmu) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        if name.len() > 249 {
+            return -EINVAL;
+        }
+        if self.scratch_inode_count() >= MAX_SCRATCH_FILES {
+            return -ENOSPC;
+        }
+        let ino = self.next_ino;
+        self.next_ino += 1;
+        self.inodes.insert(
+            ino,
+            Inode {
+                kind: InodeKind::Regular(Vec::new()),
+                ino,
+                mode: 0o100777,
+                nlink: 0,
+            },
+        );
+        let cloexec = flags & MFD_CLOEXEC != 0;
+        match self.alloc_fd(
+            OpenFile {
+                kind: FileKind::Inode(ino),
+                offset: 0,
+                flags: O_RDWR,
+                dir: None,
+            },
+            cloexec,
+            0,
+        ) {
+            Ok(fd) => fd as i64,
+            Err(e) => {
+                self.inodes.remove(&ino);
+                e
+            }
+        }
+    }
+
+    /// The inode of the socket behind `fd`, and whether it is a datagram one.
+    fn socket_of(&self, fd: u64) -> Result<(u64, bool), i64> {
+        let file = u32::try_from(fd).ok().and_then(|fd| desc(&self.files, &self.descs, fd));
+        let ino = match file.ok_or(-EBADF)?.kind {
+            FileKind::Inode(ino) => ino,
+            _ => return Err(-ENOTSOCK),
+        };
+        match self.inodes.get(&ino).map(|i| &i.kind) {
+            Some(InodeKind::Socket { dgram, .. }) => Ok((ino, dgram.is_some())),
+            _ => Err(-ENOTSOCK),
+        }
+    }
+
+    /// Takes the next datagram of socket `ino` into `bufs` (`(address, length)` pairs). What does not fit is
+    /// dropped; `MSG_TRUNC` returns the full length and `MSG_PEEK` leaves the datagram queued.
+    fn recv_datagram(&mut self, ino: u64, bufs: &[(u64, u64)], flags: u64, mmu: &mut Memory) -> i64 {
+        let Some(InodeKind::Socket { rx, dgram: Some(d), .. }) = self.inodes.get_mut(&ino).map(|i| &mut i.kind) else {
+            return -EBADF;
+        };
+        let Some(&len) = d.lens.front() else {
+            return -EAGAIN;
+        };
+        let message: Vec<u8> = rx.iter().take(len).copied().collect();
+        let mut done = 0;
+        for &(base, room) in bufs {
+            let n = (len - done).min(room.min(MAX_IO_CALL) as usize);
+            if mmu.write_bytes(base, &message[done..done + n]).is_err() {
+                return -EFAULT;
+            }
+            done += n;
+        }
+        if flags & MSG_PEEK == 0 {
+            rx.drain(..len);
+            d.lens.pop_front();
+        }
+        (if flags & MSG_TRUNC != 0 { len } else { done }) as i64
+    }
+
+    /// `sendto(fd, buf, len, flags, NULL, 0)` on a socketpair end, which is `send`.
+    fn sys_sendto(&mut self, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> Outcome {
+        if let Err(e) = self.socket_of(a[0]) {
+            return Outcome::Return(e);
+        }
+        if a[3] & !(MSG_DONTWAIT | MSG_NOSIGNAL) != 0 {
+            return Outcome::Unimplemented(format!("sendto flags {:#x}", a[3]));
+        }
+        if a[4] != 0 {
+            return Outcome::Unimplemented("sendto with a destination address".to_string());
+        }
+        Outcome::Return(self.sys_write(a, mmu, out))
+    }
+
+    /// `recvfrom(fd, buf, len, flags, addr, addrlen)` on a socketpair end; the peer has no address.
+    fn sys_recvfrom(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
+        let [fd, buf, len, flags, addr, addr_len] = a;
+        let (ino, datagram) = match self.socket_of(fd) {
+            Ok(s) => s,
+            Err(e) => return Outcome::Return(e),
+        };
+        let known = MSG_PEEK | MSG_DONTWAIT | MSG_NOSIGNAL | if datagram { MSG_TRUNC } else { 0 };
+        if flags & !known != 0 {
+            return Outcome::Unimplemented(format!("recvfrom flags {flags:#x}"));
+        }
+        let got = if datagram {
+            self.recv_datagram(ino, &[(buf, len)], flags, mmu)
+        } else {
+            self.recv_stream(ino, fd, buf, len.min(MAX_IO_CALL), flags, mmu)
+        };
+        if got >= 0 && addr != 0 && mmu.write_u32(addr_len, 0).is_err() {
+            return Outcome::Return(-EFAULT);
+        }
+        Outcome::Return(got)
+    }
+
+    fn recv_stream(&mut self, ino: u64, fd: u64, buf: u64, len: u64, flags: u64, mmu: &mut Memory) -> i64 {
+        let Some(InodeKind::Socket { rx, peer, .. }) = self.inodes.get(&ino).map(|i| &i.kind) else {
+            return -EBADF;
+        };
+        // unlike `read`, an empty receive waits for data
+        if len == 0 && rx.is_empty() && self.inodes.contains_key(peer) {
+            return -EAGAIN;
+        }
+        if flags & MSG_PEEK != 0 && !rx.is_empty() {
+            let chunk: Vec<u8> = rx.iter().take(len as usize).copied().collect();
+            return match mmu.write_bytes(buf, &chunk) {
+                Ok(()) => chunk.len() as i64,
+                Err(_) => -EFAULT,
+            };
+        }
+        self.sys_read(fd, buf, len, mmu)
+    }
+
+    /// `socketpair(domain, type, protocol, sv)`: connected `AF_UNIX` stream or datagram ends.
+    fn sys_socketpair(&mut self, domain: u64, kind: u64, protocol: u64, sv: u64, mmu: &mut Memory) -> i64 {
+        let kind = kind as u32;
+        let flags = kind & !0xf;
+        if flags & !(O_CLOEXEC | O_NONBLOCK) != 0 {
+            return -EINVAL;
+        }
+        if domain as u32 != 1 {
+            // AF_INET and AF_INET6 exist but cannot make pairs
+            return match (domain as u32, kind & 0xf, protocol as u32) {
+                (2 | 10, _, 263..) => -EINVAL,
+                (2 | 10, 1, 0 | 6) | (2 | 10, 2, 0 | 17) => -EOPNOTSUPP,
+                (2 | 10, 1 | 2, _) => -EPROTONOSUPPORT,
+                (2 | 10, _, _) => -ESOCKTNOSUPPORT,
+                _ => -EAFNOSUPPORT,
+            };
+        }
+        if protocol as u32 > 1 {
+            return -EPROTONOSUPPORT;
+        }
+        // Linux makes an AF_UNIX SOCK_RAW (3) socket a datagram one
+        let datagram = match kind & 0xf {
+            1 => false,
+            2 | 3 => true,
+            _ => return -ESOCKTNOSUPPORT,
+        };
+        if self.scratch_inode_count() + 2 > MAX_SCRATCH_FILES {
+            return -ENOSPC;
+        }
+        if self.files.len() + 2 > MAX_OPEN_FDS {
+            return -EMFILE;
+        }
+        let first = self.next_ino;
+        self.next_ino += 2;
+        for (ino, peer) in [(first, first + 1), (first + 1, first)] {
+            let kind = InodeKind::Socket {
+                rx: VecDeque::new(),
+                peer,
+                reset: false,
+                dgram: datagram.then(Datagrams::default),
+            };
+            self.inodes.insert(
+                ino,
+                Inode {
+                    kind,
+                    ino,
+                    mode: 0o140777,
+                    nlink: 0,
+                },
+            );
+        }
+        let mut fds = [0u32; 2];
+        for i in 0..2 {
+            let file = OpenFile {
+                kind: FileKind::Inode(first + i as u64),
+                offset: 0,
+                flags: O_RDWR | (flags & O_NONBLOCK),
+                dir: None,
+            };
+            match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
+                Ok(fd) => fds[i] = fd,
+                Err(e) => {
+                    if i == 1 {
+                        self.close_fd(fds[0]);
+                    }
+                    self.inodes.remove(&first);
+                    self.inodes.remove(&(first + 1));
+                    return e;
+                }
+            }
+        }
+        let mut bytes = [0u8; 8];
+        bytes[..4].copy_from_slice(&(fds[0] as i32).to_le_bytes());
+        bytes[4..].copy_from_slice(&(fds[1] as i32).to_le_bytes());
+        if mmu.write_bytes(sv, &bytes).is_err() {
+            self.close_fd(fds[0]);
+            self.close_fd(fds[1]);
+            return -EFAULT;
+        }
+        0
     }
 
     fn sys_pipe2(&mut self, pipefd_ptr: u64, flags: u64, mmu: &mut Memory) -> i64 {
@@ -1502,7 +2244,11 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if !is_allowed_path(&norm) {
+        let norm = match self.resolve_scratch_links(&norm, false) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if !self.is_allowed_path(&norm) {
             if self.host_root.is_some() {
                 if self.host_lookup(&norm, false).is_ok() {
                     return -EEXIST;
@@ -1528,12 +2274,7 @@ impl Process {
                 -ENOENT
             };
         }
-        if norm == "/dev/null"
-            || norm == "/proc/self/auxv"
-            || norm == "/tmp"
-            || norm == "/var/tmp"
-            || self.dentries.contains_key(&norm)
-        {
+        if self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp" || self.dentries.contains_key(&norm) {
             return -EEXIST;
         }
         if let Err(e) = self.check_scratch_parent(&norm) {
@@ -1567,14 +2308,18 @@ impl Process {
             Ok(n) => n,
             Err(e) => return e,
         };
-        if !is_allowed_path(&norm) {
+        let norm = match self.resolve_scratch_links(&norm, false) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if !self.is_allowed_path(&norm) {
             return if self.host_path(&norm).is_some() {
                 -EROFS
             } else {
                 -ENOENT
             };
         }
-        if norm == "/dev/null" || norm == "/proc/self/auxv" || norm == "/tmp" || norm == "/var/tmp" {
+        if self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp" {
             return -EPERM;
         }
         let Some(&ino) = self.dentries.get(&norm) else {
@@ -1594,9 +2339,443 @@ impl Process {
         }
         self.dentries.remove(&norm);
         if let Some(inode) = self.inodes.get_mut(&ino) {
-            inode.nlink = 0;
+            inode.nlink = if is_dir { 0 } else { inode.nlink.saturating_sub(1) };
         }
         self.cleanup_inode(ino);
+        0
+    }
+
+    fn sys_symlinkat(&mut self, target_ptr: u64, newdirfd: i64, linkpath_ptr: u64, mmu: &Memory) -> i64 {
+        let target = match read_path(target_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let link_raw = match read_path(linkpath_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve(newdirfd, &link_raw) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve_scratch_links(&norm, false) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if !is_scratch_tree(&norm) {
+            return -EROFS;
+        }
+        if norm == "/tmp" || norm == "/var/tmp" || self.dentries.contains_key(&norm) {
+            return -EEXIST;
+        }
+        if link_raw.ends_with('/') {
+            return -ENOENT;
+        }
+        let parent = norm
+            .rsplit_once('/')
+            .map(|(p, _)| if p.is_empty() { "/" } else { p })
+            .unwrap_or("/");
+        if parent != "/tmp" && parent != "/var/tmp" {
+            match self.dentries.get(parent).and_then(|ino| self.inodes.get(ino)) {
+                Some(inode) if matches!(inode.kind, InodeKind::Directory) => {}
+                Some(_) => return -ENOTDIR,
+                None => {
+                    return if self.scratch_ancestor_not_dir(&norm) {
+                        -ENOTDIR
+                    } else {
+                        -ENOENT
+                    };
+                }
+            }
+        }
+        if self.dentries.len() >= MAX_SCRATCH_FILES + 4 {
+            return -ENOSPC;
+        }
+        if self.total_scratch_bytes() + target.len() > MAX_TOTAL_SCRATCH_BYTES {
+            return -ENOSPC;
+        }
+        let ino = self.next_ino;
+        self.next_ino += 1;
+        self.inodes.insert(
+            ino,
+            Inode {
+                kind: InodeKind::Symlink(target),
+                ino,
+                mode: 0o120777,
+                nlink: 1,
+            },
+        );
+        self.dentries.insert(norm, ino);
+        0
+    }
+
+    fn sys_linkat(
+        &mut self,
+        olddirfd: i64,
+        oldpath_ptr: u64,
+        newdirfd: i64,
+        newpath_ptr: u64,
+        flags: i32,
+        mmu: &Memory,
+    ) -> i64 {
+        const AT_SYMLINK_FOLLOW: i32 = 0x400;
+        const AT_EMPTY_PATH_I32: i32 = 0x1000;
+        if flags & !(AT_SYMLINK_FOLLOW | AT_EMPTY_PATH_I32) != 0 {
+            return -EINVAL;
+        }
+        let old_raw = match read_path(oldpath_ptr, mmu) {
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let new_raw = match read_path(newpath_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let new_norm = match self.resolve(newdirfd, &new_raw) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let new_norm = match self.resolve_scratch_links(&new_norm, false) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let old_ino = if old_raw.is_empty() {
+            if flags & AT_EMPTY_PATH_I32 == 0 {
+                return -ENOENT;
+            }
+            let Ok(fd32) = u32::try_from(olddirfd) else {
+                return -EBADF;
+            };
+            let Some(file) = desc(&self.files, &self.descs, fd32) else {
+                return -EBADF;
+            };
+            let FileKind::Inode(ino) = file.kind else {
+                return -EXDEV;
+            };
+            let Some(inode) = self.inodes.get(&ino) else {
+                return -EBADF;
+            };
+            match &inode.kind {
+                InodeKind::HostFile(_) | InodeKind::HostDir(_) => {
+                    return if !self.is_allowed_path(&new_norm) {
+                        -EROFS
+                    } else {
+                        -EXDEV
+                    };
+                }
+                InodeKind::Directory => return -EPERM,
+                InodeKind::DevNull | InodeKind::ProcAuxv | InodeKind::Urandom => {
+                    return if !is_scratch_tree(&new_norm) { -EROFS } else { -EXDEV };
+                }
+                InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. } => return -EXDEV,
+                InodeKind::Regular(_) | InodeKind::Symlink(_) => {
+                    if inode.nlink == 0 {
+                        return -ENOENT;
+                    }
+                    if !is_scratch_tree(&new_norm) {
+                        return if !self.is_allowed_path(&new_norm) {
+                            -EXDEV
+                        } else {
+                            -EROFS
+                        };
+                    }
+                    ino
+                }
+            }
+        } else {
+            let old_norm = match self.resolve(olddirfd, &old_raw) {
+                Ok(n) => n,
+                Err(e) => return e,
+            };
+            let old_norm = match self.resolve_scratch_links(&old_norm, flags & AT_SYMLINK_FOLLOW != 0) {
+                Ok(n) => n,
+                Err(e) => return e,
+            };
+            let old_scratch = is_scratch_tree(&old_norm);
+            let new_scratch = is_scratch_tree(&new_norm);
+            if !old_scratch {
+                if !self.is_allowed_path(&old_norm)
+                    && let Err(e) = self.host_lookup(&old_norm, flags & AT_SYMLINK_FOLLOW != 0)
+                {
+                    return e;
+                }
+                return if !new_scratch && !self.is_allowed_path(&old_norm) && !self.is_allowed_path(&new_norm) {
+                    -EROFS
+                } else {
+                    -EXDEV
+                };
+            }
+            if !new_scratch {
+                let exists = old_norm == "/tmp" || old_norm == "/var/tmp" || self.dentries.contains_key(&old_norm);
+                if !exists {
+                    return if self.scratch_ancestor_not_dir(&old_norm) {
+                        -ENOTDIR
+                    } else {
+                        -ENOENT
+                    };
+                }
+                return -EXDEV;
+            }
+            if old_norm == "/tmp" || old_norm == "/var/tmp" {
+                return -EPERM;
+            }
+            let Some(&ino) = self.dentries.get(&old_norm) else {
+                return if self.scratch_ancestor_not_dir(&old_norm) {
+                    -ENOTDIR
+                } else {
+                    -ENOENT
+                };
+            };
+            if matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory)) {
+                return -EPERM;
+            }
+            if old_raw.ends_with('/') {
+                return -ENOTDIR;
+            }
+            ino
+        };
+        if new_norm == "/tmp" || new_norm == "/var/tmp" {
+            return -EEXIST;
+        }
+        let new_parent = new_norm
+            .rsplit_once('/')
+            .map(|(p, _)| if p.is_empty() { "/" } else { p })
+            .unwrap_or("/");
+        if new_parent != "/tmp" && new_parent != "/var/tmp" {
+            match self.dentries.get(new_parent).and_then(|ino| self.inodes.get(ino)) {
+                Some(inode) if matches!(inode.kind, InodeKind::Directory) => {}
+                Some(_) => return -ENOTDIR,
+                None => {
+                    return if self.scratch_ancestor_not_dir(&new_norm) {
+                        -ENOTDIR
+                    } else {
+                        -ENOENT
+                    };
+                }
+            }
+        }
+        if self.dentries.contains_key(&new_norm) {
+            return -EEXIST;
+        }
+        if new_raw.ends_with('/') {
+            return -ENOENT;
+        }
+        if self.dentries.len() >= MAX_SCRATCH_FILES + 4 {
+            return -ENOSPC;
+        }
+        if let Some(inode) = self.inodes.get_mut(&old_ino) {
+            inode.nlink = inode.nlink.saturating_add(1);
+        }
+        self.dentries.insert(new_norm, old_ino);
+        0
+    }
+
+    fn scratch_ancestor_not_dir(&self, norm: &str) -> bool {
+        let mut cur = norm;
+        while let Some((parent, _)) = cur.rsplit_once('/') {
+            if parent.is_empty() || parent == "/tmp" || parent == "/var/tmp" {
+                break;
+            }
+            if let Some(&ino) = self.dentries.get(parent)
+                && !matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory))
+            {
+                return true;
+            }
+            cur = parent;
+        }
+        false
+    }
+
+    fn sys_renameat2(
+        &mut self,
+        olddirfd: i64,
+        oldpath_ptr: u64,
+        newdirfd: i64,
+        newpath_ptr: u64,
+        flags: u32,
+        mmu: &Memory,
+    ) -> i64 {
+        const RENAME_NOREPLACE: u32 = 1;
+        const RENAME_EXCHANGE: u32 = 2;
+        if flags & !(RENAME_NOREPLACE | RENAME_EXCHANGE) != 0 || flags == (RENAME_NOREPLACE | RENAME_EXCHANGE) {
+            return -EINVAL;
+        }
+        let old_raw = match read_path(oldpath_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let new_raw = match read_path(newpath_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let old_norm = match self.resolve(olddirfd, &old_raw) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let old_norm = match self.resolve_scratch_links(&old_norm, false) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let new_norm = match self.resolve(newdirfd, &new_raw) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let new_norm = match self.resolve_scratch_links(&new_norm, false) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let old_scratch = is_scratch_tree(&old_norm);
+        let new_scratch = is_scratch_tree(&new_norm);
+        if !old_scratch && !new_scratch {
+            if !self.is_allowed_path(&old_norm) {
+                if let Err(e) = self.host_lookup(&old_norm, false) {
+                    return e;
+                }
+                if !self.is_allowed_path(&new_norm) {
+                    return -EROFS;
+                }
+                return -EXDEV;
+            }
+            return if old_norm == new_norm { -EROFS } else { -EXDEV };
+        }
+        if old_scratch != new_scratch {
+            if old_scratch {
+                let exists = old_norm == "/tmp" || old_norm == "/var/tmp" || self.dentries.contains_key(&old_norm);
+                if !exists {
+                    return if self.scratch_ancestor_not_dir(&old_norm) {
+                        -ENOTDIR
+                    } else {
+                        -ENOENT
+                    };
+                }
+            } else if !self.is_allowed_path(&old_norm)
+                && let Err(e) = self.host_lookup(&old_norm, false)
+            {
+                return e;
+            }
+            return -EXDEV;
+        }
+        if old_norm == "/tmp" || old_norm == "/var/tmp" || new_norm == "/tmp" || new_norm == "/var/tmp" {
+            return -EBUSY;
+        }
+        let Some(&old_ino) = self.dentries.get(&old_norm) else {
+            return if self.scratch_ancestor_not_dir(&old_norm) {
+                -ENOTDIR
+            } else {
+                -ENOENT
+            };
+        };
+        let old_is_dir = matches!(self.inodes.get(&old_ino).map(|i| &i.kind), Some(InodeKind::Directory));
+        if old_raw.ends_with('/') && !old_is_dir {
+            return -ENOTDIR;
+        }
+        let new_parent = new_norm
+            .rsplit_once('/')
+            .map(|(p, _)| if p.is_empty() { "/" } else { p })
+            .unwrap_or("/");
+        if new_parent != "/tmp" && new_parent != "/var/tmp" {
+            match self.dentries.get(new_parent).and_then(|ino| self.inodes.get(ino)) {
+                Some(inode) if matches!(inode.kind, InodeKind::Directory) => {}
+                Some(_) => return -ENOTDIR,
+                None => {
+                    return if self.scratch_ancestor_not_dir(&new_norm) {
+                        -ENOTDIR
+                    } else {
+                        -ENOENT
+                    };
+                }
+            }
+        }
+        if old_norm == new_norm {
+            return if flags & RENAME_NOREPLACE != 0 { -EEXIST } else { 0 };
+        }
+        if flags & RENAME_EXCHANGE != 0 {
+            let Some(&new_ino) = self.dentries.get(&new_norm) else {
+                return -ENOENT;
+            };
+            let new_is_dir = matches!(self.inodes.get(&new_ino).map(|i| &i.kind), Some(InodeKind::Directory));
+            if new_raw.ends_with('/') && !new_is_dir {
+                return -ENOTDIR;
+            }
+            if is_strict_ancestor(&old_norm, &new_norm) || is_strict_ancestor(&new_norm, &old_norm) {
+                return -EINVAL;
+            }
+            let old_dentries = std::mem::take(&mut self.dentries);
+            for (k, ino) in old_dentries {
+                let mapped = remap_path(&k, &old_norm, &new_norm)
+                    .or_else(|| remap_path(&k, &new_norm, &old_norm))
+                    .unwrap_or(k);
+                self.dentries.insert(mapped, ino);
+            }
+            if let Some(mapped) =
+                remap_path(&self.cwd, &old_norm, &new_norm).or_else(|| remap_path(&self.cwd, &new_norm, &old_norm))
+            {
+                self.cwd = mapped;
+            }
+            for desc in self.descs.values_mut() {
+                if let Some(dir) = desc.dir.as_deref()
+                    && let Some(mapped) =
+                        remap_path(dir, &old_norm, &new_norm).or_else(|| remap_path(dir, &new_norm, &old_norm))
+                {
+                    desc.dir = Some(mapped);
+                }
+            }
+            return 0;
+        }
+        if old_is_dir && is_strict_ancestor(&old_norm, &new_norm) {
+            return -EINVAL;
+        }
+        if let Some(&new_ino) = self.dentries.get(&new_norm) {
+            if flags & RENAME_NOREPLACE != 0 {
+                return -EEXIST;
+            }
+            let new_is_dir = matches!(self.inodes.get(&new_ino).map(|i| &i.kind), Some(InodeKind::Directory));
+            if new_raw.ends_with('/') && !new_is_dir {
+                return -ENOTDIR;
+            }
+            if new_ino == old_ino {
+                return 0;
+            }
+            if old_is_dir && !new_is_dir {
+                return -ENOTDIR;
+            }
+            if !old_is_dir && new_is_dir {
+                return -EISDIR;
+            }
+            if old_is_dir && new_is_dir {
+                let prefix = format!("{new_norm}/");
+                if self.dentries.keys().any(|k| k.starts_with(&prefix)) {
+                    return -ENOTEMPTY;
+                }
+            }
+            self.dentries.remove(&new_norm);
+            if let Some(inode) = self.inodes.get_mut(&new_ino) {
+                inode.nlink = if new_is_dir { 0 } else { inode.nlink.saturating_sub(1) };
+            }
+            self.cleanup_inode(new_ino);
+        } else if new_raw.ends_with('/') && !old_is_dir {
+            return -ENOTDIR;
+        }
+        let old_dentries = std::mem::take(&mut self.dentries);
+        for (k, ino) in old_dentries {
+            let mapped = remap_path(&k, &old_norm, &new_norm).unwrap_or(k);
+            self.dentries.insert(mapped, ino);
+        }
+        if let Some(mapped) = remap_path(&self.cwd, &old_norm, &new_norm) {
+            self.cwd = mapped;
+        }
+        for desc in self.descs.values_mut() {
+            if let Some(dir) = desc.dir.as_deref()
+                && let Some(mapped) = remap_path(dir, &old_norm, &new_norm)
+            {
+                desc.dir = Some(mapped);
+            }
+        }
         0
     }
 
@@ -1656,6 +2835,35 @@ impl Process {
                         desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset += avail as u64;
                         avail as i64
                     }
+                    InodeKind::Urandom => {
+                        let data = random_bytes(&mut self.rng, count);
+                        if mmu.write_bytes(buf, &data).is_err() {
+                            return -EFAULT;
+                        }
+                        count as i64
+                    }
+                    InodeKind::Socket { rx, peer, reset, dgram } => {
+                        let peer = *peer;
+                        if count == 0 {
+                            return 0;
+                        }
+                        if dgram.is_some() {
+                            return self.recv_datagram(ino, &[(buf, count as u64)], 0, mmu);
+                        }
+                        if rx.is_empty() {
+                            if std::mem::take(reset) {
+                                return -ECONNRESET;
+                            }
+                            return if self.inodes.contains_key(&peer) { -EAGAIN } else { 0 };
+                        }
+                        let n = count.min(rx.len());
+                        let chunk: Vec<u8> = rx.iter().take(n).copied().collect();
+                        if mmu.write_bytes(buf, &chunk).is_err() {
+                            return -EFAULT;
+                        }
+                        rx.drain(..n);
+                        n as i64
+                    }
                     InodeKind::Pipe(pipe_buf) => {
                         if count == 0 {
                             return 0;
@@ -1671,13 +2879,31 @@ impl Process {
                         pipe_buf.drain(..n);
                         n as i64
                     }
+                    InodeKind::EventFd {
+                        count: counter,
+                        semaphore,
+                    } => {
+                        if count < 8 {
+                            return -EINVAL;
+                        }
+                        if *counter == 0 {
+                            return -EAGAIN;
+                        }
+                        let value = if *semaphore { 1 } else { *counter };
+                        if mmu.write_bytes(buf, &value.to_le_bytes()).is_err() {
+                            return -EFAULT;
+                        }
+                        *counter -= value;
+                        8
+                    }
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
+                    InodeKind::Symlink(_) => -EBADF,
                 }
             }
         }
     }
 
-    fn sys_pread64(&self, fd: u64, buf: u64, count: u64, offset: u64, mmu: &mut Memory) -> i64 {
+    fn sys_pread64(&mut self, fd: u64, buf: u64, count: u64, offset: u64, mmu: &mut Memory) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
         let Some(file) = desc(&self.files, &self.descs, fd32) else {
             return -EBADF;
@@ -1728,8 +2954,16 @@ impl Process {
                         }
                         avail as i64
                     }
-                    InodeKind::Pipe(_) => -ESPIPE,
+                    InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. } => -ESPIPE,
+                    InodeKind::Urandom => {
+                        let data = random_bytes(&mut self.rng, count);
+                        if mmu.write_bytes(buf, &data).is_err() {
+                            return -EFAULT;
+                        }
+                        count as i64
+                    }
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
+                    InodeKind::Symlink(_) => -EBADF,
                 }
             }
         }
@@ -1738,6 +2972,23 @@ impl Process {
     fn sys_readv(&mut self, fd: u64, iov: u64, cnt: u64, mmu: &mut Memory) -> i64 {
         if cnt > MAX_IOV {
             return -EINVAL;
+        }
+        // one `readv` takes one datagram, however many buffers it fills
+        if let Ok((ino, true)) = self.socket_of(fd) {
+            let mut bufs = Vec::new();
+            for i in 0..cnt {
+                let (Ok(base), Ok(len)) = (
+                    mmu.read_u64(iov.wrapping_add(i * 16)),
+                    mmu.read_u64(iov.wrapping_add(i * 16 + 8)),
+                ) else {
+                    return -EFAULT;
+                };
+                bufs.push((base, len));
+            }
+            if bufs.iter().all(|&(_, len)| len == 0) {
+                return 0;
+            }
+            return self.recv_datagram(ino, &bufs, 0, mmu);
         }
         let mut total = 0i64;
         for i in 0..cnt {
@@ -1755,7 +3006,8 @@ impl Process {
                 return if total > 0 { total } else { n };
             }
             total += n;
-            if (n as u64) < len {
+            // one `readv` of an eventfd reads its counter once
+            if (n as u64) < len || self.is_eventfd(fd) {
                 break;
             }
         }
@@ -1808,10 +3060,72 @@ impl Process {
                     return -EBADF;
                 };
                 match &mut inode.kind {
-                    InodeKind::DevNull => count as i64,
+                    InodeKind::DevNull | InodeKind::Urandom => count as i64,
                     InodeKind::ProcAuxv => -EACCES,
+                    InodeKind::Socket { peer, dgram, .. } => {
+                        let (peer, datagram) = (*peer, dgram.is_some());
+                        if datagram && data.len() > MAX_DGRAM {
+                            return -EMSGSIZE;
+                        }
+                        let Some(InodeKind::Socket { rx, dgram: queue, .. }) =
+                            self.inodes.get_mut(&peer).map(|i| &mut i.kind)
+                        else {
+                            if !datagram {
+                                return -EPIPE;
+                            }
+                            let Some(InodeKind::Socket { dgram: Some(own), .. }) =
+                                self.inodes.get_mut(&ino).map(|i| &mut i.kind)
+                            else {
+                                return -EBADF;
+                            };
+                            return if std::mem::replace(&mut own.refused, true) {
+                                -ENOTCONN
+                            } else {
+                                -ECONNREFUSED
+                            };
+                        };
+                        if let Some(queue) = queue {
+                            if queue.lens.len() >= MAX_QUEUED_DGRAMS || rx.len() + data.len() > MAX_DGRAM {
+                                return -EAGAIN;
+                            }
+                            if total_scratch + data.len() > MAX_TOTAL_SCRATCH_BYTES {
+                                return -ENOSPC;
+                            }
+                            rx.extend(data);
+                            queue.lens.push_back(data.len());
+                            return data.len() as i64;
+                        }
+                        if data.is_empty() {
+                            return 0;
+                        }
+                        let n = data.len().min(MAX_PIPE_BYTES.saturating_sub(rx.len()));
+                        if n == 0 {
+                            return -EAGAIN;
+                        }
+                        if total_scratch + n > MAX_TOTAL_SCRATCH_BYTES {
+                            return -ENOSPC;
+                        }
+                        rx.extend(&data[..n]);
+                        n as i64
+                    }
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
+                    InodeKind::Symlink(_) => -EBADF,
                     InodeKind::HostFile(_) => -EBADF,
+                    InodeKind::EventFd { count: counter, .. } => {
+                        let Some(&add) = data.first_chunk::<8>() else {
+                            return -EINVAL;
+                        };
+                        let add = u64::from_le_bytes(add);
+                        if add == u64::MAX {
+                            return -EINVAL;
+                        }
+                        // the counter stops at u64::MAX - 1; a blocking writer is not made to wait
+                        if add >= u64::MAX - *counter {
+                            return -EAGAIN;
+                        }
+                        *counter += add;
+                        8
+                    }
                     InodeKind::Pipe(pipe_buf) => {
                         if !has_readers {
                             return -EPIPE;
@@ -1884,9 +3198,11 @@ impl Process {
                     return -EBADF;
                 };
                 match &mut inode.kind {
-                    InodeKind::DevNull => count as i64,
+                    InodeKind::DevNull | InodeKind::Urandom => count as i64,
                     InodeKind::ProcAuxv => -EACCES,
+                    InodeKind::Socket { .. } | InodeKind::EventFd { .. } => -ESPIPE,
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
+                    InodeKind::Symlink(_) => -EBADF,
                     InodeKind::HostFile(_) => -EBADF,
                     InodeKind::Pipe(_) => -ESPIPE,
                     InodeKind::Regular(content) => {
@@ -2117,10 +3433,12 @@ impl Process {
                 };
                 match &inode.kind {
                     InodeKind::DevNull => 0,
-                    InodeKind::Pipe(_) => return -ESPIPE,
+                    InodeKind::Pipe(_) | InodeKind::Socket { .. } => return -ESPIPE,
+                    InodeKind::Urandom | InodeKind::EventFd { .. } => return 0,
                     InodeKind::ProcAuxv => self.auxv_data.len() as i64,
                     InodeKind::Regular(d) | InodeKind::HostFile(d) => d.len() as i64,
                     InodeKind::Directory | InodeKind::HostDir(_) => 4096,
+                    InodeKind::Symlink(_) => return -EINVAL,
                 }
             }
         };
@@ -2170,7 +3488,12 @@ impl Process {
         0
     }
 
-    fn sys_fcntl(&mut self, fd: u64, cmd: u64, arg: u64) -> i64 {
+    fn sys_fcntl(&mut self, fd: u64, cmd: u64, arg: u64, mmu: &mut Memory) -> i64 {
+        const F_GETLK: u64 = 5;
+        const F_OFD_GETLK: u64 = 36;
+        const F_RDLCK: i16 = 0;
+        const F_WRLCK: i16 = 1;
+        const F_UNLCK: i16 = 2;
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
         let Some(slot) = self.files.get(&fd32).copied() else {
             return -EBADF;
@@ -2194,7 +3517,29 @@ impl Process {
             3 => self.descs.get(&slot.desc).map_or(-EBADF, |f| f.flags as i64),
             4 => {
                 if let Some(f) = self.descs.get_mut(&slot.desc) {
-                    f.flags = (f.flags & !O_APPEND) | (arg as u32 & O_APPEND);
+                    let settable = O_APPEND | O_NONBLOCK;
+                    f.flags = (f.flags & !settable) | (arg as u32 & settable);
+                }
+                0
+            }
+            // F_GETLK / F_OFD_GETLK: single-process guest has no external conflicting locks, so report
+            // F_UNLCK in struct flock.l_type (required by SQLite and other lock probes).
+            F_GETLK | F_OFD_GETLK => {
+                let mut flock = [0u8; 32];
+                if mmu.read_bytes(arg, &mut flock).is_err() {
+                    return -EFAULT;
+                }
+                let l_type = i16::from_le_bytes([flock[0], flock[1]]);
+                let l_whence = i16::from_le_bytes([flock[2], flock[3]]);
+                let l_pid = i32::from_le_bytes([flock[24], flock[25], flock[26], flock[27]]);
+                if !matches!(l_type, F_RDLCK | F_WRLCK) || !(0..=2).contains(&l_whence) {
+                    return -EINVAL;
+                }
+                if cmd == F_OFD_GETLK && l_pid != 0 {
+                    return -EINVAL;
+                }
+                if mmu.write_bytes(arg, &F_UNLCK.to_le_bytes()).is_err() {
+                    return -EFAULT;
                 }
                 0
             }
@@ -2209,16 +3554,7 @@ impl Process {
             return -EINVAL;
         }
         let n = len.min(MAX_GETRANDOM);
-        let mut data = Vec::with_capacity(n as usize);
-        while (data.len() as u64) < n {
-            let mut x = self.rng;
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            self.rng = x;
-            data.extend_from_slice(&x.wrapping_mul(0x2545_F491_4F6C_DD1D).to_le_bytes());
-        }
-        data.truncate(n as usize);
+        let data = random_bytes(&mut self.rng, n as usize);
         if mmu.write_bytes(buf, &data).is_err() {
             return -EFAULT;
         }
@@ -2274,7 +3610,7 @@ impl Process {
                 if self.is_fd_writable(fd as u64) {
                     r |= events & (0x0004 | 0x0100);
                 }
-                r
+                r | self.socket_poll_flags(fd as u64)
             };
             if mmu.write_bytes(entry_addr + 6, &revents.to_le_bytes()).is_err() {
                 return -EFAULT;
@@ -2356,9 +3692,10 @@ impl Process {
             return None;
         }
         let norm = self.resolve(AT_FDCWD, path).ok()?;
+        let norm = self.resolve_scratch_links(&norm, true).ok()?;
         if norm == "/proc/self/auxv" {
             Some(GuestFs::Proc)
-        } else if is_allowed_path(&norm) {
+        } else if self.is_allowed_path(&norm) {
             let scratch =
                 norm == "/dev/null" || norm == "/tmp" || norm == "/var/tmp" || self.dentries.contains_key(&norm);
             scratch.then_some(GuestFs::Scratch)
@@ -2376,9 +3713,14 @@ impl Process {
             FileKind::Inode(ino) => match self.inodes.get(&ino)?.kind {
                 InodeKind::ProcAuxv => GuestFs::Proc,
                 InodeKind::HostFile(_) | InodeKind::HostDir(_) => GuestFs::Root,
-                InodeKind::Regular(_) | InodeKind::Pipe(_) | InodeKind::DevNull | InodeKind::Directory => {
-                    GuestFs::Scratch
-                }
+                InodeKind::Regular(_)
+                | InodeKind::Pipe(_)
+                | InodeKind::Socket { .. }
+                | InodeKind::EventFd { .. }
+                | InodeKind::DevNull
+                | InodeKind::Urandom
+                | InodeKind::Directory
+                | InodeKind::Symlink(_) => GuestFs::Scratch,
             },
         })
     }
@@ -2463,7 +3805,13 @@ impl Process {
                     InodeKind::Regular(d) => Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, d.len() as i64)),
                     InodeKind::HostFile(d) => Ok(StatMeta::new(11, inode.ino, inode.mode, 1, 0, d.len() as i64)),
                     InodeKind::Pipe(buf) => Ok(StatMeta::new(1, ino, inode.mode, 1, 0, buf.len() as i64)),
+                    InodeKind::Urandom => Ok(StatMeta::new(5, URANDOM_INO, 0o20666, 1, 0x0109, 0)),
+                    InodeKind::Socket { .. } => Ok(StatMeta::new(7, ino, inode.mode, 1, 0, 0)),
+                    InodeKind::EventFd { .. } => Ok(StatMeta::new(7, ino, inode.mode, 1, 0, 0)),
                     InodeKind::Directory => Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, 4096)),
+                    InodeKind::Symlink(target) => {
+                        Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, target.len() as i64))
+                    }
                     InodeKind::HostDir(_) => Ok(StatMeta::new(11, inode.ino, inode.mode, 2, 0, 4096)),
                 }
             }
@@ -2485,7 +3833,21 @@ impl Process {
             return Err(-ENOENT);
         }
         let norm = self.resolve(dirfd, &path_str)?;
-        if !is_allowed_path(&norm) {
+        let norm = self.resolve_scratch_links(&norm, flags & AT_SYMLINK_NOFOLLOW == 0 || path_str.ends_with('/'))?;
+        if self.is_under_exe_link(&norm) {
+            return Err(-ENOTDIR);
+        }
+        if self.is_exe_link(&norm) {
+            if path_str.ends_with('/') {
+                return Err(-ENOTDIR);
+            }
+            if flags & AT_SYMLINK_NOFOLLOW != 0 {
+                return Ok(StatMeta::new(6, EXE_LINK_INO, 0o120777, 1, 0, 0));
+            }
+            let size = self.exe_image_len().ok_or(-ENOENT)?;
+            return Ok(StatMeta::new(11, EXE_INO, 0o100755, 1, 0, size as i64));
+        }
+        if !self.is_allowed_path(&norm) {
             let real = self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0)?;
             let Ok(meta) = std::fs::symlink_metadata(&real) else {
                 return Err(-ENOENT);
@@ -2495,14 +3857,17 @@ impl Process {
                 let len = std::fs::read_link(&real).map_or(0, |t| t.to_string_lossy().len());
                 (0o120777, 1, len as i64)
             } else if meta.is_dir() {
-                (0o40555, 2, 4096)
+                (0o40000 | host_perm(&meta, 0o555), 2, 4096)
             } else {
-                (0o100444, 1, meta.len() as i64)
+                (0o100000 | host_perm(&meta, 0o444), 1, meta.len() as i64)
             };
             return Ok(StatMeta::new(11, ino, mode, nlink, 0, size));
         }
         if norm == "/dev/null" {
             return Ok(StatMeta::new(5, 1, 0o20666, 1, 0x0103, 0));
+        }
+        if norm == "/dev/urandom" {
+            return Ok(StatMeta::new(5, URANDOM_INO, 0o20666, 1, 0x0109, 0));
         }
         if norm == "/proc/self/auxv" {
             return Ok(StatMeta::new(6, 2, 0o100444, 1, 0, self.auxv_data.len() as i64));
@@ -2516,6 +3881,7 @@ impl Process {
             let size = match &inode.kind {
                 InodeKind::Regular(d) => d.len() as i64,
                 InodeKind::Directory => 4096,
+                InodeKind::Symlink(target) => target.len() as i64,
                 _ => 0,
             };
             return Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, size));
@@ -2541,6 +3907,135 @@ impl Process {
         match self.stat_at_meta(dirfd, path_ptr, flags, mmu) {
             Ok(m) => self.write_statx_meta(statxbuf, m, mmu),
             Err(e) => e,
+        }
+    }
+
+    fn sys_utimensat(&self, dirfd: i64, path_ptr: u64, times_ptr: u64, flags: i32, mmu: &Memory) -> i64 {
+        const UTIME_NOW: i64 = 0x3fff_ffff;
+        const UTIME_OMIT: i64 = 0x3fff_fffe;
+        if flags & !AT_SYMLINK_NOFOLLOW != 0 {
+            return -EINVAL;
+        }
+        if times_ptr != 0 {
+            let mut raw = [0u8; 32];
+            if mmu.read_bytes(times_ptr, &mut raw).is_err() {
+                return -EFAULT;
+            }
+            for chunk in [8..16, 24..32] {
+                let nsec = i64::from_le_bytes(raw[chunk].try_into().unwrap());
+                if !((0..1_000_000_000).contains(&nsec) || nsec == UTIME_NOW || nsec == UTIME_OMIT) {
+                    return -EINVAL;
+                }
+            }
+        }
+        if path_ptr == 0 {
+            if flags != 0 {
+                return -EINVAL;
+            }
+            return match self.fd_fs(dirfd as u64) {
+                Some(GuestFs::Root | GuestFs::Proc) => -EROFS,
+                Some(GuestFs::Scratch | GuestFs::Terminal) => 0,
+                None => -EBADF,
+            };
+        }
+        let path_str = match read_path(path_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve_scratch_links(&norm, flags & AT_SYMLINK_NOFOLLOW == 0 || path_str.ends_with('/'))
+        {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if !self.is_allowed_path(&norm) {
+            return match self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0) {
+                Ok(_) => -EROFS,
+                Err(e) => e,
+            };
+        }
+        if norm == "/proc/self/auxv" {
+            return -EROFS;
+        }
+        if norm == "/dev/null" || norm == "/tmp" || norm == "/var/tmp" || self.dentries.contains_key(&norm) {
+            0
+        } else {
+            -ENOENT
+        }
+    }
+
+    fn sys_fchmod(&mut self, fd: u64, mode: u32) -> i64 {
+        let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
+        let Some(kind) = desc(&self.files, &self.descs, fd32).map(|f| f.kind) else {
+            return -EBADF;
+        };
+        match kind {
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr => 0,
+            FileKind::Inode(ino) => {
+                let Some(inode) = self.inodes.get_mut(&ino) else {
+                    return -EBADF;
+                };
+                match inode.kind {
+                    InodeKind::HostFile(_) | InodeKind::HostDir(_) | InodeKind::ProcAuxv => -EROFS,
+                    InodeKind::DevNull | InodeKind::Urandom => 0,
+                    InodeKind::Symlink(_) => -EOPNOTSUPP,
+                    InodeKind::Regular(_)
+                    | InodeKind::Directory
+                    | InodeKind::Pipe(_)
+                    | InodeKind::Socket { .. }
+                    | InodeKind::EventFd { .. } => {
+                        inode.mode = (inode.mode & !0o7777) | (mode & 0o7777);
+                        0
+                    }
+                }
+            }
+        }
+    }
+
+    fn sys_fchmodat(&mut self, dirfd: i64, path_ptr: u64, mode: u32, flags: i32, mmu: &Memory) -> i64 {
+        if flags & !AT_SYMLINK_NOFOLLOW != 0 {
+            return -EINVAL;
+        }
+        let path_str = match read_path(path_ptr, mmu) {
+            Ok(p) if p.is_empty() => return -ENOENT,
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve_scratch_links(&norm, flags & AT_SYMLINK_NOFOLLOW == 0 || path_str.ends_with('/'))
+        {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if !self.is_allowed_path(&norm) {
+            return match self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0) {
+                Ok(_) => -EROFS,
+                Err(e) => e,
+            };
+        }
+        if norm == "/proc/self/auxv" {
+            return -EROFS;
+        }
+        if norm == "/dev/null" || norm == "/dev/urandom" || norm == "/tmp" || norm == "/var/tmp" {
+            return 0;
+        }
+        if let Some(&ino) = self.dentries.get(&norm)
+            && let Some(inode) = self.inodes.get_mut(&ino)
+        {
+            if matches!(inode.kind, InodeKind::Symlink(_)) {
+                return -EOPNOTSUPP;
+            }
+            inode.mode = (inode.mode & !0o7777) | (mode & 0o7777);
+            0
+        } else {
+            -ENOENT
         }
     }
 
@@ -2580,6 +4075,114 @@ impl Process {
         self.write_data(fd32, &data, out)
     }
 
+    /// `preadv`: one positioned read per buffer. The file offset does not move.
+    fn sys_preadv(&mut self, fd: u64, iov: u64, cnt: u64, offset: u64, mmu: &mut Memory) -> i64 {
+        if offset > i64::MAX as u64 || cnt > MAX_IOV {
+            return -EINVAL;
+        }
+        // an empty read first, for the descriptor's errors (EBADF, ESPIPE, EISDIR) even with no buffers
+        let probe = self.sys_pread64(fd, 0, 0, offset, mmu);
+        if probe < 0 {
+            return probe;
+        }
+        let mut total = 0i64;
+        for i in 0..cnt {
+            let (Ok(base), Ok(len)) = (
+                mmu.read_u64(iov.wrapping_add(i * 16)),
+                mmu.read_u64(iov.wrapping_add(i * 16 + 8)),
+            ) else {
+                return -EFAULT;
+            };
+            if len == 0 {
+                continue;
+            }
+            let n = self.sys_pread64(fd, base, len, offset.saturating_add(total as u64), mmu);
+            if n < 0 {
+                return if total > 0 { total } else { n };
+            }
+            total += n;
+            if (n as u64) < len {
+                break;
+            }
+        }
+        total
+    }
+
+    /// `pwritev`: `writev` at `offset` (at the end with `O_APPEND`, as on Linux), leaving the file offset.
+    fn sys_pwritev(&mut self, fd: u64, iov: u64, cnt: u64, offset: u64, mmu: &mut Memory, out: &mut dyn Output) -> i64 {
+        if offset > i64::MAX as u64 {
+            return -EINVAL;
+        }
+        let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+            return -EBADF;
+        };
+        let saved = file.offset;
+        let unseekable = match file.kind {
+            FileKind::Stdin => false,
+            FileKind::Stdout | FileKind::Stderr => true,
+            FileKind::Inode(ino) => matches!(
+                self.inodes.get(&ino).map(|i| &i.kind),
+                Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
+            ),
+        };
+        if unseekable {
+            return -ESPIPE;
+        }
+        desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset = offset;
+        let written = self.sys_writev([fd, iov, cnt, 0, 0, 0], mmu, out);
+        desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset = saved;
+        written
+    }
+
+    fn is_eventfd(&self, fd: u64) -> bool {
+        let Some(file) = u32::try_from(fd).ok().and_then(|fd| desc(&self.files, &self.descs, fd)) else {
+            return false;
+        };
+        matches!(file.kind, FileKind::Inode(ino)
+            if matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::EventFd { .. })))
+    }
+
+    fn sys_eventfd2(&mut self, initval: u32, flags: u32) -> i64 {
+        const EFD_SEMAPHORE: u32 = 1;
+        if flags & !(EFD_SEMAPHORE | O_CLOEXEC | O_NONBLOCK) != 0 {
+            return -EINVAL;
+        }
+        if self.scratch_inode_count() >= MAX_SCRATCH_FILES {
+            return -ENOSPC;
+        }
+        if self.files.len() >= MAX_OPEN_FDS {
+            return -EMFILE;
+        }
+        let ino = self.next_ino;
+        self.next_ino += 1;
+        self.inodes.insert(
+            ino,
+            Inode {
+                kind: InodeKind::EventFd {
+                    count: u64::from(initval),
+                    semaphore: flags & EFD_SEMAPHORE != 0,
+                },
+                ino,
+                mode: 0o600,
+                nlink: 0,
+            },
+        );
+        let file = OpenFile {
+            kind: FileKind::Inode(ino),
+            offset: 0,
+            flags: O_RDWR | (flags & O_NONBLOCK),
+            dir: None,
+        };
+        match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
+            Ok(fd) => fd as i64,
+            Err(e) => {
+                self.cleanup_inode(ino);
+                e
+            }
+        }
+    }
+
     fn sys_brk(&mut self, addr: u64, mmu: &mut Memory) -> i64 {
         if addr < self.brk_start || addr > self.brk_start + MAX_BRK_GROWTH {
             return self.brk_cur as i64; // Linux returns the unchanged break on failure.
@@ -2606,7 +4209,87 @@ impl Process {
             .sum()
     }
 
+    /// Merges each shared page with its file: bytes the guest stored go to the file, and the rest of the page takes
+    /// the file's bytes. The bytes of the last page past the end of the file stay in memory only, as on Linux.
+    fn sync_shared(&mut self, mmu: &mut Memory) -> Result<(), String> {
+        for (&addr, page) in &mut self.shared_pages {
+            // A file that is unlinked and closed is gone: nothing can look at it any more.
+            let Some(InodeKind::Regular(data)) = self.inodes.get_mut(&page.ino).map(|inode| &mut inode.kind) else {
+                continue;
+            };
+            if data.len() != page.file_len {
+                return Err("a file with a MAP_SHARED writable mapping changed size".into());
+            }
+            let len = page.shadow.len();
+            if len == 0 {
+                continue;
+            }
+            let Some(perm) = mmu.get_page(addr >> 12).map(|p| p.perm) else {
+                continue;
+            };
+            let file = &mut data[page.offset..page.offset + len];
+            let mut memory = [0u8; PAGE as usize];
+            if !perm.read {
+                mmu.protect_range(addr, PAGE as usize, Permission::READ_WRITE);
+            }
+            let read = mmu.read_bytes(addr, &mut memory[..len]);
+            if !perm.read {
+                mmu.protect_range(addr, PAGE as usize, perm);
+            }
+            read.map_err(|e| format!("syncing a MAP_SHARED mapping: {e}"))?;
+            let memory = &memory[..len];
+            if memory == page.shadow && file == page.shadow {
+                continue;
+            }
+            for ((byte, &mem), &was) in file.iter_mut().zip(memory).zip(&page.shadow) {
+                if mem != was {
+                    *byte = mem;
+                }
+            }
+            page.shadow.copy_from_slice(file);
+            if memory != file {
+                if !perm.write {
+                    mmu.protect_range(addr, PAGE as usize, Permission::READ_WRITE);
+                }
+                let written = mmu.write_bytes(addr, file);
+                if !perm.write {
+                    mmu.protect_range(addr, PAGE as usize, perm);
+                }
+                written.map_err(|e| format!("syncing a MAP_SHARED mapping: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `msync`: `dispatch` has already brought the file up to date, so only the errors are left.
+    fn sys_msync(&self, addr: u64, len: u64, flags: u64, mmu: &Memory) -> i64 {
+        if !addr.is_multiple_of(PAGE) || flags & !(MS_ASYNC | MS_INVALIDATE | MS_SYNC) != 0 {
+            return -EINVAL;
+        }
+        if flags & MS_ASYNC != 0 && flags & MS_SYNC != 0 {
+            return -EINVAL;
+        }
+        // Linux page-aligns with wrap-around, so a length near the top of the address space becomes 0.
+        let len = len.wrapping_add(PAGE - 1) & !(PAGE - 1);
+        match addr.checked_add(len) {
+            Some(end) if len == 0 || self.covered(addr, end, mmu) => 0,
+            _ => -ENOMEM,
+        }
+    }
+
+    /// `mprotect` adding `PROT_WRITE` to shared pages: stops if their file has another mapping.
+    fn allow_shared_stores(&mut self, addr: u64, len: u64) -> Result<(), String> {
+        for (_, page) in self.shared_pages.range_mut(addr..addr.saturating_add(len)) {
+            if self.mappings.iter().filter(|m| m.file == Some(page.ino)).count() > 1 {
+                return Err("mprotect: PROT_WRITE on a MAP_SHARED mapping of a file with a second mapping".into());
+            }
+            page.writable = true;
+        }
+        Ok(())
+    }
+
     fn forget_mapping(&mut self, start: u64, end: u64) {
+        self.shared_pages.retain(|&addr, _| addr < start || addr >= end);
         let mut ranges = Vec::new();
         for &m in &self.mappings {
             if m.end <= start || m.start >= end {
@@ -2617,6 +4300,7 @@ impl Process {
                         start: m.start,
                         end: start,
                         private_anon: m.private_anon,
+                        file: m.file,
                     });
                 }
                 if m.end > end {
@@ -2624,6 +4308,7 @@ impl Process {
                         start: end,
                         end: m.end,
                         private_anon: m.private_anon,
+                        file: m.file,
                     });
                 }
             }
@@ -2646,6 +4331,11 @@ impl Process {
             }
         }
         false
+    }
+
+    fn overlaps_mapping(&self, start: u64, end: u64, mmu: &Memory) -> bool {
+        self.mappings.iter().any(|m| m.start < end && m.end > start)
+            || mmu.regions().into_iter().any(|(s, e, _)| s < end && e > start)
     }
 
     fn accounted_bytes(&self, mmu: &Memory, start: u64, len: u64) -> u64 {
@@ -2694,9 +4384,13 @@ impl Process {
         if backed > MAX_MMAP_CALL {
             return Ok(-ENOMEM);
         }
-        let base = if flags & MAP_FIXED != 0 {
+        let fixed_noreplace = flags & MAP_FIXED_NOREPLACE != 0;
+        let base = if flags & MAP_FIXED != 0 || fixed_noreplace {
             if addr % PAGE != 0 || addr < PAGE || addr.checked_add(len).is_none_or(|e| e > self.layout.stack_bottom()) {
                 return Ok(-EINVAL);
+            }
+            if fixed_noreplace && self.overlaps_mapping(addr, addr + len, mmu) {
+                return Ok(-EEXIST);
             }
             addr
         } else {
@@ -2725,14 +4419,38 @@ impl Process {
                 }
             }
         };
+        // Pages wholly past the end of the file are reserved but hold nothing (see `Memory::map_past_eof`).
+        let in_file = match file_map {
+            Some((ino, ..)) => {
+                let size = match self.inodes.get(&ino).map(|inode| &inode.kind) {
+                    Some(InodeKind::Regular(data) | InodeKind::HostFile(data)) => data.len() as u64,
+                    _ => 0,
+                };
+                align_up(size.saturating_sub(offset)).min(len)
+            }
+            None => len,
+        };
+        let backed = backed.min(in_file);
         let old = self.accounted_bytes(mmu, base, len);
         if self.mmap_total.saturating_sub(old) + backed > MAX_MMAP_TOTAL {
             return Ok(-ENOMEM);
         }
-        if let Some((_, _, _, true)) = file_map {
-            return Err(format!(
-                "mmap of file descriptor {fd} with MAP_SHARED and PROT_WRITE (stores would not reach the file)"
-            ));
+        // Each mapping is its own copy, so two of one file would not see each other's stores.
+        if let Some((ino, _, _, shared)) = file_map {
+            let end = base + len;
+            let stores_elsewhere = self
+                .shared_pages
+                .iter()
+                .any(|(&at, p)| p.ino == ino && p.writable && (at < base || at >= end));
+            let mapped_elsewhere = self
+                .mappings
+                .iter()
+                .any(|m| m.file == Some(ino) && (m.start < base || m.end > end));
+            if stores_elsewhere || shared && prot & PROT_WRITE != 0 && mapped_elsewhere {
+                return Err(format!(
+                    "mmap of file descriptor {fd}: a second mapping of a file with a MAP_SHARED writable mapping"
+                ));
+            }
         }
         mmu.unmap_range(base, len as usize);
         self.forget_mapping(base, base + len);
@@ -2740,16 +4458,37 @@ impl Process {
             start: base,
             end: base + len,
             private_anon: file_map.is_none() && flags & MAP_SHARED == 0,
+            file: file_map.map(|(ino, ..)| ino),
         });
-        if let Some((ino, start, end, false)) = file_map {
+        if let Some((ino, start, end, shared)) = file_map {
             let bytes = match self.inodes.get(&ino).map(|inode| &inode.kind) {
                 Some(InodeKind::Regular(data) | InodeKind::HostFile(data)) => &data[start..end],
                 _ => &[],
             };
-            mmu.map_range(base, len as usize, Permission::READ_WRITE);
+            mmu.map_range(base, in_file as usize, Permission::READ_WRITE);
             mmu.write_bytes(base, bytes)
                 .map_err(|e| format!("mmap: copying the file: {e}"))?;
-            mmu.protect_range(base, len as usize, protection(prot));
+            if shared {
+                let file_len = match self.inodes.get(&ino).map(|inode| &inode.kind) {
+                    Some(InodeKind::Regular(data)) => data.len(),
+                    _ => 0,
+                };
+                let mut chunks = bytes.chunks(PAGE as usize);
+                for at in (0..len).step_by(PAGE as usize) {
+                    self.shared_pages.insert(
+                        base + at,
+                        SharedPage {
+                            ino,
+                            offset: (offset + at) as usize,
+                            writable: prot & PROT_WRITE != 0,
+                            file_len,
+                            shadow: chunks.next().unwrap_or_default().to_vec(),
+                        },
+                    );
+                }
+            }
+            mmu.protect_range(base, in_file as usize, protection(prot));
+            mmu.map_past_eof(base + in_file, len - in_file, protection(prot));
         } else if backed != 0 {
             mmu.map_range(base, len as usize, protection(prot));
         }
@@ -2759,9 +4498,10 @@ impl Process {
     }
 
     /// Validates a file-backed `mmap` request after `offset` alignment, `fd` lookup, and `len` page-alignment,
-    /// returning `(ino, start, end, shared_write)` into the inode's byte slice. The mapping is a snapshot copy
+    /// returning `(ino, start, end, shared)` into the inode's byte slice. The mapping is a snapshot copy
     /// (which is what `MAP_PRIVATE` promises; read-only `MAP_SHARED` uses the same copy and does not see later
-    /// writes). `shared_write` is returned so `sys_mmap` can report it as unsupported only after every errno check.
+    /// writes; pages past the end of the file raise `SIGBUS`). `shared` marks a `MAP_SHARED` mapping of a descriptor
+    /// open for writing, which `sync_shared` keeps coherent with the file.
     fn validate_file_mmap(
         &self,
         file_flags: u32,
@@ -2776,7 +4516,7 @@ impl Process {
         if kind != MAP_SHARED && kind != MAP_PRIVATE && kind != MAP_SHARED_VALIDATE {
             return Err(-EINVAL);
         }
-        if kind == MAP_SHARED_VALIDATE && flags & !(MAP_TYPE | MAP_FIXED) != 0 {
+        if kind == MAP_SHARED_VALIDATE && flags & !(MAP_TYPE | MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
             return Err(-EOPNOTSUPP);
         }
         if offset > (i64::MAX as u64).saturating_sub(len) {
@@ -2796,7 +4536,7 @@ impl Process {
         };
         let size = data.len() as u64;
         let (start, end) = (offset.min(size) as usize, offset.saturating_add(len).min(size) as usize);
-        Ok((ino, start, end, shared_write))
+        Ok((ino, start, end, kind != MAP_PRIVATE && access == O_RDWR))
     }
 
     fn sys_mprotect(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
@@ -2816,7 +4556,7 @@ impl Process {
         }
         let old = Self::mapped_pages(mmu, addr, len) * PAGE;
         if prot != 0 {
-            let additional = len - old;
+            let additional = len - old - mmu.past_eof_bytes(addr, len);
             if len > MAX_MMAP_CALL || self.mmap_total + additional > MAX_MMAP_TOTAL {
                 return -ENOMEM;
             }
@@ -2900,14 +4640,21 @@ impl Process {
             return -ENOMEM;
         };
         let mut data = vec![0u8; old_len as usize];
-        if mmu.read_bytes(old, &mut data).is_err() {
+        // An execute-only mapping still moves: the kernel remaps its pages without reading them.
+        if mmu.read_bytes(old, &mut data).is_err() && mmu.fetch_bytes(old, &mut data).is_err() {
             return -EFAULT;
         }
+        let file = self
+            .mappings
+            .iter()
+            .find(|m| m.start <= old && old < m.end)
+            .and_then(|m| m.file);
         self.forget_mapping(old, old + old_len);
         self.mappings.push(Mapping {
             start: base,
             end: base + new_len,
             private_anon: true,
+            file,
         });
         self.mmap_next = base + new_len;
         mmu.map_range(
@@ -3318,6 +5065,8 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         132 => "sigaltstack",
         134 => "rt_sigaction",
         135 => "rt_sigprocmask",
+        136 => "rt_sigpending",
+        138 => "rt_sigqueueinfo",
         139 => "rt_sigreturn",
         144 => "setgid",
         146 => "setuid",
@@ -3398,6 +5147,7 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         447 => "memfd_secret",
         449 => "futex_waitv",
         450 => "set_mempolicy_home_node",
+        452 => "fchmodat2",
         454 => "futex_wake",
         455 => "futex_wait",
         456 => "futex_requeue",
@@ -3416,7 +5166,8 @@ fn describe_unimplemented(nr: u64, a: &[u64; 6]) -> String {
 
 fn protection(prot: u64) -> Permission {
     Permission {
-        read: prot & (PROT_READ | PROT_WRITE | PROT_EXEC) != 0,
+        // AArch64: a writable page is also readable; `PROT_EXEC` alone is execute-only.
+        read: prot & (PROT_READ | PROT_WRITE) != 0,
         write: prot & PROT_WRITE != 0,
         execute: prot & PROT_EXEC != 0,
     }
@@ -3500,13 +5251,29 @@ fn lookup_in_root(root: &std::path::Path, norm: &str, follow_last: bool) -> Resu
 pub fn read_under_root(root: &std::path::Path, path: &str) -> std::io::Result<Vec<u8>> {
     let not_found = || std::io::Error::new(std::io::ErrorKind::NotFound, format!("{path} is not under the root"));
     let real = lookup_in_root(&root.canonicalize()?, &normalize_path(path), true).map_err(|_| not_found())?;
-    if std::fs::metadata(&real)?.len() > MAX_HOST_FILE {
+    let meta = std::fs::metadata(&real)?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{path} is not a regular file"),
+        ));
+    }
+    if meta.len() > MAX_HOST_FILE {
         return Err(std::io::Error::other(format!(
             "{path} is larger than {} MiB",
             MAX_HOST_FILE >> 20
         )));
     }
-    std::fs::read(real)
+    let file = std::fs::File::open(&real)?;
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_HOST_FILE + 1), &mut data)?;
+    if data.len() as u64 > MAX_HOST_FILE {
+        return Err(std::io::Error::other(format!(
+            "{path} is larger than {} MiB",
+            MAX_HOST_FILE >> 20
+        )));
+    }
+    Ok(data)
 }
 
 fn normalize_path(raw: &str) -> String {
@@ -3548,11 +5315,49 @@ fn host_ino(meta: &std::fs::Metadata) -> u64 {
     }
 }
 
-fn is_allowed_path(path: &str) -> bool {
-    path == "/dev/null"
-        || path == "/proc/self/auxv"
-        || path == "/tmp"
-        || path.starts_with("/tmp/")
-        || path == "/var/tmp"
-        || path.starts_with("/var/tmp/")
+/// The host entry's permission bits, as a read-only mount shows them; `fallback` where the host has none.
+fn host_perm(meta: &std::fs::Metadata, fallback: u32) -> u32 {
+    #[cfg(unix)]
+    {
+        let _ = fallback;
+        std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o7777
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        fallback
+    }
+}
+
+fn is_scratch_tree(path: &str) -> bool {
+    path == "/tmp" || path.starts_with("/tmp/") || path == "/var/tmp" || path.starts_with("/var/tmp/")
+}
+
+fn is_strict_ancestor(parent: &str, child: &str) -> bool {
+    child.strip_prefix(parent).is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn remap_path(path: &str, from: &str, to: &str) -> Option<String> {
+    if path == from {
+        Some(to.to_string())
+    } else {
+        path.strip_prefix(from)
+            .and_then(|s| s.strip_prefix('/'))
+            .map(|rest| format!("{to}/{rest}"))
+    }
+}
+
+/// The next `n` bytes of the guest's fixed-seed random stream (whole 8-byte steps, cut to `n`).
+fn random_bytes(rng: &mut u64, n: usize) -> Vec<u8> {
+    let mut data = Vec::with_capacity(n + 7);
+    while data.len() < n {
+        let mut x = *rng;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *rng = x;
+        data.extend_from_slice(&x.wrapping_mul(0x2545_F491_4F6C_DD1D).to_le_bytes());
+    }
+    data.truncate(n);
+    data
 }
