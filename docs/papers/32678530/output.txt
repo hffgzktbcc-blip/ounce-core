@@ -1,0 +1,9 @@
+Paper Check 3: RECOVERY dexamethasone, 28-day deaths, counts from the abstract
+people: paper prints 2104 dexamethasone and 4321 usual care; total here 6425
+dexamethasone group deaths: 482 of 2104 is 22.9%; paper prints 22.9% -> reproduces
+usual care group deaths: 1110 of 4321 is 25.7%; paper prints 25.7% -> reproduces
+unadjusted risk ratio (information only): 0.892, 95% interval 0.812 to 0.979
+unadjusted risk difference (information only): 2.78 percentage points
+unadjusted chi-square, 1 degree of freedom: 5.87, P = 0.01543 (information only)
+paper's age-adjusted rate ratio 0.83 (0.75 to 0.93), P<0.001: could not check (needs each patient's age, which the abstract does not give)
+paper's three respiratory-support groups: could not check (the abstract prints percentages and rate ratios but no counts)
