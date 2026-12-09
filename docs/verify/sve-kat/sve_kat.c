@@ -8,7 +8,7 @@
  * SVE2 absolute-difference-and-accumulate pair SABA and UABA and the eight predicated halving add/subtract
  * instructions (SHADD, UHADD, SHSUB, UHSUB, SRHADD, URHADD, SHSUBR, UHSUBR) and the eight predicated saturating
  * add/subtract instructions (SQADD, UQADD, SQSUB, UQSUB, SUQADD, USQADD, SQSUBR, UQSUBR) and the predicated saturating absolute value / negate pair (SQABS, SQNEG) and the unpredicated saturating doubling multiply high pair (SQDMULH, SQRDMULH) in all four element sizes.
- * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) and absolute-difference accumulates (SABALB, SABALT, UABALB, UABALT) at the three wide sizes.
+ * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) and absolute-difference accumulates (SABALB, SABALT, UABALB, UABALT) and multiply-accumulates and multiply-subtracts (SMLALB, SMLALT, UMLALB, UMLALT, SMLSLB, SMLSLT, UMLSLB, UMLSLT) at the three wide sizes.
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
@@ -301,6 +301,16 @@ WABA_ALL(sabalb)
 WABA_ALL(sabalt)
 WABA_ALL(uabalb)
 WABA_ALL(uabalt)
+
+/* SVE2 unpredicated widening multiply-accumulate/subtract: Zda (z0, from the first input) +/-= Zn (z1, second input) * Zm (z2, third input) at wide size T from narrow size TN. Same asm shape as the absolute-difference accumulate. */
+WABA_ALL(smlalb)
+WABA_ALL(smlalt)
+WABA_ALL(umlalb)
+WABA_ALL(umlalt)
+WABA_ALL(smlslb)
+WABA_ALL(smlslt)
+WABA_ALL(umlslb)
+WABA_ALL(umlslt)
 
 /* EXT takes its position as an immediate, so every value gets its own asm statement. */
 #define EXT_IMMS(X) \
@@ -1266,6 +1276,30 @@ int main(void) {
     run_tern("uabalt", "h", wb_uabalt_h);
     run_tern("uabalt", "s", wb_uabalt_s);
     run_tern("uabalt", "d", wb_uabalt_d);
+    run_tern("smlalb", "h", wb_smlalb_h);
+    run_tern("smlalb", "s", wb_smlalb_s);
+    run_tern("smlalb", "d", wb_smlalb_d);
+    run_tern("smlalt", "h", wb_smlalt_h);
+    run_tern("smlalt", "s", wb_smlalt_s);
+    run_tern("smlalt", "d", wb_smlalt_d);
+    run_tern("umlalb", "h", wb_umlalb_h);
+    run_tern("umlalb", "s", wb_umlalb_s);
+    run_tern("umlalb", "d", wb_umlalb_d);
+    run_tern("umlalt", "h", wb_umlalt_h);
+    run_tern("umlalt", "s", wb_umlalt_s);
+    run_tern("umlalt", "d", wb_umlalt_d);
+    run_tern("smlslb", "h", wb_smlslb_h);
+    run_tern("smlslb", "s", wb_smlslb_s);
+    run_tern("smlslb", "d", wb_smlslb_d);
+    run_tern("smlslt", "h", wb_smlslt_h);
+    run_tern("smlslt", "s", wb_smlslt_s);
+    run_tern("smlslt", "d", wb_smlslt_d);
+    run_tern("umlslb", "h", wb_umlslb_h);
+    run_tern("umlslb", "s", wb_umlslb_s);
+    run_tern("umlslb", "d", wb_umlslb_d);
+    run_tern("umlslt", "h", wb_umlslt_h);
+    run_tern("umlslt", "s", wb_umlslt_s);
+    run_tern("umlslt", "d", wb_umlslt_d);
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
