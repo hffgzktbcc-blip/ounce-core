@@ -1,0 +1,12 @@
+socket(AF_INET,STREAM)             Address family not supported by protocol
+socket(AF_INET,DGRAM)              Address family not supported by protocol
+socket(AF_INET6,STREAM)            Address family not supported by protocol
+socket(AF_UNIX,STREAM)             Address family not supported by protocol
+socketpair(AF_UNIX,STREAM)         ok
+write on socketpair                ok
+read on socketpair                 ok
+pipe                               ok
+pthread_create                     ok
+fork                               Function not implemented
+mmap shared anon                   ok
+sysconf online cpus                1
