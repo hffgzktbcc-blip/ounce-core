@@ -3259,6 +3259,59 @@ fn scratch_area_limits_are_256_files_64_mib_per_file_and_256_mib_total() {
     assert_eq!(create(&mut proc, &mut mem, &mut out, "/tmp/one-too-many"), -ENOSPC);
 }
 
+/// A program can hold 1024 descriptors open at once (0, 1 and 2 plus 1021 more), the same number `getrlimit` reports as
+/// `RLIMIT_NOFILE`; it was 64. The 1022nd extra open, a `dup` and a `pipe2` past that fail with `EMFILE`, and closing one
+/// descriptor makes room again.
+#[test]
+fn a_program_can_hold_1024_descriptors_open_at_once() {
+    use super::syscalls::{EMFILE, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    fn call(proc: &mut Process, mem: &mut Memory, out: &mut Capture, nr: u64, a: [u64; 6]) -> i64 {
+        match proc.dispatch(nr, a, mem, out) {
+            Outcome::Return(v) => v,
+            other => panic!("syscall {nr}: {other:?}"),
+        }
+    }
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x1000, Permission::READ_WRITE);
+    mem.write_bytes(0x10000, b"/dev/null\0").unwrap();
+    let mut out = Capture::default();
+    // openat(AT_FDCWD, "/dev/null", O_RDONLY): descriptors 3 to 1023 are the 1021 that fit
+    for want in 3..1024i64 {
+        let fd = call(&mut proc, &mut mem, &mut out, 56, [AT_FDCWD, 0x10000, 0, 0, 0, 0]);
+        assert_eq!(fd, want, "open number {}", want - 2);
+    }
+    assert_eq!(
+        call(&mut proc, &mut mem, &mut out, 56, [AT_FDCWD, 0x10000, 0, 0, 0, 0]),
+        -EMFILE
+    );
+    assert_eq!(
+        call(&mut proc, &mut mem, &mut out, 23, [3, 0, 0, 0, 0, 0]),
+        -EMFILE,
+        "dup"
+    );
+    assert_eq!(
+        call(&mut proc, &mut mem, &mut out, 59, [0x10100, 0, 0, 0, 0, 0]),
+        -EMFILE,
+        "pipe2"
+    );
+    // RLIMIT_NOFILE (getrlimit = 163, resource 7) says the same number
+    assert_eq!(call(&mut proc, &mut mem, &mut out, 163, [7, 0x10200, 0, 0, 0, 0]), 0);
+    assert_eq!(mem.read_u64(0x10200).unwrap(), 1024);
+    // closing one frees exactly one slot
+    assert_eq!(call(&mut proc, &mut mem, &mut out, 57, [500, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(
+        call(&mut proc, &mut mem, &mut out, 56, [AT_FDCWD, 0x10000, 0, 0, 0, 0]),
+        500
+    );
+    assert_eq!(
+        call(&mut proc, &mut mem, &mut out, 56, [AT_FDCWD, 0x10000, 0, 0, 0, 0]),
+        -EMFILE
+    );
+}
+
 /// The working directory and `dirfd`: relative paths in `openat`, `newfstatat`, `faccessat` and `unlinkat` resolve
 /// against the working directory (`AT_FDCWD`) or the directory open as `dirfd`; absolute paths ignore `dirfd`.
 #[test]
@@ -7763,9 +7816,9 @@ fn timerfd_create_validates_clock_and_flags_like_linux() {
     assert_eq!((plain, both), (3, 4));
     assert_eq!((sys!(25, plain, 1), sys!(25, both, 1)), (0, 1), "F_GETFD: FD_CLOEXEC");
     assert_eq!((sys!(25, plain, 3), sys!(25, both, 3)), (0o2, 0o4002), "F_GETFL");
-    // descriptors are the lowest free number, and run out like any other (64 open descriptors)
+    // descriptors are the lowest free number, and run out like any other (1024 open descriptors)
     let mut last = 0;
-    for _ in 0..70 {
+    for _ in 0..1100 {
         last = sys!(85, 1, 0);
         if last < 0 {
             break;
@@ -7773,7 +7826,7 @@ fn timerfd_create_validates_clock_and_flags_like_linux() {
     }
     assert_eq!(last, -24, "EMFILE once the descriptor table is full");
     // a closed timerfd gives its slot and its state back: create and close never runs out
-    for fd in 5..64 {
+    for fd in 5..1024 {
         assert_eq!(sys!(57, fd), 0);
     }
     for _ in 0..500 {
