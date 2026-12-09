@@ -2386,3 +2386,53 @@ fn sve2_bitwise_ternary_matches_bit_by_bit_expectation_on_all_tiers() {
         );
     }
 }
+
+/// SVE2 `SABA` / `UABA` (absolute difference and accumulate), all four element sizes.
+/// Words come from `clang -march=armv9-a+sve2` for `Zda=z3, Zn=z5, Zm=z7`. The expected value is built lane by
+/// lane with 128-bit integer arithmetic, a different route from the executor, using edge lanes (the most
+/// negative and most positive values, equal lanes, zero) so that the signed and unsigned answers differ.
+#[test]
+fn sve2_saba_uaba_match_lane_by_lane_expectation_on_all_tiers() {
+    const WORDS: [(u32, u32, bool); 8] = [
+        (0x4507_F8A3, 0, true),
+        (0x4547_F8A3, 1, true),
+        (0x4587_F8A3, 2, true),
+        (0x45C7_F8A3, 3, true),
+        (0x4507_FCA3, 0, false),
+        (0x4547_FCA3, 1, false),
+        (0x4587_FCA3, 2, false),
+        (0x45C7_FCA3, 3, false),
+    ];
+    let acc_val: u128 = 0xFFFF_FFFF_0000_0001_8000_0000_7FFF_FFFE_u128 | (0x1234u128 << 64);
+    let n_val: u128 = 0x8000_0000_0000_0000_7FFF_FFFF_FFFF_FFFF_u128 ^ 0x0102_0304_0506_0708_090A_0B0C_0D0E_0F10;
+    let m_val: u128 = 0x7FFF_FFFF_FFFF_FFFF_8000_0000_0000_0000_u128 ^ 0xF0E0_D0C0_B0A0_9080_7060_5040_3020_1000;
+    for (word, esize, signed) in WORDS {
+        let bits = 8u32 << esize;
+        let mut expect = 0u128;
+        for lane in 0..(128 / bits) {
+            let sh = lane * bits;
+            let m = (1u128 << bits) - 1;
+            let (a, n, mm) = ((acc_val >> sh) & m, (n_val >> sh) & m, (m_val >> sh) & m);
+            let as_signed = |v: u128| -> i128 {
+                if signed && (v >> (bits - 1)) & 1 == 1 {
+                    v as i128 - (1i128 << bits)
+                } else {
+                    v as i128
+                }
+            };
+            let diff = (as_signed(n) - as_signed(mm)).unsigned_abs();
+            expect |= ((a + diff) & m) << sh;
+        }
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(3, acc_val);
+                cpu.regs.write_q(5, n_val);
+                cpu.regs.write_q(7, m_val);
+            });
+            let name = if signed { "saba" } else { "uaba" };
+            assert_eq!(cpu.regs.read_q(3), expect, "{name} esize {esize} tier {tier}");
+            assert_eq!(cpu.regs.read_q(5), n_val, "{name} leaves Zn alone, tier {tier}");
+            assert_eq!(cpu.regs.read_q(7), m_val, "{name} leaves Zm alone, tier {tier}");
+        }
+    }
+}

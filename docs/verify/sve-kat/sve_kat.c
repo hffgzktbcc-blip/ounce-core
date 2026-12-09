@@ -4,7 +4,8 @@
  * one-register TBL with crafted indices (in range, count-1, count, count+1, all ones, high bits set) and
  * vector and predicate REV, and the predicated conversions SCVTF, UCVTF, FCVTZS, FCVTZU and FCVT in every
  * element-size pair (see the conversions section: FPCR RMode/FZ/FZ16/AHP/DN swept, FPSR flags digested).
- * It also covers the six SVE2 bitwise ternary instructions (EOR3, BCAX, BSL, BSL1N, BSL2N, NBSL).
+ * It also covers the six SVE2 bitwise ternary instructions (EOR3, BCAX, BSL, BSL1N, BSL2N, NBSL) and the
+ * SVE2 absolute-difference-and-accumulate pair SABA and UABA in all four element sizes.
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
@@ -160,6 +161,28 @@ TERN(tern_bsl1n, "bsl1n")
 TERN(tern_bsl2n, "bsl2n")
 TERN(tern_nbsl, "nbsl")
 
+/* SVE2 SABA / UABA: Zda += |Zn - Zm| per lane. Same harness shape as the ternary ops: Zda comes from the
+ * first input array, Zn from the second and Zm from the third (the fourth array is unused). */
+#define ABA(NAME, MN, T)                                                                               \
+    static void NAME(uint8_t *d, const uint8_t *n, const uint8_t *m, const uint8_t *k) {               \
+        (void)k;                                                                                       \
+        __asm__ volatile(SVE2_DIR "ldr q0, [%1]\n\t"                                                   \
+                                  "ldr q1, [%2]\n\t"                                                   \
+                                  "ldr q2, [%3]\n\t" MN " z0." T ", z1." T ", z2." T "\n\t"            \
+                                  "str q0, [%0]"                                                       \
+                         :                                                                             \
+                         : "r"(d), "r"(n), "r"(m), "r"(k)                                              \
+                         : "v0", "v1", "v2", "memory");                                                \
+    }
+ABA(aba_saba_b, "saba", "b")
+ABA(aba_saba_h, "saba", "h")
+ABA(aba_saba_s, "saba", "s")
+ABA(aba_saba_d, "saba", "d")
+ABA(aba_uaba_b, "uaba", "b")
+ABA(aba_uaba_h, "uaba", "h")
+ABA(aba_uaba_s, "uaba", "s")
+ABA(aba_uaba_d, "uaba", "d")
+
 /* EXT takes its position as an immediate, so every value gets its own asm statement. */
 #define EXT_IMMS(X) \
     X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) \
@@ -285,7 +308,7 @@ static void run_vbin(const char *name, const char *sz, bin_fn fn) {
     summary(name, sz, ITERS, &dg);
 }
 
-static void run_tern(const char *name, tern_fn fn) {
+static void run_tern(const char *name, const char *sz, tern_fn fn) {
     digest_t dg;
     fnv_init(&dg);
     for (unsigned i = 0; i < ITERS; i++) {
@@ -304,7 +327,7 @@ static void run_tern(const char *name, tern_fn fn) {
         fn(d, n, m, k);
         fnv_bytes(&dg, d, 16);
         if (i < DETAIL + 8) {
-            printf("  %s.d i=%u", name, i);
+            printf("  %s.%s i=%u", name, sz, i);
             print_hex("n", n, 16);
             print_hex("m", m, 16);
             print_hex("k", k, 16);
@@ -312,7 +335,7 @@ static void run_tern(const char *name, tern_fn fn) {
             printf("\n");
         }
     }
-    summary(name, "d", ITERS, &dg);
+    summary(name, sz, ITERS, &dg);
 }
 
 static void run_pbin(const char *name, const char *sz, bin_fn fn) {
@@ -970,12 +993,20 @@ int main(void) {
     run_mem("st1d.d.r", 1, st1d_d_r);
     run_mem("st1d.d.m", 1, st1d_d_m);
     run_mem("st1d.d.p", 1, st1d_d_p);
-    run_tern("eor3", tern_eor3);
-    run_tern("bcax", tern_bcax);
-    run_tern("bsl", tern_bsl);
-    run_tern("bsl1n", tern_bsl1n);
-    run_tern("bsl2n", tern_bsl2n);
-    run_tern("nbsl", tern_nbsl);
+    run_tern("eor3", "d", tern_eor3);
+    run_tern("bcax", "d", tern_bcax);
+    run_tern("bsl", "d", tern_bsl);
+    run_tern("bsl1n", "d", tern_bsl1n);
+    run_tern("bsl2n", "d", tern_bsl2n);
+    run_tern("nbsl", "d", tern_nbsl);
+    run_tern("saba", "b", aba_saba_b);
+    run_tern("saba", "h", aba_saba_h);
+    run_tern("saba", "s", aba_saba_s);
+    run_tern("saba", "d", aba_saba_d);
+    run_tern("uaba", "b", aba_uaba_b);
+    run_tern("uaba", "h", aba_uaba_h);
+    run_tern("uaba", "s", aba_uaba_s);
+    run_tern("uaba", "d", aba_uaba_d);
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
