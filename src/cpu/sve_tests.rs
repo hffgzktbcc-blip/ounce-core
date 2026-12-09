@@ -2436,3 +2436,73 @@ fn sve2_saba_uaba_match_lane_by_lane_expectation_on_all_tiers() {
         }
     }
 }
+
+/// SVE2 predicated halving add/subtract (`SHADD`, `UHADD`, `SHSUB`, `UHSUB`, `SRHADD`, `URHADD`, `SHSUBR`,
+/// `UHSUBR`), all four element sizes. Words come from `clang -march=armv9-a+sve2` for `Zdn=z3, Pg=p1, Zm=z7`.
+/// The expectation is built lane by lane in exact integer arithmetic using floor division (`div_euclid`), a
+/// different route from the executor's shift, with edge lanes (most negative, most positive, equal, zero) and
+/// a predicate that switches lanes on and off (an inactive lane must keep `Zdn`).
+#[test]
+fn sve2_halving_add_sub_match_lane_by_lane_expectation_on_all_tiers() {
+    // (name, bits 20:16 of the word, signed, kind: 0 add, 1 sub, 2 rounding add, 3 reversed sub)
+    const OPS: [(&str, u32, bool, u8); 8] = [
+        ("shadd", 0x10, true, 0),
+        ("uhadd", 0x11, false, 0),
+        ("shsub", 0x12, true, 1),
+        ("uhsub", 0x13, false, 1),
+        ("srhadd", 0x14, true, 2),
+        ("urhadd", 0x15, false, 2),
+        ("shsubr", 0x16, true, 3),
+        ("uhsubr", 0x17, false, 3),
+    ];
+    let dn_val: u128 = 0x8000_0000_0000_0000_7FFF_FFFF_FFFF_FFFF_u128 ^ 0x0102_0304_0506_0708_090A_0B0C_0D0E_0F10;
+    let m_val: u128 = 0x7FFF_FFFF_FFFF_FFFF_8000_0000_0000_0000_u128 ^ 0xF0E0_D0C0_B0A0_9080_7060_5040_3020_1001;
+    for (name, code, signed, kind) in OPS {
+        for esize in 0u32..4 {
+            let word = 0x4400_8000 | (esize << 22) | (code << 16) | (1 << 10) | (7 << 5) | 3;
+            let bits = 8u32 << esize;
+            // Predicate bit per byte; lane i is active when its low byte's bit is set. Alternate lanes.
+            let mut pred = 0u16;
+            for lane in 0..(128 / bits) {
+                if lane % 2 == 0 {
+                    pred |= 1 << (lane * (bits / 8));
+                }
+            }
+            let mut expect = 0u128;
+            for lane in 0..(128 / bits) {
+                let sh = lane * bits;
+                let m = (1u128 << bits) - 1;
+                let (a, b) = ((dn_val >> sh) & m, (m_val >> sh) & m);
+                let r = if lane % 2 == 0 {
+                    let conv = |v: u128| -> i128 {
+                        if signed && (v >> (bits - 1)) & 1 == 1 {
+                            v as i128 - (1i128 << bits)
+                        } else {
+                            v as i128
+                        }
+                    };
+                    let (x, y) = (conv(a), conv(b));
+                    let exact = match kind {
+                        0 => x + y,
+                        1 => x - y,
+                        2 => x + y + 1,
+                        _ => y - x,
+                    };
+                    (exact.div_euclid(2) as u128) & m
+                } else {
+                    a
+                };
+                expect |= r << sh;
+            }
+            for &tier in tiers() {
+                let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                    cpu.regs.write_q(3, dn_val);
+                    cpu.regs.write_q(7, m_val);
+                    cpu.regs.p[1] = pred;
+                });
+                assert_eq!(cpu.regs.read_q(3), expect, "{name} esize {esize} tier {tier}");
+                assert_eq!(cpu.regs.read_q(7), m_val, "{name} leaves Zm alone, tier {tier}");
+            }
+        }
+    }
+}

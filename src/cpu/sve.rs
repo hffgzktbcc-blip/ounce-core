@@ -368,6 +368,17 @@ pub enum SveOp {
         esize: u8,
         signed: bool,
     },
+    /// SVE2 predicated halving add/subtract (`SHADD`, `UHADD`, `SHSUB`, `UHSUB`, `SRHADD`, `URHADD`, `SHSUBR`,
+    /// `UHSUBR`): `Zdn = (Zdn op Zm) >> 1` on the exact (widened) result, inactive lanes keep `Zdn`.
+    HalvingPred {
+        zdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+        signed: bool,
+        /// 0 = add, 1 = subtract, 2 = rounding add (adds 1 before the shift), 3 = reversed subtract (`Zm - Zdn`).
+        kind: u8,
+    },
     PredShiftImm {
         zdn: u8,
         pg: u8,
@@ -892,6 +903,25 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             zm: ((raw >> 16) & 31) as u8,
             esize: ((raw >> 22) & 3) as u8,
             signed: (raw >> 10) & 1 == 0,
+        });
+    }
+    // SVE2 halving add/subtract, predicated: 0x44 | size | 0 | 10 R S U | 100 | Pg | Zm | Zdn.
+    // (R S) = 00 add, 01 subtract, 10 rounding add, 11 reversed subtract; U = unsigned. (R=1,S=0 is rounding add.)
+    if (raw & 0xFF38_E000) == 0x4410_8000 {
+        let (r, sub, u) = ((raw >> 18) & 1, (raw >> 17) & 1, (raw >> 16) & 1);
+        let kind = match (r, sub) {
+            (0, 0) => 0,
+            (0, 1) => 1,
+            (1, 0) => 2,
+            _ => 3,
+        };
+        return Some(SveOp::HalvingPred {
+            zdn: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zm: ((raw >> 5) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            signed: u == 0,
+            kind,
         });
     }
     if (raw & 0xFF3C_E000) == 0x0418_0000 {
@@ -2050,6 +2080,47 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 out |= u128::from(r) << shift;
             }
             cpu.regs.write_q(zda, out);
+        }
+        SveOp::HalvingPred {
+            zdn,
+            pg,
+            zm,
+            esize,
+            signed,
+            kind,
+        } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let (dn, m) = (cpu.regs.read_q(zdn), cpu.regs.read_q(zm));
+            let mut out = 0u128;
+            for i in 0..(128 / bits) {
+                let shift = i * bits;
+                let a = ((dn >> shift) as u64) & mask;
+                let r = if lane_active(pred, i, esize) {
+                    let b = ((m >> shift) as u64) & mask;
+                    let (x, y) = if signed {
+                        (
+                            i128::from(sign_extend_u64(a, bits)),
+                            i128::from(sign_extend_u64(b, bits)),
+                        )
+                    } else {
+                        (i128::from(a), i128::from(b))
+                    };
+                    // The exact result fits i128; the shift is arithmetic (floor), then the low lane bits are kept.
+                    let exact = match kind {
+                        0 => x + y,
+                        1 => x - y,
+                        2 => x + y + 1,
+                        _ => y - x,
+                    };
+                    ((exact >> 1) as u64) & mask
+                } else {
+                    a
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zdn, out);
         }
         SveOp::BitwisePred { zdn, pg, zm, esize, op } => {
             let bits = 8u32 << esize;
