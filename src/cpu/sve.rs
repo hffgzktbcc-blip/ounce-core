@@ -431,6 +431,17 @@ pub enum SveOp {
         signed: bool,
         top: bool,
     },
+    /// SVE2 unpredicated widening absolute difference (`SABDLB`/`SABDLT`/`UABDLB`/`UABDLT`): each wide lane of `Zd`
+    /// is `|Zn - Zm|` of the even (`top` false) or odd (`top` true) narrow lane, both sign- or zero-extended (the
+    /// difference always fits the wide lane). `esize` is the wide size, 1..=3.
+    WideningAbsDiff {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        signed: bool,
+        top: bool,
+    },
     PredShiftImm {
         zdn: u8,
         pg: u8,
@@ -964,6 +975,18 @@ pub fn decode(raw: u32) -> Option<SveOp> {
     // reserved; the 0110 neighbours are PMULLB/PMULLT, not built).
     if (raw & 0xFF20_F000) == 0x4500_7000 && ((raw >> 22) & 3) != 0 {
         return Some(SveOp::WideningMul {
+            zd: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            signed: (raw >> 11) & 1 == 0,
+            top: (raw >> 10) & 1 != 0,
+        });
+    }
+    // SVE2 SABDLB/SABDLT/UABDLB/UABDLT: 0x45 | size[23:22] | 0 | Zm | 0011 | U[11] | T[10] | Zn | Zd (size 0 is
+    // reserved).
+    if (raw & 0xFF20_F000) == 0x4500_3000 && ((raw >> 22) & 3) != 0 {
+        return Some(SveOp::WideningAbsDiff {
             zd: (raw & 31) as u8,
             zn: ((raw >> 5) & 31) as u8,
             zm: ((raw >> 16) & 31) as u8,
@@ -2214,6 +2237,33 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 };
                 let sum = if sub { a.wrapping_sub(b) } else { a.wrapping_add(b) };
                 out |= u128::from(sum & wmask) << (i * wide);
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::WideningAbsDiff {
+            zd,
+            zn,
+            zm,
+            esize,
+            signed,
+            top,
+        } => {
+            let wide = 8u32 << esize;
+            let narrow = wide / 2;
+            let (nmask, wmask) = (lane_mask(narrow), lane_mask(wide));
+            let (n, m) = (cpu.regs.read_q(zn), cpu.regs.read_q(zm));
+            let mut out = 0u128;
+            for i in 0..(128 / wide) {
+                let src = (2 * i + u32::from(top)) * narrow;
+                let a = ((n >> src) as u64) & nmask;
+                let b = ((m >> src) as u64) & nmask;
+                // The absolute difference of two narrow lanes always fits the wide lane.
+                let diff = if signed {
+                    sign_extend_u64(a, narrow).abs_diff(sign_extend_u64(b, narrow))
+                } else {
+                    a.abs_diff(b)
+                };
+                out |= u128::from(diff & wmask) << (i * wide);
             }
             cpu.regs.write_q(zd, out);
         }

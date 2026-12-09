@@ -2937,3 +2937,91 @@ fn sve2_widening_mul_matches_expectation_and_hand_worked_values_on_all_tiers() {
         }
     }
 }
+
+/// SVE2 unpredicated widening absolute differences (`SABDLB`, `SABDLT`, `UABDLB`, `UABDLT`), the three wide sizes.
+/// Words come from `clang -march=armv9-a+sve2` for `Zd=z3, Zn=z7, Zm=z9` (`0x454930e3` is `sabdlb z3.h, z7.b, z9.b`).
+/// The expectation walks the narrow lanes as byte arrays (bottom = even index, top = odd index) and takes the
+/// absolute difference with i128, a different shape from the emulator's shifts. A few lanes are hand-worked.
+#[test]
+fn sve2_widening_absdiff_matches_expectation_and_hand_worked_values_on_all_tiers() {
+    let n1: u128 = 0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80;
+    let m1: u128 = 0x8000_7FFF_C000_4000_0003_FFFD_1234_EDCB;
+    let vectors: [(u128, u128); 4] = [
+        (n1, m1),
+        (m1, n1),
+        (u128::MAX, u128::MAX),
+        (
+            0x8080_8080_8080_8080_8080_8080_8080_8080,
+            0x7F7F_7F7F_7F7F_7F7F_7F7F_7F7F_7F7F_7F7F,
+        ),
+    ];
+    for signed in [true, false] {
+        for top in [false, true] {
+            for esize in 1u32..4 {
+                let word = 0x4500_3000
+                    | (esize << 22)
+                    | (9 << 16)
+                    | (u32::from(!signed) << 11)
+                    | (u32::from(top) << 10)
+                    | (7 << 5)
+                    | 3;
+                let nbytes = 1usize << (esize - 1);
+                let wbytes = nbytes * 2;
+                for &(n, m) in &vectors {
+                    let (nb, mb) = (n.to_le_bytes(), m.to_le_bytes());
+                    let mut eb = [0u8; 16];
+                    for lane in 0..(16 / wbytes) {
+                        let at = (2 * lane + usize::from(top)) * nbytes;
+                        let read = |b: &[u8; 16]| -> i128 {
+                            let mut v = 0i128;
+                            for k in 0..nbytes {
+                                v |= i128::from(b[at + k]) << (8 * k);
+                            }
+                            if signed && v >> (8 * nbytes - 1) != 0 {
+                                v - (1i128 << (8 * nbytes))
+                            } else {
+                                v
+                            }
+                        };
+                        let diff = (read(&nb) - read(&mb)).abs();
+                        for k in 0..wbytes {
+                            eb[lane * wbytes + k] = ((diff >> (8 * k)) & 0xFF) as u8;
+                        }
+                    }
+                    let expect = u128::from_le_bytes(eb);
+                    for &tier in tiers() {
+                        let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                            cpu.regs.write_q(3, 0xA5A5_A5A5_A5A5_A5A5_5A5A_5A5A_5A5A_5A5A);
+                            cpu.regs.write_q(7, n);
+                            cpu.regs.write_q(9, m);
+                        });
+                        assert_eq!(
+                            cpu.regs.read_q(3),
+                            expect,
+                            "signed={signed} top={top} esize {esize} n {n:#x} m {m:#x} tier {tier}"
+                        );
+                        assert_eq!(cpu.regs.read_q(7), n, "Zn untouched, tier {tier}");
+                        assert_eq!(cpu.regs.read_q(9), m, "Zm untouched, tier {tier}");
+                    }
+                }
+            }
+        }
+    }
+    // Hand-worked 16-bit results from bytes, lane 0. Bottom bytes 0x01 and 0xFF: signed |1 - (-1)| = 2, unsigned
+    // |1 - 255| = 254 = 0xFE. Top bytes (byte 1) 0x80 and 0x7F: signed |-128 - 127| = 255 = 0xFF, unsigned
+    // |128 - 127| = 1.
+    for (word, n, m, want) in [
+        (0x4549_30E3u32, 0x0001u128, 0x00FFu128, 0x0002u128), // SABDLB.h bottom
+        (0x4549_38E3, 0x0001, 0x00FF, 0x00FE),                // UABDLB.h bottom
+        (0x4549_34E3, 0x8000, 0x7F00, 0x00FF),                // SABDLT.h top
+        (0x4549_3CE3, 0x8000, 0x7F00, 0x0001),                // UABDLT.h top
+    ] {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(7, n);
+                cpu.regs.write_q(9, m);
+            });
+            assert_eq!(cpu.regs.read_q(3) & 0xFFFF, want, "word {word:#x} tier {tier}");
+        }
+    }
+}
