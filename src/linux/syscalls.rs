@@ -1752,9 +1752,9 @@ impl Process {
             199 => self.sys_socketpair(a[0], a[1], a[2], a[3], mmu),
             206 => return self.sys_sendto(a, mmu, out),
             207 => return self.sys_recvfrom(a, mmu),
-            // sendfile(2) is not offered; EINVAL is what Linux returns for descriptors it cannot splice, and callers
-            // such as busybox then copy with read/write
-            71 => -EINVAL,
+            // sendfile(2) between two files copies; for anything else (pipes, terminals) EINVAL, which is what Linux
+            // returns for descriptors it cannot splice, and callers such as busybox then copy with read/write
+            71 => self.sys_sendfile(a[0], a[1], a[2], a[3], mmu),
             // madvise(2): MADV_DONTNEED zeroes private anonymous pages; other advice values are no-ops.
             SYS_MADVISE => self.sys_madvise(a[0], a[1], a[2], mmu),
             SYS_MINCORE => self.sys_mincore(a[0], a[1], a[2], mmu),
@@ -3381,7 +3381,28 @@ impl Process {
     }
 
     fn sys_copy_file_range(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
-        let (fd_in, off_in_ptr, fd_out, off_out_ptr, len, flags) = (a[0], a[1], a[2], a[3], a[4], a[5]);
+        self.copy_range(a[0], a[1], a[2], a[3], a[4], a[5], false, mmu)
+    }
+
+    /// `sendfile(out_fd, in_fd, offset*, count)`: the same copy as `copy_file_range` between two files, with the
+    /// output at its own position and an optional input offset. Anything that is not a file (a pipe, a terminal)
+    /// stays EINVAL so callers copy with read/write as before.
+    fn sys_sendfile(&mut self, out_fd: u64, in_fd: u64, off_ptr: u64, count: u64, mmu: &mut Memory) -> i64 {
+        self.copy_range(in_fd, off_ptr, out_fd, 0, count, 0, true, mmu)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn copy_range(
+        &mut self,
+        fd_in: u64,
+        off_in_ptr: u64,
+        fd_out: u64,
+        off_out_ptr: u64,
+        len: u64,
+        flags: u64,
+        sendfile: bool,
+        mmu: &mut Memory,
+    ) -> i64 {
         if flags != 0 {
             return -EINVAL;
         }
@@ -3399,7 +3420,8 @@ impl Process {
         let in_ino = match in_file.kind {
             FileKind::Inode(ino) => match self.inodes.get(&ino).map(|i| &i.kind) {
                 Some(InodeKind::Regular(_) | InodeKind::HostFile(_)) => ino,
-                Some(InodeKind::Directory | InodeKind::HostDir(_)) => return -EISDIR,
+                // sendfile reads through the page cache, which a directory has none of: EINVAL, not EISDIR
+                Some(InodeKind::Directory | InodeKind::HostDir(_)) => return if sendfile { -EINVAL } else { -EISDIR },
                 Some(_) => return -EINVAL,
                 None => return -EBADF,
             },
@@ -3419,7 +3441,8 @@ impl Process {
             return -EBADF;
         }
         if out_file.flags & O_APPEND != 0 {
-            return -EBADF;
+            // copy_file_range says EBADF for an append-mode output, sendfile says EINVAL (checked on the chip)
+            return if sendfile { -EINVAL } else { -EBADF };
         }
         let in_off = if off_in_ptr != 0 {
             let Ok(v) = mmu.read_u64(off_in_ptr) else {
@@ -3460,7 +3483,8 @@ impl Process {
         {
             return -EOVERFLOW;
         }
-        if in_ino == out_ino && in_off < out_off.saturating_add(n) && out_off < in_off.saturating_add(n) {
+        // sendfile may copy a file onto itself, overlapping; copy_file_range may not
+        if !sendfile && in_ino == out_ino && in_off < out_off.saturating_add(n) && out_off < in_off.saturating_add(n) {
             return -EINVAL;
         }
         let new_end = out_off + n;

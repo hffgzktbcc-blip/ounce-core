@@ -4,7 +4,11 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+<<<<<<< HEAD
 - Fixed: `open("/tmp", O_TMPFILE | O_RDWR)` now returns a nameless scratch file (it returned `EISDIR` before), and `O_TMPFILE | O_RDONLY` is refused with `EINVAL` like Linux. A small probe prints the same 10 lines on the interpreter, Tier-3 and Tier-4 as on the Apple M3 (Docker arm64); [evidence](docs/verify/o-tmpfile/README.md). `O_TMPFILE` on `/dev` or a `--root` host directory and `linkat` of the file are not covered.
+=======
+- Fixed: `sendfile` between two files works (it returned `EINVAL` for every call before): an explicit input offset, no offset, a file onto itself, append-mode output, bad and wrong-mode descriptors, a directory as input, an offset past the end, a count of 0 and a negative offset all match the Apple M3 on the interpreter, Tier-3 and Tier-4 (15 of 16 probe lines; `sendfile` into a pipe or the terminal is still `EINVAL`). See [`docs/verify/sendfile`](docs/verify/sendfile/README.md).
+>>>>>>> origin/main
 - Docs: [Paper Check #3](docs/papers/32678530/RECEIPT.md) (RECOVERY dexamethasone trial, PubMed 32678530): a small C program recomputes the abstract's death percentages (22.9% and 25.7% reproduce) and prints the same 809 bytes on all three engines as on the Apple M3. The abstract's age-adjusted ratio and its subgroups are Could not check (they need data the abstract does not give).
 - Docs: `docs/DETAILS.md` now matches the code: `--cpu=native` is listed in the command reference and the bug-report checklist and is described as AArch64 Linux and macOS (not Linux only), the Linux-matrix row says 59 harnesses at v1.0.1 instead of 51 at v0.10.0, and the repository tree describes `assets/` and `docs/media/` correctly.
 - Docs: [ounce-core decoder against LLVM](docs/verify/decode-llvm/README.md): on 200,000 random words (two seeds) LLVM rejected none of the words ounce-core accepts; LLVM decodes about 8% of all random words that ounce-core does not (instructions ounce-core does not implement yet). Accept/reject and instruction names only, not operands. `tools/decode-oracle` gains `--dump` and `llvm_compare.py`. One LLVM version, one machine, no CI job.
