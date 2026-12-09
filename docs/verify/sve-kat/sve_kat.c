@@ -8,6 +8,7 @@
  * SVE2 absolute-difference-and-accumulate pair SABA and UABA and the eight predicated halving add/subtract
  * instructions (SHADD, UHADD, SHSUB, UHSUB, SRHADD, URHADD, SHSUBR, UHSUBR) and the eight predicated saturating
  * add/subtract instructions (SQADD, UQADD, SQSUB, UQSUB, SUQADD, USQADD, SQSUBR, UQSUBR) and the predicated saturating absolute value / negate pair (SQABS, SQNEG) and the unpredicated saturating doubling multiply high pair (SQDMULH, SQRDMULH) in all four element sizes.
+ * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) at the three wide sizes.
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
@@ -252,6 +253,24 @@ UNSAT_ALL(sqneg)
     DMULH(dm_##OP##_d, #OP, "d")
 DMULH_ALL(sqdmulh)
 DMULH_ALL(sqrdmulh)
+
+/* SVE2 unpredicated widening add: Zd (z0) = Zn (z1) op Zm (z2), wide size T from narrow size TN; the fourth input is unused. */
+#define WADD(NAME, MN, T, TN)                                                                          \
+    static void NAME(uint8_t *d, const uint8_t *n, const uint8_t *m, const uint8_t *k) {               \
+        (void)k;                                                                                       \
+        __asm__ volatile(SVE2_DIR "ldr q1, [%1]\n\t"                                                   \
+                                  "ldr q2, [%2]\n\t" MN " z0." T ", z1." TN ", z2." TN "\n\t"          \
+                                  "str q0, [%0]"                                                       \
+                         :                                                                             \
+                         : "r"(d), "r"(n), "r"(m), "r"(k)                                              \
+                         : "v0", "v1", "v2", "memory");                                                \
+    }
+#define WADD_ALL(OP)                                                                                   \
+    WADD(wa_##OP##_h, #OP, "h", "b") WADD(wa_##OP##_s, #OP, "s", "h") WADD(wa_##OP##_d, #OP, "d", "s")
+WADD_ALL(saddlb)
+WADD_ALL(saddlt)
+WADD_ALL(uaddlb)
+WADD_ALL(uaddlt)
 
 /* EXT takes its position as an immediate, so every value gets its own asm statement. */
 #define EXT_IMMS(X) \
@@ -1157,6 +1176,18 @@ int main(void) {
     run_tern("sqrdmulh", "h", dm_sqrdmulh_h);
     run_tern("sqrdmulh", "s", dm_sqrdmulh_s);
     run_tern("sqrdmulh", "d", dm_sqrdmulh_d);
+    run_tern("saddlb", "h", wa_saddlb_h);
+    run_tern("saddlb", "s", wa_saddlb_s);
+    run_tern("saddlb", "d", wa_saddlb_d);
+    run_tern("saddlt", "h", wa_saddlt_h);
+    run_tern("saddlt", "s", wa_saddlt_s);
+    run_tern("saddlt", "d", wa_saddlt_d);
+    run_tern("uaddlb", "h", wa_uaddlb_h);
+    run_tern("uaddlb", "s", wa_uaddlb_s);
+    run_tern("uaddlb", "d", wa_uaddlb_d);
+    run_tern("uaddlt", "h", wa_uaddlt_h);
+    run_tern("uaddlt", "s", wa_uaddlt_s);
+    run_tern("uaddlt", "d", wa_uaddlt_d);
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
