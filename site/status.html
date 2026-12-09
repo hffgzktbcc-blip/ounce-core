@@ -28,7 +28,7 @@
 <ul>
 <li><strong>Differential tests against real hardware:</strong> LZ4, xxHash, SQLite 3.50.4, Lua 5.4.7 and a 5,964-line floating-point instruction test match an Apple Silicon reference byte for byte on Tier-3, Tier-4 and native. Method and results: <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/verify/README.md">docs/verify</a>. Native runs on the host CPU, so Tier-3 and Tier-4 are the real evidence. More programs are in review.</li>
 <li><strong>Bugs found and fixed:</strong> a prefetch instruction decoded as a load, wrong-sign fused floating-point instructions (wrong <code>sin</code>, <code>cos</code>, <code>pow</code>), and missing vector instructions (widening, narrowing, saturating, byte-reverse, table lookup, polynomial multiply, register shifts), each with unit tests.</li>
-<li><strong>Robustness:</strong> 300 corrupted programs through the loader produced no panics, no host signals and no hangs on the interpreter engine. Native execution was not fuzzed. See <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/verify/STRESS_2026-11-08.md">stress results</a>.</li>
+<li><strong>Robustness:</strong> 300 corrupted programs through the loader produced no panics, no host signals and no hangs on the interpreter engine. Native execution was not fuzzed.</li>
 <li><strong>Switch homebrew removed (29 November 2026):</strong> the Switch homebrew runtime, its 50-program first-frame corpus, the <code>ounce-diagnose</code> toolkit for its retained failures and the Switch 2 research were removed from the tree. Ounce-Core now runs Linux ARM64 programs only. Earlier results stay in git history and in the dated records.</li>
 </ul>
 <h2>Current released &amp; v1.0.0-prepared milestones (December 2026)</h2>

@@ -14,7 +14,7 @@ Build the NRO: devkitA64 with the `application` template Makefile, `SOURCES := .
 | Tier-4 JIT | byte-identical |
 | Native | not run (needs an ARM64 host; CI's ARM64 runners cover it) |
 
-No emulator bug found by this program. `observed-ounce-core.txt` is the Tier-4 output (Tier-3 is identical).
+No emulator bug found by this program. `expected-host.txt` is the reference output; the Tier-4 output is byte-identical to it (Tier-3 too).
 
 NRO sha256: `45b409120323df36bbdc57502630bd4c032a12634b67e0146d4a74490655b903`.
 

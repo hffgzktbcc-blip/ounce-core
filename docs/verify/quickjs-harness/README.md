@@ -20,7 +20,7 @@ Build the NRO: `scripts/verify_differential.py --nro --build-only` (devkitA64, `
 | Tier-4 JIT | byte-identical | about 93 s |
 | Native | not run (needs an ARM64 host; CI's ARM64 runners cover it) | |
 
-The issue expected this stretch target to find missing instructions or system calls; it did not. This build completes all 46 scripts with no `[VM Error]`. `observed-ounce-core.txt` is the Tier-4 output (Tier-3 is identical). NRO sha256: `d7a90b7e3d3b6268a5e91a9871d789352c652f0944c89624f24154b844ca5848`.
+The issue expected this stretch target to find missing instructions or system calls; it did not. This build completes all 46 scripts with no `[VM Error]`. `expected-host.txt` is the reference output; the Tier-4 output is byte-identical to it (Tier-3 too). NRO sha256: `d7a90b7e3d3b6268a5e91a9871d789352c652f0944c89624f24154b844ca5848`.
 
 ## Not covered
 Threads, `Atomics.wait`, the module loader, `std`/`os`, the `qjs` binary, bytecode (`qjsc`) output, time zones, `Date.now()`/`Math.random()` (non-deterministic), memory-limit exhaustion, test262, Intl; Tier-3 and Tier-4 take about the same time here, so these cases say nothing about JIT speed-up. One host (Linux x86-64).

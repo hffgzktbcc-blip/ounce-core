@@ -14,7 +14,7 @@ Build the NRO: devkitA64 with the `application` template Makefile, `SOURCES := .
 | Tier-4 JIT | byte-identical |
 | Native | not run (needs an ARM64 host; CI's ARM64 runners cover it) |
 
-No emulator bug found by this program. `observed-ounce-core.txt` is the Tier-4 output (Tier-3 is identical). NRO sha256: `e8292b4107d8ff43f8f5927eb0d58e616391c4a576fe87300294cab0c2806c55`.
+No emulator bug found by this program. `expected-host.txt` is the reference output; the Tier-4 output is byte-identical to it (Tier-3 too). NRO sha256: `e8292b4107d8ff43f8f5927eb0d58e616391c4a576fe87300294cab0c2806c55`.
 
 ## Not covered
 The static-allocation configuration (`HEATSHRINK_DYNAMIC_ALLOC 0`) and `HEATSHRINK_USE_INDEX 0`; allocation failure; inputs larger than 20000 bytes; integer-only code (no FP/vector instructions); one host (Linux x86-64).

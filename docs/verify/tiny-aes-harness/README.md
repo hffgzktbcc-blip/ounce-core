@@ -16,7 +16,7 @@ Build the NRO: devkitA64 with the `application` template Makefile, `SOURCES := .
 | Tier-4 JIT | byte-identical |
 | Native | not run (needs an ARM64 host; CI's ARM64 runners cover it) |
 
-No emulator bug found by this program. `observed-ounce-core.txt` is the Tier-4 output (Tier-3 is identical). NRO sha256: `856c0735bc7f7c52a507915eba62fa0ba8a94a7dc0a9d199d0d2024ea49ee9dc`.
+No emulator bug found by this program. `expected-host.txt` is the reference output; the Tier-4 output is byte-identical to it (Tier-3 too). NRO sha256: `856c0735bc7f7c52a507915eba62fa0ba8a94a7dc0a9d199d0d2024ea49ee9dc`.
 
 ## Not covered
 AES-192/256; timing or side-channel behaviour; hardware AES instructions (this library is table based, so no crypto-extension instructions are exercised); invalid lengths (the library does not check them); one host (Linux x86-64).

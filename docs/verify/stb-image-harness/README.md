@@ -18,7 +18,7 @@ Build the NRO: devkitA64 with the `application` template Makefile, `SOURCES := .
 | Tier-4 JIT | byte-identical |
 | Native | not run (needs an ARM64 host; CI's ARM64 runners cover it) |
 
-No emulator bug found by this program. `observed-ounce-core.txt` is the Tier-4 output (Tier-3 is identical). NRO sha256: `b9144ba1e0bbf657bf2a89109d1ba6e0b2f1bad28a3a2b26643af574850fecf9`.
+No emulator bug found by this program. `expected-host.txt` is the reference output; the Tier-4 output is byte-identical to it (Tier-3 too). NRO sha256: `b9144ba1e0bbf657bf2a89109d1ba6e0b2f1bad28a3a2b26643af574850fecf9`.
 
 ## Not covered
 GIF, PSD, TGA, HDR, PIC, PNM and interlaced PNG (the PNG writer here does not interlace); progressive and arithmetic-coded JPEGs (stb_image_write only writes baseline); real-world files; `stbi_load_16` and the float API; out-of-memory paths; one host (Linux x86-64).

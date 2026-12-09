@@ -94,8 +94,7 @@ No LZ4, libc or runtime binary is redistributed with the checked-in evidence.
 
 The same script with `--harness xxhash`, `cjson` and `zlib` runs the unchanged
 pinned cases as static musl ELFs. Before this change, xxHash and cJSON stopped at startup on
-syscall 123 (`sched_getaffinity`, asked by musl with a 128-byte buffer); the
-[before reports](xxhash-2026-11-09/before/report.json) keep that diagnosis. With
+syscall 123 (`sched_getaffinity`, asked by musl with a 128-byte buffer). With
 the one-CPU `sched_getaffinity` reply, all three match a fresh x86-64 host build on
 actual Tier-3 and Tier-4 and exit 0. zlib needs `--budget 2000000000` (it runs
 about 314 million instructions; the script default is 100 million):
