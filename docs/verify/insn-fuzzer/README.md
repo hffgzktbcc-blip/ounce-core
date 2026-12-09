@@ -10,7 +10,7 @@ writes (the host data window) and the SVE predicate registers P0-P15 (see "Memor
   position-independent template that loads all registers, runs the word, and stores all registers back. FPCR is the
   host default (0) and FPSR is cleared before each case. Words that raise SIGILL are reported as `U` lines.
 - By default, words are drawn from the Advanced SIMD and scalar FP data-processing space (bits 27:25 = 111), so there are no
-  loads/stores, branches or system instructions (`--family mem` and `--family sve` below add the first and SVE). Each case picks one of 16 families (scalar FP, three-same, two-reg misc, across
+  loads/stores, branches or system instructions (`--family mem`, `--family int` and `--family sve` below add loads/stores, integer scalar words and SVE). Each case picks one of 16 families (scalar FP, three-same, two-reg misc, across
   lanes, three-different, by-element, shift-immediate, scalar variants, permute/extract/copy, modified immediate) and fixes that
   family's top-level bits; the rest are random. Register values are biased: FP special values (NaN/sNaN/inf/denormal/max/
   min) as f16, f32 or f64 lanes, small and edge integers per lane width, random bits, and aliased registers.
@@ -20,8 +20,8 @@ writes (the host data window) and the SVE predicate registers P0-P15 (see "Memor
 - Run: `cargo build --release && docs/verify/insn-fuzzer/run.sh <seed> <words>`. Nothing is stored on disk (about 1.6 KB per
   case); the same seed and word count reproduce the same trace on the same host.
 
-## Memory and SVE predicate families
-`fuzz_host --family mem|sve` (workflow input `family`) adds two families on top of the 16 above. The default family list and its
+## Memory, integer and SVE predicate families
+`fuzz_host --family mem|int|sve` (workflow input `family`) adds families on top of the 16 above (`int` is described after `mem`). The default family list and its
 seeded word sequence are unchanged, and older traces still replay unchanged.
 
 **`mem`: loads and stores, memory contents compared.** Two families: 16 = single-register and pair loads/stores, 17 = AdvSIMD
@@ -47,6 +47,23 @@ without post-index). Any load/store word from `word_mask`/`word_value` is handle
   the emulator decodes them like the host (allocated or UNDEFINED); atomics, exclusives, prefetch behaviour and MTE/PAC remain uncovered.
 - A word the host calls UNDEFINED in the load/store group now counts as "emulator runs a word the host calls UNDEFINED" when the
   interpreter decodes it, even though it then faults on the unmapped zero address.
+
+**`int`: integer scalar data processing.** One family covering the two groups that touch only X0-X30 and NZCV: data-processing
+(immediate) (add/sub, logical, move wide, bitfield, extract) and data-processing (register) (shifted and extended add/sub, logical,
+add/sub with carry, conditional compare and select, one-, two- and three-source). Rules: `ADR`/`ADRP` are not generated (the host's
+pc is a JIT page address). Words that would read or write the host's own SP (add/sub immediate and extended register, `ADDG`/`SUBG`,
+the destination of a logical immediate) get that register field rewritten to X0-X30 (not x18). Pointer-authentication words
+(`PACGA`, the one-source `PAC*`/`AUT*`/`XPAC*` group) depend on per-process keys and `IRG` draws a random tag, so they are skipped as
+`K int-nondeterministic <word>` and counted as skipped, not run. Registers and flags are compared, memory is not touched. Most
+random words in these two groups are unallocated (about 65% are UNDEFINED on the host), which `fuzz-replay` counts as usual.
+Not covered: branches (they leave the one-word template), system instructions, atomics and exclusives (still `K mem-unsupported`
+under `mem`).
+
+Finding from the first runs: the emulator does not run `SMULH` and `UMULH` when the unused `Ra` field is not 11111 (`0x9b40xxxx`,
+`0x9bc0xxxx` with `Ra` not 31). The Apple M3 runs them as if `Ra` were 31 (60 of the 62 unimplemented classes in the M3 run; I did not list the other two). Real compilers always emit `Ra` = 31, so it matters only
+for hand-made words. It is reported here, not changed. Several hundred more `int` words are unimplemented on Neoverse-N2 than on Apple
+(extensions the Apple chip lacks, such as MTE); the per-class list is printed by `fuzz-replay` locally but not kept in the run log, so
+I could not check which classes they are.
 
 **`sve`: SVE words with predicates compared.** Words come from the non-memory SVE groups (top byte 04, 05, 25, 44, 45, 64, 65). The
 host sets random predicates P0-P15 (`ldr p, [x, #n, mul vl]` as raw `.inst` words, so macOS builds the file unchanged), stores them
@@ -85,6 +102,8 @@ the same trace.
 | 47622436969 | Neoverse-N2, mem, 20261206 | 61,087 (+4,126 faults) | 0 | 0 |
 | 47622449466 | Apple Silicon, mem, 20261206 | 61,087 (+4,126 faults) | 0 | 0 |
 | 47622443382 | Neoverse-N2, sve, 20261206 | 26,416 | 0 | 0 |
+| 48354785349 | Neoverse-N2, int, 20261209 (200,000 words) | 68,929 (70,881 ran on the host; 1,952 words the host runs, the emulator does not implement; 49 skipped) | 0 | 0 |
+| local, same commit | Apple M3, int, 20261209 (200,000 words) | 68,929 on Tier 4 (69,439 ran on the host; 510 not implemented, and the 60 of 62 classes I listed are all `SMULH`/`UMULH` with `Ra` != 31; 49 skipped) | 0 | 0 |
 
 These runs are the second pass. The first pass on the same seed, before the fixes, found real emulator differences that the fixes in
 this branch correct, each with a regression test that fails without the fix. First pass: runs 47545879732 (Neoverse-N2, mem),
@@ -283,7 +302,7 @@ FZ pass, 6 Dec 2026, commit `343b6fd`, `testfloat_fz=true` (every case repeated 
 the host fails the run.
 
 ## Not covered (explicit)
-- Branches, system instructions, integer scalar data-processing, SME and crypto are not in the default word space. Loads/stores are covered only by `--family mem` (see above): atomics, exclusives, prefetch, literal loads, PAC and MTE loads/stores, memory copy/set and unprivileged-alias behaviour beyond the address calculation are not covered. Memory is compared only inside a 256-byte window of ordinary anonymous memory with the traced addresses; there is no check of alignment faults, device memory, memory ordering, or access beyond the window.
+- Branches, system instructions, SME and crypto are not in the default word space; integer scalar data-processing is only in `--family int`. Loads/stores are covered only by `--family mem` (see above): atomics, exclusives, prefetch, literal loads, PAC and MTE loads/stores, memory copy/set and unprivileged-alias behaviour beyond the address calculation are not covered. Memory is compared only inside a 256-byte window of ordinary anonymous memory with the traced addresses; there is no check of alignment faults, device memory, memory ordering, or access beyond the window.
 - SVE is not in the default word space. `--family sve`, or an SVE class chosen with `word_mask` and `word_value` on a Linux host with a 128-bit vector length, compares X0-X30, V0-V31 (the whole Z register at VL = 128), P0-P15, NZCV and FPSR.QC. Not covered: FFR and every first-fault/non-fault word, SVE loads/stores, a vector length other than 128 bits, and SP-naming forms. On Apple Silicon (no SVE) SVE words are skipped, not compared. Runs made before this change left the predicates at zero.
 - Encoding classes the interpreter reports as unimplemented (BF16 and I8MM are implemented, so they are no longer on this list; top classes by count:
   0x4f00fc00, 0x0f00fc00, 0x6e20f800 in the recorded run; see the current summary the tool prints). FEAT_FP16, FCMA and
