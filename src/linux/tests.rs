@@ -2736,7 +2736,126 @@ fn identity_socket_and_sendfile_answers() {
         Outcome::Return(-EAFNOSUPPORT),
         "socket(AF_UNIX)"
     );
-    assert_eq!(call(71, [1, 3, 0, 1 << 24, 0, 0]), Outcome::Return(-EINVAL), "sendfile");
+    // sendfile from the terminal (not a file) is EINVAL; from a descriptor that is not open it is EBADF
+    assert_eq!(
+        call(71, [1, 0, 0, 1 << 24, 0, 0]),
+        Outcome::Return(-EINVAL),
+        "sendfile from stdin"
+    );
+    assert_eq!(
+        call(71, [1, 3, 0, 1 << 24, 0, 0]),
+        Outcome::Return(-9),
+        "sendfile from a closed fd"
+    );
+}
+
+/// `sendfile` between scratch files, one check per case, each compared with what the Apple M3 (an arm64 Linux
+/// container) printed for the same call: the numbers below are from that run.
+#[test]
+fn sendfile_between_files_matches_the_chip() {
+    use super::syscalls::{EINVAL, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+    let open = |proc: &mut Process, mem: &mut Memory, path: &[u8], flags: u64| {
+        mem.write_bytes(0x1000, path).unwrap();
+        let Outcome::Return(fd) =
+            proc.dispatch(56, [at_fdcwd, 0x1000, flags, 0o600, 0, 0], mem, &mut Capture::default())
+        else {
+            panic!("open");
+        };
+        assert!(fd >= 0, "open {path:?}");
+        fd as u64
+    };
+    let src = open(&mut proc, &mut mem, b"/tmp/sfa\0", 0o102);
+    let dst = open(&mut proc, &mut mem, b"/tmp/sfo\0", 0o102);
+    let appender = open(&mut proc, &mut mem, b"/tmp/sfp\0", 0o102 | 0o2000);
+    let read_only = open(&mut proc, &mut mem, b"/tmp/sfa\0", 0);
+    let dir = open(&mut proc, &mut mem, b"/tmp\0", 0);
+    mem.write_bytes(0x2000, b"0123456789abcdef").unwrap();
+    assert_eq!(
+        proc.dispatch(64, [src, 0x2000, 16, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(16)
+    );
+    // explicit offset 4, count past the end: 12 bytes, offset moves to 16, the input position is untouched
+    mem.write_u64(0x2100, 4).unwrap();
+    assert_eq!(
+        proc.dispatch(71, [dst, src, 0x2100, 100, 0, 0], &mut mem, &mut out),
+        Outcome::Return(12)
+    );
+    assert_eq!(mem.read_u64(0x2100).unwrap(), 16);
+    proc.dispatch(62, [dst, 0, 0, 0, 0, 0], &mut mem, &mut out);
+    assert_eq!(
+        proc.dispatch(63, [dst, 0x2200, 39, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(12)
+    );
+    let mut got = [0u8; 12];
+    mem.read_bytes(0x2200, &mut got).unwrap();
+    assert_eq!(&got, b"456789abcdef");
+    // no offset: both positions move (input 2 to 7, output end 12 to 17)
+    proc.dispatch(62, [src, 2, 0, 0, 0, 0], &mut mem, &mut out);
+    proc.dispatch(62, [dst, 0, 2, 0, 0, 0], &mut mem, &mut out);
+    assert_eq!(
+        proc.dispatch(71, [dst, src, 0, 5, 0, 0], &mut mem, &mut out),
+        Outcome::Return(5)
+    );
+    assert_eq!(
+        proc.dispatch(62, [src, 0, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(7)
+    );
+    assert_eq!(
+        proc.dispatch(62, [dst, 0, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(17)
+    );
+    // the same file as input and output, overlapping, is allowed
+    mem.write_u64(0x2100, 0).unwrap();
+    proc.dispatch(62, [src, 2, 0, 0, 0, 0], &mut mem, &mut out);
+    assert_eq!(
+        proc.dispatch(71, [src, src, 0x2100, 6, 0, 0], &mut mem, &mut out),
+        Outcome::Return(6)
+    );
+    // append-mode output, directory input: EINVAL; read-only output, bad descriptors: EBADF
+    mem.write_u64(0x2100, 0).unwrap();
+    assert_eq!(
+        proc.dispatch(71, [appender, src, 0x2100, 3, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(71, [dst, dir, 0x2100, 3, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        proc.dispatch(71, [read_only, src, 0x2100, 3, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-9)
+    );
+    assert_eq!(
+        proc.dispatch(71, [dst, 99, 0x2100, 3, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-9)
+    );
+    assert_eq!(
+        proc.dispatch(71, [99, src, 0x2100, 3, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-9)
+    );
+    // offset past the end copies nothing and leaves the offset alone; count 0 is 0; a negative offset is EINVAL
+    mem.write_u64(0x2100, 100).unwrap();
+    assert_eq!(
+        proc.dispatch(71, [dst, src, 0x2100, 3, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u64(0x2100).unwrap(), 100);
+    mem.write_u64(0x2100, 0).unwrap();
+    assert_eq!(
+        proc.dispatch(71, [dst, src, 0x2100, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    mem.write_u64(0x2100, u64::MAX).unwrap();
+    assert_eq!(
+        proc.dispatch(71, [dst, src, 0x2100, 3, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
 }
 
 /// Two guest threads from a raw `clone` (musl's pthread flags plus CLONE_CHILD_SETTID): futex hand-off, 200,000
