@@ -51,12 +51,13 @@ assert.notStrictEqual(page.receiptCheckView(p2.science).tone, "ok", "a partial m
   assert.strictEqual(v.badge, "Recorded");
   assert(/Python stdlib/.test(text(p1.machine)) && /not executed on ounce-core/i.test(text(p1.machine)), "says what ran and where");
 }
-// Paper Check #2 ran inside ounce-core on Tier-4 only (2 of 3 engines did not finish): "Partly matched", never green.
+// Paper Check #2 ran inside ounce-core on all 3 engines and matched the chip: green machine box, and the text says it is regression evidence only.
 {
   const v = page.receiptCheckView(p2.machine);
-  assert.strictEqual(v.tone, "warn");
-  assert.strictEqual(v.label, "Partly matched");
-  assert(/Tier-4/.test(text(p2.machine)) && /did not finish/.test(text(p2.machine)) && /97,203,503,380/.test(text(p2.machine)), "says which engine and how big");
+  assert.strictEqual(v.tone, "ok");
+  assert.strictEqual(v.label, "Verified");
+  assert(/All three engines/.test(text(p2.machine)) && /97,203,503,380/.test(text(p2.machine)), "says which engines and how big");
+  assert(/one decoder/.test(text(p2.machine)) && /regression evidence only/.test(text(p2.machine)), "keeps the shared-decoder limit");
 }
 
 // Any check with 0 checked rows is "Could not check", whatever its status says.
