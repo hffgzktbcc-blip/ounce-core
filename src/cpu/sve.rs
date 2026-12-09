@@ -360,6 +360,14 @@ pub enum SveOp {
         zk: u8,
         op: TernaryOp,
     },
+    /// SVE2 `SABA`/`UABA`: `Zda += |Zn - Zm|` per lane (signed or unsigned compare), wrapping.
+    AbsDiffAccum {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        signed: bool,
+    },
     PredShiftImm {
         zdn: u8,
         pg: u8,
@@ -875,6 +883,16 @@ pub fn decode(raw: u32) -> Option<SveOp> {
                 op,
             });
         }
+    }
+    // SVE2 absolute difference and accumulate: 0x45 | size[23:22] | 0 | Zm | 11111 | U[10] | Zn | Zda.
+    if (raw & 0xFF20_F800) == 0x4500_F800 {
+        return Some(SveOp::AbsDiffAccum {
+            zda: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            signed: (raw >> 10) & 1 == 0,
+        });
     }
     if (raw & 0xFF3C_E000) == 0x0418_0000 {
         let op = match (raw >> 16) & 3 {
@@ -2005,6 +2023,33 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 TernaryOp::Nbsl => !((n & k) | (m & !k)),
             };
             cpu.regs.write_q(zdn, res);
+        }
+        SveOp::AbsDiffAccum {
+            zda,
+            zn,
+            zm,
+            esize,
+            signed,
+        } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let (acc, n, m) = (cpu.regs.read_q(zda), cpu.regs.read_q(zn), cpu.regs.read_q(zm));
+            let mut out = 0u128;
+            for i in 0..(128 / bits) {
+                let shift = i * bits;
+                let a = ((n >> shift) as u64) & mask;
+                let b = ((m >> shift) as u64) & mask;
+                let d = if signed {
+                    let (sa, sb) = (sign_extend_u64(a, bits), sign_extend_u64(b, bits));
+                    // Exact difference fits i128; its magnitude is taken modulo the lane width.
+                    (i128::from(sa) - i128::from(sb)).unsigned_abs() as u64
+                } else {
+                    a.abs_diff(b)
+                };
+                let r = (((acc >> shift) as u64) & mask).wrapping_add(d) & mask;
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zda, out);
         }
         SveOp::BitwisePred { zdn, pg, zm, esize, op } => {
             let bits = 8u32 << esize;
