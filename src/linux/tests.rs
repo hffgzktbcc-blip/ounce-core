@@ -6763,3 +6763,290 @@ fn openat_with_an_unreadable_path_pointer_is_efault_not_enoent() {
     // a readable pointer to a missing file is still ENOENT
     assert_eq!(open(0x1000), Outcome::Return(-ENOENT), "readable, missing file");
 }
+
+/// `sigaltstack` against Linux's `do_sigaltstack` (`kernel/signal.c`), with the Apple M3 under Linux as the reference
+/// (`skeptic/2026-12-09/sigaltstack_parity_break`).
+mod sigaltstack {
+    use super::*;
+    use crate::cpu::Cpu;
+    use crate::linux::signals::SyncFault;
+    use crate::linux::syscalls::{EFAULT, EINVAL, ENOMEM, EPERM, Outcome, Process};
+    use crate::mmu::Memory;
+
+    const SS: u64 = 0x1000;
+    const OSS: u64 = 0x1100;
+    const BASE: u64 = 0x10_0000;
+    const SIZE: u64 = 0x10000;
+    const ONSTACK: u32 = 1;
+    const DISABLE: u32 = 2;
+    const AUTODISARM: u32 = 1 << 31;
+    const SENTINEL: [u64; 3] = [0x5A5A_5A5A_5A5A_5A5A; 3];
+
+    struct Guest {
+        proc: Process,
+        mem: Memory,
+        out: Capture,
+    }
+
+    impl Guest {
+        fn new() -> Self {
+            let mut mem = Memory::new();
+            mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+            mem.map_range(0x4000, 0x1000, Permission::NONE);
+            mem.map_range(BASE, SIZE as usize, Permission::READ_WRITE);
+            mem.map_range(0x30_0000, SIZE as usize, Permission::READ_WRITE);
+            Guest {
+                proc: Process::new(0x10_0000),
+                mem,
+                out: Capture::default(),
+            }
+        }
+
+        fn call(&mut self, ss: u64, oss: u64) -> i64 {
+            match self
+                .proc
+                .dispatch(132, [ss, oss, 0, 0, 0, 0], &mut self.mem, &mut self.out)
+            {
+                Outcome::Return(v) => v,
+                other => panic!("sigaltstack stopped the run: {other:?}"),
+            }
+        }
+
+        fn put_ss(&mut self, sp: u64, flags: u32, size: u64) {
+            self.mem.write_u64(SS, sp).unwrap();
+            self.mem.write_u64(SS + 8, flags as u64).unwrap();
+            self.mem.write_u64(SS + 16, size).unwrap();
+        }
+
+        /// `sigaltstack(&ss, NULL)`.
+        fn set(&mut self, sp: u64, flags: u32, size: u64) -> i64 {
+            self.put_ss(sp, flags, size);
+            self.call(SS, 0)
+        }
+
+        /// `sigaltstack(&ss, &oss)` with `oss` pre-filled; returns the result and what `oss` holds afterwards.
+        fn set_and_read(&mut self, sp: u64, flags: u32, size: u64) -> (i64, [u64; 3]) {
+            self.put_ss(sp, flags, size);
+            for (i, w) in SENTINEL.iter().enumerate() {
+                self.mem.write_u64(OSS + i as u64 * 8, *w).unwrap();
+            }
+            let r = self.call(SS, OSS);
+            (
+                r,
+                std::array::from_fn(|i| self.mem.read_u64(OSS + i as u64 * 8).unwrap()),
+            )
+        }
+
+        /// `sigaltstack(NULL, &oss)` as `[ss_sp, ss_flags, ss_size]`.
+        fn query(&mut self) -> [u64; 3] {
+            for (i, w) in SENTINEL.iter().enumerate() {
+                self.mem.write_u64(OSS + i as u64 * 8, *w).unwrap();
+            }
+            assert_eq!(self.call(0, OSS), 0);
+            std::array::from_fn(|i| self.mem.read_u64(OSS + i as u64 * 8).unwrap())
+        }
+
+        fn flags(&mut self) -> u32 {
+            self.query()[1] as u32
+        }
+    }
+
+    #[test]
+    fn onstack_flag_enables_the_stack_like_zero() {
+        let mut g = Guest::new();
+        assert_eq!(g.set(BASE, ONSTACK, SIZE), 0);
+        assert_eq!(g.query(), [BASE, 0, SIZE]);
+        assert_eq!(g.set(BASE, 0, SIZE), 0);
+        assert_eq!(g.query(), [BASE, 0, SIZE]);
+    }
+
+    #[test]
+    fn modes_other_than_zero_onstack_disable_are_einval_with_or_without_autodisarm() {
+        let mut g = Guest::new();
+        assert_eq!(g.set(BASE, 0, SIZE), 0);
+        for flags in [3, 4, 8, 0x100, 0x4000, AUTODISARM | 3, AUTODISARM | 4] {
+            assert_eq!(g.set(BASE, flags, SIZE), -EINVAL, "flags {flags:#x}");
+        }
+        assert_eq!(g.query(), [BASE, 0, SIZE], "a rejected call changes nothing");
+        for flags in [AUTODISARM, AUTODISARM | ONSTACK] {
+            assert_eq!(g.set(BASE, flags, SIZE), 0, "flags {flags:#x}");
+            assert_eq!(g.flags(), AUTODISARM, "SS_AUTODISARM is kept and reported");
+        }
+        assert_eq!(g.set(0, AUTODISARM | DISABLE, 0), 0);
+        assert_eq!(g.query(), [0, (AUTODISARM | DISABLE) as u64, 0]);
+    }
+
+    #[test]
+    fn small_stack_is_enomem_below_minsigstksz_unless_disabled() {
+        let mut g = Guest::new();
+        for size in [0, 1, 2047, 2048, 4096, 5119] {
+            assert_eq!(g.set(BASE, 0, size), -ENOMEM, "size {size}");
+        }
+        assert_eq!(g.set(BASE, ONSTACK, 16), -ENOMEM);
+        assert_eq!(g.set(BASE, 0, 5120), 0, "MINSIGSTKSZ on arm64 is 5120");
+        assert_eq!(g.set(BASE, DISABLE, 16), 0);
+        assert_eq!(g.query(), [0, DISABLE as u64, 0], "disabling clears sp and size");
+        assert_eq!(g.set(BASE, 0, 8192), 0);
+        assert_eq!(g.set(BASE, DISABLE, 12345), 0);
+        assert_eq!(g.query(), [0, DISABLE as u64, 0]);
+    }
+
+    #[test]
+    fn oss_reports_onstack_only_while_sp_is_inside_the_stack() {
+        let mut g = Guest::new();
+        assert_eq!(g.query(), [0, DISABLE as u64, 0], "initially disabled");
+        assert_eq!(g.set(BASE, 0, SIZE), 0);
+        // Linux's on_sig_stack: base < sp <= base + size
+        for (sp, want) in [
+            (BASE - 16, 0),
+            (BASE - 1, 0),
+            (BASE, 0),
+            (BASE + 1, ONSTACK),
+            (BASE + SIZE - 16, ONSTACK),
+            (BASE + SIZE, ONSTACK),
+            (BASE + SIZE + 1, 0),
+            (BASE + SIZE + 16, 0),
+        ] {
+            g.proc.cur_sp = sp;
+            assert_eq!(g.flags(), want, "sp {sp:#x}");
+        }
+    }
+
+    #[test]
+    fn an_armed_autodisarm_stack_never_reports_onstack() {
+        let mut g = Guest::new();
+        assert_eq!(g.set(BASE, AUTODISARM, SIZE), 0);
+        g.proc.cur_sp = BASE + 0x100;
+        assert_eq!(g.flags(), AUTODISARM);
+        // so it can be changed while the guest is physically on it
+        assert_eq!(g.set(0x30_0000, 0, SIZE), 0);
+    }
+
+    #[test]
+    fn changing_the_stack_while_on_it_is_eperm_and_leaves_oss_alone() {
+        let mut g = Guest::new();
+        assert_eq!(g.set(BASE, 0, SIZE), 0);
+        g.proc.cur_sp = BASE + 0x1000;
+        assert_eq!(g.set(0x30_0000, 0, SIZE), -EPERM);
+        assert_eq!(g.set(0, DISABLE, 0), -EPERM);
+        assert_eq!(g.set(0x30_0000, 3, SIZE), -EPERM, "EPERM comes before EINVAL");
+        let (r, oss) = g.set_and_read(0x30_0000, 0, SIZE);
+        assert_eq!((r, oss), (-EPERM, SENTINEL), "a failing call does not write oss");
+        assert_eq!(g.query(), [BASE, ONSTACK as u64, SIZE]);
+        // a query alone is fine, and so is setting the same stack
+        g.proc.cur_sp = 0x20_0000;
+        assert_eq!(g.set(0x30_0000, 0, SIZE), 0);
+    }
+
+    #[test]
+    fn failing_calls_leave_oss_untouched_and_a_bad_oss_still_applies_ss() {
+        let mut g = Guest::new();
+        assert_eq!(g.set(BASE, 0, SIZE), 0);
+        assert_eq!(g.set_and_read(BASE, 3, SIZE), (-EINVAL, SENTINEL));
+        assert_eq!(g.set_and_read(BASE, 0, 100), (-ENOMEM, SENTINEL));
+        // ss is read first: an unreadable ss fails before anything changes or is written
+        g.mem.write_u64(OSS, SENTINEL[0]).unwrap();
+        assert_eq!(g.call(0x4000, OSS), -EFAULT);
+        assert_eq!(g.call(u64::MAX - 7, OSS), -EFAULT);
+        assert_eq!(g.mem.read_u64(OSS).unwrap(), SENTINEL[0]);
+        assert_eq!(g.query(), [BASE, 0, SIZE]);
+        // oss is written last: the new stack is already in place when its pointer turns out to be bad
+        g.put_ss(0x30_0000, 0, SIZE);
+        for oss in [1, 0x4000, u64::MAX - 7] {
+            assert_eq!(g.call(SS, oss), -EFAULT, "oss {oss:#x}");
+            assert_eq!(g.query(), [0x30_0000, 0, SIZE]);
+            g.put_ss(BASE, 0, SIZE);
+            assert_eq!(g.call(SS, 0), 0);
+            g.put_ss(0x30_0000, 0, SIZE);
+        }
+        // the old stack comes back through oss when ss and oss are the same memory
+        assert_eq!(g.set(0x30_0000, 0, SIZE), 0);
+        g.put_ss(BASE, 0, SIZE);
+        assert_eq!(g.call(SS, SS), 0);
+        assert_eq!(
+            [
+                g.mem.read_u64(SS).unwrap(),
+                g.mem.read_u64(SS + 8).unwrap(),
+                g.mem.read_u64(SS + 16).unwrap()
+            ],
+            [0x30_0000, 0, SIZE]
+        );
+    }
+
+    fn deliver(g: &mut Guest, cpu: &mut Cpu, handler_flags: u64) -> u64 {
+        let mut entry = [0u8; 32];
+        entry[0..8].copy_from_slice(&0x40_8000u64.to_le_bytes());
+        entry[8..16].copy_from_slice(&handler_flags.to_le_bytes());
+        g.proc.sigactions[11] = entry;
+        let r = g
+            .proc
+            .deliver_classified_fault(11, 1, 0xdead_beef, 0x40_2000, None, cpu, &mut g.mem);
+        assert!(matches!(r, SyncFault::Delivered));
+        cpu.regs.sp
+    }
+
+    const SA_SIGINFO_ONSTACK: u64 = 4 | 0x0800_0000;
+
+    #[test]
+    fn frame_uc_stack_holds_the_stored_flags_not_onstack() {
+        // M3: a signal taken while already on the alternate stack saves the stored flags (0), not SS_ONSTACK
+        let mut g = Guest::new();
+        assert_eq!(g.set(BASE, 0, SIZE), 0);
+        let mut cpu = Cpu::new();
+        cpu.regs.sp = BASE + SIZE - 0x100;
+        let frame = deliver(&mut g, &mut cpu, SA_SIGINFO_ONSTACK);
+        assert!(
+            frame < BASE + SIZE - 0x100,
+            "delivered below sp on the alt stack, not at its top"
+        );
+        assert_eq!(g.mem.read_u64(frame + 128 + 16).unwrap(), BASE);
+        assert_eq!(g.mem.read_u64(frame + 128 + 24).unwrap(), 0);
+        assert_eq!(g.mem.read_u64(frame + 128 + 32).unwrap(), SIZE);
+        // SS_ONSTACK given at sigaltstack time is stored as given
+        let mut g = Guest::new();
+        assert_eq!(g.set(BASE, ONSTACK, SIZE), 0);
+        let mut cpu = Cpu::new();
+        cpu.regs.sp = 0x20_0000;
+        g.mem.map_range(0x1f_0000, 0x10000, Permission::READ_WRITE);
+        let frame = deliver(&mut g, &mut cpu, SA_SIGINFO_ONSTACK);
+        assert!((BASE..BASE + SIZE).contains(&frame), "switched to the alt stack");
+        assert_eq!(g.mem.read_u64(frame + 128 + 24).unwrap(), ONSTACK as u64);
+    }
+
+    #[test]
+    fn autodisarm_disarms_on_delivery_and_sigreturn_restores_it() {
+        let mut g = Guest::new();
+        g.mem.map_range(0x1f_0000, 0x10000, Permission::READ_WRITE);
+        assert_eq!(g.set(BASE, AUTODISARM, SIZE), 0);
+        let mut cpu = Cpu::new();
+        cpu.regs.sp = 0x20_0000;
+        let frame = deliver(&mut g, &mut cpu, SA_SIGINFO_ONSTACK);
+        assert!(
+            (BASE..BASE + SIZE).contains(&frame),
+            "the handler runs on the alt stack"
+        );
+        // the frame keeps the armed stack; the handler sees it disabled
+        assert_eq!(g.mem.read_u64(frame + 128 + 16).unwrap(), BASE);
+        assert_eq!(g.mem.read_u64(frame + 128 + 24).unwrap(), AUTODISARM as u64);
+        assert_eq!(g.mem.read_u64(frame + 128 + 32).unwrap(), SIZE);
+        g.proc.cur_sp = frame;
+        assert_eq!(g.query(), [0, DISABLE as u64, 0]);
+        // the handler may set another stack; sigreturn puts the saved one back
+        assert_eq!(g.set(0x30_0000, 0, SIZE), 0);
+        g.proc.signal_return(&mut cpu, &g.mem).unwrap();
+        g.proc.cur_sp = cpu.regs.sp;
+        assert_eq!(g.query(), [BASE, AUTODISARM as u64, SIZE]);
+    }
+
+    #[test]
+    fn sigreturn_keeps_a_plain_stack_and_ignores_eperm() {
+        let mut g = Guest::new();
+        assert_eq!(g.set(BASE, 0, SIZE), 0);
+        let mut cpu = Cpu::new();
+        cpu.regs.sp = BASE + SIZE - 0x100; // interrupted code on the alt stack: restoring would be EPERM
+        deliver(&mut g, &mut cpu, SA_SIGINFO_ONSTACK);
+        g.proc.signal_return(&mut cpu, &g.mem).unwrap();
+        assert_eq!(cpu.regs.sp, BASE + SIZE - 0x100);
+        assert_eq!(g.proc.alt_stack, [BASE, 0, SIZE]);
+    }
+}
