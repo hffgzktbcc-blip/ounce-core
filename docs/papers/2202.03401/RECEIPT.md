@@ -2,7 +2,7 @@
 
 | Box | Result |
 | --- | --- |
-| **Machine Check** | **Could not check.** The script ran natively with the Mac's Python, not inside ounce-core (ARM Python is not wired in yet). No engine or chip comparison was made. |
+| **Machine Check** | **Yes, on one engine.** The same `check.py` ran inside ounce-core on Tier-4 (Ubuntu 24.04 arm64 root, Python 3.12) and printed all 432 lines, identical byte for byte to the same script on the Apple M3 in a Docker arm64 container (Python 3.12) and to the macOS Python 3.9.6 run below. The plain interpreter and Tier-3 were started but did not finish (they printed the first 24,590 of 58,165 bytes, all matching), so **Could not check** for those two. |
 | **Science Check, refit** | 247 of 324 fitted rows pass all seven marks under at least one reading; 67 more pass P and T0 but miss another quantity; 10 miss P or T0 too. No single reading passes all rows (best: 244). |
 | **Science Check, observations** | The claimed P and T0 **match observations** for 218 of 382 rows, **do not match within reported errors** for 102 (the paper gives sigma0 > 0, its extra-scatter term, for 98 of them), **Could not check** for 61, **no observation exists** for 1. |
 | **Newer observations** | **Could not check.** None were tested. |
@@ -25,6 +25,13 @@ Pass marks and readings are in [CLAIMS.md](CLAIMS.md).
 
 The nine that reproduce do not all do so under one reading: the 0.0003 d error floor is needed for
 some. The paper does not say per system which choice it used.
+
+## Machine check inside ounce-core
+
+- Date: 2026-12-09, Apple M3, ounce-core 1.0.1 built from main `9c6b54f` with `--features native-jit`, `--cpu=tier4 --deterministic`.
+- Result: exit 0, 432 lines, output SHA-256 `febec7dc66598b96f30bc6c4a4389e21e64c23345dcca6181cdc43a9ceb93c96`, the same as the chip run above. 97,203,503,380 instructions, 4,573 system calls, about 45 minutes (the same script takes about 10 s natively, so it is roughly 270 times slower here).
+- Input: the authors' Zenodo zip (SHA-256 `e61dd108cd8138c004d6b1dc998a694e05e915bf9828b6e7c315b7aefadd6453`), pre-loaded into the guest because ounce-core has no network.
+- Limits: the engines share one instruction decoder, so this is regression evidence, not an independent check. Mac and guest are both ARM64, so it shows agreement across two operating systems and two Python versions, not x86. One run, one engine. The guest asked for `epoll` once and got `ENOSYS`, harmless here. This says nothing about whether the paper is right; the Science Check rows above are unchanged.
 
 ## Rerun it
 
