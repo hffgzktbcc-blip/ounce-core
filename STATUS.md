@@ -1,6 +1,6 @@
 # Status (live)
 
-Last updated: 8 Dec 2026 (Africa/Johannesburg).
+Last updated: 9 Dec 2026 (Africa/Johannesburg).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](AGENTS.md). [docs/PLAN.md](docs/PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Shipped work is recorded by merged PRs, the [CHANGELOG](CHANGELOG.md) and releases; run `scripts/done.sh <keyword>` before starting anything so you do not redo it.
 
@@ -21,9 +21,7 @@ Take the user's task, or else the top item. Remove it when its PR merges. Items 
 
 ## In flight
 
-| Work | Owner | State (8 Dec 2026) |
-|---|---|---|
-| [#948](https://github.com/hffgzktbcc-blip/ounce-core/pull/948) README safe-Rust wording ([#942](https://github.com/hffgzktbcc-blip/ounce-core/issues/942)) | outside contributor | open; merging is the owner's |
+None.
 
 ## Decisions waiting on the owner
 
