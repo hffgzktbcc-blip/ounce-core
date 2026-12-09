@@ -32,6 +32,7 @@ code,.mono{font-family:var(--mono);font-size:.9em}
 .box{border:1px solid var(--line);border-radius:10px;padding:var(--s4);background:var(--surface)}
 .box.ok{background:var(--ok-bg);border-color:var(--ok);color:var(--ok)}
 .box.bad{background:var(--bad-bg);border-color:var(--bad);color:var(--bad)}
+.box.warn{background:var(--warn-bg);border-color:var(--warn);color:var(--warn)}
 .box.none{background:var(--sunk);border-color:var(--muted);color:var(--muted)}
 .box h3{margin:0 0 var(--s1);font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:inherit}
 .box .box-head{font-size:16px;font-weight:700;color:var(--text);margin-bottom:var(--s1)}
@@ -39,6 +40,12 @@ code,.mono{font-family:var(--mono);font-size:.9em}
 .box .box-note{margin-top:var(--s2);font-size:13px;color:var(--muted)}
 .orbits-card,.receipt-card{margin-top:var(--s4);border:1px solid var(--line);border-radius:10px;padding:var(--s4);background:var(--surface)}
 .orbits-card h3,.receipt-card h3{margin:0 0 var(--s2);font-size:14px;color:var(--text)}
+.recorded-receipt{margin-top:var(--s4)}
+.recorded-receipt:first-of-type{margin-top:var(--s3)}
+.recorded-receipt h3{margin:0;color:var(--text);font-size:14px}
+.recorded-receipt .boxes{margin-top:var(--s2)}
+.recorded-receipt .box-note{overflow-wrap:anywhere}
+.badge{display:inline-block;margin-left:var(--s1);padding:1px var(--s2);border:1px solid currentColor;border-radius:6px;font-size:12px;font-weight:600;color:var(--muted);vertical-align:middle}
 .chips{display:flex;flex-wrap:wrap;gap:var(--s2);margin:var(--s2) 0 var(--s3)}
 .chip{display:inline-block;padding:2px var(--s2);border-radius:6px;background:var(--sunk);border:1px solid var(--line);font-size:13px}
 .table-wrap{overflow-x:auto}
