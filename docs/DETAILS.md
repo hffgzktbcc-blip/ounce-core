@@ -8,7 +8,7 @@ Contents: [Architecture](#architecture) · [Subsystem status](#subsystem-status)
 
 ## Architecture
 
-The runtime loads a Linux ARM64 program, models its memory and system calls, and runs it on one of three engines. The Switch-era loader, kernel, GPU and audio models that earlier revisions used were removed; they remain in git history.
+The runtime loads a Linux ARM64 program, models its memory and system calls, and runs it on one of three emulated engines (interpreter, Tier-3, Tier-4) or, with `--cpu=native`, directly on an AArch64 host CPU. The Switch-era loader, kernel, GPU and audio models that earlier revisions used were removed; they remain in git history.
 
 
 ### The architecture at a glance
@@ -18,7 +18,7 @@ Implemented code paths are not universal compatibility proof. Source links ident
 
 | Layer | Current implementation | Important boundary | Source |
 | :--- | :--- | :--- | :--- |
-| **CPU execution** | AArch64 interpreter, cached/decoded/fused block paths (Tier 1–3) and an optional Tier-4 native JIT | Instruction coverage is partial; Tier-4 is separate from the Interpreter/Tier-3 headline oracle count. The native-execution crate (ounce-nce) runs static Linux ELF as `run-elf --cpu=native` on AArch64 Linux hosts only. | [interpreter.rs](../src/cpu/interpreter.rs), [tier3_jit.rs](../src/cpu/tier3_jit.rs) |
+| **CPU execution** | AArch64 interpreter, cached/decoded/fused block paths (Tier 1–3) and an optional Tier-4 native JIT | Instruction coverage is partial; Tier-4 is separate from the Interpreter/Tier-3 headline oracle count. The native-execution crate (ounce-nce) runs static Linux ELF as `run-elf --cpu=native` on AArch64 Linux and AArch64 macOS hosts only (on macOS, static-PIE or an `ET_EXEC` linked above 4 GiB; see [LIMITS](LIMITS.md#native-execution---cpunative)). | [interpreter.rs](../src/cpu/interpreter.rs), [tier3_jit.rs](../src/cpu/tier3_jit.rs) |
 | **Memory and Linux process** | 4 KiB paged guest memory with access permissions; run-elf's Linux AArch64 process model: ELF and dynamic loading, syscalls, threads, signals and a read-only --root view | A subset of Linux semantics, not hardware timing or a security sandbox. | [memory.rs](../src/mmu/memory.rs), [runner.rs](../src/linux/runner.rs) |
 | **Execution evidence** | Differential runs of pinned Linux libraries against a host reference, the Linux ARM64 ELF matrix and conformance suites | Passing local unit tests or CI does not certify general compatibility, provenance or an independent rerun. | [verify_linux_elf.py](../scripts/verify_linux_elf.py), [run_linux_arm64_matrix.py](../scripts/run_linux_arm64_matrix.py) |
 
@@ -132,7 +132,7 @@ The runtime in `src/` is one crate with `#![forbid(unsafe_code)]` at its root ([
 - **Native code generation.** [`crates/ounce-recompiler`](../crates/ounce-recompiler/src/lib.rs), the optional Tier-4 recompiler behind `native-jit`, denies `unsafe` crate-wide and allows it only in its `exec` module (W^X executable memory and calls into generated code).
 - **Native execution, ported from MIT code.** [`crates/ounce-nce`](../crates/ounce-nce/src/lib.rs), behind the `nce` feature, runs ARM64 code directly on an AArch64 host after rewriting its `svc`, `TPIDR_EL0` and timer instructions into trampolines (rules ported from nxnative, MIT; see [`THIRD_PARTY.md`](../THIRD_PARTY.md)). The rewriter is safe Rust; `unsafe` is denied crate-wide and allowed only in `arena` (guest memory at guest address == host address) and `exec` (entering guest code, trampoline exits, fault signals).
 
-`run-elf --cpu=native` is the one command that uses `ounce-nce` (it once ran Switch homebrew, which was removed). It needs a build with `--features nce` on an AArch64 Linux host; anything else exits 72 ([`runner.rs`](../src/linux/runner.rs)). Limits: [LIMITS.md](LIMITS.md#native-execution---cpunative).
+`run-elf --cpu=native` is the one command that uses `ounce-nce` (it once ran Switch homebrew, which was removed). It needs a build with `--features nce` on an AArch64 Linux or AArch64 macOS host (macOS needs static-PIE or an `ET_EXEC` linked above 4 GiB); anything else exits 72 ([`runner.rs`](../src/linux/runner.rs)). Limits: [LIMITS.md](LIMITS.md#native-execution---cpunative).
 
 Determinism is opt-in. With `--deterministic` the guest clock is fixed (real time starts at 1700000000 and advances by one millisecond per clock call); without it the guest reads the host's real-time and monotonic clocks, so a run need not repeat.
 
@@ -162,7 +162,7 @@ cargo run --release -- lab                                        # The local wo
 cargo run --release --features native-jit -- jit-selftest         # Check whether this host can execute Tier-4 code
 ```
 
-`--cpu=interpreter|tier3|tier4` (or `OUNCE_CPU`) selects the engine. With no flag the default is Tier-3. `--cpu=interpreter` is the one-instruction interpreter. Tier-4 requires `--features native-jit`; without it, Tier-3 runs and the report says so (`silent_fallback` true). `--max-insns=N` sets the instruction budget.
+`--cpu=interpreter|tier3|tier4|native` (or `OUNCE_CPU`) selects the engine. With no flag the default is Tier-3. `--cpu=interpreter` is the one-instruction interpreter. Tier-4 requires `--features native-jit`; without it, Tier-3 runs and the report says so (`silent_fallback` true). `--cpu=native` runs the program on the host CPU instead of emulating it: it needs a build with `--features nce` on an AArch64 Linux or macOS host, never falls back to another engine (anything else exits 72), and its limits are in [LIMITS.md](LIMITS.md#native-execution---cpunative). `--max-insns=N` sets the instruction budget.
 
 `--report-json <path>` or `--report-json=<path>` (or `OUNCE_REPORT_JSON`) writes an `ounce.run.v1` file (since v0.10.0, with the additive `guest_exit_status` field). `run-elf --dump-regs` prints PC, X0, D0 and NZCV at the stop. `--deterministic` uses a fixed guest clock. See [OUNCE_RUN_V1_SCHEMA.md](OUNCE_RUN_V1_SCHEMA.md) and [QUICKSTART.md](QUICKSTART.md).
 
@@ -185,7 +185,7 @@ When an execution stops, fails, or produces unexpected output:
 
 - **Report emulation bugs:** If a program behaves differently in Ounce-Core than on real ARM64 hardware or in a reference build, open an issue using the [Emulation bug template](https://github.com/hffgzktbcc-blip/ounce-core/issues/new?template=emulation_bug.yml). Provide:
   1. Pinned program name, commit or version, and build command.
-  2. Engine used (`--cpu=interpreter`, `--cpu=tier3` or `--cpu=tier4`).
+  2. Engine used (`--cpu=interpreter`, `--cpu=tier3`, `--cpu=tier4` or `--cpu=native`).
   3. Expected reference output from real hardware or host build.
   4. Observed output, including the first differing line or `[VM Error]` line.
   5. Exact command line, host OS/architecture, and Git commit (`git rev-parse HEAD`).
@@ -210,7 +210,7 @@ This section is rendered from [the milestone registry](roadmap/milestones.json).
 
 | Research track | Reviewed stage | Supporting evidence | Next proof gate |
 | :--- | :--- | :--- | :--- |
-| Static Linux ARM64 programs | experimental | [The 51-harness static Linux ARM64 ELF matrix passed in CI at the v0.10.0 tag (the matrix has 58 harnesses on 6 Dec 2026); it checks bounded static musl programs and does not establish arbitrary Linux application support or independent reproduction](verify/linux-elf/README.md) | Expand Linux library coverage from observed needs; qualify portable execution recording |
+| Static Linux ARM64 programs | experimental | [The static Linux ARM64 ELF matrix has 59 harnesses as of v1.0.1 and runs in CI; it checks bounded static musl programs and does not establish arbitrary Linux application support or independent reproduction](verify/linux-elf/README.md) | Expand Linux library coverage from observed needs; qualify portable execution recording |
 | Differential verification against real ARM64 | measured | [Seeded single-instruction hardware fuzzing and three-engine comparisons; bounded results retained](verify/insn-fuzzer/README.md) | ARM64 fuzzer CI is qualified (hosted Apple Silicon job passed 2026-11-08); next expand per-family and sequence coverage (vision step 2) |
 | Failure to reproduction | measured | [One hardware-observed instruction mismatch with exact register snapshots](INSTRUCTION_DIAGNOSIS.md) | The measured vector-multiply discrepancy is repaired; the scalar-FP sibling #362 is closed (fixed in #431); arbitrary-program first divergence remains unestablished |
 
@@ -284,11 +284,12 @@ That background shapes the project's emphasis on careful experimentation, reprod
 ```
 ounce-core/
 ├── .github/workflows/ # Cross-platform CI
-├── assets/            # README artwork and other assets
+├── assets/            # Banner, logo, lab page files and related images
 ├── crates/
 │   ├── ounce-recompiler/ # Optional Tier-4 native code and executable-memory boundary
 │   └── ounce-nce/        # Native execution on AArch64 hosts (used by run-elf --cpu=native with --features nce)
 ├── docs/design/       # Architecture and implementation notes
+├── docs/media/        # README hero GIF, overview video and poster
 ├── src/               # CPU engines, memory, the Linux process model and the CLI
 ├── tests/linux-elf/   # Linux ELF fixtures and their sources
 ├── AGENTS.md
