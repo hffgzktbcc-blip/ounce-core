@@ -1,0 +1,16 @@
+1 explicit offset: ret=12 err=0 offset_after=16
+1 out file holds "456789abcdef"
+1 in position unchanged: 16
+2 null offset: ret=5 in_pos=7 out_pos=17
+3 same file overlap: ret=6 err=0
+4 append out: ret=-1 err=22
+5 out read-only: ret=-1 err=9
+5 in write-only: ret=-1 err=9
+6 bad in fd: ret=-1 err=9
+6 bad out fd: ret=-1 err=9
+6 directory in: ret=-1 err=22
+6 pipe out: ret=3 err=0
+6 pipe in: ret=-1 err=22
+7 offset past end: ret=0 err=0 offset_after=100
+7 count zero: ret=0 err=0
+7 negative offset: ret=-1 err=22
