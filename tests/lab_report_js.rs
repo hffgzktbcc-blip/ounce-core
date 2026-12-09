@@ -24,3 +24,8 @@ fn problem_report_fields_url_and_text() {
 fn nothing_to_check_is_not_shown_green() {
     node(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/lab/outcome.test.js"));
 }
+
+#[test]
+fn recorded_receipts_are_listed_and_never_falsely_green() {
+    node(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/lab/receipts.test.js"));
+}
