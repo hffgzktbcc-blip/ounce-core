@@ -182,10 +182,10 @@ pub const MAX_OPEN_FDS: usize = 64;
 /// One past the highest descriptor number. `install_fd`, `dup3`, `fcntl` and `ppoll` refuse a descriptor at or
 /// above this, and `getrlimit` / `prlimit64` report it as `RLIMIT_NOFILE`.
 const NOFILE_LIMIT: u32 = 1024;
-pub const MAX_SCRATCH_FILES: usize = 64;
-pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_SCRATCH_FILES: usize = 256;
+pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PIPE_BYTES: usize = 64 * 1024;
-pub const MAX_TOTAL_SCRATCH_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_TOTAL_SCRATCH_BYTES: usize = 256 * 1024 * 1024;
 
 #[allow(dead_code)]
 const AT_FDCWD: i64 = -100;
