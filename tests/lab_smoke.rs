@@ -71,7 +71,16 @@ fn uploads_a_program_and_reports_a_verdict() {
         page.contains(token),
         "the session key is embedded for the page's own script"
     );
-    assert_eq!(http(port, "GET", "/app.js", None, b"").0, 200);
+    let (status, app_js) = http(port, "GET", "/app.js", None, b"");
+    assert_eq!(status, 200);
+    assert!(
+        page.contains(r#"id="recordedReceipts""#),
+        "the recorded receipts sit beside Real satellite orbits"
+    );
+    for needle in ["5,153,264,108", "0 of 4", "247 of 324", "218 of 382", "ounce-artifacts"] {
+        assert!(app_js.contains(needle), "the served receipts include {needle}");
+    }
+    assert!(!app_js.to_lowercase().contains("never proof"), "no 'never proof' copy");
     assert_eq!(http(port, "GET", "/app.css", None, b"").0, 200);
     assert!(
         page.contains(r#"src="/report.js""#) && http(port, "GET", "/report.js", None, b"").0 == 200,

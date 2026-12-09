@@ -26,6 +26,12 @@
     <p class="hint" id="orbitsHint">Run without data passes empty input so you can verify the workbench says "Could not check" instead of turning green.</p>
   </section>
 
+  <section class="step" id="recordedReceipts" aria-labelledby="h-receipts">
+    <h2 id="h-receipts"><span class="num" aria-hidden="true">*</span>Recorded receipts</h2>
+    <p class="help">Runs that already happened, shown as saved. Nothing on this list runs when you open the page. Green means the program ran on Ounce Core and matched the named hardware; every other row is neutral, amber or red.</p>
+    <div id="receiptList"></div>
+  </section>
+
   <section class="step" id="choose" aria-labelledby="h-choose">
     <h2 id="h-choose"><span class="num" aria-hidden="true">1</span>Choose a program</h2>
     <p class="help">Pick a static Linux ARM64 program (<code>.elf</code>, or a file with no extension). It is read by this app on your computer and is not sent anywhere.</p>

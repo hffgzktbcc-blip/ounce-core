@@ -488,6 +488,102 @@ function renderList() {
 
 function render() { renderList(); renderResult(); }
 
+// ---------- recorded receipts ----------
+// Read-only entries for runs that happened elsewhere, shown beside "Real satellite orbits". Nothing here runs a check.
+// `checked` is the number of rows or instructions a check covered; 0 is always "Could not check". Only a check that
+// ran on Ounce Core (`ran_on_ounce`) and matched can be "verified" (green). A native Python run is "Recorded".
+const ARTIFACTS = "https://github.com/hffgzktbcc-blip/ounce-artifacts/";
+const CORE_REPO = "https://github.com/hffgzktbcc-blip/ounce-core/";
+const RECEIPTS = [
+  {
+    id: "analogue-hawking",
+    title: "Analogue Hawking (small TWA config, 2026-12-09-ounce-core)",
+    machine: {
+      status: "verified", checked: 5153264108, ran_on_ounce: true,
+      headline: "Matches the Apple M3 byte for byte",
+      detail: "Ran 5,153,264,108 ARM64 instructions of tools/analogue-hawking/hawking_tw.py (Python, NumPy and SciPy in an Ubuntu 24.04 arm64 rootfs; N=512, 8 trajectories, t=4) inside ounce-core on the interpreter, Tier-3 and Tier-4. The output matches the Apple M3 chip byte for byte.",
+    },
+    science: {
+      status: "recorded", checked: null, ran_on_ounce: false,
+      headline: "Recorded 2 Dec 2026 x86-64 run",
+      detail: "analogue-hawking/2026-12-02, compared with Bogoliubov theory and dispersion kinematics: stationarity residual < 1e-10, a -3.6e-5 correlation ridge at rho=1.60, flat controls. Not rerun on ounce-core.",
+    },
+    links: [
+      { label: "ounce-core#992", href: CORE_REPO + "pull/992" },
+      { label: "ounce-artifacts#13", href: ARTIFACTS + "pull/13" },
+      { label: "analogue-hawking/2026-12-09-ounce-core", href: ARTIFACTS + "tree/main/analogue-hawking/2026-12-09-ounce-core" },
+      { label: "analogue-hawking/2026-12-02", href: ARTIFACTS + "tree/main/analogue-hawking/2026-12-02" },
+    ],
+  },
+  {
+    id: "s42496",
+    title: "Paper Check #1: Low-Thrust Lunar Orbits (s42496, De Leo & Pontani 2022)",
+    machine: {
+      status: "unchecked", checked: 0, ran_on_ounce: false,
+      headline: "Could not check",
+      detail: "Run natively in Python stdlib, not executed on ounce-core.",
+    },
+    science: {
+      status: "mismatch", checked: 4, passed: 0, ran_on_ounce: false,
+      headline: "0 of 4 Table 2 rows pass",
+      detail: "Pre-set tolerances, 48 readings. Orbit (a) is a near miss; (b) to (d) fail to close.",
+    },
+    links: [
+      { label: "ounce-core#975", href: CORE_REPO + "pull/975" },
+      { label: "papers/s42496/2026-12-08", href: ARTIFACTS + "tree/main/papers/s42496/2026-12-08" },
+    ],
+  },
+  {
+    id: "2202.03401",
+    title: "Paper Check #2: Exoplanet Transit Ephemerides (2202.03401, Ivshina & Winn 2022)",
+    machine: {
+      status: "unchecked", checked: 0, ran_on_ounce: false,
+      headline: "Could not check",
+      detail: "Run natively in Python stdlib, not executed on ounce-core.",
+    },
+    science: {
+      status: "partial", checked: 324, passed: 247, ran_on_ounce: false,
+      headline: "247 of 324 refitted rows pass all 7 marks",
+      detail: "218 of 382 claimed P/T0 ephemerides match the fitted observations (102 outside reported errors, 61 could not check, 1 no obs). 9 of 10 period changes match (the WASP-12 error bar differs).",
+    },
+    links: [
+      { label: "ounce-core#988", href: CORE_REPO + "pull/988" },
+      { label: "papers/2202.03401/2026-12-09", href: ARTIFACTS + "tree/main/papers/2202.03401/2026-12-09" },
+    ],
+  },
+];
+
+// How one recorded check is shown. 0 checked is never green; neither is anything that did not run on Ounce Core.
+function receiptCheckView(c) {
+  const recorded = c.ran_on_ounce ? "Verified" : "Recorded";
+  if (c.checked === 0) return { tone: "none", label: LABELS.unchecked, badge: recorded === "Verified" ? "Not run" : recorded };
+  if (c.status === "verified" && c.ran_on_ounce) return { tone: "ok", label: "Verified", badge: "Verified" };
+  if (c.status === "mismatch") return { tone: "bad", label: "Did not match", badge: "Recorded" };
+  if (c.status === "partial") return { tone: "warn", label: "Partly matched", badge: "Recorded" };
+  return { tone: "none", label: "Recorded", badge: "Recorded" };
+}
+
+function receiptBox(title, c) {
+  const v = receiptCheckView(c);
+  return el("div", { class: "box " + v.tone },
+    el("h3", {}, title),
+    el("div", { class: "box-head" }, v.label, " ", el("span", { class: "badge" }, v.badge)),
+    c.headline !== v.label && el("p", {}, c.headline),
+    el("p", { class: "box-note" }, c.detail));
+}
+
+function receiptView(r) {
+  return el("article", { class: "recorded-receipt", id: "receipt-" + r.id },
+    el("h3", {}, r.title),
+    el("div", { class: "boxes" }, receiptBox("Machine Check", r.machine), receiptBox("Science Check", r.science)),
+    el("p", { class: "box-note" }, "Recorded: ", r.links.map((l, i) => [i ? " · " : "", el("a", { href: l.href, rel: "noopener noreferrer" }, l.label)])));
+}
+
+function renderRecordedReceipts() {
+  const list = $("receiptList");
+  if (list) list.replaceChildren(...RECEIPTS.map(receiptView));
+}
+
 // ---------- wiring ----------
 
 function wire() {
@@ -519,6 +615,7 @@ window.OunceWorkbench = {
 
 (async function init() {
   wire();
+  renderRecordedReceipts();
   try { config = { ...config, ...(await api("/api/config")) }; } catch (_) { /* older server: keep defaults */ }
   setupAvailability();
   loadSettings();
