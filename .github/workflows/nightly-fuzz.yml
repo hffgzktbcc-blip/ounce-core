@@ -9,7 +9,8 @@ name: Nightly instruction fuzz
 # A manual run can also fuzz one encoding class (`word_mask` + `word_value`, forwarded to fuzz_host) or
 # replay the fixed floating-point edge-case corpus (`corpus: edge`); both skip the host-less
 # engine-vs-engine pass, which does not use the mask or the corpus. `family: mem` fuzzes loads/stores against
-# a host data page and `family: sve` fuzzes SVE words with random predicate registers (also skips that pass).
+# a host data page, `family: int` fuzzes integer scalar data-processing words and `family: sve` fuzzes SVE words with
+# random predicate registers (all three also skip that pass).
 # A manual run with `testfloat: true` runs Berkeley TestFloat 3e vectors on this hardware instead of random
 # words (docs/verify/insn-fuzzer/README.md, "TestFloat vectors"). TestFloat is downloaded and built at run
 # time from the pinned archives below and is never committed. This hardware is the reference.
@@ -42,13 +43,14 @@ on:
         required: false
         default: ''
       family:
-        description: 'Optional: mem = loads/stores (memory contents compared), sve = SVE words with random predicates (default: the 16 data-processing families)'
+        description: 'Optional: mem = loads/stores (memory contents compared), int = integer scalar words, sve = SVE words with random predicates (default: the 16 data-processing families)'
         required: false
         default: ''
         type: choice
         options:
           - ''
           - mem
+          - int
           - sve
       corpus:
         description: 'Optional: edge = replay the fixed FP edge-case corpus instead of random words'
@@ -128,7 +130,7 @@ jobs:
           fi
           case "$corpus" in ""|edge) ;; *) echo "corpus must be empty or edge"; exit 2;; esac
           family="${FAMILY_INPUT:-}"
-          case "$family" in ""|mem|sve) ;; *) echo "family must be empty, mem or sve"; exit 2;; esac
+          case "$family" in ""|mem|int|sve) ;; *) echo "family must be empty, mem, int or sve"; exit 2;; esac
           [ -z "$family" ] || [ -z "$corpus" ] || { echo "family does not apply to corpus=$corpus"; exit 2; }
           echo "seed=$seed" >> "$GITHUB_OUTPUT"
           echo "words=$words" >> "$GITHUB_OUTPUT"
