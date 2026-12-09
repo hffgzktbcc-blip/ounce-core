@@ -178,7 +178,8 @@ const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
 const O_NONBLOCK: u32 = 0o4000;
 const O_CLOEXEC: u32 = 0o2000000;
 
-pub const MAX_OPEN_FDS: usize = 64;
+/// Open descriptors at once, including 0, 1 and 2: the same 1024 the guest is told by `RLIMIT_NOFILE` (it was 64).
+pub const MAX_OPEN_FDS: usize = 1024;
 /// One past the highest descriptor number. `install_fd`, `dup3`, `fcntl` and `ppoll` refuse a descriptor at or
 /// above this, and `getrlimit` / `prlimit64` report it as `RLIMIT_NOFILE`.
 const NOFILE_LIMIT: u32 = 1024;
