@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Docs: linked the [ounce-artifacts site map](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/SITEMAP.md) from `README.md`.
+
 - Fixed: `openat` (and `open`) with a path pointer the program cannot read (NULL, unmapped, `PROT_NONE` or `PROT_EXEC`-only) returns `EFAULT`, as on the Apple M3; it returned `ENOENT` before. A readable pointer to a missing file is still `ENOENT`.
 - Fixed: unallocated words in the Advanced SIMD extract class (for example `0x6E8A2863`) now raise `SIGILL`, as on the Apple M3; they stopped the run as unimplemented before.
 - Fixed: a `PROT_EXEC`-only page (from `mmap`, `mprotect` or an ELF segment with `PF_X` alone) is execute-only: it runs, a data load raises `SIGSEGV` (`SEGV_ACCERR`) and a system call that has to read it returns `EFAULT`, as on the Apple M3; the load succeeded before.
