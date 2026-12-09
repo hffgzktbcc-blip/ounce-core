@@ -37,3 +37,12 @@ Linux fixtures execute on the emulator), so `fault_signals` has not been run on 
 registers (`cpufeature.c`, `do_emulate_mrs`), so an ID-register read would not fault there. ounce-core now emulates
 those reads too (#639). The `SIGBUS` frame carries `esr_context` (`signal.c`, `setup_sigframe`),
 checked for load (`0x92000021`) and store-exclusive (`0x92000061`) faults.
+
+**Misaligned acquire/release accesses (`acqrel_probe.c`).** `LDAPR`, `LDAPUR`, `STLUR`, `LDAR` and `STLR` (halfword, word and
+doubleword) were run at the 16 offsets of one aligned 16-byte block. On the Apple M3 (native macOS, and Linux in Docker, the
+same output) every one of them runs when it stays inside the block and takes `SIGBUS` when it crosses the block edge, for example
+a word at offsets 13 to 15 and a doubleword at offsets 9 to 15. The earlier rule (any misaligned access faults) was wrong for
+these; it is wrong no longer on the interpreter, Tier-3 and Tier-4. `acqrel_probe.expected` is the chip's output (`.` runs,
+`X` faults); build with `zig cc -target aarch64-linux-musl -O0 -mcpu=generic+v8_5a+lse2+rcpc+rcpc_immo -static acqrel_probe.c`
+and compare `ounce-core run-elf --cpu=<engine>` against it: 0 of 15 lines differ on all three engines (15 of 15 differed
+before). Exclusives (`LDXR`, `STXR`, pairs) were not measured here and keep the strict rule.
