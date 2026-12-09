@@ -4,6 +4,9 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Fixed: `lseek` `SEEK_DATA` and `SEEK_HOLE` work, as on the Apple M3 (Docker, arm64 Linux): on a regular file `SEEK_DATA` returns the offset and `SEEK_HOLE` the file length and the file offset moves; an offset at or past the end, a negative one, and every offset of an empty file are `ENXIO`; a pipe or socket is `ESPIPE`; a directory is `EINVAL`; `/dev/null` and `/dev/urandom` return 0. They were `EINVAL` before. Files are never sparse here, so `SEEK_HOLE` after `ftruncate` past the written data returns the length, where the reference returns the next 4096-byte boundary (see `docs/LIMITS.md`).
+- Fixed: `/dev` is a directory: `open("/dev", O_DIRECTORY)` + `getdents64` (`opendir`/`readdir`) list `.`, `..`, `null` and `urandom`, and `stat`/`fstat` report mode `040755`; they failed with `ENOENT` before. The device entries show `d_type` `DT_REG`, as the reference's Docker `/dev` does. A `--root` tree with its own `dev` directory is used instead.
+
 - Docs: linked the [ounce-artifacts site map](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/SITEMAP.md) from `README.md`.
 
 - Fixed: `openat` (and `open`) with a path pointer the program cannot read (NULL, unmapped, `PROT_NONE` or `PROT_EXEC`-only) returns `EFAULT`, as on the Apple M3; it returned `ENOENT` before. A readable pointer to a missing file is still `ENOENT`.
