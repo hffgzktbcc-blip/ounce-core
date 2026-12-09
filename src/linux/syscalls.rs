@@ -170,6 +170,8 @@ const O_TRUNC: u32 = 0o1000;
 const O_APPEND: u32 = 0o2000;
 /// arm64's value (x86's is `0o200000`, which on arm64 is `O_DIRECT`)
 const O_DIRECTORY: u32 = 0o40000;
+/// arm64's `O_TMPFILE`: the `__O_TMPFILE` bit (`0o20000000`) together with `O_DIRECTORY`
+const O_TMPFILE: u32 = 0o20000000 | O_DIRECTORY;
 /// arm64's value, like `O_DIRECTORY`
 const O_NOFOLLOW: u32 = 0o100000;
 const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
@@ -1938,8 +1940,13 @@ impl Process {
 
     fn sys_openat(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
         let (dirfd, path_ptr, flags, mode) = (a[0] as i64, a[1], a[2] as u32, a[3] as u32);
+        let tmpfile = flags & O_TMPFILE == O_TMPFILE;
+        // `__O_TMPFILE` without `O_DIRECTORY`, or an `O_TMPFILE` that is not opened for writing, is refused first
+        if flags & (O_TMPFILE & !O_DIRECTORY) != 0 && (!tmpfile || flags & O_ACCMODE == O_RDONLY) {
+            return -EINVAL;
+        }
         // Linux 6.4 and later refuse the pair before looking at the path
-        if flags & O_CREAT != 0 && flags & O_DIRECTORY != 0 {
+        if flags & O_CREAT != 0 && flags & O_DIRECTORY != 0 && !tmpfile {
             return -EINVAL;
         }
         let path_str = match read_path(path_ptr, mmu) {
@@ -2015,6 +2022,9 @@ impl Process {
                 Err(e) => e,
             };
         }
+        if tmpfile && (norm == "/tmp" || norm == "/var/tmp") {
+            return self.open_tmpfile(flags, mode);
+        }
         if norm == "/tmp" || norm == "/var/tmp" || norm == "/dev" {
             if flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0 {
                 return -EISDIR;
@@ -2044,7 +2054,10 @@ impl Process {
                 };
             }
             let is_dir = matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory));
-            if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
+            if tmpfile && is_dir {
+                return self.open_tmpfile(flags, mode);
+            }
+            if flags & O_CREAT != 0 && flags & O_EXCL != 0 && !tmpfile {
                 return -EEXIST;
             }
             if is_dir {
@@ -2076,7 +2089,7 @@ impl Process {
                 Err(e) => e,
             }
         } else {
-            if flags & O_CREAT == 0 {
+            if flags & O_CREAT == 0 || tmpfile {
                 return -ENOENT;
             }
             if let Err(e) = self.check_scratch_parent(&norm) {
@@ -2110,6 +2123,41 @@ impl Process {
             ) {
                 Ok(fd) => fd as i64,
                 Err(e) => e,
+            }
+        }
+    }
+
+    /// `open(dir, O_TMPFILE | O_RDWR)`: a nameless scratch file that disappears when its last descriptor closes
+    fn open_tmpfile(&mut self, flags: u32, mode: u32) -> i64 {
+        if self.scratch_inode_count() >= MAX_SCRATCH_FILES {
+            return -ENOSPC;
+        }
+        let ino = self.next_ino;
+        self.next_ino += 1;
+        self.inodes.insert(
+            ino,
+            Inode {
+                kind: InodeKind::Regular(Vec::new()),
+                ino,
+                mode: 0o100000 | (mode & 0o777 & !self.umask),
+                nlink: 0,
+            },
+        );
+        let cloexec = flags & O_CLOEXEC != 0;
+        match self.alloc_fd(
+            OpenFile {
+                kind: FileKind::Inode(ino),
+                offset: 0,
+                flags: flags & !O_TMPFILE,
+                dir: None,
+            },
+            cloexec,
+            0,
+        ) {
+            Ok(fd) => fd as i64,
+            Err(e) => {
+                self.inodes.remove(&ino);
+                e
             }
         }
     }
