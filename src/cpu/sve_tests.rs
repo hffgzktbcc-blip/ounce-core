@@ -3025,3 +3025,100 @@ fn sve2_widening_absdiff_matches_expectation_and_hand_worked_values_on_all_tiers
         }
     }
 }
+
+/// SVE2 unpredicated widening absolute difference and accumulate (`SABALB`, `SABALT`, `UABALB`, `UABALT`), the three
+/// wide sizes. Words come from `clang -march=armv9-a+sve2` for `Zda=z3, Zn=z7, Zm=z9` (`0x4549c0e3` is
+/// `sabalb z3.h, z7.b, z9.b`). The expectation walks the narrow lanes as byte arrays (bottom = even index, top = odd
+/// index), takes the absolute difference with i128 and adds it to the old wide lane modulo the lane size.
+#[test]
+fn sve2_widening_absdiff_accum_matches_expectation_and_hand_worked_values_on_all_tiers() {
+    let n1: u128 = 0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80;
+    let m1: u128 = 0x8000_7FFF_C000_4000_0003_FFFD_1234_EDCB;
+    let acc: u128 = 0xFFFF_FFFF_0000_0001_8000_7FFF_1234_FEDC;
+    let vectors: [(u128, u128, u128); 4] = [
+        (n1, m1, acc),
+        (m1, n1, acc),
+        (u128::MAX, u128::MAX, u128::MAX),
+        (
+            0x8080_8080_8080_8080_8080_8080_8080_8080,
+            0x7F7F_7F7F_7F7F_7F7F_7F7F_7F7F_7F7F_7F7F,
+            0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF,
+        ),
+    ];
+    for signed in [true, false] {
+        for top in [false, true] {
+            for esize in 1u32..4 {
+                let word = 0x4500_C000
+                    | (esize << 22)
+                    | (9 << 16)
+                    | (u32::from(!signed) << 11)
+                    | (u32::from(top) << 10)
+                    | (7 << 5)
+                    | 3;
+                let nbytes = 1usize << (esize - 1);
+                let wbytes = nbytes * 2;
+                for &(n, m, a) in &vectors {
+                    let (nb, mb, ab) = (n.to_le_bytes(), m.to_le_bytes(), a.to_le_bytes());
+                    let mut eb = [0u8; 16];
+                    for lane in 0..(16 / wbytes) {
+                        let at = (2 * lane + usize::from(top)) * nbytes;
+                        let read = |b: &[u8; 16]| -> i128 {
+                            let mut v = 0i128;
+                            for k in 0..nbytes {
+                                v |= i128::from(b[at + k]) << (8 * k);
+                            }
+                            if signed && v >> (8 * nbytes - 1) != 0 {
+                                v - (1i128 << (8 * nbytes))
+                            } else {
+                                v
+                            }
+                        };
+                        let diff = (read(&nb) - read(&mb)).abs();
+                        let mut old = 0i128;
+                        for k in 0..wbytes {
+                            old |= i128::from(ab[lane * wbytes + k]) << (8 * k);
+                        }
+                        let sum = (old + diff) & ((1i128 << (8 * wbytes)) - 1);
+                        for k in 0..wbytes {
+                            eb[lane * wbytes + k] = ((sum >> (8 * k)) & 0xFF) as u8;
+                        }
+                    }
+                    let expect = u128::from_le_bytes(eb);
+                    for &tier in tiers() {
+                        let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                            cpu.regs.write_q(3, a);
+                            cpu.regs.write_q(7, n);
+                            cpu.regs.write_q(9, m);
+                        });
+                        assert_eq!(
+                            cpu.regs.read_q(3),
+                            expect,
+                            "signed={signed} top={top} esize {esize} n {n:#x} m {m:#x} acc {a:#x} tier {tier}"
+                        );
+                        assert_eq!(cpu.regs.read_q(7), n, "Zn untouched, tier {tier}");
+                        assert_eq!(cpu.regs.read_q(9), m, "Zm untouched, tier {tier}");
+                    }
+                }
+            }
+        }
+    }
+    // Hand-worked 16-bit results from bytes, lane 0, accumulator 0x1000. Bottom bytes 0x01 and 0xFF: signed
+    // |1 - (-1)| = 2 -> 0x1002, unsigned |1 - 255| = 254 -> 0x10FE. Top bytes (byte 1) 0x80 and 0x7F: signed
+    // |-128 - 127| = 255 -> 0x10FF, unsigned |128 - 127| = 1 -> 0x1001. An accumulator of 0xFFFF plus 2 wraps to 1.
+    for (word, n, m, a, want) in [
+        (0x4549_C0E3u32, 0x0001u128, 0x00FFu128, 0x1000u128, 0x1002u128), // SABALB.h bottom
+        (0x4549_C8E3, 0x0001, 0x00FF, 0x1000, 0x10FE),                    // UABALB.h bottom
+        (0x4549_C4E3, 0x8000, 0x7F00, 0x1000, 0x10FF),                    // SABALT.h top
+        (0x4549_CCE3, 0x8000, 0x7F00, 0x1000, 0x1001),                    // UABALT.h top
+        (0x4549_C0E3, 0x0001, 0x00FF, 0xFFFF, 0x0001),                    // SABALB.h wraps
+    ] {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(3, a);
+                cpu.regs.write_q(7, n);
+                cpu.regs.write_q(9, m);
+            });
+            assert_eq!(cpu.regs.read_q(3) & 0xFFFF, want, "word {word:#x} tier {tier}");
+        }
+    }
+}

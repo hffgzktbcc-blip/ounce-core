@@ -442,6 +442,17 @@ pub enum SveOp {
         signed: bool,
         top: bool,
     },
+    /// SVE2 unpredicated widening absolute difference and accumulate (`SABALB`/`SABALT`/`UABALB`/`UABALT`): each wide
+    /// lane of `Zda` gains `|Zn - Zm|` of the even (`top` false) or odd (`top` true) narrow lane, both sign- or
+    /// zero-extended, with wrapping add. `esize` is the wide size, 1..=3.
+    WideningAbsDiffAccum {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        signed: bool,
+        top: bool,
+    },
     PredShiftImm {
         zdn: u8,
         pg: u8,
@@ -988,6 +999,18 @@ pub fn decode(raw: u32) -> Option<SveOp> {
     if (raw & 0xFF20_F000) == 0x4500_3000 && ((raw >> 22) & 3) != 0 {
         return Some(SveOp::WideningAbsDiff {
             zd: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            signed: (raw >> 11) & 1 == 0,
+            top: (raw >> 10) & 1 != 0,
+        });
+    }
+    // SVE2 SABALB/SABALT/UABALB/UABALT: 0x45 | size[23:22] | 0 | Zm | 1100 | U[11] | T[10] | Zn | Zda (size 0 is
+    // reserved).
+    if (raw & 0xFF20_F000) == 0x4500_C000 && ((raw >> 22) & 3) != 0 {
+        return Some(SveOp::WideningAbsDiffAccum {
+            zda: (raw & 31) as u8,
             zn: ((raw >> 5) & 31) as u8,
             zm: ((raw >> 16) & 31) as u8,
             esize: ((raw >> 22) & 3) as u8,
@@ -2266,6 +2289,33 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 out |= u128::from(diff & wmask) << (i * wide);
             }
             cpu.regs.write_q(zd, out);
+        }
+        SveOp::WideningAbsDiffAccum {
+            zda,
+            zn,
+            zm,
+            esize,
+            signed,
+            top,
+        } => {
+            let wide = 8u32 << esize;
+            let narrow = wide / 2;
+            let (nmask, wmask) = (lane_mask(narrow), lane_mask(wide));
+            let (n, m, acc) = (cpu.regs.read_q(zn), cpu.regs.read_q(zm), cpu.regs.read_q(zda));
+            let mut out = 0u128;
+            for i in 0..(128 / wide) {
+                let src = (2 * i + u32::from(top)) * narrow;
+                let a = ((n >> src) as u64) & nmask;
+                let b = ((m >> src) as u64) & nmask;
+                let diff = if signed {
+                    sign_extend_u64(a, narrow).abs_diff(sign_extend_u64(b, narrow))
+                } else {
+                    a.abs_diff(b)
+                };
+                let old = ((acc >> (i * wide)) as u64) & wmask;
+                out |= u128::from(old.wrapping_add(diff) & wmask) << (i * wide);
+            }
+            cpu.regs.write_q(zda, out);
         }
         SveOp::AbsDiffAccum {
             zda,

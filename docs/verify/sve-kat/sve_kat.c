@@ -8,7 +8,7 @@
  * SVE2 absolute-difference-and-accumulate pair SABA and UABA and the eight predicated halving add/subtract
  * instructions (SHADD, UHADD, SHSUB, UHSUB, SRHADD, URHADD, SHSUBR, UHSUBR) and the eight predicated saturating
  * add/subtract instructions (SQADD, UQADD, SQSUB, UQSUB, SUQADD, USQADD, SQSUBR, UQSUBR) and the predicated saturating absolute value / negate pair (SQABS, SQNEG) and the unpredicated saturating doubling multiply high pair (SQDMULH, SQRDMULH) in all four element sizes.
- * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) at the three wide sizes.
+ * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) and absolute-difference accumulates (SABALB, SABALT, UABALB, UABALT) at the three wide sizes.
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
@@ -283,6 +283,24 @@ WADD_ALL(sabdlb)
 WADD_ALL(sabdlt)
 WADD_ALL(uabdlb)
 WADD_ALL(uabdlt)
+
+/* SVE2 unpredicated widening absolute difference and accumulate: Zda (z0, from the first input) += |Zn (z1, second input) - Zm (z2, third input)| at wide size T from narrow size TN. */
+#define WABA(NAME, MN, T, TN)                                                                          \
+    static void NAME(uint8_t *d, const uint8_t *n, const uint8_t *m, const uint8_t *k) {               \
+        __asm__ volatile(SVE2_DIR "ldr q0, [%1]\n\t"                                                   \
+                                  "ldr q1, [%2]\n\t"                                                   \
+                                  "ldr q2, [%3]\n\t" MN " z0." T ", z1." TN ", z2." TN "\n\t"          \
+                                  "str q0, [%0]"                                                       \
+                         :                                                                             \
+                         : "r"(d), "r"(n), "r"(m), "r"(k)                                              \
+                         : "v0", "v1", "v2", "memory");                                                \
+    }
+#define WABA_ALL(OP)                                                                                   \
+    WABA(wb_##OP##_h, #OP, "h", "b") WABA(wb_##OP##_s, #OP, "s", "h") WABA(wb_##OP##_d, #OP, "d", "s")
+WABA_ALL(sabalb)
+WABA_ALL(sabalt)
+WABA_ALL(uabalb)
+WABA_ALL(uabalt)
 
 /* EXT takes its position as an immediate, so every value gets its own asm statement. */
 #define EXT_IMMS(X) \
@@ -1236,6 +1254,18 @@ int main(void) {
     run_tern("uabdlt", "h", wa_uabdlt_h);
     run_tern("uabdlt", "s", wa_uabdlt_s);
     run_tern("uabdlt", "d", wa_uabdlt_d);
+    run_tern("sabalb", "h", wb_sabalb_h);
+    run_tern("sabalb", "s", wb_sabalb_s);
+    run_tern("sabalb", "d", wb_sabalb_d);
+    run_tern("sabalt", "h", wb_sabalt_h);
+    run_tern("sabalt", "s", wb_sabalt_s);
+    run_tern("sabalt", "d", wb_sabalt_d);
+    run_tern("uabalb", "h", wb_uabalb_h);
+    run_tern("uabalb", "s", wb_uabalb_s);
+    run_tern("uabalb", "d", wb_uabalb_d);
+    run_tern("uabalt", "h", wb_uabalt_h);
+    run_tern("uabalt", "s", wb_uabalt_s);
+    run_tern("uabalt", "d", wb_uabalt_d);
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
