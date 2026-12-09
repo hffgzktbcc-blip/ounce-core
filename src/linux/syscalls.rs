@@ -198,6 +198,77 @@ const SEEK_HOLE: u64 = 4;
 /// The program image behind `/proc/self/exe`, and the inode of that link itself.
 const EXE_INO: u64 = 5;
 const EXE_LINK_INO: u64 = 6;
+/// The inode of `/proc/self/stat`.
+const PROC_STAT_INO: u64 = 7;
+/// What reading `/proc/self/stat` gives: one line of the 52 fields Linux prints, in its order. The guest is process 1
+/// with no parent, one thread, state `R`; the name is the program's file name cut to 15 bytes like Linux's `comm`.
+/// Times, memory sizes and addresses are 0: this is a fixed line, not a live reading, and every guest sees the same.
+fn proc_stat_line(exe: &str) -> Vec<u8> {
+    let base = exe.rsplit('/').next().unwrap_or("");
+    let comm: String = if base.is_empty() {
+        "ounce".into()
+    } else {
+        base.chars().take(15).collect()
+    };
+    let mut f: Vec<String> = vec![PID.to_string(), format!("({comm})"), "R".into()];
+    // 4..=52: ppid, pgrp, session, tty_nr, tpgid, flags, then the counters
+    let rest: [&str; 49] = [
+        "0",
+        "1",
+        "1",
+        "0",
+        "-1",
+        "4194304", // ppid pgrp session tty_nr tpgid flags
+        "0",
+        "0",
+        "0",
+        "0", // minflt cminflt majflt cmajflt
+        "0",
+        "0",
+        "0",
+        "0", // utime stime cutime cstime
+        "20",
+        "0",
+        "1",
+        "0",
+        "1", // priority nice num_threads itrealvalue starttime
+        "0",
+        "0",
+        "18446744073709551615", // vsize rss rsslim
+        "0",
+        "0",
+        "0",
+        "0",
+        "0", // startcode endcode startstack kstkesp kstkeip
+        "0",
+        "0",
+        "0",
+        "0", // signal blocked sigignore sigcatch
+        "0",
+        "0",
+        "0", // wchan nswap cnswap
+        "17",
+        "0",
+        "0",
+        "0", // exit_signal processor rt_priority policy
+        "0",
+        "0",
+        "0", // delayacct_blkio_ticks guest_time cguest_time
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0", // start_data end_data start_brk arg_start arg_end env_start env_end
+        "0", // exit_code
+    ];
+    f.extend(rest.iter().map(|x| (*x).to_string()));
+    let mut line = f.join(" ");
+    line.push('\n');
+    line.into_bytes()
+}
+
 /// The largest `AF_UNIX` datagram Linux takes with its default send buffer, and the bytes one end may queue.
 const MAX_DGRAM: usize = 212_960;
 /// Datagrams one end may queue, so that empty ones cannot grow without bound.
@@ -231,6 +302,8 @@ enum InodeKind {
     },
     DevNull,
     ProcAuxv,
+    /// `/proc/self/stat`: one fixed line in the Linux layout (see `proc_stat_line`), read-only
+    ProcStat,
     /// `/dev/urandom`: the same fixed-seed stream as `getrandom`
     Urandom,
     /// One end of an `AF_UNIX` `socketpair`: the bytes waiting for this end, and the other end's inode
@@ -563,6 +636,17 @@ impl Process {
         dentries.insert("/proc/self/auxv".to_string(), 2);
 
         inodes.insert(
+            PROC_STAT_INO,
+            Inode {
+                kind: InodeKind::ProcStat,
+                ino: PROC_STAT_INO,
+                mode: 0o100444,
+                nlink: 1,
+            },
+        );
+        dentries.insert("/proc/self/stat".to_string(), PROC_STAT_INO);
+
+        inodes.insert(
             URANDOM_INO,
             Inode {
                 kind: InodeKind::Urandom,
@@ -737,7 +821,7 @@ impl Process {
             FileKind::Inode(ino) => {
                 if let Some(inode) = self.inodes.get(&ino) {
                     match &inode.kind {
-                        InodeKind::DevNull | InodeKind::ProcAuxv | InodeKind::Urandom => true,
+                        InodeKind::DevNull | InodeKind::ProcAuxv | InodeKind::ProcStat | InodeKind::Urandom => true,
                         InodeKind::Socket { dgram: Some(d), .. } => !d.lens.is_empty(),
                         InodeKind::Socket { rx, peer, reset, .. } => {
                             !rx.is_empty() || *reset || !self.inodes.contains_key(peer)
@@ -778,6 +862,7 @@ impl Process {
                             _ => true,
                         },
                         InodeKind::ProcAuxv
+                        | InodeKind::ProcStat
                         | InodeKind::Directory
                         | InodeKind::HostFile(_)
                         | InodeKind::HostDir(_)
@@ -994,7 +1079,7 @@ impl Process {
     /// The files outside the scratch tree that every guest has. `/dev/urandom` gives way to a `--root` tree
     /// that has its own (see `set_host_root`). `/dev` is a directory of those device nodes, unless `--root` has a `/dev`.
     fn is_fixed_node(&self, path: &str) -> bool {
-        matches!(path, "/dev/null" | "/proc/self/auxv")
+        matches!(path, "/dev/null" | "/proc/self/auxv" | "/proc/self/stat")
             || (path == "/dev/urandom" && self.dentries.contains_key(path))
             || (path == "/dev" && self.host_lookup("/dev", false).is_err())
     }
@@ -1914,17 +1999,18 @@ impl Process {
                 Err(e) => e,
             };
         }
-        if norm == "/proc/self/auxv" {
+        if norm == "/proc/self/auxv" || norm == "/proc/self/stat" {
             if wants_dir {
                 return -ENOTDIR;
             }
-            if flags & O_ACCMODE != O_RDONLY {
+            // the guest is root: /proc/self/stat opens for writing (its writes then fail), auxv does not
+            if flags & O_ACCMODE != O_RDONLY && norm == "/proc/self/auxv" {
                 return -EACCES;
             }
             let cloexec = flags & O_CLOEXEC != 0;
             return match self.alloc_fd(
                 OpenFile {
-                    kind: FileKind::Inode(2),
+                    kind: FileKind::Inode(if norm == "/proc/self/stat" { PROC_STAT_INO } else { 2 }),
                     offset: 0,
                     flags,
                     dir: None,
@@ -2601,7 +2687,7 @@ impl Process {
                     };
                 }
                 InodeKind::Directory => return -EPERM,
-                InodeKind::DevNull | InodeKind::ProcAuxv | InodeKind::Urandom => {
+                InodeKind::DevNull | InodeKind::ProcAuxv | InodeKind::ProcStat | InodeKind::Urandom => {
                     return if !is_scratch_tree(&new_norm) { -EROFS } else { -EXDEV };
                 }
                 InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. } => return -EXDEV,
@@ -2955,6 +3041,19 @@ impl Process {
                 };
                 match &mut inode.kind {
                     InodeKind::DevNull => 0,
+                    InodeKind::ProcStat => {
+                        let line = proc_stat_line(&self.exe);
+                        let off = file_offset as usize;
+                        if off >= line.len() {
+                            return 0;
+                        }
+                        let avail = (line.len() - off).min(count);
+                        if mmu.write_bytes(buf, &line[off..off + avail]).is_err() {
+                            return -EFAULT;
+                        }
+                        desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset += avail as u64;
+                        avail as i64
+                    }
                     InodeKind::ProcAuxv => {
                         let off = file_offset as usize;
                         if off >= self.auxv_data.len() {
@@ -3078,6 +3177,17 @@ impl Process {
                 };
                 match &inode.kind {
                     InodeKind::DevNull => 0,
+                    InodeKind::ProcStat => {
+                        let line = proc_stat_line(&self.exe);
+                        if off >= line.len() {
+                            return 0;
+                        }
+                        let avail = (line.len() - off).min(count);
+                        if mmu.write_bytes(buf, &line[off..off + avail]).is_err() {
+                            return -EFAULT;
+                        }
+                        avail as i64
+                    }
                     InodeKind::ProcAuxv => {
                         if off >= self.auxv_data.len() {
                             return 0;
@@ -3210,6 +3320,8 @@ impl Process {
                 match &mut inode.kind {
                     InodeKind::DevNull | InodeKind::Urandom => count as i64,
                     InodeKind::ProcAuxv => -EACCES,
+                    // the guest is root, so the open worked; a proc file with no write handler says EINVAL
+                    InodeKind::ProcStat => -EINVAL,
                     InodeKind::Socket { peer, dgram, .. } => {
                         let (peer, datagram) = (*peer, dgram.is_some());
                         if datagram && data.len() > MAX_DGRAM {
@@ -3348,6 +3460,8 @@ impl Process {
                 match &mut inode.kind {
                     InodeKind::DevNull | InodeKind::Urandom => count as i64,
                     InodeKind::ProcAuxv => -EACCES,
+                    // the guest is root, so the open worked; a proc file with no write handler says EINVAL
+                    InodeKind::ProcStat => -EINVAL,
                     InodeKind::Socket { .. } | InodeKind::EventFd { .. } => -ESPIPE,
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
                     InodeKind::Symlink(_) => -EBADF,
@@ -3611,6 +3725,9 @@ impl Process {
                     InodeKind::Pipe(_) | InodeKind::Socket { .. } => return -ESPIPE,
                     InodeKind::Urandom | InodeKind::EventFd { .. } => return 0,
                     InodeKind::ProcAuxv => self.auxv_data.len() as i64,
+                    // a proc file that is generated on read has no end to seek from
+                    InodeKind::ProcStat if whence == 2 => return -EINVAL, // 2 is SEEK_END
+                    InodeKind::ProcStat => 0,
                     InodeKind::Regular(d) | InodeKind::HostFile(d) => d.len() as i64,
                     InodeKind::Directory | InodeKind::HostDir(_) if matches!(whence, SEEK_DATA | SEEK_HOLE) => {
                         return -EINVAL;
@@ -3885,7 +4002,7 @@ impl Process {
         }
         let norm = self.resolve(AT_FDCWD, path).ok()?;
         let norm = self.resolve_scratch_links(&norm, true).ok()?;
-        if norm == "/proc/self/auxv" {
+        if norm == "/proc/self/auxv" || norm == "/proc/self/stat" {
             Some(GuestFs::Proc)
         } else if self.is_allowed_path(&norm) {
             let scratch = norm == "/dev/null"
@@ -3907,7 +4024,7 @@ impl Process {
             FileKind::Stdout | FileKind::Stderr => GuestFs::Terminal,
             FileKind::TimerFd(_) => GuestFs::Scratch,
             FileKind::Inode(ino) => match self.inodes.get(&ino)?.kind {
-                InodeKind::ProcAuxv => GuestFs::Proc,
+                InodeKind::ProcAuxv | InodeKind::ProcStat => GuestFs::Proc,
                 InodeKind::HostFile(_) | InodeKind::HostDir(_) => GuestFs::Root,
                 InodeKind::Regular(_)
                 | InodeKind::Pipe(_)
@@ -3999,6 +4116,7 @@ impl Process {
                 match &inode.kind {
                     InodeKind::DevNull => Ok(StatMeta::new(5, 1, 0o20666, 1, 0x0103, 0)),
                     InodeKind::ProcAuxv => Ok(StatMeta::new(6, 2, 0o100444, 1, 0, self.auxv_data.len() as i64)),
+                    InodeKind::ProcStat => Ok(StatMeta::new(6, PROC_STAT_INO, 0o100444, 1, 0, 0)),
                     InodeKind::Regular(d) => Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, d.len() as i64)),
                     InodeKind::HostFile(d) => Ok(StatMeta::new(11, inode.ino, inode.mode, 1, 0, d.len() as i64)),
                     InodeKind::Pipe(buf) => Ok(StatMeta::new(1, ino, inode.mode, 1, 0, buf.len() as i64)),
@@ -4071,6 +4189,9 @@ impl Process {
         }
         if norm == "/proc/self/auxv" {
             return Ok(StatMeta::new(6, 2, 0o100444, 1, 0, self.auxv_data.len() as i64));
+        }
+        if norm == "/proc/self/stat" {
+            return Ok(StatMeta::new(6, PROC_STAT_INO, 0o100444, 1, 0, 0));
         }
         if norm == "/tmp" || norm == "/var/tmp" {
             return Ok(StatMeta::new(10, 3, 0o40777, 2, 0, 4096));
@@ -4161,7 +4282,7 @@ impl Process {
                 Err(e) => e,
             };
         }
-        if norm == "/proc/self/auxv" {
+        if norm == "/proc/self/auxv" || norm == "/proc/self/stat" {
             return -EROFS;
         }
         if norm == "/dev/null"
@@ -4188,7 +4309,9 @@ impl Process {
                     return -EBADF;
                 };
                 match inode.kind {
-                    InodeKind::HostFile(_) | InodeKind::HostDir(_) | InodeKind::ProcAuxv => -EROFS,
+                    InodeKind::HostFile(_) | InodeKind::HostDir(_) | InodeKind::ProcAuxv | InodeKind::ProcStat => {
+                        -EROFS
+                    }
                     InodeKind::DevNull | InodeKind::Urandom => 0,
                     InodeKind::Symlink(_) => -EOPNOTSUPP,
                     InodeKind::Regular(_)
@@ -4228,7 +4351,7 @@ impl Process {
                 Err(e) => e,
             };
         }
-        if norm == "/proc/self/auxv" {
+        if norm == "/proc/self/auxv" || norm == "/proc/self/stat" {
             return -EROFS;
         }
         if norm == "/dev/null" || norm == "/dev/urandom" || norm == "/dev" || norm == "/tmp" || norm == "/var/tmp" {
