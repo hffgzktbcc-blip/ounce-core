@@ -3126,6 +3126,72 @@ fn open_with_o_directory_matches_linux() {
     assert!(open("/tmp", 0) >= 3);
 }
 
+/// `open(dir, O_TMPFILE | O_RDWR)` (arm64's `0o20040000`) gives a nameless scratch file, as on the real chip, which
+/// returns a usable descriptor for `/tmp` (probe `proc_fs_prctl_splice_probe`, FINDINGS).
+#[test]
+#[allow(non_snake_case)]
+fn open_with_o_tmpfile_gives_a_nameless_scratch_file() {
+    use super::syscalls::{EINVAL, ENOENT, ENOTDIR, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    fn call(proc: &mut Process, mem: &mut Memory, out: &mut Capture, nr: u64, a: [u64; 6]) -> i64 {
+        match proc.dispatch(nr, a, mem, out) {
+            Outcome::Return(v) => v,
+            other => panic!("syscall {nr}: {other:?}"),
+        }
+    }
+    fn open(proc: &mut Process, mem: &mut Memory, out: &mut Capture, p: &str, flags: u64) -> i64 {
+        mem.write_bytes(0x10000, p.as_bytes()).unwrap();
+        mem.write_bytes(0x10000 + p.len() as u64, &[0]).unwrap();
+        call(proc, mem, out, 56, [AT_FDCWD, 0x10000, flags, 0o600, 0, 0])
+    }
+    let (O_RDONLY, O_RDWR, O_CREAT, O_TMPFILE) = (0u64, 2u64, 0o100u64, 0o20040000u64);
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    // /tmp: a descriptor we can write to and read back from
+    let fd = open(&mut proc, &mut mem, &mut out, "/tmp", O_TMPFILE | O_RDWR);
+    assert!(fd >= 3, "O_TMPFILE on /tmp returned {fd}");
+    mem.write_bytes(0x10800, b"TMPFILE_OK").unwrap();
+    assert_eq!(
+        call(&mut proc, &mut mem, &mut out, 64, [fd as u64, 0x10800, 10, 0, 0, 0]),
+        10
+    );
+    assert_eq!(call(&mut proc, &mut mem, &mut out, 62, [fd as u64, 0, 0, 0, 0, 0]), 0); // lseek(fd, 0, SEEK_SET)
+    assert_eq!(
+        call(&mut proc, &mut mem, &mut out, 63, [fd as u64, 0x10900, 10, 0, 0, 0]),
+        10
+    );
+    let mut back = [0u8; 10];
+    mem.read_bytes(0x10900, &mut back).unwrap();
+    assert_eq!(&back, b"TMPFILE_OK");
+    // a second one is a different file, not the first one again
+    let fd2 = open(&mut proc, &mut mem, &mut out, "/tmp", O_TMPFILE | O_RDWR);
+    assert!(fd2 >= 3 && fd2 != fd);
+    assert_eq!(
+        call(&mut proc, &mut mem, &mut out, 63, [fd2 as u64, 0x10900, 10, 0, 0, 0]),
+        0
+    );
+    // adding O_CREAT is allowed and still makes a nameless file
+    assert!(open(&mut proc, &mut mem, &mut out, "/tmp", O_TMPFILE | O_RDWR | O_CREAT) >= 3);
+    // read-only O_TMPFILE is refused (EINVAL); a regular file or a missing path are not directories
+    assert_eq!(
+        open(&mut proc, &mut mem, &mut out, "/tmp", O_TMPFILE | O_RDONLY),
+        -EINVAL
+    );
+    assert!(open(&mut proc, &mut mem, &mut out, "/tmp/f.bin", O_RDWR | O_CREAT) >= 3);
+    assert_eq!(
+        open(&mut proc, &mut mem, &mut out, "/tmp/f.bin", O_TMPFILE | O_RDWR),
+        -ENOTDIR
+    );
+    assert_eq!(
+        open(&mut proc, &mut mem, &mut out, "/tmp/nope", O_TMPFILE | O_RDWR | O_CREAT),
+        -ENOENT
+    );
+    assert_eq!(open(&mut proc, &mut mem, &mut out, "/tmp/nope", O_RDWR), -ENOENT);
+}
+
 /// The working directory and `dirfd`: relative paths in `openat`, `newfstatat`, `faccessat` and `unlinkat` resolve
 /// against the working directory (`AT_FDCWD`) or the directory open as `dirfd`; absolute paths ignore `dirfd`.
 #[test]
