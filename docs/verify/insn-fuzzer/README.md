@@ -79,6 +79,8 @@ that crosses a 16-byte boundary takes an alignment fault (`SIGBUS`; 580 and 596 
 that was the whole difference (45,752 and 45,837 other cases matched exactly, memory included). The emulator now faults on those
 too, and the same two traces give 0 differences on the interpreter, Tier-3 and Tier-4.
 
+Open: seed 20261209 has one word the emulator cannot finish, `0xb8bfc296` (`LDAPR w22, [x20]`): the chip runs it, the replay stops with `exit fault 0x1800` and counts it under "emulator other errors" (so the dispatch run for that seed reports failure although it has 0 mismatches). Not investigated in this change; seed 7 has none.
+
 **`sve`: SVE words with predicates compared.** Words come from the non-memory SVE groups (top byte 04, 05, 25, 44, 45, 64, 65). The
 host sets random predicates P0-P15 (`ldr p, [x, #n, mul vl]` as raw `.inst` words, so macOS builds the file unchanged), stores them
 after the word and records both (`P` sections); `fuzz-replay` sets the same predicates and compares P0-P15 next to X, V, NZCV and FPSR.
