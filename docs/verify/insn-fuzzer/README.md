@@ -10,7 +10,7 @@ writes (the host data window) and the SVE predicate registers P0-P15 (see "Memor
   position-independent template that loads all registers, runs the word, and stores all registers back. FPCR is the
   host default (0) and FPSR is cleared before each case. Words that raise SIGILL are reported as `U` lines.
 - By default, words are drawn from the Advanced SIMD and scalar FP data-processing space (bits 27:25 = 111), so there are no
-  loads/stores, branches or system instructions (`--family mem`, `--family int` and `--family sve` below add loads/stores, integer scalar words and SVE). Each case picks one of 16 families (scalar FP, three-same, two-reg misc, across
+  loads/stores, branches or system instructions (`--family mem`, `--family int`, `--family atomic` and `--family sve` below add loads/stores, integer scalar words, atomics and SVE). Each case picks one of 16 families (scalar FP, three-same, two-reg misc, across
   lanes, three-different, by-element, shift-immediate, scalar variants, permute/extract/copy, modified immediate) and fixes that
   family's top-level bits; the rest are random. Register values are biased: FP special values (NaN/sNaN/inf/denormal/max/
   min) as f16, f32 or f64 lanes, small and edge integers per lane width, random bits, and aliased registers.
@@ -21,7 +21,7 @@ writes (the host data window) and the SVE predicate registers P0-P15 (see "Memor
   case); the same seed and word count reproduce the same trace on the same host.
 
 ## Memory, integer and SVE predicate families
-`fuzz_host --family mem|int|sve` (workflow input `family`) adds families on top of the 16 above (`int` is described after `mem`). The default family list and its
+`fuzz_host --family mem|int|atomic|sve` (workflow input `family`) adds families on top of the 16 above (`int` and `atomic` are described after `mem`). The default family list and its
 seeded word sequence are unchanged, and older traces still replay unchanged.
 
 **`mem`: loads and stores, memory contents compared.** Two families: 16 = single-register and pair loads/stores, 17 = AdvSIMD
@@ -41,10 +41,10 @@ without post-index). Any load/store word from `word_mask`/`word_value` is handle
 - The harness rewrites registers where the result is architecturally UNPREDICTABLE or cannot be reproduced, and the trace holds
   the word that ran: base register SP or x18 (the host stack, macOS's reserved register) is replaced; register-offset index equal to
   the base is replaced; with writeback, `Rt` (or `Rt2`) equal to the base is replaced for GPRs; `LDP` with `Rt == Rt2` is replaced.
-- Not run, reported as `K mem-unsupported` lines and counted in the summary: literal loads, exclusives, atomics and `CAS`,
-  `LDAPR`/`STLR`-family, PAC loads, MTE (`STGP`), memory copy/set. Prefetch (`PRFM`, `PRFUM`, register form) words that the random
+- Not run, reported as `K mem-unsupported` lines and counted in the summary: literal loads, exclusives,
+  `STLR`-family, PAC loads, MTE (`STGP`), memory copy/set. Atomics and `CAS` run (see `atomic` below). Prefetch (`PRFM`, `PRFUM`, register form) words that the random
   generator happens to draw do run, but a prefetch has no architectural effect on the compared state, so this proves only that
-  the emulator decodes them like the host (allocated or UNDEFINED); atomics, exclusives, prefetch behaviour and MTE/PAC remain uncovered.
+  the emulator decodes them like the host (allocated or UNDEFINED); exclusives, prefetch behaviour and MTE/PAC remain uncovered.
 - A word the host calls UNDEFINED in the load/store group now counts as "emulator runs a word the host calls UNDEFINED" when the
   interpreter decodes it, even though it then faults on the unmapped zero address.
 
@@ -56,14 +56,30 @@ the destination of a logical immediate) get that register field rewritten to X0-
 (`PACGA`, the one-source `PAC*`/`AUT*`/`XPAC*` group) depend on per-process keys and `IRG` draws a random tag, so they are skipped as
 `K int-nondeterministic <word>` and counted as skipped, not run. Registers and flags are compared, memory is not touched. Most
 random words in these two groups are unallocated (about 65% are UNDEFINED on the host), which `fuzz-replay` counts as usual.
-Not covered: branches (they leave the one-word template), system instructions, atomics and exclusives (still `K mem-unsupported`
-under `mem`).
+Not covered: branches (they leave the one-word template), system instructions and exclusives (still `K mem-unsupported`
+under `mem`). Atomics are the `atomic` family below.
 
 Finding from the first runs: the emulator does not run `SMULH` and `UMULH` when the unused `Ra` field is not 11111 (`0x9b40xxxx`,
 `0x9bc0xxxx` with `Ra` not 31). The Apple M3 runs them as if `Ra` were 31 (60 of the 62 unimplemented classes in the M3 run; I did not list the other two). Real compilers always emit `Ra` = 31, so it matters only
 for hand-made words. It is reported here, not changed. Several hundred more `int` words are unimplemented on Neoverse-N2 than on Apple
 (extensions the Apple chip lacks, such as MTE); the per-class list is printed by `fuzz-replay` locally but not kept in the run log, so
 I could not check which classes they are.
+
+**`atomic`: LSE atomics and compare-and-swap, memory contents compared.** Words come from three groups: `LD<op>`/`ST<op>`/`SWP`
+(and `LDAPR`) of every size and acquire/release form, `CAS`/`CASA`/`CASL`/`CASAL` (byte to doubleword) and `CASP*` (word and
+doubleword pairs). They run against the same data window as `mem`: the base register is set to the address itself, aligned to the
+access size in 7 cases of 8 and left random (so often misaligned) in the 8th, and about 1 case in 16 aims at the guard page.
+Registers, flags and every window byte are compared; a fault on the host must be a fault in the emulator. Exclusives
+(`LDXR`/`STXR` and friends) stay `K mem-unsupported`: the host's exclusive monitor can clear between instructions, so a
+store-exclusive result cannot be reproduced.
+
+Finding from the first runs (seeds 20261209 and 7, 100,000 words each; Apple M3, and seed 20261209 on a Neoverse-N2): an atomic
+that is misaligned but stays inside one aligned 16-byte block runs on the chip (about 1,000 cases per seed, all matched), and one
+that crosses a 16-byte boundary takes an alignment fault (`SIGBUS`; 580 and 596 cases). The emulator ran the 580 and 596 words;
+that was the whole difference (45,752 and 45,837 other cases matched exactly, memory included). The emulator now faults on those
+too, and the same two traces give 0 differences on the interpreter, Tier-3 and Tier-4.
+
+Open: seed 20261209 has one word the emulator cannot finish, `0xb8bfc296` (`LDAPR w22, [x20]`): the chip runs it, the replay stops with `exit fault 0x1800` and counts it under "emulator other errors" (so the dispatch run for that seed reports failure although it has 0 mismatches). Not investigated in this change; seed 7 has none.
 
 **`sve`: SVE words with predicates compared.** Words come from the non-memory SVE groups (top byte 04, 05, 25, 44, 45, 64, 65). The
 host sets random predicates P0-P15 (`ldr p, [x, #n, mul vl]` as raw `.inst` words, so macOS builds the file unchanged), stores them

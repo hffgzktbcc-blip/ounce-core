@@ -310,22 +310,23 @@ static void run_case(uint32_t w, uint64_t fpcr) {
 // Covered: LDR/STR (immediate unsigned offset, unscaled LDUR/STUR/LDTR/STTR, pre-index, post-index, register offset;
 // byte, half, word, doubleword, signed variants, SIMD&FP B/H/S/D/Q), LDP/STP/LDNP/STNP (signed offset, pre, post;
 // GPR and SIMD&FP, LDPSW), AdvSIMD LD1-LD4/ST1-ST4 multiple structures, single structure and replicate, with and
-// without post-index. Everything else in the load/store group (literal, exclusives, atomics, CAS, LDAPR/STLR,
+// without post-index, plus LSE atomics and CAS/CASP (--family atomic). Everything else in the load/store group (literal, exclusives, STLR,
 // prefetch-by-literal, PAC loads, MTE, memory copy/set) is not run: the host prints `K mem-unsupported <word>`.
-enum { MC_NOTMEM, MC_SKIP, MC_IMM12, MC_IMM9, MC_IMM9POST, MC_REGOFF, MC_PAIR, MC_PAIRPOST, MC_STRUCT };
+enum { MC_NOTMEM, MC_SKIP, MC_IMM12, MC_IMM9, MC_IMM9POST, MC_REGOFF, MC_PAIR, MC_PAIRPOST, MC_STRUCT, MC_ATOMIC };
 
 static int mem_class(uint32_t w) {
     if (!((w >> 27) & 1) || ((w >> 25) & 1)) return MC_NOTMEM;   // load/store group: bits 28:25 = x1x0
     if ((w & 0xBE000000u) == 0x0C000000u) return MC_STRUCT;      // AdvSIMD structure, multiple or single, +- post-index
     if ((w & 0x3A000000u) == 0x38000000u) {                       // load/store register
         if ((w >> 24) & 1) return MC_IMM12;
-        if ((w >> 21) & 1) return ((w >> 10) & 3) == 2 ? MC_REGOFF : MC_SKIP;   // else atomics and PAC loads
+        if ((w >> 21) & 1) return ((w >> 10) & 3) == 2 ? MC_REGOFF : ((w >> 10) & 3) == 0 ? MC_ATOMIC : MC_SKIP;   // 00 = LSE atomic, else PAC loads
         return ((w >> 10) & 3) == 1 ? MC_IMM9POST : MC_IMM9;      // 0 unscaled, 1 post, 2 unprivileged, 3 pre
     }
     if ((w & 0x3A000000u) == 0x28000000u) {                       // load/store pair
         if (!((w >> 26) & 1) && ((w >> 30) & 3) == 1 && !((w >> 22) & 1)) return MC_SKIP;   // STGP (MTE)
         return ((w >> 23) & 3) == 1 ? MC_PAIRPOST : MC_PAIR;
     }
+    if ((w & 0x3FA07C00u) == 0x08A07C00u || (w & 0xBFA07C00u) == 0x08207C00u) return MC_ATOMIC;   // CAS (bit 23 set), CASP
     return MC_SKIP;
 }
 
@@ -379,6 +380,11 @@ static uint32_t mem_prepare(uint32_t w, int cls, int guard) {
     }
     default: break;   // post-index forms and structures access at the base itself
     }
+    if (cls == MC_ATOMIC) {   // naturally aligned to the access size, except about 1 case in 8 (hardware faults or not: compared)
+        int casp = (w & 0xBFA07C00u) == 0x08207C00u;
+        uint64_t asz = casp ? 8u << ((w >> 30) & 1) : 1u << size;
+        if (rnd() % 8 && !guard) t &= ~(asz - 1);
+    }
     c.x[rn] = t - off;
     return w;
 }
@@ -400,6 +406,19 @@ static uint32_t gen_mem_word(void) {
     }
     static const uint32_t opcodes[] = {0x0, 0x2, 0x4, 0x6, 0x7, 0x8, 0xa};   // LD/ST 4, 1 (4 regs), 3, 1 (3), 1, 2, 1 (2)
     return (w & ~0xF000u) | opcodes[rnd() % 7] << 12;
+}
+
+// --family atomic: LSE atomics. LDADD/LDCLR/LDEOR/LDSET/LDSMAX/LDSMIN/LDUMAX/LDUMIN/SWP and their ST aliases (Rt = XZR), LDAPR,
+// CAS and CASP, every size and acquire/release form. The access address is the base register itself, aligned to the access
+// size in 7 cases of 8. Exclusive load/store (LDXR/STXR family) stays `K mem-unsupported`: the host's exclusive monitor can
+// clear between instructions, so a store-exclusive result is not reproducible.
+static uint32_t gen_atomic_word(void) {
+    uint32_t w = (uint32_t)rnd();
+    switch (rnd() % 10) {
+    case 0: case 1: case 2: case 3: case 4: case 5: return fixed(w, 0x3B200C00, 0x38200000);   // LD<op>, ST<op>, SWP, LDAPR
+    case 6: case 7: case 8: return fixed(w, 0x3FA07C00, 0x08A07C00);                           // CAS, CASA, CASL, CASAL (B, H, W, X)
+    default: return fixed(w, 0xBFA07C00, 0x08207C00);                                          // CASP, CASPA, CASPL, CASPAL
+    }
 }
 
 // --family int: integer scalar data processing, the two groups that touch only X0-X30 and NZCV: data-processing
@@ -817,10 +836,10 @@ int main(int argc, char **argv) {
         // words with random predicate registers, or integer scalar words (see README.md)
         else if (!strcmp(argv[i], "--family")) family = argv[++i];
         else if (!strcmp(argv[i], "--corpus") && !strcmp(argv[i + 1], "edge")) { edge = 1; i++; }
-        else { fprintf(stderr, "usage: fuzz_host [--seed N] [--count N] [--fpcr-mix] [--family default|mem|sve|int] [--word-mask M --word-value V] [--case NAME (see conformance/arm64-v0.2.0/README.md)] | --corpus edge [--list-words] | --vectors OP [--rmode R] [--exact] [--fz] < testfloat_gen output\n"); return 2; }
+        else { fprintf(stderr, "usage: fuzz_host [--seed N] [--count N] [--fpcr-mix] [--family default|mem|sve|int|atomic] [--word-mask M --word-value V] [--case NAME (see conformance/arm64-v0.2.0/README.md)] | --corpus edge [--list-words] | --vectors OP [--rmode R] [--exact] [--fz] < testfloat_gen output\n"); return 2; }
     }
-    if (strcmp(family, "default") && strcmp(family, "mem") && strcmp(family, "sve") && strcmp(family, "int")) {
-        fprintf(stderr, "unknown --family %s (default, mem, sve or int)\n", family);
+    if (strcmp(family, "default") && strcmp(family, "mem") && strcmp(family, "sve") && strcmp(family, "int") && strcmp(family, "atomic")) {
+        fprintf(stderr, "unknown --family %s (default, mem, sve, int or atomic)\n", family);
         return 2;
     }
     if (list_words) {
@@ -895,7 +914,7 @@ int main(int argc, char **argv) {
         uint32_t w;
         g_mem = g_pred = 0;
         {
-            w = !strcmp(family, "mem") ? gen_mem_word() : !strcmp(family, "sve") ? gen_sve_word() : !strcmp(family, "int") ? gen_int_word() : gen_word();
+            w = !strcmp(family, "mem") ? gen_mem_word() : !strcmp(family, "sve") ? gen_sve_word() : !strcmp(family, "int") ? gen_int_word() : !strcmp(family, "atomic") ? gen_atomic_word() : gen_word();
             if (wmask) w = (w & ~wmask) | wval;
             for (int i = 0; i < 31; i++) c.x[i] = rand_x();
             c.x[18] = 0; // macOS reserves x18 (the kernel clears it on a context switch); replay does not compare it

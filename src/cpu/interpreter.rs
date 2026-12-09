@@ -105,6 +105,19 @@ impl Default for Cpu {
     }
 }
 
+/// A FEAT_LSE atomic (`LD<op>`, `ST<op>`, `SWP`, `CAS`, `CASP`) may be misaligned, but if its bytes are not all inside one
+/// aligned 16-byte block the hardware takes an alignment fault (Linux: SIGBUS, BUS_ADRALN). Apple M3 behaviour, measured
+/// with the single-instruction fuzzer.
+fn check_lse_block(addr: u64, bytes: u64) -> Result<(), MemoryError> {
+    if (addr & 15) + bytes > 16 {
+        return Err(MemoryError::Misaligned {
+            addr,
+            size: bytes as usize,
+        });
+    }
+    Ok(())
+}
+
 impl Cpu {
     pub fn new() -> Self {
         Self {
@@ -2341,6 +2354,7 @@ impl Cpu {
                 op,
             } => {
                 let addr = self.regs.read_x_or_sp(rn);
+                check_lse_block(addr, size_bytes as u64)?;
                 let mask = if size_bytes == 8 {
                     u64::MAX
                 } else {
@@ -2379,6 +2393,7 @@ impl Cpu {
 
             Instruction::Cas { rs, rt, rn, size_bytes } => {
                 let addr = self.regs.read_x_or_sp(rn);
+                check_lse_block(addr, size_bytes as u64)?;
                 let mask = if size_bytes == 8 {
                     u64::MAX
                 } else {
@@ -2406,6 +2421,7 @@ impl Cpu {
 
             Instruction::Casp { rs, rt, rn, is_64 } => {
                 let addr = self.regs.read_x_or_sp(rn);
+                check_lse_block(addr, if is_64 { 16 } else { 8 })?;
                 let (cmp, new) = (
                     [self.regs.read_x(rs), self.regs.read_x(rs + 1)],
                     [self.regs.read_x(rt), self.regs.read_x(rt + 1)],
@@ -5917,6 +5933,44 @@ mod fuzz_scalar_nan {
         assert_eq!(run(0x08e2_fc04, 5, 5, 9), (9, 5, 9)); // casalb hit
         assert_eq!(run(0x08e2_fc04, 5, 7, 9), (5, 5, 9)); // casalb miss: w2 gets the old value
         assert_eq!(run(0x38bf_c004, 0x81, 2, 7), (0x81, 2, 0x81)); // ldaprb w4, [x0] (FEAT_LRCPC): zero-extended load
+    }
+
+    /// A real chip (Apple M3, 100,000 random LSE words per seed, two seeds) runs a misaligned atomic that stays inside one
+    /// 16-byte block and takes an alignment fault when it crosses one; the interpreter used to run both.
+    #[test]
+    fn lse_atomics_fault_when_they_cross_a_16_byte_block() {
+        let run = |word: u32, addr: u64| {
+            let mut mmu = Memory::new();
+            let mut cpu = Cpu::new();
+            mmu.map_range(0x1000, 0x1000, Permission::READ_WRITE_EXECUTE);
+            mmu.write_u32(0x1000, word).unwrap();
+            cpu.regs.pc = 0x1000;
+            (cpu.regs.x[0], cpu.regs.x[2], cpu.regs.x[4]) = (addr, 1, 2);
+            cpu.step(&mut mmu).map(|_| ()).map_err(|e| e.to_string())
+        };
+        // ldadd w2, w4, [x0]; swp w2, w4, [x0]; cas w2, w4, [x0]; casp x2, x3, x4, x5, [x0]
+        for (word, name) in [
+            (0xb822_0004u32, "ldadd"),
+            (0xb822_8004, "swp"),
+            (0x88a2_7c04, "cas"),
+            (0x4822_7c04, "casp"),
+        ] {
+            assert!(run(word, 0x1800).is_ok(), "{name} aligned");
+            assert!(run(word, 0x180e).is_err(), "{name} word at offset 14 crosses the block");
+        }
+        assert!(
+            run(0xb822_0004, 0x1801).is_ok(),
+            "ldadd misaligned but inside one block runs, like the M3"
+        );
+        assert!(
+            run(0xb822_0004, 0x180d).is_err(),
+            "ldadd at offset 13 crosses the block"
+        );
+        assert!(
+            run(0x4822_7c04, 0x1808).is_err(),
+            "casp x (16 bytes) at offset 8 crosses the block"
+        );
+        assert!(run(0x4822_7c04, 0x1810).is_ok(), "casp x (16 bytes) aligned to 16");
     }
 }
 
