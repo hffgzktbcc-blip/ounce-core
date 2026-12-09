@@ -61,6 +61,9 @@ pub const SYS_FSTATFS: u64 = 44;
 pub const SYS_FTRUNCATE: u64 = 46;
 pub const SYS_OPENAT: u64 = 56;
 pub const SYS_EVENTFD2: u64 = 19;
+pub const SYS_TIMERFD_CREATE: u64 = 85;
+pub const SYS_TIMERFD_SETTIME: u64 = 86;
+pub const SYS_TIMERFD_GETTIME: u64 = 87;
 pub const SYS_PIPE2: u64 = 59;
 pub const SYS_GETDENTS64: u64 = 61;
 pub const SYS_GETCWD: u64 = 17;
@@ -280,6 +283,22 @@ enum FileKind {
     Stdout,
     Stderr,
     Inode(u64),
+    /// `timerfd_create`: the key of its `TimerFdState` in `Process::timerfds`
+    TimerFd(u64),
+}
+
+/// A timer behind a `timerfd`. Times are nanoseconds on the timer's own clock, kept as `u128` so that a time
+/// the guest sets far in the future (`i64::MAX` seconds) never overflows.
+#[derive(Debug, Clone)]
+struct TimerFdState {
+    /// `CLOCK_REALTIME` 0, `CLOCK_MONOTONIC` 1 or `CLOCK_BOOTTIME` 7
+    clockid: u64,
+    /// The next expiry on `clockid`, or `None` while disarmed
+    next_expiry_ns: Option<u128>,
+    /// `it_interval`; kept while the timer is disarmed, as Linux does
+    interval_ns: u128,
+    /// Expirations already counted and not yet read
+    expirations: u64,
 }
 
 /// An open file description: what `openat` creates and `dup` shares, offset and status flags included.
@@ -301,6 +320,35 @@ struct Fd {
 
 /// The open file description behind descriptor `fd`. Free functions, so a caller can borrow other `Process`
 /// fields at the same time.
+/// A `struct itimerspec` (interval, then value; each seconds and nanoseconds as `i64`) for the given times.
+fn itimerspec_bytes(value_ns: u128, interval_ns: u128) -> [u8; 32] {
+    let split = |ns: u128| {
+        let sec = i64::try_from(ns / 1_000_000_000).unwrap_or(i64::MAX);
+        (sec, (ns % 1_000_000_000) as i64)
+    };
+    let ((vs, vn), (is, inn)) = (split(value_ns), split(interval_ns));
+    let mut b = [0u8; 32];
+    for (i, x) in [is, inn, vs, vn].into_iter().enumerate() {
+        b[i * 8..i * 8 + 8].copy_from_slice(&x.to_le_bytes());
+    }
+    b
+}
+
+/// The bytes `readv` has room for over `cnt` buffers at `iov`; 0 when the vector cannot be read (the call then
+/// fails on its own).
+fn iov_total(iov: u64, cnt: u64, mmu: &Memory) -> u64 {
+    if cnt > MAX_IOV {
+        return 0;
+    }
+    (0..cnt)
+        .try_fold(0u64, |sum, i| {
+            mmu.read_u64(iov.wrapping_add(i * 16 + 8))
+                .ok()
+                .map(|len| sum.saturating_add(len))
+        })
+        .unwrap_or(0)
+}
+
 fn desc<'a>(files: &BTreeMap<u32, Fd>, descs: &'a BTreeMap<u64, OpenFile>, fd: u32) -> Option<&'a OpenFile> {
     descs.get(&files.get(&fd)?.desc)
 }
@@ -419,6 +467,8 @@ pub struct Process {
     files: BTreeMap<u32, Fd>,
     descs: BTreeMap<u64, OpenFile>,
     next_desc: u64,
+    timerfds: BTreeMap<u64, TimerFdState>,
+    next_timerfd: u64,
     inodes: std::collections::BTreeMap<u64, Inode>,
     /// `MAX_HOST_FILES_TOTAL`, lowered by unit tests so they need not hold a gigabyte.
     host_files_limit: u64,
@@ -568,6 +618,8 @@ impl Process {
                 .collect(),
             descs: std_files,
             next_desc: 3,
+            timerfds: BTreeMap::new(),
+            next_timerfd: 1,
             inodes,
             host_files_limit: MAX_HOST_FILES_TOTAL,
             dentries,
@@ -679,6 +731,7 @@ impl Process {
         match f.kind {
             FileKind::Stdin => true,
             FileKind::Stdout | FileKind::Stderr => false,
+            FileKind::TimerFd(id) => self.timerfd_readable(id),
             FileKind::Inode(ino) => {
                 if let Some(inode) = self.inodes.get(&ino) {
                     match &inode.kind {
@@ -710,6 +763,7 @@ impl Process {
         match f.kind {
             FileKind::Stdin => false,
             FileKind::Stdout | FileKind::Stderr => true,
+            FileKind::TimerFd(_) => false,
             FileKind::Inode(ino) => {
                 if let Some(inode) = self.inodes.get(&ino) {
                     match &inode.kind {
@@ -791,10 +845,14 @@ impl Process {
         if self.files.values().any(|f| f.desc == slot.desc) {
             return 0;
         }
-        if let Some(file) = self.descs.remove(&slot.desc)
-            && let FileKind::Inode(ino) = file.kind
-        {
-            self.cleanup_inode(ino);
+        if let Some(file) = self.descs.remove(&slot.desc) {
+            match file.kind {
+                FileKind::Inode(ino) => self.cleanup_inode(ino),
+                FileKind::TimerFd(id) => {
+                    self.timerfds.remove(&id);
+                }
+                _ => {}
+            }
         }
         0
     }
@@ -945,6 +1003,10 @@ impl Process {
         let Some(file) = u32::try_from(fd).ok().and_then(|fd| desc(&self.files, &self.descs, fd)) else {
             return false;
         };
+        if matches!(file.kind, FileKind::TimerFd(_)) {
+            // a read that found no armed timer: it would wait for ever, so the thread waits for another to arm it
+            return file.flags & O_NONBLOCK == 0;
+        }
         let FileKind::Inode(ino) = file.kind else { return false };
         file.flags & O_NONBLOCK == 0
             && matches!(
@@ -1578,11 +1640,24 @@ impl Process {
             SYS_OPENAT => self.sys_openat(a, mmu),
             SYS_PIPE2 => self.sys_pipe2(a[0], a[1], mmu),
             SYS_EVENTFD2 => self.sys_eventfd2(a[0] as u32, a[1] as u32),
+            SYS_TIMERFD_CREATE => self.sys_timerfd_create(a[0], a[1]),
+            SYS_TIMERFD_SETTIME => self.sys_timerfd_settime(a[0], a[1], a[2], a[3], mmu),
+            SYS_TIMERFD_GETTIME => self.sys_timerfd_gettime(a[0], a[1], mmu),
             SYS_PREADV => self.sys_preadv(a[0], a[1], a[2], a[3], mmu),
             SYS_PWRITEV => self.sys_pwritev(a[0], a[1], a[2], a[3], mmu, out),
             SYS_LSEEK => self.sys_lseek(a[0], a[1] as i64, a[2]),
-            SYS_READ => self.sys_read(a[0], a[1], a[2], mmu),
-            SYS_READV => self.sys_readv(a[0], a[1], a[2], mmu),
+            SYS_READ => {
+                if let Some(stop) = self.timerfd_wait(a[0], a[2]) {
+                    return stop;
+                }
+                self.sys_read(a[0], a[1], a[2], mmu)
+            }
+            SYS_READV => {
+                if let Some(stop) = self.timerfd_wait(a[0], iov_total(a[1], a[2], mmu)) {
+                    return stop;
+                }
+                self.sys_readv(a[0], a[1], a[2], mmu)
+            }
             SYS_PREAD64 => self.sys_pread64(a[0], a[1], a[2], a[3], mmu),
             SYS_PWRITE64 => self.sys_pwrite64(a[0], a[1], a[2], a[3], mmu),
             SYS_COPY_FILE_RANGE => self.sys_copy_file_range(a, mmu),
@@ -2815,6 +2890,16 @@ impl Process {
                 avail as i64
             }
             FileKind::Stdout | FileKind::Stderr => -EBADF,
+            FileKind::TimerFd(id) => self.timerfd_read(id, count as u64).map_or_else(
+                |e| e,
+                |ticks| {
+                    if mmu.write_bytes(buf, &ticks.to_le_bytes()).is_err() {
+                        -EFAULT
+                    } else {
+                        8
+                    }
+                },
+            ),
             FileKind::Inode(ino) => {
                 let has_writers = self.pipe_has_writers(ino);
                 let Some(inode) = self.inodes.get_mut(&ino) else {
@@ -2938,7 +3023,7 @@ impl Process {
                 }
                 avail as i64
             }
-            FileKind::Stdout | FileKind::Stderr => -ESPIPE,
+            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) => -ESPIPE,
             FileKind::Inode(ino) => {
                 let Some(inode) = self.inodes.get(&ino) else {
                     return -EBADF;
@@ -2983,6 +3068,9 @@ impl Process {
     fn sys_readv(&mut self, fd: u64, iov: u64, cnt: u64, mmu: &mut Memory) -> i64 {
         if cnt > MAX_IOV {
             return -EINVAL;
+        }
+        if let Some(FileKind::TimerFd(id)) = self.fd_kind(fd) {
+            return self.timerfd_readv(id, iov, cnt, mmu);
         }
         // one `readv` takes one datagram, however many buffers it fills
         if let Ok((ino, true)) = self.socket_of(fd) {
@@ -3062,6 +3150,7 @@ impl Process {
                 out.write(2, data);
                 count as i64
             }
+            FileKind::TimerFd(_) => -EINVAL,
             FileKind::Inode(ino) => {
                 let is_append = file.flags & O_APPEND != 0;
                 let cur_offset = file.offset;
@@ -3202,7 +3291,7 @@ impl Process {
         }
         match file.kind {
             FileKind::Stdin => -EBADF,
-            FileKind::Stdout | FileKind::Stderr => -ESPIPE,
+            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) => -ESPIPE,
             FileKind::Inode(ino) => {
                 let total_scratch = self.total_scratch_bytes();
                 let Some(inode) = self.inodes.get_mut(&ino) else {
@@ -3266,7 +3355,7 @@ impl Process {
                 Some(_) => return -EINVAL,
                 None => return -EBADF,
             },
-            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr => return -EINVAL,
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) => return -EINVAL,
         };
         let out_ino = match out_file.kind {
             FileKind::Inode(ino) => match self.inodes.get(&ino).map(|i| &i.kind) {
@@ -3276,7 +3365,7 @@ impl Process {
                 Some(_) => return -EINVAL,
                 None => return -EBADF,
             },
-            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr => return -EINVAL,
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) => return -EINVAL,
         };
         if in_file.flags & O_ACCMODE == O_WRONLY || out_file.flags & O_ACCMODE == O_RDONLY {
             return -EBADF;
@@ -3438,6 +3527,7 @@ impl Process {
         let len = match file.kind {
             FileKind::Stdin => self.stdin_data.len() as i64,
             FileKind::Stdout | FileKind::Stderr => return -ESPIPE,
+            FileKind::TimerFd(_) => return 0,
             FileKind::Inode(ino) => {
                 let Some(inode) = self.inodes.get(&ino) else {
                     return -EBADF;
@@ -3629,7 +3719,13 @@ impl Process {
             } else {
                 let mut r = 0i16;
                 if self.is_fd_readable(fd as u64) {
-                    r |= events & (0x0001 | 0x0040);
+                    // a timerfd's poll reports POLLIN alone, where other readable files also say POLLRDNORM
+                    let mask = if self.is_timerfd(fd as u64) {
+                        0x0001
+                    } else {
+                        0x0001 | 0x0040
+                    };
+                    r |= events & mask;
                 }
                 if self.is_fd_writable(fd as u64) {
                     r |= events & (0x0004 | 0x0100);
@@ -3737,6 +3833,7 @@ impl Process {
         Some(match file.kind {
             FileKind::Stdin => GuestFs::Scratch,
             FileKind::Stdout | FileKind::Stderr => GuestFs::Terminal,
+            FileKind::TimerFd(_) => GuestFs::Scratch,
             FileKind::Inode(ino) => match self.inodes.get(&ino)?.kind {
                 InodeKind::ProcAuxv => GuestFs::Proc,
                 InodeKind::HostFile(_) | InodeKind::HostDir(_) => GuestFs::Root,
@@ -3822,6 +3919,7 @@ impl Process {
             FileKind::Stdin => Ok(StatMeta::new(1, 0, 0o100644, 1, 0, self.stdin_data.len() as i64)),
             FileKind::Stdout => Ok(StatMeta::new(2, 1, 0o20620, 1, 0x0501, 0)),
             FileKind::Stderr => Ok(StatMeta::new(2, 2, 0o20620, 1, 0x0501, 0)),
+            FileKind::TimerFd(id) => Ok(StatMeta::new(7, id, 0o600, 1, 0, 0)),
             FileKind::Inode(ino) => {
                 let Some(inode) = self.inodes.get(&ino) else {
                     return Err(-EBADF);
@@ -4012,7 +4110,7 @@ impl Process {
             return -EBADF;
         };
         match kind {
-            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr => 0,
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) => 0,
             FileKind::Inode(ino) => {
                 let Some(inode) = self.inodes.get_mut(&ino) else {
                     return -EBADF;
@@ -4158,7 +4256,7 @@ impl Process {
         let saved = file.offset;
         let unseekable = match file.kind {
             FileKind::Stdin => false,
-            FileKind::Stdout | FileKind::Stderr => true,
+            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) => true,
             FileKind::Inode(ino) => matches!(
                 self.inodes.get(&ino).map(|i| &i.kind),
                 Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
@@ -4219,6 +4317,255 @@ impl Process {
                 e
             }
         }
+    }
+
+    fn fd_kind(&self, fd: u64) -> Option<FileKind> {
+        u32::try_from(fd)
+            .ok()
+            .and_then(|fd| desc(&self.files, &self.descs, fd))
+            .map(|f| f.kind)
+    }
+
+    fn is_timerfd(&self, fd: u64) -> bool {
+        matches!(self.fd_kind(fd), Some(FileKind::TimerFd(_)))
+    }
+
+    /// The timer behind `fd`, which `timerfd_settime` and `timerfd_gettime` take as a C `int`: `EBADF` for a
+    /// negative or closed one, `EINVAL` for a descriptor that is not a timerfd.
+    fn timerfd_of(&self, fd: u64) -> Result<u64, i64> {
+        let fd = fd as i32;
+        let file = u32::try_from(fd)
+            .ok()
+            .and_then(|fd| desc(&self.files, &self.descs, fd))
+            .ok_or(-EBADF)?;
+        match file.kind {
+            FileKind::TimerFd(id) => Ok(id),
+            _ => Err(-EINVAL),
+        }
+    }
+
+    /// `timerfd_create(clockid, flags)`; both arguments are C `int`s. Only `CLOCK_REALTIME`, `CLOCK_MONOTONIC`
+    /// and `CLOCK_BOOTTIME` work; the two alarm clocks need `CAP_WAKE_ALARM`, which the guest does not have.
+    fn sys_timerfd_create(&mut self, clockid: u64, flags: u64) -> i64 {
+        let (clockid, flags) = (clockid as i32, flags as u32);
+        if flags & !(O_CLOEXEC | O_NONBLOCK) != 0 {
+            return -EINVAL;
+        }
+        match clockid {
+            0 | 1 | 7 => {}
+            8 | 9 => return -EPERM,
+            _ => return -EINVAL,
+        }
+        let id = self.next_timerfd;
+        self.next_timerfd += 1;
+        self.timerfds.insert(
+            id,
+            TimerFdState {
+                clockid: clockid as u64,
+                next_expiry_ns: None,
+                interval_ns: 0,
+                expirations: 0,
+            },
+        );
+        let file = OpenFile {
+            kind: FileKind::TimerFd(id),
+            offset: 0,
+            flags: O_RDWR | (flags & O_NONBLOCK),
+            dir: None,
+        };
+        match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
+            Ok(fd) => fd as i64,
+            Err(e) => {
+                self.timerfds.remove(&id);
+                e
+            }
+        }
+    }
+
+    /// The current time of timer `id`'s clock in nanoseconds.
+    fn timerfd_now(&self, id: u64) -> u128 {
+        let clockid = self.timerfds.get(&id).map_or(1, |t| t.clockid);
+        let (sec, nsec) = self.clock_now(clockid).unwrap_or((0, 0));
+        u128::from(sec) * 1_000_000_000 + u128::from(nsec)
+    }
+
+    /// Counts the expirations that have passed (one for a one-shot timer, which then disarms; every interval
+    /// that went by for a periodic one) into `expirations`.
+    fn timerfd_sync(&mut self, id: u64) {
+        let now = self.timerfd_now(id);
+        let Some(t) = self.timerfds.get_mut(&id) else { return };
+        let Some(expiry) = t.next_expiry_ns.filter(|&e| e <= now) else {
+            return;
+        };
+        match (now - expiry).checked_div(t.interval_ns) {
+            // one-shot: it fires once and disarms
+            None => {
+                t.expirations = t.expirations.saturating_add(1);
+                t.next_expiry_ns = None;
+            }
+            Some(late) => {
+                let n = 1 + late;
+                t.expirations = t.expirations.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+                t.next_expiry_ns = Some(expiry + n * t.interval_ns);
+            }
+        }
+    }
+
+    /// Time left to the next expiry (zero when disarmed) and the interval, as `timerfd_gettime` reports them.
+    fn timerfd_remaining(&self, id: u64) -> (u128, u128) {
+        let now = self.timerfd_now(id);
+        self.timerfds.get(&id).map_or((0, 0), |t| {
+            (t.next_expiry_ns.map_or(0, |e| e.saturating_sub(now)), t.interval_ns)
+        })
+    }
+
+    fn timerfd_readable(&self, id: u64) -> bool {
+        let now = self.timerfd_now(id);
+        self.timerfds
+            .get(&id)
+            .is_some_and(|t| t.expirations > 0 || t.next_expiry_ns.is_some_and(|e| e <= now))
+    }
+
+    /// `timerfd_gettime(fd, curr_value)`: the descriptor is checked before the pointer.
+    fn sys_timerfd_gettime(&mut self, fd: u64, curr: u64, mmu: &mut Memory) -> i64 {
+        let id = match self.timerfd_of(fd) {
+            Ok(id) => id,
+            Err(e) => return e,
+        };
+        self.timerfd_sync(id);
+        let (value, interval) = self.timerfd_remaining(id);
+        if mmu.write_bytes(curr, &itimerspec_bytes(value, interval)).is_err() {
+            return -EFAULT;
+        }
+        0
+    }
+
+    /// `timerfd_settime(fd, flags, new_value, old_value)`. Linux reads `new_value` first (`EFAULT`), then checks
+    /// the flags and times (`EINVAL`), then the descriptor; `old_value` is written last, so an unwritable one
+    /// is `EFAULT` after the new timer is already armed. Setting a timer throws unread expirations away.
+    fn sys_timerfd_settime(&mut self, fd: u64, flags: u64, new: u64, old: u64, mmu: &mut Memory) -> i64 {
+        const TFD_TIMER_ABSTIME: u32 = 1;
+        const TFD_SETTIME_FLAGS: u32 = 3; // TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET
+        let mut raw = [0u8; 32];
+        if mmu.read_bytes(new, &mut raw).is_err() {
+            return -EFAULT;
+        }
+        let field = |i: usize| i64::from_le_bytes(raw[i * 8..i * 8 + 8].try_into().unwrap());
+        let (interval_sec, interval_nsec, value_sec, value_nsec) = (field(0), field(1), field(2), field(3));
+        let valid = |sec: i64, nsec: i64| sec >= 0 && (0..1_000_000_000).contains(&nsec);
+        let flags = flags as u32;
+        if flags & !TFD_SETTIME_FLAGS != 0 || !valid(interval_sec, interval_nsec) || !valid(value_sec, value_nsec) {
+            return -EINVAL;
+        }
+        let id = match self.timerfd_of(fd) {
+            Ok(id) => id,
+            Err(e) => return e,
+        };
+        self.timerfd_sync(id);
+        let (old_value, old_interval) = self.timerfd_remaining(id);
+        let now = self.timerfd_now(id);
+        let to_ns = |sec: i64, nsec: i64| sec as u128 * 1_000_000_000 + nsec as u128;
+        let value = to_ns(value_sec, value_nsec);
+        if let Some(t) = self.timerfds.get_mut(&id) {
+            t.interval_ns = to_ns(interval_sec, interval_nsec);
+            t.expirations = 0;
+            t.next_expiry_ns = match value {
+                0 => None,
+                v if flags & TFD_TIMER_ABSTIME != 0 => Some(v),
+                v => Some(now + v),
+            };
+        }
+        if old != 0
+            && mmu
+                .write_bytes(old, &itimerspec_bytes(old_value, old_interval))
+                .is_err()
+        {
+            return -EFAULT;
+        }
+        0
+    }
+
+    /// Takes the expirations of timer `id` for a read of `space` bytes: `EINVAL` under 8 bytes (checked first),
+    /// `EAGAIN` while there are none. The count is gone even when the guest's buffer then turns out unwritable.
+    fn timerfd_read(&mut self, id: u64, space: u64) -> Result<u64, i64> {
+        if space < 8 {
+            return Err(-EINVAL);
+        }
+        self.timerfd_sync(id);
+        match self.timerfds.get_mut(&id) {
+            Some(t) if t.expirations > 0 => Ok(std::mem::take(&mut t.expirations)),
+            Some(_) => Err(-EAGAIN),
+            None => Err(-EBADF),
+        }
+    }
+
+    /// `readv` of a timerfd: the 8-byte count is spread over the buffers. A total under 8 bytes is `EINVAL`
+    /// (nothing at all is 0, as for any file), and a buffer past the eighth byte stays untouched.
+    fn timerfd_readv(&mut self, id: u64, iov: u64, cnt: u64, mmu: &mut Memory) -> i64 {
+        let mut bufs = Vec::new();
+        let mut total = 0u64;
+        for i in 0..cnt {
+            let (Ok(base), Ok(len)) = (
+                mmu.read_u64(iov.wrapping_add(i * 16)),
+                mmu.read_u64(iov.wrapping_add(i * 16 + 8)),
+            ) else {
+                return -EFAULT;
+            };
+            bufs.push((base, len));
+            total = total.saturating_add(len);
+        }
+        if total == 0 {
+            return 0;
+        }
+        let ticks = match self.timerfd_read(id, total) {
+            Ok(ticks) => ticks.to_le_bytes(),
+            Err(e) => return e,
+        };
+        let mut done = 0usize;
+        for (base, len) in bufs {
+            let n = (len.min((8 - done) as u64)) as usize;
+            if n > 0 && mmu.write_bytes(base, &ticks[done..done + n]).is_err() {
+                return -EFAULT;
+            }
+            done += n;
+        }
+        8
+    }
+
+    /// Before a blocking read of an armed timerfd that has not expired: waits for the expiry, so the read that
+    /// follows finds it. `--deterministic` moves the clock (whole milliseconds, rounded up) instead of waiting;
+    /// otherwise the host sleeps, counted against `MAX_REAL_SLEEP_NS` as `nanosleep` is. `space` is the room
+    /// the read has, since a read that fails with `EINVAL` waits for nothing. A disarmed timer is not waited
+    /// for here: its read answers `EAGAIN` and the runner parks the thread (`is_blocking_stream`).
+    fn timerfd_wait(&mut self, fd: u64, space: u64) -> Option<Outcome> {
+        let file = u32::try_from(fd)
+            .ok()
+            .and_then(|fd| desc(&self.files, &self.descs, fd))?;
+        let FileKind::TimerFd(id) = file.kind else { return None };
+        if space < 8 || file.flags & O_NONBLOCK != 0 {
+            return None;
+        }
+        self.timerfd_sync(id);
+        let t = self.timerfds.get(&id)?;
+        let expiry = t.next_expiry_ns.filter(|_| t.expirations == 0)?;
+        let wait = expiry.saturating_sub(self.timerfd_now(id));
+        if let Some(ticks) = &mut self.deterministic_ticks {
+            *ticks = ticks.saturating_add(u64::try_from(wait.div_ceil(1_000_000)).unwrap_or(u64::MAX));
+            return None;
+        }
+        let total = self.real_slept_ns.saturating_add(wait);
+        if total > MAX_REAL_SLEEP_NS {
+            return Some(Outcome::BudgetExhausted(format!(
+                "real sleep limit: the guest read a timerfd that expires in {}.{:09} s, which would bring this \
+                 run's real sleep time past {} s (run with --deterministic to move the guest clock instead of waiting)",
+                wait / 1_000_000_000,
+                wait % 1_000_000_000,
+                MAX_REAL_SLEEP_NS / 1_000_000_000
+            )));
+        }
+        self.real_slept_ns = total;
+        std::thread::sleep(std::time::Duration::from_nanos(wait as u64));
+        None
     }
 
     fn sys_brk(&mut self, addr: u64, mmu: &mut Memory) -> i64 {
