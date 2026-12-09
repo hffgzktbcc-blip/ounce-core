@@ -8,7 +8,7 @@
  * SVE2 absolute-difference-and-accumulate pair SABA and UABA and the eight predicated halving add/subtract
  * instructions (SHADD, UHADD, SHSUB, UHSUB, SRHADD, URHADD, SHSUBR, UHSUBR) and the eight predicated saturating
  * add/subtract instructions (SQADD, UQADD, SQSUB, UQSUB, SUQADD, USQADD, SQSUBR, UQSUBR) and the predicated saturating absolute value / negate pair (SQABS, SQNEG) and the unpredicated saturating doubling multiply high pair (SQDMULH, SQRDMULH) in all four element sizes.
- * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) and absolute-difference accumulates (SABALB, SABALT, UABALB, UABALT) and multiply-accumulates and multiply-subtracts (SMLALB, SMLALT, UMLALB, UMLALT, SMLSLB, SMLSLT, UMLSLB, UMLSLT) at the three wide sizes.
+ * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) and absolute-difference accumulates (SABALB, SABALT, UABALB, UABALT) and multiply-accumulates and multiply-subtracts (SMLALB, SMLALT, UMLALB, UMLALT, SMLSLB, SMLSLT, UMLSLB, UMLSLT) and saturating doubling multiplies (SQDMULLB, SQDMULLT) at the three wide sizes.
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
@@ -283,6 +283,8 @@ WADD_ALL(sabdlb)
 WADD_ALL(sabdlt)
 WADD_ALL(uabdlb)
 WADD_ALL(uabdlt)
+WADD_ALL(sqdmullb)
+WADD_ALL(sqdmullt)
 
 /* SVE2 unpredicated widening absolute difference and accumulate: Zda (z0, from the first input) += |Zn (z1, second input) - Zm (z2, third input)| at wide size T from narrow size TN. */
 #define WABA(NAME, MN, T, TN)                                                                          \
@@ -1264,6 +1266,12 @@ int main(void) {
     run_tern("uabdlt", "h", wa_uabdlt_h);
     run_tern("uabdlt", "s", wa_uabdlt_s);
     run_tern("uabdlt", "d", wa_uabdlt_d);
+    run_tern("sqdmullb", "h", wa_sqdmullb_h);
+    run_tern("sqdmullb", "s", wa_sqdmullb_s);
+    run_tern("sqdmullb", "d", wa_sqdmullb_d);
+    run_tern("sqdmullt", "h", wa_sqdmullt_h);
+    run_tern("sqdmullt", "s", wa_sqdmullt_s);
+    run_tern("sqdmullt", "d", wa_sqdmullt_d);
     run_tern("sabalb", "h", wb_sabalb_h);
     run_tern("sabalb", "s", wb_sabalb_s);
     run_tern("sabalb", "d", wb_sabalb_d);
