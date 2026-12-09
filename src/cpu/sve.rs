@@ -453,6 +453,19 @@ pub enum SveOp {
         signed: bool,
         top: bool,
     },
+    /// SVE2 unpredicated widening multiply-accumulate (`SMLALB`/`SMLALT`/`UMLALB`/`UMLALT`, and the subtracting
+    /// `SMLSLB`/`SMLSLT`/`UMLSLB`/`UMLSLT` when `sub`): each wide lane of `Zda` gains (or loses) the full product of
+    /// the even (`top` false) or odd (`top` true) narrow lanes of `Zn` and `Zm`, both sign- or zero-extended, with a
+    /// wrapping add. `esize` is the wide size, 1..=3.
+    WideningMulAccum {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        signed: bool,
+        top: bool,
+        sub: bool,
+    },
     PredShiftImm {
         zdn: u8,
         pg: u8,
@@ -1016,6 +1029,19 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             esize: ((raw >> 22) & 3) as u8,
             signed: (raw >> 11) & 1 == 0,
             top: (raw >> 10) & 1 != 0,
+        });
+    }
+    // SVE2 SMLALB/SMLALT/UMLALB/UMLALT and SMLSLB/SMLSLT/UMLSLB/UMLSLT: 0x44 | size[23:22] | 0 | Zm | 010 | S[12] |
+    // U[11] | T[10] | Zn | Zda (size 0 is reserved).
+    if (raw & 0xFF20_E000) == 0x4400_4000 && ((raw >> 22) & 3) != 0 {
+        return Some(SveOp::WideningMulAccum {
+            zda: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            signed: (raw >> 11) & 1 == 0,
+            top: (raw >> 10) & 1 != 0,
+            sub: (raw >> 12) & 1 != 0,
         });
     }
     // SVE2 absolute difference and accumulate: 0x45 | size[23:22] | 0 | Zm | 11111 | U[10] | Zn | Zda.
@@ -2314,6 +2340,40 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 };
                 let old = ((acc >> (i * wide)) as u64) & wmask;
                 out |= u128::from(old.wrapping_add(diff) & wmask) << (i * wide);
+            }
+            cpu.regs.write_q(zda, out);
+        }
+        SveOp::WideningMulAccum {
+            zda,
+            zn,
+            zm,
+            esize,
+            signed,
+            top,
+            sub,
+        } => {
+            let wide = 8u32 << esize;
+            let narrow = wide / 2;
+            let (nmask, wmask) = (lane_mask(narrow), lane_mask(wide));
+            let (n, m, acc) = (cpu.regs.read_q(zn), cpu.regs.read_q(zm), cpu.regs.read_q(zda));
+            let mut out = 0u128;
+            for i in 0..(128 / wide) {
+                let src = (2 * i + u32::from(top)) * narrow;
+                let a = ((n >> src) as u64) & nmask;
+                let b = ((m >> src) as u64) & nmask;
+                // The product of two narrow lanes always fits in 64 bits (at most 32 x 32 bits).
+                let prod = if signed {
+                    sign_extend_u64(a, narrow).wrapping_mul(sign_extend_u64(b, narrow)) as u64
+                } else {
+                    a.wrapping_mul(b)
+                };
+                let old = ((acc >> (i * wide)) as u64) & wmask;
+                let new = if sub {
+                    old.wrapping_sub(prod)
+                } else {
+                    old.wrapping_add(prod)
+                };
+                out |= u128::from(new & wmask) << (i * wide);
             }
             cpu.regs.write_q(zda, out);
         }
