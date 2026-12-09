@@ -537,9 +537,9 @@ const RECEIPTS = [
     id: "2202.03401",
     title: "Paper Check #2: Exoplanet Transit Ephemerides (2202.03401, Ivshina & Winn 2022)",
     machine: {
-      status: "partial", checked: 97203503380, ran_on_ounce: true,
-      headline: "Tier-4 matches the Apple M3; the other two engines did not finish",
-      detail: "check.py (Python 3.12 standard library, Ubuntu 24.04 arm64 root) ran 97,203,503,380 instructions on Tier-4 in about 45 minutes and printed the same 432 lines as the Apple M3 (Docker arm64). The interpreter and Tier-3 were cut off at 42% of the output (all matching), so Could not check for those two. The engines share one decoder, and both sides are ARM64.",
+      status: "verified", checked: 97203503380, ran_on_ounce: true,
+      headline: "All three engines match the Apple M3",
+      detail: "check.py (Python 3.12 standard library, Ubuntu 24.04 arm64 root) printed the same 432 lines as the Apple M3 (Docker arm64) on the plain interpreter, Tier-3 and Tier-4 (97,203,503,380 instructions on Tier-4, about 45 minutes; the other two took 81 and 83 minutes). The engines share one decoder, so this is regression evidence only, and both sides are ARM64.",
     },
     science: {
       status: "partial", checked: 324, passed: 247, ran_on_ounce: false,

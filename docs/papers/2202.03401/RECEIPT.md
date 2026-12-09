@@ -2,7 +2,7 @@
 
 | Box | Result |
 | --- | --- |
-| **Machine Check** | **Tier-4 matches the chip; the other two engines are unfinished.** Run inside ounce-core (Tier-4, `--features native-jit`, Ubuntu 24.04 arm64 root with Python 3.12), `check.py` printed the same 432 lines (58,165 bytes) as the same script in the same root on a real Apple M3 (Docker arm64): `cmp` exit 0, SHA-256 equal to the output below. 97,203,503,380 instructions, 4,573 system calls, about 45 min. The plain interpreter and Tier-3 were not run to the end: each matched the first 24,590 bytes (42%) before a run was cut off. The engines share one decoder, so this is regression evidence only. Mac and emulator are both ARM64. |
+| **Machine Check** | **All three engines match the chip.** Run inside ounce-core (Ubuntu 24.04 arm64 root with Python 3.12), `check.py` printed the same 432 lines (58,165 bytes) as the same script in the same root on a real Apple M3 (Docker arm64) on the plain interpreter, Tier-3 and Tier-4: `cmp` exit 0 each time. Tier-4 (`--features native-jit`): 97,203,503,380 instructions, 4,573 system calls, about 45 min. Plain interpreter: 97,137,321,365 instructions, 4,655 system calls, 81 min. Tier-3: the same counts, 83 min. The instruction and system-call counts differ a little between Tier-4 and the other two (about 0.07% and 82 calls); the output does not, and the reason was not looked into. The engines share one decoder, so this is regression evidence only. Mac and emulator are both ARM64. |
 | **Science Check, refit** | 247 of 324 fitted rows pass all seven marks under at least one reading; 67 more pass P and T0 but miss another quantity; 10 miss P or T0 too. No single reading passes all rows (best: 244). |
 | **Science Check, observations** | The claimed P and T0 **match observations** for 218 of 382 rows, **do not match within reported errors** for 102 (the paper gives sigma0 > 0, its extra-scatter term, for 98 of them), **Could not check** for 61, **no observation exists** for 1. |
 | **Newer observations** | **Could not check.** None were tested. |
@@ -44,7 +44,7 @@ shasum -a 256 docs/papers/2202.03401/check.py out.txt
 
 - ounce-core at `9c6b54f`, `run-elf <root>/usr/bin/python3.12 --cpu=tier4 --root=<root> --deterministic --max-insns=1000000000000 -- -I /work/check.py /work/data`. The two CSVs came from the Zenodo zip (hash as in CLAIMS.md) and were copied into `/work/data` first, because ounce-core has no network.
 - Reference: `python3 -I check.py` in the same root under Docker linux/arm64 on the M3. Same output hash as the macOS Python 3.9.6 run above.
-- Plain interpreter and Tier-3: **Could not check** (not finished; the first 24,590 bytes matched).
+- Plain interpreter and Tier-3 (run later the same day, same `9c6b54f` build, same root, `--cpu=interpreter` and `--cpu=tier3`, one run each, a busy Mac): both finished with exit 0 and printed the same 432 lines (58,165 bytes) as the M3 reference (`cmp` exit 0). The Tier-4 line above is from the earlier run.
 - The guest asked for `epoll` once; ounce-core returned `ENOSYS` and Python carried on.
 
 ## Limits of this check
