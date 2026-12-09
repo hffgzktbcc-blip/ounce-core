@@ -2731,8 +2731,8 @@ fn sve2_sqdmulh_sqrdmulh_match_expectation_and_hand_worked_values_on_all_tiers()
     }
 }
 
-/// SVE2 unpredicated widening adds (`SADDLB`, `SADDLT`, `UADDLB`, `UADDLT`), the three wide sizes. Words come
-/// from `clang -march=armv9-a+sve2` for `Zd=z3, Zn=z7, Zm=z9`. The expectation walks the narrow lanes as byte
+/// SVE2 unpredicated widening adds and subtracts (`SADDLB`, `SADDLT`, `UADDLB`, `UADDLT` and `SSUBLB`, `SSUBLT`,
+/// `USUBLB`, `USUBLT`), the three wide sizes. Words come from `clang -march=armv9-a+sve2` for `Zd=z3, Zn=z7, Zm=z9`. The expectation walks the narrow lanes as byte
 /// arrays (bottom = even index, top = odd index) and adds with i128, a different shape from the emulator's shifts.
 /// A few lanes are also checked against hand-worked values.
 #[test]
@@ -2748,53 +2748,60 @@ fn sve2_widening_add_matches_expectation_and_hand_worked_values_on_all_tiers() {
             0x7F7F_7F7F_7F7F_7F7F_7F7F_7F7F_7F7F_7F7F,
         ),
     ];
-    for signed in [true, false] {
-        for top in [false, true] {
-            for esize in 1u32..4 {
-                let word = 0x4500_0000
-                    | (esize << 22)
-                    | (9 << 16)
-                    | (u32::from(!signed) << 11)
-                    | (u32::from(top) << 10)
-                    | (7 << 5)
-                    | 3;
-                let nbytes = 1usize << (esize - 1); // narrow lane width in bytes
-                let wbytes = nbytes * 2;
-                for &(n, m) in &vectors {
-                    let (nb, mb) = (n.to_le_bytes(), m.to_le_bytes());
-                    let mut eb = [0u8; 16];
-                    for lane in 0..(16 / wbytes) {
-                        let at = (2 * lane + usize::from(top)) * nbytes;
-                        let read = |b: &[u8; 16]| -> i128 {
-                            let mut v = 0i128;
-                            for k in 0..nbytes {
-                                v |= i128::from(b[at + k]) << (8 * k);
-                            }
-                            if signed && v >> (8 * nbytes - 1) != 0 {
-                                v - (1i128 << (8 * nbytes))
+    for sub in [false, true] {
+        for signed in [true, false] {
+            for top in [false, true] {
+                for esize in 1u32..4 {
+                    let word = 0x4500_0000
+                        | (u32::from(sub) << 12)
+                        | (esize << 22)
+                        | (9 << 16)
+                        | (u32::from(!signed) << 11)
+                        | (u32::from(top) << 10)
+                        | (7 << 5)
+                        | 3;
+                    let nbytes = 1usize << (esize - 1); // narrow lane width in bytes
+                    let wbytes = nbytes * 2;
+                    for &(n, m) in &vectors {
+                        let (nb, mb) = (n.to_le_bytes(), m.to_le_bytes());
+                        let mut eb = [0u8; 16];
+                        for lane in 0..(16 / wbytes) {
+                            let at = (2 * lane + usize::from(top)) * nbytes;
+                            let read = |b: &[u8; 16]| -> i128 {
+                                let mut v = 0i128;
+                                for k in 0..nbytes {
+                                    v |= i128::from(b[at + k]) << (8 * k);
+                                }
+                                if signed && v >> (8 * nbytes - 1) != 0 {
+                                    v - (1i128 << (8 * nbytes))
+                                } else {
+                                    v
+                                }
+                            };
+                            let sum = if sub {
+                                read(&nb) - read(&mb)
                             } else {
-                                v
+                                read(&nb) + read(&mb)
+                            };
+                            for k in 0..wbytes {
+                                eb[lane * wbytes + k] = ((sum >> (8 * k)) & 0xFF) as u8;
                             }
-                        };
-                        let sum = read(&nb) + read(&mb);
-                        for k in 0..wbytes {
-                            eb[lane * wbytes + k] = ((sum >> (8 * k)) & 0xFF) as u8;
                         }
-                    }
-                    let expect = u128::from_le_bytes(eb);
-                    for &tier in tiers() {
-                        let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
-                            cpu.regs.write_q(3, 0xA5A5_A5A5_A5A5_A5A5_5A5A_5A5A_5A5A_5A5A);
-                            cpu.regs.write_q(7, n);
-                            cpu.regs.write_q(9, m);
-                        });
-                        assert_eq!(
-                            cpu.regs.read_q(3),
-                            expect,
-                            "signed={signed} top={top} esize {esize} n {n:#x} m {m:#x} tier {tier}"
-                        );
-                        assert_eq!(cpu.regs.read_q(7), n, "Zn untouched, tier {tier}");
-                        assert_eq!(cpu.regs.read_q(9), m, "Zm untouched, tier {tier}");
+                        let expect = u128::from_le_bytes(eb);
+                        for &tier in tiers() {
+                            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                                cpu.regs.write_q(3, 0xA5A5_A5A5_A5A5_A5A5_5A5A_5A5A_5A5A_5A5A);
+                                cpu.regs.write_q(7, n);
+                                cpu.regs.write_q(9, m);
+                            });
+                            assert_eq!(
+                                cpu.regs.read_q(3),
+                                expect,
+                                "sub={sub} signed={signed} top={top} esize {esize} n {n:#x} m {m:#x} tier {tier}"
+                            );
+                            assert_eq!(cpu.regs.read_q(7), n, "Zn untouched, tier {tier}");
+                            assert_eq!(cpu.regs.read_q(9), m, "Zm untouched, tier {tier}");
+                        }
                     }
                 }
             }
@@ -2814,6 +2821,23 @@ fn sve2_widening_add_matches_expectation_and_hand_worked_values_on_all_tiers() {
         } else {
             (0x00FFu128, 0x0001u128)
         };
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(7, n);
+                cpu.regs.write_q(9, m);
+            });
+            assert_eq!(cpu.regs.read_q(3) & 0xFFFF, want, "word {word:#x} tier {tier}");
+        }
+    }
+    // Hand-worked subtracts (16-bit results from bytes, lane 0): Zn - Zm. Bottom bytes 0x01 - 0xFF = 1 - (-1) = 2
+    // signed but 1 - 255 = -254 = 0xFF02 unsigned; top bytes (byte 1) 0x80 - 0x7F = -128 - 127 = -255 = 0xFF01
+    // signed but 128 - 127 = 1 unsigned.
+    for (word, n, m, want) in [
+        (0x4549_10E3u32, 0x0001u128, 0x00FFu128, 0x0002u128), // SSUBLB.h bottom
+        (0x4549_18E3, 0x0001, 0x00FF, 0xFF02),                // USUBLB.h bottom
+        (0x4549_14E3, 0x8000, 0x7F00, 0xFF01),                // SSUBLT.h top
+        (0x4549_1CE3, 0x8000, 0x7F00, 0x0001),                // USUBLT.h top
+    ] {
         for &tier in tiers() {
             let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
                 cpu.regs.write_q(7, n);

@@ -8,7 +8,7 @@
  * SVE2 absolute-difference-and-accumulate pair SABA and UABA and the eight predicated halving add/subtract
  * instructions (SHADD, UHADD, SHSUB, UHSUB, SRHADD, URHADD, SHSUBR, UHSUBR) and the eight predicated saturating
  * add/subtract instructions (SQADD, UQADD, SQSUB, UQSUB, SUQADD, USQADD, SQSUBR, UQSUBR) and the predicated saturating absolute value / negate pair (SQABS, SQNEG) and the unpredicated saturating doubling multiply high pair (SQDMULH, SQRDMULH) in all four element sizes.
- * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) at the three wide sizes.
+ * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) at the three wide sizes.
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
@@ -254,7 +254,7 @@ UNSAT_ALL(sqneg)
 DMULH_ALL(sqdmulh)
 DMULH_ALL(sqrdmulh)
 
-/* SVE2 unpredicated widening add: Zd (z0) = Zn (z1) op Zm (z2), wide size T from narrow size TN; the fourth input is unused. */
+/* SVE2 unpredicated widening add/subtract: Zd (z0) = Zn (z1) op Zm (z2), wide size T from narrow size TN; the fourth input is unused. */
 #define WADD(NAME, MN, T, TN)                                                                          \
     static void NAME(uint8_t *d, const uint8_t *n, const uint8_t *m, const uint8_t *k) {               \
         (void)k;                                                                                       \
@@ -271,6 +271,10 @@ WADD_ALL(saddlb)
 WADD_ALL(saddlt)
 WADD_ALL(uaddlb)
 WADD_ALL(uaddlt)
+WADD_ALL(ssublb)
+WADD_ALL(ssublt)
+WADD_ALL(usublb)
+WADD_ALL(usublt)
 
 /* EXT takes its position as an immediate, so every value gets its own asm statement. */
 #define EXT_IMMS(X) \
@@ -1188,6 +1192,18 @@ int main(void) {
     run_tern("uaddlt", "h", wa_uaddlt_h);
     run_tern("uaddlt", "s", wa_uaddlt_s);
     run_tern("uaddlt", "d", wa_uaddlt_d);
+    run_tern("ssublb", "h", wa_ssublb_h);
+    run_tern("ssublb", "s", wa_ssublb_s);
+    run_tern("ssublb", "d", wa_ssublb_d);
+    run_tern("ssublt", "h", wa_ssublt_h);
+    run_tern("ssublt", "s", wa_ssublt_s);
+    run_tern("ssublt", "d", wa_ssublt_d);
+    run_tern("usublb", "h", wa_usublb_h);
+    run_tern("usublb", "s", wa_usublb_s);
+    run_tern("usublb", "d", wa_usublb_d);
+    run_tern("usublt", "h", wa_usublt_h);
+    run_tern("usublt", "s", wa_usublt_s);
+    run_tern("usublt", "d", wa_usublt_d);
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
