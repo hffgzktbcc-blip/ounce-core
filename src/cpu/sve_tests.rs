@@ -3226,3 +3226,89 @@ fn sve2_widening_mul_accum_matches_expectation_and_hand_worked_values_on_all_tie
         }
     }
 }
+
+/// SVE2 unpredicated saturating doubling widening multiplies (`SQDMULLB`, `SQDMULLT`), the three wide sizes. Words
+/// were checked with LLVM (`zig cc -march=armv9-a+sve2`) for `Zd=z3, Zn=z7, Zm=z9`. The expectation walks the narrow
+/// lanes as byte arrays and clamps `2*a*b` to the wide signed range with i128, a different shape from the emulator.
+/// Lanes holding `MIN * MIN` (the only overflow) are in every vector, plus hand-worked 16-bit lanes.
+#[test]
+fn sve2_sqdmull_matches_expectation_and_hand_worked_values_on_all_tiers() {
+    let n1: u128 = 0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80;
+    let m1: u128 = 0x8000_7FFF_C000_4000_0003_FFFD_1234_EDCB;
+    let vectors: [(u128, u128); 5] = [
+        (n1, m1),
+        (m1, n1),
+        (u128::MAX, u128::MAX),
+        (
+            0x8080_8080_8080_8080_8080_8080_8080_8080,
+            0x8080_8080_8080_8080_8080_8080_8080_8080,
+        ),
+        (
+            0x8000_0000_8000_0000_8000_0000_8000_0000,
+            0x8000_0000_8000_0000_8000_0000_8000_0000,
+        ),
+    ];
+    for top in [false, true] {
+        for esize in 1u32..4 {
+            let word = 0x4500_6000 | (esize << 22) | (9 << 16) | (u32::from(top) << 10) | (7 << 5) | 3;
+            let nbytes = 1usize << (esize - 1);
+            let wbytes = nbytes * 2;
+            let wbits = 8 * wbytes as u32;
+            for &(n, m) in &vectors {
+                let (nb, mb) = (n.to_le_bytes(), m.to_le_bytes());
+                let mut eb = [0u8; 16];
+                for lane in 0..(16 / wbytes) {
+                    let at = (2 * lane + usize::from(top)) * nbytes;
+                    let read = |b: &[u8; 16]| -> i128 {
+                        let mut v = 0i128;
+                        for k in 0..nbytes {
+                            v |= i128::from(b[at + k]) << (8 * k);
+                        }
+                        if v >> (8 * nbytes - 1) != 0 {
+                            v - (1i128 << (8 * nbytes))
+                        } else {
+                            v
+                        }
+                    };
+                    let prod = (2 * read(&nb) * read(&mb)).clamp(-(1i128 << (wbits - 1)), (1i128 << (wbits - 1)) - 1);
+                    for k in 0..wbytes {
+                        eb[lane * wbytes + k] = ((prod >> (8 * k)) & 0xFF) as u8;
+                    }
+                }
+                let expect = u128::from_le_bytes(eb);
+                for &tier in tiers() {
+                    let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                        cpu.regs.write_q(3, 0xA5A5_A5A5_A5A5_A5A5_5A5A_5A5A_5A5A_5A5A);
+                        cpu.regs.write_q(7, n);
+                        cpu.regs.write_q(9, m);
+                    });
+                    assert_eq!(
+                        cpu.regs.read_q(3),
+                        expect,
+                        "top={top} esize {esize} n {n:#x} m {m:#x} tier {tier}"
+                    );
+                    assert_eq!(cpu.regs.read_q(7), n, "Zn untouched, tier {tier}");
+                    assert_eq!(cpu.regs.read_q(9), m, "Zm untouched, tier {tier}");
+                }
+            }
+        }
+    }
+    // Hand-worked 16-bit results, lane 0. Bottom bytes: -128 * -128 doubled is 32768, one too big for a signed 16-bit
+    // lane, so it sticks at 0x7FFF; 127 * 127 doubled is 32258 = 0x7E02; -1 * 2 doubled is -4 = 0xFFFC. Top bytes
+    // (byte 1): -128 * -128 sticks at 0x7FFF; -128 * 127 doubled is -32512 = 0x8100.
+    for (word, n, m, want) in [
+        (0x4549_60E3u32, 0x0080u128, 0x0080u128, 0x7FFFu128), // SQDMULLB.h bottom, saturates
+        (0x4549_60E3, 0x007F, 0x007F, 0x7E02),                // SQDMULLB.h bottom, no saturation
+        (0x4549_60E3, 0x00FF, 0x0002, 0xFFFC),                // SQDMULLB.h bottom, negative
+        (0x4549_64E3, 0x8000, 0x8000, 0x7FFF),                // SQDMULLT.h top, saturates
+        (0x4549_64E3, 0x8000, 0x7F00, 0x8100),                // SQDMULLT.h top, -128 * 127 doubled
+    ] {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(7, n);
+                cpu.regs.write_q(9, m);
+            });
+            assert_eq!(cpu.regs.read_q(3) & 0xFFFF, want, "word {word:#x} tier {tier}");
+        }
+    }
+}
