@@ -2,8 +2,8 @@
 // SIMD) words with random register inputs on real AArch64 hardware (Apple Silicon macOS or Linux; see
 // README.md) and prints a text trace that
 // `ounce-core fuzz-replay` replays in the interpreter. See README.md.
-// `--family mem` fuzzes loads/stores against a host data page, `--family sve` SVE words with random predicate
-// registers (README.md, "Memory and SVE predicate families").
+// `--family mem` fuzzes loads/stores against a host data page, `--family int` integer scalar words, `--family sve` SVE
+// words with random predicate registers (README.md, "Memory and SVE predicate families").
 //
 //   cc -O1 -o fuzz_host fuzz_host.c && ./fuzz_host --seed 1 --count 150000 | ounce-core fuzz-replay -
 //
@@ -402,6 +402,43 @@ static uint32_t gen_mem_word(void) {
     return (w & ~0xF000u) | opcodes[rnd() % 7] << 12;
 }
 
+// --family int: integer scalar data processing, the two groups that touch only X0-X30 and NZCV: data-processing
+// (immediate), bits 28:26 = 100, and data-processing (register), bits 27:25 = 101. Branches, system instructions and
+// loads/stores are other groups; ADR/ADRP are skipped because the host's pc is a JIT page address, not the emulator's.
+// Forms that name SP (add/sub immediate and extended register, ADDG/SUBG, logical immediate destination) would read or
+// write the host's own stack pointer, so those register fields are rewritten to X0-X30 (never x18, never 31).
+// Pointer-authentication words (PACGA, the one-source PAC/AUT/XPAC group) depend on per-process keys and IRG draws a
+// random tag, so they are skipped as `K int-nondeterministic`, not run.
+static uint32_t gen_int_word(void) {
+    uint32_t w = (uint32_t)rnd();
+    if (rnd() % 3 == 0) {
+        w = fixed(w, 0x1C000000, 0x10000000);                              // data-processing (immediate)
+        if (((w >> 24) & 3) == 0) w = (w & ~(3u << 24)) | (1 + rnd() % 3) << 24;   // bits 25:24 = 00 is ADR/ADRP
+    } else {
+        w = fixed(w, 0x0E000000, 0x0A000000);                              // data-processing (register)
+    }
+    return w;
+}
+static int int_skip(uint32_t w) {   // 1 when the word is nondeterministic on the host
+    if ((w & 0x7FE00000u) == 0x5AC00000u && ((w >> 16) & 31) == 1) return 1;                 // one-source, PAC/AUT/XPAC
+    if ((w & 0x7FE00000u) == 0x1AC00000u && ((w >> 10) & 0x37) == 0x04 && (w >> 31)) return 1;   // IRG (opcode 000100) and PACGA (001100)
+    return 0;
+}
+static uint32_t int_prepare(uint32_t w) {   // rewrite SP-naming register fields; runs only on words from gen_int_word
+    int rd_sp = 0, rn_sp = 0;
+    if (((w >> 26) & 7) == 4) {                         // data-processing (immediate)
+        uint32_t op = (w >> 23) & 7, S = (w >> 29) & 1, opc = (w >> 29) & 3;
+        if (op == 2) { rn_sp = 1; rd_sp = !S; }          // ADD/SUB immediate
+        else if (op == 3) rn_sp = rd_sp = 1;             // ADDG/SUBG
+        else if (op == 4) rd_sp = opc != 3;              // logical immediate (ANDS names XZR)
+    } else if ((w & 0x1F200000u) == 0x0B200000u) {      // ADD/SUB extended register
+        rn_sp = 1; rd_sp = !((w >> 29) & 1);
+    }
+    if (rd_sp && (w & 31) == 31) w = (w & ~31u) | pick_reg(-1, -1);
+    if (rn_sp && ((w >> 5) & 31) == 31) w = (w & ~(31u << 5)) | pick_reg(-1, -1) << 5;
+    return w;
+}
+
 // --family sve: SVE words that do not touch memory, from the groups with predicated forms. The memory groups
 // (bit 31 set) are left out; first-fault/FFR words are skipped by the caller.
 static uint32_t gen_sve_word(void) {
@@ -776,14 +813,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--seed")) sd = strtoull(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--count")) count = strtoull(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--case")) case_name = argv[++i];
-        // --family default|mem|sve: the 16 data-processing families (default), loads/stores against a host data page, or SVE
-        // words with random predicate registers (see README.md)
+        // --family default|mem|sve|int: the 16 data-processing families (default), loads/stores against a host data page, SVE
+        // words with random predicate registers, or integer scalar words (see README.md)
         else if (!strcmp(argv[i], "--family")) family = argv[++i];
         else if (!strcmp(argv[i], "--corpus") && !strcmp(argv[i + 1], "edge")) { edge = 1; i++; }
-        else { fprintf(stderr, "usage: fuzz_host [--seed N] [--count N] [--fpcr-mix] [--family default|mem|sve] [--word-mask M --word-value V] [--case NAME (see conformance/arm64-v0.2.0/README.md)] | --corpus edge [--list-words] | --vectors OP [--rmode R] [--exact] [--fz] < testfloat_gen output\n"); return 2; }
+        else { fprintf(stderr, "usage: fuzz_host [--seed N] [--count N] [--fpcr-mix] [--family default|mem|sve|int] [--word-mask M --word-value V] [--case NAME (see conformance/arm64-v0.2.0/README.md)] | --corpus edge [--list-words] | --vectors OP [--rmode R] [--exact] [--fz] < testfloat_gen output\n"); return 2; }
     }
-    if (strcmp(family, "default") && strcmp(family, "mem") && strcmp(family, "sve")) {
-        fprintf(stderr, "unknown --family %s (default, mem or sve)\n", family);
+    if (strcmp(family, "default") && strcmp(family, "mem") && strcmp(family, "sve") && strcmp(family, "int")) {
+        fprintf(stderr, "unknown --family %s (default, mem, sve or int)\n", family);
         return 2;
     }
     if (list_words) {
@@ -858,7 +895,7 @@ int main(int argc, char **argv) {
         uint32_t w;
         g_mem = g_pred = 0;
         {
-            w = !strcmp(family, "mem") ? gen_mem_word() : !strcmp(family, "sve") ? gen_sve_word() : gen_word();
+            w = !strcmp(family, "mem") ? gen_mem_word() : !strcmp(family, "sve") ? gen_sve_word() : !strcmp(family, "int") ? gen_int_word() : gen_word();
             if (wmask) w = (w & ~wmask) | wval;
             for (int i = 0; i < 31; i++) c.x[i] = rand_x();
             c.x[18] = 0; // macOS reserves x18 (the kernel clears it on a context switch); replay does not compare it
@@ -877,6 +914,10 @@ int main(int argc, char **argv) {
             0, 1u << 24, 1u << 25, 3u << 24, 1u << 22, 2u << 22, 3u << 22,
             (3u << 24) | (3u << 22), 1u << 19, (3u << 24) | (3u << 22) | (1u << 19)
         };
+        if (!strcmp(family, "int") && !wmask) {
+            if (int_skip(w)) { printf("K int-nondeterministic %08x\n", w); nk++; continue; }
+            w = int_prepare(w);
+        }
         int cls = mem_class(w);
         if (cls == MC_SKIP) { printf("K mem-unsupported %08x\n", w); nk++; continue; }
         if (cls != MC_NOTMEM) {   // a load/store the harness can set up: window filled with random bytes, base register aimed
