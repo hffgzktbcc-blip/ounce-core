@@ -420,6 +420,17 @@ pub enum SveOp {
         top: bool,
         sub: bool,
     },
+    /// SVE2 unpredicated widening multiply (`SMULLB`/`SMULLT`/`UMULLB`/`UMULLT`): each wide lane of `Zd` is the
+    /// full product of the even (`top` false) or odd (`top` true) narrow lane of `Zn` and the same lane of `Zm`,
+    /// both sign- or zero-extended (the product always fits, so there is no overflow). `esize` is the wide size, 1..=3.
+    WideningMul {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        signed: bool,
+        top: bool,
+    },
     PredShiftImm {
         zdn: u8,
         pg: u8,
@@ -947,6 +958,18 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             signed: (raw >> 11) & 1 == 0,
             top: (raw >> 10) & 1 != 0,
             sub: (raw >> 12) & 1 != 0,
+        });
+    }
+    // SVE2 SMULLB/SMULLT/UMULLB/UMULLT: 0x45 | size[23:22] | 0 | Zm | 0111 | U[11] | T[10] | Zn | Zd (size 0 is
+    // reserved; the 0110 neighbours are PMULLB/PMULLT, not built).
+    if (raw & 0xFF20_F000) == 0x4500_7000 && ((raw >> 22) & 3) != 0 {
+        return Some(SveOp::WideningMul {
+            zd: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            signed: (raw >> 11) & 1 == 0,
+            top: (raw >> 10) & 1 != 0,
         });
     }
     // SVE2 absolute difference and accumulate: 0x45 | size[23:22] | 0 | Zm | 11111 | U[10] | Zn | Zda.
@@ -2137,6 +2160,33 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 TernaryOp::Nbsl => !((n & k) | (m & !k)),
             };
             cpu.regs.write_q(zdn, res);
+        }
+        SveOp::WideningMul {
+            zd,
+            zn,
+            zm,
+            esize,
+            signed,
+            top,
+        } => {
+            let wide = 8u32 << esize;
+            let narrow = wide / 2;
+            let (nmask, wmask) = (lane_mask(narrow), lane_mask(wide));
+            let (n, m) = (cpu.regs.read_q(zn), cpu.regs.read_q(zm));
+            let mut out = 0u128;
+            for i in 0..(128 / wide) {
+                let src = (2 * i + u32::from(top)) * narrow;
+                let a = ((n >> src) as u64) & nmask;
+                let b = ((m >> src) as u64) & nmask;
+                // A product of two narrow lanes always fits the wide lane, so wrapping_mul never wraps here.
+                let prod = if signed {
+                    sign_extend_u64(a, narrow).wrapping_mul(sign_extend_u64(b, narrow)) as u64
+                } else {
+                    a.wrapping_mul(b)
+                };
+                out |= u128::from(prod & wmask) << (i * wide);
+            }
+            cpu.regs.write_q(zd, out);
         }
         SveOp::WideningAdd {
             zd,
