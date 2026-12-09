@@ -404,7 +404,10 @@ pub struct Process {
     /// The first 48 bytes of each `siginfo` that `rt_sigqueueinfo` queued, oldest first; `si_signo` names the signal.
     /// A signal with an entry here has its `signal_pending` bit set.
     pub(super) signal_queue: Vec<[u8; 48]>,
+    /// `[ss_sp, ss_flags, ss_size]` as `sigaltstack` stored them; a disabled stack is `[0, SS_DISABLE, 0]`.
     pub(super) alt_stack: [u64; 3],
+    /// The guest's `sp` at the system call being handled, which `sigaltstack` needs to tell whether the guest is on the alternate stack.
+    pub(super) cur_sp: u64,
     pub(super) sigactions: [[u8; 32]; 65],
     started: Instant,
     deterministic_ticks: Option<u64>,
@@ -545,6 +548,7 @@ impl Process {
             signal_from_kill: 0,
             signal_queue: Vec::new(),
             alt_stack: [0, 2, 0],
+            cur_sp: 0,
             started: Instant::now(),
             deterministic_ticks: None,
             real_slept_ns: 0,
