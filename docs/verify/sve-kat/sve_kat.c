@@ -6,7 +6,8 @@
  * element-size pair (see the conversions section: FPCR RMode/FZ/FZ16/AHP/DN swept, FPSR flags digested).
  * It also covers the six SVE2 bitwise ternary instructions (EOR3, BCAX, BSL, BSL1N, BSL2N, NBSL) and the
  * SVE2 absolute-difference-and-accumulate pair SABA and UABA and the eight predicated halving add/subtract
- * instructions (SHADD, UHADD, SHSUB, UHSUB, SRHADD, URHADD, SHSUBR, UHSUBR) in all four element sizes.
+ * instructions (SHADD, UHADD, SHSUB, UHSUB, SRHADD, URHADD, SHSUBR, UHSUBR) and the eight predicated saturating
+ * add/subtract instructions (SQADD, UQADD, SQSUB, UQSUB, SUQADD, USQADD, SQSUBR, UQSUBR) in all four element sizes.
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
@@ -207,6 +208,16 @@ HALVE_ALL(srhadd)
 HALVE_ALL(urhadd)
 HALVE_ALL(shsubr)
 HALVE_ALL(uhsubr)
+
+/* SVE2 predicated saturating add/subtract: same shape as the halving block (Zdn, Zm, random predicate). */
+HALVE_ALL(sqadd)
+HALVE_ALL(uqadd)
+HALVE_ALL(sqsub)
+HALVE_ALL(uqsub)
+HALVE_ALL(suqadd)
+HALVE_ALL(usqadd)
+HALVE_ALL(sqsubr)
+HALVE_ALL(uqsubr)
 
 /* EXT takes its position as an immediate, so every value gets its own asm statement. */
 #define EXT_IMMS(X) \
@@ -1064,6 +1075,38 @@ int main(void) {
     run_tern("uhsubr", "h", hv_uhsubr_h);
     run_tern("uhsubr", "s", hv_uhsubr_s);
     run_tern("uhsubr", "d", hv_uhsubr_d);
+    run_tern("sqadd", "b", hv_sqadd_b);
+    run_tern("sqadd", "h", hv_sqadd_h);
+    run_tern("sqadd", "s", hv_sqadd_s);
+    run_tern("sqadd", "d", hv_sqadd_d);
+    run_tern("uqadd", "b", hv_uqadd_b);
+    run_tern("uqadd", "h", hv_uqadd_h);
+    run_tern("uqadd", "s", hv_uqadd_s);
+    run_tern("uqadd", "d", hv_uqadd_d);
+    run_tern("sqsub", "b", hv_sqsub_b);
+    run_tern("sqsub", "h", hv_sqsub_h);
+    run_tern("sqsub", "s", hv_sqsub_s);
+    run_tern("sqsub", "d", hv_sqsub_d);
+    run_tern("uqsub", "b", hv_uqsub_b);
+    run_tern("uqsub", "h", hv_uqsub_h);
+    run_tern("uqsub", "s", hv_uqsub_s);
+    run_tern("uqsub", "d", hv_uqsub_d);
+    run_tern("suqadd", "b", hv_suqadd_b);
+    run_tern("suqadd", "h", hv_suqadd_h);
+    run_tern("suqadd", "s", hv_suqadd_s);
+    run_tern("suqadd", "d", hv_suqadd_d);
+    run_tern("usqadd", "b", hv_usqadd_b);
+    run_tern("usqadd", "h", hv_usqadd_h);
+    run_tern("usqadd", "s", hv_usqadd_s);
+    run_tern("usqadd", "d", hv_usqadd_d);
+    run_tern("sqsubr", "b", hv_sqsubr_b);
+    run_tern("sqsubr", "h", hv_sqsubr_h);
+    run_tern("sqsubr", "s", hv_sqsubr_s);
+    run_tern("sqsubr", "d", hv_sqsubr_d);
+    run_tern("uqsubr", "b", hv_uqsubr_b);
+    run_tern("uqsubr", "h", hv_uqsubr_h);
+    run_tern("uqsubr", "s", hv_uqsubr_s);
+    run_tern("uqsubr", "d", hv_uqsubr_d);
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;

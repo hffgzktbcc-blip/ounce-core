@@ -2506,3 +2506,77 @@ fn sve2_halving_add_sub_match_lane_by_lane_expectation_on_all_tiers() {
         }
     }
 }
+
+/// SVE2 predicated saturating add/subtract (`SQADD`, `UQADD`, `SQSUB`, `UQSUB`, `SUQADD`, `USQADD`, `SQSUBR`,
+/// `UQSUBR`), all four element sizes. Words come from `clang -march=armv9-a+sve2` for `Zdn=z3, Pg=p1, Zm=z7`
+/// (bits 18:16 give the operation). The expectation uses Rust's own typed saturating arithmetic per lane width,
+/// a different route from the executor's wide clamp, with lanes at the extremes and a predicate that switches
+/// lanes on and off (an inactive lane must keep `Zdn`).
+#[test]
+fn sve2_saturating_add_sub_match_typed_saturating_expectation_on_all_tiers() {
+    const NAMES: [&str; 8] = [
+        "sqadd", "uqadd", "sqsub", "uqsub", "suqadd", "usqadd", "sqsubr", "uqsubr",
+    ];
+    // Per width: reinterpret the lane's bits as signed (s) and unsigned (u) of that width and apply the op.
+    macro_rules! lane {
+        ($code:expr, $a:expr, $b:expr, $s:ty, $u:ty) => {{
+            let (ua, ub) = ($a as $u, $b as $u);
+            let (sa, sb) = (ua as $s, ub as $s);
+            (match $code {
+                0 => sa.saturating_add(sb) as $u,
+                1 => ua.saturating_add(ub),
+                2 => sa.saturating_sub(sb) as $u,
+                3 => ua.saturating_sub(ub),
+                4 => sa.saturating_add_unsigned(ub) as $u,
+                5 => ua.saturating_add_signed(sb),
+                6 => sb.saturating_sub(sa) as $u,
+                _ => ub.saturating_sub(ua),
+            }) as u64
+        }};
+    }
+    let dn_val: u128 = 0x8000_0000_0000_0000_7FFF_FFFF_FFFF_FFFF_u128 ^ 0x0102_0304_0506_0708_090A_0B0C_0D0E_0F10;
+    let m_val: u128 = 0x7FFF_FFFF_FFFF_FFFF_8000_0000_0000_0000_u128 ^ 0xF0E0_D0C0_B0A0_9080_7060_5040_3020_1001;
+    // A second pair that puts the extremes in the lanes: 0x00, 0x7F, 0x80, 0xFF, 0x01 in various positions.
+    let dn2: u128 = 0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80;
+    let m2: u128 = 0x017F_8001_FF00_7F80_8001_FF7F_00FF_0180;
+    for (code, name) in NAMES.iter().enumerate() {
+        for esize in 0u32..4 {
+            let word = 0x4418_8000 | (esize << 22) | ((code as u32) << 16) | (1 << 10) | (7 << 5) | 3;
+            let bits = 8u32 << esize;
+            let mut pred = 0u16;
+            for lane in 0..(128 / bits) {
+                if lane % 2 == 0 {
+                    pred |= 1 << (lane * (bits / 8));
+                }
+            }
+            for (dn, m_v) in [(dn_val, m_val), (dn2, m2)] {
+                let mut expect = 0u128;
+                for lane in 0..(128 / bits) {
+                    let sh = lane * bits;
+                    let mask = (1u128 << bits) - 1;
+                    let (a, b) = (((dn >> sh) & mask) as u64, ((m_v >> sh) & mask) as u64);
+                    let r = if lane % 2 == 0 {
+                        match esize {
+                            0 => lane!(code, a, b, i8, u8),
+                            1 => lane!(code, a, b, i16, u16),
+                            2 => lane!(code, a, b, i32, u32),
+                            _ => lane!(code, a, b, i64, u64),
+                        }
+                    } else {
+                        a
+                    };
+                    expect |= u128::from(r) << sh;
+                }
+                for &tier in tiers() {
+                    let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                        cpu.regs.write_q(3, dn);
+                        cpu.regs.write_q(7, m_v);
+                        cpu.regs.p[1] = pred;
+                    });
+                    assert_eq!(cpu.regs.read_q(3), expect, "{name} esize {esize} tier {tier}");
+                    assert_eq!(cpu.regs.read_q(7), m_v, "{name} leaves Zm alone, tier {tier}");
+                }
+            }
+        }
+    }
+}
