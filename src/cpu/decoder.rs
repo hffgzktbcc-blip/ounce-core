@@ -1404,8 +1404,10 @@ fn decode_extra(raw: u32) -> Option<Instruction> {
         return Some(Instruction::DataProc1 { rd, rn, op, is_64 });
     }
 
-    // 23. Multiply High: 1 00 11011 U 10 Rm 0 11111 Rn Rd
-    if (raw & 0xFF60_FC00) == 0x9B40_7C00 {
+    // 23. Multiply High: 1 00 11011 U 10 Rm 0 (Ra) Rn Rd
+    // Bits 14:10 are 11111 in the Arm manual, but both the Apple M3 and the Neoverse-N2 run the word
+    // whatever they hold (20,000 SMULH + 20,000 UMULH random words each: 0 refused), so they are ignored.
+    if (raw & 0xFF60_8000) == 0x9B40_0000 {
         let is_signed = (raw & (1 << 23)) == 0;
         return Some(Instruction::MultiplyHigh { rd, rn, rm, is_signed });
     }
@@ -3099,6 +3101,45 @@ mod tests {
 
     fn is_undefined(raw: u32) -> bool {
         matches!(decode(raw), Instruction::Undefined { .. })
+    }
+
+    /// SMULH/UMULH with bits 14:10 (`Ra`) other than 31: the Apple M3 and Neoverse-N2 run them
+    /// (20,000 random words each, 0 refused), so they decode as MultiplyHigh. Bit 15 set is not a
+    /// multiply-high word and must stay out of this class.
+    #[test]
+    fn multiply_high_ignores_the_unused_ra_field() {
+        for ra in 0..32u32 {
+            let smulh = 0x9B40_0000 | (ra << 10) | (4 << 16) | (3 << 5) | 2;
+            let umulh = 0x9BC0_0000 | (ra << 10) | (4 << 16) | (3 << 5) | 2;
+            assert!(
+                matches!(
+                    decode(smulh),
+                    Instruction::MultiplyHigh {
+                        rd: 2,
+                        rn: 3,
+                        rm: 4,
+                        is_signed: true
+                    }
+                ),
+                "smulh Ra={ra}"
+            );
+            assert!(
+                matches!(
+                    decode(umulh),
+                    Instruction::MultiplyHigh {
+                        rd: 2,
+                        rn: 3,
+                        rm: 4,
+                        is_signed: false
+                    }
+                ),
+                "umulh Ra={ra}"
+            );
+        }
+        assert!(
+            !matches!(decode(0x9B44_FC62), Instruction::MultiplyHigh { .. }),
+            "bit 15 set is not SMULH"
+        );
     }
 
     /// Test 7 mutated binaries: the Apple M3 raises SIGILL on each of these words.
