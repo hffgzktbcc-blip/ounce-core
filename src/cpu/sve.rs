@@ -61,6 +61,17 @@ pub enum BitwiseOp {
     Bic,
 }
 
+/// SVE2 bitwise ternary operation kind (`Zdn = f(Zdn, Zm, Zk)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TernaryOp {
+    Eor3,
+    Bcax,
+    Bsl,
+    Bsl1n,
+    Bsl2n,
+    Nbsl,
+}
+
 /// Predicated immediate shift kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShiftKind {
@@ -342,6 +353,12 @@ pub enum SveOp {
         zm: u8,
         esize: u8,
         op: BitwiseOp,
+    },
+    BitwiseTernary {
+        zdn: u8,
+        zm: u8,
+        zk: u8,
+        op: TernaryOp,
     },
     PredShiftImm {
         zdn: u8,
@@ -837,6 +854,27 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             zm: ((raw >> 16) & 31) as u8,
             op,
         });
+    }
+    // SVE2 bitwise ternary: 0x04 | opc[23:22] | 1 | Zm | 00111 | o2[10] | Zk | Zdn. opc:o2 = 00:0 EOR3,
+    // 00:1 BSL, 01:0 BCAX, 01:1 BSL1N, 10:1 BSL2N, 11:1 NBSL; 10:0 and 11:0 are unallocated.
+    if (raw & 0xFF20_F800) == 0x0420_3800 {
+        let op = match (((raw >> 22) & 3), ((raw >> 10) & 1)) {
+            (0, 0) => Some(TernaryOp::Eor3),
+            (0, 1) => Some(TernaryOp::Bsl),
+            (1, 0) => Some(TernaryOp::Bcax),
+            (1, 1) => Some(TernaryOp::Bsl1n),
+            (2, 1) => Some(TernaryOp::Bsl2n),
+            (3, 1) => Some(TernaryOp::Nbsl),
+            _ => None,
+        };
+        if let Some(op) = op {
+            return Some(SveOp::BitwiseTernary {
+                zdn: (raw & 31) as u8,
+                zm: ((raw >> 16) & 31) as u8,
+                zk: ((raw >> 5) & 31) as u8,
+                op,
+            });
+        }
     }
     if (raw & 0xFF3C_E000) == 0x0418_0000 {
         let op = match (raw >> 16) & 3 {
@@ -1955,6 +1993,18 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 BitwiseOp::Bic => n & !m,
             };
             cpu.regs.write_q(zd, res);
+        }
+        SveOp::BitwiseTernary { zdn, zm, zk, op } => {
+            let (n, m, k) = (cpu.regs.read_q(zdn), cpu.regs.read_q(zm), cpu.regs.read_q(zk));
+            let res = match op {
+                TernaryOp::Eor3 => n ^ m ^ k,
+                TernaryOp::Bcax => n ^ (m & !k),
+                TernaryOp::Bsl => (n & k) | (m & !k),
+                TernaryOp::Bsl1n => (!n & k) | (m & !k),
+                TernaryOp::Bsl2n => (n & k) | (!m & !k),
+                TernaryOp::Nbsl => !((n & k) | (m & !k)),
+            };
+            cpu.regs.write_q(zdn, res);
         }
         SveOp::BitwisePred { zdn, pg, zm, esize, op } => {
             let bits = 8u32 << esize;

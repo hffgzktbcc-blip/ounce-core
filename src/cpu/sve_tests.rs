@@ -2318,3 +2318,71 @@ fn sve_ld1_st1_widening_neighbours_stay_unimplemented() {
         );
     }
 }
+
+/// SVE2 bitwise ternary instructions (`EOR3`, `BCAX`, `BSL`, `BSL1N`, `BSL2N`, `NBSL`).
+/// Words come from `clang -march=armv9-a+sve2` for `Zdn=z3, Zm=z5, Zk=z7`. Expected values are computed
+/// bit by bit from the Arm description ("for each bit, if Zk is 1 take ..., else take ...").
+#[test]
+fn sve2_bitwise_ternary_matches_bit_by_bit_expectation_on_all_tiers() {
+    const WORDS: [(u32, &str); 6] = [
+        (0x0425_38E3, "eor3"),
+        (0x0465_38E3, "bcax"),
+        (0x0425_3CE3, "bsl"),
+        (0x0465_3CE3, "bsl1n"),
+        (0x04A5_3CE3, "bsl2n"),
+        (0x04E5_3CE3, "nbsl"),
+    ];
+    let n_val: u128 = 0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210;
+    let m_val: u128 = 0xF0F0_0F0F_FF00_00FF_A5A5_5A5A_C3C3_3C3C;
+    let k_val: u128 = 0xFFFF_0000_FF00_FF00_AAAA_5555_6666_9999;
+    for (word, name) in WORDS {
+        let mut expect = 0u128;
+        for bit in 0..128 {
+            let (n, m, k) = ((n_val >> bit) & 1, (m_val >> bit) & 1, (k_val >> bit) & 1);
+            let r = match name {
+                "eor3" => n ^ m ^ k,
+                "bcax" => n ^ (m & (1 - k)),
+                "bsl" => {
+                    if k == 1 {
+                        n
+                    } else {
+                        m
+                    }
+                }
+                "bsl1n" => {
+                    if k == 1 {
+                        1 - n
+                    } else {
+                        m
+                    }
+                }
+                "bsl2n" => {
+                    if k == 1 {
+                        n
+                    } else {
+                        1 - m
+                    }
+                }
+                _ => 1 - if k == 1 { n } else { m },
+            };
+            expect |= r << bit;
+        }
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(3, n_val);
+                cpu.regs.write_q(5, m_val);
+                cpu.regs.write_q(7, k_val);
+            });
+            assert_eq!(cpu.regs.read_q(3), expect, "{name} tier {tier}");
+            assert_eq!(cpu.regs.read_q(5), m_val, "{name} leaves Zm alone, tier {tier}");
+            assert_eq!(cpu.regs.read_q(7), k_val, "{name} leaves Zk alone, tier {tier}");
+        }
+    }
+    // opc:o2 = 10:0 and 11:0 are unallocated; they must not decode as SVE2 ternary ops.
+    for raw in [0x04A5_38E3u32, 0x04E5_38E3] {
+        assert!(
+            !matches!(decoder::decode(raw), Instruction::Sve(SveOp::BitwiseTernary { .. })),
+            "{raw:#010x}"
+        );
+    }
+}

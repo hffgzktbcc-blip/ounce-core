@@ -4,6 +4,7 @@
  * one-register TBL with crafted indices (in range, count-1, count, count+1, all ones, high bits set) and
  * vector and predicate REV, and the predicated conversions SCVTF, UCVTF, FCVTZS, FCVTZU and FCVT in every
  * element-size pair (see the conversions section: FPCR RMode/FZ/FZ16/AHP/DN swept, FPSR flags digested).
+ * It also covers the six SVE2 bitwise ternary instructions (EOR3, BCAX, BSL, BSL1N, BSL2N, NBSL).
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
@@ -139,6 +140,26 @@ PREV(prev_h, "h")
 PREV(prev_s, "s")
 PREV(prev_d, "d")
 
+/* SVE2 bitwise ternary: Zdn = f(Zdn, Zm, Zk). Needs FEAT_SVE2 (the Neoverse N2 has it). */
+#define SVE2_DIR ".arch_extension sve2\n\t"
+typedef void (*tern_fn)(uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *);
+#define TERN(NAME, MN)                                                                                 \
+    static void NAME(uint8_t *d, const uint8_t *n, const uint8_t *m, const uint8_t *k) {               \
+        __asm__ volatile(SVE2_DIR "ldr q0, [%1]\n\t"                                                   \
+                                  "ldr q1, [%2]\n\t"                                                   \
+                                  "ldr q2, [%3]\n\t" MN " z0.d, z0.d, z1.d, z2.d\n\t"                  \
+                                  "str q0, [%0]"                                                       \
+                         :                                                                             \
+                         : "r"(d), "r"(n), "r"(m), "r"(k)                                              \
+                         : "v0", "v1", "v2", "memory");                                                \
+    }
+TERN(tern_eor3, "eor3")
+TERN(tern_bcax, "bcax")
+TERN(tern_bsl, "bsl")
+TERN(tern_bsl1n, "bsl1n")
+TERN(tern_bsl2n, "bsl2n")
+TERN(tern_nbsl, "nbsl")
+
 /* EXT takes its position as an immediate, so every value gets its own asm statement. */
 #define EXT_IMMS(X) \
     X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) \
@@ -262,6 +283,36 @@ static void run_vbin(const char *name, const char *sz, bin_fn fn) {
         }
     }
     summary(name, sz, ITERS, &dg);
+}
+
+static void run_tern(const char *name, tern_fn fn) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < ITERS; i++) {
+        uint8_t n[16] __attribute__((aligned(16))), m[16] __attribute__((aligned(16))),
+            k[16] __attribute__((aligned(16))), d[16] __attribute__((aligned(16)));
+        if (i < 8) { /* all 8 combinations of all-zero / all-one for Zdn, Zm, Zk */
+            memset(n, (i & 1) ? 0xFF : 0x00, sizeof n);
+            memset(m, (i & 2) ? 0xFF : 0x00, sizeof m);
+            memset(k, (i & 4) ? 0xFF : 0x00, sizeof k);
+        } else {
+            gen_vec(n);
+            gen_vec(m);
+            gen_vec(k);
+        }
+        memset(d, 0xA5, sizeof d);
+        fn(d, n, m, k);
+        fnv_bytes(&dg, d, 16);
+        if (i < DETAIL + 8) {
+            printf("  %s.d i=%u", name, i);
+            print_hex("n", n, 16);
+            print_hex("m", m, 16);
+            print_hex("k", k, 16);
+            print_hex("d", d, 16);
+            printf("\n");
+        }
+    }
+    summary(name, "d", ITERS, &dg);
 }
 
 static void run_pbin(const char *name, const char *sz, bin_fn fn) {
@@ -919,6 +970,12 @@ int main(void) {
     run_mem("st1d.d.r", 1, st1d_d_r);
     run_mem("st1d.d.m", 1, st1d_d_m);
     run_mem("st1d.d.p", 1, st1d_d_p);
+    run_tern("eor3", tern_eor3);
+    run_tern("bcax", tern_bcax);
+    run_tern("bsl", tern_bsl);
+    run_tern("bsl1n", tern_bsl1n);
+    run_tern("bsl2n", tern_bsl2n);
+    run_tern("nbsl", tern_nbsl);
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
