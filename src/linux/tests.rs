@@ -8447,3 +8447,20 @@ fn kill_and_tkill_keep_separate_pending_queues() {
         assert_eq!(proc.pending_set(), 0, "{name}");
     }
 }
+
+/// `select_kat.expected` is what this same ELF printed on real Linux 7.0 on arm64: `pselect6` readiness of pipes,
+/// files, sockets, eventfd and timerfd, timeouts, bad arguments, and a second thread that wakes the waiter.
+#[test]
+fn pselect6_matches_linux_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/select_kat.elf");
+    let expected = include_str!("../../tests/linux-elf/select_kat.expected");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["select_kat"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(
+            normalize_newlines(&out),
+            normalize_newlines(expected),
+            "{tier:?} results differ from real Linux"
+        );
+    }
+}

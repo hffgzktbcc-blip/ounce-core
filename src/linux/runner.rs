@@ -3,7 +3,9 @@
 use super::elf::{self, ElfError};
 use super::layout::Layout;
 use super::signals::SyncFault;
-use super::syscalls::{EAGAIN, MSG_DONTWAIT, Outcome, Output, Process, RWF_NOWAIT, SYS_PREADV2, SYS_READ, SYS_READV};
+use super::syscalls::{
+    EAGAIN, MSG_DONTWAIT, Outcome, Output, Process, RWF_NOWAIT, SYS_PREADV2, SYS_PSELECT6, SYS_READ, SYS_READV,
+};
 use super::threads::{SYS_TGKILL, SYS_TKILL, Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
 use crate::cpu::{Cpu, CpuEngine, CpuError, CpuTier, StepResult};
@@ -297,6 +299,7 @@ pub(super) fn handle_svc(
         }
     }
     proc.cur_sp = cpu.regs.sp;
+    proc.wait_expired = threads.take_expired();
     let outcome = match guarded(|| proc.dispatch(nr, args, mmu, out)) {
         Ok(o) => o,
         Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
@@ -307,18 +310,20 @@ pub(super) fn handle_svc(
         || (nr == 207 && args[3] & MSG_DONTWAIT == 0)
         || (nr == SYS_PREADV2 && args[5] as u32 & RWF_NOWAIT == 0);
     let blocked = waits && outcome == Outcome::Return(-EAGAIN) && proc.is_blocking_stream(args[0]);
+    // `pselect6` answers EAGAIN only to ask the thread to wait
+    let selecting = nr == SYS_PSELECT6 && outcome == Outcome::Return(-EAGAIN);
     if let Some(log) = trace {
-        if blocked {
+        if blocked || selecting {
             log(&format!("syscall {nr} {args:#x?} -> blocked"));
         } else {
             log(&format!("syscall {nr} {args:#x?} -> {outcome:?}"));
         }
     }
-    if blocked {
+    if blocked || selecting {
         // x0 still holds the descriptor: back up onto the `svc` so the read runs again when the thread resumes
         cpu.regs.pc = pc;
         *syscalls -= 1;
-        return match threads.block_on_io(cpu) {
+        return match threads.block_on_io(cpu, selecting && proc.wait_timed) {
             Step::Deadlock(why) => SvcAction::Stop(SvcStop::Budget { pc, why }),
             _ => SvcAction::Continue,
         };
