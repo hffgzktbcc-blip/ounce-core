@@ -13,7 +13,8 @@
  * It also covers the predicated SVE2 pairwise instructions (ADDP, SMAXP, UMAXP, SMINP, UMINP).
  * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) and absolute-difference accumulates (SABALB, SABALT, UABALB, UABALT) and multiply-accumulates and multiply-subtracts (SMLALB, SMLALT, UMLALB, UMLALT, SMLSLB, SMLSLT, UMLSLB, UMLSLT) and saturating doubling multiplies (SQDMULLB, SQDMULLT) and saturating doubling multiply-accumulates and multiply-subtracts (SQDMLALB, SQDMLALT, SQDMLSLB, SQDMLSLT) at the three wide sizes.
  * It also covers the SVE2 saturating extract narrow instructions (SQXTNB, SQXTNT, UQXTNB, UQXTNT, SQXTUNB, SQXTUNT; sizes
- * named by the wide source lane).
+ * named by the wide source lane) and the SVE2 shift right narrow instructions (SHRNB to UQRSHRNT, SQSHRUNB to
+ * SQRSHRUNT; amount 1, a middle one and the largest).
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * It also covers the predicated integer compares (CMPEQ/NE/GE/GT/HS/HI with a vector, those and LT/LE/LO/LS
  * with an immediate) and WHILELT/LE/LO/LS (W and X operands), digesting the result predicate and NZCV.
@@ -387,6 +388,20 @@ XTN_ALL(uqxtnt)
 XTN_ALL(sqxtunb)
 XTN_ALL(sqxtunt)
 
+/* SVE2 shift right narrow by immediate: as above, at amount 1, a middle amount and the largest (the narrow width). */
+#define XSH_FN(OP, H, I, T, TN) XTN(xs_##OP##_##H##_##I, #OP, T, TN ", #" #I)
+#define XSH_AMOUNTS(X, OP)                                                                             \
+    X(OP, h, 1, "b", "h") X(OP, h, 3, "b", "h") X(OP, h, 8, "b", "h") X(OP, s, 1, "h", "s")            \
+    X(OP, s, 8, "h", "s") X(OP, s, 16, "h", "s") X(OP, d, 1, "s", "d") X(OP, d, 16, "s", "d")          \
+    X(OP, d, 32, "s", "d")
+#define XSH_ALL(X)                                                                                     \
+    XSH_AMOUNTS(X, shrnb) XSH_AMOUNTS(X, shrnt) XSH_AMOUNTS(X, rshrnb) XSH_AMOUNTS(X, rshrnt)         \
+    XSH_AMOUNTS(X, sqshrnb) XSH_AMOUNTS(X, sqshrnt) XSH_AMOUNTS(X, sqrshrnb) XSH_AMOUNTS(X, sqrshrnt) \
+    XSH_AMOUNTS(X, uqshrnb) XSH_AMOUNTS(X, uqshrnt) XSH_AMOUNTS(X, uqrshrnb) XSH_AMOUNTS(X, uqrshrnt) \
+    XSH_AMOUNTS(X, sqshrunb) XSH_AMOUNTS(X, sqshrunt) XSH_AMOUNTS(X, sqrshrunb)                       \
+    XSH_AMOUNTS(X, sqrshrunt)
+XSH_ALL(XSH_FN)
+
 /* EXT takes its position as an immediate, so every value gets its own asm statement. */
 #define EXT_IMMS(X) \
     X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) \
@@ -622,6 +637,38 @@ static void run_narrow(const char *name, const char *sz, tern_fn fn, unsigned by
         }
     }
     summary(name, sz, ITERS, &dg);
+}
+
+/* As run_narrow for a shift by `shift`: lanes mostly land near a saturation limit or a rounding halfway point after
+ * the shift. Fewer iterations, because there are 144 of these groups and the harness has an instruction budget. */
+static void run_shrn(const char *name, const char *sz, tern_fn fn, unsigned bytes, unsigned shift) {
+    digest_t dg;
+    fnv_init(&dg);
+    unsigned half = bytes * 4, iters = ITERS / 10;
+    for (unsigned i = 0; i < iters; i++) {
+        uint8_t n[16] __attribute__((aligned(16))), k[16] __attribute__((aligned(16))),
+            d[16] __attribute__((aligned(16))), old[16] __attribute__((aligned(16)));
+        for (unsigned at = 0; at < 16; at += bytes) {
+            const uint64_t edges[] = {0, 1ULL << (half - 1), 0 - (1ULL << (half - 1)), 1ULL << half, 0 - 1ULL};
+            unsigned pick = (unsigned)(rng() % 7);
+            uint64_t v = pick < 5 ? (edges[pick] << shift) + (((rng() % 5) - 2) << (shift - 1)) + (rng() % 3) - 1
+                                  : rng();
+            for (unsigned b = 0; b < bytes; b++) n[at + b] = (uint8_t)(v >> (8 * b));
+        }
+        gen_vec(old);
+        memcpy(d, old, sizeof d);
+        memset(k, 0, sizeof k);
+        fn(d, old, n, k);
+        fnv_bytes(&dg, d, 16);
+        if (i < 1) {
+            printf("  %s.%s i=%u", name, sz, i);
+            print_hex("old", old, 16);
+            print_hex("n", n, 16);
+            print_hex("d", d, 16);
+            printf("\n");
+        }
+    }
+    summary(name, sz, iters, &dg);
 }
 
 static void run_pbin(const char *name, const char *sz, bin_fn fn) {
@@ -1730,6 +1777,8 @@ int main(void) {
     run_narrow("sqxtunt", "h", xt_sqxtunt_h, 2);
     run_narrow("sqxtunt", "s", xt_sqxtunt_s, 4);
     run_narrow("sqxtunt", "d", xt_sqxtunt_d, 8);
+#define XSH_RUN(OP, H, I, T, TN) run_shrn(#OP "_imm" #I, #H, xs_##OP##_##H##_##I, #H[0] == 'h' ? 2 : #H[0] == 's' ? 4 : 8, I);
+    XSH_ALL(XSH_RUN)
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;

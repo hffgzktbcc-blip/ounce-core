@@ -534,6 +534,18 @@ pub enum SveOp {
         kind: u8,
         top: bool,
     },
+    /// SVE2 shift right narrow by immediate (`SHRNB` to `UQRSHRNT`, `SQSHRUNB`/`T`): each wide lane of `Zn` is shifted
+    /// right by `shift` (1 to the narrow width) and written to half the width, placed like [`SveOp::SatExtractNarrow`].
+    /// `opc` is the encoding field: bit 0 rounds; the other two bits are 0 signed to unsigned saturation, 1 truncate,
+    /// 2 signed saturation, 3 unsigned saturation. SVE does not set `FPSR.QC`. `esize` is the wide size, 1..=3.
+    ShiftRightNarrow {
+        zd: u8,
+        zn: u8,
+        esize: u8,
+        shift: u8,
+        opc: u8,
+        top: bool,
+    },
     PredShiftImm {
         zdn: u8,
         pg: u8,
@@ -1178,6 +1190,23 @@ pub fn decode(raw: u32) -> Option<SveOp> {
                 zn: ((raw >> 5) & 31) as u8,
                 esize: tsz.trailing_zeros() as u8 + 1,
                 kind,
+                top: (raw >> 10) & 1 != 0,
+            });
+        }
+    }
+    // SVE2 shift right narrow: 0x45 | 0 | tszh[22] | 1 | tszl[20:19] | imm3[18:16] | 00 | opc[13:11] | T[10] | Zn | Zd.
+    // tsz = tszh:tszl names the narrow size by its top set bit; shift = 2 * narrow bits - tsz:imm3. tsz 0 is not one.
+    if (raw & 0xFFA0_C000) == 0x4520_0000 {
+        let tsz = (((raw >> 22) & 1) << 2) | ((raw >> 19) & 3);
+        if tsz != 0 {
+            let log = tsz.ilog2();
+            let tsz_imm = (tsz << 3) | ((raw >> 16) & 7);
+            return Some(SveOp::ShiftRightNarrow {
+                zd: (raw & 31) as u8,
+                zn: ((raw >> 5) & 31) as u8,
+                esize: log as u8 + 1,
+                shift: ((16u32 << log) - tsz_imm) as u8,
+                opc: ((raw >> 11) & 7) as u8,
                 top: (raw >> 10) & 1 != 0,
             });
         }
@@ -2462,6 +2491,46 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                     i128::from(sign_extend_u64(raw, wide))
                 };
                 let result = value.clamp(lo, hi) as u128 & u128::from(nmask);
+                out |= result << (i * wide + if top { narrow } else { 0 });
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::ShiftRightNarrow {
+            zd,
+            zn,
+            esize,
+            shift,
+            opc,
+            top,
+        } => {
+            let wide = 8u32 << esize;
+            let narrow = wide / 2;
+            let (wmask, nmask) = (lane_mask(wide), lane_mask(narrow));
+            let n = cpu.regs.read_q(zn);
+            let round = if opc & 1 != 0 { 1i128 << (shift - 1) } else { 0 };
+            let mut out = 0u128;
+            if top {
+                let old = cpu.regs.read_q(zd);
+                for i in 0..(128 / wide) {
+                    out |= old & (u128::from(nmask) << (i * wide));
+                }
+            }
+            for i in 0..(128 / wide) {
+                let raw = ((n >> (i * wide)) as u64) & wmask;
+                // Signed source for SQSHRUN (0) and SQSHRN (2); truncation keeps only low bits, so either works.
+                let value = if opc >> 1 == 3 {
+                    i128::from(raw)
+                } else {
+                    i128::from(sign_extend_u64(raw, wide))
+                };
+                let shifted = (value + round) >> shift;
+                let result = match opc >> 1 {
+                    0 => shifted.clamp(0, i128::from(nmask)),
+                    2 => shifted.clamp(-(1i128 << (narrow - 1)), (1i128 << (narrow - 1)) - 1),
+                    3 => shifted.min(i128::from(nmask)),
+                    _ => shifted,
+                };
+                let result = result as u128 & u128::from(nmask);
                 out |= result << (i * wide + if top { narrow } else { 0 });
             }
             cpu.regs.write_q(zd, out);
