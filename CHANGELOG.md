@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: the Linux call `flock` (shared and exclusive file locks, `LOCK_NB`, shared by `dup`, released on close; a second thread waits for a held lock). It was `ENOSYS` before. A test program printed the same 48 lines on Linux 7.0 on arm64 (Docker on an Apple M3) and on the interpreter, Tier-3 and Tier-4 (`flock_matches_linux_on_every_tier`).
 - Added: the Linux calls `preadv2` and `pwritev2` (read or write several buffers with `RWF_*` flags, or at the file offset with `-1`). They were `ENOSYS` before. Answers were checked against Linux 7.0 on arm64 (Docker on an Apple M3).
 - Added: the SVE2 add and subtract wide instructions `SADDWB`, `SADDWT`, `UADDWB`, `UADDWT`, `SSUBWB`, `SSUBWT`, `USUBWB` and `USUBWT` (the three wide element sizes, 128-bit vector length; a full-width lane plus or minus a sign- or zero-extended half-width lane) run on the interpreter, Tier-3 and Tier-4 (via Tier-3). Test: `sve2_add_sub_wide_matches_expectation_on_all_tiers`; chip comparison: `docs/verify/sve-kat`.
 - Added: the SVE2 predicated pairwise instructions `ADDP`, `SMAXP`, `UMAXP`, `SMINP` and `UMINP` (all four element sizes, 128-bit vector length) run on the interpreter, Tier-3 and Tier-4 (via Tier-3). Tests: `sve2_pairwise_*` and the `sve-kat` harness.
