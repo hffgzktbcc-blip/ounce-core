@@ -37,7 +37,7 @@ The 439 non-SVE words over both seeds:
 | 142 | a load pair with both targets the same register, such as `ldp x2, x2, [x1]` |
 | 92 | a load or store pair that writes the address back over one of its own data registers |
 | 24 | a single load that does the same, such as `ldr x1, [x1], #8` (one of them `ldraa`) |
-| 82 | SM3 hashing instructions, which the M3 does not have |
+| 82 | SM3 hashing instructions, which the M3 does not have. Kept on purpose: they match a Neoverse-N2 chip that has them ([`sm3-sm4-kat`](../sm3-sm4-kat/sm3_sm4_kat.c)) |
 | 99 | system register reads and writes. Only the decoder was compared; ounce-core may still raise `SIGILL` when it runs them, and that was not checked |
 
 **One real difference, proven end to end:** three words of the load/store kinds above were put into a small program. The M3 kills it with exit 132 (`SIGILL`). ounce-core's interpreter and Tier-3 run past the word and exit 0 ([`overlap-results.txt`](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/probes/decode-llvm/overlap-results.txt)). Compilers do not emit these forms, so no ordinary program should hit it. **Not fixed yet.** Arm leaves these forms up to each chip, so another chip may run them.
