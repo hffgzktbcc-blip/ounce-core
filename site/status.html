@@ -5,18 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="index,follow">
 <meta name="description" content="Official Ounce-Core status and evidence: ARM64 execution lab, differential tests against real hardware, CI results, limits.">
-<meta name="theme-color" content="#13261f">
+<meta name="theme-color" content="#fafaf8">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Ounce-Core — Official project status and evidence">
 <meta property="og:description" content="Current evidence, differential tests, releases and limitations, linked directly to GitHub.">
 <title>Ounce-Core Status & Evidence — Official Research Runtime Updates</title>
-<style>
-:root{color-scheme:dark;--bg:#0e1d18;--fg:#f1f6ef;--muted:#c5d4cc;--accent:#9ad5ac;--edge:#355247}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.7 system-ui,-apple-system,Segoe UI,sans-serif}a:focus-visible,button:focus-visible,[tabindex]:focus-visible{outline:3px solid #f9e9a3;outline-offset:3px}main,footer,nav{max-width:900px;margin:auto;padding:20px 24px}header{border-bottom:1px solid var(--edge)}nav{display:flex;gap:8px 16px;flex-wrap:wrap;align-items:center}nav a{display:inline-flex;align-items:center;min-height:44px;padding:8px 6px}a{color:var(--accent)}h1{font-size:clamp(2rem,5vw,3rem);line-height:1.15}h2{margin-top:2em}.kicker{color:var(--accent);font-weight:bold;letter-spacing:.08em;text-transform:uppercase}.panel{border:1px solid var(--edge);border-radius:12px;padding:16px 20px;margin:20px 0;background:#172c23}p,li{color:var(--muted)}strong{color:var(--fg)}footer{border-top:1px solid var(--edge);font-size:.9rem}@media(max-width:768px){a,button{display:inline-flex;align-items:center;min-height:44px;min-width:44px;padding:8px 6px}li{margin:6px 0}}
-</style>
+<link rel="stylesheet" href="style.css">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"Ounce-Core","codeRepository":"https://github.com/hffgzktbcc-blip/ounce-core","programmingLanguage":"Rust","license":"https://github.com/hffgzktbcc-blip/ounce-core/blob/main/LICENSE","description":"Open-source Rust ARM64 execution lab: runs programs on three CPU engines and checks results against real ARM64 hardware."}</script>
 </head>
 <body>
-<header><nav aria-label="Primary navigation"><a href="index.html">Ounce-Core home</a><a href="index.html#get-started">Get started</a><a href="https://github.com/hffgzktbcc-blip/ounce-core">Source repository</a><a href="https://github.com/hffgzktbcc-blip/ounce-core/releases">Releases</a></nav></header>
+<header><nav aria-label="Primary navigation"><a class="brand" href="index.html">Ounce-Core</a><a href="results.html">Science</a><a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/REPRODUCE.md">Reproduce</a><a href="playground/playground/">Playground</a><a href="https://github.com/hffgzktbcc-blip/ounce-core">GitHub</a></nav></header>
 <main>
 <p class="kicker">Official project status · evidence-first</p>
 <h1>Ounce-Core: current status and evidence</h1>
@@ -57,5 +55,9 @@
 <p><strong>For researchers and journalists:</strong> cite the relevant commit SHA, release, workflow run ID, registered oracle and execution engine. Distinguish an internally reproduced test from an independent outside rerun. Please link directly to this page and the primary artifact when reporting new results.</p>
 <p><strong>Editorial review:</strong> 5 December 2026 (updated for v1.0.0 preparation on <code>main</code>, 58-harness matrix, 8 Rust crates, Ubuntu 24.04 glibc CLI coverage, FlagM/FlagM2 &amp; SVE subsets, crates.io, and download verification; consult CI for run-specific claims).</p>
 </main>
-<footer>Official Ounce-Core research status · Independent project, unaffiliated with Nintendo or NVIDIA · <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/LICENSE">MIT license</a></footer>
+<footer>
+<p><a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/LIMITS.md">Limits</a> · <a href="results.html">Science</a> · <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/REPRODUCE.md">Reproduce</a></p>
+<p>More: <a href="status.html">status</a>, <a href="press.html">press</a>, <a href="research.html">preprint</a>, <a href="contribute.html">contribute</a></p>
+<p><a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/LICENSE">MIT license</a></p>
+</footer>
 </body></html>
