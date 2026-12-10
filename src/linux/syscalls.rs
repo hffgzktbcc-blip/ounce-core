@@ -86,6 +86,8 @@ pub const SYS_PREAD64: u64 = 67;
 pub const SYS_PWRITE64: u64 = 68;
 pub const SYS_PREADV: u64 = 69;
 pub const SYS_PWRITEV: u64 = 70;
+pub const SYS_PREADV2: u64 = 286;
+pub const SYS_PWRITEV2: u64 = 287;
 pub const SYS_COPY_FILE_RANGE: u64 = 285;
 pub const SYS_MEMFD_CREATE: u64 = 279;
 pub const SYS_PPOLL: u64 = 73;
@@ -458,6 +460,15 @@ const MAX_MMAP_CALL: u64 = 512 << 20;
 const MAX_MMAP_TOTAL: u64 = 1 << 30;
 const MAX_IO_CALL: u64 = 64 << 20;
 const MAX_IOV: u64 = 1024;
+// `preadv2`/`pwritev2` flags
+const RWF_HIPRI: u32 = 0x1;
+const RWF_DSYNC: u32 = 0x2;
+const RWF_SYNC: u32 = 0x4;
+pub const RWF_NOWAIT: u32 = 0x8;
+const RWF_APPEND: u32 = 0x10;
+const RWF_NOAPPEND: u32 = 0x20;
+const RWF_NOSIGNAL: u32 = 0x100;
+const RWF_KNOWN: u32 = RWF_HIPRI | RWF_DSYNC | RWF_SYNC | RWF_NOWAIT | RWF_APPEND | RWF_NOAPPEND | RWF_NOSIGNAL;
 const MAX_GETRANDOM: u64 = 256;
 const RNG_SEED: u64 = 0x6f75_6e63_655f_726e;
 pub const PID: u64 = 1;
@@ -1733,6 +1744,17 @@ impl Process {
             SYS_TIMERFD_GETTIME => self.sys_timerfd_gettime(a[0], a[1], mmu),
             SYS_PREADV => self.sys_preadv(a[0], a[1], a[2], a[3], mmu),
             SYS_PWRITEV => self.sys_pwritev(a[0], a[1], a[2], a[3], mmu, out),
+            SYS_PREADV2 => {
+                // offset -1 is a `readv`, which may have to wait for a timer; RWF_NOWAIT never does
+                if a[3] == u64::MAX
+                    && a[5] as u32 & RWF_NOWAIT == 0
+                    && let Some(stop) = self.timerfd_wait(a[0], iov_total(a[1], a[2], mmu))
+                {
+                    return stop;
+                }
+                self.sys_preadv2(false, a, mmu, out)
+            }
+            SYS_PWRITEV2 => self.sys_preadv2(true, a, mmu, out),
             SYS_LSEEK => self.sys_lseek(a[0], a[1] as i64, a[2]),
             SYS_READ => {
                 if let Some(stop) = self.timerfd_wait(a[0], a[2]) {
@@ -4467,6 +4489,72 @@ impl Process {
         written
     }
 
+    /// `preadv2` and `pwritev2` (`write`): `preadv`/`pwritev` with `RWF_*` flags, or `readv`/`writev` at the file
+    /// offset when the offset is -1. The high half of the offset (`a[4]`) is unused on 64-bit Linux.
+    fn sys_preadv2(&mut self, write: bool, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> i64 {
+        let [fd, iov, cnt, offset, _, flags] = a;
+        let flags = flags as u32;
+        let at_cursor = offset == u64::MAX;
+        if !at_cursor && offset > i64::MAX as u64 {
+            return -EINVAL;
+        }
+        // Linux's order: the descriptor's errors, then the flags, and no flag check with nothing to move
+        let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+            return -EBADF;
+        };
+        let (kind, old_flags) = (file.kind, file.flags);
+        let inode = match kind {
+            FileKind::Inode(ino) => self.inodes.get(&ino).map(|i| &i.kind),
+            _ => None,
+        };
+        let stream = matches!(
+            inode,
+            Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
+        );
+        if !at_cursor && (stream || matches!(kind, FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_))) {
+            return -ESPIPE;
+        }
+        let refused = if write { O_RDONLY } else { O_WRONLY };
+        if old_flags & O_ACCMODE == refused {
+            return -EBADF;
+        }
+        let mut set = old_flags;
+        if cnt <= MAX_IOV && iov_total(iov, cnt, mmu) > 0 {
+            // an eventfd has no `write_iter`, so Linux takes only RWF_HIPRI there
+            let hipri_only = write && matches!(inode, Some(InodeKind::EventFd { .. }));
+            // as on tmpfs: a regular file cannot promise not to wait
+            let no_nowait = matches!(
+                inode,
+                Some(InodeKind::Regular(_) | InodeKind::HostFile(_) | InodeKind::ProcAuxv | InodeKind::ProcStat)
+            );
+            if flags & !RWF_KNOWN != 0
+                || (hipri_only && flags & !RWF_HIPRI != 0)
+                || (no_nowait && flags & RWF_NOWAIT != 0)
+            {
+                return -EOPNOTSUPP;
+            }
+            if flags & RWF_APPEND != 0 && flags & RWF_NOAPPEND != 0 {
+                return -EINVAL;
+            }
+            if flags & RWF_APPEND != 0 {
+                set |= O_APPEND;
+            } else if flags & RWF_NOAPPEND != 0 {
+                set &= !O_APPEND;
+            }
+        }
+        // RWF_APPEND and RWF_NOAPPEND are O_APPEND for this one call
+        desc_mut(&self.files, &mut self.descs, fd32).unwrap().flags = set;
+        let r = match (write, at_cursor) {
+            (true, true) => self.sys_writev([fd, iov, cnt, 0, 0, 0], mmu, out),
+            (true, false) => self.sys_pwritev(fd, iov, cnt, offset, mmu, out),
+            (false, true) => self.sys_readv(fd, iov, cnt, mmu),
+            (false, false) => self.sys_preadv(fd, iov, cnt, offset, mmu),
+        };
+        desc_mut(&self.files, &mut self.descs, fd32).unwrap().flags = old_flags;
+        r
+    }
+
     fn is_eventfd(&self, fd: u64) -> bool {
         let Some(file) = u32::try_from(fd).ok().and_then(|fd| desc(&self.files, &self.descs, fd)) else {
             return false;
@@ -5612,6 +5700,8 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         68 => "pwrite64",
         69 => "preadv",
         70 => "pwritev",
+        286 => "preadv2",
+        287 => "pwritev2",
         71 => "sendfile",
         72 => "pselect6",
         73 => "ppoll",

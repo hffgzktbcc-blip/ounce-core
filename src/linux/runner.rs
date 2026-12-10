@@ -3,7 +3,7 @@
 use super::elf::{self, ElfError};
 use super::layout::Layout;
 use super::signals::SyncFault;
-use super::syscalls::{EAGAIN, MSG_DONTWAIT, Outcome, Output, Process, SYS_READ, SYS_READV};
+use super::syscalls::{EAGAIN, MSG_DONTWAIT, Outcome, Output, Process, RWF_NOWAIT, SYS_PREADV2, SYS_READ, SYS_READV};
 use super::threads::{SYS_TGKILL, SYS_TKILL, Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
 use crate::cpu::{Cpu, CpuEngine, CpuError, CpuTier, StepResult};
@@ -302,8 +302,10 @@ pub(super) fn handle_svc(
         Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
     };
     // `dispatch` answers EAGAIN for any empty pipe or socket; without O_NONBLOCK the thread waits instead
-    // (207 is `recvfrom`, which MSG_DONTWAIT keeps from waiting)
-    let waits = matches!(nr, SYS_READ | SYS_READV) || (nr == 207 && args[3] & MSG_DONTWAIT == 0);
+    // (207 is `recvfrom`, which MSG_DONTWAIT keeps from waiting; RWF_NOWAIT does the same for `preadv2`)
+    let waits = matches!(nr, SYS_READ | SYS_READV)
+        || (nr == 207 && args[3] & MSG_DONTWAIT == 0)
+        || (nr == SYS_PREADV2 && args[5] as u32 & RWF_NOWAIT == 0);
     let blocked = waits && outcome == Outcome::Return(-EAGAIN) && proc.is_blocking_stream(args[0]);
     if let Some(log) = trace {
         if blocked {

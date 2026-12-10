@@ -6934,6 +6934,86 @@ fn preadv_and_pwritev_use_the_given_offset_and_leave_the_file_offset() {
     assert_eq!(sys!(62, 3, 0, 2), 18);
 }
 
+/// `preadv2`/`pwritev2`; every expected value was recorded on Linux 7.0 AArch64 (arm64 Docker on an Apple M3).
+#[test]
+fn preadv2_and_pwritev2_follow_the_offset_and_rwf_flags() {
+    let (mut proc, mut mem) = parity_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    mem.write_bytes(0x2000, b"abcd").unwrap();
+    for (i, v) in [0x2000u64, 2, 0x2002, 2, 0x3000, 3, 0x3003, 3].into_iter().enumerate() {
+        mem.write_u64(0x1200 + i as u64 * 8, v).unwrap();
+    }
+    let (w, r) = (0x1200i64, 0x1220i64);
+    mem.write_bytes(0x1000, b"/tmp/v2\0").unwrap();
+    mem.write_bytes(0x1100, b"0123456789").unwrap();
+    assert_eq!(sys!(56, -100, 0x1000, 0o102, 0o600), 3);
+    // each case starts from "0123456789" with the file offset at 2
+    macro_rules! case {
+        ($nr:expr, $fd:expr, $off:expr, $flags:expr, $ret:expr, $file:expr, $pos:expr) => {{
+            sys!(46, 3, 0);
+            sys!(68, 3, 0x1100, 10, 0);
+            sys!(62, 3, 2, 0);
+            let iov = if $nr == 286 { r } else { w };
+            let what = format!("{} offset {} flags {:#x}", $nr, $off as i64, $flags as u64);
+            assert_eq!(sys!($nr, $fd, iov, 2, $off, 0, $flags), $ret, "{what}");
+            let n = sys!(67, 3, 0x4000, 64, 0) as usize;
+            let mut file = vec![0u8; n];
+            mem.read_bytes(0x4000, &mut file).unwrap();
+            assert_eq!(String::from_utf8_lossy(&file), $file, "{what}");
+            assert_eq!(sys!(62, 3, 0, 1), $pos, "{what}");
+        }};
+    }
+    let same = "0123456789";
+    // a given offset leaves the file offset alone; -1 uses and moves it
+    case!(286, 3, 4, 0, 6, same, 2);
+    case!(286, 3, -1, 0, 6, same, 8);
+    case!(287, 3, 4, 0, 4, "0123abcd89", 2);
+    case!(287, 3, -1, 0, 4, "01abcd6789", 6);
+    // HIPRI, DSYNC, SYNC, NOSIGNAL and bits above 32 change nothing here
+    for f in [1i64, 2, 4, 0x100, 1 << 32] {
+        case!(287, 3, 4, f, 4, "0123abcd89", 2);
+    }
+    // RWF_APPEND
+    case!(287, 3, 4, 0x10, 4, "0123456789abcd", 2);
+    case!(287, 3, -1, 0x10, 4, "0123456789abcd", 14);
+    // refused: NOWAIT on a file, unknown bits, APPEND with NOAPPEND, offset below -1
+    for f in [8i64, 0x40, 0x80, 0x200] {
+        case!(286, 3, 4, f, -95, same, 2);
+        case!(287, 3, -1, f, -95, same, 2);
+    }
+    case!(286, 3, 4, 0x30, -22, same, 2);
+    case!(287, 3, 4, 0x30, -22, same, 2);
+    case!(286, 3, -2, 0, -22, same, 2);
+    case!(287, 3, -2, 0x200, -22, same, 2);
+    case!(286, 99, 0, 0x200, -9, same, 2);
+    // no bytes to move: the flags are not looked at
+    assert_eq!(sys!(286, 3, r, 0, 4, 0, 0x200), 0);
+    assert_eq!(sys!(287, 3, w, 0, -1, 0, 0x200), 0);
+    // O_APPEND wins over the offset unless RWF_NOAPPEND
+    assert_eq!(sys!(56, -100, 0x1000, 0o2002, 0), 4);
+    case!(287, 4, 0, 0, 4, "0123456789abcd", 2);
+    case!(287, 4, 0, 0x20, 4, "abcd456789", 2);
+    assert_ne!(sys!(25, 4, 3, 0) & 0o2000, 0, "O_APPEND is still set afterwards");
+    // a pipe has no offset; NOWAIT stops an empty one from blocking
+    assert_eq!(sys!(59, 0x1300, 0), 0);
+    assert_eq!(sys!(286, 5, r, 2, 0, 0, 0), -29);
+    assert_eq!(sys!(287, 6, w, 2, 0, 0, 0), -29);
+    assert_eq!(sys!(286, 5, r, 2, -1, 0, 8), -11);
+    assert_eq!(sys!(287, 6, w, 2, -1, 0, 8), 4);
+    assert_eq!(sys!(286, 5, r, 2, -1, 0, 8), 4);
+    // an eventfd takes no flag but HIPRI on a write
+    assert_eq!(sys!(19, 0, 0o4000), 7);
+    mem.write_u64(0x2100, 1).unwrap();
+    mem.write_u64(0x1240, 0x2100).unwrap();
+    mem.write_u64(0x1248, 8).unwrap();
+    assert_eq!(sys!(287, 7, 0x1240, 1, -1, 0, 1), 8);
+    assert_eq!(sys!(287, 7, 0x1240, 1, -1, 0, 2), -95);
+    assert_eq!(sys!(287, 7, 0x1240, 1, -1, 0, 0x30), -95);
+    assert_eq!(sys!(286, 7, 0x1240, 1, -1, 0, 0x30), -22);
+}
+
 /// Without this, a `-z execstack` program (GCC nested-function trampolines) would fault on its own stack.
 #[test]
 fn only_pt_gnu_stack_with_pf_x_asks_for_an_executable_stack() {
