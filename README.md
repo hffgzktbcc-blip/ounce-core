@@ -60,8 +60,8 @@ The [instruction fuzzer](docs/verify/insn-fuzzer/README.md) generates random ins
 
 | Family | Chips | Result |
 |---|---|---|
-| Integer scalar ([#1014](https://github.com/hffgzktbcc-blip/ounce-core/pull/1014)) | Apple M3 and Neoverse-N2, 68,929 words each | 0 mismatches. Found one gap: `SMULH`/`UMULH` with `Ra` not 31 did not run here; fixed in [#1018](https://github.com/hffgzktbcc-blip/ounce-core/pull/1018). |
-| Atomics ([#1015](https://github.com/hffgzktbcc-blip/ounce-core/pull/1015)) | Apple M3 and Neoverse-N2 | A real bug: an atomic crossing a 16-byte block should fault, and the emulator did not (580 words differed). Fixed; 0 differences afterwards on the M3. |
+| Integer scalar ([#1014](https://github.com/hffgzktbcc-blip/ounce-core/pull/1014)) | Apple M3 and GitHub's Arm server, 68,929 words each | 0 mismatches. Found one gap: `SMULH`/`UMULH` with `Ra` not 31 did not run here; fixed in [#1018](https://github.com/hffgzktbcc-blip/ounce-core/pull/1018). |
+| Atomics ([#1015](https://github.com/hffgzktbcc-blip/ounce-core/pull/1015)) | Apple M3 and GitHub's Arm server | A real bug: an atomic crossing a 16-byte block should fault, and the emulator did not (580 words differed). Fixed; 0 differences afterwards on the M3. |
 | Conditional branches | Apple M3 and Neoverse-N2, 81,288 words each | 0 differences. Not covered: `BL` and register branches. |
 
 Not covered yet: exclusive loads and stores, system instructions. These are random words on two chips, not a proof. Also compared with hardware: Berkeley TestFloat, SVE permutes and conversions ([LIMITS](docs/LIMITS.md)).
