@@ -1,0 +1,21 @@
+offset     0123456789abcdef  (. = runs, f = store failed, X = SIGBUS)
+ldxr_h     ...............X
+ldxr_w     .............XXX
+ldxr_x     .........XXXXXXX
+ldaxr_h    ...............X
+ldaxr_w    .............XXX
+ldaxr_x    .........XXXXXXX
+ldxp_w     .........XXXXXXX
+ldxp_x     .XXXXXXXXXXXXXXX
+ldaxp_w    .........XXXXXXX
+ldaxp_x    .XXXXXXXXXXXXXXX
+stxr_h     ...............X
+stxr_w     .............XXX
+stxr_x     .........XXXXXXX
+stlxr_h    ...............X
+stlxr_w    .............XXX
+stlxr_x    .........XXXXXXX
+stxp_w     .........XXXXXXX
+stxp_x     .XXXXXXXXXXXXXXX
+stlxp_w    .........XXXXXXX
+stlxp_x    .XXXXXXXXXXXXXXX
