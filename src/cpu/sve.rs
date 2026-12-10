@@ -560,6 +560,16 @@ pub enum SveOp {
         round: bool,
         top: bool,
     },
+    /// SVE2 shift left long (`SSHLLB`/`T`, `USHLLB`/`T`): the even (`B`) or odd (`T`) narrow lanes of `Zn` are
+    /// widened and shifted left by `shift` (0 to the narrow width - 1). `esize` is the wide size, 1..=3.
+    ShiftLeftLong {
+        zd: u8,
+        zn: u8,
+        esize: u8,
+        shift: u8,
+        signed: bool,
+        top: bool,
+    },
     PredShiftImm {
         zdn: u8,
         pg: u8,
@@ -1236,6 +1246,23 @@ pub fn decode(raw: u32) -> Option<SveOp> {
                 esize: log as u8 + 1,
                 shift: ((16u32 << log) - tsz_imm) as u8,
                 opc: ((raw >> 11) & 7) as u8,
+                top: (raw >> 10) & 1 != 0,
+            });
+        }
+    }
+    // SVE2 shift left long: 0x45 | 0 | tszh[22] | 0 | tszl[20:19] | imm3[18:16] | 1010 | U[11] | T[10] | Zn | Zd.
+    // tsz = tszh:tszl names the narrow size by its top set bit; shift = tsz:imm3 - narrow bits. tsz 0 is not one.
+    if (raw & 0xFFA0_F000) == 0x4500_A000 {
+        let tsz = (((raw >> 22) & 1) << 2) | ((raw >> 19) & 3);
+        if tsz != 0 {
+            let log = tsz.ilog2();
+            let tsz_imm = (tsz << 3) | ((raw >> 16) & 7);
+            return Some(SveOp::ShiftLeftLong {
+                zd: (raw & 31) as u8,
+                zn: ((raw >> 5) & 31) as u8,
+                esize: log as u8 + 1,
+                shift: (tsz_imm - (8u32 << log)) as u8,
+                signed: (raw >> 11) & 1 == 0,
                 top: (raw >> 10) & 1 != 0,
             });
         }
@@ -2574,6 +2601,29 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 };
                 let result = result as u128 & u128::from(nmask);
                 out |= result << (i * wide + if top { narrow } else { 0 });
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::ShiftLeftLong {
+            zd,
+            zn,
+            esize,
+            shift,
+            signed,
+            top,
+        } => {
+            let wide = 8u32 << esize;
+            let narrow = wide / 2;
+            let n = cpu.regs.read_q(zn);
+            let mut out = 0u128;
+            for i in 0..(128 / wide) {
+                let raw = ((n >> (i * wide + if top { narrow } else { 0 })) as u64) & lane_mask(narrow);
+                let value = if signed {
+                    sign_extend_u64(raw, narrow) as u64
+                } else {
+                    raw
+                };
+                out |= u128::from((value << shift) & lane_mask(wide)) << (i * wide);
             }
             cpu.regs.write_q(zd, out);
         }
