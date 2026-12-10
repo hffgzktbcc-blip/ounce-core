@@ -1,5 +1,7 @@
 # Repeating the CPU throughput measurements
 
+The raw files for this page (programs, saved outputs, data) are in [ounce-artifacts `probes/perf-hot-paths/`](https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/probes/perf-hot-paths), with checksums.
+
 These drivers use unchanged registered programs and verify their existing
 oracles on **every** run. They never regenerate expected frames or stdout.
 They require already-built local inputs, do not download retail content, and
