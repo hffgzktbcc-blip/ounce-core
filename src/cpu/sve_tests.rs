@@ -3551,3 +3551,117 @@ fn sve2_register_shift_unallocated_codes_are_not_decoded() {
         }
     }
 }
+
+/// SVE2 predicated saturating and rounding shifts by a fixed amount (`SQSHL`, `UQSHL`, `SQSHLU`, `SRSHR`,
+/// `URSHR`), all four element sizes and every legal shift. Words are `0x04 | tszh | 00 | opc[19:16] | 100 |
+/// Pg=p1 | tszl | imm3 | Zdn=z3` (opcodes checked against `clang`). The expectation uses plain multiply and
+/// divide, a different route from the executor's shifts.
+#[test]
+fn sve2_saturating_rounding_immediate_shifts_match_arithmetic_expectation_on_all_tiers() {
+    // (opc, left shift, signed input, unsigned result)
+    let forms = [
+        (0x6u32, true, true, false), // SQSHL
+        (0x7, true, false, true),    // UQSHL
+        (0xF, true, true, true),     // SQSHLU
+        (0xC, false, true, false),   // SRSHR
+        (0xD, false, false, true),   // URSHR
+    ];
+    let values: [u128; 4] = [
+        0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80,
+        0x8000_0000_0000_0000_7FFF_FFFF_FFFF_FFFF,
+        0x0000_0000_0000_0001_FFFF_FFFF_FFFF_FFFF,
+        0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210,
+    ];
+    for (opc, left, signed_in, unsigned_out) in forms {
+        for esize in 0u32..4 {
+            let bits = 8u32 << esize;
+            let mask = u128::from(u64::MAX >> (64 - bits));
+            let lanes = 128 / bits;
+            let mut pred = 0u16;
+            for lane in 0..lanes {
+                if lane % 3 != 2 {
+                    pred |= 1 << (lane * (bits / 8));
+                }
+            }
+            let (lo, hi) = if unsigned_out {
+                (0, (1i128 << bits) - 1)
+            } else {
+                (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+            };
+            let shifts = if left { 0..bits } else { 1..bits + 1 };
+            for shift in shifts {
+                let imm = if left { bits + shift } else { 2 * bits - shift };
+                let word = 0x0400_8000
+                    | ((imm >> 5) << 22)
+                    | (opc << 16)
+                    | (1 << 10)
+                    | (((imm >> 3) & 3) << 8)
+                    | ((imm & 7) << 5)
+                    | 3;
+                for &value in &values {
+                    let mut expect = 0u128;
+                    for lane in 0..lanes {
+                        let at = lane * bits;
+                        let raw = ((value >> at) & mask) as u64;
+                        let r = if lane % 3 != 2 {
+                            let v = if signed_in {
+                                i128::from((raw << (64 - bits)) as i64 >> (64 - bits))
+                            } else {
+                                i128::from(raw)
+                            };
+                            let r = if left {
+                                (v * (1i128 << shift)).clamp(lo, hi)
+                            } else {
+                                // Rounding right shift: add half the divisor, then floor-divide.
+                                (v + (1i128 << (shift - 1))).div_euclid(1i128 << shift)
+                            };
+                            (r as u128) & mask
+                        } else {
+                            u128::from(raw)
+                        };
+                        expect |= r << at;
+                    }
+                    for &tier in tiers() {
+                        let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                            cpu.regs.write_q(3, value);
+                            cpu.regs.p[1] = pred;
+                        });
+                        assert_eq!(
+                            cpu.regs.read_q(3),
+                            expect,
+                            "opc {opc:#x} esize {esize} shift {shift} value {value:#x} tier {tier}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A few answers worked out by hand, so the test does not rest on its own arithmetic alone.
+#[test]
+fn sve2_immediate_shift_hand_worked_values() {
+    // (word, input byte, output byte), all `z3.b, p1/m` with every lane active.
+    let cases = [
+        (0x0406_8523u32, 0x40u8, 0x7Fu8), // sqshl #1: 64*2 sticks at 127
+        (0x0406_8523, 0xC0, 0x80),        // sqshl #1: -64*2 = -128
+        (0x0407_8523, 0x80, 0xFF),        // uqshl #1: 128*2 sticks at 255
+        (0x040F_8523, 0xFF, 0x00),        // sqshlu #1: -1 sticks at 0
+        (0x040F_8523, 0x40, 0x80),        // sqshlu #1: 64*2 = 128
+        (0x040C_85E3, 0xFF, 0x00),        // srshr #1: -1/2 rounds to 0
+        (0x040D_85E3, 0xFF, 0x80),        // urshr #1: 255/2 rounds to 128
+    ];
+    for (word, input, output) in cases {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(3, u128::from_le_bytes([input; 16]));
+                cpu.regs.p[1] = 0xFFFF;
+            });
+            assert_eq!(
+                cpu.regs.read_q(3),
+                u128::from_le_bytes([output; 16]),
+                "word {word:#x} input {input:#x} tier {tier}"
+            );
+        }
+    }
+}

@@ -8,7 +8,8 @@
  * SVE2 absolute-difference-and-accumulate pair SABA and UABA and the eight predicated halving add/subtract
  * instructions (SHADD, UHADD, SHSUB, UHSUB, SRHADD, URHADD, SHSUBR, UHSUBR) and the eight predicated saturating
  * add/subtract instructions (SQADD, UQADD, SQSUB, UQSUB, SUQADD, USQADD, SQSUBR, UQSUBR) and the predicated saturating absolute value / negate pair (SQABS, SQNEG) and the unpredicated saturating doubling multiply high pair (SQDMULH, SQRDMULH) in all four element sizes.
- * It also covers the predicated SVE2 saturating/rounding register shifts (SRSHL to UQRSHLR).
+ * It also covers the predicated SVE2 saturating/rounding register shifts (SRSHL to UQRSHLR) and the shifts by
+ * a fixed amount (SQSHL, UQSHL, SQSHLU, SRSHR, URSHR) at the smallest, a small, a middle and the largest amount.
  * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) and absolute-difference accumulates (SABALB, SABALT, UABALB, UABALT) and multiply-accumulates and multiply-subtracts (SMLALB, SMLALT, UMLALB, UMLALT, SMLSLB, SMLSLT, UMLSLB, UMLSLT) and saturating doubling multiplies (SQDMULLB, SQDMULLT) and saturating doubling multiply-accumulates and multiply-subtracts (SQDMLALB, SQDMLALT, SQDMLSLB, SQDMLSLT) at the three wide sizes.
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * Every instruction is an inline-asm block; the compiler never generates SVE.
@@ -234,6 +235,27 @@ HALVE_ALL(sqshlr)
 HALVE_ALL(uqshlr)
 HALVE_ALL(sqrshlr)
 HALVE_ALL(uqrshlr)
+
+/* SVE2 predicated saturating/rounding shift by a fixed amount: Zdn from the first input array, the predicate from
+ * the third. The amount is part of the instruction word, so each (op, size, amount) is its own function. */
+#define IMM_LEFT(X, OP)                                                                                \
+    X(OP, b, 0) X(OP, b, 1) X(OP, b, 3) X(OP, b, 7) X(OP, h, 0) X(OP, h, 1) X(OP, h, 8) X(OP, h, 15)    \
+    X(OP, s, 0) X(OP, s, 1) X(OP, s, 16) X(OP, s, 31) X(OP, d, 0) X(OP, d, 1) X(OP, d, 32) X(OP, d, 63)
+#define IMM_RIGHT(X, OP)                                                                               \
+    X(OP, b, 1) X(OP, b, 3) X(OP, b, 8) X(OP, h, 1) X(OP, h, 8) X(OP, h, 16)                            \
+    X(OP, s, 1) X(OP, s, 16) X(OP, s, 32) X(OP, d, 1) X(OP, d, 32) X(OP, d, 64)
+#define IMM_ALL(X) IMM_LEFT(X, sqshl) IMM_LEFT(X, uqshl) IMM_LEFT(X, sqshlu) IMM_RIGHT(X, srshr) IMM_RIGHT(X, urshr)
+#define IMM_DEF(OP, T, I)                                                                              \
+    static void imm_##OP##_##T##_##I(uint8_t *d, const uint8_t *n, const uint8_t *m, const uint8_t *k) { \
+        (void)m;                                                                                       \
+        __asm__ volatile(SVE2_DIR "ldr q0, [%1]\n\t"                                                   \
+                                  "ldr p0, [%2]\n\t" #OP " z0." #T ", p0/m, z0." #T ", #" #I "\n\t"     \
+                                  "str q0, [%0]"                                                       \
+                         :                                                                             \
+                         : "r"(d), "r"(n), "r"(k)                                                      \
+                         : "v0", "p0", "memory");                                                      \
+    }
+IMM_ALL(IMM_DEF)
 
 /* SVE2 predicated saturating absolute value / negate: Zd (z0, merged) from n, Zn (z1) from m, random predicate. */
 #define UNSAT(NAME, MN, T)                                                                             \
@@ -1433,6 +1455,8 @@ int main(void) {
     run_shift("uqrshlr", "h", hv_uqrshlr_h, 2, 1);
     run_shift("uqrshlr", "s", hv_uqrshlr_s, 4, 1);
     run_shift("uqrshlr", "d", hv_uqrshlr_d, 8, 1);
+#define IMM_RUN(OP, T, I) run_tern(#OP "_imm" #I, #T, imm_##OP##_##T##_##I);
+    IMM_ALL(IMM_RUN)
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
