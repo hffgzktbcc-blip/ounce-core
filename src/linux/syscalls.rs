@@ -60,6 +60,11 @@ pub const SYS_MADVISE: u64 = 233;
 pub const SYS_STATFS: u64 = 43;
 pub const SYS_FSTATFS: u64 = 44;
 pub const SYS_FTRUNCATE: u64 = 46;
+pub const SYS_TRUNCATE: u64 = 45;
+pub const SYS_FALLOCATE: u64 = 47;
+pub const SYS_SYNC: u64 = 81;
+pub const SYS_SYNCFS: u64 = 267;
+pub const SYS_CLOSE_RANGE: u64 = 436;
 pub const SYS_OPENAT: u64 = 56;
 pub const SYS_EVENTFD2: u64 = 19;
 pub const SYS_TIMERFD_CREATE: u64 = 85;
@@ -1730,6 +1735,18 @@ impl Process {
             SYS_RENAMEAT => self.sys_renameat2(a[0] as i64, a[1], a[2] as i64, a[3], 0, mmu),
             SYS_RENAMEAT2 => self.sys_renameat2(a[0] as i64, a[1], a[2] as i64, a[3], a[4] as u32, mmu),
             SYS_FTRUNCATE => self.sys_ftruncate(a[0], a[1]),
+            SYS_TRUNCATE => self.sys_truncate(a, mmu),
+            SYS_FALLOCATE => self.sys_fallocate(a[0], a[1], a[2] as i64, a[3] as i64),
+            SYS_CLOSE_RANGE => self.sys_close_range(a[0] as u32, a[1] as u32, a[2] as u32),
+            // sync/syncfs: like fsync below, nothing to flush in an in-memory file system.
+            SYS_SYNC => 0,
+            SYS_SYNCFS => {
+                if self.is_fd_open(a[0]) {
+                    0
+                } else {
+                    -EBADF
+                }
+            }
             SYS_OPENAT => self.sys_openat(a, mmu),
             SYS_PIPE2 => self.sys_pipe2(a[0], a[1], mmu),
             SYS_EVENTFD2 => self.sys_eventfd2(a[0] as u32, a[1] as u32),
@@ -3808,6 +3825,94 @@ impl Process {
         0
     }
 
+    /// `truncate` is an open for writing, `ftruncate` and a close, so path errors match `openat`'s.
+    fn sys_truncate(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
+        const AT_FDCWD: i64 = -100;
+        if (a[1] as i64) < 0 {
+            return -EINVAL;
+        }
+        let fd = self.sys_openat([AT_FDCWD as u64, a[0], u64::from(O_WRONLY), 0, 0, 0], mmu);
+        if fd < 0 {
+            return fd;
+        }
+        let ret = self.sys_ftruncate(fd as u64, a[1]);
+        self.close_fd(fd as u32);
+        ret
+    }
+
+    fn sys_fallocate(&mut self, fd: u64, mode: u64, offset: i64, len: i64) -> i64 {
+        const KEEP_SIZE: u64 = 1;
+        const PUNCH_HOLE: u64 = 2;
+        let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
+        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+            return -EBADF;
+        };
+        let (flags, kind) = (file.flags, file.kind);
+        if offset < 0 || len <= 0 {
+            return -EINVAL;
+        }
+        // Modes 0, KEEP_SIZE and PUNCH_HOLE|KEEP_SIZE; collapse, zero and insert range are refused.
+        if !matches!(mode, 0 | KEEP_SIZE) && mode != PUNCH_HOLE | KEEP_SIZE {
+            return -EOPNOTSUPP;
+        }
+        if flags & O_ACCMODE == O_RDONLY {
+            return -EBADF;
+        }
+        let FileKind::Inode(ino) = kind else { return -ENODEV };
+        let total_scratch = self.total_scratch_bytes();
+        let Some(inode) = self.inodes.get_mut(&ino) else {
+            return -EBADF;
+        };
+        let data = match &mut inode.kind {
+            InodeKind::Regular(data) => data,
+            InodeKind::Pipe(_) => return -ESPIPE,
+            _ => return -ENODEV,
+        };
+        let Some(end) = offset.checked_add(len) else {
+            return -EFBIG;
+        };
+        if mode & PUNCH_HOLE != 0 {
+            let stop = (end as u64).min(data.len() as u64) as usize;
+            let start = (offset as u64).min(stop as u64) as usize;
+            data[start..stop].fill(0);
+        } else if mode == 0 {
+            if end as u64 > MAX_FILE_BYTES as u64 {
+                return -EFBIG;
+            }
+            let growth = (end as usize).saturating_sub(data.len());
+            if growth > 0 {
+                if total_scratch + growth > MAX_TOTAL_SCRATCH_BYTES {
+                    return -ENOSPC;
+                }
+                data.resize(end as usize, 0);
+            }
+        }
+        0
+    }
+
+    /// `CLOSE_RANGE_UNSHARE` has no effect: guest threads keep sharing one descriptor table.
+    fn sys_close_range(&mut self, first: u32, last: u32, flags: u32) -> i64 {
+        const UNSHARE: u32 = 2;
+        const CLOEXEC: u32 = 4;
+        if flags & !(UNSHARE | CLOEXEC) != 0 || first > last {
+            return -EINVAL;
+        }
+        let fds: Vec<u32> = self
+            .files
+            .keys()
+            .copied()
+            .filter(|fd| (first..=last).contains(fd))
+            .collect();
+        for fd in fds {
+            if flags & CLOEXEC == 0 {
+                self.close_fd(fd);
+            } else if let Some(slot) = self.files.get_mut(&fd) {
+                slot.cloexec = true;
+            }
+        }
+        0
+    }
+
     fn sys_fcntl(&mut self, fd: u64, cmd: u64, arg: u64, mmu: &mut Memory) -> i64 {
         const F_GETLK: u64 = 5;
         const F_OFD_GETLK: u64 = 36;
@@ -5704,6 +5809,7 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         78 => "readlinkat",
         79 => "newfstatat",
         80 => "fstat",
+        81 => "sync",
         82 => "fsync",
         83 => "fdatasync",
         85 => "timerfd_create",
@@ -5785,6 +5891,7 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         242 => "accept4",
         260 => "wait4",
         261 => "prlimit64",
+        267 => "syncfs",
         276 => "renameat2",
         277 => "seccomp",
         278 => "getrandom",
