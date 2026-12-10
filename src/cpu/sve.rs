@@ -7,7 +7,7 @@
 //! - `INDEX`, `SEL`, `COMPACT`, `MOVPRFX` (unpredicated and `/M`/`/Z`), `DUP` element/GPR/imm, `CPY` (`Pg/{M,Z}`, imm)
 //! - `LDR`/`STR Zt`, `LDR`/`STR Pt`, `LD1{B,H,W,D}`/`ST1{B,H,W,D}` (`Pg/Z` and `Pg`), widening `LD1`/`LD1S` and narrowing `ST1`
 //! - Unpredicated and predicated (`Pg/M`) `ADD`/`SUB`/`MUL`/`MLA`/`MLS`/`MAD`/`MSB`, `ABS`/`NEG`/`SMAX`/`UMAX`/`SMIN`/`UMIN`, `AND`/`ORR`/`EOR`/`BIC`, `LSL`/`LSR`/`ASR` `#imm`
-//! - `CMP{EQ,NE,GT,GE,HI,HS}` (vector-vector and vector-imm), `FCM{EQ,NE,GT,GE}`
+//! - `CMP{EQ,NE,GT,GE,HI,HS}` (vector-vector and vector-imm), `CMP{LT,LE,LO,LS}` (vector-imm), `FCM{EQ,NE,GT,GE}`
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - `UADDV` / `SADDV`, `SMAXV` / `UMAXV` / `SMINV` / `UMINV`, `FADDV` / `FMAXNMV` / `FMINNMV` / `FMAXV` / `FMINV`
 //! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, and `REV` (vector and predicate)
@@ -111,6 +111,10 @@ pub enum IntCmpOp {
     Gt,
     Hs,
     Hi,
+    Lt,
+    Le,
+    Lo,
+    Ls,
 }
 
 /// Floating-point comparison condition for `FCM*`.
@@ -1449,11 +1453,28 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             op,
         });
     }
-    if (raw & 0xFF20_2000) == 0x2420_0000 {
+    // CMPLT/CMPLE (signed immediate): the same layout as CMPGE/CMPGT with bit 13 set.
+    if (raw & 0xFF20_E000) == 0x2500_2000 {
         let op = if ((raw >> 4) & 1) == 0 {
-            IntCmpOp::Hs
+            IntCmpOp::Lt
         } else {
-            IntCmpOp::Hi
+            IntCmpOp::Le
+        };
+        return Some(SveOp::IntCmpImm {
+            pd: (raw & 15) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            imm: i64::from(sign_extend((raw >> 16) & 0x1F, 5)),
+            esize: ((raw >> 22) & 3) as u8,
+            op,
+        });
+    }
+    if (raw & 0xFF20_0000) == 0x2420_0000 {
+        let op = match (((raw >> 13) & 1) << 1) | ((raw >> 4) & 1) {
+            0 => IntCmpOp::Hs,
+            1 => IntCmpOp::Hi,
+            2 => IntCmpOp::Lo,
+            _ => IntCmpOp::Ls,
         };
         return Some(SveOp::IntCmpImm {
             pd: (raw & 15) as u8,
@@ -3046,6 +3067,9 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                         IntCmpOp::Hi => a > b,
                         IntCmpOp::Ge => sign_extend_u64(a, bits) >= sign_extend_u64(b, bits),
                         IntCmpOp::Gt => sign_extend_u64(a, bits) > sign_extend_u64(b, bits),
+                        IntCmpOp::Lt | IntCmpOp::Le | IntCmpOp::Lo | IntCmpOp::Ls => {
+                            unreachable!("the register compare decoder never produces these")
+                        }
                     };
                     if cond {
                         out |= 1u16 << (i << esize);
@@ -3079,6 +3103,10 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                         IntCmpOp::Gt => sign_extend_u64(a, bits) > imm,
                         IntCmpOp::Hs => a >= (imm as u64),
                         IntCmpOp::Hi => a > (imm as u64),
+                        IntCmpOp::Lt => sign_extend_u64(a, bits) < imm,
+                        IntCmpOp::Le => sign_extend_u64(a, bits) <= imm,
+                        IntCmpOp::Lo => a < (imm as u64),
+                        IntCmpOp::Ls => a <= (imm as u64),
                     };
                     if cond {
                         out |= 1u16 << (i << esize);
