@@ -14,7 +14,8 @@
  * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and the add and subtract wide group (SADDWB, SADDWT, UADDWB, UADDWT, SSUBWB, SSUBWT, USUBWB, USUBWT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) and absolute-difference accumulates (SABALB, SABALT, UABALB, UABALT) and multiply-accumulates and multiply-subtracts (SMLALB, SMLALT, UMLALB, UMLALT, SMLSLB, SMLSLT, UMLSLB, UMLSLT) and saturating doubling multiplies (SQDMULLB, SQDMULLT) and saturating doubling multiply-accumulates and multiply-subtracts (SQDMLALB, SQDMLALT, SQDMLSLB, SQDMLSLT) at the three wide sizes.
  * It also covers the SVE2 saturating extract narrow instructions (SQXTNB, SQXTNT, UQXTNB, UQXTNT, SQXTUNB, SQXTUNT; sizes
  * named by the wide source lane) and the SVE2 shift right narrow instructions (SHRNB to UQRSHRNT, SQSHRUNB to
- * SQRSHRUNT; amount 1, a middle one and the largest).
+ * SQRSHRUNT; amount 1, a middle one and the largest), and the SVE2 add/subtract narrow high part instructions
+ * (ADDHNB, ADDHNT, RADDHNB, RADDHNT, SUBHNB, SUBHNT, RSUBHNB, RSUBHNT).
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * It also covers the predicated integer compares (CMPEQ/NE/GE/GT/HS/HI with a vector, those and LT/LE/LO/LS
  * with an immediate) and WHILELT/LE/LO/LS (W and X operands), digesting the result predicate and NZCV.
@@ -423,6 +424,19 @@ XTN_ALL(sqxtunt)
     XSH_AMOUNTS(X, sqshrunb) XSH_AMOUNTS(X, sqshrunt) XSH_AMOUNTS(X, sqrshrunb)                       \
     XSH_AMOUNTS(X, sqrshrunt)
 XSH_ALL(XSH_FN)
+
+/* SVE2 add/subtract narrow high part: Zd (z0, from the first input, which the top forms partly keep) = high half of
+ * Zn (z1) +/- Zm (z2). Same asm shape as the absolute-difference accumulate, with the narrow size as destination. */
+#define XHN_ALL(OP)                                                                                    \
+    WABA(hn_##OP##_h, #OP, "b", "h") WABA(hn_##OP##_s, #OP, "h", "s") WABA(hn_##OP##_d, #OP, "s", "d")
+XHN_ALL(addhnb)
+XHN_ALL(addhnt)
+XHN_ALL(raddhnb)
+XHN_ALL(raddhnt)
+XHN_ALL(subhnb)
+XHN_ALL(subhnt)
+XHN_ALL(rsubhnb)
+XHN_ALL(rsubhnt)
 
 /* EXT takes its position as an immediate, so every value gets its own asm statement. */
 #define EXT_IMMS(X) \
@@ -1825,6 +1839,10 @@ int main(void) {
     run_narrow("sqxtunt", "d", xt_sqxtunt_d, 8);
 #define XSH_RUN(OP, H, I, T, TN) run_shrn(#OP "_imm" #I, #H, xs_##OP##_##H##_##I, #H[0] == 'h' ? 2 : #H[0] == 's' ? 4 : 8, I);
     XSH_ALL(XSH_RUN)
+#define XHN_RUN(OP)                                                                                    \
+    run_tern(#OP, "h", hn_##OP##_h); run_tern(#OP, "s", hn_##OP##_s); run_tern(#OP, "d", hn_##OP##_d);
+    XHN_RUN(addhnb) XHN_RUN(addhnt) XHN_RUN(raddhnb) XHN_RUN(raddhnt)
+    XHN_RUN(subhnb) XHN_RUN(subhnt) XHN_RUN(rsubhnb) XHN_RUN(rsubhnt)
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;

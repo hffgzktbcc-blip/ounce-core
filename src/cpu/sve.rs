@@ -548,6 +548,18 @@ pub enum SveOp {
         opc: u8,
         top: bool,
     },
+    /// SVE2 add or subtract narrow, high part (`ADDHNB` to `RSUBHNT`): wide lanes of `Zn` and `Zm` are added or
+    /// subtracted modulo the wide width (rounding adds half of a narrow unit first) and the high half is kept, placed
+    /// like [`SveOp::SatExtractNarrow`]. `esize` is the wide size, 1..=3.
+    AddSubNarrowHigh {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        sub: bool,
+        round: bool,
+        top: bool,
+    },
     PredShiftImm {
         zdn: u8,
         pg: u8,
@@ -1227,6 +1239,19 @@ pub fn decode(raw: u32) -> Option<SveOp> {
                 top: (raw >> 10) & 1 != 0,
             });
         }
+    }
+    // SVE2 add/subtract narrow high part: 0x45 | size[23:22] | 1 | Zm | 011 | S[12] | R[11] | T[10] | Zn | Zd.
+    // size names the wide lane; 0 is not one.
+    if (raw & 0xFF20_E000) == 0x4520_6000 && (raw >> 22) & 3 != 0 {
+        return Some(SveOp::AddSubNarrowHigh {
+            zd: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            sub: (raw >> 12) & 1 != 0,
+            round: (raw >> 11) & 1 != 0,
+            top: (raw >> 10) & 1 != 0,
+        });
     }
     // SVE2 absolute difference and accumulate: 0x45 | size[23:22] | 0 | Zm | 11111 | U[10] | Zn | Zda.
     if (raw & 0xFF20_F800) == 0x4500_F800 {
@@ -2549,6 +2574,36 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 };
                 let result = result as u128 & u128::from(nmask);
                 out |= result << (i * wide + if top { narrow } else { 0 });
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::AddSubNarrowHigh {
+            zd,
+            zn,
+            zm,
+            esize,
+            sub,
+            round,
+            top,
+        } => {
+            let wide = 8u32 << esize;
+            let narrow = wide / 2;
+            let (wmask, nmask) = (lane_mask(wide), lane_mask(narrow));
+            let (n, m) = (cpu.regs.read_q(zn), cpu.regs.read_q(zm));
+            let half = if round { 1u64 << (narrow - 1) } else { 0 };
+            let mut out = 0u128;
+            if top {
+                let old = cpu.regs.read_q(zd);
+                for i in 0..(128 / wide) {
+                    out |= old & (u128::from(nmask) << (i * wide));
+                }
+            }
+            for i in 0..(128 / wide) {
+                let a = ((n >> (i * wide)) as u64) & wmask;
+                let b = ((m >> (i * wide)) as u64) & wmask;
+                let b = if sub { b.wrapping_neg() } else { b };
+                let result = (a.wrapping_add(b).wrapping_add(half) & wmask) >> narrow;
+                out |= u128::from(result) << (i * wide + if top { narrow } else { 0 });
             }
             cpu.regs.write_q(zd, out);
         }

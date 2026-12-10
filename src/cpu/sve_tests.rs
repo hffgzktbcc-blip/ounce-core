@@ -4068,3 +4068,80 @@ fn sve2_add_sub_wide_matches_expectation_on_all_tiers() {
         }
     }
 }
+
+/// SVE2 add/subtract narrow high part (`ADDHNB`/`T`, `RADDHNB`/`T`, `SUBHNB`/`T`, `RSUBHNB`/`T`). The expectation
+/// divides an i128 sum modulo the wide width; top forms keep the even narrow lanes of `Zd`.
+#[test]
+fn sve2_add_sub_narrow_high_matches_expectation_on_all_tiers() {
+    let vals: [u128; 6] = [
+        0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80,
+        0x0000_007F_0000_0080_FFFF_FF80_FFFF_FF7F,
+        0x0000_0000_7FFF_FFFF_FFFF_FFFF_8000_0000,
+        0x0003_FFFD_0004_FFFC_00FF_0100_7FFF_8000,
+        u128::MAX,
+        0,
+    ];
+    let old: u128 = 0x1122_3344_5566_7788_99AA_BBCC_DDEE_F00D;
+    for opc in 0u32..4 {
+        let (sub, round) = (opc & 2 != 0, opc & 1 != 0);
+        for top in [false, true] {
+            for esize in 1u32..=3 {
+                let nbits = 4u32 << esize;
+                let wbits = 2 * nbits;
+                let word =
+                    0x4520_6000 | (esize << 22) | (9 << 16) | (opc << 11) | (u32::from(top) << 10) | (7 << 5) | 3;
+                for &n in &vals {
+                    for &m in &vals {
+                        let mut expect = 0u128;
+                        for lane in 0..(128 / wbits) {
+                            let get = |v: u128| ((v >> (lane * wbits)) & ((1u128 << wbits) - 1)) as i128;
+                            let mut v = if sub { get(n) - get(m) } else { get(n) + get(m) };
+                            if round {
+                                v += 1i128 << (nbits - 1);
+                            }
+                            let r = v.rem_euclid(1i128 << wbits).div_euclid(1i128 << nbits) as u128;
+                            expect |= r << (lane * wbits + if top { nbits } else { 0 });
+                            if top {
+                                expect |= old & (((1u128 << nbits) - 1) << (lane * wbits));
+                            }
+                        }
+                        for &tier in tiers() {
+                            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                                cpu.regs.write_q(3, old);
+                                cpu.regs.write_q(7, n);
+                                cpu.regs.write_q(9, m);
+                            });
+                            assert_eq!(
+                                cpu.regs.read_q(3),
+                                expect,
+                                "opc={opc} top={top} esize {esize} n {n:#x} m {m:#x} tier {tier}"
+                            );
+                            assert_eq!(cpu.regs.read_q(7), n, "Zn untouched, tier {tier}");
+                            assert_eq!(cpu.regs.read_q(9), m, "Zm untouched, tier {tier}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // size 0 is not one of these.
+    assert!(crate::cpu::sve::decode(0x4522_6020).is_none(), "size 0");
+    // The assembler's own words (`clang -march=armv9-a+sve2`), so a wrong field layout above cannot hide.
+    for (word, n, m, want) in [
+        (0x4562_6020u32, 0x12FFu128, 0x0001u128, 0x0013u128), // addhnb z0.b, z1.h, z2.h
+        (0x4562_6820, 0x1280, 0x0000, 0x0013),                // raddhnb: rounds up
+        (0x4562_7020, 0x1200, 0x0001, 0x0011),                // subhnb: borrows
+        (0x4562_7820, 0x0000, 0x0081, 0x00FF),                // rsubhnb: wraps below zero
+        (0x45A2_6420, 0x0001_0000, 0x0001_0000, 0x0002_0000), // addhnt z0.h, z1.s, z2.s
+        (0x45E2_7C20, 0x1_0000_0000, 0, 0x0000_0001_0000_0000), // rsubhnt z0.s, z1.d, z2.d
+    ] {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(0, 0);
+                cpu.regs.write_q(1, n);
+                cpu.regs.write_q(2, m);
+            });
+            assert_eq!(cpu.regs.read_q(0), want, "word {word:#x} tier {tier}");
+        }
+    }
+}
