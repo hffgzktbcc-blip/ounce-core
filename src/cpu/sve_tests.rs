@@ -3551,3 +3551,31 @@ fn sve2_register_shift_unallocated_codes_are_not_decoded() {
         }
     }
 }
+
+#[test]
+fn sve_cmp_less_than_immediate_all_tiers() {
+    // z0.s = [-1, 0, 5, 7], p0 = ptrue .s. Signed forms see -1 below 5; unsigned forms see it as 0xFFFF_FFFF.
+    let code = [
+        0x2598_E000, // ptrue p0.s
+        0x2585_2002, // cmplt p2.s, p0/z, z0.s, #5
+        0x2585_2013, // cmple p3.s, p0/z, z0.s, #5
+        0x24A1_6004, // cmplo p4.s, p0/z, z0.s, #5
+        0x24A1_6015, // cmpls p5.s, p0/z, z0.s, #5
+        0xD400_0001, // svc #0
+    ];
+    for &tier in tiers() {
+        let (cpu, _) = run_program(tier, &code, |cpu, _| {
+            let z0 = u128::from(u32::MAX) | (u128::from(5u32) << 64) | (u128::from(7u32) << 96);
+            cpu.regs.write_q(0, z0);
+        });
+        assert_eq!(cpu.regs.p[2], 0x0011, "cmplt tier {tier}");
+        assert_eq!(cpu.regs.p[3], 0x0111, "cmple tier {tier}");
+        assert_eq!(cpu.regs.p[4], 0x0010, "cmplo tier {tier}");
+        assert_eq!(cpu.regs.p[5], 0x0110, "cmpls tier {tier}");
+        // Flags from cmpls: first active element false (N=0), some true (Z=0), last active false (C=1).
+        assert!(
+            !cpu.regs.pstate.n && !cpu.regs.pstate.z && cpu.regs.pstate.c && !cpu.regs.pstate.v,
+            "tier {tier}"
+        );
+    }
+}
