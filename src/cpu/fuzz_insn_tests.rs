@@ -548,8 +548,8 @@ fn unallocated_load_store_encodings_are_rejected() {
     // LDNP with opc 01 (there is no non-temporal LDPSW): LDNP W/X forms below stay valid.
     assert!(undefined(0x6840_0000), "LDNP opc 01");
     for (w, what) in [
-        (0xa840_0000, "LDNP X0, X0, [X0]"),
-        (0x2840_0000, "LDNP W0, W0, [X0]"),
+        (0xa840_0400, "LDNP X0, X1, [X0]"),
+        (0x2840_0400, "LDNP W0, W1, [X0]"),
         (0x6940_0400, "LDPSW signed offset"),
         (0xb980_0000, "LDRSW unsigned offset"),
         (0xf880_0000, "PRFUM"),

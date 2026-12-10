@@ -3415,3 +3415,139 @@ fn sve2_sqdmlal_matches_expectation_and_hand_worked_values_on_all_tiers() {
         }
     }
 }
+
+/// SVE2 predicated saturating and rounding shifts by a register (`SRSHL`, `URSHL`, `SQSHL`, `UQSHL`, `SQRSHL`,
+/// `UQRSHL` and the reversed `..R` forms), all four element sizes. Words are `0x44 | size | 00 | Q N R U | 100 |
+/// Pg=p1 | Zm=z7 | Zdn=z3` with `Q N R U` = saturate, reversed, round, unsigned (checked against `clang`). The shift is the whole signed lane, not
+/// just its low byte as in Advanced SIMD, so the shift list includes values such as 256 and the lane minimum. The
+/// expectation shifts one bit at a time, a different route from the executor's single wide shift.
+#[test]
+fn sve2_saturating_rounding_register_shifts_match_bit_by_bit_expectation_on_all_tiers() {
+    fn expect_lane(a: u64, s: u64, bits: u32, sat: bool, round: bool, unsigned: bool) -> u64 {
+        let mask = u64::MAX >> (64 - bits);
+        let signed = |v: u64| i128::from((v << (64 - bits)) as i64 >> (64 - bits));
+        let mut v = if unsigned { i128::from(a) } else { signed(a) };
+        let shift = signed(s);
+        let (lo, hi) = if unsigned {
+            (0, (1i128 << bits) - 1)
+        } else {
+            (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+        };
+        if shift >= 0 {
+            // Past bits + 1 doublings every non-zero value has already left the lane.
+            for _ in 0..shift.min(i128::from(bits) + 1) {
+                v *= 2;
+                v = if sat { v.clamp(lo, hi) } else { v & i128::from(mask) };
+            }
+        } else {
+            // Halve one bit at a time, remembering the last bit shifted out for rounding.
+            let mut last = 0;
+            for _ in 0..(-shift).min(i128::from(bits) + 1) {
+                last = v & 1;
+                v >>= 1;
+            }
+            if round {
+                v += last;
+            }
+        }
+        (v as u64) & mask
+    }
+    // Ordinary values and the extremes, as lane patterns.
+    let values: [u128; 4] = [
+        0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80,
+        0x8000_0000_0000_0000_7FFF_FFFF_FFFF_FFFF,
+        0x0000_0000_0000_0001_FFFF_FFFF_FFFF_FFFF,
+        0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210,
+    ];
+    // Q N R U values that exist: SRSHL, URSHL, SRSHLR, URSHLR, then the eight saturating forms.
+    let forms = [2u32, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+    for form in forms {
+        let (sat, reversed, round, unsigned) = (form & 8 != 0, form & 4 != 0, form & 2 != 0, form & 1 != 0);
+        for esize in 0u32..4 {
+            let word = 0x4400_8000 | (esize << 22) | (form << 16) | (1 << 10) | (7 << 5) | 3;
+            let bits = 8u32 << esize;
+            let mask = u128::from(u64::MAX >> (64 - bits));
+            let lanes = 128 / bits;
+            let mut pred = 0u16;
+            for lane in 0..lanes {
+                if lane % 3 != 2 {
+                    pred |= 1 << (lane * (bits / 8));
+                }
+            }
+            let b = i64::from(bits);
+            let min = i64::MIN >> (64 - bits);
+            let shifts = [
+                0,
+                1,
+                -1,
+                3,
+                -3,
+                b - 1,
+                -(b - 1),
+                b,
+                -b,
+                b + 1,
+                -(b + 1),
+                64,
+                -64,
+                256,
+                -255,
+                min,
+                !min,
+            ];
+            for (i, &first) in shifts.iter().enumerate() {
+                let mut amounts = 0u128;
+                for lane in 0..lanes {
+                    let s = shifts[(i + lane as usize * 5) % shifts.len()];
+                    let s = if lane == 0 { first } else { s };
+                    amounts |= (u128::from(s as u64) & mask) << (lane * bits);
+                }
+                for &value in &values {
+                    // The reversed forms shift Zm by the amounts held in Zdn.
+                    let (dn, m) = if reversed { (amounts, value) } else { (value, amounts) };
+                    let mut expect = 0u128;
+                    for lane in 0..lanes {
+                        let sh = lane * bits;
+                        let r = if lane % 3 != 2 {
+                            expect_lane(
+                                ((value >> sh) & mask) as u64,
+                                ((amounts >> sh) & mask) as u64,
+                                bits,
+                                sat,
+                                round,
+                                unsigned,
+                            )
+                        } else {
+                            ((dn >> sh) & mask) as u64
+                        };
+                        expect |= u128::from(r) << sh;
+                    }
+                    for &tier in tiers() {
+                        let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                            cpu.regs.write_q(3, dn);
+                            cpu.regs.write_q(7, m);
+                            cpu.regs.p[1] = pred;
+                        });
+                        assert_eq!(
+                            cpu.regs.read_q(3),
+                            expect,
+                            "form {form} esize {esize} shift {first} value {value:#x} tier {tier}"
+                        );
+                        assert_eq!(cpu.regs.read_q(7), m, "Zm is left alone, form {form} tier {tier}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// In the same shift group, `Q = R = 0` (bits 19:16 = 0, 1, 4, 5) is not an instruction and must stay rejected.
+#[test]
+fn sve2_register_shift_unallocated_codes_are_not_decoded() {
+    for code in [0u32, 1, 4, 5] {
+        for esize in 0u32..4 {
+            let word = 0x4400_8000 | (esize << 22) | (code << 16) | (1 << 10) | (7 << 5) | 3;
+            assert!(super::sve::decode(word).is_none(), "word {word:#x}");
+        }
+    }
+}

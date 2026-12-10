@@ -8,6 +8,7 @@
  * SVE2 absolute-difference-and-accumulate pair SABA and UABA and the eight predicated halving add/subtract
  * instructions (SHADD, UHADD, SHSUB, UHSUB, SRHADD, URHADD, SHSUBR, UHSUBR) and the eight predicated saturating
  * add/subtract instructions (SQADD, UQADD, SQSUB, UQSUB, SUQADD, USQADD, SQSUBR, UQSUBR) and the predicated saturating absolute value / negate pair (SQABS, SQNEG) and the unpredicated saturating doubling multiply high pair (SQDMULH, SQRDMULH) in all four element sizes.
+ * It also covers the predicated SVE2 saturating/rounding register shifts (SRSHL to UQRSHLR).
  * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) and absolute-difference accumulates (SABALB, SABALT, UABALB, UABALT) and multiply-accumulates and multiply-subtracts (SMLALB, SMLALT, UMLALB, UMLALT, SMLSLB, SMLSLT, UMLSLB, UMLSLT) and saturating doubling multiplies (SQDMULLB, SQDMULLT) and saturating doubling multiply-accumulates and multiply-subtracts (SQDMLALB, SQDMLALT, SQDMLSLB, SQDMLSLT) at the three wide sizes.
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * Every instruction is an inline-asm block; the compiler never generates SVE.
@@ -219,6 +220,20 @@ HALVE_ALL(suqadd)
 HALVE_ALL(usqadd)
 HALVE_ALL(sqsubr)
 HALVE_ALL(uqsubr)
+
+/* SVE2 predicated saturating/rounding shift by a register: same shape as the halving block (Zdn, Zm, predicate). */
+HALVE_ALL(srshl)
+HALVE_ALL(urshl)
+HALVE_ALL(srshlr)
+HALVE_ALL(urshlr)
+HALVE_ALL(sqshl)
+HALVE_ALL(uqshl)
+HALVE_ALL(sqrshl)
+HALVE_ALL(uqrshl)
+HALVE_ALL(sqshlr)
+HALVE_ALL(uqshlr)
+HALVE_ALL(sqrshlr)
+HALVE_ALL(uqrshlr)
 
 /* SVE2 predicated saturating absolute value / negate: Zd (z0, merged) from n, Zn (z1) from m, random predicate. */
 #define UNSAT(NAME, MN, T)                                                                             \
@@ -462,6 +477,52 @@ static void run_tern(const char *name, const char *sz, tern_fn fn) {
         fn(d, n, m, k);
         fnv_bytes(&dg, d, 16);
         if (i < DETAIL + 8) {
+            printf("  %s.%s i=%u", name, sz, i);
+            print_hex("n", n, 16);
+            print_hex("m", m, 16);
+            print_hex("k", k, 16);
+            print_hex("d", d, 16);
+            printf("\n");
+        }
+    }
+    summary(name, sz, ITERS, &dg);
+}
+
+/* Shift-amount lanes of `bytes` bytes: mostly within two bits of the lane width (the interesting range), sometimes
+ * the lane's extremes, sometimes fully random (the whole signed lane is the shift, not just its low byte). */
+static void gen_shift_vec(uint8_t *out, unsigned bytes) {
+    unsigned bits = bytes * 8;
+    for (unsigned at = 0; at < 16; at += bytes) {
+        unsigned pick = (unsigned)(rng() % 10);
+        uint64_t v;
+        if (pick < 7)
+            v = (uint64_t)((int64_t)(rng() % (2 * bits + 5)) - (int64_t)(bits + 2));
+        else if (pick == 7)
+            v = (1ULL << (bits - 1)) - (rng() % 2); /* lane minimum or maximum */
+        else if (pick == 8)
+            v = (uint64_t)(rng() % 2 ? 256 : -255); /* low byte alone would give 0 or 1 */
+        else
+            v = rng();
+        for (unsigned b = 0; b < bytes; b++) out[at + b] = (uint8_t)(v >> (8 * b));
+    }
+}
+
+/* `swap` is for the reversed forms, where Zdn holds the shift amounts and Zm the value. */
+static void run_shift(const char *name, const char *sz, tern_fn fn, unsigned bytes, int swap) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < ITERS; i++) {
+        uint8_t v[16] __attribute__((aligned(16))), a[16] __attribute__((aligned(16))),
+            k[16] __attribute__((aligned(16))), d[16] __attribute__((aligned(16)));
+        gen_vec(v);
+        gen_shift_vec(a, bytes);
+        gen_vec(k);
+        if (i < 4) memset(k, 0xFF, sizeof k); /* every lane active */
+        memset(d, 0xA5, sizeof d);
+        const uint8_t *n = swap ? a : v, *m = swap ? v : a;
+        fn(d, n, m, k);
+        fnv_bytes(&dg, d, 16);
+        if (i < DETAIL) {
             printf("  %s.%s i=%u", name, sz, i);
             print_hex("n", n, 16);
             print_hex("m", m, 16);
@@ -1324,6 +1385,54 @@ int main(void) {
     run_tern("umlslt", "h", wb_umlslt_h);
     run_tern("umlslt", "s", wb_umlslt_s);
     run_tern("umlslt", "d", wb_umlslt_d);
+    run_shift("srshl", "b", hv_srshl_b, 1, 0);
+    run_shift("srshl", "h", hv_srshl_h, 2, 0);
+    run_shift("srshl", "s", hv_srshl_s, 4, 0);
+    run_shift("srshl", "d", hv_srshl_d, 8, 0);
+    run_shift("urshl", "b", hv_urshl_b, 1, 0);
+    run_shift("urshl", "h", hv_urshl_h, 2, 0);
+    run_shift("urshl", "s", hv_urshl_s, 4, 0);
+    run_shift("urshl", "d", hv_urshl_d, 8, 0);
+    run_shift("srshlr", "b", hv_srshlr_b, 1, 1);
+    run_shift("srshlr", "h", hv_srshlr_h, 2, 1);
+    run_shift("srshlr", "s", hv_srshlr_s, 4, 1);
+    run_shift("srshlr", "d", hv_srshlr_d, 8, 1);
+    run_shift("urshlr", "b", hv_urshlr_b, 1, 1);
+    run_shift("urshlr", "h", hv_urshlr_h, 2, 1);
+    run_shift("urshlr", "s", hv_urshlr_s, 4, 1);
+    run_shift("urshlr", "d", hv_urshlr_d, 8, 1);
+    run_shift("sqshl", "b", hv_sqshl_b, 1, 0);
+    run_shift("sqshl", "h", hv_sqshl_h, 2, 0);
+    run_shift("sqshl", "s", hv_sqshl_s, 4, 0);
+    run_shift("sqshl", "d", hv_sqshl_d, 8, 0);
+    run_shift("uqshl", "b", hv_uqshl_b, 1, 0);
+    run_shift("uqshl", "h", hv_uqshl_h, 2, 0);
+    run_shift("uqshl", "s", hv_uqshl_s, 4, 0);
+    run_shift("uqshl", "d", hv_uqshl_d, 8, 0);
+    run_shift("sqrshl", "b", hv_sqrshl_b, 1, 0);
+    run_shift("sqrshl", "h", hv_sqrshl_h, 2, 0);
+    run_shift("sqrshl", "s", hv_sqrshl_s, 4, 0);
+    run_shift("sqrshl", "d", hv_sqrshl_d, 8, 0);
+    run_shift("uqrshl", "b", hv_uqrshl_b, 1, 0);
+    run_shift("uqrshl", "h", hv_uqrshl_h, 2, 0);
+    run_shift("uqrshl", "s", hv_uqrshl_s, 4, 0);
+    run_shift("uqrshl", "d", hv_uqrshl_d, 8, 0);
+    run_shift("sqshlr", "b", hv_sqshlr_b, 1, 1);
+    run_shift("sqshlr", "h", hv_sqshlr_h, 2, 1);
+    run_shift("sqshlr", "s", hv_sqshlr_s, 4, 1);
+    run_shift("sqshlr", "d", hv_sqshlr_d, 8, 1);
+    run_shift("uqshlr", "b", hv_uqshlr_b, 1, 1);
+    run_shift("uqshlr", "h", hv_uqshlr_h, 2, 1);
+    run_shift("uqshlr", "s", hv_uqshlr_s, 4, 1);
+    run_shift("uqshlr", "d", hv_uqshlr_d, 8, 1);
+    run_shift("sqrshlr", "b", hv_sqrshlr_b, 1, 1);
+    run_shift("sqrshlr", "h", hv_sqrshlr_h, 2, 1);
+    run_shift("sqrshlr", "s", hv_sqrshlr_s, 4, 1);
+    run_shift("sqrshlr", "d", hv_sqrshlr_d, 8, 1);
+    run_shift("uqrshlr", "b", hv_uqrshlr_b, 1, 1);
+    run_shift("uqrshlr", "h", hv_uqrshlr_h, 2, 1);
+    run_shift("uqrshlr", "s", hv_uqrshlr_s, 4, 1);
+    run_shift("uqrshlr", "d", hv_uqrshlr_d, 8, 1);
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
