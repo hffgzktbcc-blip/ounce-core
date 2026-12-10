@@ -26,11 +26,17 @@ const MINSIGSTKSZ: u64 = 5120;
 const SI_TKILL: i32 = -6;
 /// `si_code` of a signal sent with `kill`.
 const SI_USER: i32 = 0;
-/// Most `siginfo`s `rt_sigqueueinfo` holds for blocked signals before `EAGAIN`, in place of `RLIMIT_SIGPENDING`.
+/// Most real-time signals held for delivery before `EAGAIN`, in place of `RLIMIT_SIGPENDING`.
 const SIGNAL_QUEUE_LIMIT: usize = 1024;
 
-fn signo(info: &[u8; 48]) -> u64 {
-    u64::from(u32::from_le_bytes(info[0..4].try_into().unwrap()))
+/// One signal waiting to be delivered. As in Linux there are two queues, the thread's own (`tkill`, `tgkill`) and
+/// the process's (`kill`, `rt_sigqueueinfo`). Each holds a standard signal at most once and a real-time signal once
+/// per send, and the thread's queue is emptied first.
+pub(super) struct PendingSignal {
+    sig: u64,
+    thread: bool,
+    /// The first 48 bytes of the `siginfo` that `rt_sigqueueinfo` gave.
+    info: Option<[u8; 48]>,
 }
 const MC: u64 = 128 + 176;
 const FP: u64 = MC + 288;
@@ -139,10 +145,7 @@ impl Process {
         if a[1] == 0 {
             return Outcome::Return(0);
         }
-        // Linux takes a thread's own queue before the process's, so this sender is the one reported
-        self.signal_from_kill &= !(1 << (a[1] - 1));
-        self.signal_pending |= 1 << (a[1] - 1);
-        self.deliver_pending().unwrap_or(Outcome::Return(0))
+        self.send_signal(a[1], true, None)
     }
 
     /// `kill(pid, sig)` in a guest that is the only process: its own pid and `0` (its process group) name it.
@@ -158,17 +161,11 @@ impl Process {
         if sig == 0 {
             return Outcome::Return(0);
         }
-        let bit = 1 << (sig - 1);
-        if self.signal_pending & bit == 0 {
-            self.signal_from_kill |= bit;
-        }
-        self.signal_pending |= bit;
-        self.deliver_pending().unwrap_or(Outcome::Return(0))
+        self.send_signal(sig as u64, false, None)
     }
 
     /// `rt_sigqueueinfo(pid, sig, info)`, as `sigqueue` calls it, aimed at the guest itself. The handler gets the
-    /// caller's `siginfo` with `si_signo` replaced. A real-time signal (32 and up) is delivered once per call; a
-    /// standard signal already pending keeps what it has. Errors are checked in the kernel's order.
+    /// caller's `siginfo` with `si_signo` replaced. Errors are checked in the kernel's order.
     pub(super) fn sys_rt_sigqueueinfo(&mut self, a: [u64; 6], mmu: &Memory) -> Outcome {
         let (pid, sig) = (a[0] as i32, a[1] as i32);
         let mut info = [0u8; 48];
@@ -208,16 +205,34 @@ impl Process {
         if sig == 0 {
             return Outcome::Return(0);
         }
-        let bit = 1 << (sig - 1);
-        if sig < 32 && self.signal_pending & bit != 0 {
-            return Outcome::Return(0);
-        }
-        if self.signal_queue.len() >= SIGNAL_QUEUE_LIMIT && sig >= 32 {
+        self.send_signal(sig as u64, false, Some(info))
+    }
+
+    /// Queues `sig` (1 to 64) and acts on it if it is not blocked.
+    fn send_signal(&mut self, sig: u64, thread: bool, info: Option<[u8; 48]>) -> Outcome {
+        let queued = self.signals.iter().any(|p| p.sig == sig && p.thread == thread);
+        let full = sig >= 32 && self.signals.iter().filter(|p| p.sig >= 32).count() >= SIGNAL_QUEUE_LIMIT;
+        // over the limit Linux refuses `tkill` and `sigqueue`; a `kill` succeeds and the signal is pending once
+        if full && (thread || info.is_some()) {
             return Outcome::Return(-EAGAIN);
         }
-        self.signal_queue.push(info);
-        self.signal_pending |= bit;
+        if !queued || (sig >= 32 && !full) {
+            self.signals.push(PendingSignal { sig, thread, info });
+        }
         self.deliver_pending().unwrap_or(Outcome::Return(0))
+    }
+
+    /// The pending signals as a mask (bit `n - 1`), both queues together.
+    pub(super) fn pending_set(&self) -> u64 {
+        self.signals.iter().fold(0, |set, p| set | 1 << (p.sig - 1))
+    }
+
+    /// The signal Linux would take next among those in `allowed`: the thread's queue first, then the lowest
+    /// number, then the oldest.
+    fn next_signal(&self, allowed: u64) -> Option<usize> {
+        (0..self.signals.len())
+            .filter(|&i| allowed & 1 << (self.signals[i].sig - 1) != 0)
+            .min_by_key(|&i| (!self.signals[i].thread, self.signals[i].sig, i))
     }
 
     /// The tail of Linux's `do_sigaction`: once `sig` is set to `SIG_IGN`, or to `SIG_DFL` where the default action is
@@ -226,8 +241,7 @@ impl Process {
     pub(super) fn discard_pending_if_ignored(&mut self, sig: u64) {
         let handler = u64::from_le_bytes(self.sigactions[sig as usize][0..8].try_into().unwrap());
         if handler == 1 || (handler == 0 && matches!(sig, 17 | 18 | 23 | 28)) {
-            self.signal_pending &= !(1 << (sig - 1));
-            self.signal_queue.retain(|info| signo(info) != sig);
+            self.signals.retain(|p| p.sig != sig);
         }
     }
 
@@ -238,18 +252,12 @@ impl Process {
     pub(super) fn deliver_pending(&mut self) -> Option<Outcome> {
         const UNBLOCKABLE: u64 = 1 << 8 | 1 << 18; // SIGKILL, SIGSTOP
         loop {
-            let ready = self.signal_pending & (!self.signal_mask | UNBLOCKABLE);
-            if ready == 0 {
-                return None;
-            }
-            let bit = ready.trailing_zeros() as u64;
-            let sig = bit + 1;
+            let sig = self.signals[self.next_signal(!self.signal_mask | UNBLOCKABLE)?].sig;
             let handler = u64::from_le_bytes(self.sigactions[sig as usize][0..8].try_into().unwrap());
             if handler > 1 {
                 return None;
             }
-            self.signal_pending &= !(1 << bit);
-            self.signal_queue.retain(|info| signo(info) != sig);
+            self.signals.retain(|p| p.sig != sig);
             match handler {
                 1 => {} // SIG_IGN
                 _ => match sig {
@@ -276,29 +284,20 @@ impl Process {
             if let Some(outcome) = self.deliver_pending() {
                 return Some(outcome);
             }
-            let ready = self.signal_pending & !self.signal_mask;
-            if ready == 0 {
-                return None;
-            }
-            let sig = u64::from(ready.trailing_zeros()) + 1;
+            let next = self.next_signal(!self.signal_mask)?;
+            let sig = self.signals[next].sig;
             if !one_thread {
                 return Some(Outcome::Unimplemented(format!(
                     "delivery of signal {sig} to a guest handler with more than one thread (tgkill)"
                 )));
             }
-            let queued = self
-                .signal_queue
-                .iter()
-                .position(|info| signo(info) == sig)
-                .map(|i| self.signal_queue.remove(i));
-            if !self.signal_queue.iter().any(|info| signo(info) == sig) {
-                self.signal_pending &= !(1 << (sig - 1));
-            }
+            let PendingSignal {
+                thread, info: queued, ..
+            } = self.signals.remove(next);
             // siginfo's `_kill` member is {si_pid, si_uid}
             let sender = PID | UID << 32;
             let pc = cpu.regs.pc;
-            let from_kill = self.signal_from_kill & (1 << (sig - 1)) != 0;
-            let code = if from_kill { SI_USER } else { SI_TKILL };
+            let code = if thread { SI_TKILL } else { SI_USER };
             if !self.push_signal_frame(sig, code as u32, sender, 0, None, pc, cpu, mmu)
                 // siginfo is at the new stack pointer
                 || queued.is_some_and(|info| mmu.write_bytes(cpu.regs.sp, &info).is_err())

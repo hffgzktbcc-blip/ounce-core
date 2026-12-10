@@ -7012,7 +7012,7 @@ fn rt_sigqueueinfo_delivers_the_callers_siginfo_and_queues_realtime_signals() {
     write_siginfo(&mut mem, 0x3000, -100, 1);
     mem.write_u64(0x3030, 0x55).unwrap();
     assert_eq!(sys!(138, 1, 36, 0x3000), -7, "unknown layout with a non-zero tail");
-    assert_eq!(proc.signal_pending, 0);
+    assert_eq!(proc.pending_set(), 0);
 
     // blocked: pending, then every instance of a real-time signal in order, one of a standard signal (the first)
     mem.write_u64(0x2100, 1 << 35 | 1 << 9).unwrap();
@@ -7041,7 +7041,7 @@ fn rt_sigqueueinfo_delivers_the_callers_siginfo_and_queues_realtime_signals() {
     mem.write_u64(0x2200, 1).unwrap(); // SIG_IGN
     assert_eq!(sys!(134, 36, 0x2200, 0, 8), 0);
     assert_eq!(sys!(135, 1, 0x2100, 0, 8), 0);
-    assert!(proc.signal_queue.is_empty());
+    assert_eq!(proc.pending_set(), 0);
     assert_eq!(sys!(134, 36, 0x2000, 0, 8), 0);
     assert_eq!(sys!(130, 1, 36), 0);
     assert_eq!(take_queued(&mut proc, &mut mem).map(|g| g.1), Some(-6));
@@ -7189,7 +7189,7 @@ fn rt_sigaction_sig_ign_discards_queued_realtime_signals() {
     assert_eq!(sys!(134, 36, 0x2100, 0, 8), 0);
     assert_eq!(sys!(136, 0x4000, 8), 0);
     assert_eq!(mem.read_u64(0x4000).unwrap(), 0);
-    assert!(proc.signal_queue.is_empty(), "queued siginfo must go with the signal");
+    assert!(proc.signals.is_empty(), "queued siginfo must go with the signal");
     assert_eq!(sys!(134, 36, 0x2000, 0, 8), 0);
     assert_eq!(sys!(135, 1, 0x2400, 0, 8), 0);
     assert_eq!(take_queued(&mut proc, &mut mem), None);
@@ -7202,7 +7202,7 @@ fn rt_sigaction_sig_ign_discards_queued_realtime_signals() {
     write_siginfo(&mut mem, 0x3000, -1, 8);
     assert_eq!(sys!(138, 1, 36, 0x3000), 0);
     assert_eq!(sys!(134, 36, 0x2100, 0, 8), 0);
-    assert_eq!(proc.signal_queue.len(), 1);
+    assert_eq!(proc.signals.len(), 1);
     assert_eq!(sys!(136, 0x4000, 8), 0);
     assert_eq!(mem.read_u64(0x4000).unwrap(), 1 << 36);
 }
@@ -8188,4 +8188,93 @@ fn timerfd_dup_shares_the_timer_and_close_ends_it() {
         (sys!(87, d, 0x2100), sys!(86, d, 0, 0x2000, 0), sys!(63, d, 0x3000, 8)),
         (-9, -9, -9)
     );
+}
+
+/// `tkill` fills the thread's queue and `kill` and `rt_sigqueueinfo` the process's; the thread's is emptied first.
+/// Every expected list was printed by one C program (musl, static) under Linux on an Apple M3.
+#[test]
+fn kill_and_tkill_keep_separate_pending_queues() {
+    const KILL: u64 = 129;
+    const TKILL: u64 = 130;
+    const SIGQUEUE: u64 = 138;
+    // (name, sends as (call, signal, sigqueue value), deliveries as (signal, si_code, sigqueue value))
+    type Send = (u64, i64, u64);
+    type Got = (u32, i32, u64);
+    let cases: &[(&str, &[Send], &[Got])] = &[
+        (
+            "kill+tkill",
+            &[(KILL, 10, 0), (TKILL, 10, 0)],
+            &[(10, -6, 0), (10, 0, 0)],
+        ),
+        (
+            "tkill,kill,kill,tkill",
+            &[(TKILL, 10, 0), (KILL, 10, 0), (KILL, 10, 0), (TKILL, 10, 0)],
+            &[(10, -6, 0), (10, 0, 0)],
+        ),
+        (
+            "sigqueue+tkill",
+            &[(SIGQUEUE, 10, 7), (TKILL, 10, 0)],
+            &[(10, -6, 0), (10, -1, 0)],
+        ),
+        (
+            "kill1+tkill2",
+            &[(KILL, 10, 0), (TKILL, 12, 0)],
+            &[(12, -6, 0), (10, 0, 0)],
+        ),
+        (
+            "rt-kill-twice",
+            &[(KILL, 40, 0), (KILL, 40, 0)],
+            &[(40, 0, 0), (40, 0, 0)],
+        ),
+        (
+            "rt-tkill-thrice",
+            &[(TKILL, 40, 0), (TKILL, 40, 0), (TKILL, 40, 0)],
+            &[(40, -6, 0); 3],
+        ),
+        (
+            "rt-mixed",
+            &[(SIGQUEUE, 40, 1), (KILL, 40, 0), (TKILL, 40, 0), (SIGQUEUE, 40, 2)],
+            &[(40, -6, 0), (40, -1, 1), (40, 0, 0), (40, -1, 2)],
+        ),
+        (
+            "two-queues-order",
+            &[(SIGQUEUE, 41, 5), (TKILL, 40, 0), (KILL, 12, 0), (TKILL, 41, 0)],
+            &[(40, -6, 0), (41, -6, 0), (12, 0, 0), (41, -1, 5)],
+        ),
+    ];
+    for &(name, sends, expected) in cases {
+        let (mut proc, mut mem) = parity_guest();
+        macro_rules! sys {
+            ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+        }
+        mem.write_u64(0x2000, 0x5000).unwrap(); // sa_handler
+        mem.write_u64(0x2008, 4).unwrap(); // SA_SIGINFO
+        mem.write_u64(0x2018, u64::MAX).unwrap(); // sa_mask: everything, so handlers do not nest
+        for sig in [10, 12, 40, 41] {
+            assert_eq!(sys!(134, sig, 0x2000, 0, 8), 0);
+        }
+        mem.write_u64(0x2100, u64::MAX).unwrap();
+        assert_eq!(sys!(135, 0, 0x2100, 0, 8), 0);
+        for &(call, sig, value) in sends {
+            if call == SIGQUEUE {
+                write_siginfo(&mut mem, 0x3000, -1, value);
+                assert_eq!(sys!(SIGQUEUE, 1, sig, 0x3000), 0, "{name}");
+            } else {
+                assert_eq!(sys!(call, 1, sig), 0, "{name}");
+            }
+        }
+        let mut got = Vec::new();
+        for _ in 0..8 {
+            proc.signal_mask = 0;
+            match take_queued(&mut proc, &mut mem) {
+                // the C program printed si_value for real-time `sigqueue` signals only
+                Some((sig, code, _, _, value)) => {
+                    got.push((sig, code, if sig >= 32 && code == -1 { value } else { 0 }))
+                }
+                None => break,
+            }
+        }
+        assert_eq!(got, expected, "{name}");
+        assert_eq!(proc.pending_set(), 0, "{name}");
+    }
 }
