@@ -803,6 +803,24 @@ fn run_traced(
         if opts.deterministic {
             cpu.counter_ticks = cpu.counter_ticks.max(insns);
         }
+        // an `alarm`/`setitimer` expiry is noticed between slices, system call or not
+        proc.set_retired_instructions(insns);
+        if proc.itimer_due() {
+            let outcome = proc.fire_itimer();
+            // as on Linux, an interrupted exclusive sequence has to start again
+            cpu.exclusive = None;
+            let action = match outcome {
+                Outcome::Return(0) => run_raised_handlers(cpu.regs.pc, 103, &mut cpu, &mut mmu, &mut proc, &threads),
+                Outcome::Exit(code) => SvcAction::Stop(SvcStop::Exited { code, pc: cpu.regs.pc }),
+                other => SvcAction::Stop(SvcStop::Panic {
+                    nr: 103,
+                    why: format!("unexpected signal outcome {other:?}"),
+                }),
+            };
+            if let SvcAction::Stop(stop) = action {
+                break svc_stop_report(stop, Some(&cpu), Some(&mmu), engine_name, insns, syscalls);
+            }
+        }
         let slice = threads.slice(opts.max_instructions - insns);
         let slice = match recorder.as_ref().and_then(|r| r.skip_remaining()) {
             Some(rem) => slice.min(rem.min(usize::MAX as u64) as usize),

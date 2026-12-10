@@ -1,0 +1,21 @@
+get idle 0 0 0 0 0
+get bad which -22 -22
+get bad ptr -14
+set bad which -22
+set bad usec -22
+set bad sec -22
+set bad ptr -14
+alarm 0
+alarm again 10
+remaining 4..5s 1
+alarm off 5
+nanosleep cut -4 hits 1 code 128 pid 0
+rem 0.5..1s 1
+one shot is off 1
+pause cut -4 hits 1
+busy loop saw 5 ticks, interval 0 5000
+old interval 5000
+after off 0 hits 0
+blocked: nap 0 hits 0 pending 1
+unblocked: hits 1
+ignored: nap 0 hits 0
