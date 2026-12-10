@@ -2,7 +2,8 @@
 //!
 //! Reference: the two sample messages and digests of GB/T 32905-2016 (SM3 cryptographic hash algorithm),
 //! Appendix A ("abc", and "abcd" repeated 16 times). The Apple M3 used for the other crypto vectors has no
-//! FEAT_SM3, so there is no hardware trace; the digests are the recorded reference. The instruction sequence
+//! FEAT_SM3; the digests are the reference here, and `docs/verify/sm3-sm4-kat` compares the instructions with a chip
+//! that has them. The instruction sequence
 //! in `compress` was written for this test from two sources only: the compression function of GB/T 32905-2016
 //! (section 5.3: message expansion, `SS1`/`SS2`/`TT1`/`TT2`, `FF`/`GG`, `P0`/`P1`) and the operand layout in
 //! the Arm ARM pseudocode of each SM3 instruction. Every SM3 step (all 64 rounds and all of the message

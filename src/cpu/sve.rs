@@ -519,6 +519,17 @@ pub enum SveOp {
         esize: u8,
         top: bool,
     },
+    /// SVE2 saturating extract narrow (`SQXTNB`/`SQXTNT`, `UQXTNB`/`UQXTNT`, `SQXTUNB`/`SQXTUNT`): each wide lane of
+    /// `Zn` is saturated to half its width. Bottom forms write the even narrow lanes of `Zd` and zero the odd ones;
+    /// top (`top` true) forms write the odd lanes and keep the even ones. `kind`: 0 signed to signed, 1 unsigned to
+    /// unsigned, 2 signed to unsigned. SVE does not set `FPSR.QC`. `esize` is the wide size, 1..=3.
+    SatExtractNarrow {
+        zd: u8,
+        zn: u8,
+        esize: u8,
+        kind: u8,
+        top: bool,
+    },
     PredShiftImm {
         zdn: u8,
         pg: u8,
@@ -1151,6 +1162,21 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             esize: ((raw >> 22) & 3) as u8,
             top: (raw >> 10) & 1 != 0,
         });
+    }
+    // SVE2 SQXTNB/T, UQXTNB/T, SQXTUNB/T: 0x45 | 0 | tszh[22] | 1 | tszl[20:19] | 000 | 010 | opc[12:11] | T[10] |
+    // Zn | Zd. tsz = tszh:tszl names the narrow size (1, 2 or 4 bytes); other tsz values and opc 3 are not encodings.
+    if (raw & 0xFFA7_E000) == 0x4520_4000 {
+        let tsz = (((raw >> 22) & 1) << 2) | ((raw >> 19) & 3);
+        let kind = ((raw >> 11) & 3) as u8;
+        if tsz.is_power_of_two() && kind != 3 {
+            return Some(SveOp::SatExtractNarrow {
+                zd: (raw & 31) as u8,
+                zn: ((raw >> 5) & 31) as u8,
+                esize: tsz.trailing_zeros() as u8 + 1,
+                kind,
+                top: (raw >> 10) & 1 != 0,
+            });
+        }
     }
     // SVE2 absolute difference and accumulate: 0x45 | size[23:22] | 0 | Zm | 11111 | U[10] | Zn | Zda.
     if (raw & 0xFF20_F800) == 0x4500_F800 {
@@ -2383,6 +2409,41 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 TernaryOp::Nbsl => !((n & k) | (m & !k)),
             };
             cpu.regs.write_q(zdn, res);
+        }
+        SveOp::SatExtractNarrow {
+            zd,
+            zn,
+            esize,
+            kind,
+            top,
+        } => {
+            let wide = 8u32 << esize;
+            let narrow = wide / 2;
+            let (wmask, nmask) = (lane_mask(wide), lane_mask(narrow));
+            let n = cpu.regs.read_q(zn);
+            let (lo, hi) = match kind {
+                0 => (-(1i128 << (narrow - 1)), (1i128 << (narrow - 1)) - 1),
+                _ => (0, i128::from(nmask)),
+            };
+            // Top forms keep the even lanes of Zd; bottom forms start from zero, which clears the odd lanes.
+            let mut out = 0u128;
+            if top {
+                let old = cpu.regs.read_q(zd);
+                for i in 0..(128 / wide) {
+                    out |= old & (u128::from(nmask) << (i * wide));
+                }
+            }
+            for i in 0..(128 / wide) {
+                let raw = ((n >> (i * wide)) as u64) & wmask;
+                let value = if kind == 1 {
+                    i128::from(raw)
+                } else {
+                    i128::from(sign_extend_u64(raw, wide))
+                };
+                let result = value.clamp(lo, hi) as u128 & u128::from(nmask);
+                out |= result << (i * wide + if top { narrow } else { 0 });
+            }
+            cpu.regs.write_q(zd, out);
         }
         SveOp::WideningDblMul { zd, zn, zm, esize, top } => {
             let wide = 8u32 << esize;

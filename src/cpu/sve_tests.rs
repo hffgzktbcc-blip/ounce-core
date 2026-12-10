@@ -3666,6 +3666,96 @@ fn sve2_immediate_shift_hand_worked_values() {
     }
 }
 
+/// SVE2 saturating extract narrow (`SQXTNB`/`T`, `UQXTNB`/`T`, `SQXTUNB`/`T`), the three source sizes. Words are
+/// LLVM's (`clang -march=armv9-a`) layout with `Zd=z3, Zn=z7`. The expectation uses byte arrays and i128; top forms
+/// keep the even narrow lanes of `Zd`, bottom forms zero the odd ones.
+#[test]
+fn sve2_saturating_extract_narrow_matches_expectation_on_all_tiers() {
+    let vals: [u128; 6] = [
+        0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80,
+        0x0000_007F_0000_0080_FFFF_FF80_FFFF_FF7F,
+        0x0000_0000_7FFF_FFFF_FFFF_FFFF_8000_0000,
+        0x0000_00FF_0000_0100_0000_7FFF_0000_8000,
+        u128::MAX,
+        0x8000_0000_0000_0000_7FFF_FFFF_FFFF_FFFF,
+    ];
+    let old: u128 = 0x1122_3344_5566_7788_99AA_BBCC_DDEE_F00D;
+    for kind in 0u32..3 {
+        for top in [false, true] {
+            for (esize, tsz) in [(1usize, 1u32), (2, 2), (3, 4)] {
+                let word = 0x4520_4000
+                    | ((tsz >> 2) << 22)
+                    | ((tsz & 3) << 19)
+                    | (kind << 11)
+                    | (u32::from(top) << 10)
+                    | (7 << 5)
+                    | 3;
+                let nbytes = 1usize << (esize - 1);
+                let wbytes = nbytes * 2;
+                let nbits = 8 * nbytes as u32;
+                let (lo, hi) = if kind == 0 {
+                    (-(1i128 << (nbits - 1)), (1i128 << (nbits - 1)) - 1)
+                } else {
+                    (0, (1i128 << nbits) - 1)
+                };
+                for &n in &vals {
+                    let nb = n.to_le_bytes();
+                    let mut eb = if top { old.to_le_bytes() } else { [0u8; 16] };
+                    for lane in 0..(16 / wbytes) {
+                        let mut v = 0i128;
+                        for k in 0..wbytes {
+                            v |= i128::from(nb[lane * wbytes + k]) << (8 * k);
+                        }
+                        if kind != 1 && v >> (8 * wbytes - 1) != 0 {
+                            v -= 1i128 << (8 * wbytes);
+                        }
+                        let result = v.clamp(lo, hi);
+                        let at = (2 * lane + usize::from(top)) * nbytes;
+                        for k in 0..nbytes {
+                            eb[at + k] = ((result >> (8 * k)) & 0xFF) as u8;
+                        }
+                    }
+                    for &tier in tiers() {
+                        let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                            cpu.regs.write_q(3, old);
+                            cpu.regs.write_q(7, n);
+                        });
+                        assert_eq!(
+                            cpu.regs.read_q(3),
+                            u128::from_le_bytes(eb),
+                            "kind={kind} top={top} esize {esize} n {n:#x} tier {tier}"
+                        );
+                        assert_eq!(cpu.regs.read_q(7), n, "Zn untouched, tier {tier}");
+                    }
+                }
+            }
+        }
+    }
+    // The other tsz values and opc 3 are not these instructions.
+    for tsz in [0u32, 3, 5, 6, 7] {
+        let word = 0x4520_4000 | ((tsz >> 2) << 22) | ((tsz & 3) << 19) | (7 << 5) | 3;
+        assert!(crate::cpu::sve::decode(word).is_none(), "tsz {tsz}");
+    }
+    assert!(crate::cpu::sve::decode(0x4528_5820).is_none(), "opc 3");
+    // The assembler's own words for six forms, so a wrong field layout in the loop above cannot hide.
+    for (word, n, want) in [
+        (0x4528_4020u32, 0x0100u128, 0x007Fu128), // sqxtnb z0.b, z1.h: 256 sticks at 127
+        (0x4528_4820, 0x0100, 0x00FF),            // uqxtnb z0.b, z1.h: 256 sticks at 255
+        (0x4528_5020, 0xFFFF, 0x0000),            // sqxtunb z0.b, z1.h: -1 sticks at 0
+        (0x4530_4420, 0xFFFF_0000, 0x8000_0000),  // sqxtnt z0.h, z1.s: -65536 sticks at -32768
+        (0x4560_4820, 0x1_0000_0000, 0xFFFF_FFFF), // uqxtnb z0.s, z1.d
+        (0x4560_5420, 0x7F, 0x0000_007F_0000_0000), // sqxtunt z0.s, z1.d
+    ] {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(0, 0);
+                cpu.regs.write_q(1, n);
+            });
+            assert_eq!(cpu.regs.read_q(0), want, "word {word:#x} tier {tier}");
+        }
+    }
+}
+
 /// SVE2 predicated pairwise `ADDP`, `SMAXP`, `UMAXP`, `SMINP`, `UMINP`: an even lane takes the pair at the same
 /// place in `Zdn`, the odd lane above it takes that pair in `Zm`. Words are `0x44 | size | 010 | opc[18:16] |
 /// 101 | Pg=p1 | Zm=z4 | Zdn=z3` (opcodes checked against the LLVM assembler in `zig cc`).
