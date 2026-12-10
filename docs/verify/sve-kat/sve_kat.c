@@ -10,6 +10,7 @@
  * add/subtract instructions (SQADD, UQADD, SQSUB, UQSUB, SUQADD, USQADD, SQSUBR, UQSUBR) and the predicated saturating absolute value / negate pair (SQABS, SQNEG) and the unpredicated saturating doubling multiply high pair (SQDMULH, SQRDMULH) in all four element sizes.
  * It also covers the predicated SVE2 saturating/rounding register shifts (SRSHL to UQRSHLR) and the shifts by
  * a fixed amount (SQSHL, UQSHL, SQSHLU, SRSHR, URSHR) at the smallest, a small, a middle and the largest amount.
+ * It also covers the predicated SVE2 pairwise instructions (ADDP, SMAXP, UMAXP, SMINP, UMINP).
  * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) and absolute-difference accumulates (SABALB, SABALT, UABALB, UABALT) and multiply-accumulates and multiply-subtracts (SMLALB, SMLALT, UMLALB, UMLALT, SMLSLB, SMLSLT, UMLSLB, UMLSLT) and saturating doubling multiplies (SQDMULLB, SQDMULLT) and saturating doubling multiply-accumulates and multiply-subtracts (SQDMLALB, SQDMLALT, SQDMLSLB, SQDMLSLT) at the three wide sizes.
  * It also covers the SVE2 saturating extract narrow instructions (SQXTNB, SQXTNT, UQXTNB, UQXTNT, SQXTUNB, SQXTUNT; sizes
  * named by the wide source lane) and the SVE2 shift right narrow instructions (SHRNB to UQRSHRNT, SQSHRUNB to
@@ -216,6 +217,13 @@ HALVE_ALL(srhadd)
 HALVE_ALL(urhadd)
 HALVE_ALL(shsubr)
 HALVE_ALL(uhsubr)
+
+/* SVE2 predicated pairwise: same shape. Even lanes come from pairs of Zdn, odd lanes from pairs of Zm. */
+HALVE_ALL(addp)
+HALVE_ALL(smaxp)
+HALVE_ALL(umaxp)
+HALVE_ALL(sminp)
+HALVE_ALL(uminp)
 
 /* SVE2 predicated saturating add/subtract: same shape as the halving block (Zdn, Zm, random predicate). */
 HALVE_ALL(sqadd)
@@ -1741,6 +1749,16 @@ int main(void) {
     run_cmp_and_while();
 #define IMM_RUN(OP, T, I) run_tern(#OP "_imm" #I, #T, imm_##OP##_##T##_##I);
     IMM_ALL(IMM_RUN)
+#define PAIR_RUN(OP)                                                                                   \
+    run_tern(#OP, "b", hv_##OP##_b);                                                                   \
+    run_tern(#OP, "h", hv_##OP##_h);                                                                   \
+    run_tern(#OP, "s", hv_##OP##_s);                                                                   \
+    run_tern(#OP, "d", hv_##OP##_d);
+    PAIR_RUN(addp)
+    PAIR_RUN(smaxp)
+    PAIR_RUN(umaxp)
+    PAIR_RUN(sminp)
+    PAIR_RUN(uminp)
     run_narrow("sqxtnb", "h", xt_sqxtnb_h, 2);
     run_narrow("sqxtnb", "s", xt_sqxtnb_s, 4);
     run_narrow("sqxtnb", "d", xt_sqxtnb_d, 8);

@@ -3784,6 +3784,110 @@ fn sve2_saturating_extract_narrow_matches_expectation_on_all_tiers() {
     }
 }
 
+/// SVE2 predicated pairwise `ADDP`, `SMAXP`, `UMAXP`, `SMINP`, `UMINP`: an even lane takes the pair at the same
+/// place in `Zdn`, the odd lane above it takes that pair in `Zm`. Words are `0x44 | size | 010 | opc[18:16] |
+/// 101 | Pg=p1 | Zm=z4 | Zdn=z3` (opcodes checked against the LLVM assembler in `zig cc`).
+#[test]
+fn sve2_pairwise_match_arithmetic_expectation_on_all_tiers() {
+    // (opc, signed)
+    let forms = [(1u32, false), (4, true), (5, false), (6, true), (7, false)];
+    let values: [(u128, u128); 3] = [
+        (
+            0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80,
+            0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210,
+        ),
+        (
+            0x8000_0000_0000_0000_7FFF_FFFF_FFFF_FFFF,
+            0xFFFF_FFFF_FFFF_FFFF_0000_0000_0000_0001,
+        ),
+        (u128::MAX, 0x8080_8080_7F7F_7F7F_0000_0001_FFFF_FFFE),
+    ];
+    for (opc, signed) in forms {
+        for esize in 0u32..4 {
+            let bits = 8u32 << esize;
+            let mask = u128::from(u64::MAX >> (64 - bits));
+            let lanes = 128 / bits;
+            let mut pred = 0u16;
+            for lane in 0..lanes {
+                if lane % 3 != 2 {
+                    pred |= 1 << (lane * (bits / 8));
+                }
+            }
+            let word = 0x4410_A000 | (esize << 22) | (opc << 16) | (1 << 10) | (4 << 5) | 3;
+            let num = |v: u128, lane: u32| {
+                let raw = ((v >> (lane * bits)) & mask) as u64;
+                if signed {
+                    i128::from((raw << (64 - bits)) as i64 >> (64 - bits))
+                } else {
+                    i128::from(raw)
+                }
+            };
+            for (dn, m) in values {
+                let mut expect = 0u128;
+                for lane in 0..lanes {
+                    let r = if lane % 3 == 2 {
+                        num(dn, lane)
+                    } else {
+                        let src = if lane % 2 == 0 { dn } else { m };
+                        let (x, y) = (num(src, lane & !1), num(src, lane | 1));
+                        match opc {
+                            1 => x + y,
+                            4 | 5 => x.max(y),
+                            _ => x.min(y),
+                        }
+                    };
+                    expect |= ((r as u128) & mask) << (lane * bits);
+                }
+                for &tier in tiers() {
+                    let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                        cpu.regs.write_q(3, dn);
+                        cpu.regs.write_q(4, m);
+                        cpu.regs.p[1] = pred;
+                    });
+                    assert_eq!(cpu.regs.read_q(3), expect, "opc {opc} esize {esize} tier {tier}");
+                }
+            }
+        }
+    }
+}
+
+/// Byte lanes worked out by hand, so the test does not rest on its own arithmetic alone. `z3` is all `1, 0xFF`
+/// pairs and `z4` all `0x80, 0x7F` pairs, every lane active.
+#[test]
+fn sve2_pairwise_hand_worked_values() {
+    // (word, even output byte (pair from z3), odd output byte (pair from z4))
+    let cases = [
+        (0x4411_A483u32, 0x00u8, 0xFFu8), // addp: 1+255 wraps to 0, 128+127 = 255
+        (0x4414_A483, 0x01, 0x7F),        // smaxp: max(1,-1) = 1, max(-128,127) = 127
+        (0x4415_A483, 0xFF, 0x80),        // umaxp: max(1,255), max(128,127)
+        (0x4416_A483, 0xFF, 0x80),        // sminp: min(1,-1) = -1, min(-128,127) = -128
+        (0x4417_A483, 0x01, 0x7F),        // uminp: min(1,255), min(128,127)
+    ];
+    let dn = u128::from_le_bytes([1, 0xFF, 1, 0xFF, 1, 0xFF, 1, 0xFF, 1, 0xFF, 1, 0xFF, 1, 0xFF, 1, 0xFF]);
+    let m = u128::from_le_bytes(std::array::from_fn(|i| if i % 2 == 0 { 0x80 } else { 0x7F }));
+    for (word, even, odd) in cases {
+        let expect = u128::from_le_bytes(std::array::from_fn(|i| if i % 2 == 0 { even } else { odd }));
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(3, dn);
+                cpu.regs.write_q(4, m);
+                cpu.regs.p[1] = 0xFFFF;
+            });
+            assert_eq!(cpu.regs.read_q(3), expect, "word {word:#x} tier {tier}");
+        }
+    }
+}
+
+#[test]
+fn sve2_pairwise_unallocated_codes_are_not_decoded() {
+    for opc in [0u32, 2, 3] {
+        for esize in 0u32..4 {
+            let word = 0x4410_A000 | (esize << 22) | (opc << 16) | (1 << 10) | (4 << 5) | 3;
+            assert!(crate::cpu::sve::decode(word).is_none(), "{word:#x}");
+        }
+    }
+}
+
 /// SVE2 shift right narrow (`SHRNB`/`T` to `UQRSHRNB`/`T`, `SQSHRUNB`/`T`), every shift amount of the three source
 /// sizes. The expectation divides with i128 floor and clamps; top forms keep the even narrow lanes of `Zd`.
 #[test]
