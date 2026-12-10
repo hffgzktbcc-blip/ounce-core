@@ -164,7 +164,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-user
-          for h in blake3 crypto-algorithms fastlz tinf jsmn sha3 picohttpparser inih coremark kissfft qoi tiny-aes heatshrink stb-image monocypher lua wasm3; do
+          for h in fp-nan-kat blake3 crypto-algorithms fastlz tinf jsmn sha3 picohttpparser inih coremark kissfft qoi tiny-aes heatshrink stb-image monocypher lua wasm3; do
             python3 scripts/verify_linux_elf.py --harness "$h" --qemu qemu-aarch64 --budget 4000000000 --work "$EVIDENCE_ROOT/linux-more/$h" --host-cc 'python3 -m ziglang cc' --elf-cc 'python3 -m ziglang cc -target aarch64-linux-musl'
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
