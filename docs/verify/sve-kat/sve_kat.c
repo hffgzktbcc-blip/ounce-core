@@ -14,6 +14,8 @@
  * It also covers the SVE2 saturating extract narrow instructions (SQXTNB, SQXTNT, UQXTNB, UQXTNT, SQXTUNB, SQXTUNT; sizes
  * named by the wide source lane).
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
+ * It also covers the predicated integer compares (CMPEQ/NE/GE/GT/HS/HI with a vector, those and LT/LE/LO/LS
+ * with an immediate) and WHILELT/LE/LO/LS (W and X operands), digesting the result predicate and NZCV.
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -1136,6 +1138,182 @@ static int64_t read_vl(void) {
     return vl;
 }
 
+/* ---- integer compares and WHILE: the result predicate and NZCV ------------------------------------- */
+
+#define CMP_ITERS 1000
+#define NZCV_OUT "str p2, [%1]\n\tmrs %0, nzcv"
+
+typedef uint64_t (*cmp_fn)(uint8_t *pd, const uint8_t *pg, const uint8_t *n, const uint8_t *m);
+
+#define CMPV(NAME, MN, T)                                                                              \
+    static uint64_t NAME(uint8_t *pd, const uint8_t *pg, const uint8_t *n, const uint8_t *m) {         \
+        uint64_t f;                                                                                    \
+        __asm__ volatile(SVE_DIR "ldr p0, [%2]\n\tldr q0, [%3]\n\tldr q1, [%4]\n\t"                     \
+                                 MN " p2." T ", p0/z, z0." T ", z1." T "\n\t" NZCV_OUT                 \
+                         : "=&r"(f) : "r"(pd), "r"(pg), "r"(n), "r"(m)                                  \
+                         : "p0", "p2", "v0", "v1", "cc", "memory");                                     \
+        return f;                                                                                      \
+    }
+#define CMPI(NAME, MN, T, IMM)                                                                         \
+    static uint64_t NAME(uint8_t *pd, const uint8_t *pg, const uint8_t *n, const uint8_t *m) {         \
+        uint64_t f;                                                                                    \
+        (void)m;                                                                                       \
+        __asm__ volatile(SVE_DIR "ldr p0, [%2]\n\tldr q0, [%3]\n\t"                                    \
+                                 MN " p2." T ", p0/z, z0." T ", #" #IMM "\n\t" NZCV_OUT                \
+                         : "=&r"(f) : "r"(pd), "r"(pg), "r"(n)                                          \
+                         : "p0", "p2", "v0", "cc", "memory");                                           \
+        return f;                                                                                      \
+    }
+
+#define SIZES(X, A, B) X(A, B, b, "b", 1) X(A, B, h, "h", 2) X(A, B, s, "s", 4) X(A, B, d, "d", 8)
+#define CMPV_DEF(OP, U, SUF, T, BYTES) CMPV(cv_##OP##_##SUF, "cmp" #OP, T)
+SIZES(CMPV_DEF, eq, 0)
+SIZES(CMPV_DEF, ne, 0)
+SIZES(CMPV_DEF, ge, 0)
+SIZES(CMPV_DEF, gt, 0)
+SIZES(CMPV_DEF, hs, 0)
+SIZES(CMPV_DEF, hi, 0)
+
+/* Immediates at both ends of each field: signed imm5 (-16..15), unsigned imm7 (0..127). */
+#define SIMMS(X, OP, SUF, T, BYTES)                                                                    \
+    X(OP, SUF, T, BYTES, m16, -16) X(OP, SUF, T, BYTES, m1, -1) X(OP, SUF, T, BYTES, z, 0)             \
+    X(OP, SUF, T, BYTES, p1, 1) X(OP, SUF, T, BYTES, p15, 15)
+#define UIMMS(X, OP, SUF, T, BYTES)                                                                    \
+    X(OP, SUF, T, BYTES, z, 0) X(OP, SUF, T, BYTES, p1, 1) X(OP, SUF, T, BYTES, p63, 63)               \
+    X(OP, SUF, T, BYTES, p127, 127)
+#define CMPI_ONE(OP, SUF, T, BYTES, TAG, IMM) CMPI(ci_##OP##_##SUF##_##TAG, "cmp" #OP, T, IMM)
+#define SIGNED_DEF(OP, U, SUF, T, BYTES) SIMMS(CMPI_ONE, OP, SUF, T, BYTES)
+#define UNSIGNED_DEF(OP, U, SUF, T, BYTES) UIMMS(CMPI_ONE, OP, SUF, T, BYTES)
+SIZES(SIGNED_DEF, eq, 0)
+SIZES(SIGNED_DEF, ne, 0)
+SIZES(SIGNED_DEF, ge, 0)
+SIZES(SIGNED_DEF, gt, 0)
+SIZES(SIGNED_DEF, lt, 0)
+SIZES(SIGNED_DEF, le, 0)
+SIZES(UNSIGNED_DEF, hs, 0)
+SIZES(UNSIGNED_DEF, hi, 0)
+SIZES(UNSIGNED_DEF, lo, 0)
+SIZES(UNSIGNED_DEF, ls, 0)
+
+/* Lanes cluster around `pivot` so that equal, one below and one above all happen often. */
+static void gen_near_vec(uint8_t *out, unsigned bytes, uint64_t pivot) {
+    for (unsigned off = 0; off < 16; off += bytes) {
+        uint64_t top = 1ULL << (8 * bytes - 1);
+        uint64_t v;
+        switch (rng() % 8) {
+        case 0: v = pivot - 1; break;
+        case 1: v = pivot; break;
+        case 2: v = pivot + 1; break;
+        case 3: v = top; break;
+        case 4: v = top - 1; break;
+        case 5: v = ~0ULL; break;
+        default: v = rng(); break;
+        }
+        for (unsigned b = 0; b < bytes; b++) out[off + b] = (uint8_t)(v >> (8 * b));
+    }
+}
+
+static void run_cmp(const char *name, const char *sz, cmp_fn fn, unsigned bytes, int64_t imm, int vec) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < CMP_ITERS; i++) {
+        uint8_t n[16] __attribute__((aligned(16))), m[16] __attribute__((aligned(16)));
+        uint8_t pg[2], pd[2] = {0xA5, 0xA5}, out[3];
+        gen_pred(pg);
+        if (vec) {
+            gen_near_vec(n, bytes, rng());
+            gen_vec(m);
+            for (unsigned off = 0; off < 16; off += bytes)
+                if (rng() % 2 == 0) memcpy(m + off, n + off, bytes);
+        } else {
+            gen_near_vec(n, bytes, (uint64_t)imm);
+            memset(m, 0, sizeof m);
+        }
+        uint64_t f = fn(pd, pg, n, m);
+        out[0] = pd[0];
+        out[1] = pd[1];
+        out[2] = (uint8_t)(f >> 28);
+        fnv_bytes(&dg, out, 3);
+        if (i < 2) {
+            printf("  %s.%s imm=%" PRId64 " i=%u", name, sz, imm, i);
+            print_hex("pg", pg, 2);
+            print_hex("n", n, 16);
+            if (vec) print_hex("m", m, 16);
+            print_hex("pd,nzcv", out, 3);
+            printf("\n");
+        }
+    }
+    printf("%s.%s imm=%" PRId64 " n=%u fnv=%016" PRIx64 "\n", name, sz, imm, CMP_ITERS, dg.h);
+    total_cases += CMP_ITERS;
+}
+
+typedef uint64_t (*while_fn)(uint8_t *pd, uint64_t a, uint64_t b);
+
+#define WHILE(NAME, MN, T, R)                                                                          \
+    static uint64_t NAME(uint8_t *pd, uint64_t a, uint64_t b) {                                        \
+        uint64_t f;                                                                                    \
+        __asm__ volatile(SVE_DIR MN " p2." T ", %" R "2, %" R "3\n\t" NZCV_OUT                         \
+                         : "=&r"(f) : "r"(pd), "r"(a), "r"(b) : "p2", "cc", "memory");                  \
+        return f;                                                                                      \
+    }
+#define WHILE_DEF(OP, U, SUF, T, BYTES)                                                                \
+    WHILE(ww_##OP##_##SUF, "while" #OP, T, "w") WHILE(wx_##OP##_##SUF, "while" #OP, T, "x")
+SIZES(WHILE_DEF, lt, 0)
+SIZES(WHILE_DEF, le, 0)
+SIZES(WHILE_DEF, lo, 0)
+SIZES(WHILE_DEF, ls, 0)
+
+/* Starts sit at the signed and unsigned wrap points of both widths; the limit is usually within a few
+ * lanes of the start. The 32-bit forms get random upper register halves, which they must ignore. */
+static void run_while(const char *name, const char *sz, while_fn fn, int narrow) {
+    static const uint64_t edges[] = {0, 1, 7, 0x7FFFFFFFULL, 0x80000000ULL, 0xFFFFFFFFULL,
+                                     0x7FFFFFFFFFFFFFFFULL, 0x8000000000000000ULL, ~0ULL};
+    const unsigned ne = (unsigned)(sizeof edges / sizeof edges[0]);
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < CMP_ITERS; i++) {
+        uint64_t a = rng() % 4 == 0 ? rng() : edges[rng() % ne] + (rng() % 41) - 20;
+        uint64_t b;
+        switch (rng() % 4) {
+        case 0: b = edges[rng() % ne]; break;
+        case 1: b = rng(); break;
+        default: b = a + (rng() % 41) - 12; break;
+        }
+        if (narrow) {
+            a = (a & 0xFFFFFFFFULL) | (rng() << 32);
+            b = (b & 0xFFFFFFFFULL) | (rng() << 32);
+        }
+        uint8_t pd[2] = {0xA5, 0xA5}, out[3];
+        uint64_t f = fn(pd, a, b);
+        out[0] = pd[0];
+        out[1] = pd[1];
+        out[2] = (uint8_t)(f >> 28);
+        fnv_bytes(&dg, out, 3);
+        if (i < 2) {
+            printf("  %s.%s i=%u a=%016" PRIx64 " b=%016" PRIx64, name, sz, i, a, b);
+            print_hex("pd,nzcv", out, 3);
+            printf("\n");
+        }
+    }
+    summary(name, sz, CMP_ITERS, &dg);
+}
+
+static void run_cmp_and_while(void) {
+#define RUN_CMPV(OP, U, SUF, T, BYTES) run_cmp("cmp" #OP, T, cv_##OP##_##SUF, BYTES, 0, 1);
+#define RUN_ONE(OP, SUF, T, BYTES, TAG, IMM) run_cmp("cmp" #OP "-imm", T, ci_##OP##_##SUF##_##TAG, BYTES, IMM, 0);
+#define RUN_SIGNED(OP, U, SUF, T, BYTES) SIMMS(RUN_ONE, OP, SUF, T, BYTES)
+#define RUN_UNSIGNED(OP, U, SUF, T, BYTES) UIMMS(RUN_ONE, OP, SUF, T, BYTES)
+#define RUN_WHILE(OP, U, SUF, T, BYTES)                                                                \
+    run_while("while" #OP "-w", T, ww_##OP##_##SUF, 1);                                                \
+    run_while("while" #OP "-x", T, wx_##OP##_##SUF, 0);
+    SIZES(RUN_CMPV, eq, 0) SIZES(RUN_CMPV, ne, 0) SIZES(RUN_CMPV, ge, 0)
+    SIZES(RUN_CMPV, gt, 0) SIZES(RUN_CMPV, hs, 0) SIZES(RUN_CMPV, hi, 0)
+    SIZES(RUN_SIGNED, eq, 0) SIZES(RUN_SIGNED, ne, 0) SIZES(RUN_SIGNED, ge, 0)
+    SIZES(RUN_SIGNED, gt, 0) SIZES(RUN_SIGNED, lt, 0) SIZES(RUN_SIGNED, le, 0)
+    SIZES(RUN_UNSIGNED, hs, 0) SIZES(RUN_UNSIGNED, hi, 0) SIZES(RUN_UNSIGNED, lo, 0) SIZES(RUN_UNSIGNED, ls, 0)
+    SIZES(RUN_WHILE, lt, 0) SIZES(RUN_WHILE, le, 0) SIZES(RUN_WHILE, lo, 0) SIZES(RUN_WHILE, ls, 0)
+}
+
 int main(void) {
     int64_t vl = read_vl();
     printf("VL=%lld\n", (long long)vl);
@@ -1513,6 +1691,7 @@ int main(void) {
     run_shift("uqrshlr", "h", hv_uqrshlr_h, 2, 1);
     run_shift("uqrshlr", "s", hv_uqrshlr_s, 4, 1);
     run_shift("uqrshlr", "d", hv_uqrshlr_d, 8, 1);
+    run_cmp_and_while();
 #define IMM_RUN(OP, T, I) run_tern(#OP "_imm" #I, #T, imm_##OP##_##T##_##I);
     IMM_ALL(IMM_RUN)
     run_narrow("sqxtnb", "h", xt_sqxtnb_h, 2);
