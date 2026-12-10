@@ -1,0 +1,43 @@
+empty pipe read, poll: 0 r=[ ] w=[ ] x=[ ] left=none
+empty pipe read, 20ms: 0 r=[ ] w=[ ] x=[ ] left=none
+empty pipe, read end: 0 r=[ ] w=[ ] x=[ ] left=none
+empty pipe, write end: 1 r=[ ] w=[ #4 ] x=[ ] left=none
+pipe with data, 5s: 2 r=[ #3 ] w=[ #4 ] x=[ ] left=some
+pipe with data, no timeout: 2 r=[ #3 ] w=[ #4 ] x=[ ]
+n stops before the fd: 0 r=[ ] w=[ ] x=[ ] left=none
+pipe, writer gone: 1 r=[ #3 ] w=[ ] x=[ ] left=none
+pipe, reader gone: 2 r=[ #4 ] w=[ #4 ] x=[ ] left=none
+empty regular file: 2 r=[ #3 ] w=[ #3 ] x=[ ] left=none
+write-only file: 2 r=[ #3 ] w=[ #3 ] x=[ ] left=none
+read-only file: 2 r=[ #3 ] w=[ #3 ] x=[ ] left=none
+O_PATH file: 3 r=[ #3 ] w=[ #3 ] x=[ #3 ] left=none
+directory: 2 r=[ #3 ] w=[ #3 ] x=[ ] left=none
+/dev/null: 2 r=[ #3 ] w=[ #3 ] x=[ ] left=none
+/dev/urandom: 2 r=[ #3 ] w=[ #3 ] x=[ ] left=none
+socket, idle: 1 r=[ ] w=[ #3 ] x=[ ] left=none
+socket with data: 2 r=[ #3 ] w=[ #3 ] x=[ ] left=none
+socket, peer closed: 2 r=[ #3 ] w=[ #3 ] x=[ ] left=none
+eventfd at 0: 1 r=[ ] w=[ #3 ] x=[ ] left=none
+eventfd at 1: 2 r=[ #3 ] w=[ #3 ] x=[ ] left=none
+no fds, 20ms sleep: 0 r=[ ] w=[ ] x=[ ] left=none
+negative n: -22
+nsec too big: -22
+negative seconds: -22
+bad timeout pointer: -14
+bad set pointer: -14
+bad sigmask argument: -14
+sigset size 4: -22
+empty sigmask: 0
+no sigmask, size 4: 0
+bad sigmask pointer: -14
+closed fd 50 in a set: -9 r=[ #3 ] w=[ #50 ] x=[ ] left=none
+closed fd 63 in a set: -9 r=[ #3 ] w=[ ] x=[ #63 ] left=none
+closed fd 200, n 1024: 1 r=[ #200 ] w=[ #4 ] x=[ ] left=none
+worker writes
+thread wakes, no timeout: 1 r=[ #5 ] w=[ ] x=[ ]
+worker writes
+thread wakes, 5s: 1 r=[ #5 ] w=[ ] x=[ ] left=some
+timer not due, poll: 0 r=[ ] w=[ ] x=[ ] left=none
+timer wakes, 5s: 1 r=[ #7 ] w=[ ] x=[ ] left=some
+timer wakes, no timeout: 1 r=[ #7 ] w=[ ] x=[ ]
+timer later than the timeout: 0 r=[ ] w=[ ] x=[ ] left=none
