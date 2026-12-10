@@ -410,6 +410,16 @@ pub enum SveOp {
         /// Bits 19:16 of the word: 6 SQSHL, 7 UQSHL, 12 SRSHR, 13 URSHR, 15 SQSHLU.
         code: u8,
     },
+    /// SVE2 predicated pairwise `ADDP`, `SMAXP`, `UMAXP`, `SMINP`, `UMINP`. Even lanes combine a neighbouring pair
+    /// of `Zdn`, odd lanes the same pair of `Zm`; inactive lanes keep `Zdn`.
+    Pairwise {
+        zdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+        /// Bits 18:16 of the word: 1 ADDP, 4 SMAXP, 5 UMAXP, 6 SMINP, 7 UMINP.
+        code: u8,
+    },
     /// SVE2 predicated saturating absolute value / negate (`SQABS`, `SQNEG`): `Zd = saturate(|Zn|)` or
     /// `saturate(-Zn)` per active lane; inactive lanes keep `Zd`.
     SatUnary {
@@ -1150,6 +1160,16 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             zm: ((raw >> 16) & 31) as u8,
             esize: ((raw >> 22) & 3) as u8,
             signed: (raw >> 10) & 1 == 0,
+        });
+    }
+    // SVE2 pairwise, predicated: 0x44 | size | 010 | opc[18:16] | 101 | Pg | Zm | Zdn. opc 0, 2, 3 unallocated.
+    if (raw & 0xFF38_E000) == 0x4410_A000 && matches!((raw >> 16) & 7, 1 | 4..=7) {
+        return Some(SveOp::Pairwise {
+            zdn: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zm: ((raw >> 5) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            code: ((raw >> 16) & 7) as u8,
         });
     }
     // SVE2 halving add/subtract, predicated: 0x44 | size | 0 | 10 R S U | 100 | Pg | Zm | Zdn.
@@ -2579,6 +2599,51 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 out |= u128::from(r) << shift;
             }
             cpu.regs.write_q(zda, out);
+        }
+        SveOp::Pairwise {
+            zdn,
+            pg,
+            zm,
+            esize,
+            code,
+        } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            // Both sources are read before the write, so `Zm == Zdn` sees the old value.
+            let (dn, m) = (cpu.regs.read_q(zdn), cpu.regs.read_q(zm));
+            let lane = |v: u128, i: u32| ((v >> (i * bits)) as u64) & mask;
+            let mut out = 0u128;
+            for i in 0..(128 / bits) {
+                let r = if lane_active(pred, i, esize) {
+                    let src = if i % 2 == 0 { dn } else { m };
+                    let (a, b) = (lane(src, i & !1), lane(src, i | 1));
+                    let a_is_less = sign_extend_u64(a, bits) < sign_extend_u64(b, bits);
+                    match code {
+                        1 => a.wrapping_add(b) & mask,
+                        4 => {
+                            if a_is_less {
+                                b
+                            } else {
+                                a
+                            }
+                        }
+                        5 => a.max(b),
+                        6 => {
+                            if a_is_less {
+                                a
+                            } else {
+                                b
+                            }
+                        }
+                        _ => a.min(b),
+                    }
+                } else {
+                    lane(dn, i)
+                };
+                out |= u128::from(r) << (i * bits);
+            }
+            cpu.regs.write_q(zdn, out);
         }
         SveOp::HalvingPred {
             zdn,
