@@ -4145,3 +4145,79 @@ fn sve2_add_sub_narrow_high_matches_expectation_on_all_tiers() {
         }
     }
 }
+
+/// SVE2 shift left long (`SSHLLB`/`T`, `USHLLB`/`T`): each even (B) or odd (T) narrow lane of `Zn` is widened,
+/// signed or unsigned, then shifted left. The expectation multiplies an i128 by `2^shift`.
+#[test]
+fn sve2_shift_left_long_matches_expectation_on_all_tiers() {
+    let vals: [u128; 6] = [
+        0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80,
+        0x0000_007F_0000_0080_FFFF_FF80_FFFF_FF7F,
+        0x8000_0000_7FFF_FFFF_FFFF_FFFF_8000_0000,
+        0x0003_FFFD_0004_FFFC_00FF_0100_7FFF_8000,
+        u128::MAX,
+        0,
+    ];
+    for signed in [true, false] {
+        for top in [false, true] {
+            for wide_log in 1u32..=3 {
+                let nbits = 4u32 << wide_log;
+                let wbits = 2 * nbits;
+                for shift in 0..nbits {
+                    let tsz_imm = nbits + shift;
+                    let word = 0x4500_A000
+                        | ((tsz_imm >> 5) << 22)
+                        | (((tsz_imm >> 3) & 3) << 19)
+                        | ((tsz_imm & 7) << 16)
+                        | (u32::from(!signed) << 11)
+                        | (u32::from(top) << 10)
+                        | (7 << 5)
+                        | 3;
+                    for &n in &vals {
+                        let mut expect = 0u128;
+                        for lane in 0..(128 / wbits) {
+                            let src = lane * wbits + if top { nbits } else { 0 };
+                            let raw = (n >> src) & ((1u128 << nbits) - 1);
+                            let mut v = raw as i128;
+                            if signed && raw >> (nbits - 1) != 0 {
+                                v -= 1i128 << nbits;
+                            }
+                            let r = (v * (1i128 << shift)).rem_euclid(1i128 << wbits) as u128;
+                            expect |= r << (lane * wbits);
+                        }
+                        for &tier in tiers() {
+                            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                                cpu.regs.write_q(3, 0x1122_3344_5566_7788_99AA_BBCC_DDEE_F00D);
+                                cpu.regs.write_q(7, n);
+                            });
+                            assert_eq!(
+                                cpu.regs.read_q(3),
+                                expect,
+                                "signed={signed} top={top} width {nbits} shift {shift} n {n:#x} tier {tier}"
+                            );
+                            assert_eq!(cpu.regs.read_q(7), n, "Zn untouched, tier {tier}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // tsz 0 names no size.
+    assert!(crate::cpu::sve::decode(0x4500_A020).is_none(), "tsz 0");
+    // The assembler's own words (`clang -march=armv9-a+sve2`), so a wrong field layout above cannot hide.
+    for (word, n, want) in [
+        (0x4508_A020u32, 0x00FFu128, 0xFFFFu128),          // sshllb z0.h, z1.b, #0
+        (0x450F_A420, 0x0300, 0x0180),                     // sshllt z0.h, z1.b, #7
+        (0x4513_A820, 0x8000, 0x0004_0000),                // ushllb z0.s, z1.h, #3
+        (0x451F_AC20, 0xFFFF_0000, 0x7FFF_8000),           // ushllt z0.s, z1.h, #15
+        (0x455F_A020, 0xFFFF_FFFF, 0xFFFF_FFFF_8000_0000), // sshllb z0.d, z1.s, #31
+        (0x4540_AC20, 0x8000_0001_0000_0000, 0x0000_0000_8000_0001), // ushllt z0.d, z1.s, #0
+    ] {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(1, n);
+            });
+            assert_eq!(cpu.regs.read_q(0), want, "word {word:#x} tier {tier}");
+        }
+    }
+}

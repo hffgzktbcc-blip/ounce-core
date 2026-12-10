@@ -15,7 +15,8 @@
  * It also covers the SVE2 saturating extract narrow instructions (SQXTNB, SQXTNT, UQXTNB, UQXTNT, SQXTUNB, SQXTUNT; sizes
  * named by the wide source lane) and the SVE2 shift right narrow instructions (SHRNB to UQRSHRNT, SQSHRUNB to
  * SQRSHRUNT; amount 1, a middle one and the largest), and the SVE2 add/subtract narrow high part instructions
- * (ADDHNB, ADDHNT, RADDHNB, RADDHNT, SUBHNB, SUBHNT, RSUBHNB, RSUBHNT).
+ * (ADDHNB, ADDHNT, RADDHNB, RADDHNT, SUBHNB, SUBHNT, RSUBHNB, RSUBHNT), and the SVE2 shift left long instructions
+ * (SSHLLB, SSHLLT, USHLLB, USHLLT; amount 0, a middle one and the largest; sizes named by the wide lane).
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * It also covers the predicated integer compares (CMPEQ/NE/GE/GT/HS/HI with a vector, those and LT/LE/LO/LS
  * with an immediate) and WHILELT/LE/LO/LS (W and X operands), digesting the result predicate and NZCV.
@@ -437,6 +438,14 @@ XHN_ALL(subhnb)
 XHN_ALL(subhnt)
 XHN_ALL(rsubhnb)
 XHN_ALL(rsubhnt)
+
+/* SVE2 shift left long: the second input is the source; amount 0, a middle amount and the largest. */
+#define XLL_AMOUNTS(X, OP)                                                                             \
+    X(OP, h, 0, "h", "b") X(OP, h, 3, "h", "b") X(OP, h, 7, "h", "b") X(OP, s, 0, "s", "h")            \
+    X(OP, s, 5, "s", "h") X(OP, s, 15, "s", "h") X(OP, d, 0, "d", "s") X(OP, d, 17, "d", "s")          \
+    X(OP, d, 31, "d", "s")
+#define XLL_ALL(X) XLL_AMOUNTS(X, sshllb) XLL_AMOUNTS(X, sshllt) XLL_AMOUNTS(X, ushllb) XLL_AMOUNTS(X, ushllt)
+XLL_ALL(XSH_FN)
 
 /* EXT takes its position as an immediate, so every value gets its own asm statement. */
 #define EXT_IMMS(X) \
@@ -1843,6 +1852,8 @@ int main(void) {
     run_tern(#OP, "h", hn_##OP##_h); run_tern(#OP, "s", hn_##OP##_s); run_tern(#OP, "d", hn_##OP##_d);
     XHN_RUN(addhnb) XHN_RUN(addhnt) XHN_RUN(raddhnb) XHN_RUN(raddhnt)
     XHN_RUN(subhnb) XHN_RUN(subhnt) XHN_RUN(rsubhnb) XHN_RUN(rsubhnt)
+#define XLL_RUN(OP, H, I, T, TN) run_narrow(#OP "_imm" #I, #H, xs_##OP##_##H##_##I, #H[0] == 'h' ? 2 : #H[0] == 's' ? 4 : 8);
+    XLL_ALL(XLL_RUN)
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
