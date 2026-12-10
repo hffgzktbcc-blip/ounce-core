@@ -477,6 +477,13 @@ pub fn decode(raw: u32) -> Instruction {
             _ => (true, false),     // Pre-index
         };
 
+        // A load pair into one register twice, and a general-register writeback over a data register, are
+        // CONSTRAINED UNPREDICTABLE; the Apple M3 raises SIGILL for both (overlap_chip.txt).
+        let general = raw & (1 << 26) == 0;
+        if (is_load && rt1 == rt2) || (general && writeback && rn != 31 && (rn == rt1 || rn == rt2)) {
+            return Instruction::Undefined { raw };
+        }
+
         // V == 1: SIMD&FP register pair (S, D or Q), not general registers.
         if (raw & (1 << 26)) != 0 {
             if opc == 3 {
@@ -686,6 +693,10 @@ pub fn decode(raw: u32) -> Instruction {
                 0b11 => (true, false), // Pre-index [Xn, #imm9]!
                 _ => return Instruction::Unimplemented { raw },
             };
+            // Writeback over the data register: SIGILL on the Apple M3 (overlap_chip.txt).
+            if writeback && rn == rt && rn != 31 {
+                return Instruction::Undefined { raw };
+            }
             return Instruction::LoadStoreImm {
                 rt,
                 rn,
@@ -1343,6 +1354,10 @@ fn decode_pauth(raw: u32) -> Option<Instruction> {
     // LDRAA/LDRAB: 11 111 0 00 M S 1 imm9 W 1 Rn Rt
     if (raw & 0xFF20_0400) == 0xF820_0400 {
         let simm = (((raw >> 22) & 1) << 9 | (raw >> 12) & 0x1FF) as u64;
+        // The writeback form over its own data register is SIGILL on the Apple M3, like other loads.
+        if (raw >> 11) & 1 != 0 && rn == rd && rn != 31 {
+            return Some(Instruction::Undefined { raw });
+        }
         return Some(Instruction::LoadAuth {
             rt: rd,
             rn,
@@ -3288,12 +3303,36 @@ mod tests {
         assert!(matches!(decode(0x38C0_0000), Instruction::LoadStoreImm { .. })); // ldursb w0, [x0]
     }
 
+    /// Every register-overlap form of the load/store pairs and writeback loads/stores, as answered by the
+    /// Apple M3 (Linux in Docker, `tools/decode-oracle/chip_probe.c`): refused there means `SIGILL` here.
+    #[test]
+    fn overlapping_load_store_registers_match_the_apple_m3() {
+        let wrong: Vec<&str> = include_str!("overlap_chip.txt")
+            .lines()
+            .filter(|line| {
+                let (word, verdict) = line.split_once(' ').unwrap();
+                let raw = u32::from_str_radix(word, 16).unwrap();
+                match decode(raw) {
+                    Instruction::Undefined { .. } => verdict != "refused",
+                    Instruction::Unimplemented { .. } => false, // stops the run either way
+                    _ => verdict != "ran",
+                }
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "{} differ, first: {:?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(12)]
+        );
+    }
+
     #[test]
     fn unallocated_load_store_pair_is_undefined() {
         // opc 01 with mode 00 (non-temporal) has no LDNPSW / STNPSW.
         assert!(is_undefined(0x6840_0000));
         assert!(is_undefined(0x6800_0000));
-        let ldpsw = decode(0x6940_0000); // ldpsw x0, x0, [x0] (signed offset)
+        let ldpsw = decode(0x6940_0400); // ldpsw x0, x1, [x0] (signed offset)
         assert!(matches!(ldpsw, Instruction::LoadStorePair { signed_word: true, .. }));
     }
 
