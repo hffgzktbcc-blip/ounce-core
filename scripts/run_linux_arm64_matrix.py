@@ -35,6 +35,10 @@ DEFAULT_HEAVY_OPT_MATRIX = 'O1,O2'
 DEFAULT_FAST_BUDGET = 500_000_000
 DEFAULT_HEAVY_BUDGET = 4_000_000_000
 DEFAULT_SECONDS = 600
+# Harnesses whose guest legitimately runs more than the fast budget, with the lowest budget each may be given.
+# sve-kat gains cases with every SVE2 piece: it ran 534.6M instructions at -O1 on 10 Dec 2026, over the 500M default,
+# so main's Differential verification reported execution-failed on both engines until this floor was added.
+BUDGET_FLOORS = {'sve-kat': 1_000_000_000}
 
 
 def is_linux_elf_harness(harness):
@@ -77,7 +81,7 @@ def harness_profile(
         'heavy': is_heavy,
         'opt_matrix': ','.join(levels),
         'levels': levels,
-        'budget': heavy_budget if is_heavy else fast_budget,
+        'budget': max(heavy_budget if is_heavy else fast_budget, BUDGET_FLOORS.get(harness_name, 0)),
     }
 
 

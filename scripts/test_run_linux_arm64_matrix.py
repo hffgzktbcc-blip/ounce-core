@@ -45,6 +45,16 @@ class HarnessSelectionTests(unittest.TestCase):
             self.assertEqual(heavy['levels'], ['O1', 'O2'])
             self.assertEqual(heavy['budget'], 4_000_000_000)
 
+    def test_sve_kat_budget_floor(self):
+        # sve-kat ran 534.6M instructions at -O1, so the 500M fast default made it fail on both engines.
+        kat = matrix.harness_profile('sve-kat')
+        self.assertFalse(kat['heavy'])
+        self.assertEqual(kat['levels'], ['O1', 'O2', 'O3_M1'])
+        self.assertGreaterEqual(kat['budget'], 1_000_000_000)
+        # The floor never lowers a budget that is already higher, and other harnesses keep the default.
+        self.assertEqual(matrix.harness_profile('sve-kat', fast_budget=2_000_000_000)['budget'], 2_000_000_000)
+        self.assertEqual(matrix.harness_profile('lz4')['budget'], 500_000_000)
+
     def test_build_verify_cmd_defaults_and_qemu(self):
         profile = matrix.harness_profile('kissfft')
         cmd = matrix.build_verify_cmd(
