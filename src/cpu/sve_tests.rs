@@ -3980,6 +3980,95 @@ fn sve2_shift_right_narrow_matches_expectation_on_all_tiers() {
     }
 }
 
+/// SVE2 add and subtract wide (`SADDWB`, `SADDWT`, `UADDWB`, `UADDWT`, `SSUBWB`, `SSUBWT`, `USUBWB`, `USUBWT`), the
+/// three wide sizes: a full-width lane of `Zn` plus or minus a sign- or zero-extended half-width lane of `Zm`
+/// (bottom = even, top = odd), wrapping. The words follow `0x45004000 | size | Zm | S | U | T | Zn | Zd` for
+/// `Zd=z3, Zn=z7, Zm=z9`. The expectation builds each lane from byte arrays with i128.
+#[test]
+fn sve2_add_sub_wide_matches_expectation_on_all_tiers() {
+    let n1: u128 = 0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80;
+    let m1: u128 = 0x8000_7FFF_C000_4000_0003_FFFD_1234_EDCB;
+    let vectors: [(u128, u128); 4] = [
+        (n1, m1),
+        (m1, n1),
+        (u128::MAX, u128::MAX),
+        (
+            0x7FFF_FFFF_FFFF_FFFF_8000_0000_0000_0000,
+            0x8080_8080_8080_8080_7F7F_7F7F_7F7F_7F7F,
+        ),
+    ];
+    for sub in [false, true] {
+        for signed in [true, false] {
+            for top in [false, true] {
+                for esize in 1u32..4 {
+                    let word = 0x4500_4000
+                        | (u32::from(sub) << 12)
+                        | (esize << 22)
+                        | (9 << 16)
+                        | (u32::from(!signed) << 11)
+                        | (u32::from(top) << 10)
+                        | (7 << 5)
+                        | 3;
+                    let nbytes = 1usize << (esize - 1); // narrow lane width in bytes
+                    let wbytes = nbytes * 2;
+                    for &(n, m) in &vectors {
+                        let (nb, mb) = (n.to_le_bytes(), m.to_le_bytes());
+                        let mut eb = [0u8; 16];
+                        for lane in 0..(16 / wbytes) {
+                            let mut a = 0i128;
+                            for k in 0..wbytes {
+                                a |= i128::from(nb[lane * wbytes + k]) << (8 * k);
+                            }
+                            let at = (2 * lane + usize::from(top)) * nbytes;
+                            let mut b = 0i128;
+                            for k in 0..nbytes {
+                                b |= i128::from(mb[at + k]) << (8 * k);
+                            }
+                            if signed && b >> (8 * nbytes - 1) != 0 {
+                                b -= 1i128 << (8 * nbytes);
+                            }
+                            let r = if sub { a - b } else { a + b };
+                            for k in 0..wbytes {
+                                eb[lane * wbytes + k] = ((r >> (8 * k)) & 0xFF) as u8;
+                            }
+                        }
+                        let expect = u128::from_le_bytes(eb);
+                        for &tier in tiers() {
+                            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                                cpu.regs.write_q(3, 0xA5A5_A5A5_A5A5_A5A5_5A5A_5A5A_5A5A_5A5A);
+                                cpu.regs.write_q(7, n);
+                                cpu.regs.write_q(9, m);
+                            });
+                            assert_eq!(
+                                cpu.regs.read_q(3),
+                                expect,
+                                "sub={sub} signed={signed} top={top} esize {esize} n {n:#x} m {m:#x} tier {tier}"
+                            );
+                            assert_eq!(cpu.regs.read_q(7), n, "Zn untouched, tier {tier}");
+                            assert_eq!(cpu.regs.read_q(9), m, "Zm untouched, tier {tier}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Hand-worked 16-bit lane 0 (Zn = 0x0100): the byte 0xFF is -1 signed and 255 unsigned.
+    for (word, want) in [
+        (0x4549_40E3u32, 0x00FFu128), // SADDWB.h: 256 + -1
+        (0x4549_48E3, 0x01FF),        // UADDWB.h: 256 + 255
+        (0x4549_50E3, 0x0101),        // SSUBWB.h: 256 - -1
+        (0x4549_58E3, 0x0001),        // USUBWB.h: 256 - 255
+    ] {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(7, 0x0100);
+                cpu.regs.write_q(9, 0x00FF);
+            });
+            assert_eq!(cpu.regs.read_q(3) & 0xFFFF, want, "word {word:#x} tier {tier}");
+        }
+    }
+}
+
 /// SVE2 add/subtract narrow high part (`ADDHNB`/`T`, `RADDHNB`/`T`, `SUBHNB`/`T`, `RSUBHNB`/`T`). The expectation
 /// divides an i128 sum modulo the wide width; top forms keep the even narrow lanes of `Zd`.
 #[test]
