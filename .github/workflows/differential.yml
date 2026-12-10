@@ -256,6 +256,9 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Record which Arm chip this runner has
+        # GitHub hands out more than one model; 0xd49 is Neoverse-N2, 0xd84 is Neoverse-V3.
+        run: grep -m1 'CPU part' /proc/cpuinfo
       - name: Install Linux ARM64 build and verification dependencies
         run: |
           sudo apt-get update
@@ -349,7 +352,10 @@ jobs:
           if [ "$kind" = suite ] && [ "$RUNNER_OS" = Windows ]; then
             echo "UNSUPPORTED=scripts/verify suites need clang, POSIX tools and an AArch64 native oracle; use linux-arm or macos-arm" >> "$GITHUB_ENV"
           fi
-          echo "target=$TARGET kind=$kind os=$RUNNER_OS/$RUNNER_ARCH"
+          part=$( { grep -m1 'CPU part' /proc/cpuinfo || sysctl -n machdep.cpu.brand_string; } 2>/dev/null | sed 's/.*:[[:space:]]*//' || true)
+          case "$part" in 0xd49) cpu="Neoverse-N2 (0xd49)";; 0xd84) cpu="Neoverse-V3 (0xd84)";; *) cpu="$part";; esac
+          echo "CPU=$cpu" >> "$GITHUB_ENV"
+          echo "target=$TARGET kind=$kind os=$RUNNER_OS/$RUNNER_ARCH cpu=$cpu"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         if: env.UNSUPPORTED == ''
         with:
@@ -417,6 +423,7 @@ jobs:
           data = {
               'target': os.environ['TARGET'], 'kind': os.environ.get('KIND', ''),
               'runner': os.environ['RUNNER_OS'] + '/' + os.environ['RUNNER_ARCH'],
+              'cpu': os.environ.get('CPU', ''),
               'sha': os.environ['GITHUB_SHA'], 'engines': os.environ['ENGINES'], 'opt': os.environ['OPT'],
               'rc': rc, 'wall_seconds': os.environ.get('WALL', ''), 'verdict': verdict,
               'result_line': result, 'note': unsupported,
@@ -424,7 +431,7 @@ jobs:
           (root / 'verdict.json').write_text(json.dumps(data, indent=2) + '\n')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as out:
               out.write(f"### {data['target']} on {data['runner']}: {verdict}\n\n")
-              for k in ('kind', 'sha', 'rc', 'wall_seconds', 'result_line', 'note'):
+              for k in ('kind', 'cpu', 'sha', 'rc', 'wall_seconds', 'result_line', 'note'):
                   if data[k]:
                       out.write(f"- {k}: `{data[k]}`\n")
           print(json.dumps(data))

@@ -38,8 +38,8 @@
 <div class="tbl" tabindex="0"><table>
 <thead><tr><th scope="col">Family</th><th scope="col">Chips</th><th scope="col">Result</th></tr></thead>
 <tbody>
-<tr><td>Integer scalar (<a href="https://github.com/hffgzktbcc-blip/ounce-core/pull/1014">#1014</a>)</td><td>Apple M3 and Neoverse-N2, 68,929 words each</td><td>0 mismatches. Found one gap: <code>SMULH</code>/<code>UMULH</code> with <code>Ra</code> not 31 did not run here; fixed in <a href="https://github.com/hffgzktbcc-blip/ounce-core/pull/1018">#1018</a>.</td></tr>
-<tr><td>Atomics (<a href="https://github.com/hffgzktbcc-blip/ounce-core/pull/1015">#1015</a>)</td><td>Apple M3 and Neoverse-N2</td><td>A real bug: an atomic crossing a 16-byte block should fault, and the emulator did not (580 words differed). Fixed; 0 differences afterwards on the M3.</td></tr>
+<tr><td>Integer scalar (<a href="https://github.com/hffgzktbcc-blip/ounce-core/pull/1014">#1014</a>)</td><td>Apple M3 and GitHub's Arm server, 68,929 words each</td><td>0 mismatches. Found one gap: <code>SMULH</code>/<code>UMULH</code> with <code>Ra</code> not 31 did not run here; fixed in <a href="https://github.com/hffgzktbcc-blip/ounce-core/pull/1018">#1018</a>.</td></tr>
+<tr><td>Atomics (<a href="https://github.com/hffgzktbcc-blip/ounce-core/pull/1015">#1015</a>)</td><td>Apple M3 and GitHub's Arm server</td><td>A real bug: an atomic crossing a 16-byte block should fault, and the emulator did not (580 words differed). Fixed; 0 differences afterwards on the M3.</td></tr>
 <tr><td>Conditional branches</td><td>Apple M3 and Neoverse-N2, 81,288 words each</td><td>0 differences. Not covered: <code>BL</code> and register branches.</td></tr>
 </tbody>
 </table></div>
