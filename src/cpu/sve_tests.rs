@@ -3579,3 +3579,207 @@ fn sve_cmp_less_than_immediate_all_tiers() {
         );
     }
 }
+
+/// SVE2 predicated saturating and rounding shifts by a fixed amount (`SQSHL`, `UQSHL`, `SQSHLU`, `SRSHR`,
+/// `URSHR`), all four element sizes and every legal shift. Words are `0x04 | tszh | 00 | opc[19:16] | 100 |
+/// Pg=p1 | tszl | imm3 | Zdn=z3` (opcodes checked against `clang`). The expectation uses plain multiply and
+/// divide, a different route from the executor's shifts.
+#[test]
+fn sve2_saturating_rounding_immediate_shifts_match_arithmetic_expectation_on_all_tiers() {
+    // (opc, left shift, signed input, unsigned result)
+    let forms = [
+        (0x6u32, true, true, false), // SQSHL
+        (0x7, true, false, true),    // UQSHL
+        (0xF, true, true, true),     // SQSHLU
+        (0xC, false, true, false),   // SRSHR
+        (0xD, false, false, true),   // URSHR
+    ];
+    let values: [u128; 4] = [
+        0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80,
+        0x8000_0000_0000_0000_7FFF_FFFF_FFFF_FFFF,
+        0x0000_0000_0000_0001_FFFF_FFFF_FFFF_FFFF,
+        0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210,
+    ];
+    for (opc, left, signed_in, unsigned_out) in forms {
+        for esize in 0u32..4 {
+            let bits = 8u32 << esize;
+            let mask = u128::from(u64::MAX >> (64 - bits));
+            let lanes = 128 / bits;
+            let mut pred = 0u16;
+            for lane in 0..lanes {
+                if lane % 3 != 2 {
+                    pred |= 1 << (lane * (bits / 8));
+                }
+            }
+            let (lo, hi) = if unsigned_out {
+                (0, (1i128 << bits) - 1)
+            } else {
+                (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+            };
+            let shifts = if left { 0..bits } else { 1..bits + 1 };
+            for shift in shifts {
+                let imm = if left { bits + shift } else { 2 * bits - shift };
+                let word = 0x0400_8000
+                    | ((imm >> 5) << 22)
+                    | (opc << 16)
+                    | (1 << 10)
+                    | (((imm >> 3) & 3) << 8)
+                    | ((imm & 7) << 5)
+                    | 3;
+                for &value in &values {
+                    let mut expect = 0u128;
+                    for lane in 0..lanes {
+                        let at = lane * bits;
+                        let raw = ((value >> at) & mask) as u64;
+                        let r = if lane % 3 != 2 {
+                            let v = if signed_in {
+                                i128::from((raw << (64 - bits)) as i64 >> (64 - bits))
+                            } else {
+                                i128::from(raw)
+                            };
+                            let r = if left {
+                                (v * (1i128 << shift)).clamp(lo, hi)
+                            } else {
+                                // Rounding right shift: add half the divisor, then floor-divide.
+                                (v + (1i128 << (shift - 1))).div_euclid(1i128 << shift)
+                            };
+                            (r as u128) & mask
+                        } else {
+                            u128::from(raw)
+                        };
+                        expect |= r << at;
+                    }
+                    for &tier in tiers() {
+                        let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                            cpu.regs.write_q(3, value);
+                            cpu.regs.p[1] = pred;
+                        });
+                        assert_eq!(
+                            cpu.regs.read_q(3),
+                            expect,
+                            "opc {opc:#x} esize {esize} shift {shift} value {value:#x} tier {tier}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A few answers worked out by hand, so the test does not rest on its own arithmetic alone.
+#[test]
+fn sve2_immediate_shift_hand_worked_values() {
+    // (word, input byte, output byte), all `z3.b, p1/m` with every lane active.
+    let cases = [
+        (0x0406_8523u32, 0x40u8, 0x7Fu8), // sqshl #1: 64*2 sticks at 127
+        (0x0406_8523, 0xC0, 0x80),        // sqshl #1: -64*2 = -128
+        (0x0407_8523, 0x80, 0xFF),        // uqshl #1: 128*2 sticks at 255
+        (0x040F_8523, 0xFF, 0x00),        // sqshlu #1: -1 sticks at 0
+        (0x040F_8523, 0x40, 0x80),        // sqshlu #1: 64*2 = 128
+        (0x040C_85E3, 0xFF, 0x00),        // srshr #1: -1/2 rounds to 0
+        (0x040D_85E3, 0xFF, 0x80),        // urshr #1: 255/2 rounds to 128
+    ];
+    for (word, input, output) in cases {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(3, u128::from_le_bytes([input; 16]));
+                cpu.regs.p[1] = 0xFFFF;
+            });
+            assert_eq!(
+                cpu.regs.read_q(3),
+                u128::from_le_bytes([output; 16]),
+                "word {word:#x} input {input:#x} tier {tier}"
+            );
+        }
+    }
+}
+
+/// SVE2 saturating extract narrow (`SQXTNB`/`T`, `UQXTNB`/`T`, `SQXTUNB`/`T`), the three source sizes. Words are
+/// LLVM's (`clang -march=armv9-a`) layout with `Zd=z3, Zn=z7`. The expectation uses byte arrays and i128; top forms
+/// keep the even narrow lanes of `Zd`, bottom forms zero the odd ones.
+#[test]
+fn sve2_saturating_extract_narrow_matches_expectation_on_all_tiers() {
+    let vals: [u128; 6] = [
+        0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80,
+        0x0000_007F_0000_0080_FFFF_FF80_FFFF_FF7F,
+        0x0000_0000_7FFF_FFFF_FFFF_FFFF_8000_0000,
+        0x0000_00FF_0000_0100_0000_7FFF_0000_8000,
+        u128::MAX,
+        0x8000_0000_0000_0000_7FFF_FFFF_FFFF_FFFF,
+    ];
+    let old: u128 = 0x1122_3344_5566_7788_99AA_BBCC_DDEE_F00D;
+    for kind in 0u32..3 {
+        for top in [false, true] {
+            for (esize, tsz) in [(1usize, 1u32), (2, 2), (3, 4)] {
+                let word = 0x4520_4000
+                    | ((tsz >> 2) << 22)
+                    | ((tsz & 3) << 19)
+                    | (kind << 11)
+                    | (u32::from(top) << 10)
+                    | (7 << 5)
+                    | 3;
+                let nbytes = 1usize << (esize - 1);
+                let wbytes = nbytes * 2;
+                let nbits = 8 * nbytes as u32;
+                let (lo, hi) = if kind == 0 {
+                    (-(1i128 << (nbits - 1)), (1i128 << (nbits - 1)) - 1)
+                } else {
+                    (0, (1i128 << nbits) - 1)
+                };
+                for &n in &vals {
+                    let nb = n.to_le_bytes();
+                    let mut eb = if top { old.to_le_bytes() } else { [0u8; 16] };
+                    for lane in 0..(16 / wbytes) {
+                        let mut v = 0i128;
+                        for k in 0..wbytes {
+                            v |= i128::from(nb[lane * wbytes + k]) << (8 * k);
+                        }
+                        if kind != 1 && v >> (8 * wbytes - 1) != 0 {
+                            v -= 1i128 << (8 * wbytes);
+                        }
+                        let result = v.clamp(lo, hi);
+                        let at = (2 * lane + usize::from(top)) * nbytes;
+                        for k in 0..nbytes {
+                            eb[at + k] = ((result >> (8 * k)) & 0xFF) as u8;
+                        }
+                    }
+                    for &tier in tiers() {
+                        let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                            cpu.regs.write_q(3, old);
+                            cpu.regs.write_q(7, n);
+                        });
+                        assert_eq!(
+                            cpu.regs.read_q(3),
+                            u128::from_le_bytes(eb),
+                            "kind={kind} top={top} esize {esize} n {n:#x} tier {tier}"
+                        );
+                        assert_eq!(cpu.regs.read_q(7), n, "Zn untouched, tier {tier}");
+                    }
+                }
+            }
+        }
+    }
+    // The other tsz values and opc 3 are not these instructions.
+    for tsz in [0u32, 3, 5, 6, 7] {
+        let word = 0x4520_4000 | ((tsz >> 2) << 22) | ((tsz & 3) << 19) | (7 << 5) | 3;
+        assert!(crate::cpu::sve::decode(word).is_none(), "tsz {tsz}");
+    }
+    assert!(crate::cpu::sve::decode(0x4528_5820).is_none(), "opc 3");
+    // The assembler's own words for six forms, so a wrong field layout in the loop above cannot hide.
+    for (word, n, want) in [
+        (0x4528_4020u32, 0x0100u128, 0x007Fu128), // sqxtnb z0.b, z1.h: 256 sticks at 127
+        (0x4528_4820, 0x0100, 0x00FF),            // uqxtnb z0.b, z1.h: 256 sticks at 255
+        (0x4528_5020, 0xFFFF, 0x0000),            // sqxtunb z0.b, z1.h: -1 sticks at 0
+        (0x4530_4420, 0xFFFF_0000, 0x8000_0000),  // sqxtnt z0.h, z1.s: -65536 sticks at -32768
+        (0x4560_4820, 0x1_0000_0000, 0xFFFF_FFFF), // uqxtnb z0.s, z1.d
+        (0x4560_5420, 0x7F, 0x0000_007F_0000_0000), // sqxtunt z0.s, z1.d
+    ] {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(0, 0);
+                cpu.regs.write_q(1, n);
+            });
+            assert_eq!(cpu.regs.read_q(0), want, "word {word:#x} tier {tier}");
+        }
+    }
+}

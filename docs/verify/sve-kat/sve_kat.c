@@ -8,8 +8,11 @@
  * SVE2 absolute-difference-and-accumulate pair SABA and UABA and the eight predicated halving add/subtract
  * instructions (SHADD, UHADD, SHSUB, UHSUB, SRHADD, URHADD, SHSUBR, UHSUBR) and the eight predicated saturating
  * add/subtract instructions (SQADD, UQADD, SQSUB, UQSUB, SUQADD, USQADD, SQSUBR, UQSUBR) and the predicated saturating absolute value / negate pair (SQABS, SQNEG) and the unpredicated saturating doubling multiply high pair (SQDMULH, SQRDMULH) in all four element sizes.
- * It also covers the predicated SVE2 saturating/rounding register shifts (SRSHL to UQRSHLR).
+ * It also covers the predicated SVE2 saturating/rounding register shifts (SRSHL to UQRSHLR) and the shifts by
+ * a fixed amount (SQSHL, UQSHL, SQSHLU, SRSHR, URSHR) at the smallest, a small, a middle and the largest amount.
  * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) and absolute-difference accumulates (SABALB, SABALT, UABALB, UABALT) and multiply-accumulates and multiply-subtracts (SMLALB, SMLALT, UMLALB, UMLALT, SMLSLB, SMLSLT, UMLSLB, UMLSLT) and saturating doubling multiplies (SQDMULLB, SQDMULLT) and saturating doubling multiply-accumulates and multiply-subtracts (SQDMLALB, SQDMLALT, SQDMLSLB, SQDMLSLT) at the three wide sizes.
+ * It also covers the SVE2 saturating extract narrow instructions (SQXTNB, SQXTNT, UQXTNB, UQXTNT, SQXTUNB, SQXTUNT; sizes
+ * named by the wide source lane).
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * It also covers the predicated integer compares (CMPEQ/NE/GE/GT/HS/HI with a vector, those and LT/LE/LO/LS
  * with an immediate) and WHILELT/LE/LO/LS (W and X operands), digesting the result predicate and NZCV.
@@ -237,6 +240,27 @@ HALVE_ALL(uqshlr)
 HALVE_ALL(sqrshlr)
 HALVE_ALL(uqrshlr)
 
+/* SVE2 predicated saturating/rounding shift by a fixed amount: Zdn from the first input array, the predicate from
+ * the third. The amount is part of the instruction word, so each (op, size, amount) is its own function. */
+#define IMM_LEFT(X, OP)                                                                                \
+    X(OP, b, 0) X(OP, b, 1) X(OP, b, 3) X(OP, b, 7) X(OP, h, 0) X(OP, h, 1) X(OP, h, 8) X(OP, h, 15)    \
+    X(OP, s, 0) X(OP, s, 1) X(OP, s, 16) X(OP, s, 31) X(OP, d, 0) X(OP, d, 1) X(OP, d, 32) X(OP, d, 63)
+#define IMM_RIGHT(X, OP)                                                                               \
+    X(OP, b, 1) X(OP, b, 3) X(OP, b, 8) X(OP, h, 1) X(OP, h, 8) X(OP, h, 16)                            \
+    X(OP, s, 1) X(OP, s, 16) X(OP, s, 32) X(OP, d, 1) X(OP, d, 32) X(OP, d, 64)
+#define IMM_ALL(X) IMM_LEFT(X, sqshl) IMM_LEFT(X, uqshl) IMM_LEFT(X, sqshlu) IMM_RIGHT(X, srshr) IMM_RIGHT(X, urshr)
+#define IMM_DEF(OP, T, I)                                                                              \
+    static void imm_##OP##_##T##_##I(uint8_t *d, const uint8_t *n, const uint8_t *m, const uint8_t *k) { \
+        (void)m;                                                                                       \
+        __asm__ volatile(SVE2_DIR "ldr q0, [%1]\n\t"                                                   \
+                                  "ldr p0, [%2]\n\t" #OP " z0." #T ", p0/m, z0." #T ", #" #I "\n\t"     \
+                                  "str q0, [%0]"                                                       \
+                         :                                                                             \
+                         : "r"(d), "r"(n), "r"(k)                                                      \
+                         : "v0", "p0", "memory");                                                      \
+    }
+IMM_ALL(IMM_DEF)
+
 /* SVE2 predicated saturating absolute value / negate: Zd (z0, merged) from n, Zn (z1) from m, random predicate. */
 #define UNSAT(NAME, MN, T)                                                                             \
     static void NAME(uint8_t *d, const uint8_t *n, const uint8_t *m, const uint8_t *k) {               \
@@ -334,6 +358,26 @@ WABA_ALL(sqdmlalb)
 WABA_ALL(sqdmlalt)
 WABA_ALL(sqdmlslb)
 WABA_ALL(sqdmlslt)
+
+/* SVE2 saturating extract narrow: Zd (z0, from the first input, which the top forms partly keep) = Zn (z1, second input) saturated from size TN to half width T. */
+#define XTN(NAME, MN, T, TN)                                                                           \
+    static void NAME(uint8_t *d, const uint8_t *n, const uint8_t *m, const uint8_t *k) {               \
+        (void)k;                                                                                       \
+        __asm__ volatile(SVE2_DIR "ldr q0, [%1]\n\t"                                                   \
+                                  "ldr q1, [%2]\n\t" MN " z0." T ", z1." TN "\n\t"                     \
+                                  "str q0, [%0]"                                                       \
+                         :                                                                             \
+                         : "r"(d), "r"(n), "r"(m)                                                      \
+                         : "v0", "v1", "memory");                                                      \
+    }
+#define XTN_ALL(OP)                                                                                    \
+    XTN(xt_##OP##_h, #OP, "b", "h") XTN(xt_##OP##_s, #OP, "h", "s") XTN(xt_##OP##_d, #OP, "s", "d")
+XTN_ALL(sqxtnb)
+XTN_ALL(sqxtnt)
+XTN_ALL(uqxtnb)
+XTN_ALL(uqxtnt)
+XTN_ALL(sqxtunb)
+XTN_ALL(sqxtunt)
 
 /* EXT takes its position as an immediate, so every value gets its own asm statement. */
 #define EXT_IMMS(X) \
@@ -529,6 +573,42 @@ static void run_shift(const char *name, const char *sz, tern_fn fn, unsigned byt
             print_hex("n", n, 16);
             print_hex("m", m, 16);
             print_hex("k", k, 16);
+            print_hex("d", d, 16);
+            printf("\n");
+        }
+    }
+    summary(name, sz, ITERS, &dg);
+}
+
+/* Source lanes of `bytes` bytes for the narrowing instructions: mostly within two of a saturation limit of the half
+ * width lane (signed or unsigned), sometimes the wide lane's own extremes, sometimes fully random. */
+static void gen_narrow_vec(uint8_t *out, unsigned bytes) {
+    unsigned half = bytes * 4;
+    for (unsigned at = 0; at < 16; at += bytes) {
+        const uint64_t edges[] = {0, 1ULL << (half - 1), 0 - (1ULL << (half - 1)), 1ULL << half,
+                                  1ULL << (bytes * 8 - 1)};
+        unsigned pick = (unsigned)(rng() % 7);
+        uint64_t v = pick < 5 ? edges[pick] + (rng() % 5) - 2 : rng();
+        for (unsigned b = 0; b < bytes; b++) out[at + b] = (uint8_t)(v >> (8 * b));
+    }
+}
+
+static void run_narrow(const char *name, const char *sz, tern_fn fn, unsigned bytes) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < ITERS; i++) {
+        uint8_t n[16] __attribute__((aligned(16))), k[16] __attribute__((aligned(16))),
+            d[16] __attribute__((aligned(16))), old[16] __attribute__((aligned(16)));
+        gen_narrow_vec(n, bytes);
+        gen_vec(old);
+        memcpy(d, old, sizeof d);
+        memset(k, 0, sizeof k);
+        fn(d, old, n, k);
+        fnv_bytes(&dg, d, 16);
+        if (i < DETAIL) {
+            printf("  %s.%s i=%u", name, sz, i);
+            print_hex("old", old, 16);
+            print_hex("n", n, 16);
             print_hex("d", d, 16);
             printf("\n");
         }
@@ -1612,6 +1692,26 @@ int main(void) {
     run_shift("uqrshlr", "s", hv_uqrshlr_s, 4, 1);
     run_shift("uqrshlr", "d", hv_uqrshlr_d, 8, 1);
     run_cmp_and_while();
+#define IMM_RUN(OP, T, I) run_tern(#OP "_imm" #I, #T, imm_##OP##_##T##_##I);
+    IMM_ALL(IMM_RUN)
+    run_narrow("sqxtnb", "h", xt_sqxtnb_h, 2);
+    run_narrow("sqxtnb", "s", xt_sqxtnb_s, 4);
+    run_narrow("sqxtnb", "d", xt_sqxtnb_d, 8);
+    run_narrow("sqxtnt", "h", xt_sqxtnt_h, 2);
+    run_narrow("sqxtnt", "s", xt_sqxtnt_s, 4);
+    run_narrow("sqxtnt", "d", xt_sqxtnt_d, 8);
+    run_narrow("uqxtnb", "h", xt_uqxtnb_h, 2);
+    run_narrow("uqxtnb", "s", xt_uqxtnb_s, 4);
+    run_narrow("uqxtnb", "d", xt_uqxtnb_d, 8);
+    run_narrow("uqxtnt", "h", xt_uqxtnt_h, 2);
+    run_narrow("uqxtnt", "s", xt_uqxtnt_s, 4);
+    run_narrow("uqxtnt", "d", xt_uqxtnt_d, 8);
+    run_narrow("sqxtunb", "h", xt_sqxtunb_h, 2);
+    run_narrow("sqxtunb", "s", xt_sqxtunb_s, 4);
+    run_narrow("sqxtunb", "d", xt_sqxtunb_d, 8);
+    run_narrow("sqxtunt", "h", xt_sqxtunt_h, 2);
+    run_narrow("sqxtunt", "s", xt_sqxtunt_s, 4);
+    run_narrow("sqxtunt", "d", xt_sqxtunt_d, 8);
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;

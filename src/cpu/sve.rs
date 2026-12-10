@@ -404,6 +404,16 @@ pub enum SveOp {
         /// Bits 19:16 of the word, `Q N R U`: saturate, reversed (`Zm` is the value), round, unsigned.
         code: u8,
     },
+    /// SVE2 predicated saturating/rounding shift by a fixed amount (`SQSHL`, `UQSHL`, `SQSHLU`, `SRSHR`,
+    /// `URSHR`). Inactive lanes keep `Zdn`.
+    SatShiftImm {
+        zdn: u8,
+        pg: u8,
+        esize: u8,
+        shift: u8,
+        /// Bits 19:16 of the word: 6 SQSHL, 7 UQSHL, 12 SRSHR, 13 URSHR, 15 SQSHLU.
+        code: u8,
+    },
     /// SVE2 predicated saturating absolute value / negate (`SQABS`, `SQNEG`): `Zd = saturate(|Zn|)` or
     /// `saturate(-Zn)` per active lane; inactive lanes keep `Zd`.
     SatUnary {
@@ -501,6 +511,17 @@ pub enum SveOp {
         zn: u8,
         zm: u8,
         esize: u8,
+        top: bool,
+    },
+    /// SVE2 saturating extract narrow (`SQXTNB`/`SQXTNT`, `UQXTNB`/`UQXTNT`, `SQXTUNB`/`SQXTUNT`): each wide lane of
+    /// `Zn` is saturated to half its width. Bottom forms write the even narrow lanes of `Zd` and zero the odd ones;
+    /// top (`top` true) forms write the odd lanes and keep the even ones. `kind`: 0 signed to signed, 1 unsigned to
+    /// unsigned, 2 signed to unsigned. SVE does not set `FPSR.QC`. `esize` is the wide size, 1..=3.
+    SatExtractNarrow {
+        zd: u8,
+        zn: u8,
+        esize: u8,
+        kind: u8,
         top: bool,
     },
     PredShiftImm {
@@ -1136,6 +1157,21 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             top: (raw >> 10) & 1 != 0,
         });
     }
+    // SVE2 SQXTNB/T, UQXTNB/T, SQXTUNB/T: 0x45 | 0 | tszh[22] | 1 | tszl[20:19] | 000 | 010 | opc[12:11] | T[10] |
+    // Zn | Zd. tsz = tszh:tszl names the narrow size (1, 2 or 4 bytes); other tsz values and opc 3 are not encodings.
+    if (raw & 0xFFA7_E000) == 0x4520_4000 {
+        let tsz = (((raw >> 22) & 1) << 2) | ((raw >> 19) & 3);
+        let kind = ((raw >> 11) & 3) as u8;
+        if tsz.is_power_of_two() && kind != 3 {
+            return Some(SveOp::SatExtractNarrow {
+                zd: (raw & 31) as u8,
+                zn: ((raw >> 5) & 31) as u8,
+                esize: tsz.trailing_zeros() as u8 + 1,
+                kind,
+                top: (raw >> 10) & 1 != 0,
+            });
+        }
+    }
     // SVE2 absolute difference and accumulate: 0x45 | size[23:22] | 0 | Zm | 11111 | U[10] | Zn | Zda.
     if (raw & 0xFF20_F800) == 0x4500_F800 {
         return Some(SveOp::AbsDiffAccum {
@@ -1223,7 +1259,29 @@ pub fn decode(raw: u32) -> Option<SveOp> {
     }
     // Predicated shift by immediate: 0x04 | tszh[23:22] | 00 | opc[19:18]=00 | L[17] U[16] | 100 |
     // Pg | tszl[9:8] | imm3[7:5] | Zdn. `tsz:imm3` is `2*bits - shift` for right shifts and
-    // `bits + shift` for left shifts. opc != 00 (ASRD, SQSHL, ...) is not handled here.
+    // `bits + shift` for left shifts. ASRD is not handled.
+    // The SVE2 saturating/rounding forms share the layout with bits 19:16 = 0110, 0111, 1100, 1101, 1111.
+    if (raw & 0xFF30_E000) == 0x0400_8000 && matches!((raw >> 16) & 15, 6 | 7 | 12 | 13 | 15) {
+        let tsz = (((raw >> 22) & 3) << 2) | ((raw >> 8) & 3);
+        if tsz != 0 {
+            let esize = (31 - tsz.leading_zeros()) as u8;
+            let bits = 8u32 << esize;
+            let tsz_imm3 = (tsz << 3) | ((raw >> 5) & 7);
+            let code = ((raw >> 16) & 15) as u8;
+            let shift = if matches!(code, 12 | 13) {
+                2 * bits - tsz_imm3
+            } else {
+                tsz_imm3 - bits
+            };
+            return Some(SveOp::SatShiftImm {
+                zdn: (raw & 31) as u8,
+                pg: ((raw >> 10) & 7) as u8,
+                esize,
+                shift: shift as u8,
+                code,
+            });
+        }
+    }
     if (raw & 0xFF3C_E000) == 0x0400_8000 {
         let tsz = (((raw >> 22) & 3) << 2) | ((raw >> 8) & 3);
         if tsz != 0 {
@@ -2353,6 +2411,41 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             };
             cpu.regs.write_q(zdn, res);
         }
+        SveOp::SatExtractNarrow {
+            zd,
+            zn,
+            esize,
+            kind,
+            top,
+        } => {
+            let wide = 8u32 << esize;
+            let narrow = wide / 2;
+            let (wmask, nmask) = (lane_mask(wide), lane_mask(narrow));
+            let n = cpu.regs.read_q(zn);
+            let (lo, hi) = match kind {
+                0 => (-(1i128 << (narrow - 1)), (1i128 << (narrow - 1)) - 1),
+                _ => (0, i128::from(nmask)),
+            };
+            // Top forms keep the even lanes of Zd; bottom forms start from zero, which clears the odd lanes.
+            let mut out = 0u128;
+            if top {
+                let old = cpu.regs.read_q(zd);
+                for i in 0..(128 / wide) {
+                    out |= old & (u128::from(nmask) << (i * wide));
+                }
+            }
+            for i in 0..(128 / wide) {
+                let raw = ((n >> (i * wide)) as u64) & wmask;
+                let value = if kind == 1 {
+                    i128::from(raw)
+                } else {
+                    i128::from(sign_extend_u64(raw, wide))
+                };
+                let result = value.clamp(lo, hi) as u128 & u128::from(nmask);
+                out |= result << (i * wide + if top { narrow } else { 0 });
+            }
+            cpu.regs.write_q(zd, out);
+        }
         SveOp::WideningDblMul { zd, zn, zm, esize, top } => {
             let wide = 8u32 << esize;
             let narrow = wide / 2;
@@ -2678,6 +2771,37 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                     ((dn >> shift) as u64) & mask
                 };
                 out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zdn, out);
+        }
+        SveOp::SatShiftImm {
+            zdn,
+            pg,
+            esize,
+            shift,
+            code,
+        } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let dn = cpu.regs.read_q(zdn);
+            let right = matches!(code, 12 | 13);
+            let by = if right { -i64::from(shift) } else { i64::from(shift) };
+            let mut out = 0u128;
+            for i in 0..(128 / bits) {
+                let at = i * bits;
+                let a = ((dn >> at) as u64) & mask;
+                let r = if !lane_active(pred, i, esize) {
+                    a
+                } else if code == 15 {
+                    // SQSHLU: signed input, unsigned limits. A negative lane sticks at zero.
+                    let a = if sign_extend_u64(a, bits) < 0 { 0 } else { a };
+                    shift_lane(a, by, bits, true, false, true)
+                } else {
+                    // SQSHL / UQSHL saturate; SRSHR / URSHR round. Odd codes are unsigned.
+                    shift_lane(a, by, bits, !right, right, code & 1 != 0)
+                };
+                out |= u128::from(r) << at;
             }
             cpu.regs.write_q(zdn, out);
         }
