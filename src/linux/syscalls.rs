@@ -4,6 +4,7 @@
 
 use super::elf::{PAGE, align_up};
 use super::layout::Layout;
+use super::signals::PendingSignal;
 use crate::mmu::{Memory, Permission};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
@@ -521,13 +522,8 @@ pub struct Process {
     /// Pages to keep coherent with their files, by address.
     shared_pages: BTreeMap<u64, SharedPage>,
     pub(super) signal_mask: u64,
-    /// Signals raised with `tgkill` while blocked, waiting for `rt_sigprocmask` to unblock them (bit `n - 1`).
-    pub(super) signal_pending: u64,
-    /// Pending signals whose sender was `kill` (`si_code` `SI_USER`), not `tkill`/`tgkill`.
-    pub(super) signal_from_kill: u64,
-    /// The first 48 bytes of each `siginfo` that `rt_sigqueueinfo` queued, oldest first; `si_signo` names the signal.
-    /// A signal with an entry here has its `signal_pending` bit set.
-    pub(super) signal_queue: Vec<[u8; 48]>,
+    /// Signals sent and not yet delivered or discarded, oldest first (see `signals.rs`).
+    pub(super) signals: Vec<PendingSignal>,
     /// `[ss_sp, ss_flags, ss_size]` as `sigaltstack` stored them; a disabled stack is `[0, SS_DISABLE, 0]`.
     pub(super) alt_stack: [u64; 3],
     /// The guest's `sp` at the system call being handled, which `sigaltstack` needs to tell whether the guest is on the alternate stack.
@@ -681,9 +677,7 @@ impl Process {
             shared_pages: BTreeMap::new(),
             sigactions: [[0; 32]; 65],
             signal_mask: 0,
-            signal_pending: 0,
-            signal_from_kill: 0,
-            signal_queue: Vec::new(),
+            signals: Vec::new(),
             alt_stack: [0, 2, 0],
             cur_sp: 0,
             started: Instant::now(),
@@ -1692,7 +1686,7 @@ impl Process {
                 if a[1] > 8 {
                     -EINVAL
                 } else {
-                    let pending = self.signal_pending & self.signal_mask;
+                    let pending = self.pending_set() & self.signal_mask;
                     if mmu.write_bytes(a[0], &pending.to_le_bytes()[..a[1] as usize]).is_err() {
                         -EFAULT
                     } else {
