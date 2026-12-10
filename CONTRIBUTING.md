@@ -162,15 +162,15 @@ on crates.io by the owner after the tag; `ounce-learn` stays `publish = false`. 
 
 ## Sources and integrity
 
-Permissively licensed code may be ported with notices in THIRD_PARTY.md and source
-references in docs/PROVENANCE.md; this project is not clean-room. Use public specs,
+Permissively licensed code may be ported with its notice and source
+reference in THIRD_PARTY.md; this project is not clean-room. Do not use GPL emulator code,
+vendor SDK code, or code, logs or traces from non-public projects. Use public specs,
 permitted open-source workloads, and synthetic focused tests as appropriate. Record
 source, licence, version/hash and build recipe for new redistributed fixtures.
 
 Do not commit keys, retail software, firmware, dumps, leaked/private material or
-incompatible licensed code. Key handling and encrypted-container decryption are out of scope. See
-[the source policy](docs/CLEAN_ROOM.md) and [provenance](docs/PROVENANCE.md) for the
-specific outstanding distribution questions. They do not prohibit unrelated tooling.
+incompatible licensed code. Key handling and encrypted-container decryption are out of scope
+([scope](docs/CAPABILITY_SCOPE.md)).
 
 Preserve fixed expectations, input identities and failures when repairing behavior.
 Keep `src/` safe Rust; unsafe operations remain confined to existing isolated crate

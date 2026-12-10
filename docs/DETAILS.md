@@ -223,7 +223,7 @@ No general compatibility claim is implied.
 
 ## Sources and porting policy
 
-ounce-core is **not a clean-room project**. Besides public specifications (Arm ARM, Mesa NAK, Nouveau/envytools), homebrew library source (libnx, deko3d) and observation of outside homebrew, it may read and port MIT-licensed emulator code from **nxnative** and **Ryujinx** to Rust, keeping their notices in [`THIRD_PARTY.md`](../THIRD_PARTY.md) and recording each port in [`docs/PROVENANCE.md`](PROVENANCE.md). GPL emulator code, Nintendo SDK code, firmware, keys, leaked material and retail games are never used. Details and legal guardrails: [`docs/CLEAN_ROOM.md`](CLEAN_ROOM.md).
+ounce-core is **not a clean-room project**. Besides public specifications (Arm ARM, Mesa NAK, Nouveau/envytools), homebrew library source (libnx, deko3d) and observation of outside homebrew, it may read and port MIT-licensed emulator code from **nxnative** and **Ryujinx** to Rust, keeping their notices in [`THIRD_PARTY.md`](../THIRD_PARTY.md) and recording each port there. GPL emulator code, Nintendo SDK code, firmware, keys, leaked material and retail games are never used. The CI guardrail is described in [CAPABILITY_SCOPE.md](CAPABILITY_SCOPE.md).
 
 ---
 
@@ -233,11 +233,11 @@ ounce-core is **not a clean-room project**. Besides public specifications (Arm A
 > Ounce-Core is **unaffiliated** with Nintendo, NVIDIA or their affiliates. Nintendo Switch, Switch 2, NVIDIA, Tegra, Horizon and related names are used descriptively and remain the respective owners' trademarks. This project runs open-source and synthetic Linux ARM64 programs; it is not a commercial-game product.
 
 - **Open-source and synthetic material only.** The runtime loads Linux ARM64 ELF programs; it has no key handling and no encrypted-container support.
-- **Distribution scope:** runtime archives exclude SDK files. [Current licensing disposition](LICENSE_DISPOSITION.md) records the exact notice, fixture and historical boundaries.
+- **Distribution scope:** runtime archives exclude SDK files. The notices shipped with them are listed in [THIRD_PARTY.md](../THIRD_PARTY.md).
 - **Test fixtures:** the eleven homebrew NRO fixtures were removed from the tree with the Switch runtime; they, their rebuild evidence and their registered inputs remain in git history (last at commit `9078525`). The current fixtures are Linux ELFs built from the sources in `tests/linux-elf/src`.
 - **Licensing:** project source is [MIT-licensed](../LICENSE), with [third-party notices](../THIRD_PARTY.md). This does not certify the status of every historical or binary component.
 
-Read [the provenance register](PROVENANCE.md), [sources and legal guardrails](CLEAN_ROOM.md), [current licensing disposition](LICENSE_DISPOSITION.md), and [contribution guidelines](../CONTRIBUTING.md) before contributing.
+Read [the third-party notices](../THIRD_PARTY.md) and [contribution guidelines](../CONTRIBUTING.md) before contributing.
 
 <details>
 <summary><strong>Full legal notice, security advisory and current known issues</strong></summary>
@@ -248,7 +248,7 @@ Read [the provenance register](PROVENANCE.md), [sources and legal guardrails](CL
 
 - No firmware, system archives, or code or data derived from them.
 - No encryption keys and no key handling or decryption code. Programs go through the `run-elf` ELF loader, which does not check where a program came from. The `.gitignore` excludes `*.keys`, `*.nsp`, `*.xci`, `*.nca` and `dumps/` but not other key-file names such as `secret.key` or `keys.txt`, and ignore rules do not protect files that are already tracked. A CI check (`scripts/check_legal_guardrails.sh`) fails when it finds the key-file names, ROM/key site links and key-parsing or decryption identifiers it lists; it cannot catch such code written under other names.
-- No retail game content, ROMs, or dumps. Tests include generated synthetic programs and Linux ELF fixtures built from the sources in [`tests/linux-elf/src`](../tests/linux-elf/src). The homebrew NRO fixtures of earlier revisions remain in git history; see [`docs/PROVENANCE.md`](PROVENANCE.md) and [`THIRD_PARTY.md`](../THIRD_PARTY.md).
+- No retail game content, ROMs, or dumps. Tests include generated synthetic programs and Linux ELF fixtures built from the sources in [`tests/linux-elf/src`](../tests/linux-elf/src). The homebrew NRO fixtures of earlier revisions remain in git history; see [`THIRD_PARTY.md`](../THIRD_PARTY.md).
 - Earlier revisions contained firmware-derived and third-party-derived byte sequences; they were removed from the current tree but remain in git history. See *Known Issues*.
 
 **Trademarks.** "Nintendo", "Nintendo Switch", "Switch 2", "NVIDIA", "Tegra", "Horizon" and related names are trademarks of their respective owners. This project is not affiliated with, endorsed by, or sponsored by any of them. Names appear only to describe hardware and software that earlier revisions modelled.
@@ -266,8 +266,8 @@ Read [the provenance register](PROVENANCE.md), [sources and legal guardrails](CL
 
 - **Linux ELF runner.** wasm3 initially failed to load its first module under `run-elf`; the cause was its own guard-region reservation and it is fixed ([#366](https://github.com/hffgzktbcc-blip/ounce-core/issues/366), [#429](https://github.com/hffgzktbcc-blip/ounce-core/pull/429)). Coverage is still bounded to the pinned programs.
 - **Floating point.** The interpreter and Tier-3 now raise the FPSR exception flags (IOC, DZC, OFC, UFC, IXC, IDC) for scalar and vector arithmetic, conversions, FRINT*, compares and FMAX/FMIN (#373). Tier-4 compiled FP cannot raise them: once a program touches FPSR, Tier-4 hands FP arithmetic and compares to the interpreter, and flags raised before that first access are lost ([details](verify/fp-edge/README.md)). FPCR trap enables are not modelled. Scalar half-precision arithmetic, conversions and compares are implemented (#553, #554, #558); some vector half-precision forms are still undecoded. The FPCR rounding, flush and default-NaN fix (#363) matched Linux Arm and Apple M1 hardware on the fp-edge corpus: 0 mismatches at all nine FPCR values on all three engines ([CI run](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/42971358680)); that corpus is bounded.
-- **Historical scope.** The later object-level inventory narrows the firmware-labelled candidate objects to retained PR #1, with no exact matches in current source or the inspected releases. A separate 72-byte program with no recorded redistribution grant was removed from branch and tag history on 27 November 2026. See [docs/PROVENANCE.md](PROVENANCE.md); copies in GitHub's pull-request references and in forks are outside the project's control, so no global purge is claimed.
-- **Notice and rights status.** Completed controls, remaining upstream qualifications and release-specific requirements are maintained in [one disposition](LICENSE_DISPOSITION.md). An identity check or notice collection does not supply an absent redistribution grant.
+- **Old history.** Earlier commits held firmware-labelled byte arrays and a 72-byte third-party test function with no redistribution grant. Neither is in the current tree. The 72-byte function was removed from branch and tag history on 27 November 2026 ([old to new commit IDs](history/commit-id-map-2026-11-27.txt)). GitHub still keeps old objects under the read-only reference of pull request #1, and forks are outside the project's control, so no complete purge is claimed.
+- **Notice and rights status.** Release notices are listed in [THIRD_PARTY.md](../THIRD_PARTY.md). Collecting a notice does not supply an absent redistribution grant.
 
 </details>
 

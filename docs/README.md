@@ -27,7 +27,7 @@ Before starting any work run `scripts/done.sh <issue number or keyword>` (search
 | What is in flight, and decisions waiting on the owner (internal work list) | [internal/STATUS.md](internal/STATUS.md) |
 | Working rules for agents | [../AGENTS.md](../AGENTS.md). Setup and traps: [AGENT_SETUP.md](internal/AGENT_SETUP.md); shared dev container: [DEVCONTAINER.md](DEVCONTAINER.md) |
 | Run a program | [Quick Start](QUICKSTART.md), then [Add a Program](ADD_A_PROGRAM.md) for your own test |
-| What results do and do not prove | [LIMITS.md](LIMITS.md). Legal and clean-room scope: [CAPABILITY_SCOPE.md](CAPABILITY_SCOPE.md) |
+| What results do and do not prove | [LIMITS.md](LIMITS.md). Legal scope: [CAPABILITY_SCOPE.md](CAPABILITY_SCOPE.md) |
 | Evidence, architecture, commands, roadmap | [DETAILS.md](DETAILS.md) |
 | GitHub Action for CI | [ACTION.md](ACTION.md) |
 | Real Rust crates' test suites under `run-elf` | [REAL_CRATES.md](REAL_CRATES.md) |
@@ -41,7 +41,7 @@ Before starting any work run `scripts/done.sh <issue number or keyword>` (search
 - CLI: [`diverge`](DIVERGE.md), [run report schema](OUNCE_RUN_V1_SCHEMA.md), [trace schema](OUNCE_TRACE_V1_SCHEMA.md), [instruction diagnosis](INSTRUCTION_DIAGNOSIS.md), [CI instruction budgets](INSN_BUDGETS.md), v1.0 compatibility contract (Stages 1 & 2 frozen; Stage 3 prepared) [CONTRACT_V1.md](CONTRACT_V1.md)
 - Apps: [workbench, lab and playground](WORKBENCH_UI.md)
 - Evidence and method: [verify/README.md](verify/README.md). Dated results stay under `verify/`
-- Legal and provenance: [PROVENANCE.md](PROVENANCE.md), [CLEAN_ROOM.md](CLEAN_ROOM.md), [LICENSE_DISPOSITION.md](LICENSE_DISPOSITION.md), [DEPENDENCY_LICENSE_AUDIT.md](DEPENDENCY_LICENSE_AUDIT.md)
+- Legal: [../THIRD_PARTY.md](../THIRD_PARTY.md), [CAPABILITY_SCOPE.md](CAPABILITY_SCOPE.md), [DEPENDENCY_LICENSE_AUDIT.md](DEPENDENCY_LICENSE_AUDIT.md)
 - Community: [Contribute and verify](REPRODUCE.md), [glossary](community/GLOSSARY.md), [report template](community/EXTERNAL_TEST_REPORT.md), [ways to try it](REPRODUCE.md)
 - Design: [architecture/layers.json](architecture/layers.json), [VISION.md](VISION.md). Shipped notes: [design/m4-native-jit.md](design/m4-native-jit.md), [design/m4-native-linking.md](design/m4-native-linking.md)
 - Code layout: `src/main.rs` (dispatch) → `src/lib.rs` and `src/cli/` → `src/cpu`, `mmu`, `linux`; isolated unsafe-capable crates are in `crates/`. See [AGENT_SETUP.md](internal/AGENT_SETUP.md#known-traps-each-one-has-cost-real-time).

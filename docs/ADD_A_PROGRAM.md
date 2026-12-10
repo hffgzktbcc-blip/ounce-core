@@ -30,4 +30,4 @@ A match between emulator engines alone is not hardware validation. Add `--qemu q
 8. **Open a PR.** Include the harness, the `differential.json` entry, the pinned version and licence, the result per engine, and what the test does not cover.
 
 ## Rules
-Commit no keys, firmware, retail software or dumps, and no third-party source you are not allowed to redistribute. Test inputs must be synthetic or from the program's own test data. See [CONTRIBUTING.md](../CONTRIBUTING.md) and [docs/CLEAN_ROOM.md](CLEAN_ROOM.md).
+Commit no keys, firmware, retail software or dumps, and no third-party source you are not allowed to redistribute. Test inputs must be synthetic or from the program's own test data. See [CONTRIBUTING.md](../CONTRIBUTING.md).
