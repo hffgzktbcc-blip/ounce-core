@@ -1,5 +1,7 @@
 # ounce-core decoder against LLVM
 
+The raw files for this page (programs, saved outputs, data) are in [ounce-artifacts `probes/decode-llvm/`](https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/probes/decode-llvm), with checksums.
+
 **Question:** the three engines share one instruction decoder, so their agreement does not show the decoder is right. Does a decoder written by someone else (LLVM, the compiler project's disassembler) agree with it?
 
 **Answer on 200,000 random words (two seeds): LLVM never rejected a word ounce-core accepts, and the two disagree in one direction only.** LLVM decodes about a quarter more words than ounce-core does (40,260 against 32,044 in the first seed); those are instructions ounce-core does not implement yet.
@@ -11,7 +13,7 @@
 | ounce-core accepts, LLVM rejects | 0 | 0.00% |
 | LLVM accepts, ounce-core rejects | 8,216 | 8.22% |
 
-Seed 7 gives the same picture: 0 words that ounce-core accepts and LLVM rejects, 8,086 that only LLVM accepts. The full tables, including which LLVM mnemonics line up with each ounce-core instruction kind, are in [`summary-seed20261206-100000.md`](summary-seed20261206-100000.md) and [`summary-seed7-100000.md`](summary-seed7-100000.md).
+Seed 7 gives the same picture: 0 words that ounce-core accepts and LLVM rejects, 8,086 that only LLVM accepts. The full tables, including which LLVM mnemonics line up with each ounce-core instruction kind, are in [`summary-seed20261206-100000.md`](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/probes/decode-llvm/summary-seed20261206-100000.md) and [`summary-seed7-100000.md`](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/probes/decode-llvm/summary-seed7-100000.md).
 
 ## What the 8,216 words are
 

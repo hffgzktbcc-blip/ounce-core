@@ -1,5 +1,7 @@
 # MMU scalar access measurements — 2026-11-11
 
+The data files named below (`*.json`, `*.txt`) are in [ounce-artifacts `probes/perf-hot-paths/`](https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/probes/perf-hot-paths).
+
 ## Quiet-window NRO wall-clock rerun — 2026-11-11
 
 With all other agents' builds and benchmarks paused, **Tier-3 showed a repeatable
