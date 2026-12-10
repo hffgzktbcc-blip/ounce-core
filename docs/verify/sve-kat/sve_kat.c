@@ -8,7 +8,7 @@
  * SVE2 absolute-difference-and-accumulate pair SABA and UABA and the eight predicated halving add/subtract
  * instructions (SHADD, UHADD, SHSUB, UHSUB, SRHADD, URHADD, SHSUBR, UHSUBR) and the eight predicated saturating
  * add/subtract instructions (SQADD, UQADD, SQSUB, UQSUB, SUQADD, USQADD, SQSUBR, UQSUBR) and the predicated saturating absolute value / negate pair (SQABS, SQNEG) and the unpredicated saturating doubling multiply high pair (SQDMULH, SQRDMULH) in all four element sizes.
- * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) and absolute-difference accumulates (SABALB, SABALT, UABALB, UABALT) and multiply-accumulates and multiply-subtracts (SMLALB, SMLALT, UMLALB, UMLALT, SMLSLB, SMLSLT, UMLSLB, UMLSLT) and saturating doubling multiplies (SQDMULLB, SQDMULLT) at the three wide sizes.
+ * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) and absolute-difference accumulates (SABALB, SABALT, UABALB, UABALT) and multiply-accumulates and multiply-subtracts (SMLALB, SMLALT, UMLALB, UMLALT, SMLSLB, SMLSLT, UMLSLB, UMLSLT) and saturating doubling multiplies (SQDMULLB, SQDMULLT) and saturating doubling multiply-accumulates and multiply-subtracts (SQDMLALB, SQDMLALT, SQDMLSLB, SQDMLSLT) at the three wide sizes.
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
@@ -313,6 +313,10 @@ WABA_ALL(smlslb)
 WABA_ALL(smlslt)
 WABA_ALL(umlslb)
 WABA_ALL(umlslt)
+WABA_ALL(sqdmlalb)
+WABA_ALL(sqdmlalt)
+WABA_ALL(sqdmlslb)
+WABA_ALL(sqdmlslt)
 
 /* EXT takes its position as an immediate, so every value gets its own asm statement. */
 #define EXT_IMMS(X) \
@@ -1284,6 +1288,18 @@ int main(void) {
     run_tern("uabalt", "h", wb_uabalt_h);
     run_tern("uabalt", "s", wb_uabalt_s);
     run_tern("uabalt", "d", wb_uabalt_d);
+    run_tern("sqdmlalb", "h", wb_sqdmlalb_h);
+    run_tern("sqdmlalb", "s", wb_sqdmlalb_s);
+    run_tern("sqdmlalb", "d", wb_sqdmlalb_d);
+    run_tern("sqdmlalt", "h", wb_sqdmlalt_h);
+    run_tern("sqdmlalt", "s", wb_sqdmlalt_s);
+    run_tern("sqdmlalt", "d", wb_sqdmlalt_d);
+    run_tern("sqdmlslb", "h", wb_sqdmlslb_h);
+    run_tern("sqdmlslb", "s", wb_sqdmlslb_s);
+    run_tern("sqdmlslb", "d", wb_sqdmlslb_d);
+    run_tern("sqdmlslt", "h", wb_sqdmlslt_h);
+    run_tern("sqdmlslt", "s", wb_sqdmlslt_s);
+    run_tern("sqdmlslt", "d", wb_sqdmlslt_d);
     run_tern("smlalb", "h", wb_smlalb_h);
     run_tern("smlalb", "s", wb_smlalb_s);
     run_tern("smlalb", "d", wb_smlalb_d);
