@@ -4,7 +4,8 @@ use super::elf::{self, ElfError};
 use super::layout::Layout;
 use super::signals::SyncFault;
 use super::syscalls::{
-    EAGAIN, MSG_DONTWAIT, Outcome, Output, Process, RWF_NOWAIT, SYS_PREADV2, SYS_PSELECT6, SYS_READ, SYS_READV,
+    EAGAIN, MSG_DONTWAIT, Outcome, Output, Process, RWF_NOWAIT, SYS_EPOLL_PWAIT, SYS_PREADV2, SYS_PSELECT6, SYS_READ,
+    SYS_READV,
 };
 use super::threads::{SYS_TGKILL, SYS_TKILL, Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
@@ -310,8 +311,8 @@ pub(super) fn handle_svc(
         || (nr == 207 && args[3] & MSG_DONTWAIT == 0)
         || (nr == SYS_PREADV2 && args[5] as u32 & RWF_NOWAIT == 0);
     let blocked = waits && outcome == Outcome::Return(-EAGAIN) && proc.is_blocking_stream(args[0]);
-    // `pselect6` answers EAGAIN only to ask the thread to wait
-    let selecting = nr == SYS_PSELECT6 && outcome == Outcome::Return(-EAGAIN);
+    // `pselect6` and `epoll_pwait` answer EAGAIN only to ask the thread to wait
+    let selecting = matches!(nr, SYS_PSELECT6 | SYS_EPOLL_PWAIT) && outcome == Outcome::Return(-EAGAIN);
     if let Some(log) = trace {
         if blocked || selecting {
             log(&format!("syscall {nr} {args:#x?} -> blocked"));

@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: `epoll` (`epoll_create1`, `epoll_ctl`, `epoll_pwait`), level-triggered and one-shot. It was `ENOSYS` before. A test program's 63 lines match Linux 7.0.0 on arm64 on all three engines. Edge-triggered and nested watching are refused with `EINVAL`.
 - Added: `alarm`, `setitimer` and `getitimer` for `ITIMER_REAL`, with `SIGALRM` cutting `nanosleep` and `pause` short. `setitimer` and `getitimer` were `ENOSYS` before. The output of a test program matched real Linux on arm64 (Docker on an Apple M3) on all three engines.
 - Added: the Linux call `pselect6`, which is what `select` and `pselect` use on arm64. It was `ENOSYS` before. A probe program prints the same on all three engines as on Linux 7.0 on arm64.
 - Added: the Linux calls `truncate`, `fallocate` (extend, `KEEP_SIZE` and punch-hole; other modes answer `EOPNOTSUPP`), `sync`, `syncfs` and `close_range`. They were `ENOSYS` before. Answers were checked against real Linux on arm64 (Docker on an Apple M3).

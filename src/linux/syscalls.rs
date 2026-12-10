@@ -143,6 +143,8 @@ pub const SYS_GETPGID: u64 = 155;
 pub const SYS_UNAME: u64 = 160;
 pub const SYS_UMASK: u64 = 166;
 pub const SYS_EPOLL_CREATE1: u64 = 20;
+pub const SYS_EPOLL_CTL: u64 = 21;
+pub const SYS_EPOLL_PWAIT: u64 = 22;
 pub const SYS_MEMBARRIER: u64 = 283;
 pub const SYS_GETCPU: u64 = 168;
 pub const SYS_GETRUSAGE: u64 = 165;
@@ -374,6 +376,34 @@ enum FileKind {
     Inode(u64),
     /// `timerfd_create`: the key of its `TimerFdState` in `Process::timerfds`
     TimerFd(u64),
+    /// `epoll_create1`: the key of its watch list in `Process::epolls`
+    Epoll(u64),
+}
+
+/// The most descriptors all epoll instances may watch together; beyond it `epoll_ctl` is `ENOSPC`, as at
+/// Linux's `max_user_watches`.
+const MAX_EPOLL_WATCHES: usize = 65_536;
+const EPOLLIN: u32 = 0x1;
+const EPOLLOUT: u32 = 0x4;
+const EPOLLERR: u32 = 0x8;
+const EPOLLHUP: u32 = 0x10;
+const EPOLLRDNORM: u32 = 0x40;
+const EPOLLWRNORM: u32 = 0x100;
+const EPOLLRDHUP: u32 = 0x2000;
+const EPOLLEXCLUSIVE: u32 = 1 << 28;
+const EPOLLONESHOT: u32 = 1 << 30;
+const EPOLLET: u32 = 1 << 31;
+
+/// One entry of an epoll interest list. Linux keys it by descriptor number and open file description, and it
+/// lasts as long as the description does, through any `dup` of it.
+#[derive(Debug, Clone, Copy)]
+struct EpollWatch {
+    fd: u32,
+    desc: u64,
+    events: u32,
+    data: u64,
+    /// an `EPOLLONESHOT` entry that has reported once and waits for `EPOLL_CTL_MOD`
+    spent: bool,
 }
 
 /// A timer behind a `timerfd`. Times are nanoseconds on the timer's own clock, kept as `u128` so that a time
@@ -583,6 +613,8 @@ pub struct Process {
     next_ino: u64,
     rng: u64,
     warned_clone_thread: bool,
+    /// Interest lists by epoll instance
+    epolls: BTreeMap<u64, Vec<EpollWatch>>,
     warned_epoll: bool,
     /// `--strict-syscalls`: an unknown syscall number stops the run instead of returning `-ENOSYS`.
     pub(super) strict_syscalls: bool,
@@ -745,6 +777,7 @@ impl Process {
             next_ino: 10,
             rng: RNG_SEED,
             warned_clone_thread: false,
+            epolls: BTreeMap::new(),
             warned_epoll: false,
             strict_syscalls: false,
             noted_unknown: Default::default(),
@@ -851,6 +884,8 @@ impl Process {
             FileKind::Stdin => true,
             FileKind::Stdout | FileKind::Stderr => false,
             FileKind::TimerFd(id) => self.timerfd_readable(id),
+            // an epoll instance is never watched by another, so this cannot recurse
+            FileKind::Epoll(id) => !self.epoll_scan(id, 1).is_empty(),
             FileKind::Inode(ino) => {
                 if let Some(inode) = self.inodes.get(&ino) {
                     match &inode.kind {
@@ -882,7 +917,7 @@ impl Process {
         match f.kind {
             FileKind::Stdin => false,
             FileKind::Stdout | FileKind::Stderr => true,
-            FileKind::TimerFd(_) => false,
+            FileKind::TimerFd(_) | FileKind::Epoll(_) => false,
             FileKind::Inode(ino) => {
                 if let Some(inode) = self.inodes.get(&ino) {
                     match &inode.kind {
@@ -970,6 +1005,9 @@ impl Process {
                 FileKind::Inode(ino) => self.cleanup_inode(ino),
                 FileKind::TimerFd(id) => {
                     self.timerfds.remove(&id);
+                }
+                FileKind::Epoll(id) => {
+                    self.epolls.remove(&id);
                 }
                 _ => {}
             }
@@ -1955,18 +1993,9 @@ impl Process {
                 }
                 -ENOSYS
             }
-            // There is no epoll, as on a kernel built without CONFIG_EPOLL. Runtimes that probe for it (CPython's
-            // `selectors`, imported by SciPy) fall back to `poll`; the note keeps the refusal visible.
-            SYS_EPOLL_CREATE1 => {
-                if !self.warned_epoll {
-                    self.warned_epoll = true;
-                    out.write(
-                        2,
-                        b"[run-elf] guest asked for epoll; it is not supported, epoll_create1 returned ENOSYS\n",
-                    );
-                }
-                -ENOSYS
-            }
+            SYS_EPOLL_CREATE1 => self.sys_epoll_create1(a[0]),
+            SYS_EPOLL_CTL => self.sys_epoll_ctl(a, mmu, out),
+            SYS_EPOLL_PWAIT => return self.sys_epoll_pwait(a, mmu),
             _ => return Outcome::UnknownSyscall(describe_unimplemented(nr, &a)),
         };
         Outcome::Return(r)
@@ -3086,6 +3115,7 @@ impl Process {
                 avail as i64
             }
             FileKind::Stdout | FileKind::Stderr => -EBADF,
+            FileKind::Epoll(_) => -EINVAL,
             FileKind::TimerFd(id) => self.timerfd_read(id, count as u64).map_or_else(
                 |e| e,
                 |ticks| {
@@ -3232,7 +3262,7 @@ impl Process {
                 }
                 avail as i64
             }
-            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) => -ESPIPE,
+            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => -ESPIPE,
             FileKind::Inode(ino) => {
                 let Some(inode) = self.inodes.get(&ino) else {
                     return -EBADF;
@@ -3370,7 +3400,7 @@ impl Process {
                 out.write(2, data);
                 count as i64
             }
-            FileKind::TimerFd(_) => -EINVAL,
+            FileKind::TimerFd(_) | FileKind::Epoll(_) => -EINVAL,
             FileKind::Inode(ino) => {
                 let is_append = file.flags & O_APPEND != 0;
                 let cur_offset = file.offset;
@@ -3513,7 +3543,7 @@ impl Process {
         }
         match file.kind {
             FileKind::Stdin => -EBADF,
-            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) => -ESPIPE,
+            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => -ESPIPE,
             FileKind::Inode(ino) => {
                 let total_scratch = self.total_scratch_bytes();
                 let Some(inode) = self.inodes.get_mut(&ino) else {
@@ -3601,7 +3631,9 @@ impl Process {
                 Some(_) => return -EINVAL,
                 None => return -EBADF,
             },
-            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) => return -EINVAL,
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => {
+                return -EINVAL;
+            }
         };
         let out_ino = match out_file.kind {
             FileKind::Inode(ino) => match self.inodes.get(&ino).map(|i| &i.kind) {
@@ -3611,7 +3643,9 @@ impl Process {
                 Some(_) => return -EINVAL,
                 None => return -EBADF,
             },
-            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) => return -EINVAL,
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => {
+                return -EINVAL;
+            }
         };
         if in_file.flags & O_ACCMODE == O_WRONLY || out_file.flags & O_ACCMODE == O_RDONLY {
             return -EBADF;
@@ -3775,7 +3809,7 @@ impl Process {
         let len = match file.kind {
             FileKind::Stdin => self.stdin_data.len() as i64,
             FileKind::Stdout | FileKind::Stderr => return -ESPIPE,
-            FileKind::TimerFd(_) => return 0,
+            FileKind::TimerFd(_) | FileKind::Epoll(_) => return 0,
             FileKind::Inode(ino) => {
                 let Some(inode) = self.inodes.get(&ino) else {
                     return -EBADF;
@@ -4191,6 +4225,263 @@ impl Process {
         Outcome::Return(count)
     }
 
+    fn sys_epoll_create1(&mut self, flags: u64) -> i64 {
+        if flags & !u64::from(O_CLOEXEC) != 0 {
+            return -EINVAL;
+        }
+        let id = self.next_desc;
+        let file = OpenFile {
+            kind: FileKind::Epoll(id),
+            offset: 0,
+            flags: O_RDWR,
+            dir: None,
+        };
+        match self.alloc_fd(file, flags != 0, 0) {
+            Ok(fd) => {
+                self.epolls.insert(id, Vec::new());
+                i64::from(fd)
+            }
+            Err(e) => e,
+        }
+    }
+
+    /// The epoll instance behind `fd`, or the errno-style result for a descriptor that is not one.
+    fn epoll_id(&self, fd: u32) -> Result<u64, i64> {
+        match desc(&self.files, &self.descs, fd).map(|f| f.kind) {
+            Some(FileKind::Epoll(id)) => Ok(id),
+            Some(_) => Err(-EINVAL),
+            None => Err(-EBADF),
+        }
+    }
+
+    /// Whether Linux lets `epoll` watch a file of this kind; regular files and directories have no `poll`.
+    fn epoll_can_watch(&self, kind: FileKind) -> bool {
+        match kind {
+            FileKind::Inode(ino) => matches!(
+                self.inodes.get(&ino).map(|i| &i.kind),
+                Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
+            ),
+            _ => true,
+        }
+    }
+
+    /// `epoll_ctl(epfd, op, fd, event)`. Level-triggered and one-shot entries only: `EPOLLET`, and an epoll
+    /// instance inside another, are refused with `EINVAL` and a note rather than imitated badly.
+    fn sys_epoll_ctl(&mut self, a: [u64; 6], mmu: &Memory, out: &mut dyn Output) -> i64 {
+        const ADD: i32 = 1;
+        const DEL: i32 = 2;
+        const MOD: i32 = 3;
+        let (epfd, op, fd, ptr) = (a[0] as u32, a[1] as i32, a[2] as u32, a[3]);
+        let (mut events, mut data) = (0, 0);
+        if op != DEL {
+            // `struct epoll_event` on AArch64: 32 bits of events, 4 of padding, 64 of data
+            let (Ok(e), Ok(d)) = (mmu.read_u64(ptr), mmu.read_u64(ptr.wrapping_add(8))) else {
+                return -EFAULT;
+            };
+            (events, data) = (e as u32, d);
+        }
+        let (Some(ep), Some(slot)) = (desc(&self.files, &self.descs, epfd), self.files.get(&fd).copied()) else {
+            return -EBADF;
+        };
+        let ep = ep.kind;
+        let Some(target) = self.descs.get(&slot.desc).map(|f| f.kind) else {
+            return -EBADF;
+        };
+        if !self.epoll_can_watch(target) {
+            return -EPERM;
+        }
+        let FileKind::Epoll(id) = ep else { return -EINVAL };
+        if target == ep {
+            return -EINVAL;
+        }
+        if op != DEL && (events & EPOLLET != 0 || matches!(target, FileKind::Epoll(_))) {
+            if !self.warned_epoll {
+                self.warned_epoll = true;
+                out.write(
+                    2,
+                    b"[run-elf] guest asked epoll for edge-triggered or nested watching; neither is supported, epoll_ctl returned EINVAL\n",
+                );
+            }
+            return -EINVAL;
+        }
+        // entries whose open file description is gone were removed by the last close
+        for list in self.epolls.values_mut() {
+            list.retain(|w| self.descs.contains_key(&w.desc));
+        }
+        let total: usize = self.epolls.values().map(Vec::len).sum();
+        let Some(list) = self.epolls.get_mut(&id) else {
+            return -EINVAL;
+        };
+        let at = list.iter().position(|w| w.fd == fd && w.desc == slot.desc);
+        let watch = EpollWatch {
+            fd,
+            desc: slot.desc,
+            events,
+            data,
+            spent: false,
+        };
+        match (op, at) {
+            (ADD, Some(_)) => return -EEXIST,
+            (ADD, None) if total >= MAX_EPOLL_WATCHES => return -ENOSPC,
+            (ADD, None) => list.push(watch),
+            (MOD, Some(_)) if events & EPOLLEXCLUSIVE != 0 => return -EINVAL,
+            (MOD, Some(i)) => list[i] = watch,
+            (DEL, Some(i)) => {
+                list.remove(i);
+            }
+            (MOD | DEL, None) => return -ENOENT,
+            _ => return -EINVAL,
+        }
+        0
+    }
+
+    /// What `epoll` finds true of `fd`: `ppoll`'s answer, plus the hang-up and error bits of pipes and sockets.
+    fn epoll_state(&self, fd: u32) -> u32 {
+        let fd64 = u64::from(fd);
+        let mut r = 0;
+        if self.is_fd_readable(fd64) {
+            r |= EPOLLIN;
+            if !self.is_timerfd(fd64) {
+                r |= EPOLLRDNORM;
+            }
+        }
+        if self.is_fd_writable(fd64) {
+            r |= EPOLLOUT | EPOLLWRNORM;
+        }
+        let socket = self.socket_poll_flags(fd64) as u32;
+        r |= socket;
+        if socket & EPOLLHUP != 0 {
+            r |= EPOLLRDHUP;
+        }
+        if let Some(f) = desc(&self.files, &self.descs, fd)
+            && let FileKind::Inode(ino) = f.kind
+            && let Some(InodeKind::Pipe(buf)) = self.inodes.get(&ino).map(|i| &i.kind)
+        {
+            if f.flags & O_ACCMODE != O_WRONLY && !self.pipe_has_writers(ino) {
+                r |= EPOLLHUP;
+                if buf.is_empty() {
+                    r &= !(EPOLLIN | EPOLLRDNORM);
+                }
+            }
+            if f.flags & O_ACCMODE != O_RDONLY && !self.pipe_has_readers(ino) {
+                r |= EPOLLERR;
+            }
+        }
+        r
+    }
+
+    /// Up to `max` ready entries of instance `id`, as (position in the list, events to report).
+    fn epoll_scan(&self, id: u64, max: usize) -> Vec<(usize, u32)> {
+        let Some(list) = self.epolls.get(&id) else {
+            return Vec::new();
+        };
+        // any descriptor of the watched description will do: the one it was added with may be closed
+        let open: BTreeMap<u64, u32> = self.files.iter().map(|(&fd, f)| (f.desc, fd)).collect();
+        list.iter()
+            .enumerate()
+            .filter(|(_, w)| !w.spent)
+            .filter_map(|(i, w)| {
+                let got = self.epoll_state(*open.get(&w.desc)?) & (w.events | EPOLLERR | EPOLLHUP);
+                (got != 0).then_some((i, got))
+            })
+            .take(max)
+            .collect()
+    }
+
+    /// Nanoseconds until the first watched timer expires, if one is armed.
+    fn epoll_next_timer(&mut self, id: u64) -> Option<u128> {
+        let timers: Vec<u64> = self
+            .epolls
+            .get(&id)?
+            .iter()
+            .filter(|w| !w.spent && w.events & EPOLLIN != 0)
+            .filter_map(|w| match self.descs.get(&w.desc)?.kind {
+                FileKind::TimerFd(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        let mut first: Option<u128> = None;
+        for t in timers {
+            self.timerfd_sync(t);
+            let Some(expiry) = self.timerfds.get(&t).and_then(|s| s.next_expiry_ns) else {
+                continue;
+            };
+            let wait = expiry.saturating_sub(self.timerfd_now(t));
+            first = Some(first.map_or(wait, |f| f.min(wait)));
+        }
+        first
+    }
+
+    /// `epoll_pwait`, which is what `epoll_wait` is on AArch64. The signal mask is checked but not applied.
+    /// With nothing ready it returns `EAGAIN` and the runner makes the thread wait, as for `pselect6`.
+    /// Ready entries are listed in the order they were added; one that has reported goes to the back, so a
+    /// small `maxevents` cannot starve the rest. (Linux lists them in the order they became ready.)
+    fn sys_epoll_pwait(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
+        let expired = std::mem::take(&mut self.wait_expired);
+        let [epfd, ptr, max, ms, mask_ptr, mask_len] = a;
+        let fail = |e: i64| Outcome::Return(-e);
+        if mask_ptr != 0 {
+            if mask_len != 8 {
+                return fail(EINVAL);
+            }
+            if mmu.read_u64(mask_ptr).is_err() {
+                return fail(EFAULT);
+            }
+        }
+        let max = max as i32;
+        if max <= 0 || max > i32::MAX / 16 {
+            return fail(EINVAL);
+        }
+        let id = match self.epoll_id(epfd as u32) {
+            Ok(id) => id,
+            Err(e) => return Outcome::Return(e),
+        };
+        let ms = ms as i32;
+        let timeout = (ms >= 0).then(|| u128::from(ms.unsigned_abs()) * 1_000_000);
+        let mut ready = self.epoll_scan(id, max as usize);
+        if ready.is_empty() && timeout != Some(0) {
+            let timer = self.epoll_next_timer(id);
+            if !expired {
+                self.wait_timed = timeout.is_some() || timer.is_some();
+                return fail(EAGAIN);
+            }
+            // no other thread can run: the first of the timer and the timeout ends the wait
+            let Some(wait) = timer.into_iter().chain(timeout).min() else {
+                self.wait_timed = false;
+                return fail(EAGAIN);
+            };
+            if let Some(stop) = self.wait_on_clock(wait, "asked epoll to wait") {
+                return stop;
+            }
+            ready = self.epoll_scan(id, max as usize);
+        }
+        let Some(list) = self.epolls.get_mut(&id) else {
+            return fail(EINVAL);
+        };
+        let mut done = Vec::with_capacity(ready.len());
+        for (n, &(i, got)) in ready.iter().enumerate() {
+            let at = ptr.wrapping_add(n as u64 * 16);
+            let w = list[i];
+            if mmu.write_bytes(at, &got.to_le_bytes()).is_err()
+                || mmu.write_bytes(at.wrapping_add(8), &w.data.to_le_bytes()).is_err()
+            {
+                // Linux reports the entries already copied, and EFAULT only when there are none
+                if n == 0 {
+                    return fail(EFAULT);
+                }
+                break;
+            }
+            done.push(i);
+        }
+        let mut moved: Vec<EpollWatch> = done.iter().rev().map(|&i| list.remove(i)).collect();
+        moved.reverse();
+        for w in &mut moved {
+            w.spent = w.events & EPOLLONESHOT != 0;
+        }
+        list.extend(moved);
+        Outcome::Return(done.len() as i64)
+    }
+
     fn sys_ppoll(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
         let (fds_ptr, nfds, tmo_ptr, sigmask_ptr, sigsetsize) = (a[0], a[1], a[2], a[3], a[4]);
         if nfds > u64::from(NOFILE_LIMIT) {
@@ -4349,7 +4640,7 @@ impl Process {
         Some(match file.kind {
             FileKind::Stdin => GuestFs::Scratch,
             FileKind::Stdout | FileKind::Stderr => GuestFs::Terminal,
-            FileKind::TimerFd(_) => GuestFs::Scratch,
+            FileKind::TimerFd(_) | FileKind::Epoll(_) => GuestFs::Scratch,
             FileKind::Inode(ino) => match self.inodes.get(&ino)?.kind {
                 InodeKind::ProcAuxv | InodeKind::ProcStat => GuestFs::Proc,
                 InodeKind::HostFile(_) | InodeKind::HostDir(_) => GuestFs::Root,
@@ -4435,7 +4726,7 @@ impl Process {
             FileKind::Stdin => Ok(StatMeta::new(1, 0, 0o100644, 1, 0, self.stdin_data.len() as i64)),
             FileKind::Stdout => Ok(StatMeta::new(2, 1, 0o20620, 1, 0x0501, 0)),
             FileKind::Stderr => Ok(StatMeta::new(2, 2, 0o20620, 1, 0x0501, 0)),
-            FileKind::TimerFd(id) => Ok(StatMeta::new(7, id, 0o600, 1, 0, 0)),
+            FileKind::TimerFd(id) | FileKind::Epoll(id) => Ok(StatMeta::new(7, id, 0o600, 1, 0, 0)),
             FileKind::Inode(ino) => {
                 let Some(inode) = self.inodes.get(&ino) else {
                     return Err(-EBADF);
@@ -4630,7 +4921,7 @@ impl Process {
             return -EBADF;
         };
         match kind {
-            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) => 0,
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => 0,
             FileKind::Inode(ino) => {
                 let Some(inode) = self.inodes.get_mut(&ino) else {
                     return -EBADF;
@@ -4778,7 +5069,7 @@ impl Process {
         let saved = file.offset;
         let unseekable = match file.kind {
             FileKind::Stdin => false,
-            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) => true,
+            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => true,
             FileKind::Inode(ino) => matches!(
                 self.inodes.get(&ino).map(|i| &i.kind),
                 Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
