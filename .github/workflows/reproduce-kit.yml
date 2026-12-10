@@ -32,6 +32,13 @@ jobs:
         run: |
           uname -sm
           lscpu | grep -i "model name" || true
+          if [ "$(uname -m)" = aarch64 ]; then
+            # Which newer ARM features this machine's kernel offers to programs.
+            for f in sve2 mte; do
+              if grep -m1 '^Features' /proc/cpuinfo | grep -qw "$f"; then a=yes; else a=no; fi
+              echo "$f offered to programs on this machine: $a"
+            done
+          fi
           python3 --version
           fail=0
           for check in paper sgp4 tcc; do
