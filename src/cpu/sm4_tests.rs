@@ -4,7 +4,8 @@
 //! plaintext = `0123456789abcdeffedcba9876543210`, one encryption gives `681edf34d206965e86b3e94f536e4246`
 //! and 1,000,000 encryptions with the same key give `595298c7c6fd271f0402f804c33d3f66`. The Apple M3 used
 //! for the other crypto vectors has no FEAT_SM4, so these ciphertexts are the reference here, and
-//! `docs/verify/sm3-sm4-kat` compares the instructions with a chip that has it. The guest program below was written for this test from the standard's key expansion
+//! `docs/verify/sm3-sm4-kat` compares the instructions with a chip that has it. The guest program below
+//! was written for this test from the standard's key expansion
 //! and round function (sections 6 and 7) and the Arm ARM pseudocode of `SM4EKEY` and `SM4E`; the encodings
 //! are from the Apple clang 21 assembler (`-march=armv8.4-a+sm4`). Only `FK` and `CK` (constants of the
 //! standard) are prepared on the host; every key-expansion and encryption round is an instruction.
