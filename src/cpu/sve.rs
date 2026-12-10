@@ -389,6 +389,17 @@ pub enum SveOp {
         /// Bits 18:16 of the word: 0 SQADD, 1 UQADD, 2 SQSUB, 3 UQSUB, 4 SUQADD, 5 USQADD, 6 SQSUBR, 7 UQSUBR.
         code: u8,
     },
+    /// SVE2 predicated saturating/rounding shift by a register (`SRSHL`, `URSHL`, `SQSHL`, `UQSHL`, `SQRSHL`,
+    /// `UQRSHL` and the reversed `..R` forms): the whole signed lane of the amount register is the shift (negative
+    /// shifts right). Inactive lanes keep `Zdn`.
+    ShiftPred {
+        zdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+        /// Bits 19:16 of the word, `Q N R U`: saturate, reversed (`Zm` is the value), round, unsigned.
+        code: u8,
+    },
     /// SVE2 predicated saturating absolute value / negate (`SQABS`, `SQNEG`): `Zd = saturate(|Zn|)` or
     /// `saturate(-Zn)` per active lane; inactive lanes keep `Zd`.
     SatUnary {
@@ -676,6 +687,38 @@ fn sign_extend_u64(val: u64, bits: u32) -> i64 {
 
 fn lane_mask(bits: u32) -> u64 {
     if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 }
+}
+
+/// One lane of an SVE2 shift by register: `a` shifted left by `by` (negative: right), optionally rounded on the
+/// right shift and saturated on the left shift; returns the low `bits` bits.
+fn shift_lane(a: u64, by: i64, bits: u32, sat: bool, round: bool, unsigned: bool) -> u64 {
+    let v = if unsigned {
+        i128::from(a)
+    } else {
+        i128::from(sign_extend_u64(a, bits))
+    };
+    let width = i64::from(bits);
+    let mut r = if by >= width {
+        // Every bit leaves the lane: the low bits are zero, and any non-zero value saturates.
+        if sat { v.signum() << 100 } else { 0 }
+    } else if by >= 0 {
+        // At most a 64-bit value shifted by 63, which fits i128.
+        v << by
+    } else {
+        // Shifting by more than `bits + 1` gives the same answer as `bits + 1`.
+        let n = by.max(-(width + 1)).unsigned_abs();
+        let bias = if round { 1i128 << (n - 1) } else { 0 };
+        (v + bias) >> n
+    };
+    if sat {
+        let (lo, hi) = if unsigned {
+            (0, (1i128 << bits) - 1)
+        } else {
+            (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+        };
+        r = r.clamp(lo, hi);
+    }
+    (r as u64) & lane_mask(bits)
 }
 
 /// `(msz, esize, signed)` for the 4-bit `dtype` field of a contiguous `LD1` (all 16 values are allocated).
@@ -1126,6 +1169,17 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             zm: ((raw >> 5) & 31) as u8,
             esize: ((raw >> 22) & 3) as u8,
             code: ((raw >> 16) & 7) as u8,
+        });
+    }
+    // SVE2 saturating/rounding shift by register, predicated: 0x44 | size | 00 | Q N R U | 100 | Pg | Zm | Zdn.
+    // Q = R = 0 (codes 0, 1, 4, 5) is unallocated.
+    if (raw & 0xFF30_E000) == 0x4400_8000 && (raw & 0x000A_0000) != 0 {
+        return Some(SveOp::ShiftPred {
+            zdn: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zm: ((raw >> 5) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            code: ((raw >> 16) & 15) as u8,
         });
     }
     // SVE2 saturating absolute value / negate, predicated: 0x44 | size | 001000 | neg | 101 | Pg | Zn | Zd.
@@ -2574,6 +2628,33 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                     (exact.clamp(lo, hi) as u64) & mask
                 } else {
                     a
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zdn, out);
+        }
+        SveOp::ShiftPred {
+            zdn,
+            pg,
+            zm,
+            esize,
+            code,
+        } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let (dn, m) = (cpu.regs.read_q(zdn), cpu.regs.read_q(zm));
+            let (sat, round, unsigned) = (code & 8 != 0, code & 2 != 0, code & 1 != 0);
+            let (value, amount) = if code & 4 != 0 { (m, dn) } else { (dn, m) };
+            let mut out = 0u128;
+            for i in 0..(128 / bits) {
+                let shift = i * bits;
+                let r = if lane_active(pred, i, esize) {
+                    let a = ((value >> shift) as u64) & mask;
+                    let by = sign_extend_u64(((amount >> shift) as u64) & mask, bits);
+                    shift_lane(a, by, bits, sat, round, unsigned)
+                } else {
+                    ((dn >> shift) as u64) & mask
                 };
                 out |= u128::from(r) << shift;
             }
