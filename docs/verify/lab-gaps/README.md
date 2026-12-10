@@ -1,12 +1,14 @@
 # Lab gaps: what a program that needs a network or several processes sees in ounce-core
 
+The raw files for this page (programs, saved outputs, data) are in [ounce-artifacts `probes/lab-gaps/`](https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/probes/lab-gaps), with checksums.
+
 Recorded 9 December 2026 on one Apple M3 Mac (macOS, Docker Desktop, arm64 Linux containers), with `ounce-core` v1.0.1 built with `--features native-jit` from `main` at 6bc27b9. One machine, one small program, one afternoon.
 
 This page answers one question: a lab already runs its code in Docker or conda, so which of the things it takes for granted does ounce-core not give it? [LIMITS.md](../../LIMITS.md) says so in words. This page shows it with a program you can rerun.
 
 ## The test
 
-[`probe.c`](probe.c) is a 28-line C program that tries, one after another: opening network sockets (IPv4, IPv6, local), a connected socket pair, a pipe, a thread, a new process (`fork` and `waitpid`), shared memory, and it asks how many CPUs it can see. It prints one line per try. It was built as a static AArch64 ELF with `zig cc -target aarch64-linux-musl -O2 -static` (ELF SHA-256 `a0775b202cce8b86dbc98b357fdf13589e19e718e32dda8d080808317c1ab61e`) and run in an `alpine` arm64 container ([`docker-arm64.txt`](docker-arm64.txt)) and on ounce-core ([`ounce-core.txt`](ounce-core.txt)).
+[`probe.c`](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/probes/lab-gaps/probe.c) is a 28-line C program that tries, one after another: opening network sockets (IPv4, IPv6, local), a connected socket pair, a pipe, a thread, a new process (`fork` and `waitpid`), shared memory, and it asks how many CPUs it can see. It prints one line per try. It was built as a static AArch64 ELF with `zig cc -target aarch64-linux-musl -O2 -static` (ELF SHA-256 `a0775b202cce8b86dbc98b357fdf13589e19e718e32dda8d080808317c1ab61e`) and run in an `alpine` arm64 container ([`docker-arm64.txt`](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/probes/lab-gaps/docker-arm64.txt)) and on ounce-core ([`ounce-core.txt`](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/probes/lab-gaps/ounce-core.txt)).
 
 ## What came back
 
@@ -41,9 +43,10 @@ The interpreter, the middle engine (Tier-3) and the fastest engine (Tier-4) prin
 
 ```
 cargo build --release --locked --features native-jit
-zig cc -target aarch64-linux-musl -O2 -static docs/verify/lab-gaps/probe.c -o /tmp/probe.elf
+curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-artifacts/main/probes/lab-gaps/probe.c
+zig cc -target aarch64-linux-musl -O2 -static probe.c -o /tmp/probe.elf
 for c in interpreter tier3 tier4; do target/release/ounce-core run-elf /tmp/probe.elf --cpu=$c 2>/dev/null; done
 docker run -i --rm --platform linux/arm64 alpine:latest sh -c 'cat >/p; chmod +x /p; /p' < /tmp/probe.elf
 ```
 
-Compare the output with [`ounce-core.txt`](ounce-core.txt) and [`docker-arm64.txt`](docker-arm64.txt). A different compiler version gives a different ELF hash but should give the same lines.
+Compare the output with [`ounce-core.txt`](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/probes/lab-gaps/ounce-core.txt) and [`docker-arm64.txt`](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/probes/lab-gaps/docker-arm64.txt). A different compiler version gives a different ELF hash but should give the same lines.

@@ -1,5 +1,7 @@
 # O_TMPFILE on /tmp: ounce-core against the real chip
 
+The raw files for this page (programs, saved outputs, data) are in [ounce-artifacts `probes/o-tmpfile/`](https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/probes/o-tmpfile), with checksums.
+
 Recorded 9 December 2026 on one Apple M3 Mac. The "real chip" is an arm64 Linux container (`rust:1-bookworm` in Docker Desktop). One machine, one run per engine.
 
 ## What was wrong
@@ -30,7 +32,8 @@ Unit test: `cargo test --lib o_tmpfile`.
 ## Rerun
 
 ```
-zig cc -target aarch64-linux-musl -O2 -static docs/verify/o-tmpfile/probe.c -o probe.elf
+curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-artifacts/main/probes/o-tmpfile/probe.c
+zig cc -target aarch64-linux-musl -O2 -static probe.c -o probe.elf
 docker run -i --rm --platform linux/arm64 rust:1-bookworm sh -c 'cat >/x; chmod +x /x; /x' < probe.elf
 ounce-core run-elf probe.elf --cpu=interpreter   # also tier3, and tier4 with --features native-jit
 ```
