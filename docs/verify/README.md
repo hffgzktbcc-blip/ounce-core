@@ -1,6 +1,6 @@
 # Verification evidence
 
-**This directory holds the checks that still run on current `main`:** [paper checks](paper-checks/README.md), [Linux ELF programs](linux-elf/README.md), and [Big Tech library reruns](bigtech-2026-11-23.md). See [STATUS.md](../../STATUS.md) for current work; [PLAN.md](../PLAN.md) is a historical Core backlog. [LIMITS.md](../LIMITS.md) explains what a match does not prove.
+**This directory holds the checks that still run on current `main`:** [paper checks](paper-checks/README.md), [Linux ELF programs](linux-elf/README.md), and [Big Tech library reruns](bigtech-2026-11-23.md). See [STATUS.md](../internal/STATUS.md) for current work; [PLAN.md](../PLAN.md) is a historical Core backlog. [LIMITS.md](../LIMITS.md) explains what a match does not prove.
 
 > The Switch corpus toolkit was removed on 29 November 2026 ([#621](https://github.com/hffgzktbcc-blip/ounce-core/pull/621)); its last commit is [`9078525`](https://github.com/hffgzktbcc-blip/ounce-core/tree/9078525/docs/verify). Do not run its old commands on current `main`.
 

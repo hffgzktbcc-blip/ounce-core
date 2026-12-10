@@ -16,7 +16,7 @@ Ounce-Core runs 64-bit ARM Linux programs and lets you check the answer. This pa
 | Contribute | [CONTRIBUTING.md](../CONTRIBUTING.md), [fork it and try it](FORK_IT.md), [Contribute and verify](REPRODUCE.md) |
 | Read the long "what runs today" list | [WHAT_WORKS_TODAY.md](WHAT_WORKS_TODAY.md) |
 
-Everything below is the fuller map. **Live** files describe how the project works today. **History** files record what was true on a past date; they are not tasks and not rules. [STATUS.md](../STATUS.md) is the **internal work list** for maintainers and agents (daily-changing work lives only there); it is not a guide for visitors.
+Everything below is the fuller map. **Live** files describe how the project works today. **History** files record what was true on a past date; they are not tasks and not rules. [STATUS.md](internal/STATUS.md) is the **internal work list** for maintainers and agents (daily-changing work lives only there); it is not a guide for visitors.
 
 Before starting any work run `scripts/done.sh <issue number or keyword>` (searches merged history, changelog and release notes) so shipped work is not redone. For every user-visible change, follow the [public documentation contract](PUBLIC_DOCS_CONTRACT.md): update the affected public docs in the same PR; the [docs impact check](../scripts/check_public_docs.py) will ask for an explanation if none change.
 
@@ -24,8 +24,8 @@ Before starting any work run `scripts/done.sh <issue number or keyword>` (search
 
 | Need | File |
 |---|---|
-| What is in flight, and decisions waiting on the owner (internal work list) | [../STATUS.md](../STATUS.md) |
-| Working rules for agents | [../AGENTS.md](../AGENTS.md). Setup and traps: [AGENT_SETUP.md](AGENT_SETUP.md); shared dev container: [DEVCONTAINER.md](DEVCONTAINER.md) |
+| What is in flight, and decisions waiting on the owner (internal work list) | [internal/STATUS.md](internal/STATUS.md) |
+| Working rules for agents | [../AGENTS.md](../AGENTS.md). Setup and traps: [AGENT_SETUP.md](internal/AGENT_SETUP.md); shared dev container: [DEVCONTAINER.md](DEVCONTAINER.md) |
 | Run a program | [Quick Start](QUICKSTART.md), then [Add a Program](ADD_A_PROGRAM.md) for your own test |
 | What results do and do not prove | [LIMITS.md](LIMITS.md). Legal and clean-room scope: [CAPABILITY_SCOPE.md](CAPABILITY_SCOPE.md) |
 | Evidence, architecture, commands, roadmap | [DETAILS.md](DETAILS.md) |
@@ -44,7 +44,7 @@ Before starting any work run `scripts/done.sh <issue number or keyword>` (search
 - Legal and provenance: [PROVENANCE.md](PROVENANCE.md), [CLEAN_ROOM.md](CLEAN_ROOM.md), [LICENSE_DISPOSITION.md](LICENSE_DISPOSITION.md), [DEPENDENCY_LICENSE_AUDIT.md](DEPENDENCY_LICENSE_AUDIT.md)
 - Community: [Contribute and verify](REPRODUCE.md), [glossary](community/GLOSSARY.md), [report template](community/EXTERNAL_TEST_REPORT.md), [ways to try it](REPRODUCE.md)
 - Design: [architecture/layers.json](architecture/layers.json), [VISION.md](VISION.md). Shipped notes: [design/m4-native-jit.md](design/m4-native-jit.md), [design/m4-native-linking.md](design/m4-native-linking.md)
-- Code layout: `src/main.rs` (dispatch) → `src/lib.rs` and `src/cli/` → `src/cpu`, `mmu`, `linux`; isolated unsafe-capable crates are in `crates/`. See [AGENT_SETUP.md](AGENT_SETUP.md#known-traps-each-one-has-cost-real-time).
+- Code layout: `src/main.rs` (dispatch) → `src/lib.rs` and `src/cli/` → `src/cpu`, `mmu`, `linux`; isolated unsafe-capable crates are in `crates/`. See [AGENT_SETUP.md](internal/AGENT_SETUP.md#known-traps-each-one-has-cost-real-time).
 
 
 ## History (never take work or rules from here)
@@ -62,7 +62,7 @@ Use this checklist when changing the README, website, quick starts, status pages
 2. **Lead with the outcome.** Give readers a short task or reason to care before introducing terms such as `FPCR` or `Tier-4`. Link the [glossary](community/GLOSSARY.md) when a term matters.
 3. **Keep claims bounded.** State the tested input, engine, hardware or CI job. "Passed on these 51 workloads" is evidence; "runs any ARM64 application" is not. A green CI badge does not mean an outside developer reproduced a result.
 4. **Separate shipped from planned.** Check live tags, merged PRs, CI and [the latest release](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest) before saying "unreleased", "not yet merged" or "coming soon". Keep genuinely draft contracts clearly marked draft.
-5. **One place per fact.** [STATUS.md](../STATUS.md) is the only page that should carry daily-changing work. Do not copy run counts or in-flight tasks into the README or the vision. Numbers belong in the [evidence table](DETAILS.md#where-each-headline-number-comes-from) or a dated report under `docs/verify/`; maturity labels belong in [LIMITS.md](LIMITS.md).
+5. **One place per fact.** [STATUS.md](internal/STATUS.md) is the only page that should carry daily-changing work. Do not copy run counts or in-flight tasks into the README or the vision. Numbers belong in the [evidence table](DETAILS.md#where-each-headline-number-comes-from) or a dated report under `docs/verify/`; maturity labels belong in [LIMITS.md](LIMITS.md).
 6. **Update the source, not just the rendered copy.** The roadmap table in [DETAILS.md](DETAILS.md) is generated from [roadmap/milestones.json](roadmap/milestones.json). Change both consistently through `scripts/render_roadmap.py` or its source; do not hand-edit a generated claim alone.
 7. **Preserve evidence and limitations.** Simplify sentences, not test results. Keep legal notices, licence attribution, source links, dates, unsupported features and failure reports intact.
 8. **Release notes must use absolute links.** Files under `docs/releases/` are published as GitHub Release bodies by `release.yml`, where relative links resolve to 404s. Always use full `https://github.com/hffgzktbcc-blip/ounce-core/blob/vX.Y.Z/...` URLs.
