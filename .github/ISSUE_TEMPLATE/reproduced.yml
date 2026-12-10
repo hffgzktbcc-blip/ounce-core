@@ -1,0 +1,40 @@
+name: I reproduced a result
+description: You ran one of the published checks on your own machine. MATCH, DIFFERENT and COULD NOT RUN are all useful.
+title: "Reproduction: "
+body:
+  - type: dropdown
+    id: check
+    attributes:
+      label: Which check?
+      options:
+        - Paper Check RECOVERY (reproduce.sh paper)
+        - SGP4 on real satellite data (reproduce.sh sgp4)
+        - TinyCC compiles itself (reproduce.sh tcc)
+        - Another result
+    validations:
+      required: true
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: Outcome
+      options:
+        - MATCH
+        - DIFFERENT
+        - COULD NOT RUN
+    validations:
+      required: true
+  - type: input
+    id: machine
+    attributes:
+      label: Your machine
+      description: CPU, operating system, and whether it is a real ARM chip, an emulator or container, or not ARM.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: Paste the host line, the real-chip comparison line and the last line.
+      render: text
+    validations:
+      required: true

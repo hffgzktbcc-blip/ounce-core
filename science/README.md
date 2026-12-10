@@ -6,9 +6,11 @@ This is the front door to the evidence. Each section says what the check is, whe
 |---|---|
 | Published papers rebuilt and checked | [Paper checks](#paper-checks-108-known-answer-programs) and [paper receipts](#paper-receipts-three-full-write-ups) |
 | Satellite orbit maths (SGP4) | [SGP4](#sgp4-satellite-orbits) |
-| A physics simulation (Hawking analogue) | [Analogue Hawking](#analogue-hawking-radiation) |
 | Tests against real ARM chips | [Hardware fuzzing](#hardware-fuzzing) |
+| A physics simulation (Hawking analogue) | [Analogue Hawking](#analogue-hawking-radiation) |
 | Dated receipts for every run | [ounce-artifacts site map](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/SITEMAP.md) |
+
+To rerun results with only the release download, see [three copy-paste checks](../docs/REPRODUCE.md#three-checks-with-the-release-download-no-rust-build).
 
 The headline table with outcomes is in the [README](../README.md#science-you-can-check). Read [LIMITS](../docs/LIMITS.md) for what none of this proves.
 
@@ -34,10 +36,6 @@ The standard satellite prediction model, run on real element sets and compared b
 - Scripts: [`scripts/verify/sgp4.sh`](../scripts/verify/sgp4.sh) and [`sgp4_ulp.py`](../scripts/verify/sgp4_ulp.py).
 - Receipt: [RESULTS.md in ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/spacetrack-sgp4/2026-12-02/RESULTS.md).
 
-## Analogue Hawking radiation
-
-A classical computer simulation of a fluid-flow analogue of a black-hole horizon. No quantum hardware, not real black holes. How the small run was done under ounce-core: [OUNCE_RUN.md](../tools/analogue-hawking/OUNCE_RUN.md), with the scripts beside it. The large run was done natively, outside the emulator. Archive: [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/analogue-hawking).
-
 ## Hardware fuzzing
 
 Random instruction words run on real chips (Apple M3, Neoverse-N2) and in the emulator, with every difference reported.
@@ -45,3 +43,7 @@ Random instruction words run on real chips (Apple M3, Neoverse-N2) and in the em
 - Method and results: [instruction fuzzer](../docs/verify/insn-fuzzer/README.md).
 - Tools: [`tools/hwcheck`](../tools/hwcheck/), [`tools/stepcheck`](../tools/stepcheck/), [`tools/testfloat`](../tools/testfloat/) (Berkeley TestFloat).
 - Real-chip program comparisons: [`docs/verify/differential.json`](../docs/verify/differential.json) and the [verify index](../docs/verify/README.md).
+
+## Analogue Hawking radiation
+
+A classical computer simulation of a fluid-flow analogue of a black-hole horizon. No quantum hardware, not real black holes. How the small run was done under ounce-core: [OUNCE_RUN.md](../tools/analogue-hawking/OUNCE_RUN.md), with the scripts beside it. The large run was done natively, outside the emulator. Archive: [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/analogue-hawking). No script in this repository builds the ARM64 Python folder the small run needs, so you cannot rerun it from here yet.
