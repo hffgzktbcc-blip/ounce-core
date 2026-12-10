@@ -2,7 +2,9 @@
 
 Runs one A64 instruction at a time on the host CPU and in Ounce-Core's Tier-3 interpreter (`Cpu::step`) with identical
 register inputs, then compares every X register, V register, NZCV and FPSR. Two optional families add the memory a load/store
-writes (the host data window) and the SVE predicate registers P0-P15 (see "Memory and SVE predicate families"). Hosts: Apple Silicon (macOS) and Linux AArch64 (the `ubuntu-24.04-arm` runner, Neoverse-N2); pick one with the workflow's `runner` input.
+writes (the host data window) and the SVE predicate registers P0-P15 (see "Memory and SVE predicate families"). Hosts: Apple Silicon (macOS) and Linux AArch64 (the `ubuntu-24.04-arm` runner: a Neoverse-N2 or a Neoverse-V3, see "Which Arm chip" below); pick one with the workflow's `runner` input.
+
+**Which Arm chip.** GitHub's `ubuntu-24.04-arm` runner is not always the same chip. A run's log names it in its `cpu:` line (`CPU part` `0xd49` is Neoverse-N2, `0xd84` is Neoverse-V3). Older runs have no such line, so which chip they used is not known. Where this page says "Neoverse-N2" about the runner without a run that recorded it, read it as "GitHub's Arm runner".
 
 ## Method
 - `fuzz_host.c` (this directory). A seeded xoshiro256** PRNG picks a word, then random inputs for X0-X30, NZCV and
@@ -116,18 +118,18 @@ the same trace.
 
 | Run (workflow `nightly-fuzz`) | Host, family, seed | Words the emulator compared | Mismatches | Emulator runs a word the host calls UNDEFINED |
 | --- | --- | --- | --- | --- |
-| 47622272911 | Neoverse-N2, mem, 20261205 | 61,410 (+4,035 guard-page faults, emulator faulted in all) | 0 | 0 |
+| 47622272911 | Neoverse-V3, mem, 20261205 | 61,410 (+4,035 guard-page faults, emulator faulted in all) | 0 | 0 |
 | 47622284841 | Apple Silicon, mem, 20261205 | 61,410 (+4,035 guard-page faults, emulator faulted in all) | 0 | 0 |
-| 47622279093 | Neoverse-N2, sve, 20261205 | 26,193 (P0-P15 compared) | 0 | 0 |
+| 47622279093 | GitHub ARM runner (chip not recorded), sve, 20261205 | 26,193 (P0-P15 compared) | 0 | 0 |
 | 47622436969 | Neoverse-N2, mem, 20261206 | 61,087 (+4,126 faults) | 0 | 0 |
 | 47622449466 | Apple Silicon, mem, 20261206 | 61,087 (+4,126 faults) | 0 | 0 |
-| 47622443382 | Neoverse-N2, sve, 20261206 | 26,416 | 0 | 0 |
-| 48354785349 | Neoverse-N2, int, 20261209 (200,000 words) | 68,929 (70,881 ran on the host; 1,952 words the host runs, the emulator does not implement; 49 skipped) | 0 | 0 |
+| 47622443382 | GitHub ARM runner (chip not recorded), sve, 20261206 | 26,416 | 0 | 0 |
+| 48354785349 | GitHub ARM runner (chip not recorded), int, 20261209 (200,000 words) | 68,929 (70,881 ran on the host; 1,952 words the host runs, the emulator does not implement; 49 skipped) | 0 | 0 |
 | local, same commit | Apple M3, int, 20261209 (200,000 words) | 68,929 on Tier 4 (69,439 ran on the host; 510 not implemented, and the 60 of 62 classes I listed are all `SMULH`/`UMULH` with `Ra` != 31; 49 skipped) | 0 | 0 |
 
 These runs are the second pass. The first pass on the same seed, before the fixes, found real emulator differences that the fixes in
-this branch correct, each with a regression test that fails without the fix. First pass: runs 47545879732 (Neoverse-N2, mem),
-47545884500 (Apple Silicon, mem) and 47545882168 (Neoverse-N2, sve), seed 20261205:
+this branch correct, each with a regression test that fails without the fix. First pass: runs 47545879732 (GitHub ARM runner, mem),
+47545884500 (Apple Silicon, mem) and 47545882168 (GitHub ARM runner, sve), seed 20261205:
 - `mem`: 7,200 of 100,000 words that the host calls UNDEFINED and the decoder accepted (register-offset `option<1> = 0`, size 10/11 with
   `opc` 11, PRFM pre/post-index and unprivileged forms, `LDNP` with `opc` 01), then 275 register-offset PRFM words with an unallocated
   option (runs 47622057130 and 47622068508). Memory contents, registers and flags matched in all 61,410 cases from the start.
