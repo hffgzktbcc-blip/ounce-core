@@ -30,7 +30,7 @@ LLVM knows many chips, so "LLVM accepts it" does not mean the chip we copy has t
 | Words ounce-core accepts that the M3 refuses, in the SVE space | 1,073 and 1,082. Expected: the M3 has no SVE; ounce-core implements it to match chips that do |
 | Words ounce-core accepts that the M3 refuses, outside SVE | **209 and 230** |
 
-The 439 non-SVE words over both seeds:
+The 439 non-SVE words over both seeds, as first measured:
 
 | words | what they are |
 |---:|---|
@@ -40,7 +40,7 @@ The 439 non-SVE words over both seeds:
 | 82 | SM3 hashing instructions, which the M3 does not have |
 | 99 | system register reads and writes. Only the decoder was compared; ounce-core may still raise `SIGILL` when it runs them, and that was not checked |
 
-**One real difference, proven end to end:** three words of the load/store kinds above were put into a small program. The M3 kills it with exit 132 (`SIGILL`). ounce-core's interpreter and Tier-3 run past the word and exit 0 ([`overlap-results.txt`](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/probes/decode-llvm/overlap-results.txt)). Compilers do not emit these forms, so no ordinary program should hit it. **Not fixed yet.** Arm leaves these forms up to each chip, so another chip may run them.
+**One real difference, proven end to end:** three words of the load/store kinds above were put into a small program. The M3 kills it with exit 132 (`SIGILL`). ounce-core's interpreter and Tier-3 run past the word and exit 0 ([`overlap-results.txt`](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/probes/decode-llvm/overlap-results.txt)). Compilers do not emit these forms, so no ordinary program should hit it. That was before the fix: the decoder now raises `SIGILL` for the load pair and writeback forms (the first three rows above), matching the M3 on 762 variants ([`overlap_chip.txt`](../../../src/cpu/overlap_chip.txt)). SM3 is unchanged. Arm leaves the load/store forms up to each chip, so another chip may run them.
 
 Limits: one chip, 200,000 random words, not the whole 2^32 space. "Ran" means only that the chip decoded the word, not that ounce-core computes the same result. Tier-4 and the macOS native engine were not part of the three-word test.
 
