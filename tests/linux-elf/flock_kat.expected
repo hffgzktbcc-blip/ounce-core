@@ -1,0 +1,48 @@
+a SH: 0
+b SH | NB: 0
+a SH: 0
+o EX | NB: 0
+a EX | NB: -11
+b EX | NB: 0
+a SH | NB: -11
+b SH: 0
+a SH | NB: 0
+b UN: 0
+b UN: 0
+a EX: 0
+d EX | NB: 0
+b SH | NB: -11
+b SH | NB: -11
+b EX | NB: 0
+b UN: 0
+b 0: -22
+b SH | EX: -22
+b NB: -22
+b 16: -22
+b 32: 0
+b 32 | EX: 0
+b UN | NB: 0
+b 0x100000000UL | UN: 0
+-1 SH: -9
+99 SH: -9
+99 0: -22
+99 32: 0
+path SH: -9
+dir EX | NB: 0
+dir UN: 0
+p[0] EX | NB: 0
+p[1] EX | NB: -11
+p[1] SH | NB: -11
+s[0] EX | NB: 0
+s[1] EX | NB: 0
+u EX: 0
+v EX | NB: -11
+v EX | NB: 0
+holder locks: 0
+unlocking
+waiter got the lock: 0
+waiter saw the release first: 1
+holder locks: 0
+closing
+waiter got the lock: 0
+waiter saw the release first: 1

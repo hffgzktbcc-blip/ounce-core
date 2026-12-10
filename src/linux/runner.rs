@@ -4,7 +4,8 @@ use super::elf::{self, ElfError};
 use super::layout::Layout;
 use super::signals::SyncFault;
 use super::syscalls::{
-    EAGAIN, MSG_DONTWAIT, Outcome, Output, Process, RWF_NOWAIT, SYS_PREADV2, SYS_PSELECT6, SYS_READ, SYS_READV,
+    EAGAIN, LOCK_NB, MSG_DONTWAIT, Outcome, Output, Process, RWF_NOWAIT, SYS_FLOCK, SYS_PREADV2, SYS_PSELECT6,
+    SYS_READ, SYS_READV,
 };
 use super::threads::{SYS_TGKILL, SYS_TKILL, Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
@@ -309,7 +310,9 @@ pub(super) fn handle_svc(
     let waits = matches!(nr, SYS_READ | SYS_READV)
         || (nr == 207 && args[3] & MSG_DONTWAIT == 0)
         || (nr == SYS_PREADV2 && args[5] as u32 & RWF_NOWAIT == 0);
-    let blocked = waits && outcome == Outcome::Return(-EAGAIN) && proc.is_blocking_stream(args[0]);
+    // a held `flock` also waits without LOCK_NB, whatever the descriptor's O_NONBLOCK says
+    let locked = nr == SYS_FLOCK && args[1] as u32 & LOCK_NB == 0;
+    let blocked = outcome == Outcome::Return(-EAGAIN) && (locked || (waits && proc.is_blocking_stream(args[0])));
     // `pselect6` answers EAGAIN only to ask the thread to wait
     let selecting = nr == SYS_PSELECT6 && outcome == Outcome::Return(-EAGAIN);
     if let Some(log) = trace {
