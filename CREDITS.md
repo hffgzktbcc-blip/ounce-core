@@ -8,8 +8,7 @@ Licences and legal notices stay in `LICENSE`, `THIRD_PARTY.md` and
 
 ## AI coding agents (recorded via `Co-authored-by` trailers in Git history)
 - **Codex** (OpenAI): corpus preparation, diagnosis CLI, provenance audit and
-  remediation preparation, workflow tooling. See
-  `docs/PROVENANCE.md` (and archived `docs/history/PROVENANCE_REMEDIATION_REPORT.md`).
+  remediation preparation, workflow tooling.
 - **Claude** (Anthropic): workflow simplification, release work, multi-agent setup.
 - **GitHub Copilot** (coding agent and Autofix): assorted fixes and PRs.
 - **Dependabot**: security alerts.
@@ -19,7 +18,7 @@ Licences and legal notices stay in `LICENSE`, `THIRD_PARTY.md` and
   the input for the audio-channel case (`docs/verify/AUDIO_CHANNEL_CASE.md`). No endorsement implied.
 - **Beehtrix**: implemented `fsync` and `fdatasync` for `run-elf` (#773, fixing #728).
 - **switchbrew** (switch-examples, libnx, nx-hbmenu), **fincs** (hybrid_app),
-  **Raufang** (switch-hello-world): corpus programs built unchanged in CI (`docs/PROVENANCE.md`).
+  **Raufang** (switch-hello-world): corpus programs once built unchanged in CI.
 - **Mesa NAK** (Collabora, Valve, Mesa contributors), **envytools** contributors,
   **Ryujinx Team**, **seedds** (nxnative): MIT-licensed references; notices in `THIRD_PARTY.md`.
 - Authors of the Rust crates in `THIRD_PARTY_NOTICES.txt`.

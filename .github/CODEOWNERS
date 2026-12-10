@@ -1,7 +1,5 @@
 # Human approval must also be enabled in branch protection by the owner.
-/docs/PROVENANCE* @hffgzktbcc-blip
 /docs/history/ @hffgzktbcc-blip
-/docs/CLEAN_ROOM.md @hffgzktbcc-blip
 /THIRD_PARTY.md @hffgzktbcc-blip
 /THIRD_PARTY_NOTICES.txt @hffgzktbcc-blip
 /docs/RELEASE_NOTICE_REVIEW.json @hffgzktbcc-blip

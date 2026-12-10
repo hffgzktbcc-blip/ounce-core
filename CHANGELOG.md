@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Docs: removed the old provenance, clean-room, licensing-disposition and history-remediation documents (they stay in git history). The ported-code credit moved to `THIRD_PARTY.md`, and the guardrail check now reads it there. The short account of old history stays in `docs/DETAILS.md`.
 - Outsider reproduction kit: `scripts/reproduce.sh paper|sgp4|tcc` runs three published checks with the v1.0.1 release download (no Rust build) and prints MATCH, DIFFERENT or COULD NOT RUN; steps in `docs/REPRODUCE.md`, report form "I reproduced a result".
 - `scripts/verify/sgp4.sh` no longer needs `clang++`, and both it and `scripts/verify/tcc.sh` say when the real-chip comparison was skipped.
 - Docs: the raw files behind five `docs/verify/` write-ups (decoder against LLVM, network and process probe, `O_TMPFILE`, `/proc/self/stat`, speed measurements) moved to [ounce-artifacts `probes/`](https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/probes); the write-ups stay here and link to them.

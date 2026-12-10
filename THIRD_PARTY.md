@@ -9,9 +9,7 @@ The Objective-C MIT grant/attribution supplement is retained in
 `licenses/objc2-MIT.txt` and `licenses/objc2-upstream-MIT.txt`. The unchanged
 169-record aggregate is supplemented by these separate archive entries. Runtime release packaging also
 requires notices from the actual Rust toolchain, bound to the binary hash.
-The remaining SDK qualification and distribution boundaries are recorded in
-[`docs/LICENSE_DISPOSITION.md`](docs/LICENSE_DISPOSITION.md); notice collection
-does not supply an absent third-party redistribution grant.
+Collecting a notice does not supply an absent third-party redistribution grant.
 
 The eleven fixture rebuilds and linker-selected inputs are recorded in
 `tests/fixtures/rebuild-evidence.json`. Fixture rights review is separate from
@@ -26,7 +24,7 @@ runtime archive packaging, whose explicit file set excludes NROs and SDK files.
 ## Ported or cross-checked source code (MIT)
 
 `src/gpu/sass` uses SASS field positions and small semantic formulas read from the projects below
-(details and versions in `docs/PROVENANCE.md`). Each is MIT licensed; the notice applies to the portions taken.
+(that directory left the tree with the Switch runtime; the notices stay for the history and earlier releases). Each is MIT licensed; the notice applies to the portions taken.
 
 - **Mesa NAK** (`src/nouveau/compiler/nak`): Copyright © 2022–2025 Collabora, Ltd., Valve Corporation and
   other Mesa contributors. SPDX-License-Identifier: MIT. <https://gitlab.freedesktop.org/mesa/mesa>
@@ -53,4 +51,10 @@ MIT licence text (as in each project):
 > TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 > SOFTWARE.
 
-See `docs/PROVENANCE.md` for fixture-specific open checks.
+### Ported files
+
+Every Rust file that carries a "Ported from" comment must be listed here. `scripts/check_legal_guardrails.sh` fails otherwise.
+
+| Ported into | Upstream | Licence | What was taken |
+|---|---|---|---|
+| `crates/ounce-nce/src/patch.rs` | [seedds/nxnative](https://github.com/seedds/nxnative) `dm/tools/patch_nso.py` and `dm/tools/nso_asm.py` at commit `abd5ac2cce8e164f455188e4984281d14161d4cb` | MIT | Native-execution rewrite rules (SVC and timer reads to host gates, thread-pointer registers to thread context, `x18` users to a scratch register), instruction encoders, and 16 KiB host page sealing (`dm/host/loader.c`). Re-implemented in Rust; game-specific patches omitted. |
