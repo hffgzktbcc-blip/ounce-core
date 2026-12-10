@@ -8447,3 +8447,37 @@ fn kill_and_tkill_keep_separate_pending_queues() {
         assert_eq!(proc.pending_set(), 0, "{name}");
     }
 }
+
+/// `alarm`, `setitimer` and `getitimer` print what the same program printed on real arm64 Linux, including `EINTR`
+/// from `nanosleep` and `pause`, and a busy loop with no system call still gets its signal.
+#[test]
+fn interval_timer_answers_like_linux() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/itimer.elf");
+    let expected = include_str!("../../tests/linux-elf/itimer.expected");
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let opts = Options {
+                tier,
+                deterministic,
+                strict_syscalls: true,
+                ..Options::default()
+            };
+            let mut cap = Capture::default();
+            let r = run(elf, &["itimer".into()], &opts, &mut cap, &mut |_| {});
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} {deterministic}: {r:?}");
+            assert_eq!(
+                normalize_newlines(&String::from_utf8_lossy(&cap.out)),
+                normalize_newlines(expected),
+                "{tier:?} deterministic={deterministic}"
+            );
+            // with no handler, SIGALRM ends the process
+            let mut cap = Capture::default();
+            let r = run(elf, &["itimer".into(), "die".into()], &opts, &mut cap, &mut |_| {});
+            assert_eq!(r.stop, Stop::Exited(142), "{tier:?} {deterministic}: {r:?}");
+            assert_eq!(
+                normalize_newlines(&String::from_utf8_lossy(&cap.out)),
+                "waiting to die\n"
+            );
+        }
+    }
+}

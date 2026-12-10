@@ -18,6 +18,7 @@ pub const EBADF: i64 = 9;
 pub const EAGAIN: i64 = 11;
 pub const ENOMEM: i64 = 12;
 pub const EACCES: i64 = 13;
+pub const EINTR: i64 = 4;
 pub const EFAULT: i64 = 14;
 pub const EBUSY: i64 = 16;
 pub const EEXIST: i64 = 17;
@@ -146,6 +147,8 @@ pub const SYS_GETCPU: u64 = 168;
 pub const SYS_GETRUSAGE: u64 = 165;
 pub const SYS_GETTIMEOFDAY: u64 = 169;
 pub const SYS_NANOSLEEP: u64 = 101;
+pub const SYS_GETITIMER: u64 = 102;
+pub const SYS_SETITIMER: u64 = 103;
 pub const SYS_CLOCK_NANOSLEEP: u64 = 115;
 pub const SYS_GETPID: u64 = 172;
 pub const SYS_GETPPID: u64 = 173;
@@ -501,6 +504,14 @@ pub enum Outcome {
     BudgetExhausted(String),
 }
 
+const ITIMER_REAL: u64 = 0;
+
+/// An armed `ITIMER_REAL`, in nanoseconds on [`Process::itimer_now`]'s clock.
+pub(super) struct ITimer {
+    deadline: u128,
+    interval: u128,
+}
+
 /// Total real host time `nanosleep`/`clock_nanosleep` may wait in one run without `--deterministic`. A guest
 /// sleep that would pass it stops the run before sleeping, so a stray `sleep(UINT_MAX)` cannot hang CI.
 pub const MAX_REAL_SLEEP_NS: u128 = 3_600 * 1_000_000_000;
@@ -549,6 +560,8 @@ pub struct Process {
     deterministic_ticks: Option<u64>,
     /// Real host nanoseconds slept so far (outside `--deterministic`), checked against `MAX_REAL_SLEEP_NS`.
     real_slept_ns: u128,
+    /// The `ITIMER_REAL` timer behind `alarm` and `setitimer`.
+    pub(super) itimer: Option<ITimer>,
     retired_instructions: u64,
     pub auxv_data: Vec<u8>,
     pub stdin_data: Vec<u8>,
@@ -699,6 +712,7 @@ impl Process {
             started: Instant::now(),
             deterministic_ticks: None,
             real_slept_ns: 0,
+            itimer: None,
             retired_instructions: 0,
             auxv_data: Vec::new(),
             stdin_data: Vec::new(),
@@ -1783,6 +1797,9 @@ impl Process {
             SYS_PWRITE64 => self.sys_pwrite64(a[0], a[1], a[2], a[3], mmu),
             SYS_COPY_FILE_RANGE => self.sys_copy_file_range(a, mmu),
             SYS_MEMFD_CREATE => self.sys_memfd_create(a[0], a[1] as u32, mmu),
+            SYS_PPOLL if a[1] == 0 && a[2] == 0 && self.itimer_interrupts_within(u128::MAX).is_some() => {
+                return self.pause_for_alarm();
+            }
             SYS_PPOLL => self.sys_ppoll(a, mmu),
             SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
@@ -1827,8 +1844,10 @@ impl Process {
             SYS_SCHED_YIELD => 0,
             SYS_GETRUSAGE => sys_getrusage(a[0] as i32, a[1], mmu),
             SYS_GETTIMEOFDAY => self.sys_gettimeofday(a[0], a[1], mmu),
-            SYS_NANOSLEEP => return self.sys_nanosleep(None, 0, a[0], mmu),
-            SYS_CLOCK_NANOSLEEP => return self.sys_nanosleep(Some(a[0]), a[1], a[2], mmu),
+            SYS_NANOSLEEP => return self.sys_nanosleep(None, 0, a[0], a[1], mmu),
+            SYS_CLOCK_NANOSLEEP => return self.sys_nanosleep(Some(a[0]), a[1], a[2], a[3], mmu),
+            SYS_GETITIMER => self.sys_getitimer(a[0], a[1], mmu),
+            SYS_SETITIMER => return self.sys_setitimer(a[0], a[1], a[2], mmu),
             SYS_GETPID | SYS_GETTID => PID as i64,
             SYS_GETPPID => 0,
             SYS_GETPGID => {
@@ -5590,9 +5609,10 @@ impl Process {
     /// `nanosleep(req, rem)` (`clk` None) and `clock_nanosleep(clk, flags, req, rem)`. With `--deterministic`
     /// the wall and monotonic clocks jump ahead by the sleep (whole milliseconds, rounded up) instead of waiting;
     /// otherwise the host sleeps, up to `MAX_REAL_SLEEP_NS` in total per run; a sleep past that stops the run
-    /// (`Outcome::BudgetExhausted`) without waiting. `TIMER_ABSTIME` sleeps until that time on `clk`. Never
-    /// interrupted, so `rem` is left alone.
-    fn sys_nanosleep(&mut self, clk: Option<u64>, flags: u64, req: u64, mmu: &mut Memory) -> Outcome {
+    /// (`Outcome::BudgetExhausted`) without waiting. `TIMER_ABSTIME` sleeps until that time on `clk`. An `alarm`
+    /// or `setitimer` signal that has an effect cuts the sleep short (`EINTR`), and a relative sleep then reports
+    /// the time left in `rem`.
+    fn sys_nanosleep(&mut self, clk: Option<u64>, flags: u64, req: u64, rem: u64, mmu: &mut Memory) -> Outcome {
         const TIMER_ABSTIME: u64 = 1;
         let (Ok(sec), Ok(nsec)) = (mmu.read_u64(req), mmu.read_u64(req.wrapping_add(8))) else {
             return Outcome::Return(-EFAULT);
@@ -5612,23 +5632,172 @@ impl Process {
                 ns = ns.saturating_sub(u128::from(now_s) * 1_000_000_000 + u128::from(now_ns));
             }
         }
+        if let Some(wait) = self.itimer_interrupts_within(ns) {
+            if let Err(stop) = self.wait_ns(wait) {
+                return stop;
+            }
+            let outcome = self.fire_itimer();
+            if outcome != Outcome::Return(0) {
+                return outcome;
+            }
+            if rem != 0 && flags & TIMER_ABSTIME == 0 {
+                let left = ns - wait;
+                if mmu.write_u64(rem, (left / 1_000_000_000) as u64).is_err()
+                    || mmu
+                        .write_u64(rem.wrapping_add(8), (left % 1_000_000_000) as u64)
+                        .is_err()
+                {
+                    return Outcome::Return(-EFAULT);
+                }
+            }
+            return Outcome::Return(-EINTR);
+        }
+        match self.wait_ns(ns) {
+            Ok(()) => Outcome::Return(0),
+            Err(stop) => stop,
+        }
+    }
+
+    /// `pause()` (a `ppoll` of nothing with no timeout) while a timer is due to interrupt it. Without one the
+    /// call still returns at once.
+    fn pause_for_alarm(&mut self) -> Outcome {
+        let Some(wait) = self.itimer_interrupts_within(u128::MAX) else {
+            return Outcome::Return(0);
+        };
+        if let Err(stop) = self.wait_ns(wait) {
+            return stop;
+        }
+        match self.fire_itimer() {
+            Outcome::Return(0) => Outcome::Return(-EINTR),
+            other => other,
+        }
+    }
+
+    /// Lets `ns` nanoseconds pass: the deterministic clock jumps, otherwise the host sleeps.
+    fn wait_ns(&mut self, ns: u128) -> Result<(), Outcome> {
         if let Some(ticks) = &mut self.deterministic_ticks {
             *ticks = ticks.saturating_add(ns.div_ceil(1_000_000) as u64);
         } else {
-            let total = self.real_slept_ns + ns;
+            let total = self.real_slept_ns.saturating_add(ns);
             if total > MAX_REAL_SLEEP_NS {
-                return Outcome::BudgetExhausted(format!(
+                return Err(Outcome::BudgetExhausted(format!(
                     "real sleep limit: the guest asked to sleep {}.{:09} s, which would bring this run's real \
                      sleep time past {} s (run with --deterministic to move the guest clock instead of waiting)",
                     ns / 1_000_000_000,
                     ns % 1_000_000_000,
                     MAX_REAL_SLEEP_NS / 1_000_000_000
-                ));
+                )));
             }
             self.real_slept_ns = total;
             std::thread::sleep(std::time::Duration::from_nanos(ns as u64));
         }
-        Outcome::Return(0)
+        Ok(())
+    }
+
+    /// The clock `ITIMER_REAL` runs on. With `--deterministic` it is the virtual clock plus one nanosecond per
+    /// retired instruction, so a busy loop that makes no system call still reaches its alarm.
+    fn itimer_now(&self) -> u128 {
+        match self.deterministic_ticks {
+            Some(ticks) => u128::from(ticks) * 1_000_000 + u128::from(self.retired_instructions),
+            None => self.started.elapsed().as_nanos(),
+        }
+    }
+
+    /// How long until the timer fires, if that is within `ns` and its `SIGALRM` would do something now: one that is
+    /// blocked or ignored interrupts nothing.
+    fn itimer_interrupts_within(&self, ns: u128) -> Option<u128> {
+        let timer = self.itimer.as_ref()?;
+        let wait = timer.deadline.saturating_sub(self.itimer_now());
+        (wait <= ns && self.signal_would_act(super::signals::SIGALRM)).then_some(wait)
+    }
+
+    /// Whether an `alarm`/`setitimer` expiry is due.
+    pub(super) fn itimer_due(&self) -> bool {
+        self.itimer.as_ref().is_some_and(|t| t.deadline <= self.itimer_now())
+    }
+
+    /// Raises `SIGALRM` for a due timer and re-arms a periodic one; expiries missed meanwhile count once, as a
+    /// pending standard signal does. `Return(0)` unless the signal's default action ends the run.
+    pub(super) fn fire_itimer(&mut self) -> Outcome {
+        let now = self.itimer_now();
+        if let Some(timer) = &mut self.itimer {
+            match now.saturating_sub(timer.deadline).checked_div(timer.interval) {
+                Some(missed) => timer.deadline += (missed + 1) * timer.interval,
+                None => self.itimer = None, // one shot
+            }
+        }
+        self.send_alarm()
+    }
+
+    /// The `(interval, value)` pair `getitimer` reports, in nanoseconds. An armed timer never reads as zero.
+    fn itimer_read(&self, which: u64) -> (u128, u128) {
+        match &self.itimer {
+            Some(t) if which == ITIMER_REAL => (t.interval, t.deadline.saturating_sub(self.itimer_now()).max(1000)),
+            _ => (0, 0),
+        }
+    }
+
+    fn write_itimer(&self, addr: u64, (interval, value): (u128, u128), mmu: &mut Memory) -> i64 {
+        for (i, ns) in [interval, value].into_iter().enumerate() {
+            let us = ns.div_ceil(1000);
+            let at = addr.wrapping_add(i as u64 * 16);
+            if mmu.write_u64(at, (us / 1_000_000) as u64).is_err()
+                || mmu.write_u64(at.wrapping_add(8), (us % 1_000_000) as u64).is_err()
+            {
+                return -EFAULT;
+            }
+        }
+        0
+    }
+
+    fn sys_getitimer(&mut self, which: u64, curr: u64, mmu: &mut Memory) -> i64 {
+        let which = u64::from(which as u32);
+        if which > 2 {
+            return -EINVAL;
+        }
+        self.write_itimer(curr, self.itimer_read(which), mmu)
+    }
+
+    /// `setitimer(which, new, old)`. Only `ITIMER_REAL` runs; arming a CPU-time timer stops the run.
+    fn sys_setitimer(&mut self, which: u64, new: u64, old: u64, mmu: &mut Memory) -> Outcome {
+        let which = u64::from(which as u32);
+        let mut ns = [0u128; 2];
+        if new != 0 {
+            let mut words = [0u64; 4];
+            for (i, word) in words.iter_mut().enumerate() {
+                let Ok(v) = mmu.read_u64(new.wrapping_add(i as u64 * 8)) else {
+                    return Outcome::Return(-EFAULT);
+                };
+                *word = v;
+            }
+            for (i, pair) in words.chunks_exact(2).enumerate() {
+                if (pair[0] as i64) < 0 || pair[1] >= 1_000_000 {
+                    return Outcome::Return(-EINVAL);
+                }
+                ns[i] = u128::from(pair[0]) * 1_000_000_000 + u128::from(pair[1]) * 1000;
+            }
+        }
+        if which > 2 {
+            return Outcome::Return(-EINVAL);
+        }
+        let [interval, value] = ns;
+        if which != ITIMER_REAL && value != 0 {
+            return Outcome::Unimplemented(format!(
+                "setitimer on CPU-time timer {which} (only ITIMER_REAL is built)"
+            ));
+        }
+        let before = self.itimer_read(which);
+        if which == ITIMER_REAL {
+            self.itimer = (value != 0).then(|| ITimer {
+                deadline: self.itimer_now() + value,
+                interval,
+            });
+        }
+        Outcome::Return(if old != 0 {
+            self.write_itimer(old, before, mmu)
+        } else {
+            0
+        })
     }
 
     fn sys_gettimeofday(&mut self, tv: u64, _tz: u64, mmu: &mut Memory) -> i64 {

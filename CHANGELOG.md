@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: `alarm`, `setitimer` and `getitimer` for `ITIMER_REAL`, with `SIGALRM` cutting `nanosleep` and `pause` short. `setitimer` and `getitimer` were `ENOSYS` before. The output of a test program matched real Linux on arm64 (Docker on an Apple M3) on all three engines.
 - Added: the Linux calls `truncate`, `fallocate` (extend, `KEEP_SIZE` and punch-hole; other modes answer `EOPNOTSUPP`), `sync`, `syncfs` and `close_range`. They were `ENOSYS` before. Answers were checked against real Linux on arm64 (Docker on an Apple M3).
 - Added: the Linux calls `preadv2` and `pwritev2` (read or write several buffers with `RWF_*` flags, or at the file offset with `-1`). They were `ENOSYS` before. Answers were checked against Linux 7.0 on arm64 (Docker on an Apple M3).
 - Added: the SVE2 add and subtract wide instructions `SADDWB`, `SADDWT`, `UADDWB`, `UADDWT`, `SSUBWB`, `SSUBWT`, `USUBWB` and `USUBWT` (the three wide element sizes, 128-bit vector length; a full-width lane plus or minus a sign- or zero-extended half-width lane) run on the interpreter, Tier-3 and Tier-4 (via Tier-3). Test: `sve2_add_sub_wide_matches_expectation_on_all_tiers`; chip comparison: `docs/verify/sve-kat`.
