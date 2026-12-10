@@ -1145,6 +1145,15 @@
    "qemu_args": "-cpu max,sve128=on",
    "linux_elf_only": true,
    "provenance": "original: written for ounce-core, MIT, no third-party source"
+  },
+  {
+    "name": "fp-nan-kat",
+    "dir": "fp-nan-kat",
+    "files": [],
+    "host_main": "fp_nan_kat.c",
+    "elf_reference": "aarch64",
+    "linux_elf_only": true,
+    "provenance": "original: written for ounce-core, MIT, no third-party source"
   }
  ]
 }
