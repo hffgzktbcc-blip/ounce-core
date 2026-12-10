@@ -1154,6 +1154,15 @@
     "elf_reference": "aarch64",
     "linux_elf_only": true,
     "provenance": "original: written for ounce-core, MIT, no third-party source"
+  },
+  {
+    "name": "sm3-sm4-kat",
+    "dir": "sm3-sm4-kat",
+    "files": [],
+    "host_main": "sm3_sm4_kat.c",
+    "elf_reference": "aarch64",
+    "linux_elf_only": true,
+    "provenance": "original: written for ounce-core, MIT, no third-party source"
   }
  ]
 }
