@@ -165,7 +165,7 @@ A run may fail because the program uses an unsupported instruction or system cal
 
 ### Source and safety boundaries
 
-- **No retail material:** Use open-source and first-party tests. Do not submit firmware, console keys, proprietary SDK code, or retail binaries. Ounce-Core is **not entirely clean-room**: attributed ports from permissively licensed sources are documented in [CLEAN_ROOM.md](CLEAN_ROOM.md) and [PROVENANCE.md](PROVENANCE.md).
+- **No retail material:** Use open-source and first-party tests. Do not submit firmware, console keys, proprietary SDK code, or retail binaries. Ounce-Core is **not entirely clean-room**: attributed ports from permissively licensed sources are documented in [THIRD_PARTY.md](../THIRD_PARTY.md).
 - **Safe-Rust boundary:** `src/` forbids `unsafe` code; the project isolates necessary unsafe operations in separate crates. This does not automatically establish a security sandbox.
 - **Recorded evidence:** A `diverge --json` report documents which engines ran, how outputs compared, and whether a native reference was used. A result is only as broad as the programs and inputs checked.
 

@@ -5,8 +5,7 @@
 Owner decision (2026-11-11): ounce-core is a homebrew and ARM64 execution, diagnosis and
 verification platform. The current tree does not contain key handling, encrypted-container
 support, firmware or system-title loading, or retail-console framing. This is a cleanup of the
-current tree only. It is not a provenance re-audit and it does not rewrite history; see
-[PROVENANCE.md](PROVENANCE.md) for history.
+current tree only. It is not a provenance re-audit and it does not rewrite history.
 
 **Supported inputs:** homebrew `.nro` and `.nso` modules, raw AArch64 images, static AArch64 Linux
 ELF files, unencrypted loose `exefs/` + `romfs/` directories (OunceCake format), NPDM metadata and
@@ -56,8 +55,7 @@ behavior.
 | :--- | :--- | :--- |
 | `src/kernel/set.rs` (`firmware_version`), `src/kernel/pl.rs`, `src/kernel/applet.rs`, `src/kernel/sdk_hle.rs` | Synthetic HLE responses (system version string, shared-font memory block, applet state) that homebrew queries | Not a firmware loader and no firmware bytes; homebrew needs these services. `pl.rs` mentions real firmware only in comments. Kept (owner decision 2026-11-12). |
 | `src/kernel/svc.rs` `FS_QUERY_TEST` (formerly `FS_QUERY_PAYLOAD`), stage 10 "FS query test" (formerly "Native FS Payload"), stage 11 `"TESTRPLY"` reply tag (formerly `"NS2ROEXE"`) | Hand-written test guest programs and a synthetic IPC reply tag | Renamed to neutral names (owner decision 2026-11-12); no behaviour change. |
-| `docs/permissions/NS2JB_REQUEST_DRAFT.md` | Draft permission request about a third-party project | Deleted (owner decision 2026-11-12). PROVENANCE.md item 2 is unchanged. |
-| `docs/PROVENANCE.md`, `docs/LICENSE_DISPOSITION.md`, `docs/history/E2_DECISION_MEMO.md`, `docs/history/**` | Historical record of earlier firmware-labelled byte arrays and a removed external-payload loader | Historical records, outside this cleanup. They intentionally name the old items. |
+| `docs/permissions/NS2JB_REQUEST_DRAFT.md` | Draft permission request about a third-party project | Deleted (owner decision 2026-11-12). The program itself was later removed from history (#483). |
 | `docs/media/cli-demo.cast` | Recorded media (older CLI output) | Recorded media. The recording only shows current help text from before this change; re-recorded 2026-11-12 after the renames. |
 | `docs/verify/*/Makefile` (`.nsp` targets, `--titleid`) | Stock devkitPro makefile templates for building homebrew test programs | Third-party template text. Not loaded by ounce-core. |
 | Synthetic Switch 2 / "Joy-Con 2" / "T239" wording in `src/main.rs` demos and `info` | Describes the modelled hardware | Not retail material, but it is Switch 2 framing. Owner to say whether to keep. |
