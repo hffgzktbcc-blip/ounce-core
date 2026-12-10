@@ -91,6 +91,7 @@ pub const SYS_PREADV2: u64 = 286;
 pub const SYS_PWRITEV2: u64 = 287;
 pub const SYS_COPY_FILE_RANGE: u64 = 285;
 pub const SYS_MEMFD_CREATE: u64 = 279;
+pub const SYS_PSELECT6: u64 = 72;
 pub const SYS_PPOLL: u64 = 73;
 pub const SYS_READLINKAT: u64 = 78;
 pub const SYS_NEWFSTATAT: u64 = 79;
@@ -164,6 +165,7 @@ pub const SYS_CLONE3: u64 = 435;
 pub const CLONE_THREAD: u64 = 0x0001_0000;
 
 const O_ACCMODE: u32 = 0o3;
+const O_PATH: u32 = 0o10_000_000;
 const O_RDONLY: u32 = 0;
 const O_WRONLY: u32 = 1;
 const O_RDWR: u32 = 2;
@@ -551,6 +553,10 @@ pub struct Process {
     descs: BTreeMap<u64, OpenFile>,
     next_desc: u64,
     timerfds: BTreeMap<u64, TimerFdState>,
+    /// Set by a `pselect6` that found nothing ready and asks to wait: whether the wait can time out.
+    pub(super) wait_timed: bool,
+    /// Set by the runner on the retry of a timed wait that no other thread can end.
+    pub(super) wait_expired: bool,
     next_timerfd: u64,
     inodes: std::collections::BTreeMap<u64, Inode>,
     /// `MAX_HOST_FILES_TOTAL`, lowered by unit tests so they need not hold a gigabyte.
@@ -711,6 +717,8 @@ impl Process {
             descs: std_files,
             next_desc: 3,
             timerfds: BTreeMap::new(),
+            wait_timed: false,
+            wait_expired: false,
             next_timerfd: 1,
             inodes,
             host_files_limit: MAX_HOST_FILES_TOTAL,
@@ -1766,6 +1774,7 @@ impl Process {
             SYS_PWRITE64 => self.sys_pwrite64(a[0], a[1], a[2], a[3], mmu),
             SYS_COPY_FILE_RANGE => self.sys_copy_file_range(a, mmu),
             SYS_MEMFD_CREATE => self.sys_memfd_create(a[0], a[1] as u32, mmu),
+            SYS_PSELECT6 => return self.sys_pselect6(a, mmu),
             SYS_PPOLL => self.sys_ppoll(a, mmu),
             SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
@@ -3881,6 +3890,183 @@ impl Process {
         n as i64
     }
 
+    /// Whether `fd` counts as ready in `select`'s read, write and except sets.
+    fn select_ready(&self, fd: u32) -> [bool; 3] {
+        let Some(f) = desc(&self.files, &self.descs, fd) else {
+            return [false; 3];
+        };
+        // Linux reports an `O_PATH` descriptor as invalid, which `select` counts in all three sets
+        if f.flags & O_PATH != 0 {
+            return [true; 3];
+        }
+        if let FileKind::Inode(ino) = f.kind {
+            // files with no readiness of their own are always ready, whatever their open mode
+            if let Some(
+                InodeKind::Regular(_)
+                | InodeKind::Directory
+                | InodeKind::HostFile(_)
+                | InodeKind::HostDir(_)
+                | InodeKind::ProcAuxv
+                | InodeKind::ProcStat
+                | InodeKind::DevNull
+                | InodeKind::Urandom,
+            ) = self.inodes.get(&ino).map(|i| &i.kind)
+            {
+                return [true, true, false];
+            }
+        }
+        // the write end of a pipe nobody reads is in error, which `select` reports as readable too
+        let broken_pipe = matches!(f.kind, FileKind::Inode(ino)
+            if f.flags & O_ACCMODE == O_WRONLY && matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Pipe(_)))
+                && !self.pipe_has_readers(ino));
+        let socket = self.socket_poll_flags(u64::from(fd));
+        [
+            broken_pipe || self.is_fd_readable(u64::from(fd)) || socket & (0x0008 | 0x0010) != 0,
+            self.is_fd_writable(u64::from(fd)) || socket & 0x0008 != 0,
+            false,
+        ]
+    }
+
+    /// The ready bits among the wanted ones, and how many there are (`select`'s return value).
+    fn select_scan(&self, n: u32, want: &[Vec<u64>; 3]) -> ([Vec<u64>; 3], i64) {
+        let mut ready = [
+            vec![0u64; want[0].len()],
+            vec![0; want[0].len()],
+            vec![0; want[0].len()],
+        ];
+        let mut count = 0;
+        for fd in 0..n {
+            let (word, bit) = (fd as usize / 64, 1u64 << (fd % 64));
+            if want.iter().all(|set| set[word] & bit == 0) {
+                continue;
+            }
+            for (k, is_ready) in self.select_ready(fd).into_iter().enumerate() {
+                if is_ready && want[k][word] & bit != 0 {
+                    ready[k][word] |= bit;
+                    count += 1;
+                }
+            }
+        }
+        (ready, count)
+    }
+
+    /// Nanoseconds until the first armed timerfd in the read set expires.
+    fn select_next_timer(&mut self, n: u32, read: &[u64]) -> Option<u128> {
+        let mut first: Option<u128> = None;
+        for fd in 0..n {
+            if read[fd as usize / 64] & (1 << (fd % 64)) == 0 {
+                continue;
+            }
+            let Some(FileKind::TimerFd(id)) = desc(&self.files, &self.descs, fd).map(|f| f.kind) else {
+                continue;
+            };
+            self.timerfd_sync(id);
+            let Some(expiry) = self.timerfds.get(&id).and_then(|t| t.next_expiry_ns) else {
+                continue;
+            };
+            let wait = expiry.saturating_sub(self.timerfd_now(id));
+            first = Some(first.map_or(wait, |f| f.min(wait)));
+        }
+        first
+    }
+
+    /// `pselect6`, which is what `select` and `pselect` are on AArch64. The signal mask is checked but not
+    /// applied. With nothing ready it returns `EAGAIN` and the runner makes the thread wait.
+    fn sys_pselect6(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
+        let expired = std::mem::take(&mut self.wait_expired);
+        let [nfds, read_ptr, write_ptr, except_ptr, tmo_ptr, sig_ptr] = a;
+        let fail = |e: i64| Outcome::Return(-e);
+        let (mut mask_ptr, mut mask_len) = (0, 0);
+        if sig_ptr != 0 {
+            let (Ok(p), Ok(l)) = (mmu.read_u64(sig_ptr), mmu.read_u64(sig_ptr.wrapping_add(8))) else {
+                return fail(EFAULT);
+            };
+            (mask_ptr, mask_len) = (p, l);
+        }
+        let mut timeout: Option<u128> = None;
+        if tmo_ptr != 0 {
+            let (Ok(sec), Ok(nsec)) = (mmu.read_u64(tmo_ptr), mmu.read_u64(tmo_ptr.wrapping_add(8))) else {
+                return fail(EFAULT);
+            };
+            if (sec as i64) < 0 || nsec >= 1_000_000_000 {
+                return fail(EINVAL);
+            }
+            timeout = Some(u128::from(sec) * 1_000_000_000 + u128::from(nsec));
+        }
+        if mask_ptr != 0 {
+            if mask_len != 8 {
+                return fail(EINVAL);
+            }
+            if mmu.read_u64(mask_ptr).is_err() {
+                return fail(EFAULT);
+            }
+        }
+        let n = nfds as i32;
+        if n < 0 {
+            return fail(EINVAL);
+        }
+        // Linux looks no further than its descriptor table: 64 entries until a higher descriptor is opened, then
+        // 256 or the next power of two. Bits past it are neither read nor written.
+        let table = match self.files.keys().next_back() {
+            Some(&high) if high >= 64 => (high + 1).next_power_of_two().max(256),
+            _ => 64,
+        };
+        let n = (n as u32).min(table);
+        let words = n.div_ceil(64) as usize;
+        let ptrs = [read_ptr, write_ptr, except_ptr];
+        let mut want = [vec![0u64; words], vec![0; words], vec![0; words]];
+        for (set, &ptr) in want.iter_mut().zip(&ptrs) {
+            for (i, word) in set.iter_mut().enumerate() {
+                if ptr != 0 {
+                    let Ok(v) = mmu.read_u64(ptr.wrapping_add(i as u64 * 8)) else {
+                        return fail(EFAULT);
+                    };
+                    *word = v;
+                }
+            }
+        }
+        for fd in 0..n {
+            let (word, bit) = (fd as usize / 64, 1u64 << (fd % 64));
+            if want.iter().any(|set| set[word] & bit != 0) && !self.files.contains_key(&fd) {
+                return fail(EBADF);
+            }
+        }
+        let (mut ready, mut count) = self.select_scan(n, &want);
+        let mut waited = 0;
+        if count == 0 && timeout != Some(0) {
+            let timer = self.select_next_timer(n, &want[0]);
+            if !expired {
+                self.wait_timed = timeout.is_some() || timer.is_some();
+                return fail(EAGAIN);
+            }
+            // no other thread can run: the first of the timer and the timeout ends the wait
+            let Some(wait) = timer.into_iter().chain(timeout).min() else {
+                self.wait_timed = false;
+                return fail(EAGAIN);
+            };
+            if let Some(stop) = self.wait_on_clock(wait, "asked select to wait") {
+                return stop;
+            }
+            waited = wait;
+            (ready, count) = self.select_scan(n, &want);
+        }
+        for (set, &ptr) in ready.iter().zip(&ptrs) {
+            let bytes: Vec<u8> = set.iter().flat_map(|w| w.to_le_bytes()).collect();
+            if ptr != 0 && mmu.write_bytes(ptr, &bytes).is_err() {
+                return fail(EFAULT);
+            }
+        }
+        // the raw system call leaves the time not slept in the timeout; Linux ignores a failure to write it
+        if let Some(limit) = timeout.filter(|&t| t != 0) {
+            let left = if count == 0 { 0 } else { limit.saturating_sub(waited) };
+            let mut ts = [0u8; 16];
+            ts[0..8].copy_from_slice(&((left / 1_000_000_000) as u64).to_le_bytes());
+            ts[8..16].copy_from_slice(&((left % 1_000_000_000) as u64).to_le_bytes());
+            let _ = mmu.write_bytes(tmo_ptr, &ts);
+        }
+        Outcome::Return(count)
+    }
+
     fn sys_ppoll(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
         let (fds_ptr, nfds, tmo_ptr, sigmask_ptr, sigsetsize) = (a[0], a[1], a[2], a[3], a[4]);
         if nfds > u64::from(NOFILE_LIMIT) {
@@ -4827,6 +5013,11 @@ impl Process {
         let t = self.timerfds.get(&id)?;
         let expiry = t.next_expiry_ns.filter(|_| t.expirations == 0)?;
         let wait = expiry.saturating_sub(self.timerfd_now(id));
+        self.wait_on_clock(wait, "read a timerfd that expires in")
+    }
+
+    /// Lets `wait` nanoseconds pass: the virtual clock moves under `--deterministic`, else the host sleeps.
+    fn wait_on_clock(&mut self, wait: u128, what: &str) -> Option<Outcome> {
         if let Some(ticks) = &mut self.deterministic_ticks {
             *ticks = ticks.saturating_add(u64::try_from(wait.div_ceil(1_000_000)).unwrap_or(u64::MAX));
             return None;
@@ -4834,7 +5025,7 @@ impl Process {
         let total = self.real_slept_ns.saturating_add(wait);
         if total > MAX_REAL_SLEEP_NS {
             return Some(Outcome::BudgetExhausted(format!(
-                "real sleep limit: the guest read a timerfd that expires in {}.{:09} s, which would bring this \
+                "real sleep limit: the guest {what} {}.{:09} s, which would bring this \
                  run's real sleep time past {} s (run with --deterministic to move the guest clock instead of waiting)",
                 wait / 1_000_000_000,
                 wait % 1_000_000_000,

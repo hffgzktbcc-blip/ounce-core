@@ -77,6 +77,10 @@ struct Thread {
     wait: Option<Wait>,
     /// Blocked reading an empty pipe or socket; it retries once another syscall may have changed one.
     io_blocked: bool,
+    /// The blocked call has a timeout, which expires once no thread can run.
+    io_timed: bool,
+    /// That happened: the retried call must stop waiting.
+    io_expired: bool,
     /// `prctl(PR_SET_NAME)`: at most 15 bytes, NUL-padded as the kernel keeps `comm`
     name: [u8; 16],
 }
@@ -125,6 +129,8 @@ impl Threads {
                 clear_child_tid: 0,
                 wait: None,
                 io_blocked: false,
+                io_timed: false,
+                io_expired: false,
                 name: [0; 16],
             }],
             current: 0,
@@ -191,9 +197,15 @@ impl Threads {
 
     /// The running thread found nothing to read on a blocking descriptor. The caller has already pointed `pc`
     /// back at the `svc`.
-    pub fn block_on_io(&mut self, cpu: &mut Cpu) -> Step {
+    pub fn block_on_io(&mut self, cpu: &mut Cpu, timed: bool) -> Step {
         self.list[self.current].io_blocked = true;
+        self.list[self.current].io_timed = timed;
         self.switch_from_current(cpu)
+    }
+
+    /// Whether the running thread's timed wait has just run out.
+    pub fn take_expired(&mut self) -> bool {
+        std::mem::take(&mut self.list[self.current].io_expired)
     }
 
     /// A syscall ran that may have changed a pipe or socket: every blocked reader gets to try again.
@@ -243,6 +255,8 @@ impl Threads {
             clear_child_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
             wait: None,
             io_blocked: false,
+            io_timed: false,
+            io_expired: false,
             name,
         });
         Step::Return(i64::from(tid))
@@ -390,6 +404,10 @@ impl Threads {
                             r.write_x(0, (-ETIMEDOUT) as u64);
                         }
                         expired.get_or_insert(i);
+                    } else if t.io_blocked && t.io_timed {
+                        t.io_blocked = false;
+                        t.io_expired = true;
+                        expired.get_or_insert(i);
                     }
                 }
                 match expired {
@@ -400,7 +418,7 @@ impl Threads {
                             .iter()
                             .map(|t| match &t.wait {
                                 Some(w) => format!("tid {} in futex on {:#x}", t.tid, w.addr),
-                                None => format!("tid {} in read on an empty pipe or socket", t.tid),
+                                None => format!("tid {} waiting to read or select", t.tid),
                             })
                             .collect();
                         return Step::Deadlock(format!(
