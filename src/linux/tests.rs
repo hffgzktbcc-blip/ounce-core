@@ -7014,6 +7014,95 @@ fn preadv2_and_pwritev2_follow_the_offset_and_rwf_flags() {
     assert_eq!(sys!(286, 7, 0x1240, 1, -1, 0, 0x30), -22);
 }
 
+/// `truncate`, `fallocate`, `sync`, `syncfs` and `close_range`; every expected value was recorded on
+/// real Linux AArch64 (arm64 Docker on an Apple M3, `/tmp` on tmpfs).
+#[test]
+fn truncate_fallocate_sync_and_close_range_answer_like_linux() {
+    let (mut proc, mut mem) = parity_guest();
+    macro_rules! sys {
+        ($nr:expr, $($a:expr),*) => { parity_call(&mut proc, &mut mem, $nr, &[$($a),*]) };
+    }
+    mem.write_bytes(0x1000, b"/tmp/f\0").unwrap();
+    mem.write_bytes(0x1010, b"/tmp/none\0").unwrap();
+    mem.write_bytes(0x1020, b"/tmp\0").unwrap();
+    mem.write_bytes(0x1030, b"/dev/null\0").unwrap();
+    mem.write_bytes(0x1100, b"abcdefghij").unwrap();
+    assert_eq!(sys!(56, -100, 0x1000, 0o102, 0o600), 3); // read and write
+    assert_eq!(sys!(56, -100, 0x1000, 0, 0), 4); // read only
+    assert_eq!(sys!(68, 3, 0x1100, 10, 0), 10);
+    macro_rules! file {
+        () => {{
+            let n = sys!(67, 3, 0x4000, 64, 0) as usize;
+            let mut b = vec![0u8; n];
+            mem.read_bytes(0x4000, &mut b).unwrap();
+            b
+        }};
+    }
+    // truncate: shrink, then grow with zeros
+    assert_eq!(sys!(45, 0x1000, 4), 0);
+    assert_eq!(file!(), b"abcd");
+    assert_eq!(sys!(45, 0x1000, 6), 0);
+    assert_eq!(file!(), b"abcd\0\0");
+    for (path, len, err) in [
+        (0x1000, -1, -22),
+        (0x1010, 1, -2),
+        (0x1020, 1, -21),
+        (0x1030, 0, -22),
+        (8, 0, -14),
+    ] {
+        assert_eq!(sys!(45, path, len), err, "truncate {path:#x} {len}");
+    }
+    // fallocate: mode 0 extends, KEEP_SIZE does not, PUNCH_HOLE zeroes
+    assert_eq!(sys!(68, 3, 0x1100, 10, 0), 10);
+    assert_eq!(sys!(47, 3, 0, 8, 4), 0);
+    assert_eq!(file!(), b"abcdefghij\0\0");
+    assert_eq!(sys!(47, 3, 1, 0, 100), 0);
+    assert_eq!(sys!(47, 3, 3, 2, 3), 0);
+    assert_eq!(file!(), b"ab\0\0\0fghij\0\0");
+    assert_eq!(sys!(47, 3, 3, 18, 100), 0);
+    assert_eq!(file!().len(), 12);
+    assert_eq!(sys!(59, 0x1300, 0), 0); // pipe: fds 5 and 6
+    for (fd, mode, off, len, err) in [
+        (3, 2, 0, 1, -95),
+        (3, 0x80, 0, 5, -95),
+        (3, 0, 0, 0, -22),
+        (3, 0, -1, 5, -22),
+        (99, 0, 0, 5, -9),
+        (4, 0, 0, 50, -9),
+        (6, 0, 0, 5, -29),
+    ] {
+        assert_eq!(
+            sys!(47, fd, mode, off, len),
+            err,
+            "fallocate fd {fd} mode {mode} {off}+{len}"
+        );
+    }
+    assert_eq!(sys!(81, 0), 0);
+    assert_eq!(sys!(267, 3), 0);
+    assert_eq!(sys!(267, 4), 0);
+    assert_eq!(sys!(267, 99), -9);
+    // close_range: F_DUPFD copies at 100, 101 and 200
+    for fd in [100, 101, 200] {
+        assert_eq!(sys!(25, 3, 0, fd), fd);
+    }
+    assert_eq!(sys!(436, 100, 101, 1), -22);
+    assert_eq!(sys!(436, 101, 100, 0), -22);
+    assert_eq!(sys!(436, 100, 101, 4), 0); // CLOEXEC
+    assert_eq!(
+        [sys!(25, 100, 1, 0), sys!(25, 101, 1, 0), sys!(25, 200, 1, 0)],
+        [1, 1, 0]
+    );
+    assert_eq!(sys!(436, 100, 150, 0), 0);
+    assert_eq!(
+        [sys!(25, 100, 1, 0), sys!(25, 101, 1, 0), sys!(25, 200, 1, 0)],
+        [-9, -9, 0]
+    );
+    assert_eq!(sys!(436, 150, u32::MAX as i64, 2), 0);
+    assert_eq!(sys!(25, 200, 1, 0), -9);
+    assert_eq!(sys!(25, 3, 1, 0), 0);
+    assert_eq!(sys!(436, 500, 600, 0), 0);
+}
+
 /// Without this, a `-z execstack` program (GCC nested-function trampolines) would fault on its own stack.
 #[test]
 fn only_pt_gnu_stack_with_pf_x_asks_for_an_executable_stack() {

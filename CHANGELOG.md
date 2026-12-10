@@ -5,6 +5,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 ## Unreleased
 
 - Added: the Linux call `pselect6`, which is what `select` and `pselect` use on arm64. It was `ENOSYS` before. A probe program prints the same on all three engines as on Linux 7.0 on arm64.
+- Added: the Linux calls `truncate`, `fallocate` (extend, `KEEP_SIZE` and punch-hole; other modes answer `EOPNOTSUPP`), `sync`, `syncfs` and `close_range`. They were `ENOSYS` before. Answers were checked against real Linux on arm64 (Docker on an Apple M3).
 - Added: the Linux calls `preadv2` and `pwritev2` (read or write several buffers with `RWF_*` flags, or at the file offset with `-1`). They were `ENOSYS` before. Answers were checked against Linux 7.0 on arm64 (Docker on an Apple M3).
 - Added: the SVE2 add and subtract wide instructions `SADDWB`, `SADDWT`, `UADDWB`, `UADDWT`, `SSUBWB`, `SSUBWT`, `USUBWB` and `USUBWT` (the three wide element sizes, 128-bit vector length; a full-width lane plus or minus a sign- or zero-extended half-width lane) run on the interpreter, Tier-3 and Tier-4 (via Tier-3). Test: `sve2_add_sub_wide_matches_expectation_on_all_tiers`; chip comparison: `docs/verify/sve-kat`.
 - Added: the SVE2 predicated pairwise instructions `ADDP`, `SMAXP`, `UMAXP`, `SMINP` and `UMINP` (all four element sizes, 128-bit vector length) run on the interpreter, Tier-3 and Tier-4 (via Tier-3). Tests: `sve2_pairwise_*` and the `sve-kat` harness.
