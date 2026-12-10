@@ -11,7 +11,7 @@
  * It also covers the predicated SVE2 saturating/rounding register shifts (SRSHL to UQRSHLR) and the shifts by
  * a fixed amount (SQSHL, UQSHL, SQSHLU, SRSHR, URSHR) at the smallest, a small, a middle and the largest amount.
  * It also covers the predicated SVE2 pairwise instructions (ADDP, SMAXP, UMAXP, SMINP, UMINP).
- * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) and absolute-difference accumulates (SABALB, SABALT, UABALB, UABALT) and multiply-accumulates and multiply-subtracts (SMLALB, SMLALT, UMLALB, UMLALT, SMLSLB, SMLSLT, UMLSLB, UMLSLT) and saturating doubling multiplies (SQDMULLB, SQDMULLT) and saturating doubling multiply-accumulates and multiply-subtracts (SQDMLALB, SQDMLALT, SQDMLSLB, SQDMLSLT) at the three wide sizes.
+ * It also covers the unpredicated SVE2 widening adds (SADDLB, SADDLT, UADDLB, UADDLT) and subtracts (SSUBLB, SSUBLT, USUBLB, USUBLT) and the add and subtract wide group (SADDWB, SADDWT, UADDWB, UADDWT, SSUBWB, SSUBWT, USUBWB, USUBWT) and multiplies (SMULLB, SMULLT, UMULLB, UMULLT) and absolute differences (SABDLB, SABDLT, UABDLB, UABDLT) and absolute-difference accumulates (SABALB, SABALT, UABALB, UABALT) and multiply-accumulates and multiply-subtracts (SMLALB, SMLALT, UMLALB, UMLALT, SMLSLB, SMLSLT, UMLSLB, UMLSLT) and saturating doubling multiplies (SQDMULLB, SQDMULLT) and saturating doubling multiply-accumulates and multiply-subtracts (SQDMLALB, SQDMLALT, SQDMLSLB, SQDMLSLT) at the three wide sizes.
  * It also covers the SVE2 saturating extract narrow instructions (SQXTNB, SQXTNT, UQXTNB, UQXTNT, SQXTUNB, SQXTUNT; sizes
  * named by the wide source lane) and the SVE2 shift right narrow instructions (SHRNB to UQRSHRNT, SQSHRUNB to
  * SQRSHRUNT; amount 1, a middle one and the largest).
@@ -325,6 +325,28 @@ WADD_ALL(ssublb)
 WADD_ALL(ssublt)
 WADD_ALL(usublb)
 WADD_ALL(usublt)
+
+/* SVE2 add/subtract wide: Zn is already at the wide size T, only Zm is narrow. */
+#define ADDW(NAME, MN, T, TN)                                                                          \
+    static void NAME(uint8_t *d, const uint8_t *n, const uint8_t *m, const uint8_t *k) {               \
+        (void)k;                                                                                       \
+        __asm__ volatile(SVE2_DIR "ldr q1, [%1]\n\t"                                                   \
+                                  "ldr q2, [%2]\n\t" MN " z0." T ", z1." T ", z2." TN "\n\t"           \
+                                  "str q0, [%0]"                                                       \
+                         :                                                                             \
+                         : "r"(d), "r"(n), "r"(m), "r"(k)                                              \
+                         : "v0", "v1", "v2", "memory");                                                \
+    }
+#define ADDW_ALL(OP)                                                                                   \
+    ADDW(aw_##OP##_h, #OP, "h", "b") ADDW(aw_##OP##_s, #OP, "s", "h") ADDW(aw_##OP##_d, #OP, "d", "s")
+ADDW_ALL(saddwb)
+ADDW_ALL(saddwt)
+ADDW_ALL(uaddwb)
+ADDW_ALL(uaddwt)
+ADDW_ALL(ssubwb)
+ADDW_ALL(ssubwt)
+ADDW_ALL(usubwb)
+ADDW_ALL(usubwt)
 WADD_ALL(smullb)
 WADD_ALL(smullt)
 WADD_ALL(umullb)
@@ -1620,6 +1642,30 @@ int main(void) {
     run_tern("usublt", "h", wa_usublt_h);
     run_tern("usublt", "s", wa_usublt_s);
     run_tern("usublt", "d", wa_usublt_d);
+    run_tern("saddwb", "h", aw_saddwb_h);
+    run_tern("saddwb", "s", aw_saddwb_s);
+    run_tern("saddwb", "d", aw_saddwb_d);
+    run_tern("saddwt", "h", aw_saddwt_h);
+    run_tern("saddwt", "s", aw_saddwt_s);
+    run_tern("saddwt", "d", aw_saddwt_d);
+    run_tern("uaddwb", "h", aw_uaddwb_h);
+    run_tern("uaddwb", "s", aw_uaddwb_s);
+    run_tern("uaddwb", "d", aw_uaddwb_d);
+    run_tern("uaddwt", "h", aw_uaddwt_h);
+    run_tern("uaddwt", "s", aw_uaddwt_s);
+    run_tern("uaddwt", "d", aw_uaddwt_d);
+    run_tern("ssubwb", "h", aw_ssubwb_h);
+    run_tern("ssubwb", "s", aw_ssubwb_s);
+    run_tern("ssubwb", "d", aw_ssubwb_d);
+    run_tern("ssubwt", "h", aw_ssubwt_h);
+    run_tern("ssubwt", "s", aw_ssubwt_s);
+    run_tern("ssubwt", "d", aw_ssubwt_d);
+    run_tern("usubwb", "h", aw_usubwb_h);
+    run_tern("usubwb", "s", aw_usubwb_s);
+    run_tern("usubwb", "d", aw_usubwb_d);
+    run_tern("usubwt", "h", aw_usubwt_h);
+    run_tern("usubwt", "s", aw_usubwt_s);
+    run_tern("usubwt", "d", aw_usubwt_d);
     run_tern("smullb", "h", wa_smullb_h);
     run_tern("smullb", "s", wa_smullb_s);
     run_tern("smullb", "d", wa_smullb_d);

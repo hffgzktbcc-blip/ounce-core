@@ -445,7 +445,8 @@ pub enum SveOp {
     /// SVE2 unpredicated widening add or subtract (`SADDLB`/`SADDLT`/`UADDLB`/`UADDLT`, and with `sub` the
     /// `SSUBLB`/`SSUBLT`/`USUBLB`/`USUBLT`): each wide lane of `Zd` is the sum (or difference `Zn - Zm`) of the
     /// even (`top` false) or odd (`top` true) narrow lane of `Zn` and the same lane of `Zm`, both sign- or
-    /// zero-extended. `esize` is the wide (result) size, 1..=3.
+    /// zero-extended. `esize` is the wide (result) size, 1..=3. With `wide` it is the add/subtract wide group
+    /// (`SADDWB`..`USUBWT`): `Zn` is read at the wide size and only `Zm` is narrow.
     WideningAdd {
         zd: u8,
         zn: u8,
@@ -454,6 +455,7 @@ pub enum SveOp {
         signed: bool,
         top: bool,
         sub: bool,
+        wide: bool,
     },
     /// SVE2 unpredicated widening multiply (`SMULLB`/`SMULLT`/`UMULLB`/`UMULLT`): each wide lane of `Zd` is the
     /// full product of the even (`top` false) or odd (`top` true) narrow lane of `Zn` and the same lane of `Zm`,
@@ -1105,6 +1107,21 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             signed: (raw >> 11) & 1 == 0,
             top: (raw >> 10) & 1 != 0,
             sub: (raw >> 12) & 1 != 0,
+            wide: false,
+        });
+    }
+    // SVE2 SADDWB/SADDWT/UADDWB/UADDWT and SSUBWB/SSUBWT/USUBWB/USUBWT: the same fields with bits [15:13] = 010
+    // (size 0 is reserved).
+    if (raw & 0xFF20_E000) == 0x4500_4000 && ((raw >> 22) & 3) != 0 {
+        return Some(SveOp::WideningAdd {
+            zd: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            signed: (raw >> 11) & 1 == 0,
+            top: (raw >> 10) & 1 != 0,
+            sub: (raw >> 12) & 1 != 0,
+            wide: true,
         });
     }
     // SVE2 SMULLB/SMULLT/UMULLB/UMULLT: 0x45 | size[23:22] | 0 | Zm | 0111 | U[11] | T[10] | Zn | Zd (size 0 is
@@ -2588,6 +2605,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             signed,
             top,
             sub,
+            wide: wide_zn,
         } => {
             let wide = 8u32 << esize;
             let narrow = wide / 2;
@@ -2604,6 +2622,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 } else {
                     (a, b)
                 };
+                let a = if wide_zn { ((n >> (i * wide)) as u64) & wmask } else { a };
                 let sum = if sub { a.wrapping_sub(b) } else { a.wrapping_add(b) };
                 out |= u128::from(sum & wmask) << (i * wide);
             }
