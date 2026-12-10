@@ -45,4 +45,18 @@ a word at offsets 13 to 15 and a doubleword at offsets 9 to 15. The earlier rule
 these; it is wrong no longer on the interpreter, Tier-3 and Tier-4. `acqrel_probe.expected` is the chip's output (`.` runs,
 `X` faults); build with `zig cc -target aarch64-linux-musl -O0 -mcpu=generic+v8_5a+lse2+rcpc+rcpc_immo -static acqrel_probe.c`
 and compare `ounce-core run-elf --cpu=<engine>` against it: 0 of 15 lines differ on all three engines (15 of 15 differed
-before). Exclusives (`LDXR`, `STXR`, pairs) were not measured here and keep the strict rule.
+before). Exclusives are measured separately below.
+
+**Misaligned exclusives (`exclusive_probe.c`).** All 20 load- and store-exclusive forms (`LDXR`, `LDAXR`, `STXR`,
+`STLXR` at halfword, word and doubleword; `LDXP`, `LDAXP`, `STXP`, `STLXP` with W and X registers) were run at the
+16 offsets of one aligned 16-byte block. The Apple M3 printed the same table natively on macOS and on Linux in Docker
+(`exclusive_probe.expected`, 10 Dec 2026): each form runs, and a store-exclusive that follows its load succeeds, when
+the access stays inside the block, and takes `SIGBUS` when it crosses. ounce-core keeps the strict rule (any address
+not aligned to the access size faults): `exclusive_probe.ounce-core.log` is its output, the same on the interpreter,
+Tier-3 and Tier-4 (`--features native-jit`), and 16 of the 20 rows differ from the chip (the four X-register pair rows
+match). A program that runs on the M3 can therefore stop with `SIGBUS` here; not checked on a Neoverse-N2. Rerun:
+
+```sh
+zig cc -target aarch64-linux-musl -O0 -mcpu=generic+v8_5a+lse2 -static -o excl docs/verify/sigill-sigbus/exclusive_probe.c
+ounce-core run-elf excl --deterministic | diff - docs/verify/sigill-sigbus/exclusive_probe.expected
+```
