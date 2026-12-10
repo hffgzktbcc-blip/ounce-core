@@ -466,6 +466,18 @@ pub enum SveOp {
         top: bool,
         sub: bool,
     },
+    /// SVE2 unpredicated saturating doubling widening multiply-accumulate (`SQDMLALB`/`SQDMLALT`, and the subtracting
+    /// `SQDMLSLB`/`SQDMLSLT` when `sub`): `2 * a * b` of the even (`top` false) or odd (`top` true) signed narrow lanes
+    /// of `Zn` and `Zm` is saturated to the signed wide size, then added to (or taken from) the `Zda` lane and saturated
+    /// again. SVE does not set `FPSR.QC`. `esize` is the wide size, 1..=3.
+    WideningDblMulAccum {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        top: bool,
+        sub: bool,
+    },
     /// SVE2 unpredicated saturating doubling widening multiply (`SQDMULLB`/`SQDMULLT`): each wide lane of `Zd` is
     /// `2 * a * b` of the even (`top` false) or odd (`top` true) signed narrow lanes of `Zn` and `Zm`, saturated to the
     /// signed wide lane (only `MIN * MIN` overflows). SVE does not set `FPSR.QC`. `esize` is the wide size, 1..=3.
@@ -1052,6 +1064,18 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             signed: (raw >> 11) & 1 == 0,
             top: (raw >> 10) & 1 != 0,
             sub: (raw >> 12) & 1 != 0,
+        });
+    }
+    // SVE2 SQDMLALB/SQDMLALT/SQDMLSLB/SQDMLSLT: 0x44 | size[23:22] | 0 | Zm | 0110 | S[11] | T[10] | Zn | Zda (size 0
+    // is reserved; the interleaved SQDMLALBT/SQDMLSLBT encodings are different and not built).
+    if (raw & 0xFF20_F000) == 0x4400_6000 && ((raw >> 22) & 3) != 0 {
+        return Some(SveOp::WideningDblMulAccum {
+            zda: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            top: (raw >> 10) & 1 != 0,
+            sub: (raw >> 11) & 1 != 0,
         });
     }
     // SVE2 SQDMULLB/SQDMULLT: 0x45 | size[23:22] | 0 | Zm | 0110 | 0[11] | T[10] | Zn | Zd (size 0 is reserved; the
@@ -2379,6 +2403,33 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 };
                 let old = ((acc >> (i * wide)) as u64) & wmask;
                 out |= u128::from(old.wrapping_add(diff) & wmask) << (i * wide);
+            }
+            cpu.regs.write_q(zda, out);
+        }
+        SveOp::WideningDblMulAccum {
+            zda,
+            zn,
+            zm,
+            esize,
+            top,
+            sub,
+        } => {
+            let wide = 8u32 << esize;
+            let narrow = wide / 2;
+            let nmask = lane_mask(narrow);
+            let (n, m, acc) = (cpu.regs.read_q(zn), cpu.regs.read_q(zm), cpu.regs.read_q(zda));
+            let wmax = (1i128 << (wide - 1)) - 1;
+            let wmin = -(1i128 << (wide - 1));
+            let mut out = 0u128;
+            for i in 0..(128 / wide) {
+                let src = (2 * i + u32::from(top)) * narrow;
+                let a = i128::from(sign_extend_u64(((n >> src) as u64) & nmask, narrow));
+                let b = i128::from(sign_extend_u64(((m >> src) as u64) & nmask, narrow));
+                // Two saturations, as in the Arm pseudocode: the doubled product, then the accumulate.
+                let prod = (2 * a * b).clamp(wmin, wmax);
+                let old = i128::from(sign_extend_u64(((acc >> (i * wide)) as u64) & lane_mask(wide), wide));
+                let new = if sub { old - prod } else { old + prod }.clamp(wmin, wmax);
+                out |= (new as u128 & u128::from(lane_mask(wide))) << (i * wide);
             }
             cpu.regs.write_q(zda, out);
         }

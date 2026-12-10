@@ -3312,3 +3312,106 @@ fn sve2_sqdmull_matches_expectation_and_hand_worked_values_on_all_tiers() {
         }
     }
 }
+
+/// SVE2 unpredicated saturating doubling widening multiply-accumulates (`SQDMLALB`/`SQDMLALT`/`SQDMLSLB`/`SQDMLSLT`),
+/// the three wide sizes. Words are LLVM's (`zig cc -mcpu=generic+sve2`) for `Zda=z3, Zn=z7, Zm=z9`. There are two
+/// separate saturations: the doubled product first, then the add or subtract. The expectation uses byte arrays and
+/// i128, and the hand-worked lanes include one where a single saturation would give a different answer.
+#[test]
+fn sve2_sqdmlal_matches_expectation_and_hand_worked_values_on_all_tiers() {
+    let vals: [u128; 5] = [
+        0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80,
+        0x8000_7FFF_C000_4000_0003_FFFD_1234_EDCB,
+        u128::MAX,
+        0x8080_8080_8080_8080_8080_8080_8080_8080,
+        0x8000_0000_8000_0000_8000_0000_8000_0000,
+    ];
+    let accs: [u128; 3] = [
+        0x7FFF_FFFF_FFFF_FFFF_8000_0000_0000_0000,
+        u128::MAX,
+        0x0001_7FFF_8000_0001_7FFF_FFFF_8000_0000,
+    ];
+    for sub in [false, true] {
+        for top in [false, true] {
+            for esize in 1u32..4 {
+                let word = 0x4400_6000
+                    | (esize << 22)
+                    | (9 << 16)
+                    | (u32::from(sub) << 11)
+                    | (u32::from(top) << 10)
+                    | (7 << 5)
+                    | 3;
+                let nbytes = 1usize << (esize - 1);
+                let wbytes = nbytes * 2;
+                let wbits = 8 * wbytes as u32;
+                let sat = |v: i128| v.clamp(-(1i128 << (wbits - 1)), (1i128 << (wbits - 1)) - 1);
+                let signed = |b: &[u8; 16], at: usize, len: usize| -> i128 {
+                    let mut v = 0i128;
+                    for k in 0..len {
+                        v |= i128::from(b[at + k]) << (8 * k);
+                    }
+                    if v >> (8 * len - 1) != 0 {
+                        v - (1i128 << (8 * len))
+                    } else {
+                        v
+                    }
+                };
+                for &n in &vals {
+                    for &m in &vals {
+                        for &acc in &accs {
+                            let (nb, mb, ab) = (n.to_le_bytes(), m.to_le_bytes(), acc.to_le_bytes());
+                            let mut eb = [0u8; 16];
+                            for lane in 0..(16 / wbytes) {
+                                let at = (2 * lane + usize::from(top)) * nbytes;
+                                let prod = sat(2 * signed(&nb, at, nbytes) * signed(&mb, at, nbytes));
+                                let old = signed(&ab, lane * wbytes, wbytes);
+                                let new = sat(if sub { old - prod } else { old + prod });
+                                for k in 0..wbytes {
+                                    eb[lane * wbytes + k] = ((new >> (8 * k)) & 0xFF) as u8;
+                                }
+                            }
+                            let expect = u128::from_le_bytes(eb);
+                            for &tier in tiers() {
+                                let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                                    cpu.regs.write_q(3, acc);
+                                    cpu.regs.write_q(7, n);
+                                    cpu.regs.write_q(9, m);
+                                });
+                                assert_eq!(
+                                    cpu.regs.read_q(3),
+                                    expect,
+                                    "sub={sub} top={top} esize {esize} acc {acc:#x} n {n:#x} m {m:#x} tier {tier}"
+                                );
+                                assert_eq!(cpu.regs.read_q(7), n, "Zn untouched, tier {tier}");
+                                assert_eq!(cpu.regs.read_q(9), m, "Zm untouched, tier {tier}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Hand-worked 16-bit results, lane 0. -128 * -128 doubled is 32768, so the product sticks at 32767 first.
+    // Adding that to -1 gives 32766 = 0x7FFE (saturating only once would give 32767). Top forms use byte 1.
+    for (word, acc, n, m, want) in [
+        (0x4449_60E3u32, 0xFFFFu128, 0x0080u128, 0x0080u128, 0x7FFEu128), // SQDMLALB: -1 + 32767
+        (0x4449_60E3, 0x0001, 0x0080, 0x0080, 0x7FFF),                    // SQDMLALB: 1 + 32767 sticks high
+        (0x4449_68E3, 0x0001, 0x0080, 0x0080, 0x8002),                    // SQDMLSLB: 1 - 32767
+        (0x4449_68E3, 0x8000, 0x0080, 0x0080, 0x8000),                    // SQDMLSLB: -32768 - 32767 sticks low
+        (0x4449_64E3, 0x0000, 0x8000, 0x7F00, 0x8100),                    // SQDMLALT: 0 + (-32512)
+        (0x4449_6CE3, 0x0000, 0x8000, 0x7F00, 0x7F00),                    // SQDMLSLT: 0 - (-32512)
+    ] {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(3, acc);
+                cpu.regs.write_q(7, n);
+                cpu.regs.write_q(9, m);
+            });
+            assert_eq!(
+                cpu.regs.read_q(3) & 0xFFFF,
+                want,
+                "word {word:#x} acc {acc:#x} tier {tier}"
+            );
+        }
+    }
+}
