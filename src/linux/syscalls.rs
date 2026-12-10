@@ -552,6 +552,8 @@ pub struct Process {
     /// Real host nanoseconds slept so far (outside `--deterministic`), checked against `MAX_REAL_SLEEP_NS`.
     real_slept_ns: u128,
     retired_instructions: u64,
+    /// The nice value `setpriority` set, -20 to 19. It changes no scheduling.
+    nice: i32,
     pub auxv_data: Vec<u8>,
     pub stdin_data: Vec<u8>,
     files: BTreeMap<u32, Fd>,
@@ -706,6 +708,7 @@ impl Process {
             deterministic_ticks: None,
             real_slept_ns: 0,
             retired_instructions: 0,
+            nice: 0,
             auxv_data: Vec::new(),
             stdin_data: Vec::new(),
             files: (0..3)
@@ -1848,6 +1851,43 @@ impl Process {
                 }
             }
             SYS_SYSINFO => self.sys_sysinfo(a[0], mmu),
+            // scheduler, priority and identity queries; pid arguments are `pid_t` (the low 32 bits, signed)
+            120 => match sched_target(a[0]) {
+                Ok(()) => 0, // SCHED_OTHER
+                Err(e) => e,
+            },
+            121 => sys_sched_getparam(a[0], a[1], mmu),
+            125 | 126 => match a[0] as i32 {
+                1 | 2 => {
+                    if nr == 125 {
+                        99
+                    } else {
+                        1
+                    }
+                }
+                0 | 3 | 5 | 6 | 7 => 0,
+                _ => -EINVAL,
+            },
+            140 => self.sys_setpriority(a[0] as i32, a[1] as i32, a[2] as i32),
+            141 => match priority_target(a[0] as i32, a[1] as i32) {
+                Ok(()) => 20 - i64::from(self.nice), // the kernel's return value, not the nice value
+                Err(e) => e,
+            },
+            148 | 150 => {
+                let id = if nr == 148 { UID } else { GID } as u32;
+                let id = id.to_le_bytes();
+                if a[..3].iter().all(|&p| mmu.write_bytes(p, &id).is_ok()) {
+                    0
+                } else {
+                    -EFAULT
+                }
+            }
+            153 => self.sys_times(a[0], mmu),
+            156 => match a[0] as i32 {
+                0 => PID as i64,
+                p if p as i64 == PID as i64 => PID as i64,
+                _ => -ESRCH,
+            },
             SYS_GETUID | SYS_GETEUID => UID as i64,
             // the guest is an unprivileged user: it may "change" to its own ids only (setresuid/setresgid take -1 to
             // keep one), and it is in no supplementary group
@@ -5706,6 +5746,33 @@ impl Process {
         0
     }
 
+    /// `setpriority`: an unprivileged guest may only keep or raise its nice value (`EACCES` otherwise).
+    fn sys_setpriority(&mut self, which: i32, who: i32, nice: i32) -> i64 {
+        if let Err(e) = priority_target(which, who) {
+            return e;
+        }
+        let nice = nice.clamp(-20, 19);
+        if nice < self.nice {
+            return -EACCES;
+        }
+        self.nice = nice;
+        0
+    }
+
+    /// `times`: all CPU time counts as user time and there are no children; the result and the fields are in
+    /// ticks of 1/100 s.
+    fn sys_times(&self, buf: u64, mmu: &mut Memory) -> i64 {
+        let ticks = |clk| self.clock_now(clk).map_or(0, |(s, ns)| s * 100 + ns / 10_000_000);
+        if buf != 0 {
+            let mut tms = [0u8; 32];
+            tms[..8].copy_from_slice(&ticks(2).to_le_bytes());
+            if mmu.write_bytes(buf, &tms).is_err() {
+                return -EFAULT;
+            }
+        }
+        ticks(1) as i64
+    }
+
     /// The current time of clock `clk` (`CLOCK_REALTIME` 0, `MONOTONIC` 1, the CPU-time clocks 2 and 3,
     /// `MONOTONIC_RAW` 4, `BOOTTIME` 7) as seconds and nanoseconds, without advancing the deterministic clock.
     fn clock_now(&self, clk: u64) -> Option<(u64, u64)> {
@@ -5863,6 +5930,39 @@ fn sys_getrusage(who: i32, usage: u64, mmu: &mut Memory) -> i64 {
         return -EINVAL;
     }
     if mmu.write_bytes(usage, &[0u8; RUSAGE_SIZE]).is_err() {
+        -EFAULT
+    } else {
+        0
+    }
+}
+
+/// The `which`/`who` pair of `getpriority`/`setpriority`: this process (0 or its pid), its group, or its user.
+fn priority_target(which: i32, who: i32) -> Result<(), i64> {
+    let own = match which {
+        0 | 1 => PID as i32,
+        2 => UID as i32,
+        _ => return Err(-EINVAL),
+    };
+    if who == 0 || who == own { Ok(()) } else { Err(-ESRCH) }
+}
+
+/// The pid argument of the `sched_get*` calls.
+fn sched_target(pid: u64) -> Result<(), i64> {
+    match pid as i32 {
+        p if p < 0 => Err(-EINVAL),
+        p if p == 0 || p == PID as i32 => Ok(()),
+        _ => Err(-ESRCH),
+    }
+}
+
+fn sys_sched_getparam(pid: u64, param: u64, mmu: &mut Memory) -> i64 {
+    if param == 0 || (pid as i32) < 0 {
+        return -EINVAL;
+    }
+    if let Err(e) = sched_target(pid) {
+        return e;
+    }
+    if mmu.write_bytes(param, &0i32.to_le_bytes()).is_err() {
         -EFAULT
     } else {
         0

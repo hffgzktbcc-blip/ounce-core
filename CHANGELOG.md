@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: the Linux calls `times`, `getpriority`, `setpriority`, `sched_getscheduler`, `sched_getparam`, `sched_get_priority_max`, `sched_get_priority_min`, `getsid`, `getresuid` and `getresgid`. They were `ENOSYS` before. A probe program prints the same on all three engines as on Linux 7.0 on arm64 run as uid 1000.
 - Added: the Linux call `pselect6`, which is what `select` and `pselect` use on arm64. It was `ENOSYS` before. A probe program prints the same on all three engines as on Linux 7.0 on arm64.
 - Added: the Linux calls `truncate`, `fallocate` (extend, `KEEP_SIZE` and punch-hole; other modes answer `EOPNOTSUPP`), `sync`, `syncfs` and `close_range`. They were `ENOSYS` before. Answers were checked against real Linux on arm64 (Docker on an Apple M3).
 - Added: the Linux calls `preadv2` and `pwritev2` (read or write several buffers with `RWF_*` flags, or at the file offset with `-1`). They were `ENOSYS` before. Answers were checked against Linux 7.0 on arm64 (Docker on an Apple M3).
