@@ -38,9 +38,11 @@ The 439 non-SVE words over both seeds, as first measured:
 | 92 | a load or store pair that writes the address back over one of its own data registers |
 | 24 | a single load that does the same, such as `ldr x1, [x1], #8` (one of them `ldraa`) |
 | 82 | SM3 hashing instructions, which the M3 does not have. Kept on purpose: they match a Neoverse-N2 chip that has them ([`sm3-sm4-kat`](../sm3-sm4-kat/sm3_sm4_kat.c)) |
-| 99 | system register reads and writes. Only the decoder was compared; ounce-core may still raise `SIGILL` when it runs them, and that was not checked |
+| 99 | system register reads and writes. Only the decoder was compared here; run one by one, ounce-core refuses all of them, as the M3 does (below) |
 
 **One real difference, proven end to end:** three words of the load/store kinds above were put into a small program. The M3 kills it with exit 132 (`SIGILL`). ounce-core's interpreter and Tier-3 run past the word and exit 0 ([`overlap-results.txt`](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/probes/decode-llvm/overlap-results.txt)). Compilers do not emit these forms, so no ordinary program should hit it. That was before the fix: the decoder now raises `SIGILL` for the load pair and writeback forms (the first three rows above), matching the M3 on 762 variants ([`overlap_chip.txt`](../../../src/cpu/overlap_chip.txt)). SM3 is unchanged. Arm leaves the load/store forms up to each chip, so another chip may run them.
+
+**The 99 system register words, run one by one (10 December 2026): no difference.** Each was put in a program and run. The M3 kills all 99 with exit 132 (`SIGILL`), and so do ounce-core's interpreter, Tier-3 and Tier-4. Two control words (`nop` and a read of `TPIDR_EL0`) run in all four, so the program itself works ([`sysreg-results.txt`](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/probes/decode-llvm/sysreg-results.txt), program [`sysreg.S`](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/probes/decode-llvm/sysreg.S)). Only these 99 words and one chip; the macOS native engine was not tried.
 
 Limits: one chip, 200,000 random words, not the whole 2^32 space. "Ran" means only that the chip decoded the word, not that ounce-core computes the same result. Tier-4 and the macOS native engine were not part of the three-word test.
 
