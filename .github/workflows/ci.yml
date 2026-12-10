@@ -71,7 +71,7 @@ jobs:
           python3 scripts/check_action_pins.py
           python3 scripts/agent_workflow.py next
           python3 -m unittest discover -s scripts -p 'test_*.py'
-      - name: Fail when STATUS.md lists built work as waiting
+      - name: Fail when docs/internal/STATUS.md lists built work as waiting
         run: python3 scripts/check_status.py
       - name: Check cargo-binstall assets exist in the latest release
         env:

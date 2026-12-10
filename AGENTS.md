@@ -1,6 +1,6 @@
 # AGENTS.md: the single source of truth for agents
 
-`CLAUDE.md` and `GEMINI.md` only point here. Do not add agent instructions anywhere else.
+`.claude/CLAUDE.md` and `docs/internal/GEMINI.md` only point here. Do not add agent instructions anywhere else.
 
 ## What this repo is
 
@@ -23,7 +23,7 @@
 
 - **v1.0.0 frozen contract ([#481](https://github.com/hffgzktbcc-blip/ounce-core/issues/481)):** the `ounce.run.v1` report schema, the core `run-elf` flags, and the public API of `src/lib.rs`. `ounce.trace.v1` stays unfrozen until a second consumer exists.
 - **Safe-Rust core:** `src/` avoids `unsafe` (enforced by `bash scripts/check_unsafe_boundary.sh`). Optional unsafe code for native JIT/NCE lives only in dedicated crates under `crates/`.
-- **One roadmap:** `STATUS.md` is the only active roadmap and in-flight list. Other plans under `docs/` are historical context, not assignments.
+- **One roadmap:** `docs/internal/STATUS.md` is the only active roadmap and in-flight list. Other plans under `docs/` are historical context, not assignments.
 - **Out of scope:** Switch/NRO/Horizon code, a hosted hardware-checking API, an MCP server.
 
 ## Required checks before you push

@@ -12,9 +12,9 @@ readme = "README.md"
 # Keep the crates.io package under 10 MiB: media and historical docs are not needed to build,
 # and agent, CI and repository-hosting files are not part of the crate.
 exclude = [
-    "docs/media/", "docs/history/", "assets/*.png", "docs/*.png", "site/",
+    "docs/media/", "docs/history/", "docs/internal/", "assets/*.png", "docs/*.png", "site/",
     ".claude/", ".devcontainer/", ".github/", "docker/", "action.yml",
-    ".git-blame-ignore-revs", ".gitattributes", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "STATUS.md",
+    ".git-blame-ignore-revs", ".gitattributes", "AGENTS.md",
 ]
 
 # cargo-binstall: asset names must match the archive_name values in .github/workflows/release.yml.

@@ -1,12 +1,12 @@
 # Agent setup and known traps
 
-One rule source: root [AGENTS.md](../AGENTS.md). In flight: [STATUS.md](../STATUS.md). Historical Core backlog: [PLAN.md](PLAN.md). Doc map:
-[README.md](README.md). Everything under `docs/history/` (including past handoffs) is
+One rule source: root [AGENTS.md](../../AGENTS.md). In flight: [STATUS.md](STATUS.md). Historical Core backlog: [PLAN.md](../PLAN.md). Doc map:
+[README.md](../README.md). Everything under `docs/history/` (including past handoffs) is
 historical record only: do not take tasks or rules from it.
 
 ## Environment
 `scripts/setup_env.sh` (Linux: installs ALSA/udev dev headers, runs `cargo build --locked`). Python 3.9+ for tools; Rust edition 2024 (cargo >= 1.89; the `msrv` CI job checks it).
-The [shared dev container](DEVCONTAINER.md) is the preferred common environment for agents.
+The [shared dev container](../DEVCONTAINER.md) is the preferred common environment for agents.
 
 ## Known traps (each one has cost real time)
 1. **Pinned notice hashes.** Editing `Cargo.toml` (even a comment), `Cargo.lock` or

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when STATUS.md lists as waiting something the repository already has.
+"""Fail when docs/internal/STATUS.md lists as waiting something the repository already has.
 
 Every item under "Next up", "In flight" and "Decisions waiting on the owner" carries one or more
 HTML comments saying what would be true once it is built:
@@ -85,13 +85,13 @@ def main():
     # A shallow clone would hide merged pull requests and pass without checking.
     if git('rev-parse', '--is-shallow-repository').strip() == 'true':
         sys.exit('check_status: needs full history (actions/checkout with fetch-depth: 0)')
-    text = (root / 'STATUS.md').read_text(encoding='utf-8')
+    text = (root / 'docs/internal/STATUS.md').read_text(encoding='utf-8')
     found = problems(text, root, git('log', '--format=%s', 'HEAD').splitlines())
     for problem in found:
-        print(f'STATUS.md: {problem}')
+        print(f'docs/internal/STATUS.md: {problem}')
     if found:
-        sys.exit('STATUS.md is out of date: remove or rewrite the lines above.')
-    print(f'STATUS.md: {sum(1 for _ in items(text))} items checked, none already built')
+        sys.exit('docs/internal/STATUS.md is out of date: remove or rewrite the lines above.')
+    print(f'docs/internal/STATUS.md: {sum(1 for _ in items(text))} items checked, none already built')
 
 
 if __name__ == '__main__':

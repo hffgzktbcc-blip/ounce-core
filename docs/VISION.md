@@ -21,13 +21,13 @@ Verification is the product. Ounce-Core is not another emulator promising to run
 
 ## Evidence, labels and limits
 
-Current numbers and references live in the [evidence table](DETAILS.md#where-each-headline-number-comes-from). What a result does and does not prove, including the four maturity labels, lives in [LIMITS.md](LIMITS.md). What is in flight lives in [STATUS.md](../STATUS.md).
+Current numbers and references live in the [evidence table](DETAILS.md#where-each-headline-number-comes-from). What a result does and does not prove, including the four maturity labels, lives in [LIMITS.md](LIMITS.md). What is in flight lives in [STATUS.md](internal/STATUS.md).
 
 The first working week (dated 8 November 2026) found and fixed a prefetch instruction decoded as a load, two fused floating-point instructions with the wrong sign (so `sin`, `cos` and `pow` returned wrong numbers), and a long list of missing vector and CRC instructions. That paragraph is a historical snapshot, not today's scoreboard. The current harness list is in the [differential manifest](verify/differential.json).
 
 ## Roadmap
 
-The checkable product steps are tracked in the [generated roadmap](DETAILS.md#the-road-ahead). What is in flight today is in [STATUS.md](../STATUS.md). The original acceptance goals remain:
+The checkable product steps are tracked in the [generated roadmap](DETAILS.md#the-road-ahead). What is in flight today is in [STATUS.md](internal/STATUS.md). The original acceptance goals remain:
 
 | # | Result | How we will know |
 |---|---|---|
