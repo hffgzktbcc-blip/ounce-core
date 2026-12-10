@@ -16,7 +16,8 @@
  * named by the wide source lane) and the SVE2 shift right narrow instructions (SHRNB to UQRSHRNT, SQSHRUNB to
  * SQRSHRUNT; amount 1, a middle one and the largest), and the SVE2 add/subtract narrow high part instructions
  * (ADDHNB, ADDHNT, RADDHNB, RADDHNT, SUBHNB, SUBHNT, RSUBHNB, RSUBHNT), and the SVE2 shift left long instructions
- * (SSHLLB, SSHLLT, USHLLB, USHLLT; amount 0, a middle one and the largest; sizes named by the wide lane).
+ * (SSHLLB, SSHLLT, USHLLB, USHLLT; amount 0, a middle one and the largest; sizes named by the wide lane), and the
+ * SVE2 shift right and accumulate (SSRA, USRA, SRSRA, URSRA) and shift and insert (SRI, SLI) instructions.
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * It also covers the predicated integer compares (CMPEQ/NE/GE/GT/HS/HI with a vector, those and LT/LE/LO/LS
  * with an immediate) and WHILELT/LE/LO/LS (W and X operands), digesting the result predicate and NZCV.
@@ -446,6 +447,21 @@ XHN_ALL(rsubhnt)
     X(OP, d, 31, "d", "s")
 #define XLL_ALL(X) XLL_AMOUNTS(X, sshllb) XLL_AMOUNTS(X, sshllt) XLL_AMOUNTS(X, ushllb) XLL_AMOUNTS(X, ushllt)
 XLL_ALL(XSH_FN)
+
+/* SVE2 shift right and accumulate, and shift and insert: z0 (from the first input) is kept in part, z1 is shifted.
+ * Amounts 1, a middle one and the lane width (SLI, which shifts left: 0, a middle one and the width - 1). */
+#define XAC_AMOUNTS(X, OP)                                                                             \
+    X(OP, b, 1, "b", "b") X(OP, b, 3, "b", "b") X(OP, b, 8, "b", "b") X(OP, h, 1, "h", "h")            \
+    X(OP, h, 7, "h", "h") X(OP, h, 16, "h", "h") X(OP, s, 1, "s", "s") X(OP, s, 13, "s", "s")          \
+    X(OP, s, 32, "s", "s") X(OP, d, 1, "d", "d") X(OP, d, 29, "d", "d") X(OP, d, 64, "d", "d")
+#define XLI_AMOUNTS(X, OP)                                                                             \
+    X(OP, b, 0, "b", "b") X(OP, b, 3, "b", "b") X(OP, b, 7, "b", "b") X(OP, h, 0, "h", "h")            \
+    X(OP, h, 7, "h", "h") X(OP, h, 15, "h", "h") X(OP, s, 0, "s", "s") X(OP, s, 13, "s", "s")          \
+    X(OP, s, 31, "s", "s") X(OP, d, 0, "d", "d") X(OP, d, 29, "d", "d") X(OP, d, 63, "d", "d")
+#define XAC_ALL(X)                                                                                     \
+    XAC_AMOUNTS(X, ssra) XAC_AMOUNTS(X, usra) XAC_AMOUNTS(X, srsra) XAC_AMOUNTS(X, ursra)             \
+    XAC_AMOUNTS(X, sri) XLI_AMOUNTS(X, sli)
+XAC_ALL(XSH_FN)
 
 /* EXT takes its position as an immediate, so every value gets its own asm statement. */
 #define EXT_IMMS(X) \
@@ -1854,6 +1870,8 @@ int main(void) {
     XHN_RUN(subhnb) XHN_RUN(subhnt) XHN_RUN(rsubhnb) XHN_RUN(rsubhnt)
 #define XLL_RUN(OP, H, I, T, TN) run_narrow(#OP "_imm" #I, #H, xs_##OP##_##H##_##I, #H[0] == 'h' ? 2 : #H[0] == 's' ? 4 : 8);
     XLL_ALL(XLL_RUN)
+#define XAC_RUN(OP, H, I, T, TN) run_tern(#OP "_imm" #I, #H, xs_##OP##_##H##_##I);
+    XAC_ALL(XAC_RUN)
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
