@@ -20,9 +20,9 @@ is not evidence for those two values. What it does show:
   instruction's own PC.
 - Exclusives follow the rule of FEAT_LSE2 (`AArch64.CheckAlignment`): an exclusive that crosses a 16-byte boundary
   raises an alignment fault (`LDXR x` at +12, `LDXR w` at +14, `LDXRH` at +15, `STXR x` at +12, `LDXP x` at +8,
-  `LDAXP x` at +1); one that stays inside a 16-byte window does not (`LDXR x` at +1, `LDXP w` at +4). Pre-LSE2 cores and
-  ounce-core fault on any misalignment, because ounce-core does not advertise `HWCAP_USCAT`. `fault_signals` therefore
-  uses only crossing addresses and also passes on LSE2 hardware.
+  `LDAXP x` at +1); one that stays inside a 16-byte window does not (`LDXR x` at +1, `LDXP w` at +4). ounce-core does
+  the same. Pre-LSE2 cores fault on any misalignment; `fault_signals` uses only crossing addresses, so it passes on
+  both.
 - Monitor: `LDXR;STXR` succeeds; `CLREX`, an unpaired `STXR` and a second `STXR` fail. An ordinary store to the same
   16-byte granule between them also fails the `STXR`, a store to another cache line does not, and the M3 accepts a
   differing size or address. Those last three are IMPLEMENTATION DEFINED or CONSTRAINED UNPREDICTABLE; ounce-core's
@@ -51,10 +51,11 @@ before). Exclusives are measured separately below.
 `STLXR` at halfword, word and doubleword; `LDXP`, `LDAXP`, `STXP`, `STLXP` with W and X registers) were run at the
 16 offsets of one aligned 16-byte block. The Apple M3 printed the same table natively on macOS and on Linux in Docker
 (`exclusive_probe.expected`, 10 Dec 2026): each form runs, and a store-exclusive that follows its load succeeds, when
-the access stays inside the block, and takes `SIGBUS` when it crosses. ounce-core keeps the strict rule (any address
-not aligned to the access size faults): `exclusive_probe.ounce-core.log` is its output, the same on the interpreter,
-Tier-3 and Tier-4 (`--features native-jit`), and 16 of the 20 rows differ from the chip (the four X-register pair rows
-match). A program that runs on the M3 can therefore stop with `SIGBUS` here; not checked on a Neoverse-N2. Rerun:
+the access stays inside the block, and takes `SIGBUS` when it crosses. ounce-core used to fault on any address not
+aligned to the access size (16 of the 20 rows differed from the chip). It now follows the chip: the probe's output is
+identical to `exclusive_probe.expected` on the interpreter, Tier-3 and Tier-4 (`--features native-jit`). Not checked
+on a Neoverse-N2, nor with the macOS native engine. A core without FEAT_LSE2 faults on any misalignment, so a program
+that relies on this runs here and on the M3 but not on such a core; ounce-core does not advertise `HWCAP_USCAT`. Rerun:
 
 ```sh
 zig cc -target aarch64-linux-musl -O0 -mcpu=generic+v8_5a+lse2 -static -o excl docs/verify/sigill-sigbus/exclusive_probe.c
