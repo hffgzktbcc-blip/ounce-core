@@ -12,7 +12,9 @@
 # OUNCE_CORE must be built with `cargo build --release --features native-jit` (Tier-4).
 # WORK (optional) is the scratch directory; by default a new temporary one, removed on success.
 # The reference is the same ELF run directly, so it needs an AArch64 Linux host. On another host,
-# set QEMU=qemu-aarch64 to use QEMU user mode as the reference instead (said so in the output).
+# set QEMU=qemu-aarch64 to use QEMU user mode (not a real chip) as the reference instead, or set
+# EXPECT_SHA256 to compare with a recorded object hash. With EXPECT_SHA256 set, every object must
+# also have that hash.
 set -euo pipefail
 
 PIN=79ba990875c3c316f8cd06672896063e38f40887
@@ -26,13 +28,21 @@ OUT=/tmp/ounce-tcc-selfhost.o   # guest path; under run-elf it lives in the in-m
 
 [ -x "$OC" ] || { echo "ounce-core not found at $OC (set OUNCE_CORE)"; exit 2; }
 "$ZIG" version | grep -qx '0.17.1' || { echo "ZIG must be Zig 0.17.1 (got $("$ZIG" version))"; exit 2; }
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+RECORDED=""
 if [ "$(uname -s)/$(uname -m)" = Linux/aarch64 ] && [ -z "${QEMU:-}" ]; then
   REF=(); REFNAME="native AArch64 Linux"
 elif [ -n "${QEMU:-}" ]; then
-  read -r -a REF <<< "$QEMU"; REFNAME="QEMU user mode ($QEMU)"
+  read -r -a REF <<< "$QEMU"; REFNAME="QEMU user mode ($QEMU), not a real chip"
+elif [ -n "${EXPECT_SHA256:-}" ]; then
+  REF=(); REFNAME="the recorded hash"; RECORDED=1
 else
   echo "the reference needs an AArch64 Linux host; elsewhere set QEMU=qemu-aarch64"; exit 2
 fi
+case "$REFNAME" in
+  "native AArch64 Linux") echo "real-chip comparison: will run (an emulated arm64 container would be QEMU, not a real chip)" ;;
+  *) echo "real-chip comparison: SKIPPED, reference is $REFNAME" ;;
+esac
 ZLIB=$(cd "$(dirname "$(command -v "$ZIG")")" && pwd)/lib
 [ -d "$ZLIB/libc/include/generic-musl" ] || { echo "musl headers not found under $ZLIB/libc/include"; exit 2; }
 echo "host: $(uname -sm); ounce-core: $("$OC" --version 2>/dev/null | grep -o 'v[0-9.]*' | head -1); zig: $("$ZIG" version); reference: $REFNAME; work: $WORK"
@@ -66,7 +76,7 @@ G="$ZIG cc -target aarch64-linux-musl -O2"
 $G -c -DONE_SOURCE=1 -Dmain=tcc_main -I"$T" "$T/tcc.c" -o "$WORK/tcc-one.o" 2> "$WORK/build.err"
 $G -c "$ROOT/docs/verify/tcc-selfhost/tcc_driver.c" -o "$WORK/tcc_driver.o" 2>> "$WORK/build.err"
 $G -static -no-pie "$WORK/tcc-one.o" "$WORK/tcc_driver.o" -o "$WORK/tcc.elf" 2>> "$WORK/build.err"
-echo "tcc.elf sha256 $(sha256sum "$WORK/tcc.elf" | cut -d' ' -f1)"
+echo "tcc.elf sha256 $(sha256 "$WORK/tcc.elf")"
 
 # Its input tree, seen as / by the guest and as the working directory by the native run.
 R="$WORK/root"
@@ -80,29 +90,38 @@ ARGS=(-nostdinc -Ilib/tcc/include -Iinc/musl -Isrc -DONE_SOURCE=1 -c src/tcc.c -
 echo "command: tcc ${ARGS[*]}"
 
 fail=0
+if [ -z "$RECORDED" ]; then
 rm -f "$OUT"
 start=$(date +%s); rc=0
 ( cd "$R" && ${REF[@]+"${REF[@]}"} "$WORK/tcc.elf" "${ARGS[@]}" ) > "$WORK/out.ref" 2> "$WORK/err.ref" || rc=$?
 rm -f "$OUT"
 size=$(wc -c < "$WORK/out.ref" | tr -d ' ')
-echo "reference ($REFNAME) rc=$rc bytes=$size sha256=$(sha256sum "$WORK/out.ref" | cut -d' ' -f1) time=$(( $(date +%s) - start ))s"
+echo "reference ($REFNAME) rc=$rc bytes=$size sha256=$(sha256 "$WORK/out.ref") time=$(( $(date +%s) - start ))s"
 if [ "$rc" != 0 ] || [ "$size" = 0 ]; then echo "reference run failed:"; tail -5 "$WORK/err.ref"; fail=1; fi
+if [ -n "${EXPECT_SHA256:-}" ] && [ "$(sha256 "$WORK/out.ref")" != "$EXPECT_SHA256" ]; then echo "reference object differs from EXPECT_SHA256"; fail=1; fi
+fi
 
 for cpu in interpreter tier3 tier4; do
   start=$(date +%s); rc=0
   "$OC" run-elf --deterministic --cpu=$cpu --max-insns=1000000000000 --root="$R" "$WORK/tcc.elf" -- "${ARGS[@]}" \
     > "$WORK/out.$cpu" 2> "$WORK/err.$cpu" || rc=$?
   summary=$(grep -o '\[run-elf\] engine=.*' "$WORK/err.$cpu" | tail -1 || true)
-  if [ "$rc" = 0 ] && [ "$fail" = 0 ] && cmp -s "$WORK/out.ref" "$WORK/out.$cpu"; then verdict=identical
+  same=""
+  if [ -n "$RECORDED" ]; then [ "$(sha256 "$WORK/out.$cpu")" != "$EXPECT_SHA256" ] || same=1
+  elif [ "$fail" = 0 ] && cmp -s "$WORK/out.ref" "$WORK/out.$cpu"; then same=1; fi
+  if [ "$rc" = 0 ] && [ -n "$same" ]; then verdict=identical
   else
     verdict=DIFFERENT; fail=1
-    first=$(cmp "$WORK/out.ref" "$WORK/out.$cpu" 2>&1 | head -1 || true)
+    first=""
+    [ -n "$RECORDED" ] || first=$(cmp "$WORK/out.ref" "$WORK/out.$cpu" 2>&1 | head -1 || true)
     echo "  first difference: ${first:-none (rc=$rc)}"; tail -3 "$WORK/err.$cpu"
   fi
   echo "$cpu rc=$rc bytes=$(wc -c < "$WORK/out.$cpu" | tr -d ' ') time=$(( $(date +%s) - start ))s $verdict $summary"
 done
 
 if [ "$fail" = 0 ]; then
+  size=$(wc -c < "$WORK/out.tier4" | tr -d ' ')
+  echo "object sha256: $(sha256 "$WORK/out.tier4")"
   echo "RESULT: TinyCC $PIN compiled itself ($size-byte AArch64 object) identically on interpreter, Tier-3 and Tier-4 and $REFNAME"
   [ -n "$KEEP" ] || rm -rf "$WORK"
 else

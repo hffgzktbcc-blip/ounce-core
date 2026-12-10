@@ -1,0 +1,47 @@
+name: Reproduction kit
+
+# Runs the three outsider checks from docs/REPRODUCE.md exactly as a stranger would
+# (release download, no Rust build) on a real x86-64 and a real arm64 Linux machine.
+on:
+  pull_request:
+    paths:
+      - scripts/reproduce.sh
+      - scripts/verify/sgp4.sh
+      - scripts/verify/tcc.sh
+      - docs/REPRODUCE.md
+      - .github/workflows/reproduce-kit.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kit:
+    name: Three checks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run paper, sgp4 and tcc
+        run: |
+          uname -sm
+          lscpu | grep -i "model name" || true
+          python3 --version
+          fail=0
+          for check in paper sgp4 tcc; do
+            echo "::group::$check"
+            bash scripts/reproduce.sh "$check" | tee "$check.log" || fail=1
+            echo "::endgroup::"
+          done
+          echo "Results:"
+          for check in paper sgp4 tcc; do
+            grep -E "real-chip comparison" "$check.log" | head -n 1
+            tail -n 1 "$check.log"
+          done
+          exit "$fail"

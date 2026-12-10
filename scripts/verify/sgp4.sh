@@ -79,6 +79,11 @@ cd "$WORK/h"
 fail=0
 hw=""
 case "$(uname -sm)" in "Linux aarch64"|"Linux arm64") hw=1;; esac
+if [ -n "$hw" ]; then
+  echo "real-chip comparison: will run (an emulated arm64 container would be QEMU, not a real chip)"
+else
+  echo "real-chip comparison: SKIPPED, this host ($(uname -sm)) is not AArch64 Linux"
+fi
 if [ -n "$CUSTOM" ]; then
   echo "native oracle comparison skipped: expected.txt covers SGP4-VER.TLE only"
 elif cmp -s sgp4.ref "$EXPECTED"; then
@@ -123,7 +128,7 @@ done
 
 if [ "$fail" -eq 0 ]; then
   hwnote=""
-  [ -z "$hw" ] || hwnote=" and to each ELF run natively on this host"
+  if [ -n "$hw" ]; then hwnote=" and to each ELF run natively on this host"; else hwnote="; real-chip comparison SKIPPED on this host"; fi
   if [ -n "$CUSTOM" ]; then
     echo "output sha256: $(sha256 "$first")"
     if [ -n "$hw" ]; then hwnote=" and to each ELF run natively on this host ($(uname -sm))"; else hwnote="; NO native AArch64 run on this host, so this is an engine-agreement check only"; fi
