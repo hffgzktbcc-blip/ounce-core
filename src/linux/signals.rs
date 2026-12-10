@@ -313,7 +313,8 @@ impl Process {
     /// Turns the fault the engine reported at `pc` into the signal Linux raises for it, using the same
     /// frame for all of them:
     /// - an access to unmapped or protected memory: `SIGSEGV` (`SEGV_MAPERR`/`SEGV_ACCERR`, `si_addr` = address);
-    /// - a misaligned exclusive: `SIGBUS` with `BUS_ADRALN` and `si_addr` = address (`arch/arm64/mm/fault.c`,
+    /// - an exclusive or acquire/release access crossing a 16-byte block: `SIGBUS` with `BUS_ADRALN` and
+    ///   `si_addr` = address (`arch/arm64/mm/fault.c`,
     ///   `do_alignment_fault`);
     /// - an access to a page of a file mapping wholly past the end of the file: `SIGBUS` with `BUS_ADRERR`;
     /// - an UNDEFINED encoding or an EL0 access to a system register Linux does not expose: `SIGILL` with

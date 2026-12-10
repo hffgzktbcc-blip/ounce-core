@@ -528,21 +528,19 @@ fn a_raised_signal_with_a_handler_and_two_threads_is_unimplemented() {
     );
 }
 
-/// With no handler, a misaligned exclusive ends in SIGBUS (status 128 + 7). ounce-core does not advertise
-/// `HWCAP_USCAT` (FEAT_LSE2), so it applies the pre-LSE2 rule: any access not aligned to its size faults, not only
-/// one that crosses a 16-byte boundary (the Apple M3 and other LSE2 cores only fault on the crossing; see
-/// docs/verify/sigill-sigbus/).
+/// With no handler, an exclusive that crosses a 16-byte block ends in SIGBUS (status 128 + 7), as on the Apple M3
+/// (docs/verify/sigill-sigbus/). A misaligned one inside a block runs.
 #[test]
 fn misaligned_exclusives_without_a_handler_end_in_sigbus_on_every_tier() {
     let sp_plus = |n: u32| 0x9100_03E0 | (n << 10); // add x0, sp, #n
     for (name, code) in [
-        ("ldxr x +1", vec![sp_plus(1), 0xc85f_7c01]),
-        ("ldxr w +2", vec![sp_plus(2), 0x885f_7c01]),
-        ("ldxrh +1", vec![sp_plus(1), 0x485f_7c01]),
-        ("stxr x +4", vec![sp_plus(4), 0xc802_7c01]),
+        ("ldxr x +9", vec![sp_plus(9), 0xc85f_7c01]),
+        ("ldxr w +13", vec![sp_plus(13), 0x885f_7c01]),
+        ("ldxrh +15", vec![sp_plus(15), 0x485f_7c01]),
+        ("stxr x +12", vec![sp_plus(12), 0xc802_7c01]),
         ("ldxp x +8", vec![sp_plus(8), 0xc87f_0801]),
-        ("ldaxp w +4", vec![sp_plus(4), 0x887f_8801]),
-        ("stlxp w +4", vec![sp_plus(4), 0x8823_8801]),
+        ("ldaxp w +12", vec![sp_plus(12), 0x887f_8801]),
+        ("stlxp w +12", vec![sp_plus(12), 0x8823_8801]),
     ] {
         for tier in TIERS {
             let (r, _) = go(&tiny_elf(&code), &["bus"], tier);
@@ -2006,8 +2004,8 @@ fn exclusive_pairs_and_lse_match_native_known_answers_on_every_tier() {
     }
 }
 
-/// `LDXP x1, x1, [x0]` is UNDEFINED on the M3 (SIGILL), and an exclusive pair must be aligned to the whole
-/// pair (16 bytes for X, 8 for W): these stop the run on every tier instead of loading wrong data.
+/// `LDXP x1, x1, [x0]` is UNDEFINED on the M3 (SIGILL), and an exclusive pair that crosses a 16-byte block
+/// faults (SIGBUS): these stop the run on every tier instead of loading wrong data.
 #[test]
 fn exclusive_pair_undefined_and_misaligned_forms_stop() {
     let mov_x0_sp = 0x9100_03E0u32;
@@ -2039,7 +2037,7 @@ fn exclusive_pair_undefined_and_misaligned_forms_stop() {
     for (name, code) in [
         ("ldxp x, misaligned by 8", vec![add_x0_sp_8, ldxp_x1_x2]),
         ("stxp x, misaligned by 8", vec![add_x0_sp_8, stxp_w3_x1_x2]),
-        ("ldaxp w, misaligned by 4", vec![0x9100_13E0, ldaxp_w1_w2]),
+        ("ldaxp w, crossing at +12", vec![0x9100_33E0, ldaxp_w1_w2]),
     ] {
         for tier in TIERS {
             let (r, _) = go(&tiny_elf(&code), &["pair"], tier);

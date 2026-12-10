@@ -2246,18 +2246,10 @@ impl Cpu {
                 is_exclusive,
             } => {
                 let addr = self.regs.read_x_or_sp(rn);
-                // Load/store-exclusive must be aligned to their size, or the hardware takes an alignment fault
-                // (Linux: SIGBUS, BUS_ADRALN). The check comes first, so a misaligned STXR faults whatever the
-                // monitor holds. Plain LDAR/STLR may be misaligned inside one 16-byte block, like LDAPR (measured).
-                if !is_exclusive {
-                    check_lse_block(addr, size_bytes as u64)?;
-                } else if addr & (size_bytes as u64 - 1) != 0 {
-                    return Err(MemoryError::Misaligned {
-                        addr,
-                        size: size_bytes as usize,
-                    }
-                    .into());
-                }
+                // Exclusives, like plain LDAR/STLR, may be misaligned inside one 16-byte block (measured); crossing it
+                // is an alignment fault (Linux: SIGBUS, BUS_ADRALN). The check comes first, so a crossing STXR
+                // faults whatever the monitor holds.
+                check_lse_block(addr, size_bytes as u64)?;
                 let key = Some((addr, size_bytes));
                 if !is_load && is_exclusive && self.exclusive.take() != key {
                     // The monitor was lost (CLREX, another thread ran, or it tags another address or size):
@@ -2309,14 +2301,8 @@ impl Cpu {
             } => {
                 let addr = self.regs.read_x_or_sp(rn);
                 let elem: u64 = if is_64 { 8 } else { 4 };
-                // Exclusive pairs fault unless aligned to the whole pair (16 bytes for X, 8 for W).
-                if addr & (elem * 2 - 1) != 0 {
-                    return Err(MemoryError::Misaligned {
-                        addr,
-                        size: (elem * 2) as usize,
-                    }
-                    .into());
-                }
+                // The pair is one access of 8 (W) or 16 (X) bytes under the same 16-byte block rule.
+                check_lse_block(addr, elem * 2)?;
                 if is_load {
                     let (lo, hi) = if is_64 {
                         (mmu.read_u64(addr)?, mmu.read_u64(addr.wrapping_add(8))?)
@@ -5972,7 +5958,7 @@ mod fuzz_scalar_nan {
 
     /// Same rule for `LDAPR`, `LDAPUR`, `STLUR`, `LDAR` and `STLR`: on the Apple M3 (native and Linux in Docker) a
     /// misaligned access inside one 16-byte block runs and one that crosses a block faults (15 forms x 16 offsets).
-    /// The interpreter used to fault on every misaligned one. Exclusives (`LDXR`) still fault unless aligned.
+    /// The interpreter used to fault on every misaligned one.
     #[test]
     fn acquire_release_accesses_fault_only_when_they_cross_a_16_byte_block() {
         let run = |word: u32, addr: u64| {
@@ -6009,7 +5995,61 @@ mod fuzz_scalar_nan {
         assert!(run(0x48df_fc04, 0x180f).is_err(), "ldarh at offset 15 crosses");
         assert!(run(0xf8bf_c004, 0x1808).is_ok(), "ldapr x aligned at offset 8");
         assert!(run(0xf8bf_c004, 0x1809).is_err(), "ldapr x at offset 9 crosses");
-        assert!(run(0x885f_7c04, 0x1801).is_err(), "ldxr w misaligned still faults");
+    }
+
+    /// Load- and store-exclusives follow the same 16-byte block rule on the Apple M3, native and Linux in Docker
+    /// (`docs/verify/sigill-sigbus/exclusive_probe.c`, 20 forms x 16 offsets).
+    #[test]
+    fn exclusive_accesses_fault_only_when_they_cross_a_16_byte_block() {
+        let forms: [(u32, u64, &str); 20] = [
+            (0x485f_7c04, 2, "ldxrh"),
+            (0x885f_7c04, 4, "ldxr w"),
+            (0xc85f_7c04, 8, "ldxr x"),
+            (0x485f_fc04, 2, "ldaxrh"),
+            (0x885f_fc04, 4, "ldaxr w"),
+            (0xc85f_fc04, 8, "ldaxr x"),
+            (0x887f_1404, 8, "ldxp w"),
+            (0xc87f_1404, 16, "ldxp x"),
+            (0x887f_9404, 8, "ldaxp w"),
+            (0xc87f_9404, 16, "ldaxp x"),
+            (0x4801_7c04, 2, "stxrh"),
+            (0x8801_7c04, 4, "stxr w"),
+            (0xc801_7c04, 8, "stxr x"),
+            (0x4801_fc04, 2, "stlxrh"),
+            (0x8801_fc04, 4, "stlxr w"),
+            (0xc801_fc04, 8, "stlxr x"),
+            (0x8821_1404, 8, "stxp w"),
+            (0xc821_1404, 16, "stxp x"),
+            (0x8821_9404, 8, "stlxp w"),
+            (0xc821_9404, 16, "stlxp x"),
+        ];
+        for (word, bytes, name) in forms {
+            for off in 0..16u64 {
+                let mut mmu = Memory::new();
+                let mut cpu = Cpu::new();
+                mmu.map_range(0x1000, 0x1000, Permission::READ_WRITE_EXECUTE);
+                mmu.write_u32(0x1000, word).unwrap();
+                cpu.regs.pc = 0x1000;
+                cpu.regs.x[0] = 0x1800 + off;
+                assert_eq!(cpu.step(&mut mmu).is_ok(), off + bytes <= 16, "{name} at offset {off}");
+            }
+        }
+    }
+
+    /// A misaligned `LDXR`/`STXR` pair inside one block arms the monitor and stores.
+    #[test]
+    fn misaligned_exclusive_pair_inside_a_block_stores() {
+        let mut mmu = Memory::new();
+        let mut cpu = Cpu::new();
+        mmu.map_range(0x1000, 0x1000, Permission::READ_WRITE_EXECUTE);
+        mmu.write_u32(0x1000, 0x885f_7c04).unwrap(); // ldxr w4,[x0]
+        mmu.write_u32(0x1004, 0x8801_7c02).unwrap(); // stxr w1,w2,[x0]
+        cpu.regs.pc = 0x1000;
+        (cpu.regs.x[0], cpu.regs.x[1], cpu.regs.x[2]) = (0x1801, 9, 0x1122_3344);
+        cpu.step(&mut mmu).unwrap();
+        cpu.step(&mut mmu).unwrap();
+        assert_eq!(cpu.regs.x[1], 0, "store-exclusive status");
+        assert_eq!(mmu.read_u32(0x1801).unwrap(), 0x1122_3344);
     }
 }
 
