@@ -26,6 +26,9 @@ const MINSIGSTKSZ: u64 = 5120;
 const SI_TKILL: i32 = -6;
 /// `si_code` of a signal sent with `kill`.
 const SI_USER: i32 = 0;
+/// `si_code` of the kernel's own `SIGALRM`.
+const SI_KERNEL: i32 = 128;
+pub(super) const SIGALRM: u64 = 14;
 /// Most real-time signals held for delivery before `EAGAIN`, in place of `RLIMIT_SIGPENDING`.
 const SIGNAL_QUEUE_LIMIT: usize = 1024;
 
@@ -220,6 +223,20 @@ impl Process {
             self.signals.push(PendingSignal { sig, thread, info });
         }
         self.deliver_pending().unwrap_or(Outcome::Return(0))
+    }
+
+    /// Whether `sig` sent now would run a handler or take a default action that ends the process.
+    pub(super) fn signal_would_act(&self, sig: u64) -> bool {
+        let handler = u64::from_le_bytes(self.sigactions[sig as usize][0..8].try_into().unwrap());
+        handler != 1 && self.signal_mask & 1 << (sig - 1) == 0
+    }
+
+    /// The `SIGALRM` of an expired `ITIMER_REAL`: process-wide, `si_code` `SI_KERNEL`, no sender.
+    pub(super) fn send_alarm(&mut self) -> Outcome {
+        let mut info = [0u8; 48];
+        info[0..4].copy_from_slice(&(SIGALRM as i32).to_le_bytes());
+        info[8..12].copy_from_slice(&SI_KERNEL.to_le_bytes());
+        self.send_signal(SIGALRM, false, Some(info))
     }
 
     /// The pending signals as a mask (bit `n - 1`), both queues together.
