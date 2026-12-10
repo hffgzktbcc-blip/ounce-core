@@ -8498,3 +8498,19 @@ fn pselect6_matches_linux_on_every_tier() {
         );
     }
 }
+
+/// `chown.expected` is what this same ELF printed on real arm64 Linux as uid and gid 1000.
+#[test]
+fn chown_matches_linux_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/chown.elf");
+    let expected = include_str!("../../tests/linux-elf/chown.expected");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["chown"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(
+            normalize_newlines(&out),
+            normalize_newlines(expected),
+            "{tier:?} results differ from real Linux"
+        );
+    }
+}

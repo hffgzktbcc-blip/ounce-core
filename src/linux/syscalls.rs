@@ -78,6 +78,8 @@ pub const SYS_FACCESSAT: u64 = 48;
 pub const SYS_CHDIR: u64 = 49;
 pub const SYS_FCHDIR: u64 = 50;
 pub const SYS_FCHMOD: u64 = 52;
+pub const SYS_FCHOWNAT: u64 = 54;
+pub const SYS_FCHOWN: u64 = 55;
 pub const SYS_FCHMODAT: u64 = 53;
 pub const SYS_FCHMODAT2: u64 = 452;
 pub const SYS_CLOSE: u64 = 57;
@@ -485,6 +487,11 @@ const RNG_SEED: u64 = 0x6f75_6e63_655f_726e;
 pub const PID: u64 = 1;
 pub const UID: u64 = 1000;
 pub const GID: u64 = 1000;
+
+/// Whether a `chown` asks for nothing but the guest's own ids (-1 leaves an id as it is).
+fn keeps_owner(uid: u32, gid: u32) -> bool {
+    (uid == u32::MAX || u64::from(uid) == UID) && (gid == u32::MAX || u64::from(gid) == GID)
+}
 
 /// Where guest `write`s to fd 1 and 2 go.
 pub trait Output {
@@ -1814,6 +1821,8 @@ impl Process {
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_FSTAT => self.sys_fstat(a[0], a[1], mmu),
             SYS_FCHMOD => self.sys_fchmod(a[0], a[1] as u32),
+            SYS_FCHOWN => self.sys_fchown(a[0], a[1] as u32, a[2] as u32),
+            SYS_FCHOWNAT => self.sys_fchownat(a[0] as i64, a[1], a[2] as u32, a[3] as u32, a[4] as i32, mmu),
             SYS_FCHMODAT => self.sys_fchmodat(a[0] as i64, a[1], a[2] as u32, 0, mmu),
             SYS_FCHMODAT2 => self.sys_fchmodat(a[0] as i64, a[1], a[2] as u32, a[3] as i32, mmu),
             SYS_UTIMENSAT => self.sys_utimensat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
@@ -4652,6 +4661,95 @@ impl Process {
                 }
             }
         }
+    }
+
+    /// `fchown(2)` for an unprivileged guest: the only ids it may give are its own (or -1, unchanged), so
+    /// ownership never really changes. What does change is the mode: see `kill_suid_sgid`.
+    fn sys_fchown(&mut self, fd: u64, uid: u32, gid: u32) -> i64 {
+        let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
+        let Some(kind) = desc(&self.files, &self.descs, fd32).map(|f| f.kind) else {
+            return -EBADF;
+        };
+        match kind {
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) => {
+                if keeps_owner(uid, gid) {
+                    0
+                } else {
+                    -EPERM
+                }
+            }
+            FileKind::Inode(ino) => self.chown_inode(ino, uid, gid),
+        }
+    }
+
+    fn chown_inode(&mut self, ino: u64, uid: u32, gid: u32) -> i64 {
+        let Some(inode) = self.inodes.get_mut(&ino) else {
+            return -EBADF;
+        };
+        if matches!(
+            inode.kind,
+            InodeKind::HostFile(_) | InodeKind::HostDir(_) | InodeKind::ProcAuxv | InodeKind::ProcStat
+        ) {
+            return -EROFS;
+        }
+        if !keeps_owner(uid, gid) {
+            return -EPERM;
+        }
+        // Linux drops set-user-ID on every non-directory, and set-group-ID when the group may execute
+        if !matches!(inode.kind, InodeKind::Directory) {
+            inode.mode &= !0o4000;
+            if inode.mode & 0o010 != 0 {
+                inode.mode &= !0o2000;
+            }
+        }
+        0
+    }
+
+    fn sys_fchownat(&mut self, dirfd: i64, path_ptr: u64, uid: u32, gid: u32, flags: i32, mmu: &Memory) -> i64 {
+        const EMPTY_PATH: i32 = AT_EMPTY_PATH as i32;
+        if flags & !(AT_SYMLINK_NOFOLLOW | EMPTY_PATH) != 0 {
+            return -EINVAL;
+        }
+        let path_str = match read_path(path_ptr, mmu) {
+            Ok(p) if p.is_empty() && flags & EMPTY_PATH == 0 => return -ENOENT,
+            Ok(p) if p.is_empty() && dirfd != AT_FDCWD => return self.sys_fchown(dirfd as u64, uid, gid),
+            Ok(p) if p.is_empty() => ".".to_string(),
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve(dirfd, &path_str) {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        let norm = match self.resolve_scratch_links(&norm, flags & AT_SYMLINK_NOFOLLOW == 0 || path_str.ends_with('/'))
+        {
+            Ok(n) => n,
+            Err(e) => return e,
+        };
+        if !self.is_allowed_path(&norm) {
+            return match self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0) {
+                Ok(_) => -EROFS,
+                Err(e) => e,
+            };
+        }
+        if norm == "/proc/self/auxv" || norm == "/proc/self/stat" {
+            return -EROFS;
+        }
+        if let Some(&ino) = self.dentries.get(&norm) {
+            // `file/` names a directory that is not there
+            if path_str.ends_with('/') && !matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory))
+            {
+                return -ENOTDIR;
+            }
+            return self.chown_inode(ino, uid, gid);
+        }
+        if matches!(
+            norm.as_str(),
+            "/dev/null" | "/dev/urandom" | "/dev" | "/tmp" | "/var/tmp"
+        ) {
+            return if keeps_owner(uid, gid) { 0 } else { -EPERM };
+        }
+        -ENOENT
     }
 
     fn sys_fchmodat(&mut self, dirfd: i64, path_ptr: u64, mode: u32, flags: i32, mmu: &Memory) -> i64 {

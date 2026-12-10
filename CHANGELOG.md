@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: `fchown` and `fchownat` (so `chown` and `lchown`) work for the guest's own user and group, answer `EPERM` for anyone else's and clear set-user-ID bits as Linux does. Both were `ENOSYS` before. A test program prints the same 47 lines on all three engines as on real arm64 Linux.
 - Added: `alarm`, `setitimer` and `getitimer` for `ITIMER_REAL`, with `SIGALRM` cutting `nanosleep` and `pause` short. `setitimer` and `getitimer` were `ENOSYS` before. The output of a test program matched real Linux on arm64 (Docker on an Apple M3) on all three engines.
 - Added: the Linux call `pselect6`, which is what `select` and `pselect` use on arm64. It was `ENOSYS` before. A probe program prints the same on all three engines as on Linux 7.0 on arm64.
 - Added: the Linux calls `truncate`, `fallocate` (extend, `KEEP_SIZE` and punch-hole; other modes answer `EOPNOTSUPP`), `sync`, `syncfs` and `close_range`. They were `ENOSYS` before. Answers were checked against real Linux on arm64 (Docker on an Apple M3).
