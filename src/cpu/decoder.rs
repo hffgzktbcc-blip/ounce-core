@@ -4706,4 +4706,88 @@ mod unallocated_group_tests {
             );
         }
     }
+
+    /// Every FEAT_FHM encoding (`FMLAL`/`FMLSL`/`FMLAL2`/`FMLSL2`, vector and by element) decodes to its
+    /// operation, so `HWCAP_ASIMDFHM` can be advertised: 8 vector forms (Q=0/1) and 64 by-element forms
+    /// (8 indices x Q=0/1), each with two register choices.
+    #[test]
+    fn every_fhm_encoding_decodes_to_its_operation() {
+        use crate::cpu::instructions::{SimdFpElementOp, SimdFpOp3};
+        let mut checked = 0;
+        // Vector three-same: 0 Q U 01110 a sz 1 Rm opcode 1 Rn Rd, sz = 0.
+        for q in [0u32, 1] {
+            for (opcode, u, a, op) in [
+                (0b11101u32, 0u32, 0u32, SimdFpOp3::Fmlal),
+                (0b11101, 0, 1, SimdFpOp3::Fmlsl),
+                (0b11001, 1, 0, SimdFpOp3::Fmlal2),
+                (0b11001, 1, 1, SimdFpOp3::Fmlsl2),
+            ] {
+                for (rm, rn, rd) in [(0u32, 1u32, 2u32), (31, 30, 29)] {
+                    let raw =
+                        (q << 30) | (u << 29) | 0x0E20_0400 | (a << 23) | (rm << 16) | (opcode << 11) | (rn << 5) | rd;
+                    match decode(raw) {
+                        Instruction::SimdFpThreeSame {
+                            rd: got_rd,
+                            rn: got_rn,
+                            rm: got_rm,
+                            op: got_op,
+                            double,
+                            q: got_q,
+                        } => assert_eq!(
+                            (got_op, double, got_q, got_rd, got_rn, got_rm),
+                            (op, false, q == 1, rd as u8, rn as u8, rm as u8),
+                            "{raw:#010x}"
+                        ),
+                        other => panic!("{raw:#010x} decoded as {other:?}"),
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        // By element: 0 Q U 01111 10 L M Rm opcode H 0 Rn Rd (size 10, Rm is V0-V15).
+        for q in [0u32, 1] {
+            for (opcode, u, op) in [
+                (0b0000u32, 0u32, SimdFpElementOp::Fmlal),
+                (0b0100, 0, SimdFpElementOp::Fmlsl),
+                (0b1000, 1, SimdFpElementOp::Fmlal2),
+                (0b1100, 1, SimdFpElementOp::Fmlsl2),
+            ] {
+                for index in 0..8u32 {
+                    let (h, l, m) = ((index >> 2) & 1, (index >> 1) & 1, index & 1);
+                    for (rm, rn, rd) in [(0u32, 1u32, 2u32), (15, 30, 31)] {
+                        let raw = (q << 30)
+                            | (u << 29)
+                            | 0x0F00_0000
+                            | (0b10 << 22)
+                            | (l << 21)
+                            | (m << 20)
+                            | (rm << 16)
+                            | (opcode << 12)
+                            | (h << 11)
+                            | (rn << 5)
+                            | rd;
+                        match decode(raw) {
+                            Instruction::SimdFpByElement {
+                                rd: got_rd,
+                                rn: got_rn,
+                                rm: got_rm,
+                                index: got_index,
+                                op: got_op,
+                                esize,
+                                q: got_q,
+                                scalar,
+                            } => assert_eq!(
+                                (got_op, got_index, esize, got_q, scalar, got_rd, got_rn, got_rm),
+                                (op, index as u8, 32, q == 1, false, rd as u8, rn as u8, rm as u8),
+                                "{raw:#010x}"
+                            ),
+                            other => panic!("{raw:#010x} decoded as {other:?}"),
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 144);
+    }
 }
