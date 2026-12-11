@@ -410,6 +410,25 @@ fn run_elf_diverge_and_trace_diff_print_usage_on_help() {
 }
 
 #[test]
+fn census_prints_usage_on_help_and_rejects_unknown_options() {
+    const USAGE: &str = "usage: census [--min-count N] [--json] [--top N] [--mask HEX] <file-or-dir>...";
+
+    for flag in ["--help", "-h"] {
+        let output = run_cli(&["census", flag]);
+        assert!(output.status.success(), "{flag}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), USAGE);
+    }
+
+    let output = run_cli(&["census", "--no-such-flag", "some.elf"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("census: unknown option '--no-such-flag'") && stderr.contains(USAGE),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn help_after_the_guest_separator_reaches_the_program() {
     let missing = std::env::temp_dir().join(format!("ounce_help_{}_not_created.elf", std::process::id()));
     let missing = missing.to_str().unwrap();
