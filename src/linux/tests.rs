@@ -5213,6 +5213,23 @@ fn symlinkat_creates_reads_follows_and_detects_loops_in_scratch() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `flock_kat.expected` is what this same ELF printed on real Linux 7.0 on arm64: conflicts between open file
+/// descriptions, `dup`, refused upgrades, bad arguments, and a second thread that waits for the lock.
+#[test]
+fn flock_matches_linux_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/flock_kat.elf");
+    let expected = include_str!("../../tests/linux-elf/flock_kat.expected");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["flock_kat"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(
+            normalize_newlines(&out),
+            normalize_newlines(expected),
+            "{tier:?} results differ from real Linux"
+        );
+    }
+}
+
 #[test]
 fn fcntl_getlk_reports_f_unlck_and_validates_flock() {
     use super::syscalls::{EFAULT, EINVAL, Outcome, Process};

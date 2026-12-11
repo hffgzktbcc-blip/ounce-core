@@ -50,6 +50,9 @@ pub const EOPNOTSUPP: i64 = 95;
 pub const SYS_DUP: u64 = 23;
 pub const SYS_DUP3: u64 = 24;
 pub const SYS_FCNTL: u64 = 25;
+pub const SYS_FLOCK: u64 = 32;
+/// `flock`'s do-not-wait bit
+pub const LOCK_NB: u32 = 4;
 pub const SYS_IOCTL: u64 = 29;
 pub const SYS_MKDIRAT: u64 = 34;
 pub const SYS_UNLINKAT: u64 = 35;
@@ -599,6 +602,8 @@ pub struct Process {
     pub stdin_data: Vec<u8>,
     files: BTreeMap<u32, Fd>,
     descs: BTreeMap<u64, OpenFile>,
+    /// `flock` locks by open file description: `true` is exclusive
+    flocks: BTreeMap<u64, bool>,
     next_desc: u64,
     timerfds: BTreeMap<u64, TimerFdState>,
     /// Set by a `pselect6` that found nothing ready and asks to wait: whether the wait can time out.
@@ -766,6 +771,7 @@ impl Process {
                 })
                 .collect(),
             descs: std_files,
+            flocks: BTreeMap::new(),
             next_desc: 3,
             timerfds: BTreeMap::new(),
             wait_timed: false,
@@ -1000,6 +1006,7 @@ impl Process {
         if self.files.values().any(|f| f.desc == slot.desc) {
             return 0;
         }
+        self.flocks.remove(&slot.desc);
         if let Some(file) = self.descs.remove(&slot.desc) {
             match file.kind {
                 FileKind::Inode(ino) => self.cleanup_inode(ino),
@@ -1777,6 +1784,7 @@ impl Process {
             132 => self.sys_sigaltstack(a, mmu),
             SYS_CLOSE => self.close_fd(a[0] as u32),
             SYS_FCNTL => self.sys_fcntl(a[0], a[1], a[2], mmu),
+            SYS_FLOCK => self.sys_flock(a[0], a[1]),
             SYS_DUP => match u32::try_from(a[0]).ok().and_then(|fd| self.files.get(&fd)).copied() {
                 Some(slot) => self.install_fd(slot.desc, false, 0).map_or_else(|e| e, i64::from),
                 None => -EBADF,
@@ -4032,6 +4040,55 @@ impl Process {
             }
             _ => 0,
         }
+    }
+
+    /// `flock`: shared and exclusive locks held by open file descriptions, so `dup` shares one and two `open`s of
+    /// one file conflict. A conflict answers `EAGAIN`; without `LOCK_NB` the runner parks the thread and retries.
+    fn sys_flock(&mut self, fd: u64, op: u64) -> i64 {
+        const LOCK_SH: u32 = 1;
+        const LOCK_EX: u32 = 2;
+        const LOCK_UN: u32 = 8;
+        const LOCK_MAND: u32 = 32;
+        const O_PATH: u32 = 0o10_000_000;
+        let op = op as u32;
+        // the kernel's order: `LOCK_MAND` is ignored before anything else, a bad operation before a bad `fd`
+        if op & LOCK_MAND != 0 {
+            return 0;
+        }
+        let want = match op & !LOCK_NB {
+            LOCK_SH => Some(false),
+            LOCK_EX => Some(true),
+            LOCK_UN => None,
+            _ => return -EINVAL,
+        };
+        let Some(slot) = u32::try_from(fd).ok().and_then(|fd| self.files.get(&fd)).copied() else {
+            return -EBADF;
+        };
+        let Some(file) = self.descs.get(&slot.desc) else {
+            return -EBADF;
+        };
+        if file.flags & O_PATH != 0 {
+            return -EBADF;
+        }
+        let kind = file.kind;
+        let Some(exclusive) = want else {
+            self.flocks.remove(&slot.desc);
+            return 0;
+        };
+        if self.flocks.get(&slot.desc) == Some(&exclusive) {
+            return 0;
+        }
+        // as on Linux, converting drops the old lock first, so a refused conversion leaves none
+        self.flocks.remove(&slot.desc);
+        let conflict = self
+            .flocks
+            .iter()
+            .any(|(d, &ex)| (ex || exclusive) && self.descs.get(d).is_some_and(|f| f.kind == kind));
+        if conflict {
+            return -EAGAIN;
+        }
+        self.flocks.insert(slot.desc, exclusive);
+        0
     }
 
     /// Deterministic `getrandom`: a fixed-seed xorshift stream, never host entropy, so runs replay

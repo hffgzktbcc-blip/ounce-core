@@ -570,6 +570,25 @@ pub enum SveOp {
         signed: bool,
         top: bool,
     },
+    /// SVE2 shift right and accumulate (`SSRA`, `USRA`, `SRSRA`, `URSRA`): each lane of `Zn` is shifted right by
+    /// `shift` (1 to the lane width), optionally rounded, and added to `Zda`, wrapping.
+    ShiftRightAccum {
+        zda: u8,
+        zn: u8,
+        esize: u8,
+        shift: u8,
+        signed: bool,
+        round: bool,
+    },
+    /// SVE2 shift and insert (`SRI`, `SLI`): each lane of `Zn` is shifted (right 1 to the lane width, or left 0 to
+    /// the width - 1) and written into `Zd`, which keeps the bits the shifted lane does not reach.
+    ShiftInsert {
+        zd: u8,
+        zn: u8,
+        esize: u8,
+        shift: u8,
+        left: bool,
+    },
     PredShiftImm {
         zdn: u8,
         pg: u8,
@@ -1264,6 +1283,38 @@ pub fn decode(raw: u32) -> Option<SveOp> {
                 shift: (tsz_imm - (8u32 << log)) as u8,
                 signed: (raw >> 11) & 1 == 0,
                 top: (raw >> 10) & 1 != 0,
+            });
+        }
+    }
+    // SVE2 shift right and accumulate: 0x45 | tszh[23:22] | 0 | tszl[20:19] | imm3[18:16] | 1110 | R[11] | U[10] |
+    // Zn | Zda. Shift and insert: the same with bits [15:11] = 11110 and bit 10 = SLI. tsz = tszh:tszl names the lane
+    // size by its top set bit (0 is not one); a right shift is 2 * bits - tsz:imm3, a left shift tsz:imm3 - bits.
+    if (raw & 0xFF20_E000) == 0x4500_E000 && (raw & 0x1800) != 0x1800 {
+        let tsz = (((raw >> 22) & 3) << 2) | ((raw >> 19) & 3);
+        if tsz != 0 {
+            let log = tsz.ilog2();
+            let bits = 8u32 << log;
+            let tsz_imm = (tsz << 3) | ((raw >> 16) & 7);
+            let (zd, zn, esize) = ((raw & 31) as u8, ((raw >> 5) & 31) as u8, log as u8);
+            return Some(if (raw >> 12) & 1 == 0 {
+                SveOp::ShiftRightAccum {
+                    zda: zd,
+                    zn,
+                    esize,
+                    shift: (2 * bits - tsz_imm) as u8,
+                    signed: (raw >> 10) & 1 == 0,
+                    round: (raw >> 11) & 1 != 0,
+                }
+            } else {
+                let left = (raw >> 10) & 1 != 0;
+                let shift = if left { tsz_imm - bits } else { 2 * bits - tsz_imm };
+                SveOp::ShiftInsert {
+                    zd,
+                    zn,
+                    esize,
+                    shift: shift as u8,
+                    left,
+                }
             });
         }
     }
@@ -2624,6 +2675,58 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                     raw
                 };
                 out |= u128::from((value << shift) & lane_mask(wide)) << (i * wide);
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::ShiftRightAccum {
+            zda,
+            zn,
+            esize,
+            shift,
+            signed,
+            round,
+        } => {
+            let bits = 8u32 << esize;
+            let (n, d) = (cpu.regs.read_q(zn), cpu.regs.read_q(zda));
+            let mut out = 0u128;
+            for i in 0..(128 / bits) {
+                let raw = ((n >> (i * bits)) as u64) & lane_mask(bits);
+                // i128 holds any lane plus the rounding bit, and a shift by the whole width of a 64-bit lane.
+                let mut value = if signed {
+                    i128::from(sign_extend_u64(raw, bits))
+                } else {
+                    i128::from(raw)
+                };
+                if round {
+                    value += 1i128 << (shift - 1);
+                }
+                let old = (d >> (i * bits)) as u64;
+                let sum = old.wrapping_add((value >> shift) as u64) & lane_mask(bits);
+                out |= u128::from(sum) << (i * bits);
+            }
+            cpu.regs.write_q(zda, out);
+        }
+        SveOp::ShiftInsert {
+            zd,
+            zn,
+            esize,
+            shift,
+            left,
+        } => {
+            let bits = 8u32 << esize;
+            let (n, d) = (cpu.regs.read_q(zn), cpu.regs.read_q(zd));
+            let ones = u128::from(lane_mask(bits));
+            let mut out = 0u128;
+            for i in 0..(128 / bits) {
+                let a = (n >> (i * bits)) & ones;
+                let old = (d >> (i * bits)) & ones;
+                // A right shift by the whole lane width reaches no bit, so `Zd` stays.
+                let (moved, reached) = if left {
+                    ((a << shift) & ones, (ones << shift) & ones)
+                } else {
+                    (a >> shift, ones >> shift)
+                };
+                out |= ((old & !reached) | moved) << (i * bits);
             }
             cpu.regs.write_q(zd, out);
         }

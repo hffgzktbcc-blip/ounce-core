@@ -38,7 +38,8 @@ DEFAULT_SECONDS = 600
 # Harnesses whose guest legitimately runs more than the fast budget, with the lowest budget each may be given.
 # sve-kat gains cases with every SVE2 piece: it ran 534.6M instructions at -O1 on 10 Dec 2026, over the 500M default,
 # so main's Differential verification reported execution-failed on both engines until this floor was added.
-BUDGET_FLOORS = {'sve-kat': 1_000_000_000}
+# With the shift accumulate and insert cases it ran 1,000.2M (interpreter, -O1), so the floor went to 1,500M.
+BUDGET_FLOORS = {'sve-kat': 1_500_000_000}
 
 
 def is_linux_elf_harness(harness):
