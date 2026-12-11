@@ -74,6 +74,10 @@ inputs:
     description: 'Directory the paths in `programs`, `extra-args` and `report-dir` are relative to.'
     required: false
     default: '.'
+  insn-budgets-file:
+    description: 'Path to a JSON file with instruction budgets per program (schema: ounce.insn-budgets.v1). When set, each program run is checked against its budget; a count over budget fails the check. The file uses the same schema as tests/insn-budgets.json but maps by program path instead of workload name.'
+    required: false
+    default: ''
 
 outputs:
   result:
@@ -271,6 +275,7 @@ runs:
         IN_DETERMINISTIC: ${{ inputs.deterministic }}
         IN_REPORT_DIR: ${{ inputs.report-dir }}
         IN_WORKDIR: ${{ inputs.working-directory }}
+        IN_INSN_BUDGETS_FILE: ${{ inputs.insn-budgets-file }}
       run: |
         set -euo pipefail
         if command -v python3 >/dev/null 2>&1; then py=python3
@@ -353,6 +358,18 @@ runs:
         if not programs:
             fail_early('programs lists no files.')
 
+        # Load instruction budgets file if provided (insn.budgets)
+        budgets_file = env['IN_INSN_BUDGETS_FILE'].strip()
+        budgets = {}
+        if budgets_file:
+            budgets_path = (workdir / budgets_file).resolve()
+            if not budgets_path.is_file():
+                fail_early(f'insn-budgets-file {budgets_file!r} not found under {workdir}.')
+            budgets_data = json.loads(budgets_path.read_text())
+            if budgets_data.get('schema') != 'ounce.insn-budgets.v1':
+                fail_early(f'insn-budgets-file {budgets_file!r} has invalid schema (expected ounce.insn-budgets.v1).')
+            budgets = budgets_data.get('budgets', {})
+
         binary = env['OUNCE_BIN']
         rows, failures, errors, checked = [], 0, 0, 0
 
@@ -373,6 +390,26 @@ runs:
                 return json.loads(Path(path).read_text())
             except (OSError, ValueError):
                 return None
+
+        def check_budget(program_path, engine, insns, stop_kind):
+            if not budgets:
+                return None
+            prog_budgets = budgets.get(program_path)
+            if not prog_budgets:
+                return None
+            engine_budget = prog_budgets.get(engine)
+            if not engine_budget:
+                return None
+            baseline = engine_budget.get('baseline')
+            budget = engine_budget.get('budget')
+            expected_stop = engine_budget.get('stop_kind')
+            if baseline is None or budget is None:
+                return None
+            if stop_kind != expected_stop:
+                return f'stopped with {stop_kind}, recorded {expected_stop}: instruction count not comparable'
+            if insns > budget:
+                return f'{insns:,} guest instructions is over its budget of {budget:,} (vs baseline of {baseline:,})'
+            return None
 
 
         for program in programs:
@@ -423,6 +460,16 @@ runs:
                         status = 'fail'
                         notes.append(f'exit status {reference.get("exit_code")}, expected {expected_exit}')
                         print(f'::error title=Wrong exit status for {program}::got {reference.get("exit_code")}, expected {expected_exit}.')
+                    # insn.budgets: check instruction count against budget
+                    ref_engine = reference.get('engine', '').lower()
+                    ref_insns = reference.get('insns_executed')
+                    ref_stop = reference.get('stop')
+                    if ref_insns is not None and ref_stop:
+                        budget_fail = check_budget(program, ref_engine, ref_insns, ref_stop)
+                        if budget_fail:
+                            status = 'fail'
+                            notes.append(budget_fail)
+                            print(f'::error title=Instruction budget exceeded for {program}::{budget_fail}')
                 compared = ', '.join(e.get('engine', '?') for e in (data or {}).get('engines', []))
                 rows.append((program, status, compared or '-', '; '.join(notes) or 'engines agree', report.name))
                 failures += status != 'pass'
@@ -469,6 +516,15 @@ runs:
                         print(f'::error title=Wrong exit status for {label}::got {data.get("guest_exit_status")}, expected {expected_exit}.')
                     if status == 'pass':
                         notes.append(f'{data.get("tier")}, {data.get("insns_executed")} instructions, exit {data.get("guest_exit_status")}')
+                        # insn.budgets: check instruction count against budget
+                        insns = data.get('insns_executed')
+                        stop_kind = data.get('stop_kind')
+                        if insns is not None and stop_kind:
+                            budget_fail = check_budget(program, engine, insns, stop_kind)
+                            if budget_fail:
+                                status = 'fail'
+                                notes.append(budget_fail)
+                                print(f'::error title=Instruction budget exceeded for {program} on {engine}::{budget_fail}')
                     rows.append((program, status, engine, '; '.join(notes), report.name))
                     failures += status != 'pass'
 
