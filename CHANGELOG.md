@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: the Linux calls `times`, `getpriority`, `setpriority`, `sched_getscheduler`, `sched_getparam`, `sched_get_priority_max`, `sched_get_priority_min`, `getsid`, `getresuid` and `getresgid`. They were `ENOSYS` before. A probe program prints the same on all three engines as on Linux 7.0 on arm64 run as uid 1000.
 - Added: the SVE2 shift right and accumulate instructions `SSRA`, `USRA`, `SRSRA`, `URSRA` and shift and insert `SRI`, `SLI` (all four element sizes, 128-bit vector length) run on the interpreter, Tier-3 and Tier-4 (via Tier-3). They stopped the run as `unimplemented_insn` before. The rest of SVE2 is still not built.
 - Added: `alarm`, `setitimer` and `getitimer` for `ITIMER_REAL`, with `SIGALRM` cutting `nanosleep` and `pause` short. `setitimer` and `getitimer` were `ENOSYS` before. The output of a test program matched real Linux on arm64 (Docker on an Apple M3) on all three engines.
 - Added: the Linux call `flock` (shared and exclusive file locks, `LOCK_NB`, shared by `dup`, released on close; a second thread waits for a held lock). It was `ENOSYS` before. A test program printed the same 48 lines on Linux 7.0 on arm64 (Docker on an Apple M3) and on the interpreter, Tier-3 and Tier-4 (`flock_matches_linux_on_every_tier`).

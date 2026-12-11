@@ -8515,3 +8515,20 @@ fn pselect6_matches_linux_on_every_tier() {
         );
     }
 }
+
+/// `procinfo_kat.expected` is what this same ELF printed on real Linux 7.0 on arm64 as uid 1000: `times`, nice
+/// values, the scheduler policy and priority ranges, `getsid` and `getresuid`/`getresgid`, with bad arguments.
+#[test]
+fn process_and_scheduler_queries_match_linux_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/procinfo_kat.elf");
+    let expected = include_str!("../../tests/linux-elf/procinfo_kat.expected");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["procinfo_kat"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(
+            normalize_newlines(&out),
+            normalize_newlines(expected),
+            "{tier:?} results differ from real Linux"
+        );
+    }
+}

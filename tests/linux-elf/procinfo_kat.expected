@@ -1,0 +1,60 @@
+getpriority process 0: 20
+getpriority process self: 20
+getpriority group 0: 20
+getpriority user 0: 20
+getpriority which 3: -22
+getpriority which -1: -22
+getpriority no such pid: -3
+getpriority pid -1: -3
+setpriority 0 (unchanged): 0
+setpriority 5: 0
+ now: 15
+setpriority 3 (raising priority): -13
+setpriority 100 (clamped): 0
+ now: 1
+ group: 1
+ user: 1
+setpriority -100: -13
+setpriority which 3: -22
+setpriority no such pid: -3
+getscheduler 0: 0
+getscheduler self: 0
+getscheduler -1: -22
+getscheduler no such pid: -3
+getparam 0: 0
+ priority: 0
+getparam null: -22
+getparam bad address: -14
+getparam -1: -22
+getparam no such pid: -3
+policy -1 max -22 min -22
+policy 0 max 0 min 0
+policy 1 max 99 min 1
+policy 2 max 99 min 1
+policy 3 max 0 min 0
+policy 4 max -22 min -22
+policy 5 max 0 min 0
+policy 6 max 0 min 0
+policy 7 max 0 min 0
+policy 8 max -22 min -22
+getsid 0 is own pid: 1
+getsid self is own pid: 1
+getsid no such pid: -3
+getsid -1: -3
+getresuid: 0
+ real: 1000
+ effective: 1000
+ saved: 1000
+getresgid: 0
+ real: 1000
+ effective: 1000
+ saved: 1000
+getresuid bad address: -14
+getresgid bad address: -14
+times succeeds: 1
+times user and system time are small: 1
+times has no children: 1
+times clock moves forward: 1
+times cpu time grows: 1
+times null buffer: 1
+times bad address: -14
