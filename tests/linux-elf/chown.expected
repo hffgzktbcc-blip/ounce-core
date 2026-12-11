@@ -1,0 +1,40 @@
+chown own ids = 0 0
+chown -1 -1 = 0 0
+chown uid only = 0 0
+chown to root = -1 1
+chown to other group = -1 1
+chown to other user = -1 1
+after: uid 1000 gid 1000 mode 644
+fchown own ids = 0 0
+fchown to root = -1 1
+fchown bad fd = -1 9
+lchown the link = 0 0
+lchown the link to root = -1 1
+chown through the link = 0 0
+chown missing = -1 2
+chown missing to root = -1 2
+chown empty path = -1 2
+chown file as dir = -1 20
+chown null path = -1 14
+fchownat relative = 0 0
+fchownat bad dirfd = -1 9
+fchownat empty path on fd = 0 0
+fchownat empty path to root = -1 1
+fchownat empty path no flag = -1 2
+fchownat bad flag = -1 22
+chown on 4755: uid 1000 gid 1000 mode 755
+fchown on 4755: uid 1000 gid 1000 mode 755
+chown on 2755: uid 1000 gid 1000 mode 755
+fchown on 2755: uid 1000 gid 1000 mode 755
+chown on 6755: uid 1000 gid 1000 mode 755
+fchown on 6755: uid 1000 gid 1000 mode 755
+chown on 2644: uid 1000 gid 1000 mode 2644
+fchown on 2644: uid 1000 gid 1000 mode 2644
+chown on 1755: uid 1000 gid 1000 mode 1755
+fchown on 1755: uid 1000 gid 1000 mode 1755
+refused chown on 6755: uid 1000 gid 1000 mode 6755
+chown a directory = 0 0
+directory: uid 1000 gid 1000 mode 6755
+link: uid 1000 gid 1000 mode 777
+fchown pipe = 0 0
+fchown pipe to root = -1 1
