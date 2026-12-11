@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Docs: the paper-receipt format now makes the emulator run optional. The Machine Check compares the program against a real chip or a recorded hash; an ounce-core engine run, when present, is regression evidence only (the engines share one decoder), and a receipt without an emulator run is still a receipt. Regression test: `scripts/test_paper_check_reporting.py`.
 - Docs: renamed the 108 `paper-checks` programs as published known-answer checks, not 108 paper reproductions. The documentation now separates specification/reference vectors from paper-result evidence and corrects the old arithmetic-only 79/29 split: 79 integer-only programs are not 79 RFC checks, and the other 29 are not 29 paper reproductions. CI display names use the honest umbrella label; paths, job ids and artifact names are unchanged.
 - Fixed: the shared paper-check runner now says `PASS` and counts checks as passed, not as `REPRODUCED`. A pass means the recorded expected output matched, including any declared differences; Muller's recurrence no longer gets a blanket reproduction label despite its one differing `gamma_n` row. Regression test: `scripts/test_paper_check_reporting.py`.
 - Added: the SVE2 polynomial multiply long instructions `PMULLB` and `PMULLT` (the H-from-B and D-from-S sizes that exist, 128-bit vector length) run on the interpreter, Tier-3 and Tier-4 (via Tier-3). They stopped the run as `unimplemented_insn` before. The rest of SVE2 is still not built.
