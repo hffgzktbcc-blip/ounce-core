@@ -6122,24 +6122,58 @@ fn run_elf_cli_inherit_env_and_host_cwd() {
     }
 }
 
-/// `epoll_create1` is `ENOSYS`, so CPython's `selectors` falls back to `poll`; one note says so on stderr.
+/// Edge-triggered and nested watching are refused, with one note: level-triggered reports in their place
+/// would change what an event loop does.
 #[test]
-fn epoll_create1_is_enosys_with_one_note() {
-    use super::syscalls::{ENOSYS, Outcome, Process};
-    use crate::mmu::Memory;
+fn epoll_refuses_edge_triggered_and_nested_watches_with_one_note() {
+    use super::syscalls::{EINVAL, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    const AT: u64 = 0x2000;
     let mut mem = Memory::new();
+    mem.map_range(AT, 0x1000, Permission::READ_WRITE);
     let mut out = Capture::default();
     let mut proc = Process::new(0x1000);
-    for _ in 0..2 {
-        assert_eq!(
-            proc.dispatch(20, [0x80000, 0, 0, 0, 0, 0], &mut mem, &mut out),
-            Outcome::Return(-ENOSYS)
-        );
-    }
+    let mut call = |nr, a| proc.dispatch(nr, a, &mut mem, &mut out);
+    assert_eq!(call(20, [0; 6]), Outcome::Return(3)); // epoll_create1
+    assert_eq!(call(20, [0; 6]), Outcome::Return(4));
+    assert_eq!(call(19, [0; 6]), Outcome::Return(5)); // eventfd2
+    mem.write_u64(AT, 0x8000_0001).unwrap(); // EPOLLIN | EPOLLET
+    let mut call = |nr, a| proc.dispatch(nr, a, &mut mem, &mut out);
+    assert_eq!(call(21, [3, 1, 5, AT, 0, 0]), Outcome::Return(-EINVAL));
+    mem.write_u64(AT, 1).unwrap();
+    let mut call = |nr, a| proc.dispatch(nr, a, &mut mem, &mut out);
+    assert_eq!(call(21, [3, 1, 4, AT, 0, 0]), Outcome::Return(-EINVAL));
+    assert_eq!(call(21, [3, 1, 5, AT, 0, 0]), Outcome::Return(0));
     assert_eq!(
         String::from_utf8_lossy(&out.err),
-        "[run-elf] guest asked for epoll; it is not supported, epoll_create1 returned ENOSYS\n"
+        "[run-elf] guest asked epoll for edge-triggered or nested watching; neither is supported, epoll_ctl returned EINVAL\n"
     );
+}
+
+/// `epoll` as a program sees it, on every engine: each line is what real arm64 Linux printed
+/// (`tests/linux-elf/libc/epoll.c`).
+#[test]
+fn epoll_answers_like_linux() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/epoll.elf");
+    let expected = include_str!("../../tests/linux-elf/epoll.expected");
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let opts = Options {
+                tier,
+                deterministic,
+                strict_syscalls: true,
+                ..Options::default()
+            };
+            let mut cap = Capture::default();
+            let r = run(elf, &["epoll".into()], &opts, &mut cap, &mut |_| {});
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} {deterministic}: {r:?}");
+            assert_eq!(
+                normalize_newlines(&String::from_utf8_lossy(&cap.out)),
+                normalize_newlines(expected),
+                "{tier:?} deterministic={deterministic}"
+            );
+        }
+    }
 }
 
 /// `membarrier(2)`: guest threads run one at a time on one host thread, so a supported barrier has nothing to do.

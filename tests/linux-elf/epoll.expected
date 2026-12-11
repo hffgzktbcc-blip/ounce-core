@@ -1,0 +1,63 @@
+create with unknown flag: errno 22
+create: 0
+close-on-exec flag: 1
+read the epoll fd: errno 22
+write the epoll fd: errno 22
+seek the epoll fd: 0
+read at an offset: errno 29
+write at an offset: errno 29
+stat: 0
+stat mode: 600
+pipe: 0
+ctl on a closed epoll fd: errno 9
+ctl adding a closed fd: errno 9
+ctl on a pipe as epoll fd: errno 22
+ctl adding itself: errno 22
+ctl adding a regular file: errno 1
+ctl modify before add: errno 2
+ctl delete before add: errno 2
+ctl unknown operation: errno 22
+ctl add with no event: errno 14
+add pipe read end: 0
+add it again: errno 17
+wait for zero events: errno 22
+wait on a closed fd: errno 9
+wait on a pipe: errno 22
+empty pipe: 0
+empty pipe, 10 ms wait: 0
+write: 2
+wait into a bad address: errno 14
+pipe with data: 1 [data=1 events=0x1]
+still there next time: 1 [data=1 events=0x1]
+poll on the epoll fd: 1
+modify the data word: 0
+new data word: 1 [data=1234605616436508552 events=0x1]
+drain: 2
+drained: 0
+poll on the quiet epoll fd: 0
+delete with no event: 0
+add write end: 0
+write end has room: 1 [data=2 events=0x4]
+write end, reader gone: 1 [data=2 events=0xc]
+both ends closed: 0
+second pipe: 0
+writer gone, data left: 1 [data=3 events=0x11]
+writer gone, drained: 1 [data=3 events=0x10]
+asked for nothing, hang-up still told: 1 [data=3 events=0x10]
+closed fd drops out: 0
+new eventfd: 1 [data=4 events=0x4]
+eventfd after write: 1 [data=4 events=0x5]
+one-shot first wait: 1 [data=5 events=0x1]
+one-shot second wait: 0
+one-shot re-armed: 1 [data=6 events=0x1]
+fd closed but a dup is open: 1 [data=7 events=0x1]
+last dup closed: 0
+socketpair: 0
+fresh socket: 1 [data=8 events=0x4]
+socket with data: 1 [data=8 events=0x5]
+socket peer closed: 1 [data=8 events=0x2015]
+timer not due: 0
+wait for the timer: 1 [data=9 events=0x1]
+two ready, one at a time, both seen: 3
+wait woken by another thread: 1 [data=10 events=0x1]
+done
