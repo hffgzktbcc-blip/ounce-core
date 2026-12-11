@@ -1,11 +1,13 @@
-# Paper checks
+# Published known-answer checks
 
-A paper check takes a published result, rebuilds it as a small ARM64 program, runs it on ounce-core and compares the output
-with the numbers the paper or its published test data give. It shows that a paper's numbers come out of its method, to the precision each check states: exactly for known-answer vectors,
-within a declared tolerance for a results table, and the same on every run.
-It does **not** show that the paper's wider claims are right: a wrong method reproduces wrong numbers just as exactly.
+These 108 programs are **not 108 paper reproductions**. They share a runner and a folder name, but provide two different kinds of evidence:
 
-**What the 108 checks are, counted from the folders (6 Dec 2026).** 79 are integer-only known-answer tests (ciphers, hashes, random number generators, encodings, number theory); 29 have sources that use the `double` or `float` types (that is the test used for this count; `kahan-division-series` and `machin-pi` concern floating-point or numeric results but compute with integers): `accurate-sum`, `alphadev-2023`, `alphago-mcts-2016`, `alphatensor-2022`, `bbp-pi-hex`, `brent-rho-multiplications`, `cbor`, `cuckoo-thresholds`, `dsfmt`, `fast-invsqrt`, `goldberg-1991`, `graphcast-2023`, `jump-hash`, `kabsch-1976`, `kahan-java-hurts`, `kahan-marketing-math`, `kahan-needle-triangle`, `kahan-quadratic`, `kahan-sin-monotone`, `lucas-lehmer`, `mrg32k3a`, `muller-recurrence`, `muzero-2020`, `nist-lls-longley-wampler`, `philox`, `ryu`, `salsa20`, `tinymt` and `xor-filter`. Many take their expected values from a specification (RFC, FIPS, NIST) rather than a paper; nine take them from OEIS (`bbp-pi-hex`, `psw-pseudoprimes`, `lucas-lehmer`, `atkin-bernstein-sieve`, `jaeschke-miller-rabin`, `rabinowitz-wagon-spigot`, `machin-pi`, `sale-e-spigot`, `collatz-records`) and seven from Crypto++ test data (`simon`, `simeck`, `skipjack`, `cham`, `lea`, `speck`, `hight`). Every check is built once at `clang -O1` (flags in [`common/lib.sh`](common/lib.sh)), runs on **Tier-3 only**, and is compared with a native build of the same source (x86-64 locally, or `aarch64` in weekly CI). They do not run on pull requests; the weekly `ci.yml` schedule (Monday 03:00 UTC) and manual `workflow_dispatch` runs execute `run_all.sh` on `ubuntu-24.04-arm`, write pass/fail counts to the job summary, and upload 30-day `paper-checks-logs` artifacts. The physics and quantum programs quoted in the README (Kepler, tunnelling, Ising, Grover, QFT) are not among these folders: they are classical C simulations, with no quantum hardware involved, and their sources are not in this repository.
+- **Specification/reference checks** compare ciphers, hashes, encodings, random number generators and other small programs with published vectors from RFCs, FIPS/NIST standards, format specifications, OEIS, Crypto++ or reference implementations. They check those vectors, not a paper's scientific result.
+- **Paper-result checks** compare numeric bounds, tables or other printed results with a paper, exactly or within a declared tolerance. The three own-C AI entries are machine checks only, not paper reproductions.
+
+Each folder's `paper.json` says which kind of published evidence it uses through `claims_checked` and `expected_values_source`; the table below names the source. A pass does **not** show that a paper's wider claims are right: a wrong method can reproduce wrong numbers just as exactly.
+
+**The old 79/29 split is about arithmetic, not about RFCs or papers.** Counted from the folders on 6 Dec 2026, 79 are integer-only known-answer tests (ciphers, hashes, random number generators, encodings, number theory); **79 is not a count of RFC checks, and 29 is not a count of paper reproductions.** The other 29 have sources that use the `double` or `float` types (that is the test used for this count; `kahan-division-series` and `machin-pi` concern floating-point or numeric results but compute with integers): `accurate-sum`, `alphadev-2023`, `alphago-mcts-2016`, `alphatensor-2022`, `bbp-pi-hex`, `brent-rho-multiplications`, `cbor`, `cuckoo-thresholds`, `dsfmt`, `fast-invsqrt`, `goldberg-1991`, `graphcast-2023`, `jump-hash`, `kabsch-1976`, `kahan-java-hurts`, `kahan-marketing-math`, `kahan-needle-triangle`, `kahan-quadratic`, `kahan-sin-monotone`, `lucas-lehmer`, `mrg32k3a`, `muller-recurrence`, `muzero-2020`, `nist-lls-longley-wampler`, `philox`, `ryu`, `salsa20`, `tinymt` and `xor-filter`. Many take their expected values from a specification (RFC, FIPS, NIST) rather than a paper; nine take them from OEIS (`bbp-pi-hex`, `psw-pseudoprimes`, `lucas-lehmer`, `atkin-bernstein-sieve`, `jaeschke-miller-rabin`, `rabinowitz-wagon-spigot`, `machin-pi`, `sale-e-spigot`, `collatz-records`) and seven from Crypto++ test data (`simon`, `simeck`, `skipjack`, `cham`, `lea`, `speck`, `hight`). Every check is built once at `clang -O1` (flags in [`common/lib.sh`](common/lib.sh)), runs on **Tier-3 only**, and is compared with a native build of the same source (x86-64 locally, or `aarch64` in weekly CI). They do not run on pull requests; the weekly `ci.yml` schedule (Monday 03:00 UTC) and manual `workflow_dispatch` runs execute `run_all.sh` on `ubuntu-24.04-arm`, write pass/fail counts to the job summary, and upload 30-day `paper-checks-logs` artifacts. The physics and quantum programs quoted in the README (Kepler, tunnelling, Ising, Grover, QFT) are not among these folders: they are classical C simulations, with no quantum hardware involved, and their sources are not in this repository.
 
 This is one way ounce-core is used beyond homebrew. The programs are plain static Linux ARM64 ELF files, run with
 `ounce-core run-elf`. Nothing here needs a console, firmware or keys.
@@ -14,9 +16,9 @@ This is one way ounce-core is used beyond homebrew. The programs are plain stati
 
 ## What is here
 
-108 checks, one folder each (plus the shared `common/` folder). Run them all with `docs/verify/paper-checks/run_all.sh <new out dir> target/release/ounce-core` (it took about 25 minutes on a loaded machine; the slowest single check is about 45 s).
+108 published known-answer checks, one folder each (plus the shared `common/` folder), not 108 paper reproductions. Run them all with `docs/verify/paper-checks/run_all.sh <new out dir> target/release/ounce-core` (it took about 25 minutes on a loaded machine; the slowest single check is about 45 s).
 
-| Check | Paper or specification | Authors | Year |
+| Check | Published source | Authors | Year |
 |---|---|---|---|
 | [`accurate-sum/`](accurate-sum/) | Accurate Sum and Dot Product | Takeshi Ogita et al. | 2005 |
 | [`adler32/`](adler32/) | ZLIB Compressed Data Format Specification version 3.3 (RFC 1950): the Adler-32 checksum | L. Peter Deutsch and Jean-Loup Gailly | 1996 |
@@ -188,5 +190,5 @@ compares with a native build.
 
 ## What a pass means
 
-The program, run on ounce-core, produces the paper's numbers. Evidence for the inputs tested, not proof for every input and
-not an independent reproduction by someone else.
+The program, run on ounce-core, produces the published expected numbers. Evidence for the inputs tested, not proof for every input,
+not necessarily a paper reproduction, and not an independent reproduction by someone else.

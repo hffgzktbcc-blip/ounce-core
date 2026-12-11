@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run every paper check (each folder's check.sh) and print one line per paper plus a total.
+# Run every published known-answer check and print one line per check plus a total.
 # Usage: docs/verify/paper-checks/run_all.sh <new out dir> [ounce-core binary] [name-filter]   (from the repo root)
 # Exit 0 only if every check passed.
 set -uo pipefail
