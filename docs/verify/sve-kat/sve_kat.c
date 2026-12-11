@@ -17,7 +17,8 @@
  * SQRSHRUNT; amount 1, a middle one and the largest), and the SVE2 add/subtract narrow high part instructions
  * (ADDHNB, ADDHNT, RADDHNB, RADDHNT, SUBHNB, SUBHNT, RSUBHNB, RSUBHNT), and the SVE2 shift left long instructions
  * (SSHLLB, SSHLLT, USHLLB, USHLLT; amount 0, a middle one and the largest; sizes named by the wide lane), and the
- * SVE2 shift right and accumulate (SSRA, USRA, SRSRA, URSRA) and shift and insert (SRI, SLI) instructions.
+ * SVE2 shift right and accumulate (SSRA, USRA, SRSRA, URSRA) and shift and insert (SRI, SLI) instructions, and the
+ * SVE2 polynomial multiply long instructions (PMULLB, PMULLT; the H-from-B and D-from-S sizes that exist).
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * It also covers the predicated integer compares (CMPEQ/NE/GE/GT/HS/HI with a vector, those and LT/LE/LO/LS
  * with an immediate) and WHILELT/LE/LO/LS (W and X operands), digesting the result predicate and NZCV.
@@ -360,6 +361,22 @@ WADD_ALL(uabdlb)
 WADD_ALL(uabdlt)
 WADD_ALL(sqdmullb)
 WADD_ALL(sqdmullt)
+
+/* SVE2 polynomial multiply long: Zd (z0) = carryless product of Zn (z1) and Zm (z2), narrow lanes to wide. Only H
+ * from B and D from S exist. */
+#define WPMUL(NAME, MN, T, TN)                                                                         \
+    static void NAME(uint8_t *d, const uint8_t *n, const uint8_t *m, const uint8_t *k) {               \
+        (void)k;                                                                                       \
+        __asm__ volatile(SVE2_DIR "ldr q1, [%1]\n\t"                                                   \
+                                  "ldr q2, [%2]\n\t" MN " z0." T ", z1." TN ", z2." TN "\n\t"          \
+                                  "str q0, [%0]"                                                       \
+                         :                                                                             \
+                         : "r"(d), "r"(n), "r"(m), "r"(k)                                              \
+                         : "v0", "v1", "v2", "memory");                                                \
+    }
+#define WPMUL_ALL(OP) WPMUL(pm_##OP##_h, #OP, "h", "b") WPMUL(pm_##OP##_d, #OP, "d", "s")
+WPMUL_ALL(pmullb)
+WPMUL_ALL(pmullt)
 
 /* SVE2 unpredicated widening absolute difference and accumulate: Zda (z0, from the first input) += |Zn (z1, second input) - Zm (z2, third input)| at wide size T from narrow size TN. */
 #define WABA(NAME, MN, T, TN)                                                                          \
@@ -1732,6 +1749,10 @@ int main(void) {
     run_tern("sqdmullb", "h", wa_sqdmullb_h);
     run_tern("sqdmullb", "s", wa_sqdmullb_s);
     run_tern("sqdmullb", "d", wa_sqdmullb_d);
+    run_tern("pmullb", "h", pm_pmullb_h);
+    run_tern("pmullb", "d", pm_pmullb_d);
+    run_tern("pmullt", "h", pm_pmullt_h);
+    run_tern("pmullt", "d", pm_pmullt_d);
     run_tern("sqdmullt", "h", wa_sqdmullt_h);
     run_tern("sqdmullt", "s", wa_sqdmullt_s);
     run_tern("sqdmullt", "d", wa_sqdmullt_d);

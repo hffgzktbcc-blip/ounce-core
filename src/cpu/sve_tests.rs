@@ -4334,3 +4334,94 @@ fn sve2_shift_accumulate_and_insert_match_expectation_on_all_tiers() {
         }
     }
 }
+
+/// SVE2 polynomial multiply long (`PMULLB`, `PMULLT`) at the two element sizes that exist (H from B, D from S). The
+/// product is carryless (polynomial over GF(2)): each output bit is the parity of the bit pairs whose indices sum to
+/// it. Expectations are computed by that bit-pair convolution, apart from the engine.
+#[test]
+fn sve2_polynomial_multiply_long_matches_expectation_on_all_tiers() {
+    fn clmul(a: u64, b: u64, narrow: u32) -> u128 {
+        let mut r = 0u128;
+        for i in 0..narrow {
+            if (a >> i) & 1 != 0 {
+                for j in 0..narrow {
+                    if (b >> j) & 1 != 0 {
+                        r ^= 1u128 << (i + j);
+                    }
+                }
+            }
+        }
+        r
+    }
+    let vals: [u128; 6] = [
+        0,
+        u128::MAX,
+        0x0000_0000_0000_0001_8000_0000_0000_0001,
+        0xFFFF_0000_0000_FFFF_0123_4567_89AB_CDEF,
+        0x8000_0001_0000_0002_0000_0004_0000_0008,
+        0x5555_5555_AAAA_AAAA_0F0F_F0F0_3333_CCCC,
+    ];
+    for &esize in &[1u8, 3u8] {
+        let wide = 8u32 << esize;
+        let narrow = wide / 2;
+        let mask = (1u64 << narrow) - 1;
+        for &top in &[false, true] {
+            let word = 0x4500_6800 | ((esize as u32) << 22) | (2 << 16) | (u32::from(top) << 10) | (1 << 5);
+            for &n in &vals {
+                for &m in &vals {
+                    let mut expect = 0u128;
+                    for i in 0..(128 / wide) {
+                        let src = (2 * i + u32::from(top)) * narrow;
+                        let a = ((n >> src) as u64) & mask;
+                        let b = ((m >> src) as u64) & mask;
+                        expect |= clmul(a, b, narrow) << (i * wide);
+                    }
+                    for &tier in tiers() {
+                        let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                            cpu.regs.write_q(1, n);
+                            cpu.regs.write_q(2, m);
+                        });
+                        assert_eq!(
+                            cpu.regs.read_q(0),
+                            expect,
+                            "pmull esize {esize} top {top} n {n:#x} m {m:#x} tier {tier}"
+                        );
+                        assert_eq!(cpu.regs.read_q(1), n, "Zn untouched, tier {tier}");
+                        assert_eq!(cpu.regs.read_q(2), m, "Zm untouched, tier {tier}");
+                    }
+                }
+            }
+        }
+    }
+    // The assembler's own words (`clang -march=armv9-a+sve2`), so a wrong field layout above cannot hide.
+    // Each row: word, Zn, Zm, expected Zd, and the nearby reserved size-0/size-2 words must not decode.
+    let n = 0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210u128;
+    let m = 0x1111_2222_3333_4444_5555_6666_7777_8888u128;
+    for (word, esize, top) in [
+        (0x4542_6820u32, 1u8, false), // pmullb z0.h, z1.b, z2.b
+        (0x4542_6C20, 1, true),       // pmullt z0.h, z1.b, z2.b
+        (0x45C2_6820, 3, false),      // pmullb z0.d, z1.s, z2.s
+        (0x45C2_6C20, 3, true),       // pmullt z0.d, z1.s, z2.s
+    ] {
+        let wide = 8u32 << esize;
+        let narrow = wide / 2;
+        let mask = (1u64 << narrow) - 1;
+        let mut want = 0u128;
+        for i in 0..(128 / wide) {
+            let src = (2 * i + u32::from(top)) * narrow;
+            let a = ((n >> src) as u64) & mask;
+            let b = ((m >> src) as u64) & mask;
+            want |= clmul(a, b, narrow) << (i * wide);
+        }
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(1, n);
+                cpu.regs.write_q(2, m);
+            });
+            assert_eq!(cpu.regs.read_q(0), want, "word {word:#x} tier {tier}");
+        }
+    }
+    // Sizes 0 (B from nothing) and 2 (S from H) do not exist.
+    assert!(crate::cpu::sve::decode(0x4502_6820).is_none(), "size 0");
+    assert!(crate::cpu::sve::decode(0x4582_6820).is_none(), "size 2");
+}

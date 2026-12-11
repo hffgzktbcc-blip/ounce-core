@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: the SVE2 polynomial multiply long instructions `PMULLB` and `PMULLT` (the H-from-B and D-from-S sizes that exist, 128-bit vector length) run on the interpreter, Tier-3 and Tier-4 (via Tier-3). They stopped the run as `unimplemented_insn` before. The rest of SVE2 is still not built.
 - Added: `epoll` (`epoll_create1`, `epoll_ctl`, `epoll_pwait`), level-triggered and one-shot. It was `ENOSYS` before. A test program's 63 lines match Linux 7.0.0 on arm64 on all three engines. Edge-triggered and nested watching are refused with `EINVAL`.
 - Added: `fchown` and `fchownat` (so `chown` and `lchown`) work for the guest's own user and group, answer `EPERM` for anyone else's and clear set-user-ID bits as Linux does. Both were `ENOSYS` before. A test program prints the same 40 lines on all three engines as on real arm64 Linux.
 - Added: the Linux calls `times`, `getpriority`, `setpriority`, `sched_getscheduler`, `sched_getparam`, `sched_get_priority_max`, `sched_get_priority_min`, `getsid`, `getresuid` and `getresgid`. They were `ENOSYS` before. A probe program prints the same on all three engines as on Linux 7.0 on arm64 run as uid 1000.
