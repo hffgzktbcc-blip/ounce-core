@@ -273,3 +273,82 @@ fn ror_register_rotates_right() {
         |c| assert_eq!(c.regs.read_x(0), 0xc000_0000_0000_0000),
     );
 }
+// H1: 32-bit EXTR uses `lsb & 15` instead of `lsb & 31` - interpreter.rs:752
+// Mutation: EXTR uses wrong shift mask. With lsb=20: &15=4, &31=20 (different results).
+// EXTR W0, W1, W2, #20: sf=0, 00 100111, N=0, 0, Rm=2, imms=20, Rn=1, Rd=0 -> 0x1382_5020
+// Combined = W1:W2 = 0x89ABCDEF01234567, >> 20 bottom 32 = 0xBCDEF012
+#[test]
+fn extr_register_uses_lsb_mask_31() {
+    let raw = 0x1382_5020u32;
+    check(
+        raw,
+        |c| {
+            c.regs.write_w(1, 0x89ABCDEF);
+            c.regs.write_w(2, 0x01234567);
+        },
+        |c| {
+            assert_eq!(
+                c.regs.read_w(0),
+                0xBCDEF012,
+                "EXTR with lsb=20 should shift by 20 bits, not 4"
+            )
+        },
+    );
+}
+
+// H1: 64-bit CCMN V flag tests bit 62 instead of bit 63 - interpreter.rs:810
+// Mutation: CCMN overflow detection uses wrong bit
+// CCMN X0, X1, #0, cond=AL: sf=1, op=1(CCMN), S=1, 11010010, Rm=1, cond=0b1110(AL), is_imm=0, Rn=0, nzcv=0
+// raw = sf|op|S|11010010|Rm|cond|is_imm|0|Rn|0|nzcv
+// 0xFA41_E000 = cc x0, x1, #0, al (always execute)
+#[test]
+fn ccmn_sets_v_flag_on_overflow() {
+    let raw = 0xFA41_E000u32;
+    check(
+        raw,
+        |c| {
+            c.regs.write_x(0, i64::MIN as u64);
+            c.regs.write_x(1, 1u64);
+        },
+        |c| assert!(c.regs.pstate.v, "V flag must be set on CCMN overflow"),
+    );
+}
+
+// H1: 32-bit RBIT becomes a byte swap - interpreter.rs:2762
+// Mutation: RBIT uses swap_bytes instead of reverse_bits
+// RBIT W0, W1: sf=0, 1, 0, 11010110, 00000, opcode=0b000(Rbit), Rn=1, Rd=0 -> 0x5AC0_0020
+#[test]
+fn rbit_reverses_bits() {
+    let raw = 0x5AC0_0020u32;
+    check(
+        raw,
+        |c| c.regs.write_w(1, 0x80000000),
+        |c| assert_eq!(c.regs.read_w(0), 0x00000001),
+    );
+}
+
+// H1: 64-bit REV16 shifts by 16 instead of 8 - interpreter.rs:2750
+// Mutation: REV16 uses wrong shift amount
+// REV16 X0, X1: sf=1, 1, 0, 11010110, 00000, opcode=0b001(Rev16 at bits 12-10), Rn=1, Rd=0 -> 0xDAC0_0420
+#[test]
+fn rev16_reverses_bytes_in_halfwords() {
+    let raw = 0xDAC0_0420u32;
+    check(
+        raw,
+        |c| c.regs.write_x(1, 0x0001020304050607),
+        |c| assert_eq!(c.regs.read_x(0), 0x0100030205040706),
+    );
+}
+
+// H1: 32-bit CLZ counts trailing zeros - interpreter.rs:2765
+// Mutation: CLZ uses trailing_zeros instead of leading_zeros
+// CLZ W0, W1: sf=0, 1, 0, 11010110, 00000, opcode=0b100(Clz at bits 12-10), Rn=1, Rd=0 -> 0x5AC0_1020
+#[test]
+fn clz_counts_leading_zeros() {
+    let raw = 0x5AC0_1020u32;
+    check(
+        raw,
+        |c| c.regs.write_w(1, 0x80000000),
+        |c| assert_eq!(c.regs.read_w(0), 0),
+    );
+}
