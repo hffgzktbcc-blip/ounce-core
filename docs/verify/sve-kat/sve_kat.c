@@ -362,33 +362,21 @@ WADD_ALL(uabdlt)
 WADD_ALL(sqdmullb)
 WADD_ALL(sqdmullt)
 
-/* SVE2 polynomial multiply long:
- * PMULLB / PMULL2B: Zd.H = carryless product of Zn.B and Zm.B (8x8 -> 16-bit products). PMULL2B uses high 64 bits.
- * PMULLT / PMULL2T: Zd.Q = carryless product of Zn.D and Zm.D (64x64 -> 128-bit product). PMULL2T uses high 64 bits. */
-#define PMULLB_TEST(NAME, MN, Q)                                                                       \
+/* SVE2 polynomial multiply long: Zd (z0) = carryless product of Zn (z1) and Zm (z2), narrow lanes to wide. Only H
+ * from B and D from S exist. */
+#define WPMUL(NAME, MN, T, TN)                                                                         \
     static void NAME(uint8_t *d, const uint8_t *n, const uint8_t *m, const uint8_t *k) {               \
         (void)k;                                                                                       \
         __asm__ volatile(SVE2_DIR "ldr q1, [%1]\n\t"                                                   \
-                                  "ldr q2, [%2]\n\t" MN " z0.h, z1.b, z2.b\n\t"                        \
+                                  "ldr q2, [%2]\n\t" MN " z0." T ", z1." TN ", z2." TN "\n\t"          \
                                   "str q0, [%0]"                                                       \
                          :                                                                             \
                          : "r"(d), "r"(n), "r"(m), "r"(k)                                              \
                          : "v0", "v1", "v2", "memory");                                                \
     }
-#define PMULLT_TEST(NAME, MN)                                                                          \
-    static void NAME(uint8_t *d, const uint8_t *n, const uint8_t *m, const uint8_t *k) {               \
-        (void)k;                                                                                       \
-        __asm__ volatile(SVE2_DIR "ldr q1, [%1]\n\t"                                                   \
-                                  "ldr q2, [%2]\n\t" MN " z0.q, z1.d, z2.d\n\t"                        \
-                                  "str q0, [%0]"                                                       \
-                         :                                                                             \
-                         : "r"(d), "r"(n), "r"(m), "r"(k)                                              \
-                         : "v0", "v1", "v2", "memory");                                                \
-    }
-PMULLB_TEST(pm_pmullb_h, "pmull", 0)
-PMULLB_TEST(pm_pmull2b_h, "pmull2", 1)
-PMULLT_TEST(pm_pmullt_q, "pmull")
-PMULLT_TEST(pm_pmull2t_q, "pmull2")
+#define WPMUL_ALL(OP) WPMUL(pm_##OP##_h, #OP, "h", "b") WPMUL(pm_##OP##_d, #OP, "d", "s")
+WPMUL_ALL(pmullb)
+WPMUL_ALL(pmullt)
 
 /* SVE2 unpredicated widening absolute difference and accumulate: Zda (z0, from the first input) += |Zn (z1, second input) - Zm (z2, third input)| at wide size T from narrow size TN. */
 #define WABA(NAME, MN, T, TN)                                                                          \
@@ -1762,9 +1750,9 @@ int main(void) {
     run_tern("sqdmullb", "s", wa_sqdmullb_s);
     run_tern("sqdmullb", "d", wa_sqdmullb_d);
     run_tern("pmullb", "h", pm_pmullb_h);
-    run_tern("pmull2b", "h", pm_pmull2b_h);
-    run_tern("pmullt", "q", pm_pmullt_q);
-    run_tern("pmull2t", "q", pm_pmull2t_q);
+    run_tern("pmullb", "d", pm_pmullb_d);
+    run_tern("pmullt", "h", pm_pmullt_h);
+    run_tern("pmullt", "d", pm_pmullt_d);
     run_tern("sqdmullt", "h", wa_sqdmullt_h);
     run_tern("sqdmullt", "s", wa_sqdmullt_s);
     run_tern("sqdmullt", "d", wa_sqdmullt_d);
