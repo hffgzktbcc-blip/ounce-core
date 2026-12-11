@@ -345,8 +345,8 @@ the host fails the run.
 
 `fuzz-replay --engine interp|tier3|tier4` runs each word through the chosen engine and compares it with the host trace.
 `fuzz-replay --engine-vs-engine --seed N --count M` needs no host: it compares Tier-3 and Tier-4 with the interpreter on random
-words, so it runs on any OS. `run_tiers.sh [words]` does both (host replay only on Apple Silicon macOS) and exits non-zero on
-any difference.
+words, so it runs on any OS. `run_tiers.sh [words] [seed]` does both (host replay only on Apple Silicon macOS) and exits non-zero on
+any difference. The seed defaults to `$FUZZ_SEED`, else today's UTC date × 1000, and the script prints the three seeds it used.
 
 Results (release build):
 - Engine vs interpreter: 2M words (8 seeds x 250k) and 3 x 200k in the script run, 0 mismatches for Tier-3 and Tier-4.
@@ -359,10 +359,14 @@ Same limits as above: only the instruction classes the interpreter implements, F
 ## CI qualification
 
 `.github/workflows/differential.yml` runs `run_tiers.sh 20000` in an independent
-Apple Silicon job on runtime/verification changes and the weekly schedule. Seeds
-1–3 compare Tier-3/Tier-4 with the interpreter; seed 1 also compares Tier-3/Tier-4
-with the hardware trace. The job requires arm64, preserves pipeline failures,
-and uploads the run log and per-engine replay summaries even on failure.
+Apple Silicon job on runtime/verification changes and the weekly schedule. The
+seeds are derived from the run's UTC date (date × 1000, plus 0–2), not a
+constant, so the scheduled run does not replay the same 20,000 words every time;
+the script prints the seeds and `FUZZ_SEED=<seed>` reproduces a run. The first
+seed compares Tier-3/Tier-4 with both the interpreter and the hardware trace; the
+other two compare with the interpreter. The job requires arm64, preserves
+pipeline failures, and uploads the run log and per-engine replay summaries even
+on failure.
 
 The first [hosted job](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/42521905867/job/128857024677) passed on 2026-11-08; the [execution excerpt](ci-2026-11-08.log) retains the seed counts and zero-mismatch summaries.
 It covers single instructions with the exclusions above, not generated sequences
