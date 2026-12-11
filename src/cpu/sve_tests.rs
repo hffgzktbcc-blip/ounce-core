@@ -4221,3 +4221,116 @@ fn sve2_shift_left_long_matches_expectation_on_all_tiers() {
         }
     }
 }
+
+/// SVE2 shift right and accumulate (`SSRA`, `USRA`, `SRSRA`, `URSRA`) and shift and insert (`SRI`, `SLI`). The
+/// accumulate forms add the shifted (optionally rounded) `Zn` lane to `Zda`, wrapping. The insert forms keep the
+/// `Zda` bits the shifted `Zn` lane does not cover. Expectations are computed in `i128`, apart from the engine.
+#[test]
+fn sve2_shift_accumulate_and_insert_match_expectation_on_all_tiers() {
+    let vals: [u128; 5] = [
+        0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80,
+        0x0000_007F_0000_0080_FFFF_FF80_FFFF_FF7F,
+        0x8000_0000_7FFF_FFFF_FFFF_FFFF_8000_0000,
+        u128::MAX,
+        0,
+    ];
+    let acc = 0x1122_3344_5566_7788_99AA_BBCC_DDEE_F00Du128;
+    // (bits 15:10, name)
+    let kinds = [
+        (0b11_1000u32, "ssra"),
+        (0b11_1001, "usra"),
+        (0b11_1010, "srsra"),
+        (0b11_1011, "ursra"),
+        (0b11_1100, "sri"),
+        (0b11_1101, "sli"),
+    ];
+    for (op, name) in kinds {
+        for log in 0u32..=3 {
+            let bits = 8u32 << log;
+            let shifts = if name == "sli" { 0..bits } else { 1..bits + 1 };
+            for shift in shifts {
+                let tsz_imm = if name == "sli" { bits + shift } else { 2 * bits - shift };
+                let word = 0x4500_0000
+                    | ((tsz_imm >> 5) << 22)
+                    | (((tsz_imm >> 3) & 3) << 19)
+                    | ((tsz_imm & 7) << 16)
+                    | (op << 10)
+                    | (7 << 5)
+                    | 3;
+                let mask = (1u128 << bits) - 1;
+                for &n in &vals {
+                    for d in [acc, u128::MAX] {
+                        let mut expect = 0u128;
+                        for lane in 0..(128 / bits) {
+                            let a = (n >> (lane * bits)) & mask;
+                            let old = (d >> (lane * bits)) & mask;
+                            let r = match name {
+                                "sri" => {
+                                    let covered = mask >> shift;
+                                    (old & !covered) | (a >> shift)
+                                }
+                                "sli" => {
+                                    let covered = (mask << shift) & mask;
+                                    (old & !covered) | ((a << shift) & mask)
+                                }
+                                _ => {
+                                    let signed = name == "ssra" || name == "srsra";
+                                    let mut v = a as i128;
+                                    if signed && a >> (bits - 1) != 0 {
+                                        v -= 1i128 << bits;
+                                    }
+                                    if name == "srsra" || name == "ursra" {
+                                        v += 1i128 << (shift - 1);
+                                    }
+                                    (old as i128 + (v >> shift)).rem_euclid(1i128 << bits) as u128
+                                }
+                            };
+                            expect |= r << (lane * bits);
+                        }
+                        for &tier in tiers() {
+                            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                                cpu.regs.write_q(3, d);
+                                cpu.regs.write_q(7, n);
+                            });
+                            assert_eq!(
+                                cpu.regs.read_q(3),
+                                expect,
+                                "{name} width {bits} shift {shift} n {n:#x} d {d:#x} tier {tier}"
+                            );
+                            assert_eq!(cpu.regs.read_q(7), n, "Zn untouched, tier {tier}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // tsz 0 names no size.
+    assert!(crate::cpu::sve::decode(0x4500_E020).is_none(), "accumulate tsz 0");
+    assert!(crate::cpu::sve::decode(0x4500_F020).is_none(), "insert tsz 0");
+    // The assembler's own words (`clang -march=armv9-a+sve2`), so a wrong field layout above cannot hide.
+    // Each row: word, Zn, starting Zda, expected Zda.
+    for (word, n, d, want) in [
+        (0x450F_E020u32, 0x80u128, 0x05u128, 0xC5u128), // ssra z0.b, z1.b, #1
+        (0x4510_E420, 0xFFFF, 0x0001, 0x0001),          // usra z0.h, z1.h, #16
+        (0x455D_E820, 0x0000_0014, 0x0000_0001, 0x0000_0004), // srsra z0.s, z1.s, #3 (20/8 rounds to 3)
+        (0x4580_EC20, 0x8000_0000_0000_0000, 0, 1),     // ursra z0.d, z1.d, #64
+        (0x4508_F020, 0xFF, 0x5A, 0x5A),                // sri z0.b, z1.b, #8
+        (
+            0x45DF_F020,
+            0x0000_0000_0000_0003,
+            u128::MAX >> 64,
+            0x8000_0000_0000_0001,
+        ), // sri z0.d, z1.d, #1
+        (0x4508_F420, 0xA5, 0xFF, 0xA5),                // sli z0.b, z1.b, #0
+        (0x451F_F420, 0x0003, 0x1234, 0x9234),          // sli z0.h, z1.h, #15
+        (0x45DF_F420, 0x0000_0001, 0x0000_0007, 0x8000_0000_0000_0007), // sli z0.d, z1.d, #63
+    ] {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, 0xD400_0001], |cpu, _| {
+                cpu.regs.write_q(0, d);
+                cpu.regs.write_q(1, n);
+            });
+            assert_eq!(cpu.regs.read_q(0), want, "word {word:#x} tier {tier}");
+        }
+    }
+}
