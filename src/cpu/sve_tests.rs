@@ -949,6 +949,7 @@ fn sve_pr5_fp_reduce_cntp_compact_and_brk_all_tiers() {
         0x6586_2025, // fmaxv s5, p0, z1.s
         0x6587_2026, // fminv s6, p0, z1.s
         0x25A0_8020, // cntp x0, p0, p1.s (p0=0x1111, p1=0x1010 -> 2 lanes)
+        0x25A0_8433, // cntp x19, p1, p1.s (p1=0x1010 -> 2 lanes)
         0x05A1_8427, // compact z7.s, p1, z1.s (packs lanes 1 and 3 to lanes 0 and 1, zeroes upper)
         0x2510_4043, // brka p3.b, p0/z, p2.b (p0=0xffff, p2=0x0008 -> 0x000f)
         0x2590_4044, // brkb p4.b, p0/z, p2.b (p0=0xffff, p2=0x0008 -> 0x0007)
@@ -979,7 +980,8 @@ fn sve_pr5_fp_reduce_cntp_compact_and_brk_all_tiers() {
         assert_eq!(f32::from_bits(cpu.regs.v[4] as u32), -2.0, "fminnmv tier {tier}");
         assert_eq!(f32::from_bits(cpu.regs.v[5] as u32), 10.0, "fmaxv tier {tier}");
         assert_eq!(f32::from_bits(cpu.regs.v[6] as u32), -2.0, "fminv tier {tier}");
-        assert_eq!(cpu.regs.x[0], 2, "cntp tier {tier}");
+        assert_eq!(cpu.regs.x[0], 2, "cntp x0 tier {tier}");
+        assert_eq!(cpu.regs.x[19], 2, "cntp x19 tier {tier}");
         let z7 = cpu.regs.read_q(7);
         assert_eq!(f32::from_bits(z7 as u32), -2.0, "compact lane 0 tier {tier}");
         assert_eq!(f32::from_bits((z7 >> 32) as u32), 4.5, "compact lane 1 tier {tier}");

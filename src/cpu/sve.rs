@@ -1515,7 +1515,7 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             set_flags: ((raw >> 22) & 1) != 0,
         });
     }
-    if (raw & 0xFF3F_C210) == 0x2520_8000 {
+    if (raw & 0xFF3F_C200) == 0x2520_8000 {
         return Some(SveOp::Cntp {
             rd: (raw & 31) as u8,
             pg: ((raw >> 10) & 15) as u8,
