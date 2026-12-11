@@ -20,7 +20,7 @@ The headline table with outcomes is in the [README](../README.md#science-you-can
 
 ## Paper receipts: three full write-ups
 
-[`docs/paper-receipts/`](../docs/paper-receipts/) holds the newer, more careful format: a `RECEIPT.md` that separates the **Machine Check** (does the program give the same numbers on every engine and a real chip) from the **Science Check** (do the paper's numbers come out), including what could not be checked.
+[`docs/paper-receipts/`](../docs/paper-receipts/) holds the newer, more careful format: a `RECEIPT.md` that separates the **Machine Check** (does the program give the same numbers on a real chip, or against a recorded hash) from the **Science Check** (do the paper's numbers come out), including what could not be checked. Running the program under ounce-core's engines is optional in a receipt: when it is done, engine agreement is regression evidence only (the engines share one decoder), and a receipt without an emulator run is still a receipt, as in [s42496](../docs/paper-receipts/s42496/RECEIPT.md).
 
 - [RECOVERY dexamethasone trial](../docs/paper-receipts/32678530/RECEIPT.md)
 - [Exoplanet transit ephemerides](../docs/paper-receipts/2202.03401/RECEIPT.md)

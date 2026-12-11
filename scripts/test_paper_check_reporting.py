@@ -120,5 +120,13 @@ class KnownAnswerNamingTests(unittest.TestCase):
         self.assertIn("29 is not a count of paper reproductions", text)
 
 
+class ReceiptFormatTests(unittest.TestCase):
+    def test_receipt_format_makes_the_emulator_run_optional(self):
+        text = (ROOT / "science" / "README.md").read_text(encoding="utf-8")
+        self.assertIn("Running the program under ounce-core's engines is optional in a receipt", text)
+        self.assertIn("regression evidence only", text)
+        self.assertNotIn("on every engine and a real chip", text)
+
+
 if __name__ == "__main__":
     unittest.main()
