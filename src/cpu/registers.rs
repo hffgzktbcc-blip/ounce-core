@@ -210,3 +210,131 @@ impl CpuRegisters {
         self.pc = self.pc.wrapping_add(4);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn register_31_is_the_zero_register() {
+        let mut regs = CpuRegisters::new();
+        regs.write_x(5, 0xABCD);
+        regs.write_x(31, 5);
+        assert_eq!(regs.read_x(31), 0);
+        assert_eq!(regs.read_x(5), 0xABCD);
+        assert_eq!(regs.x.len(), 31);
+    }
+
+    #[test]
+    fn register_31_is_the_stack_pointer_when_sp_is_allowed() {
+        let mut regs = CpuRegisters::new();
+        regs.sp = 0x7FFF_0000;
+        regs.write_x_or_sp(31, 0x7FFF_1000);
+        assert_eq!(regs.sp, 0x7FFF_1000);
+        assert_eq!(regs.read_x_or_sp(31), 0x7FFF_1000);
+        regs.write_x_or_sp(0, 0x1234);
+        assert_eq!(regs.read_x_or_sp(0), 0x1234);
+        assert_eq!(regs.sp, 0x7FFF_1000);
+    }
+
+    #[test]
+    fn write_w_zero_extends_into_the_x_view() {
+        let mut regs = CpuRegisters::new();
+        regs.write_x(4, u64::MAX);
+        regs.write_w(4, 0xFFFF_FFFF);
+        assert_eq!(regs.read_x(4), 0x0000_0000_FFFF_FFFF);
+        assert_eq!(regs.read_w(4), 0xFFFF_FFFF);
+        regs.write_x(6, 0xFFFF_FFFF_0000_0001);
+        assert_eq!(regs.read_w(6), 1);
+        assert_eq!(regs.read_w(31), 0);
+    }
+
+    #[test]
+    fn pstate_set_bits_sets_nzcv_and_leaves_btype_alone() {
+        let mut pstate = Pstate {
+            btype: 3,
+            ..Pstate::new()
+        };
+        pstate.set_bits(0xF000_0000);
+        assert!(pstate.n && pstate.z && pstate.c && pstate.v);
+        assert_eq!(pstate.btype, 3);
+        assert_eq!(pstate.to_bits(), 0xF000_0000);
+    }
+
+    #[test]
+    fn pstate_round_trips_every_flag_combination() {
+        for n in [false, true] {
+            for z in [false, true] {
+                for c in [false, true] {
+                    for v in [false, true] {
+                        let pstate = Pstate { n, z, c, v, btype: 0 };
+                        let bits = pstate.to_bits();
+                        let mut restored = Pstate::new();
+                        restored.set_bits(bits);
+                        assert_eq!((restored.n, restored.z, restored.c, restored.v), (n, z, c, v));
+                        assert_eq!(restored.to_bits(), bits);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pstate_to_bits_ignores_btype() {
+        let pstate = Pstate {
+            n: true,
+            z: false,
+            c: true,
+            v: false,
+            btype: 0xFF,
+        };
+        assert_eq!(pstate.to_bits(), 0xA000_0000);
+    }
+
+    #[test]
+    fn write_s_and_write_d_clear_the_rest_of_the_v_register() {
+        let mut regs = CpuRegisters::new();
+        regs.write_q(2, u128::MAX);
+        regs.write_s(2, 1.0);
+        assert_eq!(regs.v[2], 0x0000_0000_3F80_0000);
+        assert_eq!(regs.read_s(2), 1.0);
+
+        regs.write_q(3, u128::MAX);
+        regs.write_d(3, 1.0);
+        assert_eq!(regs.v[3], 0x0000_0000_0000_0000_3FF0_0000_0000_0000);
+        assert_eq!(regs.read_d(3), 1.0);
+    }
+
+    #[test]
+    fn write_v4s_and_read_v4s_round_trip_four_lanes() {
+        let mut regs = CpuRegisters::new();
+        let lanes = [f32::from_bits(0x7FC0_0001), -1.5, 0.0, f32::from_bits(0x7FC0_0002)];
+        regs.write_v4s(7, lanes);
+        let got = regs.read_v4s(7);
+        for (want, have) in lanes.iter().zip(got.iter()) {
+            assert_eq!(have.to_bits(), want.to_bits());
+        }
+    }
+
+    #[test]
+    fn advance_pc_adds_four_and_wraps_at_the_top() {
+        let mut regs = CpuRegisters::new();
+        regs.pc = 0x8000_0000;
+        regs.advance_pc();
+        assert_eq!(regs.pc, 0x8000_0004);
+        regs.pc = u64::MAX;
+        regs.advance_pc();
+        assert_eq!(regs.pc, 3);
+    }
+
+    #[test]
+    fn fpsr_constants_cover_the_documented_bits() {
+        assert_eq!(FPSR_QC, 1 << 27);
+        for bit in [0u32, 1, 2, 3, 4, 7, 27] {
+            assert_eq!(FPSR_MASK & (1 << bit), 1 << bit, "bit {bit} missing");
+        }
+        for bit in [5u32, 6, 8, 26, 28, 31] {
+            assert_eq!(FPSR_MASK & (1 << bit), 0, "bit {bit} should not be in FPSR_MASK");
+        }
+    }
+}
