@@ -228,3 +228,48 @@ fn scalar_negative_multiply_from_ci_binary() {
         |c| assert_eq!(c.regs.read_s(28), -6.0),
     );
 }
+
+#[test]
+fn adds_immediate_sets_v_flag_on_signed_overflow() {
+    // ADDS W0, W0, #1 with W0 = 0x7fff_ffff overflows to 0x8000_0000: V must be set
+    // (the audited mutation tested bit 62 instead of bit 63).
+    check(
+        0x3100_0400,
+        |c| c.regs.write_x(0, 0x0000_0000_7fff_ffff),
+        |c| {
+            assert_eq!(c.regs.read_x(0), 0x0000_0000_8000_0000);
+            assert!(c.regs.pstate.n);
+            assert!(!c.regs.pstate.z);
+            assert!(!c.regs.pstate.c);
+            assert!(c.regs.pstate.v);
+        },
+    );
+}
+
+#[test]
+fn asr_register_is_arithmetic() {
+    // ASRV W0, W1, W2 with W1 = 0x8000_0000 and W2 = 1 must sign-extend:
+    // 0xc000_0000, not the logical 0x4000_0000 (the audited mutation).
+    check(
+        0x1ac2_2820,
+        |c| {
+            c.regs.write_x(1, 0x0000_0000_8000_0000);
+            c.regs.write_x(2, 1);
+        },
+        |c| assert_eq!(c.regs.read_x(0), 0x0000_0000_c000_0000),
+    );
+}
+
+#[test]
+fn ror_register_rotates_right() {
+    // RORV X0, X1, X2 with X1 = 0x8000_0000_0000_0001 and X2 = 1 rotates right:
+    // 0xc000_0000_0000_0000, not the left rotation 0x3 (the audited mutation).
+    check(
+        0x9ac2_2c20,
+        |c| {
+            c.regs.write_x(1, 0x8000_0000_0000_0001);
+            c.regs.write_x(2, 1);
+        },
+        |c| assert_eq!(c.regs.read_x(0), 0xc000_0000_0000_0000),
+    );
+}
