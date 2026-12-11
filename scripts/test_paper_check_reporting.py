@@ -90,5 +90,35 @@ class PaperCheckReportingTests(unittest.TestCase):
             self.assertNotIn("reproduced", result.stdout.lower())
 
 
+class KnownAnswerNamingTests(unittest.TestCase):
+    def test_live_headlines_do_not_turn_108_checks_into_paper_reproductions(self):
+        live_documents = [
+            ROOT / "README.md",
+            ROOT / "science" / "README.md",
+            ROOT / "site" / "results.html",
+            ROOT / "docs" / "DETAILS.md",
+            ROOT / "docs" / "FORK_IT.md",
+            ROOT / "docs" / "LIMITS.md",
+            ROOT / "docs" / "verify" / "README.md",
+            ROOT / "CONTRIBUTING.md",
+        ]
+        for path in live_documents:
+            with self.subTest(path=path.relative_to(ROOT)):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotIn("108 paper checks", text)
+                self.assertNotIn("108 known-answer paper checks", text)
+
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("108 published known-answer checks", readme)
+        self.assertIn("Not 108 paper reproductions", readme)
+
+    def test_suite_explains_evidence_type_and_the_old_79_count(self):
+        text = (PAPER_CHECKS / "README.md").read_text(encoding="utf-8")
+        self.assertIn("Specification/reference checks", text)
+        self.assertIn("Paper-result checks", text)
+        self.assertIn("79 is not a count of RFC checks", text)
+        self.assertIn("29 is not a count of paper reproductions", text)
+
+
 if __name__ == "__main__":
     unittest.main()

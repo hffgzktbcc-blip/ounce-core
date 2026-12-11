@@ -1,14 +1,14 @@
 # Verification evidence
 
-**This directory holds the checks that still run on current `main`:** [paper checks](paper-checks/README.md), [Linux ELF programs](linux-elf/README.md), and [Big Tech library reruns](bigtech-2026-11-23.md). See [STATUS.md](../internal/STATUS.md) for current work; [PLAN.md](../PLAN.md) is a historical Core backlog. [LIMITS.md](../LIMITS.md) explains what a match does not prove.
+**This directory holds the checks that still run on current `main`:** [published known-answer checks](paper-checks/README.md), [Linux ELF programs](linux-elf/README.md), and [Big Tech library reruns](bigtech-2026-11-23.md). See [STATUS.md](../internal/STATUS.md) for current work; [PLAN.md](../PLAN.md) is a historical Core backlog. [LIMITS.md](../LIMITS.md) explains what a match does not prove.
 
 > The Switch corpus toolkit was removed on 29 November 2026 ([#621](https://github.com/hffgzktbcc-blip/ounce-core/pull/621)); its last commit is [`9078525`](https://github.com/hffgzktbcc-blip/ounce-core/tree/9078525/docs/verify). Do not run its old commands on current `main`.
 
 A pixel oracle or first-frame report checks the scenario it was registered for, not every later runtime change. Engine agreement is a regression check, not independent evidence. No outside developer has independently reproduced the project's published results yet.
 
-## Paper checks
+## Published known-answer checks
 
-[`paper-checks/`](paper-checks/README.md) reproduces published results (known-answer vectors, error bounds, a results table) as small ARM64 programs run with `run-elf`, with a manifest of what is and is not checked. 108 are in the repository.
+[`paper-checks/`](paper-checks/README.md) checks specification/reference vectors and paper numeric results with small ARM64 programs run with `run-elf`, with a manifest of what is and is not checked. There are 108 programs, not 108 paper reproductions.
 
 ## Linux ELF programs
 
