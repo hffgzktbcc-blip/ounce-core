@@ -149,6 +149,8 @@ A check compares a program's output with published numbers. How strong that is d
   sieve up to 10^7.
 - **The native comparison depends on the host.** Each check also builds the same source natively and requires identical output (`x86-64` locally, or `aarch64` on the `ubuntu-24.04-arm` weekly CI runner). They still do not run on pull requests or on Tier-4.
 
+A `PASS` line means that the program exited successfully and its output matched `expected.txt` (plus the native output comparison when that ran). It does **not** mean every published value matched: expected output can record a declared difference. For example, `muller-recurrence` passes with 36 of 37 `gamma_n` rows matching exactly and one declared difference; its table and `paper.json` keep that difference visible.
+
 Each folder has a `paper.json` (what is claimed, where the expected numbers come from, what is **not** checked), the program,
 a `check.sh` that builds and runs it, and the expected output. Run one from the repository root:
 

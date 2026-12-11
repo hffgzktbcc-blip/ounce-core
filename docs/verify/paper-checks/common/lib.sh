@@ -2,7 +2,8 @@
 # paper_check <check dir> <out dir> <ounce-core binary> <source.c> [native=yes|no] [extra clang flags...]
 #   Builds <source.c> as a static aarch64 ELF, runs it with `run-elf --cpu=tier3`, requires exit 0 and stdout equal to
 #   expected.txt (byte for byte), then (native=yes, the default) builds it for the host with -DHOST and requires the same bytes.
-# Prints one `REPRODUCED:` line and returns 0, or prints `NOT REPRODUCED:` and returns 1.
+# Prints one `PASS:` line and returns 0, or prints `NOT REPRODUCED:` and returns 1.
+# A pass means the recorded expected output matched; expected output can include documented differences.
 paper_check() {
   local here="$1" out="$2" bin="$3" src="$4" native="${5:-yes}"; shift 5 2>/dev/null || shift $#
   local common; common="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,5 +33,5 @@ paper_check() {
       nat="identical to a native $(uname -m) build"
     fi
   fi
-  echo "REPRODUCED: $(basename "$here"), Tier-3, output $nat (reports in $out)"
+  echo "PASS: $(basename "$here"), expected output matched on Tier-3; native output $nat (reports in $out)"
 }
