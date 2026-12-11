@@ -192,6 +192,8 @@ pub fn render_json(c: &Census, mask: u32, min_count: u64, top: usize, files: usi
     )
 }
 
+const USAGE: &str = "usage: census [--min-count N] [--json] [--top N] [--mask HEX] <file-or-dir>...";
+
 /// CLI entry: `census [--min-count N] [--json] [--top N] [--mask HEX] <file-or-dir>...`
 pub fn run(args: &[String]) -> i32 {
     let (mut min_count, mut json, mut top, mut mask) = (1u64, false, usize::MAX, DEFAULT_MASK);
@@ -199,6 +201,10 @@ pub fn run(args: &[String]) -> i32 {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return 0;
+            }
             "--json" => json = true,
             "--min-count" => min_count = it.next().and_then(|v| v.parse().ok()).unwrap_or(1),
             "--top" => top = it.next().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX),
@@ -206,11 +212,15 @@ pub fn run(args: &[String]) -> i32 {
                 let v = it.next().map(|v| v.trim_start_matches("0x"));
                 mask = v.and_then(|v| u32::from_str_radix(v, 16).ok()).unwrap_or(DEFAULT_MASK);
             }
+            unknown if unknown.starts_with("--") => {
+                eprintln!("census: unknown option '{unknown}'\n{USAGE}");
+                return 2;
+            }
             _ => inputs.push(a.clone()),
         }
     }
     if inputs.is_empty() {
-        eprintln!("usage: census [--min-count N] [--json] [--top N] [--mask HEX] <file-or-dir>...");
+        eprintln!("{USAGE}");
         return 2;
     }
     let files = collect_files(&inputs);
