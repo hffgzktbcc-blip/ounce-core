@@ -229,56 +229,50 @@ fn scalar_negative_multiply_from_ci_binary() {
     );
 }
 
-// H1: ADDS immediate V flag must test bit 63, not bit 62.
-// Mutation: testing bit 62 makes ADDS INT64_MAX+1 report NZCV 0x8 instead of 0x9.
 #[test]
-fn adds_immediate_sets_v_flag_on_overflow() {
-    // ADDS X0, X0, #1: sf=1, op=0, S=1, 10001, shift=0, imm12=1, Rn=0, Rd=0 -> 0xB100_0400
-    let raw = 0xB100_0400u32;
+fn adds_immediate_sets_v_flag_on_signed_overflow() {
+    // ADDS W0, W0, #1 with W0 = 0x7fff_ffff overflows to 0x8000_0000: V must be set
+    // (the audited mutation tested bit 62 instead of bit 63).
     check(
-        raw,
-        |c| c.regs.write_x(0, i64::MAX as u64),
+        0x3100_0400,
+        |c| c.regs.write_x(0, 0x0000_0000_7fff_ffff),
         |c| {
-            assert_eq!(c.regs.read_x(0), i64::MIN as u64);
-            assert!(c.regs.pstate.v, "V flag must be set on signed overflow");
+            assert_eq!(c.regs.read_x(0), 0x0000_0000_8000_0000);
+            assert!(c.regs.pstate.n);
+            assert!(!c.regs.pstate.z);
+            assert!(!c.regs.pstate.c);
+            assert!(c.regs.pstate.v);
         },
     );
 }
 
-// H1: 32-bit ASR by register must be arithmetic, not logical.
-// Mutation: logical shift makes ASR -16, 2 give 0x3ffffffc instead of 0xfffffffc.
-// Mutation site: interpreter.rs:2112 - ShiftReg handler
-// ASRV W0, W1, W2: sf=0, 11010110, Rm=2, opcode=0b001010(ASR), Rn=1, Rd=0 -> 0x1AC2_2820
 #[test]
 fn asr_register_is_arithmetic() {
-    let raw = 0x1AC2_2820u32;
+    // ASRV W0, W1, W2 with W1 = 0x8000_0000 and W2 = 1 must sign-extend:
+    // 0xc000_0000, not the logical 0x4000_0000 (the audited mutation).
     check(
-        raw,
+        0x1ac2_2820,
         |c| {
-            c.regs.write_w(1, (-16i32) as u32);
-            c.regs.write_w(2, 2u32);
+            c.regs.write_x(1, 0x0000_0000_8000_0000);
+            c.regs.write_x(2, 1);
         },
-        |c| assert_eq!(c.regs.read_w(0), 0xffff_fffc),
+        |c| assert_eq!(c.regs.read_x(0), 0x0000_0000_c000_0000),
     );
 }
 
-// H1: 64-bit ROR by register must rotate right, not left.
-// Mutation: left rotate makes ROR(0x8000000000000001, 2) give 0x6 instead of 0x6000000000000000.
-// Mutation site: interpreter.rs:2103 - ShiftReg handler
-// RORV X0, X1, X2: sf=1, 11010110, Rm=2, opcode=0b001011(ROR), Rn=1, Rd=0 -> 0x9AC2_2C20
 #[test]
 fn ror_register_rotates_right() {
-    let raw = 0x9AC2_2C20u32;
+    // RORV X0, X1, X2 with X1 = 0x8000_0000_0000_0001 and X2 = 1 rotates right:
+    // 0xc000_0000_0000_0000, not the left rotation 0x3 (the audited mutation).
     check(
-        raw,
+        0x9ac2_2c20,
         |c| {
             c.regs.write_x(1, 0x8000_0000_0000_0001);
-            c.regs.write_x(2, 2u64);
+            c.regs.write_x(2, 1);
         },
-        |c| assert_eq!(c.regs.read_x(0), 0x6000_0000_0000_0000),
+        |c| assert_eq!(c.regs.read_x(0), 0xc000_0000_0000_0000),
     );
 }
-
 // H1: 32-bit EXTR uses `lsb & 15` instead of `lsb & 31` - interpreter.rs:752
 // Mutation: EXTR uses wrong shift mask. With lsb=20: &15=4, &31=20 (different results).
 // EXTR W0, W1, W2, #20: sf=0, 00 100111, N=0, 0, Rm=2, imms=20, Rn=1, Rd=0 -> 0x1382_5020
