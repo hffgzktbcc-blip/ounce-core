@@ -292,7 +292,13 @@ fn extr_register_uses_lsb_mask_31() {
             c.regs.write_w(1, 0x89ABCDEF);
             c.regs.write_w(2, 0x01234567);
         },
-        |c| assert_eq!(c.regs.read_w(0), 0xBCDEF012, "EXTR with lsb=20 should shift by 20 bits, not 4"),
+        |c| {
+            assert_eq!(
+                c.regs.read_w(0),
+                0xBCDEF012,
+                "EXTR with lsb=20 should shift by 20 bits, not 4"
+            )
+        },
     );
 }
 
