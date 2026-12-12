@@ -158,9 +158,15 @@ cargo run --release -- run-elf tests/linux-elf/bin/hello.elf      # Run a commit
 cargo run --release -- run-elf prog.elf --report-json=run.json    # Same run, plus ounce.run.v1 JSON
 cargo run --release -- run-elf prog.elf --root=alpine-rootfs      # A dynamically linked musl program, libraries from the root
 cargo run --release -- diverge prog.elf                           # Compare engines and report the first disagreement
+cargo run --release -- cargo-test [args]                           # Run `cargo test` for an aarch64 crate under the emulator
+cargo run --release -- census <file>...                            # Rank the instruction words the decoder does not know yet
+cargo run --release -- replay-instruction <bundle>                 # Check retained instruction bytes and re-execute the recorded case
+cargo run --release -- fuzz-replay <trace|->                       # Replay a single-instruction trace
 cargo run --release -- lab                                        # The local workbench page
 cargo run --release --features native-jit -- jit-selftest         # Check whether this host can execute Tier-4 code
 ```
+
+Guides: [cargo-test](QUICKSTART.md#cargo-test-for-aarch64-linux-musl-through-ounce-core), [census](verify/CENSUS_2026-11-08.md), [fuzz-replay](verify/insn-fuzzer/README.md) and [replay-instruction](INSTRUCTION_DIAGNOSIS.md#re-execute-a-dossier).
 
 `--cpu=interpreter|tier3|tier4|native` (or `OUNCE_CPU`) selects the engine. With no flag the default is Tier-3. `--cpu=interpreter` is the one-instruction interpreter. Tier-4 requires `--features native-jit`; without it, Tier-3 runs and the report says so (`silent_fallback` true). `--cpu=native` runs the program on the host CPU instead of emulating it: it needs a build with `--features nce` on an AArch64 Linux or macOS host, never falls back to another engine (anything else exits 72), and its limits are in [LIMITS.md](LIMITS.md#native-execution---cpunative). `--max-insns=N` sets the instruction budget.
 

@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Docs: the full command reference now includes `census`, `cargo-test`, `replay-instruction` and `fuzz-replay`, with links to their guides ([#1111](https://github.com/hffgzktbcc-blip/ounce-core/issues/1111)).
 - CI: the instruction fuzzer's hardware replay now runs the default, `mem`, `int`, `atomic` and `branch` families under mixed FPCR values, not the default family with default FPCR only (`sve` is left out: no Apple Silicon has SVE).
 - Fixed: a system call now clears the local exclusive monitor, so a store-exclusive after a syscall fails and the guest retries instead of storing. Measured on an Apple M3: the same `LDXR`/`STXR` pair succeeded 10,000/10,000 without a syscall and 0/10,000 with `getpid` in between. Regression test: `a_syscall_clears_the_exclusive_monitor`.
 - Fixed: `fcntl` now answers `EINVAL` for a command number Linux does not define (for example `9999`); before, the catch-all reported success. Every command Linux defines that the guest holds no state for (`F_SETLK`, `F_SETLKW`, the owner/signal and lease commands, the pipe-size, seal and read/write-hint commands) still returns 0, and a bad descriptor still returns `EBADF` first. Regression test: `fcntl_undefined_command_returns_einval_and_keeps_defined_ones_zero` ([#1108](https://github.com/hffgzktbcc-blip/ounce-core/issues/1108)).
