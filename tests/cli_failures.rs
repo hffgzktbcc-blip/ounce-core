@@ -429,6 +429,29 @@ fn census_prints_usage_on_help_and_rejects_unknown_options() {
 }
 
 #[test]
+fn census_rejects_bad_and_missing_flag_values() {
+    let elf = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/hello.elf");
+    for (flag, value) in [("--top", "abc"), ("--min-count", "abc"), ("--mask", "zz")] {
+        let output = run_cli(&["census", flag, value, elf]);
+        assert_eq!(output.status.code(), Some(2), "{flag} {value}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("census: bad value '{value}' for {flag}")),
+            "{stderr}"
+        );
+    }
+    let output = run_cli(&["census", "--top"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("census: --top needs a value"), "{stderr}");
+
+    for mask in ["0xFFE0FC00", "FFE0FC00"] {
+        let output = run_cli(&["census", "--top", "3", "--mask", mask, elf]);
+        assert_eq!(output.status.code(), Some(0), "{mask}: {output:?}");
+    }
+}
+
+#[test]
 fn help_after_the_guest_separator_reaches_the_program() {
     let missing = std::env::temp_dir().join(format!("ounce_help_{}_not_created.elf", std::process::id()));
     let missing = missing.to_str().unwrap();
