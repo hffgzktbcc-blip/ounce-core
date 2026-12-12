@@ -1540,6 +1540,9 @@ pub struct Tier4JitEngine {
     hot: PcMap<u32>,
     no_compile: HashSet<u64>,
     threshold: u32,
+    /// Live translations allowed before `flush_translations` frees them all (see
+    /// [`Tier4JitEngine::MAX_TRANSLATIONS`]).
+    max_translations: usize,
     seen_code_gen: u64,
     /// Runs cold and untranslatable code.
     pub tier3: Tier3JitEngine,
@@ -1554,6 +1557,8 @@ pub struct Tier4JitEngine {
     /// Guest instructions covered by all translations made so far.
     pub translated_insns: u64,
     pub blocks_invalidated: u64,
+    /// Times every translation was freed at once (the [`Self::MAX_TRANSLATIONS`] cap or FPSR tracking).
+    pub flushes: u64,
     pub compile_failures: u64,
     /// Why native code is off, if it is (no recompiler for this host).
     pub unavailable: Option<String>,
@@ -1583,6 +1588,13 @@ impl Tier4JitEngine {
     /// Block entries before a block is translated (design section 7).
     pub const HOT_THRESHOLD: u32 = 64;
 
+    /// Live translations (regions) allowed before the engine frees them all. A region holds at most
+    /// `MAX_REGION_INSNS` (256) guest instructions, and the 11 Dec audit measured about 5.8 KB of host
+    /// memory per compiled guest instruction, so this bounds compiled-code memory to roughly 380 MB
+    /// (SECURITY.md lists unbounded host resource use as in scope). Reaching the cap costs hotness and
+    /// recompilation, not correctness.
+    pub const MAX_TRANSLATIONS: usize = 256;
+
     pub fn new() -> Self {
         Self::with_threshold(Self::HOT_THRESHOLD)
     }
@@ -1598,6 +1610,7 @@ impl Tier4JitEngine {
             hot: PcMap::default(),
             no_compile: HashSet::new(),
             threshold: threshold.max(1),
+            max_translations: Self::MAX_TRANSLATIONS,
             seen_code_gen: 0,
             tier3: Tier3JitEngine::new(),
             native_block_runs: 0,
@@ -1608,6 +1621,7 @@ impl Tier4JitEngine {
             regions_compiled: 0,
             translated_insns: 0,
             blocks_invalidated: 0,
+            flushes: 0,
             compile_failures: 0,
             unavailable,
             linking: true,
@@ -1623,12 +1637,19 @@ impl Tier4JitEngine {
     /// exception flags), everything else stays compiled. Translations made before this point contain compiled FP.
     fn enter_exact_fp(&mut self) {
         self.exact_fp = true;
+        self.flush_translations();
+    }
+
+    /// Frees every translation and its executable memory, and restarts the hot counters. Called when
+    /// the live translations reach [`Self::MAX_TRANSLATIONS`] and when FPSR becomes tracked.
+    fn flush_translations(&mut self) {
         for (_, t) in self.blocks.drain() {
             if let Some(rec) = self.rec.as_mut() {
                 rec.remove(t.id);
             }
             self.blocks_invalidated += 1;
         }
+        self.flushes += 1;
         self.hot.clear();
         self.no_compile.clear();
         self.fast_cache.fill((u64::MAX, BlockId::default()));
@@ -1686,7 +1707,6 @@ impl Tier4JitEngine {
     }
 
     fn lookup_or_compile(&mut self, pc: u64, mmu: &mut Memory) -> Option<BlockId> {
-        let rec = self.rec.as_mut()?;
         if let Some(t) = self.blocks.get(&pc) {
             return Some(t.id);
         }
@@ -1698,6 +1718,11 @@ impl Tier4JitEngine {
         if *n < self.threshold {
             return None;
         }
+        // Bound host memory: free every translation before adding another past the cap.
+        if self.blocks.len() >= self.max_translations {
+            self.flush_translations();
+        }
+        let rec = self.rec.as_mut()?;
         let Some(lowered) = lower_block_with(pc, mmu, self.indirect_links, self.exact_fp) else {
             self.no_compile.insert(pc);
             return None;
@@ -2036,6 +2061,39 @@ mod tests {
 
         let (outcome, _) = run_tier4(cpu, mmu, 8);
         assert_eq!(outcome.exit, BlockExit::Svc { svc_id: 0 });
+    }
+
+    /// The translation cap bounds host memory (audit N2): with a cap of one, compiling another region
+    /// frees the previous one, and the program still runs exactly as the interpreter does.
+    #[test]
+    fn translations_are_capped_and_freed() {
+        let mut words = vec![
+            0xD280_0062u32, // mov x2, #3
+            0xD280_0084,    // mov x4, #3
+            0x9100_0400,    // loop1: add x0, x0, #1
+            0xF100_0442,    // subs x2, x2, #1
+            0x54FF_FFC1,    // b.ne loop1
+            0xD61F_0060,    // br x3 (an indirect jump, so the region builder stops)
+        ];
+        while words.len() < 0x100 / 4 {
+            words.push(0xD503_201F); // nop
+        }
+        words.extend([
+            0x9100_0421, // loop2: add x1, x1, #1
+            0xF100_0484, // subs x4, x4, #1
+            0x54FF_FFC1, // b.ne loop2
+            0xD400_0001, // svc #0
+        ]);
+        let (mut cpu, mmu) = setup(&words);
+        cpu.regs.write_x(3, CODE + 0x100);
+        let (c2, m2) = clone(&cpu, &mmu);
+        let want = run_interp(c2, m2, 100);
+        let mut e = Tier4JitEngine::with_threshold(1);
+        e.max_translations = 1;
+        let got = run_engine(|c, m, n| e.run_slice(c, m, n), cpu, mmu, 100);
+        assert_eq!(got, want);
+        assert!(e.flushes >= 1, "compiling a second region must free the first");
+        assert!(e.blocks.len() <= 1, "{} translations are live", e.blocks.len());
     }
 
     fn run_tier3(cpu: Cpu, mmu: Memory, limit: usize) -> Outcome {
