@@ -741,19 +741,21 @@ fn run_traced(
         }
     }
     let execfn = argv.first().map(String::as_str).unwrap_or("a.out");
-    let (sp, auxv_bytes) = match elf::build_stack_with_auxv(&mut mmu, &layout, &image, argv, &opts.envp, execfn) {
-        Ok(res) => res,
-        Err(e) => {
-            return fail(
-                format!("cannot build process stack: {e}"),
-                EXIT_LOAD_ERROR,
-                StopDetail::not_started(),
-                "none",
-                0,
-                0,
-            );
-        }
-    };
+    let at_random = elf::at_random_bytes(opts.deterministic);
+    let (sp, auxv_bytes) =
+        match elf::build_stack_with_auxv(&mut mmu, &layout, &image, argv, &opts.envp, execfn, at_random) {
+            Ok(res) => res,
+            Err(e) => {
+                return fail(
+                    format!("cannot build process stack: {e}"),
+                    EXIT_LOAD_ERROR,
+                    StopDetail::not_started(),
+                    "none",
+                    0,
+                    0,
+                );
+            }
+        };
     if elf::executable_stack(elf_bytes) {
         let stack = layout.stack_size as usize;
         mmu.protect_range(layout.stack_bottom(), stack, crate::mmu::Permission::READ_WRITE_EXECUTE);

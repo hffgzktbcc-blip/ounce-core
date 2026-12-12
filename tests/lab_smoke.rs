@@ -137,12 +137,18 @@ fn uploads_a_program_and_reports_a_verdict() {
         assert!(Instant::now() < deadline, "check did not finish: {body}");
         std::thread::sleep(Duration::from_millis(200));
     };
-    assert_eq!(check["verdict"]["kind"], "agrees", "{check}");
     assert_eq!(check["verdict"]["reference"], false);
-    assert_eq!(check["verdict"]["headline"], "Both engines agreed");
     assert_eq!(check["format"], "elf");
     let engines = check["engines"].as_array().unwrap();
-    assert_eq!(engines.len(), 2);
+    if cfg!(feature = "native-jit") {
+        assert_eq!(check["verdict"]["kind"], "agrees", "{check}");
+        assert_eq!(check["verdict"]["headline"], "Both engines agreed");
+        assert_eq!(engines.len(), 2);
+    } else {
+        // No Tier-4 in this build, so there is no second engine to agree with.
+        assert_eq!(check["verdict"]["kind"], "unchecked", "{check}");
+        assert_eq!(engines.len(), 1);
+    }
     assert!(engines.iter().all(|e| e["stop"]["kind"] == "exited"), "{check}");
     assert!(dir.join(&id).join("result.json").exists(), "the result is saved");
     drop(server);

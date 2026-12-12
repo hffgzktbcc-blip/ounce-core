@@ -2424,8 +2424,12 @@ fn getrandom_is_deterministic_validated_and_capped() {
     let mut mem = Memory::new();
     mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
     let mut out = Capture::default();
-    let mut run = || {
-        let mut p = Process::new(0x10_0000);
+    let mut run = |deterministic: bool| {
+        let mut p = if deterministic {
+            Process::new_deterministic(0x10_0000)
+        } else {
+            Process::new(0x10_0000)
+        };
         assert_eq!(
             p.dispatch(278, [0x1000, 16, 4, 0, 0, 0], &mut mem, &mut out),
             Outcome::Return(16)
@@ -2434,9 +2438,10 @@ fn getrandom_is_deterministic_validated_and_capped() {
         mem.read_bytes(0x1000, &mut b).unwrap();
         b
     };
-    let (a, b) = (run(), run());
-    assert_eq!(a, b, "fixed seed: identical bytes every run");
+    let (a, b) = (run(true), run(true));
+    assert_eq!(a, b, "fixed seed under --deterministic: identical bytes every run");
     assert!(a.iter().any(|&x| x != 0));
+    assert_ne!(run(false), run(false), "without --deterministic the stream varies");
     let mut p = Process::new(0x10_0000);
     for flags in [0, 1, 2, 4, 7] {
         assert_eq!(
@@ -6444,7 +6449,7 @@ fn dev_urandom_reads_deterministic_bytes_and_proc_self_exe_names_the_program() {
 
     const AT_FDCWD: u64 = -100i64 as u64;
     let run = || {
-        let mut proc = Process::new(0x10_0000);
+        let mut proc = Process::new_deterministic(0x10_0000);
         proc.set_exe("dir/./prog");
         let mut mem = Memory::new();
         mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
@@ -8655,4 +8660,11 @@ fn process_and_scheduler_queries_match_linux_on_every_tier() {
             "{tier:?} results differ from real Linux"
         );
     }
+}
+
+/// `AT_RANDOM` is fixed only under `--deterministic` (runs replay); otherwise it varies per run.
+#[test]
+fn at_random_is_fixed_only_under_deterministic() {
+    assert_eq!(super::elf::at_random_bytes(true), [0x5a; 16]);
+    assert_ne!(super::elf::at_random_bytes(false), super::elf::at_random_bytes(false));
 }

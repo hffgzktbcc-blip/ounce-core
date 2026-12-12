@@ -156,9 +156,16 @@ fn run_native_with(
 ) -> Result<NativeRun, NativeError> {
     let mut program = elf::load_native(bytes).map_err(|e| NativeError::Load(e.to_string()))?;
     let execfn = args.first().map_or("a.out", String::as_str);
-    let (sp, auxv) =
-        elf::build_stack_with_auxv(&mut program.memory, &program.layout, &program.image, args, env, execfn)
-            .map_err(|e| NativeError::Setup(format!("cannot build process stack: {e}")))?;
+    let (sp, auxv) = elf::build_stack_with_auxv(
+        &mut program.memory,
+        &program.layout,
+        &program.image,
+        args,
+        env,
+        execfn,
+        elf::at_random_bytes(false),
+    )
+    .map_err(|e| NativeError::Setup(format!("cannot build process stack: {e}")))?;
     let mut engine = NceEngine::new(&mut program.memory, program.ctx_va, vec![]).map_err(NativeError::Setup)?;
     let mut cpu = Cpu::new();
     cpu.set_linux_counter(false);
@@ -690,8 +697,16 @@ mod tests {
         let image = elf::load(hello, &mut mmu, &Layout::emulated()).unwrap();
         let (layout, window) = Layout::native(0x20_0000, 0x21_1000).unwrap();
         let args = ["prog".to_string(), "x".to_string()];
-        let (sp, _) =
-            elf::build_stack_with_auxv(&mut mmu, &layout, &image, &args, &["K=V".to_string()], "prog").unwrap();
+        let (sp, _) = elf::build_stack_with_auxv(
+            &mut mmu,
+            &layout,
+            &image,
+            &args,
+            &["K=V".to_string()],
+            "prog",
+            [0x5a; 16],
+        )
+        .unwrap();
         assert!(sp >= layout.stack_bottom() && sp < layout.stack_top, "{sp:#x}");
         assert!(layout.stack_bottom() >= window.lo && layout.stack_top == window.hi);
         assert_eq!(sp % 16, 0);

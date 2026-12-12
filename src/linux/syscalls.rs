@@ -791,7 +791,7 @@ impl Process {
             host_files_limit: MAX_HOST_FILES_TOTAL,
             dentries,
             next_ino: 10,
-            rng: RNG_SEED,
+            rng: super::host_entropy(),
             warned_clone_thread: false,
             epolls: BTreeMap::new(),
             warned_epoll: false,
@@ -1641,6 +1641,7 @@ impl Process {
     pub fn new_deterministic(brk_start: u64) -> Self {
         Self {
             deterministic_ticks: Some(0),
+            rng: RNG_SEED,
             ..Self::new(brk_start)
         }
     }
@@ -4168,8 +4169,9 @@ impl Process {
         0
     }
 
-    /// Deterministic `getrandom`: a fixed-seed xorshift stream, never host entropy, so runs replay
-    /// byte for byte. Accepts GRND_NONBLOCK|GRND_RANDOM|GRND_INSECURE; other bits are EINVAL.
+    /// `getrandom`: the guest's xorshift stream. It starts from host entropy unless the run is
+    /// `--deterministic`, which uses a fixed seed so runs replay byte for byte. Accepts
+    /// GRND_NONBLOCK|GRND_RANDOM|GRND_INSECURE; other bits are EINVAL.
     fn sys_getrandom(&mut self, buf: u64, len: u64, flags: u64, mmu: &mut Memory) -> i64 {
         if flags & !0x7 != 0 {
             return -EINVAL;
@@ -7053,7 +7055,7 @@ fn remap_path(path: &str, from: &str, to: &str) -> Option<String> {
     }
 }
 
-/// The next `n` bytes of the guest's fixed-seed random stream (whole 8-byte steps, cut to `n`).
+/// The next `n` bytes of the guest's xorshift random stream (whole 8-byte steps, cut to `n`).
 fn random_bytes(rng: &mut u64, n: usize) -> Vec<u8> {
     let mut data = Vec::with_capacity(n + 7);
     while data.len() < n {

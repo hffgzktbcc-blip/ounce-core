@@ -26,7 +26,7 @@ Start with the [contributor landing page](https://hffgzktbcc-blip.github.io/ounc
 3. Submit a focused PR to `main` with the issue number and what you verified; disclose checks you could not run. Sign off commits (`git commit -s`).
 4. A maintainer reviews the change. A merged PR does not automatically establish verified or independently reproduced behaviour.
 
-Start with [Vision](docs/VISION.md), [Limits](docs/LIMITS.md) and [Reproduction guide](docs/REPRODUCE.md). Current work is in [STATUS.md](docs/internal/STATUS.md). The current supported envelope is narrower than arbitrary ARM64/Linux applications. Ask in [Discussions](https://github.com/hffgzktbcc-blip/ounce-core/discussions) if stuck.
+Start with [Vision](docs/VISION.md), [Limits](docs/LIMITS.md) and [Reproduction guide](docs/REPRODUCE.md). Current work is in [STATUS.md](docs/internal/STATUS.md). The current supported envelope is narrower than that of arbitrary ARM64/Linux applications. Ask in [Discussions](https://github.com/hffgzktbcc-blip/ounce-core/discussions) if stuck.
 
 Preserve independent expectations, source provenance and honest failure reports. Do not submit retail firmware, keys or protected assets. When editing documentation, use [the plain-language and freshness checklist](docs/README.md#keep-live-documentation-clear-and-current). See [Code of conduct](CODE_OF_CONDUCT.md) and [Security](SECURITY.md).
 
@@ -169,7 +169,7 @@ permitted open-source workloads, and synthetic focused tests as appropriate. Rec
 source, licence, version/hash and build recipe for new redistributed fixtures.
 
 Do not commit keys, retail software, firmware, dumps, leaked/private material or
-incompatible licensed code. Key handling and encrypted-container decryption are out of scope
+incompatibly licensed code. Key handling and encrypted-container decryption are out of scope
 ([scope](docs/CAPABILITY_SCOPE.md)).
 
 Preserve fixed expectations, input identities and failures when repairing behavior.
@@ -183,7 +183,7 @@ Contributions prepared with AI assistants (LLMs, coding assistants, or agents) a
 - **Disclose AI use**: Note the tool or model used and what it did in your pull request description.
 - **Human responsibility**: The submitter is accountable for the change. You must understand the proposed code, verify that it works, and be able to explain and defend it during review. Do not submit unreviewed machine output.
 - **Test results over claims**: Run focused checks locally and report the exact commands and output. Never fabricate compatibility or performance claims; state untested boundaries and known limits plainly.
-- **Integrity and provenance**: Follow [AGENTS.md](AGENTS.md) and repository safety rules. Do not commit keys, retail content, firmware, dumps, or incompatible licensed code.
+- **Integrity and provenance**: Follow [AGENTS.md](AGENTS.md) and repository safety rules. Do not commit keys, retail content, firmware, dumps, or incompatibly licensed code.
 - **Safe Rust**: Keep `src/` safe Rust; `unsafe` operations remain confined to existing isolated crate boundaries.
 
 ## Community guides

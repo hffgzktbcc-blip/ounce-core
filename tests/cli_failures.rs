@@ -494,6 +494,9 @@ fn unallocated_words_from_mutated_binaries_end_in_sigill_on_every_engine() {
         let path = std::env::temp_dir().join(format!("ounce_sigill_{word:08x}_{}.elf", std::process::id()));
         std::fs::write(&path, &elf).unwrap();
         for engine in ["interpreter", "tier3", "tier4"] {
+            if engine == "tier4" && !cfg!(feature = "native-jit") {
+                continue; // a Tier-4 request is refused without the feature
+            }
             let output = Command::new(env!("CARGO_BIN_EXE_ounce-core"))
                 .args(["run-elf", path.to_str().unwrap(), &format!("--cpu={engine}")])
                 .output()
@@ -503,4 +506,18 @@ fn unallocated_words_from_mutated_binaries_end_in_sigill_on_every_engine() {
         }
         std::fs::remove_file(path).unwrap();
     }
+}
+
+/// A Tier-4 request in a build without native-jit is a usage error, not a quiet Tier-3 run.
+#[cfg(not(feature = "native-jit"))]
+#[test]
+fn tier4_request_without_the_feature_is_refused() {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/args.elf");
+    let output = Command::new(env!("CARGO_BIN_EXE_ounce-core"))
+        .args(["run-elf", fixture, "--cpu=tier4"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("Tier-4 needs a build with --features native-jit"), "{err}");
 }

@@ -21,15 +21,15 @@ clang --target=aarch64-linux-gnu -O1 -ffreestanding -fno-builtin -fno-stack-prot
 
 status=0
 "$bin" run-elf "$out/alphadev.elf" --cpu=tier3 --report-json="$out/report.json" > "$out/stdout.txt" 2> "$out/stderr.txt" || status=$?
-if [ "$status" -ne 0 ]; then echo "NOT REPRODUCED: program exited $status" >&2; cat "$out/stdout.txt" >&2; exit 1; fi
+if [ "$status" -ne 0 ]; then echo "FAIL: program exited $status" >&2; cat "$out/stdout.txt" >&2; exit 1; fi
 if ! diff -u "$here/expected.txt" "$out/stdout.txt" > "$out/diff.txt"; then
-  echo "NOT REPRODUCED: output differs from expected.txt" >&2; cat "$out/diff.txt" >&2; exit 1;
+  echo "FAIL: output differs from expected.txt" >&2; cat "$out/diff.txt" >&2; exit 1;
 fi
 
 native="not compared (no host compiler)"
 if clang -O1 -ffp-contract=off -DHOST "$here/alphadev.c" -o "$out/alphadev_host" 2>/dev/null; then
   "$out/alphadev_host" > "$out/host_stdout.txt"
-  cmp -s "$out/host_stdout.txt" "$out/stdout.txt" || { echo "NOT REPRODUCED: native output differs from ounce-core's" >&2; diff "$out/host_stdout.txt" "$out/stdout.txt" >&2; exit 1; }
+  cmp -s "$out/host_stdout.txt" "$out/stdout.txt" || { echo "FAIL: native output differs from ounce-core's" >&2; diff "$out/host_stdout.txt" "$out/stdout.txt" >&2; exit 1; }
   native="identical to a native $(uname -m) build"
 fi
-echo "REPRODUCED: AlphaDev 2023 branchless sorting networks (N=3,4,5), Tier-3, output $native (report: $out/report.json)"
+echo "PASS: AlphaDev 2023 branchless sorting networks (N=3,4,5), Tier-3, output $native (report: $out/report.json)"

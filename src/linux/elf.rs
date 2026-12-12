@@ -632,6 +632,17 @@ pub fn load_native(bytes: &[u8]) -> Result<NativeProgram, ElfError> {
     })
 }
 
+/// The 16 bytes of `AT_RANDOM`: fixed under `--deterministic` (runs replay), host entropy otherwise.
+pub fn at_random_bytes(deterministic: bool) -> [u8; 16] {
+    if deterministic {
+        return [0x5a; 16];
+    }
+    let mut b = [0u8; 16];
+    b[..8].copy_from_slice(&super::host_entropy().to_le_bytes());
+    b[8..].copy_from_slice(&super::host_entropy().to_le_bytes());
+    b
+}
+
 /// Maps the stack and builds argc/argv/envp/auxv. Returns the initial `sp` (16-byte aligned).
 #[allow(dead_code)]
 pub fn build_stack(
@@ -641,8 +652,9 @@ pub fn build_stack(
     argv: &[String],
     envp: &[String],
     execfn: &str,
+    at_random: [u8; 16],
 ) -> Result<u64, ElfError> {
-    build_stack_with_auxv(mmu, layout, image, argv, envp, execfn).map(|(sp, _)| sp)
+    build_stack_with_auxv(mmu, layout, image, argv, envp, execfn, at_random).map(|(sp, _)| sp)
 }
 
 /// Whether the program asks for an executable stack: a `PT_GNU_STACK` header with `PF_X`.
@@ -665,6 +677,7 @@ pub(super) fn executable_stack(bytes: &[u8]) -> bool {
 }
 
 /// Maps the stack and builds argc/argv/envp/auxv. Returns the initial `sp` and serialized `auxv` bytes.
+/// `at_random` is the 16 bytes of `AT_RANDOM` (the caller decides whether they are fixed or random).
 pub fn build_stack_with_auxv(
     mmu: &mut Memory,
     layout: &Layout,
@@ -672,6 +685,7 @@ pub fn build_stack_with_auxv(
     argv: &[String],
     envp: &[String],
     execfn: &str,
+    at_random: [u8; 16],
 ) -> Result<(u64, Vec<u8>), ElfError> {
     mmu.map_range(
         layout.stack_bottom(),
@@ -691,8 +705,8 @@ pub fn build_stack_with_auxv(
     }
     let execfn_p = push_bytes(mmu, &mut sp, &[execfn.as_bytes(), b"\0"].concat())?;
     let platform_p = push_bytes(mmu, &mut sp, b"aarch64\0")?;
-    // Fixed bytes: runs are deterministic, so AT_RANDOM is not random.
-    let random_p = push_bytes(mmu, &mut sp, &[0x5au8; 16])?;
+    // The caller's AT_RANDOM bytes: fixed under --deterministic, host entropy otherwise.
+    let random_p = push_bytes(mmu, &mut sp, &at_random)?;
     let mut env_ptrs = Vec::new();
     for s in envp.iter().rev() {
         env_ptrs.push(push_bytes(mmu, &mut sp, &[s.as_bytes(), b"\0"].concat())?);

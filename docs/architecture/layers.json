@@ -5,7 +5,7 @@
       "id": "cpu",
       "name": "CPU execution",
       "capability": "AArch64 interpreter, cached/decoded/fused block paths (Tier 1–3) and an optional Tier-4 native JIT",
-      "boundary": "Instruction coverage is partial; Tier-4 is separate from the Interpreter/Tier-3 headline oracle count. The native-execution crate (ounce-nce) runs static Linux ELF as `run-elf --cpu=native` on AArch64 Linux hosts only.",
+      "boundary": "Instruction coverage is partial; Tier-4 is separate from the Interpreter/Tier-3 headline oracle count. The native-execution crate (ounce-nce) runs static Linux ELF as `run-elf --cpu=native` on AArch64 Linux or macOS hosts.",
       "sources": [
         "src/cpu/interpreter.rs",
         "src/cpu/tier3_jit.rs",

@@ -62,6 +62,7 @@ Check an exit status and keep the reports:
 | `args` | empty | Guest program arguments, split like a shell command line. |
 | `extra-args` | empty | Extra options for `diverge` or `run-elf`, split like a shell command line, for example `--root rootfs` with `mode: run`. `--root` works with `run-elf`, so use it with `mode: run`. The default `diverge` mode rejects `--root`. |
 | `max-insns` | empty | Instruction budget per run (`--budget` for `diverge`, `--max-insns` for `run-elf`). Empty uses the Ounce-Core default. |
+| `budgets` | empty | Path to an insn-budgets JSON file (schema `ounce.insn-budgets.v1`, e.g. `tests/insn-budgets.json`). Each program runs with its stored budget, overriding `max-insns`, and a run over budget fails. Empty disables per-program budgets. |
 | `expected-exit` | empty | Exit status the guest must return. Empty means `0` in `run` mode and "not checked" in `diverge` mode, where the engines only have to agree. |
 | `require-clean-exit` | `true` | Fail when a program does not finish by exiting (budget exhausted, fault, unsupported syscall or instruction), even if every engine agrees. |
 | `require-tier4` | `false` | `diverge` mode: fail when Tier-4 could not be checked. |

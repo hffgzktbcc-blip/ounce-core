@@ -1,0 +1,23 @@
+{
+  "backtrace": null,
+  "engine": "ounce-core",
+  "engine_version": "1.0.1",
+  "exit_code": 0,
+  "fault_addr": null,
+  "fault_symbol": null,
+  "guest_exit_status": 0,
+  "insns_counted": true,
+  "insns_executed": 5594439808,
+  "insns_fallback": 574680330,
+  "insns_native": 5019759478,
+  "lr": 70368745812472,
+  "message": null,
+  "opcode": null,
+  "pc": 70368746328992,
+  "schema": "ounce.run.v1",
+  "silent_fallback": false,
+  "sp": 140733193384704,
+  "stop_kind": "clean_exit",
+  "svc_id": null,
+  "tier": "tier4"
+}

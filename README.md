@@ -18,7 +18,7 @@
 Ounce-Core is not a faster QEMU. It is a *correctness* emulator: you run an ARM64 Linux program, and you can check the answer across all emulated engines and real silicon hardware targets.
 
 - **Science you can check.** Published results rebuilt as small ARM64 programs and run under the emulator, with every number tied to pinned real data and a receipt in [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts). Misses are published too. [See the table](#science-you-can-check).
-- **Tested against real ARM chips, in public.** A fuzzer runs the same instruction words on an Apple M3 and a Neoverse-N2 server chip and on the emulator, and reports every difference. It found real bugs, which are fixed and recorded. [Details](docs/verify/insn-fuzzer/README.md).
+- **Tested against real ARM chips, in public.** A fuzzer runs the same instruction words on an Apple M3 and an Arm server chip (Neoverse-N2 or V3) and on the emulator, and reports every difference. It found real bugs, which are fixed and recorded. [Details](docs/verify/insn-fuzzer/README.md).
 - **One download, no Docker or VM.** Release archives for Windows, macOS and Linux. QEMU's user mode runs only on Linux and BSD hosts.
 - **Inspectable.** Deterministic runs, exact instruction counts, a system-call trace, a JSON report and a browser playground.
 
