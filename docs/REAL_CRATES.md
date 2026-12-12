@@ -1,6 +1,6 @@
 # Real crates' test suites under `run-elf`
 
-**Eight popular pure-Rust crates' own unit and integration tests pass under `ounce-core run-elf`, with the same per-test results as a native run: memchr, regex-syntax, bytes, smallvec, miniz_oxide, byteorder, bitflags and cfg-if.** An agent cross-compiled each crate's tests as static AArch64 Linux (musl) executables with `cargo test --no-run`, ran every test binary under `run-elf` on Tier-4, and compared each test's `ok`/`FAILED`/`ignored` line with the same tests built for the x86-64 host and run natively. Run on 29 Nov 2026; nothing was changed in Ounce-Core or in the crates to make them pass.
+**Nine popular pure-Rust crates' own unit and integration tests pass under `ounce-core run-elf`, with the same per-test results as a native run: memchr, regex-syntax, bytes, smallvec, miniz_oxide, byteorder, bitflags, cfg-if and either.** An agent cross-compiled each crate's tests as static AArch64 Linux (musl) executables with `cargo test --no-run`, ran every test binary under `run-elf` on Tier-4, and compared each test's `ok`/`FAILED`/`ignored` line with the same tests built for the x86-64 host and run natively. Run on 29 Nov 2026; nothing was changed in Ounce-Core or in the crates to make them pass.
 
 | Crate | Version | Test binaries | Tests passed under `run-elf` | Native | Differences |
 |---|---|---|---|---|---|
@@ -8,7 +8,7 @@
 | [regex-syntax](https://crates.io/crates/regex-syntax) | 0.8.12 | 1 | 149 / 149 | 149 / 149 | none |
 | [bytes](https://crates.io/crates/bytes) | 1.12.2 | 14 | 1,080 / 1,080 | 1,080 / 1,080 | none |
 
-Two more crates were run the same way and also match: [smallvec](https://crates.io/crates/smallvec) 1.16.6 (63/63) and [miniz_oxide](https://crates.io/crates/miniz_oxide) 0.9.1 (29/29). [byteorder](https://crates.io/crates/byteorder) 1.5.0 was added later on macOS ARM64 via `scripts/verify/crates.sh byteorder` and passed 680/680 tests identically to native (`rc=0`, `differences 0`). [bitflags](https://crates.io/crates/bitflags) 2.9.0 (48/48) and [cfg-if](https://crates.io/crates/cfg-if) 1.0.5 (2/2 lib + 1/1 `xcrate` integration) were added the same way on macOS ARM64 (`differences 0`). No test failed or was ignored on either side, no test was missing except memchr's architecture-specific ones (explained below), and no run hit an unsupported system call or instruction.
+Two more crates were run the same way and also match: [smallvec](https://crates.io/crates/smallvec) 1.16.6 (63/63) and [miniz_oxide](https://crates.io/crates/miniz_oxide) 0.9.1 (29/29). [byteorder](https://crates.io/crates/byteorder) 1.5.0 was added later on macOS ARM64 via `scripts/verify/crates.sh byteorder` and passed 680/680 tests identically to native (`rc=0`, `differences 0`). [bitflags](https://crates.io/crates/bitflags) 2.9.0 (48/48) and [cfg-if](https://crates.io/crates/cfg-if) 1.0.5 (2/2 lib + 1/1 `xcrate` integration) were added the same way on macOS ARM64 (`differences 0`). [either](https://crates.io/crates/either) 1.15.0 (7/7 lib tests) was added the same way on macOS ARM64 on 12 Dec 2026 (`rc=0`, `differences 0`, engine Tier-4). No test failed or was ignored on either side, no test was missing except memchr's architecture-specific ones (explained below), and no run hit an unsupported system call or instruction.
 
 ## Why the original five
 
@@ -47,6 +47,7 @@ Every run printed libtest's `test result: ok` and ended with `run-elf`'s `engine
 | byteorder (lib, macOS ARM64 rerun) | 680 | — | — | — |
 | bitflags (lib, macOS ARM64) | 48 | — | — | — |
 | cfg-if (lib + `xcrate`, macOS ARM64) | 3 | — | — | — |
+| either (lib, macOS ARM64) | 7 | — | 236,162 | 185 |
 
 `test_serde` runs no tests in either build, because its tests need the crate's `serde` feature, which the default build leaves off.
 
@@ -94,6 +95,7 @@ Each crate ships a `Cargo.lock`, so `--locked` builds the same dependency versio
 | byteorder-1.5.0.crate | `1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b` |
 | bitflags-2.9.0.crate | `5c8214115b7bf84099f1309324e63141d4c5d7cc26862f97a0a857dbefe165bd` |
 | cfg-if-1.0.5.crate | `4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600` |
+| either-1.15.0.crate | `48c757948c5ede0e46177b7add2e67155f70e33c07fea8284df6576da70b3719` |
 
 `--max-insns` must be raised: the default budget of 2 billion instructions stops memchr, regex-syntax and `test_bytes` before they finish. `run-elf` reports one CPU, so libtest runs one test at a time.
 
