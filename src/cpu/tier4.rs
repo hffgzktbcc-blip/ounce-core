@@ -1675,10 +1675,10 @@ impl Tier4JitEngine {
             .map(|(&pc, _)| pc)
             .collect();
         for pc in stale {
-            if let Some(t) = self.blocks.remove(&pc) {
-                if let Some(rec) = self.rec.as_mut() {
-                    rec.remove(t.id);
-                }
+            if let Some(t) = self.blocks.remove(&pc)
+                && let Some(rec) = self.rec.as_mut()
+            {
+                rec.remove(t.id);
             }
             self.hot.remove(&pc);
             self.blocks_invalidated += 1;
