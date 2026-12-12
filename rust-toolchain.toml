@@ -3,3 +3,6 @@
 # explicitly, which overrides this file.
 [toolchain]
 channel = "1.99.0"
+# Declared so a fresh install of the pinned toolchain can still run `cargo fmt`
+# and `cargo clippy` (CI installs the pinned toolchain, not "stable").
+components = ["rustfmt", "clippy"]
