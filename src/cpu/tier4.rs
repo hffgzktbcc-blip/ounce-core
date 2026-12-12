@@ -1543,8 +1543,6 @@ pub struct Tier4JitEngine {
     /// Live translations allowed before `flush_translations` frees them all (see
     /// [`Tier4JitEngine::MAX_TRANSLATIONS`]).
     max_translations: usize,
-    /// Translated guest blocks currently live, across all regions.
-    live_blocks: u64,
     seen_code_gen: u64,
     /// Runs cold and untranslatable code.
     pub tier3: Tier3JitEngine,
@@ -1590,16 +1588,12 @@ impl Tier4JitEngine {
     /// Block entries before a block is translated (design section 7).
     pub const HOT_THRESHOLD: u32 = 64;
 
-    /// Live translations (regions) allowed before the engine frees them all. A region holds at most
-    /// `MAX_REGION_INSNS` (256) guest instructions and `MAX_REGION_BLOCKS` (8) blocks. Together with
-    /// [`Self::MAX_LIVE_BLOCKS`] this bounds compiled-code memory: the 11 Dec audit measured about 5.8 KB
-    /// of host memory per compiled block, so 65,536 blocks is roughly 380 MB (SECURITY.md lists unbounded
-    /// host resource use as in scope). Reaching a cap costs hotness and recompilation, not correctness.
-    pub const MAX_TRANSLATIONS: usize = 4096;
-
-    /// Live translated guest blocks across all regions (the host-memory bound; see
-    /// [`Self::MAX_TRANSLATIONS`]).
-    pub const MAX_LIVE_BLOCKS: u64 = 65_536;
+    /// Live translations (regions) allowed before the engine frees them all. This is the host-memory
+    /// bound: the 11 Dec audit measured about 5.8 KB of host memory per compiled block, and that cost is
+    /// per region (one executable mapping and one compiled function), so 131,072 regions is roughly
+    /// 760 MB at worst, in line with the 1 GiB guest mmap cap (SECURITY.md lists unbounded host resource
+    /// use as in scope). Reaching the cap costs hotness and recompilation, not correctness.
+    pub const MAX_TRANSLATIONS: usize = 131_072;
 
     pub fn new() -> Self {
         Self::with_threshold(Self::HOT_THRESHOLD)
@@ -1617,7 +1611,6 @@ impl Tier4JitEngine {
             no_compile: HashSet::new(),
             threshold: threshold.max(1),
             max_translations: Self::MAX_TRANSLATIONS,
-            live_blocks: 0,
             seen_code_gen: 0,
             tier3: Tier3JitEngine::new(),
             native_block_runs: 0,
@@ -1648,7 +1641,7 @@ impl Tier4JitEngine {
     }
 
     /// Frees every translation and its executable memory, and restarts the hot counters. Called when
-    /// a cap ([`Self::MAX_TRANSLATIONS`], [`Self::MAX_LIVE_BLOCKS`]) is reached and when FPSR becomes tracked.
+    /// [`Self::MAX_TRANSLATIONS`] is reached and when FPSR becomes tracked.
     fn flush_translations(&mut self) {
         for (_, t) in self.blocks.drain() {
             if let Some(rec) = self.rec.as_mut() {
@@ -1656,7 +1649,6 @@ impl Tier4JitEngine {
             }
             self.blocks_invalidated += 1;
         }
-        self.live_blocks = 0;
         self.flushes += 1;
         self.hot.clear();
         self.no_compile.clear();
@@ -1684,7 +1676,6 @@ impl Tier4JitEngine {
             .collect();
         for pc in stale {
             if let Some(t) = self.blocks.remove(&pc) {
-                self.live_blocks -= t.ranges.len() as u64;
                 if let Some(rec) = self.rec.as_mut() {
                     rec.remove(t.id);
                 }
@@ -1729,8 +1720,8 @@ impl Tier4JitEngine {
         if *n < self.threshold {
             return None;
         }
-        // Bound host memory: free every translation before adding another past a cap.
-        if self.blocks.len() >= self.max_translations || self.live_blocks >= Self::MAX_LIVE_BLOCKS {
+        // Bound host memory: free every translation before adding another past the cap.
+        if self.blocks.len() >= self.max_translations {
             self.flush_translations();
         }
         let rec = self.rec.as_mut()?;
@@ -1789,7 +1780,6 @@ impl Tier4JitEngine {
                 }
                 self.blocks_compiled += ranges.len() as u64;
                 self.regions_compiled += 1;
-                self.live_blocks += ranges.len() as u64;
                 self.blocks.insert(pc, Translation { id, ranges });
                 self.translated_insns += insns as u64;
                 Some(id)
