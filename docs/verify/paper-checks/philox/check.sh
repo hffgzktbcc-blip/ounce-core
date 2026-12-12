@@ -22,9 +22,9 @@ clang --target=aarch64-linux-gnu -O1 -ffreestanding -fno-builtin -fno-stack-prot
 
 status=0
 "$bin" run-elf "$out/philox.elf" --cpu=tier3 --report-json="$out/report.json" > "$out/stdout.txt" 2> "$out/stderr.txt" || status=$?
-if [ "$status" -ne 0 ]; then echo "NOT REPRODUCED: program exited $status" >&2; cat "$out/stdout.txt" >&2; exit 1; fi
+if [ "$status" -ne 0 ]; then echo "FAIL: program exited $status" >&2; cat "$out/stdout.txt" >&2; exit 1; fi
 if ! diff -u "$here/expected.txt" "$out/stdout.txt" > "$out/diff.txt"; then
-  echo "NOT REPRODUCED: output differs from expected.txt" >&2; cat "$out/diff.txt" >&2; exit 1
+  echo "FAIL: output differs from expected.txt" >&2; cat "$out/diff.txt" >&2; exit 1
 fi
 
 # Statistical smoke tests (smoke.c): about 20 s on Tier-3. A smoke test, not BigCrush.
@@ -33,14 +33,14 @@ clang --target=aarch64-linux-gnu -O1 -ffreestanding -fno-builtin -fno-stack-prot
 "${LD[@]}" -static -nostdlib -e _start "$out/smoke.o" -o "$out/smoke.elf"
 status=0
 "$bin" run-elf "$out/smoke.elf" --cpu=tier3 --report-json="$out/smoke_report.json" > "$out/smoke_stdout.txt" 2> "$out/smoke_stderr.txt" || status=$?
-if [ "$status" -ne 0 ]; then echo "NOT REPRODUCED: smoke tests exited $status" >&2; cat "$out/smoke_stdout.txt" >&2; exit 1; fi
+if [ "$status" -ne 0 ]; then echo "FAIL: smoke tests exited $status" >&2; cat "$out/smoke_stdout.txt" >&2; exit 1; fi
 if ! diff -u "$here/expected_smoke.txt" "$out/smoke_stdout.txt" > "$out/smoke_diff.txt"; then
-  echo "NOT REPRODUCED: smoke output differs from expected_smoke.txt" >&2; cat "$out/smoke_diff.txt" >&2; exit 1
+  echo "FAIL: smoke output differs from expected_smoke.txt" >&2; cat "$out/smoke_diff.txt" >&2; exit 1
 fi
 native="not compared (no host compiler)"
 if clang -O1 -ffp-contract=off -DHOST "$here/smoke.c" -o "$out/smoke_host" -lm 2>/dev/null; then
   "$out/smoke_host" > "$out/smoke_host_stdout.txt"
-  cmp -s "$out/smoke_host_stdout.txt" "$out/smoke_stdout.txt" || { echo "NOT REPRODUCED: native smoke output differs from ounce-core's" >&2; exit 1; }
+  cmp -s "$out/smoke_host_stdout.txt" "$out/smoke_stdout.txt" || { echo "FAIL: native smoke output differs from ounce-core's" >&2; exit 1; }
   native="identical to a native $(uname -m) build"
 fi
-echo "REPRODUCED: philox4x32-10, 3 of 3 published vectors and the statistical smoke tests, Tier-3, smoke output $native (reports in $out)"
+echo "PASS: philox4x32-10, 3 of 3 published vectors and the statistical smoke tests, Tier-3, smoke output $native (reports in $out)"
