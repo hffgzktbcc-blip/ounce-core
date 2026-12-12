@@ -6,6 +6,17 @@ This is the live list of in-flight work and decisions waiting on the owner. Work
 
 CI runs `python3 scripts/check_status.py`, which fails when this page lists as waiting something the repository already has. Every item below ends in a hidden `done-if` comment naming what would exist once it is built (forms are described in [the script](../../scripts/check_status.py)); an in-flight row naming a PR fails once that PR is in the history. It reads text, so it cannot catch work built under a different name, items marked `done-if: none`, or work that was never listed.
 
+## Science track (current priority)
+
+Paper receipts are the focus: a paper, thesis or hypothesis goes in, its numbers are checked against real data and real AArch64 hardware, and an honest receipt comes out ([docs/paper-receipts/](../paper-receipts/)). Per the owner's 11 Dec priority, pause unrequested CPU/Linux features unless a paper receipt needs them. Never write "proof": a Machine Check (execution) and a Science Check (numbers) are always reported separately, and `could_not_check` is never green.
+
+Benchmarking rules (settled 12 Dec):
+- Correctness needs an outside oracle: real AArch64 hardware first (`ubuntu-24.04-arm` runners, already used by several workflows), QEMU second. Engine agreement is regression evidence only - the engines share one decoder.
+- QEMU and native hardware are oracles and context, never a competitor to beat.
+- `scripts/bench/vs_qemu.sh` must not silently use the interpreter as its parity reference when neither native nor QEMU is available; fail or label that run as self-comparison.
+- Performance claims need an interleaved A/B against native or QEMU with a decision rule agreed beforehand; regressions use the exact `scripts/insn_budgets.py` counts.
+- Science checks compare against the field's trusted tools and certified data (for example NIST StRD for statistics, R/JASP, Stan, NumPy/SciPy, Astropy). Matching a reference never "validates" a tool or a theory.
+
 ## Next up
 
 Take the user's task, or else the top item. Remove it when its PR merges. Items marked **owner** wait for the owner, so skip them. Each item below names its check: finish it by running that check and quoting the result.
