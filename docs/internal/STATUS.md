@@ -1,6 +1,6 @@
 # Status (live)
 
-Last updated: 10 Dec 2026 (Africa/Johannesburg).
+Last updated: 12 Dec 2026 (Africa/Johannesburg).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](../../AGENTS.md). [docs/PLAN.md](../PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Shipped work is recorded by merged PRs, the [CHANGELOG](../../CHANGELOG.md) and releases; run `scripts/done.sh <keyword>` before starting anything so you do not redo it.
 

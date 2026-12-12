@@ -1,0 +1,14 @@
+--- fuzz-replay summary ---
+engine:                         Tier4
+host replay: words where Tier-4 ran >=1 native insn (the svc wrapper counts): 69535
+host executed (not SIGILL):     69535
+host UNDEFINED (SIGILL):        130413
+emulator unimplemented:         0 (0 classes)
+emulator other errors:          0
+emulator executed:              69535
+  distinct classes executed:    10313
+  exact match (X,V,NZCV,QC):    69535
+  MISMATCH:                     0 (0 with QC wrong)
+  FPSR exception flags (IOC DZC OFC UFC IXC IDC) differ on matching results: 0
+host skipped, not run (int-nondeterministic: 52): 52
+emulator runs a word the host calls UNDEFINED: 0
