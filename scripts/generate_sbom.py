@@ -20,7 +20,10 @@ import json
 import re
 import subprocess
 import sys
-import tomllib
+try:
+    import tomllib
+except ImportError:
+    import tomli as tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
