@@ -3,19 +3,25 @@
 //! `--config` overrides, so every test binary runs under `ounce-core run-elf` on any host. It writes no file.
 
 use crate::linux::runner::DEFAULT_INSTRUCTION_BUDGET;
+use serde_json::Value;
+use std::fs;
 use std::process::Command;
 
 const TARGET: &str = "aarch64-unknown-linux-musl";
 
-const USAGE: &str = "usage: ounce-core cargo-test [--budget N | --max-insns=N] [--cpu=interpreter|tier3|tier4] [cargo test args...]\n\
+const USAGE: &str = "usage: ounce-core cargo-test [--budget N | --max-insns=N] [--cpu=interpreter|tier3|tier4] [--budgets FILE] [cargo test args...]\n\
   Runs `cargo test --target aarch64-unknown-linux-musl` with each test binary run by `ounce-core run-elf --deterministic`.\n\
   Each test binary gets 2000000000 instructions; pass --budget N (or --max-insns=N) for larger suites.\n\
+  --budgets FILE runs the committed fixtures from an insn-budgets.json (schema ounce.insn-budgets.v1) under\n\
+  `run-elf --deterministic --max-insns=<budget>` on every listed tier and fails when any fixture exceeds its budget\n\
+  or the tiers disagree on the instruction count. The gate runs before cargo test and fail-fasts.\n\
   Needs: rustup target add aarch64-unknown-linux-musl";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
     max_insns: u64,
     cpu: Option<String>,
+    budgets: Option<String>,
     cargo_args: Vec<String>,
 }
 
@@ -24,12 +30,18 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut parsed = Args {
         max_insns: DEFAULT_INSTRUCTION_BUDGET,
         cpu: None,
+        budgets: None,
         cargo_args: Vec::new(),
     };
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
-        if let Some(v) = a.strip_prefix("--max-insns=") {
+        if let Some(v) = a.strip_prefix("--budgets=") {
+            parsed.budgets = Some(v.to_string());
+        } else if a == "--budgets" {
+            i += 1;
+            parsed.budgets = Some(args.get(i).ok_or("--budgets needs a value")?.to_string());
+        } else if let Some(v) = a.strip_prefix("--max-insns=") {
             parsed.max_insns = parse_budget("--max-insns", v)?;
         } else if let Some(v) = a.strip_prefix("--budget=") {
             parsed.max_insns = parse_budget("--budget", v)?;
@@ -94,6 +106,159 @@ fn cargo_args(exe: &str, args: &Args) -> Vec<String> {
     out
 }
 
+/// Run the committed instruction-budget fixtures from an `insn-budgets.json` file
+/// (schema `ounce.insn-budgets.v1`) and fail when any fixture exceeds its budget,
+/// stops non-cleanly, or the tiers disagree on the instruction count.
+fn run_budgets(budgets_path: &str) -> i32 {
+    let text = match fs::read_to_string(budgets_path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("cargo-test: cannot read {budgets_path}: {e}");
+            return 2;
+        }
+    };
+    let data: Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("cargo-test: {budgets_path} is not valid JSON: {e}");
+            return 2;
+        }
+    };
+    let schema = data.get("schema").and_then(|v| v.as_str()).unwrap_or("");
+    if schema != "ounce.insn-budgets.v1" {
+        eprintln!("cargo-test: {budgets_path}: expected schema ounce.insn-budgets.v1, got {schema:?}");
+        return 2;
+    }
+    let tiers: Vec<String> = data
+        .get("tiers")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_else(|| vec!["interpreter".to_string(), "tier3".to_string()]);
+    if tiers.is_empty() {
+        eprintln!("cargo-test: {budgets_path}: no tiers listed");
+        return 2;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("cargo-test: cannot locate the ounce-core binary: {e}");
+            return 2;
+        }
+    };
+    let workloads = match data.get("workloads").and_then(|v| v.as_object()) {
+        Some(w) => w,
+        None => {
+            eprintln!("cargo-test: {budgets_path}: no workloads");
+            return 2;
+        }
+    };
+    let mut failures: Vec<String> = Vec::new();
+    let mut checked = 0;
+    for (name, spec) in workloads {
+        let command = match spec.get("command").and_then(|v| v.as_array()) {
+            Some(c) => c,
+            None => {
+                failures.push(format!("{name}: no command"));
+                continue;
+            }
+        };
+        if command.is_empty() || command[0].as_str() != Some("run-elf") {
+            continue;
+        }
+        let elf = match command.get(1).and_then(|v| v.as_str()) {
+            Some(e) => e.to_string(),
+            None => {
+                failures.push(format!("{name}: command lacks the ELF path"));
+                continue;
+            }
+        };
+        let budget = match spec.get("budget").and_then(|v| v.as_u64()) {
+            Some(b) => b,
+            None => {
+                failures.push(format!("{name}: no budget"));
+                continue;
+            }
+        };
+        let stop_kind = spec.get("stop_kind").and_then(|v| v.as_str()).unwrap_or("clean_exit");
+        checked += 1;
+        let mut tier_insns: Option<u64> = None;
+        for tier in &tiers {
+            let report = std::env::temp_dir().join(format!(
+                "cargo-test-budget-{}-{}.json",
+                std::process::id(),
+                name.replace('/', "_")
+            ));
+            let _ = fs::remove_file(&report);
+            let mut cmd = Command::new(&exe);
+            cmd.arg("run-elf")
+                .arg(&elf)
+                .arg(format!("--cpu={tier}"))
+                .arg("--deterministic")
+                .arg(format!("--max-insns={budget}"))
+                .arg(format!("--report-json={}", report.display()));
+            let status = cmd.status();
+            let report_text = fs::read_to_string(&report).ok();
+            let _ = fs::remove_file(&report);
+            let (exit_code, report) = match status {
+                Ok(s) => (
+                    s.code(),
+                    report_text.and_then(|t| serde_json::from_str::<Value>(&t).ok()),
+                ),
+                Err(e) => {
+                    failures.push(format!("{name} on {tier}: cannot run run-elf: {e}"));
+                    continue;
+                }
+            };
+            let Some(exit_code) = exit_code else {
+                failures.push(format!("{name} on {tier}: run-elf was killed by a signal"));
+                continue;
+            };
+            let Some(report) = report else {
+                failures.push(format!("{name} on {tier}: run-elf wrote no report (exit {exit_code})"));
+                continue;
+            };
+            if exit_code != 0 {
+                failures.push(format!(
+                    "{name} on {tier}: run-elf exited {exit_code} (budget {budget} exceeded or run failed)"
+                ));
+                continue;
+            }
+            let insns = report.get("insns_executed").and_then(|v| v.as_u64()).unwrap_or(0);
+            let sk = report.get("stop_kind").and_then(|v| v.as_str()).unwrap_or("");
+            let guest_exit = report.get("guest_exit_status").and_then(|v| v.as_u64()).unwrap_or(0);
+            if sk != stop_kind {
+                failures.push(format!("{name} on {tier}: stopped with {sk}, recorded {stop_kind}"));
+                continue;
+            }
+            if guest_exit != 0 {
+                failures.push(format!("{name} on {tier}: guest exit status {guest_exit}, expected 0"));
+                continue;
+            }
+            if insns > budget {
+                failures.push(format!(
+                    "{name} on {tier}: {insns} guest instructions is over its budget of {budget}"
+                ));
+                continue;
+            }
+            match tier_insns {
+                None => tier_insns = Some(insns),
+                Some(prev) if prev != insns => {
+                    failures.push(format!("{name}: tiers disagree: {prev} vs {insns} instructions"));
+                }
+                _ => {}
+            }
+        }
+    }
+    if !failures.is_empty() {
+        for f in &failures {
+            eprintln!("cargo-test: {f}");
+        }
+        return 1;
+    }
+    println!("cargo-test: all {checked} budgeted workloads within budget");
+    0
+}
+
 /// Whether the standard library for [`TARGET`] is installed, or `None` when `rustc` cannot say.
 fn target_installed() -> Option<bool> {
     let out = Command::new("rustc")
@@ -119,6 +284,15 @@ pub fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
+    // Instruction-count gate: run the committed insn-budgets fixtures with their stored
+    // budgets before running cargo test. A regression (over budget, tier disagreement,
+    // non-clean stop) fail-fasts here.
+    if let Some(budgets) = &parsed.budgets {
+        let code = run_budgets(budgets);
+        if code != 0 {
+            return code;
+        }
+    }
     let exe = match std::env::current_exe() {
         Ok(p) => p.to_string_lossy().into_owned(),
         Err(e) => {
@@ -192,6 +366,22 @@ mod tests {
                 .contains("--max-insns")
         );
         assert!(parse_args(&v(&["--cpu=native"])).unwrap_err().contains("--cpu=native"));
+    }
+
+    #[test]
+    fn budgets_option_is_parsed() {
+        let a = parse_args(&v(&["--budgets=tests/insn-budgets.json"])).unwrap();
+        assert_eq!(a.budgets.as_deref(), Some("tests/insn-budgets.json"));
+        assert_eq!(a.max_insns, DEFAULT_INSTRUCTION_BUDGET);
+        assert_eq!(a.cargo_args, Vec::<String>::new());
+        let a = parse_args(&v(&["--budgets", "tests/insn-budgets.json", "--lib"])).unwrap();
+        assert_eq!(a.budgets.as_deref(), Some("tests/insn-budgets.json"));
+        assert_eq!(a.cargo_args, v(&["--lib"]));
+        // options after the first cargo argument belong to cargo
+        let a = parse_args(&v(&["foo", "--budgets=tests/insn-budgets.json"])).unwrap();
+        assert_eq!(a.budgets, None);
+        assert_eq!(a.cargo_args, v(&["foo", "--budgets=tests/insn-budgets.json"]));
+        assert!(parse_args(&v(&["--budgets"])).unwrap_err().contains("--budgets"));
     }
 
     #[test]

@@ -131,6 +131,9 @@ ounce-core cargo-test --budget=5_000_000_000 --cpu=tier3
 `rust-lld` linker and static rustflags (`-C target-feature=+crt-static -C relocation-model=static`)
 as `--config` overrides, so it writes nothing to your project. Each test binary gets 2_000_000_000
 instructions (the same default as `run-elf`); for a larger suite pass `--budget N` or `--max-insns=N`.
+`--budgets FILE` (an insn-budgets JSON file, schema `ounce.insn-budgets.v1`) first runs each listed
+`run-elf` workload under every listed tier with its stored budget and fails the run when a workload
+exceeds its budget, stops non-cleanly, or the tiers disagree on the instruction count.
 A test that runs out stops with exit status 73 and an `instruction budget ... exhausted` line. Tests see your environment (with `TMPDIR=/tmp`) and start in
 your crate's folder, which the guest reads through `--root=/`. Limits: the guest's `/tmp` and
 `/var/tmp` are private scratch, so on Linux, for a crate that lives under either, each test binary stops

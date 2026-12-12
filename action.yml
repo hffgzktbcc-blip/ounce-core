@@ -38,6 +38,14 @@ inputs:
     description: 'Instruction budget per run (`--budget` for diverge, `--max-insns` for run-elf). Empty uses the Ounce-Core default.'
     required: false
     default: ''
+  budgets:
+    description: >-
+      Path to an insn-budgets JSON file (schema `ounce.insn-budgets.v1`, e.g. `tests/insn-budgets.json`).
+      When set, each program is run with its stored instruction budget from the file (`--budget` for diverge,
+      `--max-insns` for run-elf), overriding `max-insns` for that program, and a run that exceeds its budget fails.
+      Empty disables per-program budgets.
+    required: false
+    default: ''
   expected-exit:
     description: >-
       Exit status the guest must return. Empty means 0 in `run` mode and "not checked" in `diverge` mode, where the
@@ -264,6 +272,7 @@ runs:
         IN_ARGS: ${{ inputs.args }}
         IN_EXTRA_ARGS: ${{ inputs.extra-args }}
         IN_MAX_INSNS: ${{ inputs.max-insns }}
+        IN_BUDGETS: ${{ inputs.budgets }}
         IN_EXPECTED_EXIT: ${{ inputs.expected-exit }}
         IN_REQUIRE_CLEAN_EXIT: ${{ inputs.require-clean-exit }}
         IN_REQUIRE_TIER4: ${{ inputs.require-tier4 }}
@@ -337,6 +346,24 @@ runs:
         if expected_text and not re.fullmatch(r'[0-9]+', expected_text):
             fail_early(f'expected-exit must be a whole number (got {expected_text!r}).')
         expected_exit = int(expected_text) if expected_text else (0 if mode == 'run' else None)
+
+        budgets = {}
+        budgets_text = env['IN_BUDGETS'].strip()
+        if budgets_text:
+            try:
+                with open(budgets_text) as f:
+                    budgets_data = json.load(f)
+            except (OSError, ValueError) as e:
+                fail_early(f'could not read budgets file {budgets_text!r}: {e}')
+            if budgets_data.get('schema') != 'ounce.insn-budgets.v1':
+                fail_early(f'budgets must have schema ounce.insn-budgets.v1 (got {budgets_data.get("schema")!r}).')
+            for spec in (budgets_data.get('workloads') or {}).values():
+                command = spec.get('command') or []
+                if command and command[0] == 'run-elf' and len(command) > 1:
+                    budget = spec.get('budget')
+                    if isinstance(budget, int):
+                        budgets[command[1]] = budget
+
         guest_args = shlex.split(env['IN_ARGS'])
         extra_args = shlex.split(env['IN_EXTRA_ARGS'])
 
@@ -377,14 +404,18 @@ runs:
 
         for program in programs:
             slug = re.sub(r'[^A-Za-z0-9._-]+', '_', program).strip('_')
+            program_budget = budgets.get(program)
+            if program_budget is None:
+                program_budget = budgets.get('./' + program)
+            use_budget = str(program_budget) if program_budget is not None else max_insns
             if mode == 'diverge':
                 checked += 1
                 report = report_dir / f'{slug}.diverge.json'
                 if report.exists():
                     report.unlink()
                 cmd = [binary, 'diverge', program, '--json', str(report)]
-                if max_insns:
-                    cmd += ['--budget', max_insns]
+                if use_budget:
+                    cmd += ['--budget', use_budget]
                 if engines:
                     cmd += ['--engine', ','.join(engines)]
                 cmd += extra_args
@@ -436,8 +467,8 @@ runs:
                     cmd = [binary, 'run-elf', program, f'--cpu={engine}', f'--report-json={report}']
                     if deterministic:
                         cmd.append('--deterministic')
-                    if max_insns:
-                        cmd.append(f'--max-insns={max_insns}')
+                    if use_budget:
+                        cmd.append(f'--max-insns={use_budget}')
                     cmd += extra_args
                     if guest_args:
                         cmd += ['--'] + guest_args
