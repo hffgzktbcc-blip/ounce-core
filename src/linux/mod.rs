@@ -16,3 +16,15 @@ mod threads;
 
 #[cfg(test)]
 mod tests;
+
+/// A varying 64-bit value for guest-visible randomness on runs that are not `--deterministic`.
+/// Not cryptographic: a process-keyed `RandomState` mixed with the wall clock and the pid.
+pub(crate) fn host_entropy() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        h.write_u128(d.as_nanos());
+    }
+    h.write_u32(std::process::id());
+    h.finish()
+}
