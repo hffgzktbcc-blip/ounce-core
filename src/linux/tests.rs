@@ -2056,6 +2056,39 @@ fn exclusive_pair_undefined_and_misaligned_forms_stop() {
     }
 }
 
+/// A system call clears the local exclusive monitor (audit M1): the STXR after it fails, so an interrupted
+/// LDXR/STXR pair retries. Measured on an Apple M3: the same pair succeeded 10000/10000 without a syscall
+/// and 0/10000 with `getpid` in between.
+#[test]
+fn a_syscall_clears_the_exclusive_monitor() {
+    let mov_x1_sp = 0x9100_03E1u32; // mov x1, sp
+    let ldxr_x0_x1 = 0xC85F_7C20u32; // ldxr x0, [x1]
+    let stxr_w2_x0_x1 = 0xC802_7C20u32; // stxr w2, x0, [x1]
+    let mov_x0_x2 = 0xAA02_03E0u32; // mov x0, x2
+    let mov_x8_exit = 0xD280_0BA8u32; // mov x8, #93
+    let mov_x8_getpid = 0xD280_1588u32; // mov x8, #172
+    let svc0 = 0xD400_0001u32;
+    for tier in TIERS {
+        // Control: no system call between the pair, so the store-exclusive succeeds (exit status 0).
+        let code = [mov_x1_sp, ldxr_x0_x1, stxr_w2_x0_x1, mov_x0_x2, mov_x8_exit, svc0];
+        let (r, _) = go(&tiny_elf(&code), &["excl"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "control without a syscall on {tier:?}: {r:?}");
+        // With getpid in between the monitor is gone, so it fails (exit status 1).
+        let code = [
+            mov_x1_sp,
+            ldxr_x0_x1,
+            mov_x8_getpid,
+            svc0,
+            stxr_w2_x0_x1,
+            mov_x0_x2,
+            mov_x8_exit,
+            svc0,
+        ];
+        let (r, _) = go(&tiny_elf(&code), &["excl"], tier);
+        assert_eq!(r.stop, Stop::Exited(1), "after a syscall on {tier:?}: {r:?}");
+    }
+}
+
 /// FEAT_AES, FEAT_SHA1, FEAT_SHA2 and FEAT_SHA512 (`HWCAP_AES`, `HWCAP_SHA1`, `HWCAP_SHA2`, `HWCAP_SHA512`): a full
 /// AES-128 encryption and decryption of the FIPS-197 appendix B block, SHA-1, SHA-256 and SHA-512 digests of "abc"
 /// built only from the instructions, and a hash of 2048 pseudo-random inputs per instruction. `crypto_kat.expected`
@@ -5285,6 +5318,47 @@ fn fcntl_getlk_reports_f_unlck_and_validates_flock() {
     assert_eq!(
         proc.dispatch(25, [fd as u64, 5, 0x9999_0000, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EFAULT)
+    );
+}
+
+#[test]
+fn fcntl_undefined_command_returns_einval_and_keeps_defined_ones_zero() {
+    use super::syscalls::{EBADF, EINVAL, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    mem.write_bytes(0x1000, b"/tmp/lock.db\0").unwrap();
+    let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp/lock.db");
+    };
+    let fd = fd as u64;
+
+    // A command number Linux does not define answers EINVAL, as a real kernel does.
+    assert_eq!(
+        proc.dispatch(25, [fd, 9999, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+
+    // Every command number Linux defines but the guest holds no state for still returns 0.
+    for cmd in [
+        6, 7, 8, 9, 10, 11, 15, 16, 17, 37, 38, 1024, 1025, 1026, 1027, 1029, 1031, 1032, 1033, 1034, 1035, 1036, 1037,
+        1038,
+    ] {
+        assert_eq!(
+            proc.dispatch(25, [fd, cmd, 0, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(0),
+            "fcntl cmd {cmd} should return 0"
+        );
+    }
+
+    // An unknown command on a bad descriptor still reports EBADF first.
+    assert_eq!(
+        proc.dispatch(25, [0x7fff_ffff, 9999, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
     );
 }
 

@@ -244,3 +244,50 @@ pub fn cli_main() {
         }
     }
 }
+
+#[cfg(test)]
+mod stop_class_tests {
+    use super::{StopClass, StopReport};
+
+    fn report_with(stop_kind: &'static str) -> StopReport {
+        StopReport {
+            tier: "interpreter",
+            silent_fallback: false,
+            stop_kind,
+            exit_code: 0,
+            pc: None,
+            lr: None,
+            sp: None,
+            opcode: None,
+            fault_addr: None,
+            fault_symbol: None,
+            backtrace: None,
+            svc_id: None,
+            insns_executed: 0,
+            insns_counted: true,
+            insns_native: None,
+            insns_fallback: None,
+            guest_exit_status: None,
+            message: None,
+        }
+    }
+
+    #[test]
+    fn stop_class_maps_every_documented_stop_kind() {
+        let cases = [
+            ("clean_exit", StopClass::CleanExit),
+            ("unimplemented_insn", StopClass::UnimplementedInsn),
+            ("memory_fault", StopClass::MemoryFault),
+            ("cpu_error", StopClass::CpuError),
+            ("unhandled_svc", StopClass::UnhandledSvc),
+            ("cpu_halted", StopClass::CpuHalted),
+            ("budget_exhausted", StopClass::BudgetExhausted),
+            ("loader_error", StopClass::LoaderError),
+            // Any other string is the documented fallback to `CpuError`.
+            ("something_new", StopClass::CpuError),
+        ];
+        for (stop_kind, expected) in cases {
+            assert_eq!(report_with(stop_kind).stop_class(), expected, "stop_kind {stop_kind:?}");
+        }
+    }
+}

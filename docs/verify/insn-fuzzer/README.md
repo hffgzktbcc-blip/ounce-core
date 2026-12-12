@@ -364,7 +364,9 @@ seeds are derived from the run's UTC date (date × 1000, plus 0–2), not a
 constant, so the scheduled run does not replay the same 20,000 words every time;
 the script prints the seeds and `FUZZ_SEED=<seed>` reproduces a run. The first
 seed compares Tier-3/Tier-4 with both the interpreter and the hardware trace; the
-other two compare with the interpreter. The job requires arm64, preserves
+other two compare with the interpreter. The hardware replay covers the default,
+`mem`, `int`, `atomic` and `branch` families under mixed FPCR values (SVE is left
+out: no Apple Silicon has it). The job requires arm64, preserves
 pipeline failures, and uploads the run log and per-engine replay summaries even
 on failure.
 

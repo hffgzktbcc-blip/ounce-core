@@ -70,7 +70,8 @@ pub struct Cpu {
     pub jit: JitBlockCache,
     /// Local exclusive monitor: the address and access size in bytes that the last load-exclusive tagged.
     /// A store-exclusive succeeds only while it is still set for the same address *and* size. `CLREX`, any
-    /// store-exclusive (success or failure) and switching threads clear it, so an interrupted LDXR/STXR
+    /// store-exclusive (success or failure), switching threads and returning from a system call clear it, so an
+    /// interrupted LDXR/STXR
     /// sequence retries as on hardware. Ordinary stores do not clear it: whether they do is IMPLEMENTATION
     /// DEFINED, and not clearing never turns a correct retry loop into a livelock (see docs/LIMITS.md).
     pub exclusive: Option<(u64, u8)>,

@@ -1156,6 +1156,24 @@
     "provenance": "original: written for ounce-core, MIT, no third-party source"
   },
   {
+    "name": "fma-nan-kat",
+    "dir": "fma-nan-kat",
+    "files": [],
+    "host_main": "fma_nan_kat.c",
+    "elf_reference": "aarch64",
+    "linux_elf_only": true,
+    "provenance": "original: written for ounce-core, MIT, no third-party source"
+  },
+  {
+    "name": "shewchuk-kat",
+    "dir": "shewchuk-kat",
+    "files": ["predicates.c"],
+    "host_main": "shewchuk_kat.c",
+    "elf_reference": "aarch64",
+    "linux_elf_only": true,
+    "provenance": "predicates.c: public domain, Jonathan Richard Shewchuk, CMU, https://www.cs.cmu.edu/afs/cs/project/quake/public/code/predicates.c, sha256 f8662c3f407d1c1c5dcd4dd49ea8b8ddd801a71827d65734206ddc3741792029; driver shewchuk_kat.c: original, written for ounce-core, MIT"
+  },
+  {
     "name": "sm3-sm4-kat",
     "dir": "sm3-sm4-kat",
     "files": [],
