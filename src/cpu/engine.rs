@@ -54,9 +54,20 @@ impl CpuTier {
     /// Validates `OUNCE_CPU` if it is set and non-empty.
     pub fn check_env() -> Result<(), String> {
         match std::env::var("OUNCE_CPU") {
-            Ok(v) if !v.trim().is_empty() => Self::parse_arg(&v).map(|_| ()).map_err(|e| format!("OUNCE_CPU: {e}")),
+            Ok(v) if !v.trim().is_empty() => Self::parse_arg(&v)
+                .and_then(|t| t.check_built())
+                .map_err(|e| format!("OUNCE_CPU: {e}")),
             _ => Ok(()),
         }
+    }
+
+    /// Err when this engine cannot run in this build at all: Tier-4 needs `native-jit`.
+    /// (A build with the feature but an unsupported host still falls back, reported as `silent_fallback`.)
+    pub fn check_built(self) -> Result<(), String> {
+        if self == Self::Tier4 && !cfg!(feature = "native-jit") {
+            return Err("Tier-4 needs a build with --features native-jit".into());
+        }
+        Ok(())
     }
 
     /// The `--cpu=` choice if one was given, else `OUNCE_CPU`, else [`CpuTier::Tier3`].
