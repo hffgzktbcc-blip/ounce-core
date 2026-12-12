@@ -7,7 +7,7 @@ There are two document kinds, both `"schema": "ounce.trace.v1"`:
 1. `kind: "trace"`: written by an engine. The first N retired guest instructions: pc, opcode and the registers each one changed.
 2. `kind: "divergence"`: written by a comparer (`ounce-core trace-diff`, later `ounce-hb diff-trace`). The first step at which an *expected* trace and an *actual* trace differ, plus a small window of the steps before it.
 
-Status: ounce-core writes traces and compares them. ounce-runtime and `ounce-hb diff-trace` do not implement it yet (roadmap Q2 2027, issue #477). Nothing here has been checked against another implementation.
+Status: ounce-core writes traces and compares them. `ounce-runtime` and `ounce-hb` are archived, so no further implementation is planned (issue #477). Nothing here has been checked against another implementation.
 
 ---
 
