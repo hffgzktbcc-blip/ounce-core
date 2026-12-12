@@ -1909,8 +1909,8 @@ fn newfstatat_by_path_finds_nothing_but_fstat_of_a_descriptor_is_still_unimpleme
 fn hardware_fast_path_instructions_execute_across_all_tiers() {
     assert_eq!(
         crate::linux::elf::HWCAP_VALUE,
-        0x8ae_5ffb,
-        "AT_HWCAP must expose verified bits: FP | ASIMD | AES | PMULL | SHA1 | SHA2 | CRC32 | ATOMICS | FPHP | ASIMDHP | CPUID | ASIMDRDM | FCMA | SHA3 | SM3 | SM4 | SHA512 | ASIMDFHM | FLAGM"
+        0x8ee_5ffb,
+        "AT_HWCAP must expose verified bits: FP | ASIMD | AES | PMULL | SHA1 | SHA2 | CRC32 | ATOMICS | FPHP | ASIMDHP | CPUID | ASIMDRDM | FCMA | SHA3 | SM3 | SM4 | SHA512 | SVE | ASIMDFHM | FLAGM"
     );
     assert_eq!(
         crate::linux::elf::HWCAP2_VALUE,
