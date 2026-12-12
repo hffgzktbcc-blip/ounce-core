@@ -6,7 +6,7 @@
 
 Using an out-of-band report file keeps the guest's own output on `stdout` separate from engine diagnostics.
 
-On ounce-core, `run-elf` writes the file (the Switch homebrew commands `run` and `run-nro` also wrote it until they were removed). `silent_fallback` is `true` when the requested engine could not run (Tier-4 without `native-jit` or on an unsupported host; a `--cpu=native` request that cannot run stops with `loader_error` instead of falling back); `tier` then names the engine that ran, and stderr carries a one-line warning. Historical reports from archived `ounce-runtime` also contain `frames_presented` and `framebuffer_hash`; the two implementations did not use the same `stop_kind` for every fault.
+On ounce-core, `run-elf` writes the file (the Switch homebrew commands `run` and `run-nro` also wrote it until they were removed). `silent_fallback` is `true` when the requested engine could not run (Tier-4 on a host the recompiler does not support; a `--cpu=tier4` request in a build without `native-jit`, like `--cpu=native`, stops instead of falling back); `tier` then names the engine that ran, and stderr carries a one-line warning. Historical reports from archived `ounce-runtime` also contain `frames_presented` and `framebuffer_hash`; the two implementations did not use the same `stop_kind` for every fault.
 
 Every field is a flat scalar or `null`, preserving compatibility with the published schema and saved reports. New fields are additive: consumers must ignore fields they do not know. `src/run_report.rs` tests that the emitted fields equal the table below and that the `exit_code` mapping matches the second table.
 
@@ -20,7 +20,7 @@ Every field is a flat scalar or `null`, preserving compatibility with the publis
 | `engine` | `string` | `"ounce-core"` or `"ounce-runtime"` |
 | `engine_version` | `string` | Semver from `CARGO_PKG_VERSION` |
 | `tier` | `string` | `"interpreter"` \| `"tier3"` \| `"tier4"` \| `"nce"` |
-| `silent_fallback` | `bool` | `true` when the engine that ran is not the engine requested (e.g. Tier-4 without `native-jit`). It does not report per-instruction fallback; see `insns_native`/`insns_fallback`. (`run-elf --cpu=native` never falls back: it runs natively as tier `nce` or stops with `loader_error`.) |
+| `silent_fallback` | `bool` | `true` when the engine that ran is not the engine requested (e.g. Tier-4 on an unsupported host). It does not report per-instruction fallback; see `insns_native`/`insns_fallback`. (`run-elf --cpu=native` never falls back: it runs natively as tier `nce` or stops with `loader_error`.) |
 | `stop_kind` | `string` | Canonical stop reason (see table below) |
 | `exit_code` | `integer` | Stable schema exit code (`0`, `10`–`17`) |
 | `pc` | `u64 \| null` | Faulting or stopping program counter |

@@ -195,7 +195,13 @@ pub fn cli_main() {
         }
         if let Some(value) = arg.strip_prefix("--cpu=") {
             match cpu::CpuTier::parse_arg(value) {
-                Ok(tier) => cpu::CpuTier::set_cli_override(tier),
+                Ok(tier) => {
+                    if let Err(e) = tier.check_built() {
+                        eprintln!("[CPU] --cpu: {e}");
+                        std::process::exit(2);
+                    }
+                    cpu::CpuTier::set_cli_override(tier)
+                }
                 Err(e) => {
                     eprintln!("[CPU] --cpu: {e}");
                     std::process::exit(2);
