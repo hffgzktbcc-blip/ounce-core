@@ -216,7 +216,7 @@ This section is rendered from [the milestone registry](roadmap/milestones.json).
 
 | Research track | Reviewed stage | Supporting evidence | Next proof gate |
 | :--- | :--- | :--- | :--- |
-| Static Linux ARM64 programs | experimental | [The static Linux ARM64 ELF matrix has 59 harnesses as of v1.0.1 and runs in CI; it checks bounded static musl programs and does not establish arbitrary Linux application support or independent reproduction](verify/linux-elf/README.md) | Expand Linux library coverage from observed needs; qualify portable execution recording |
+| Static Linux ARM64 programs | experimental | [The static Linux ARM64 ELF matrix has 63 harnesses and runs in CI; it checks bounded static musl programs and does not establish arbitrary Linux application support or independent reproduction](verify/linux-elf/README.md) | Expand Linux library coverage from observed needs; qualify portable execution recording |
 | Differential verification against real ARM64 | measured | [Seeded single-instruction hardware fuzzing and three-engine comparisons; bounded results retained](verify/insn-fuzzer/README.md) | ARM64 fuzzer CI is qualified (hosted Apple Silicon job passed 2026-11-08); next expand per-family and sequence coverage (vision step 2) |
 | Failure to reproduction | measured | [One hardware-observed instruction mismatch with exact register snapshots](INSTRUCTION_DIAGNOSIS.md) | The measured vector-multiply discrepancy is repaired; the scalar-FP sibling #362 is closed (fixed in #431); arbitrary-program first divergence remains unestablished |
 
