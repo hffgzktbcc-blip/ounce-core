@@ -63,7 +63,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
+          toolchain: 1.99.0
           targets: ${{ matrix.target }}
           components: rust-docs
 
@@ -80,7 +80,12 @@ jobs:
         run: cargo test --release --locked --features native-jit --target ${{ matrix.target }} -- --nocapture
 
       - name: Build release binary
-        run: cargo build --release --locked --features native-jit --target ${{ matrix.target }}
+        shell: bash
+        run: |
+          # Remap build paths so the binary does not embed this machine's home and checkout
+          # directories (audit M9: a matching hash should not depend on where it was built).
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/ounce-core --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME/.rustup=/rustup"
+          cargo build --release --locked --features native-jit --target ${{ matrix.target }}
 
       - name: Smoke-test Tier-4 in the release binary
         shell: bash
