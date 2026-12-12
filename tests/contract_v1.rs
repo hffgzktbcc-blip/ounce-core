@@ -381,10 +381,13 @@ fn check_documents(what: &str, docs: &[(String, &Value)], spec: &Value, baseline
 fn run_v1_keys_and_json_types_are_pinned() {
     let mut base = baseline("run-v1-keys.json");
     // Only a run on Tier-4 gives the instruction-mix keys a number; without Tier-4 they can only be null.
-    let tier4 = run_bytes("mix", "run-elf", &elf(&ELF_EXIT_0), &["--cpu=tier4"], &[])
-        .report
-        .expect("tier4 report");
-    if tier4["tier"] != "tier4" {
+    // A build without native-jit refuses --cpu=tier4 (like --cpu=native), so then there is no report to pin.
+    let tier4 = cfg!(feature = "native-jit").then(|| {
+        run_bytes("mix", "run-elf", &elf(&ELF_EXIT_0), &["--cpu=tier4"], &[])
+            .report
+            .expect("tier4 report")
+    });
+    if tier4.as_ref().is_none_or(|report| report["tier"] != "tier4") {
         for key in ["insns_native", "insns_fallback"] {
             base["keys"][key] = serde_json::json!(["null"]);
         }
@@ -401,7 +404,9 @@ fn run_v1_keys_and_json_types_are_pinned() {
             )
         })
         .collect();
-    docs.push(("run-elf --cpu=tier4".to_string(), &tier4));
+    if let Some(tier4) = &tier4 {
+        docs.push(("run-elf --cpu=tier4".to_string(), tier4));
+    }
     check_documents("ounce.run.v1 report", &docs, &base["keys"], "run-v1-keys.json");
     for (label, doc) in &docs {
         assert_eq!(doc["schema"], base["schema"], "[{label}]");
@@ -921,6 +926,7 @@ fn engine_names_and_aliases_are_the_same_for_run_run_elf_and_fuzz_replay() {
 }
 
 /// A requested engine that did not run: stderr says so, `tier` names what ran, `silent_fallback` is true.
+#[cfg(feature = "native-jit")]
 fn assert_visible_fallback(cmd: &str, out: &Outcome, requested: &str, expected_ran: &str) {
     assert_eq!(
         out.status, 0,
@@ -939,12 +945,14 @@ fn assert_visible_fallback(cmd: &str, out: &Outcome, requested: &str, expected_r
 
 #[cfg(not(feature = "native-jit"))]
 #[test]
-fn tier4_without_native_jit_runs_tier3_visibly() {
+fn tier4_without_native_jit_is_refused() {
     for (cmd, out) in run_both_with_cpu("t4", "tier4") {
-        assert_visible_fallback(cmd, &out, "tier4", "tier3");
+        assert_eq!(out.status, 2, "{cmd}: {}", out.stderr);
+        assert!(out.report.is_none(), "{cmd}: a refused request writes no report");
         assert!(
             out.stderr.contains("--features native-jit"),
-            "{cmd}: names the rebuild command"
+            "{cmd}: names the rebuild command: {}",
+            out.stderr
         );
     }
 }
@@ -992,7 +1000,8 @@ fn block_engine_unimplemented_instruction_stop_matches_the_interpreter() {
     // `ZERO {ZA}` is a valid encoding ounce-core does not decode. Every engine must stop the same way: `unimplemented_insn`,
     // exit code 10, the opcode and the faulting pc filled in.
     let stops: Vec<_> = ["interpreter", "tier3", "tier4"]
-        .iter()
+        .into_iter()
+        .filter(|cpu| *cpu != "tier4" || cfg!(feature = "native-jit"))
         .map(|cpu| {
             let flag = format!("--cpu={cpu}");
             let out = run_bytes(

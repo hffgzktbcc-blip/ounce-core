@@ -1116,7 +1116,11 @@ impl Lab {
         let check_id = id.clone();
         let arm_ref = assets.arm_ref;
         thread::spawn(move || {
-            let engine_names = ["interpreter", "tier3", "tier4"];
+            // Tier-4 only runs when this build has it; otherwise the check runs the engines it can.
+            let engine_names: Vec<&str> = ["interpreter", "tier3", "tier4"]
+                .into_iter()
+                .filter(|n| *n != "tier4" || cfg!(feature = "native-jit"))
+                .collect();
             let exe_ref = &lab.exe;
             let prog_ref = &program_copy;
             let timeout = lab.timeout;
@@ -1420,7 +1424,8 @@ fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8])
 /// Reads the optional settings of a new check: `native=1`, `engines=tier3,tier4`, `budget=N`, `reference=1`.
 fn check_options(query: &HashMap<String, String>) -> Result<CheckOptions, String> {
     let engines = match query.get("engines").map(String::as_str) {
-        None | Some("") => vec!["tier3", "tier4"],
+        None | Some("") if cfg!(feature = "native-jit") => vec!["tier3", "tier4"],
+        None | Some("") => vec!["tier3"],
         Some(list) => {
             let mut out: Vec<&'static str> = Vec::new();
             for name in list.split(',') {
@@ -1834,7 +1839,12 @@ mod tests {
                 .collect::<HashMap<_, _>>()
         };
         let o = check_options(&q(&[])).unwrap();
-        assert_eq!(o.engines, vec!["tier3", "tier4"]);
+        if cfg!(feature = "native-jit") {
+            assert_eq!(o.engines, vec!["tier3", "tier4"]);
+        } else {
+            // Tier-4 cannot run in this build, so it is not requested.
+            assert_eq!(o.engines, vec!["tier3"]);
+        }
         assert!(o.budget.is_none() && !o.native_requested && !o.reference);
         assert_eq!(
             check_options(&q(&[("engines", "tier3"), ("budget", "5000")]))

@@ -232,7 +232,7 @@ pub(crate) fn print_specs() {
 
     let feat_state = |enabled: bool| if enabled { "enabled" } else { "disabled" };
     println!(
-        "  {}Target Architecture{}: {}ARMv8.5-A AArch64 (PAC + BTI){}",
+        "  {}Target Architecture{}: {}AArch64 (64-bit Arm){}",
         s.bold, s.reset, s.green, s.reset
     );
     println!(
@@ -255,7 +255,7 @@ pub(crate) fn print_specs() {
     );
     println!();
 
-    print_box_top(&s, "CPU Subsystem: ARMv8.5-A AArch64 (PAC + BTI)");
+    print_box_top(&s, "CPU Subsystem: AArch64 Linux user-space");
     print_row(
         &s,
         "Architecture        : ",
@@ -264,7 +264,7 @@ pub(crate) fn print_specs() {
     print_row(
         &s,
         "Security Features   : ",
-        "ARMv8.3-A Pointer Authentication (PAC) + ARMv8.5-A BTI",
+        "None claimed: PAC does not authenticate; BTI is not enforced",
     );
     print_row(
         &s,
@@ -272,7 +272,7 @@ pub(crate) fn print_specs() {
         "128-bit ARM NEON Advanced SIMD & IEEE-754 FP Single/Double",
     );
     let engines_info = format!(
-        "Tier-1/2/3 interpreter & super-blocks; Tier-4 JIT ({})",
+        "Interpreter; Tier-3 block cache; Tier-4 JIT ({})",
         feat_state(cfg!(feature = "native-jit")),
     );
     print_row(&s, "Execution Engines   : ", &engines_info);
