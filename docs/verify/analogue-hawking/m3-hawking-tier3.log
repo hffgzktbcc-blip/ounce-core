@@ -1,0 +1,21 @@
+== stationarity (noise-free, N=512, t=4, nsnap=3)
+max |dens/n - 1| (noise=False, wigner=False, as selftest) = 1.641e-13
+residual < 1e-10: yes
+info: max |dens/n - 1| (noise=False, wigner=True) = 3.088e-03
+== noisy batch 0 (batch=4)
+band (3, 4, 0) e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+dens (3, 4, 256) 7fe10691e4ae64b27a3a1cf1bcd7f05521e71101baaea6971c105c0d8cde0785
+nk_sum (3, 512) a81f7e24d87a58d6c0152c7eb670a59e93ae66a4642f738b261724787b55c12b
+norm (3, 4) 6ec2f1cef632defcde1ddc76ec74e2c783e0baf2f72aac3a1e11dcba94160e5d
+phi_sum (3, 512) e4685ca13f4ec75648e83abb61bb1c854a77db81e9ceb5cb4f6f86a4b27309cb
+times (3,) 628188b07eb105edcdaa5189d66969c9abf2e407de33849ea42c816357c0df14
+mean(dens) = 1001.3829472241381
+== noisy batch 1 (batch=4)
+band (3, 4, 0) e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+dens (3, 4, 256) aac4c0cce920b3aa97f1265b15719a1e2eb51ce05174bc02d82417c47bdf12b4
+nk_sum (3, 512) 6d6bf61ed17a02a121868e908fdbbebe00ad03e2ea8e5f9cfbe74d8afa357eaa
+norm (3, 4) 08ad31910f10d3a5899fc68c32a7f5aee84d5a73eee0f406aa3ca3ea91d02d4a
+phi_sum (3, 512) 15c6e298ebe26710e31c686b9181173e6572bc98b6b1f666dad2a3ab3c02c07a
+times (3,) 628188b07eb105edcdaa5189d66969c9abf2e407de33849ea42c816357c0df14
+mean(dens) = 1001.4346606220765
+[run-elf] engine=Tier-3 instructions=5232173286 syscalls=17809
