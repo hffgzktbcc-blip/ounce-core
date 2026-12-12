@@ -28,9 +28,15 @@ for offset in 0 1 2; do
 done
 if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
   cc -O1 -Wall -o "${TMPDIR:-/tmp}/fuzz_host" "$here/fuzz_host.c"
-  for engine in tier3 tier4; do
-    "${TMPDIR:-/tmp}/fuzz_host" --seed "$seed" --count "$words" | "$bin" fuzz-replay --engine "$engine" - > "${TMPDIR:-/tmp}/tiers_$engine.txt" || rc=1
-    grep -E "engine:|  MISMATCH|other errors" "${TMPDIR:-/tmp}/tiers_$engine.txt"
+  # Every family the host can run, under the same mixed FPCR values the FP checks use, so a bug
+  # outside the default family/rounding is not invisible. `sve` is left out: no Apple Silicon has SVE.
+  for family in default mem int atomic branch; do
+    for engine in tier3 tier4; do
+      "${TMPDIR:-/tmp}/fuzz_host" --seed "$seed" --count "$words" --family "$family" --fpcr-mix \
+        | "$bin" fuzz-replay --engine "$engine" - > "${TMPDIR:-/tmp}/tiers_${family}_$engine.txt" || rc=1
+      echo "family=$family"
+      grep -E "engine:|  MISMATCH|other errors" "${TMPDIR:-/tmp}/tiers_${family}_$engine.txt"
+    done
   done
 fi
 exit "$rc"
