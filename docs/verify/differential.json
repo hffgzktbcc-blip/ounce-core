@@ -1156,6 +1156,15 @@
     "provenance": "original: written for ounce-core, MIT, no third-party source"
   },
   {
+    "name": "fma-nan-kat",
+    "dir": "fma-nan-kat",
+    "files": [],
+    "host_main": "fma_nan_kat.c",
+    "elf_reference": "aarch64",
+    "linux_elf_only": true,
+    "provenance": "original: written for ounce-core, MIT, no third-party source"
+  },
+  {
     "name": "sm3-sm4-kat",
     "dir": "sm3-sm4-kat",
     "files": [],
