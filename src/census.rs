@@ -194,6 +194,16 @@ pub fn render_json(c: &Census, mask: u32, min_count: u64, top: usize, files: usi
 
 const USAGE: &str = "usage: census [--min-count N] [--json] [--top N] [--mask HEX] <file-or-dir>...";
 
+fn bad_value(flag: &str, value: &str) -> i32 {
+    eprintln!("census: bad value '{value}' for {flag}");
+    2
+}
+
+fn needs_value(flag: &str) -> i32 {
+    eprintln!("census: {flag} needs a value");
+    2
+}
+
 /// CLI entry: `census [--min-count N] [--json] [--top N] [--mask HEX] <file-or-dir>...`
 pub fn run(args: &[String]) -> i32 {
     let (mut min_count, mut json, mut top, mut mask) = (1u64, false, usize::MAX, DEFAULT_MASK);
@@ -206,11 +216,32 @@ pub fn run(args: &[String]) -> i32 {
                 return 0;
             }
             "--json" => json = true,
-            "--min-count" => min_count = it.next().and_then(|v| v.parse().ok()).unwrap_or(1),
-            "--top" => top = it.next().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX),
+            "--min-count" => {
+                let Some(v) = it.next() else {
+                    return needs_value("--min-count");
+                };
+                match v.parse() {
+                    Ok(n) => min_count = n,
+                    Err(_) => return bad_value("--min-count", v),
+                }
+            }
+            "--top" => {
+                let Some(v) = it.next() else {
+                    return needs_value("--top");
+                };
+                match v.parse() {
+                    Ok(n) => top = n,
+                    Err(_) => return bad_value("--top", v),
+                }
+            }
             "--mask" => {
-                let v = it.next().map(|v| v.trim_start_matches("0x"));
-                mask = v.and_then(|v| u32::from_str_radix(v, 16).ok()).unwrap_or(DEFAULT_MASK);
+                let Some(v) = it.next() else {
+                    return needs_value("--mask");
+                };
+                match u32::from_str_radix(v.trim_start_matches("0x"), 16) {
+                    Ok(m) => mask = m,
+                    Err(_) => return bad_value("--mask", v),
+                }
             }
             unknown if unknown.starts_with("--") => {
                 eprintln!("census: unknown option '{unknown}'\n{USAGE}");
