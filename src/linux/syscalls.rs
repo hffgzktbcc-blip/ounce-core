@@ -4087,7 +4087,35 @@ impl Process {
                 }
                 0
             }
-            _ => 0,
+            // Every other command number that Linux defines in `include/uapi/asm-generic/fcntl.h` and
+            // `include/uapi/linux/fcntl.h` is accepted as a no-op: a single-process guest holds no external
+            // locks, and the current behaviour for these returned 0. A number Linux does not define answers
+            // EINVAL, as a real kernel does.
+            6       // F_SETLK
+            | 7     // F_SETLKW
+            | 8     // F_SETOWN
+            | 9     // F_GETOWN
+            | 10    // F_SETSIG
+            | 11    // F_GETSIG
+            | 15    // F_SETOWN_EX
+            | 16    // F_GETOWN_EX
+            | 17    // F_GETOWNER_UIDS
+            | 37    // F_OFD_SETLK
+            | 38    // F_OFD_SETLKW
+            | 1024  // F_SETLEASE
+            | 1025  // F_GETLEASE
+            | 1026  // F_NOTIFY
+            | 1027  // F_DUPFD_QUERY
+            | 1029  // F_CANCELLK
+            | 1031  // F_SETPIPE_SZ
+            | 1032  // F_GETPIPE_SZ
+            | 1033  // F_ADD_SEALS
+            | 1034  // F_GET_SEALS
+            | 1035  // F_GET_RW_HINT
+            | 1036  // F_SET_RW_HINT
+            | 1037  // F_GET_FILE_RW_HINT
+            | 1038 => 0, // F_SET_FILE_RW_HINT
+            _ => -EINVAL,
         }
     }
 

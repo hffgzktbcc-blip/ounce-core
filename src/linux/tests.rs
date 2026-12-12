@@ -5288,6 +5288,47 @@ fn fcntl_getlk_reports_f_unlck_and_validates_flock() {
     );
 }
 
+#[test]
+fn fcntl_undefined_command_returns_einval_and_keeps_defined_ones_zero() {
+    use super::syscalls::{EBADF, EINVAL, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    mem.write_bytes(0x1000, b"/tmp/lock.db\0").unwrap();
+    let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) else {
+        panic!("open /tmp/lock.db");
+    };
+    let fd = fd as u64;
+
+    // A command number Linux does not define answers EINVAL, as a real kernel does.
+    assert_eq!(
+        proc.dispatch(25, [fd, 9999, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+
+    // Every command number Linux defines but the guest holds no state for still returns 0.
+    for cmd in [
+        6, 7, 8, 9, 10, 11, 15, 16, 17, 37, 38, 1024, 1025, 1026, 1027, 1029, 1031, 1032, 1033, 1034, 1035, 1036, 1037,
+        1038,
+    ] {
+        assert_eq!(
+            proc.dispatch(25, [fd, cmd, 0, 0, 0, 0], &mut mem, &mut out),
+            Outcome::Return(0),
+            "fcntl cmd {cmd} should return 0"
+        );
+    }
+
+    // An unknown command on a bad descriptor still reports EBADF first.
+    assert_eq!(
+        proc.dispatch(25, [0x7fff_ffff, 9999, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+}
+
 const SYSCALLS_ELF: &[u8] = include_bytes!("../../tests/linux-elf/bin/syscalls.elf");
 
 /// `tests/linux-elf/src/syscalls.c`, run with the deterministic clock. Every printed line is one
