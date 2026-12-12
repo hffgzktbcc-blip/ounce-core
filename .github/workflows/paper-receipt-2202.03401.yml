@@ -1,0 +1,42 @@
+name: Paper receipt 2202.03401
+
+# One-command rerun of the 2202.03401 receipt on real AArch64 Linux hardware:
+# docs/paper-receipts/2202.03401/rerun.sh. The receipt itself is RECEIPT.md in that
+# folder; this job re-executes it and compares the output hash with its pin.
+# A mismatch is reported, never silenced by changing the pin.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docs/paper-receipts/2202.03401/**'
+      - '.github/workflows/paper-receipt-2202.03401.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docs/paper-receipts/2202.03401/**'
+      - '.github/workflows/paper-receipt-2202.03401.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: paper-receipt-2202.03401-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+permissions:
+  contents: read
+
+jobs:
+  rerun:
+    name: Rerun on real AArch64 hardware (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Rerun the receipt
+        run: bash docs/paper-receipts/2202.03401/rerun.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: paper-receipt-2202.03401
+          path: docs/paper-receipts/2202.03401/out.txt
+          if-no-files-found: warn
