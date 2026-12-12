@@ -15,6 +15,8 @@ on:
       - 'scripts/run_conformance.py'
       - 'scripts/test_run_conformance.py'
       - 'tests/linux-elf/**'
+      - 'crates/**'
+      - 'tools/decode-oracle/**'
       - 'Cargo.*'
       - '.github/workflows/differential.yml'
   push:
@@ -31,6 +33,8 @@ on:
       - 'scripts/run_conformance.py'
       - 'scripts/test_run_conformance.py'
       - 'tests/linux-elf/**'
+      - 'crates/**'
+      - 'tools/decode-oracle/**'
       - 'Cargo.*'
       - '.github/workflows/differential.yml'
   workflow_dispatch:
@@ -103,39 +107,53 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Run decode oracle sweep (seed 20261206, 100000 words)
+      - name: Run decode oracle sweeps (a fixed baseline seed and today's seed)
         run: |
-          cargo run --release --locked --manifest-path tools/decode-oracle/Cargo.toml -- --sweep --seed 20261206 --count 100000 --out decode-oracle-report.json
+          set -euo pipefail
+          # The baseline seed keeps the known-gap count comparable between runs; the rolling seed
+          # covers fresh words, like the instruction fuzzer's date-based seed.
+          cargo run --release --locked --manifest-path tools/decode-oracle/Cargo.toml -- \
+            --sweep --seed 20261206 --count 100000 --out decode-oracle-report.json
+          cargo run --release --locked --manifest-path tools/decode-oracle/Cargo.toml -- \
+            --sweep --seed "$(date -u +%Y%m%d)" --count 100000 --out decode-oracle-rolling.json
       - name: Check for decoder gaps
+        env:
+          # ORACLE_OK_OUNCE_UNDEF for the baseline seed (20261206, 100000 words): valid instructions the
+          # oracle accepts and ounce-core does not implement yet. Lower it when gaps are closed; never raise it.
+          KNOWN_DECODER_GAPS: '7462'
         run: |
           python3 - <<'PY'
-          import json, sys
-          with open('decode-oracle-report.json') as f:
-              report = json.load(f)
-          if report.get('failed'):
-              print('::error::Decode oracle found decoder gaps (OUNCE_OK_ORACLE_UNDEF or OUNCE_PANIC)')
-              random = report.get('random', {})
-              print(f"  Total words: {random.get('total', 0)}")
-              tier_a = random.get('tier_a', {})
-              print(f"  BOTH_OK: {tier_a.get('BOTH_OK', 0)}")
-              print(f"  BOTH_UNDEF: {tier_a.get('BOTH_UNDEF', 0)}")
-              print(f"  ORACLE_OK_OUNCE_UNDEF: {tier_a.get('ORACLE_OK_OUNCE_UNDEF', 0)}")
-              print(f"  OUNCE_OK_ORACLE_UNDEF: {tier_a.get('OUNCE_OK_ORACLE_UNDEF', 0)}")
-              print(f"  OUNCE_PANIC: {tier_a.get('OUNCE_PANIC', 0)}")
-              print(f"  EXCLUDED_ORACLE_UNPREDICTABLE: {tier_a.get('EXCLUDED_ORACLE_UNPREDICTABLE', 0)}")
-              sys.exit(1)
-          else:
-              print('Decode oracle check passed: no decoder gaps found')
-              random = report.get('random', {})
-              tier_a = random.get('tier_a', {})
-              print(f"  Total words: {random.get('total', 0)}")
-              print(f"  BOTH_OK: {tier_a.get('BOTH_OK', 0)}")
-              print(f"  BOTH_UNDEF: {tier_a.get('BOTH_UNDEF', 0)}")
-              print(f"  ORACLE_OK_OUNCE_UNDEF: {tier_a.get('ORACLE_OK_OUNCE_UNDEF', 0)} (instructions not yet implemented)")
-              print(f"  OUNCE_OK_ORACLE_UNDEF: {tier_a.get('OUNCE_OK_ORACLE_UNDEF', 0)}")
-              print(f"  OUNCE_PANIC: {tier_a.get('OUNCE_PANIC', 0)}")
-              print(f"  EXCLUDED_ORACLE_UNPREDICTABLE: {tier_a.get('EXCLUDED_ORACLE_UNPREDICTABLE', 0)}")
+          import json, os, sys
+          known = int(os.environ['KNOWN_DECODER_GAPS'])
+          failed = False
 
+          def load(name):
+              with open(name) as f:
+                  return json.load(f)['random']
+
+          def hard(name, r):
+              global failed
+              a, b = r.get('tier_a', {}), r.get('tier_b', {})
+              bad = a.get('OUNCE_OK_ORACLE_UNDEF', 0) + a.get('OUNCE_PANIC', 0) + b.get('MISMATCH', 0)
+              if bad:
+                  print(f'::error::{name}: {bad} words accepted by ounce-core but rejected by the oracle, '
+                        f'or panicking, or with mismatched operands')
+                  failed = True
+
+          baseline = load('decode-oracle-report.json')
+          rolling = load('decode-oracle-rolling.json')
+          hard('baseline', baseline)
+          hard('rolling', rolling)
+          gaps = baseline.get('tier_a', {}).get('ORACLE_OK_OUNCE_UNDEF', 0)
+          if gaps > known:
+              print(f'::error::baseline: known decoder gaps grew: {gaps} > {known}')
+              failed = True
+          for name, r in (('baseline', baseline), ('rolling', rolling)):
+              print(f'{name}: ' + ', '.join(f'{k}={v}' for k, v in sorted(r.get('tier_a', {}).items())))
+          if failed:
+              sys.exit(1)
+          print(f'Decode oracle check passed ({gaps} known decoder gaps <= {known})')
+          PY
   linux-library:
     name: Static Linux ELF (${{ matrix.os }}, LZ4 xxHash cJSON zlib)
     if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && (github.event_name != 'workflow_dispatch' || inputs.target == 'default')
