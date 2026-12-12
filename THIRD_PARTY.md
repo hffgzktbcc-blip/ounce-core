@@ -58,3 +58,12 @@ Every Rust file that carries a "Ported from" comment must be listed here. `scrip
 | Ported into | Upstream | Licence | What was taken |
 |---|---|---|---|
 | `crates/ounce-nce/src/patch.rs` | [seedds/nxnative](https://github.com/seedds/nxnative) `dm/tools/patch_nso.py` and `dm/tools/nso_asm.py` at commit `abd5ac2cce8e164f455188e4984281d14161d4cb` | MIT | Native-execution rewrite rules (SVC and timer reads to host gates, thread-pointer registers to thread context, `x18` users to a scratch register), instruction encoders, and 16 KiB host page sealing (`dm/host/loader.c`). Re-implemented in Rust; game-specific patches omitted. |
+
+### Verification harness sources
+
+- **Shewchuk robust predicates** (`docs/verify/shewchuk-kat/predicates.c`): "Placed in the public domain by
+  Jonathan Richard Shewchuk, School of Computer Science, Carnegie Mellon University."
+  <https://www.cs.cmu.edu/afs/cs/project/quake/public/code/predicates.c>, sha256
+  `f8662c3f407d1c1c5dcd4dd49ea8b8ddd801a71827d65734206ddc3741792029` (pinned in
+  `docs/verify/differential.json`). Used verbatim by the `shewchuk-kat` harness; the driver
+  `shewchuk_kat.c` is original, written for ounce-core, MIT.
