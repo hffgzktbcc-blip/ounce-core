@@ -30,7 +30,7 @@ Maturity: the runner implements static, PIE and dynamically linked musl AArch64 
   `clock_nanosleep` (guest threads scheduled one at a time; see LIMITS.md), and `clone3` (ENOSYS, so glibc falls back to `clone`).
 - Test programs: `tests/linux-elf/src/*.c`, built by `tests/linux-elf/src/build.sh` (clang plus LLD,
   or rustup's `rust-lld`) into `tests/linux-elf/bin/` (each ELF is about 1-2 KB). Tests run each
-  program on `tier3` and `tier4` (without `--features native-jit` Tier-4 runs Tier-3 with a stderr warning and `silent_fallback` true in the report; the engine-comparison tooling treats that as not checked).
+  program on `tier3` and `tier4` (without `--features native-jit` a Tier-4 request exits 2 with a message (the engine-comparison tooling then has nothing to check)).
 
 ## Honest limits
 
