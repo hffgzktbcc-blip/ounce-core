@@ -55,8 +55,6 @@ pub const HWCAP_SHA3: u64 = 1 << 17;
 pub const HWCAP_SM3: u64 = 1 << 18;
 pub const HWCAP_SM4: u64 = 1 << 19;
 pub const HWCAP_SHA512: u64 = 1 << 21;
-/// FEAT_SVE: the Scalable Vector Extension (SVE), verified on Neoverse-N2 (ubuntu-24.04-arm runner).
-pub const HWCAP_SVE: u64 = 1 << 22;
 /// FEAT_FHM: every `FMLAL`/`FMLSL`/`FMLAL2`/`FMLSL2` form (vector and by element), with the `FPCR.FZ16` flush
 /// checked against the Apple M3.
 pub const HWCAP_ASIMDFHM: u64 = 1 << 23;
@@ -78,7 +76,6 @@ pub const HWCAP_VALUE: u64 = HWCAP_FP
     | HWCAP_SM3
     | HWCAP_SM4
     | HWCAP_SHA512
-    | HWCAP_SVE
     | HWCAP_ASIMDFHM
     | HWCAP_FLAGM;
 
