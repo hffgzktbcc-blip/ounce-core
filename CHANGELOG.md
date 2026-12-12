@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Build: the Rust toolchain is pinned (`rust-toolchain.toml`, 1.99.0) and release builds remap their build paths, so a release is not tied to whichever stable compiler or checkout directory produced it (audit M9). The MSRV and 1.97.0 CI jobs still pass their toolchain explicitly.
 - Changed: guest randomness (`getrandom`, `/dev/urandom`, `AT_RANDOM`) now varies between runs unless `--deterministic` is given, which keeps the fixed stream so a run replays byte for byte. A Monte Carlo result that depends on a lucky seed no longer reproduces perfectly by accident. Host entropy is not cryptographic (`RandomState` mixed with the clock and pid).
 - CI: the decode oracle job now fails in both directions. Words the oracle accepts and ounce-core rejects are capped at the recorded baseline (7,462 for seed 20261206; lower it when gaps close), and a second sweep with a date-based seed keeps the zero-tolerance checks (ounce-core accepts/oracle rejects, panics, operand mismatches) on fresh words. The job also triggers on `crates/**` and `tools/decode-oracle/**` changes, and its heredoc is now terminated.
 - Docs: the full command reference now includes `census`, `cargo-test`, `replay-instruction` and `fuzz-replay`, with links to their guides ([#1111](https://github.com/hffgzktbcc-blip/ounce-core/issues/1111)).

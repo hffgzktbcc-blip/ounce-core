@@ -1,0 +1,5 @@
+# Pinned so a release is built by a known compiler (11 Dec audit, M9). Jobs that
+# need another toolchain (the 1.89.0 MSRV job, the 1.97.0 job) pass it
+# explicitly, which overrides this file.
+[toolchain]
+channel = "1.99.0"
