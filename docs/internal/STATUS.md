@@ -8,7 +8,7 @@ CI runs `python3 scripts/check_status.py`, which fails when this page lists as w
 
 ## Science track (current priority)
 
-Paper receipts are the focus: a paper, thesis or hypothesis goes in, its numbers are checked against real data and real AArch64 hardware, and an honest receipt comes out ([docs/paper-receipts/](../paper-receipts/)). Per the owner's 11 Dec priority, pause unrequested CPU/Linux features unless a paper receipt needs them. Never write "proof": a Machine Check (execution) and a Science Check (numbers) are always reported separately, and `could_not_check` is never green.
+Paper receipts are the focus: the science receipt product is Assay (sibling repo, its own identity); a paper, thesis or hypothesis goes in, its numbers are checked against real data (and real AArch64 hardware through this emulator when needed), and an honest receipt comes out ([docs/paper-receipts/](../paper-receipts/)). Per the owner's 11 Dec priority, pause unrequested CPU/Linux features unless a paper receipt needs them. Never write "proof": a Machine Check (execution) and a Science Check (numbers) are always reported separately, and `could_not_check` is never green.
 
 Benchmarking rules (settled 12 Dec):
 - Correctness needs an outside oracle: real AArch64 hardware first (`ubuntu-24.04-arm` runners, already used by several workflows), QEMU second. Engine agreement is regression evidence only - the engines share one decoder.
