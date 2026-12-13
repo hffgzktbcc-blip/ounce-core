@@ -148,6 +148,9 @@ jobs:
             if [ -z "$mask$corpus$family" ]; then
               "$bin" fuzz-replay --engine-vs-engine --seed "$seed" --count "$words" --show 10 || rc=1
             fi
+            if [ "$family" = excl ]; then
+              cc -O1 -Wall -o fuzz-results/excl_probe docs/verify/insn-fuzzer/excl_fault_probe.c && fuzz-results/excl_probe || rc=1
+            fi
             if [ -n "$corpus" ]; then
               host_args=(--corpus "$corpus")
             else
@@ -165,7 +168,7 @@ jobs:
           tail -n 60 fuzz-results/run.log
           # A long encoding-class histogram can push the summary lines out of the tail above, so
           # print the counts on their own, and repeat them on the run summary page.
-          summary=$(grep -E '^(seed=|== host vs |fuzz_host seed=|fuzz_host corpus=|--- fuzz-replay|engine: |words generated:|interpreter unimplemented|compared: |  tier[34] vs interp MISMATCH|host executed|host UNDEFINED|emulator unimplemented|emulator other errors|emulator executed|  exact match|  MISMATCH: |emulator runs a word|host SVE|memory cases|predicate cases|host faulted|host skipped|SKIPPED)' fuzz-results/run.log || true)
+          summary=$(grep -E '^(seed=|== host vs |fuzz_host seed=|fuzz_host corpus=|--- fuzz-replay|engine: |words generated:|interpreter unimplemented|compared: |  tier[34] vs interp MISMATCH|host executed|host UNDEFINED|emulator unimplemented|emulator other errors|emulator executed|  exact match|  MISMATCH: |emulator runs a word|host SVE|memory cases|predicate cases|host faulted|host skipped|SKIPPED|(read-write|read-only |no-access ) page:)' fuzz-results/run.log || true)
           echo "::group::Fuzz summary counts"
           echo "$summary"
           echo "::endgroup::"
