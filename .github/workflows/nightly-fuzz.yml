@@ -12,6 +12,8 @@ name: Nightly instruction fuzz
 # a host data page, `family: int` fuzzes integer scalar data-processing words, `family: atomic` fuzzes LSE atomics and
 # CAS/CASP against a host data page, `family: branch` fuzzes conditional branches (taken or not compared) and
 # `family: sve` fuzzes SVE words with random predicate registers (all five also skip that pass).
+# A manual run with `family: sve` and `sail: true` also compares Arm's Sail model with this hardware, word by
+# word, without the emulator (tools/sail-oracle/README.md).
 # A manual run with `testfloat: true` runs Berkeley TestFloat 3e vectors on this hardware instead of random
 # words (docs/verify/insn-fuzzer/README.md, "TestFloat vectors"). TestFloat is downloaded and built at run
 # time from the pinned archives below and is never committed. This hardware is the reference.
@@ -64,6 +66,11 @@ on:
         options:
           - ''
           - edge
+      sail:
+        description: 'Optional, with family=sve on ubuntu-24.04-arm and words <= 20000: build Arm''s Sail model and compare it with this chip, word by word (tools/sail-oracle)'
+        required: false
+        default: false
+        type: boolean
       testfloat:
         description: 'Optional: run Berkeley TestFloat 3e vectors (level 1) against this hardware instead of random words'
         required: false
@@ -87,7 +94,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nightly-fuzz-${{ github.event.inputs.runner || 'macos-latest' }}-${{ github.event.inputs.word_mask }}-${{ github.event.inputs.corpus }}-${{ github.event.inputs.family }}-${{ github.event.inputs.testfloat }}
+  group: nightly-fuzz-${{ github.event.inputs.runner || 'macos-latest' }}-${{ github.event.inputs.word_mask }}-${{ github.event.inputs.corpus }}-${{ github.event.inputs.family }}-${{ github.event.inputs.testfloat }}-${{ github.event.inputs.sail }}
   cancel-in-progress: false
 
 jobs:
@@ -176,6 +183,37 @@ jobs:
             echo "### Nightly fuzz summary (seed $seed, words $words${mask:+, word_mask $mask, word_value $value}${corpus:+, corpus $corpus}${family:+, family $family})"
             echo '```'
             echo "$summary"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Compare Arm's Sail model with this chip
+        if: always() && github.event.inputs.sail == 'true' && steps.fuzz.outputs.seed != ''
+        shell: bash
+        env:
+          SEED: ${{ steps.fuzz.outputs.seed }}
+          WORDS: ${{ steps.fuzz.outputs.words }}
+          FAMILY_INPUT: ${{ github.event.inputs.family }}
+        run: |
+          set -euo pipefail
+          [ "$FAMILY_INPUT" = sve ] && [ "$(uname -sm)" = "Linux aarch64" ] || { echo "sail needs family=sve on ubuntu-24.04-arm"; exit 2; }
+          [ "$WORDS" -le 20000 ] || { echo "sail: words must be 20000 or fewer"; exit 2; }
+          sudo apt-get update -qq && sudo apt-get install -y -qq libgmp-dev zlib1g-dev
+          CC=clang bash tools/sail-oracle/build.sh "$RUNNER_TEMP/sail"
+          host_args=(--family sve --seed "$SEED" --count "$WORDS")
+          fuzz-results/fuzz_host "${host_args[@]}" > fuzz-results/chip.trace
+          "$RUNNER_TEMP/sail/sail_host" "${host_args[@]}" > fuzz-results/model.trace 2> fuzz-results/model.err
+          rc=0
+          {
+            echo "Arm Sail model vs this chip: seed=$SEED words=$WORDS host=$(uname -sm)"
+            grep -m1 'CPU part' /proc/cpuinfo | sed 's/^/cpu: /'
+            python3 tools/sail-oracle/compare.py fuzz-results/chip.trace fuzz-results/model.trace
+          } > fuzz-results/sail.log 2>&1 || rc=$?
+          grep -E '^(fuzz_host seed=|sail_model: )' fuzz-results/model.err | tail -n 80 >> fuzz-results/sail.log || true
+          cat fuzz-results/sail.log
+          {
+            echo "### Arm Sail model vs this chip (exit $rc)"
+            echo '```'
+            grep -E '^(Arm Sail|cpu: |could not check|words: |both |MISMATCH|DISAGREE|chip ran|model ran|model gave|not run)' fuzz-results/sail.log | head -n 200
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
@@ -283,7 +321,9 @@ jobs:
         if: always() && github.event.inputs.testfloat != 'true'
         with:
           name: nightly-fuzz-${{ steps.fuzz.outputs.seed }}
-          path: fuzz-results/run.log
+          path: |
+            fuzz-results/run.log
+            fuzz-results/sail.log
           if-no-files-found: warn
           retention-days: 30
       - name: Open an issue for a mismatch
