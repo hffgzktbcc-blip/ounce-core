@@ -75,10 +75,10 @@ In November 2026 Lua's `math.sin(1)` returned 1.1585 instead of about 0.84147 un
 
 ## Where this is headed
 
-The long version is [VISION.md](docs/VISION.md): understand why programs fail, and show when they work. The near-term direction:
+The long version is [VISION.md](docs/VISION.md): understand why programs fail, and show when they work - for working scientists in any field, not only papers. The near-term direction:
 
 - **Outside reproduction.** One developer outside the project reruns a receipt and reports a result - the real test of the whole approach. [How to rerun one](docs/REPRODUCE.md); [paste your receipt in #896](https://github.com/hffgzktbcc-blip/ounce-core/issues/896).
-- **Paper packages you can rerun.** Every published result as a small ARM64 program with pinned data and a receipt - including the ones that missed.
+- **Paper packages you can rerun** - and a tool a scientist can point at their own results: drop a paper in (anyone can), check its numbers and method, and use the receipt in their own tests and papers. Includes the ones that missed.
 - **Numeric-portability CI.** "Does my C library behave identically on ARM64 and x86?" Build it, run it, diff it - no ARM hardware needed to reproduce a report.
 - **A conformance suite other emulators can run**, and more of this one checked against real hardware.
 
