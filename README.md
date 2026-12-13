@@ -2,7 +2,8 @@
 
 # Ounce-Core
 
-**Run 64-bit ARM Linux programs on a Windows, Mac or Linux laptop in one download. Written in safe Rust, checked against real ARM chips and published science, with the gaps listed openly. Not a QEMU replacement.**
+**Run 64-bit ARM Linux programs on your laptop - then check the answer.**
+Three engines execute the same program, and the result is compared against real ARM silicon and published scientific results: every claim links to a rerunnable receipt. Written in safe Rust, one download, no Docker or VM. Not a QEMU replacement.
 
 [![CI](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml)
 [![Differential](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml)
@@ -17,10 +18,12 @@
 
 Ounce-Core is not a faster QEMU. It is a *correctness* emulator: you run an ARM64 Linux program, and you can check the answer across all emulated engines and real silicon hardware targets.
 
-- **Science you can check.** Published results rebuilt as small ARM64 programs and run under the emulator, with every number tied to pinned real data and a receipt in [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts). Misses are published too. [See the table](#science-you-can-check).
-- **Tested against real ARM chips, in public.** A fuzzer runs the same instruction words on an Apple M3 and an Arm server chip (Neoverse-N2 or V3) and on the emulator, and reports every difference. It found real bugs, which are fixed and recorded. [Details](docs/verify/insn-fuzzer/README.md).
-- **One download, no Docker or VM.** Release archives for Windows, macOS and Linux. QEMU's user mode runs only on Linux and BSD hosts.
-- **Inspectable.** Deterministic runs, exact instruction counts, a system-call trace, a JSON report and a browser playground.
+| In ten seconds | What it means |
+|---|---|
+| **Checked against real chips** | The same instruction words run on an Apple M3, an Arm server chip and the emulator, and every difference is reported - integer scalar, atomics and branches so far. It found real bugs; they are fixed and recorded. |
+| **Checked against published science** | Satellite orbits from 407 real TLEs, a clinical trial's printed numbers, exoplanet ephemerides, an orbit table that *did not* reproduce, analogue Hawking runs - each with a receipt in [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts), misses included. |
+| **Checked against itself** | Deterministic runs with exact instruction counts, a system-call trace, a JSON report and a browser playground. Engines agreeing is a regression check, never the correctness claim. |
+| **One download** | Release archives for Windows, macOS and Linux; no Docker, no VM. QEMU's user mode runs only on Linux and BSD hosts. |
 
 ## Quick start
 
@@ -64,7 +67,20 @@ The [instruction fuzzer](docs/verify/insn-fuzzer/README.md) generates random ins
 | Atomics ([#1015](https://github.com/hffgzktbcc-blip/ounce-core/pull/1015)) | Apple M3 and GitHub's Arm server | A real bug: an atomic crossing a 16-byte block should fault, and the emulator did not (580 words differed). Fixed; 0 differences afterwards on the M3. |
 | Conditional branches | Apple M3 and Neoverse-N2, 81,288 words each | 0 differences. Not covered: `BL` and register branches. |
 
-Not covered yet: exclusive loads and stores, system instructions. These are random words on two chips, not a proof. Also compared with hardware: Berkeley TestFloat, SVE permutes and conversions ([LIMITS](docs/LIMITS.md)).
+Not covered yet: exclusive loads and stores, system instructions. These are random words on two chips, so they check those families only, not the whole instruction set. Also compared with hardware: Berkeley TestFloat, SVE permutes and conversions ([LIMITS](docs/LIMITS.md)).
+
+## Our own bug, caught by testing
+
+In November 2026 Lua's `math.sin(1)` returned 1.1585 instead of about 0.84147 under Ounce-Core. That was our bug: the interpreter used the wrong sign in the fused multiply-subtract instructions `FNMADD` and `FNMSUB`. All three engines agreed with each other, so they could not see it; a separately built reference from real hardware did. The fix and its tests are recorded. [Read the story](docs/community/LUA_FP_BUG_WALKTHROUGH.md).
+
+## Where this is headed
+
+The long version is [VISION.md](docs/VISION.md): understand why programs fail, and show when they work. The near-term direction:
+
+- **Outside reproduction.** One developer outside the project reruns a receipt and reports a result - the real test of the whole approach. [How to rerun one](docs/REPRODUCE.md); [paste your receipt in #896](https://github.com/hffgzktbcc-blip/ounce-core/issues/896).
+- **Paper packages you can rerun.** Every published result as a small ARM64 program with pinned data and a receipt - including the ones that missed.
+- **Numeric-portability CI.** "Does my C library behave identically on ARM64 and x86?" Build it, run it, diff it - no ARM hardware needed to reproduce a report.
+- **A conformance suite other emulators can run**, and more of this one checked against real hardware.
 
 ## Use QEMU (or GitHub's free native ARM runners) instead if...
 
@@ -75,10 +91,6 @@ Not covered yet: exclusive loads and stores, system instructions. These are rand
 > - **`fork`, networking or real parallel threads**: not supported (threads run one at a time).
 > - **Speed**: on the one program measured, Tier-4 ran about 70 times slower than the chip ([measurement](docs/verify/long-run-speed/README.md)).
 > - **x86 programs on an ARM machine, or a whole operating system**: use QEMU full-system or Rosetta.
-
-## Our own bug, caught by testing
-
-In November 2026 Lua's `math.sin(1)` returned 1.1585 instead of about 0.84147 under Ounce-Core. That was our bug: the interpreter used the wrong sign in the fused multiply-subtract instructions `FNMADD` and `FNMSUB`. All three engines agreed with each other, so they could not see it; a separately built reference from real hardware did. The fix and its tests are recorded. [Read the story](docs/community/LUA_FP_BUG_WALKTHROUGH.md).
 
 ## Start here
 
