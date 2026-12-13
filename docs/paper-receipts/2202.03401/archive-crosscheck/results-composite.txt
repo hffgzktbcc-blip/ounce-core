@@ -1,0 +1,18 @@
+paper planets: 382, matched to a newer archive entry: 342, no match: 40
+agrees within 3 sigma: 324, disagrees >3 sigma: 18
+
+worst 12 (planet | cycles | diff s | sigma s | diff/sigma | archive pubdate):
+XO-3                   n=   1017 diff=  +53461.9 sig=   108.3 pull=   493.7  
+WASP-161               n=   -203 diff=   -7908.5 sig=   175.1 pull=    45.2  
+HAT-P-16               n=   -566 diff=    +881.9 sig=    43.9 pull=    20.1  
+WASP-020               n=   -539 diff=    +822.9 sig=    47.4 pull=    17.3  
+WASP-012               n=    547 diff=     +76.0 sig=     7.2 pull=    10.6  
+WASP-108               n=   -817 diff=    +348.1 sig=    43.3 pull=     8.0  
+CoRoT-11               n=    -31 diff=    +405.6 sig=    70.0 pull=     5.8  
+WASP-089               n=      0 diff=     -67.5 sig=    14.7 pull=     4.6  
+HAT-P-69               n=     -4 diff=    -423.6 sig=    92.4 pull=     4.6  
+HD_189733              n=   -305 diff=     +44.0 sig=     9.7 pull=     4.6  
+HATS-15                n=      0 diff=     -68.0 sig=    18.3 pull=     3.7  
+NGTS-10                n=   3255 diff=    -294.9 sig=    85.6 pull=     3.4  
+
+no archive match (first 15): EPIC_201498078, EPIC_211442297, HAT-P-48, HATS-19, HATS-20, HATS-21, HATS-37A, HATS-48, HATS-58, HD_003167c, HD_017156, HD_097658, KELT-04, KELT-19, KELT-23

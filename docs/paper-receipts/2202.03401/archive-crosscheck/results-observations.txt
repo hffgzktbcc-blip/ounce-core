@@ -1,0 +1,5 @@
+ 218  matches observations
+ 102  does not match within reported errors
+  61  Could not check (<3 times)
+   1  no observation exists
+total 382

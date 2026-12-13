@@ -1,0 +1,106 @@
+=== HAT-P-16 b (paper HAT-P-16: P=2.77596784 T0=2456598.79115) rows with P+T0: 10
+  2024-05  n=  -142 diff=     +50.3s P=2.775967270 Yal&ccedil;&#x131;nkaya et al. 2024
+  2023-03  n=   230 diff=     +17.9s P=2.775967480 Kokori et al. 2023
+  2022-04  n=     0 diff=      +0.0s P=2.775967840 Ivshina &amp; Winn 2022
+  2022-02  n=  -227 diff=     +33.7s P=2.775967700 Kokori et al. 2022
+  2017-07  n=  1445 diff=     -91.3s P=2.775967800 ExoFOP
+  2017-06  n=  -566 diff=     -46.9s P=2.775971200 Bonomo et al. 2017
+  2016-06  n=  -566 diff=     -35.7s P=2.775970244 Turner et al. 2016
+  2016-02  n=  -566 diff=     -37.4s P=2.775970400 Sada &amp; Ram&oacute;n-Fox 2016
+  2013-09  n=  -566 diff=     -46.9s P=2.775971200  Ciceri et al. 2013 
+  2010-09  n=  -566 diff=     -36.5s P=2.775960000  Buchhave et al. 2010 
+  median |diff| = 37.4s, max = 91.3s
+=== WASP-20 b (paper WASP-020: P=4.89964485 T0=2458356.56496) rows with P+T0: 6
+  2023-03  n=   -55 diff=      -2.9s P=4.899644770 Kokori et al. 2023
+  2022-04  n=     0 diff=      +0.0s P=4.899644850 Ivshina &amp; Winn 2022
+  2022-02  n=  -406 diff=     +12.9s P=4.899646100 Kokori et al. 2022
+  2017-07  n=   376 diff=     +25.3s P=4.899646100 ExoFOP
+  2017-06  n=  -539 diff=      +1.2s P=4.899628400 Bonomo et al. 2017
+  2015-03  n=  -539 diff=     -66.2s P=4.899628400 Anderson et al. 2015
+  median |diff| = 12.9s, max = 66.2s
+=== WASP-12 b (paper WASP-012: P=1.091419108 T0=2457010.512173) rows with P+T0: 12
+  2025-11  n=  2327 diff=    -111.3s P=1.091418666 Sodickson &amp; Grunblatt 2025
+  2024-06  n=   547 diff=     +76.0s P=1.091418901 Leonardi et al. 2024
+  2023-03  n=    24 diff=      -4.7s P=1.091419179 Kokori et al. 2023
+  2022-04  n=     0 diff=      +0.0s P=1.091419108 Ivshina &amp; Winn 2022
+  2022-02  n=  -381 diff=      +9.3s P=1.091419640 Kokori et al. 2022
+  2019-06  n= -2292 diff=    -115.6s P=1.091419900 &Ouml;zt&uuml;rk &amp; Erdem 2019
+  2017-07  n=  1679 diff=    -665.0s P=1.091430447 ExoFOP  <-- >3sig if composite
+  2017-06  n= -2292 diff=    -207.1s P=1.091420900 Bonomo et al. 2017
+  2017-02  n=  -764 diff=     +24.5s P=1.091420300 Collins et al. 2017
+  2016-06  n= -1707 diff=    -134.4s P=1.091421190 Turner et al. 2016
+  2016-04  n= -2292 diff=    -226.1s P=1.091421620 Maciejewski et al. 2016
+  2009-03  n= -2292 diff=    -300.5s P=1.091423000  Hebb et al. 2009   <-- >3sig if composite
+  median |diff| = 115.6s, max = 665.0s
+=== WASP-108 b (paper WASP-108: P=2.67554952 T0=2458599.714829) rows with P+T0: 1
+  2017-07  n=    -1 diff=     -53.0s P=2.675552124 ExoFOP
+  median |diff| = 53.0s, max = 53.0s
+=== CoRoT-11 b (paper CoRoT-11: P=2.994325 T0=2454690.49838) rows with P+T0: 5
+  2023-03  n=   444 diff=   -1423.9s P=2.994278030 Kokori et al. 2023  <-- >3sig if composite
+  2017-07  n=  1934 diff=   -6890.3s P=2.993281974 ExoFOP  <-- >3sig if composite
+  2017-06  n=     0 diff=     +63.1s P=2.994325000 Bonomo et al. 2017
+  2012-07  n=     0 diff=      +0.0s P=2.994325000 Gandolfi et al. 2012
+  2010-12  n=   -31 diff=    +405.6s P=2.994330000  Gandolfi et al. 2010   <-- >3sig if composite
+  median |diff| = 405.6s, max = 6890.3s
+=== WASP-89 b (paper WASP-089: P=3.3564227 T0=2456207.021921) rows with P+T0: 5
+  2023-03  n=   208 diff=     -89.2s P=3.356417980 Kokori et al. 2023
+  2022-02  n=    57 diff=     -26.3s P=3.356418200 Kokori et al. 2022
+  2017-07  n=  1370 diff=    -769.8s P=3.356605247 ExoFOP  <-- >3sig if composite
+  2017-06  n=     0 diff=      +0.0s P=3.356422700 Bonomo et al. 2017
+  2015-07  n=     0 diff=     -67.5s P=3.356422700 Hellier et al. 2015
+  median |diff| = 67.5s, max = 769.8s
+=== HAT-P-69 b (paper HAT-P-69: P=4.7869568 T0=2458514.94134) rows with P+T0: 5
+  2023-03  n=   137 diff=     -39.9s P=4.786988300 Kokori et al. 2023
+  2022-05  n=   151 diff=     -10.1s P=4.786949100 Patel &amp; Espinoza 2022
+  2022-04  n=     0 diff=      +0.0s P=4.786956800 Ivshina &amp; Winn 2022
+  2019-10  n=    -4 diff=    -423.6s P=4.786949100 Zhou et al. 2019  <-- >3sig if composite
+  2017-07  n=   306 diff=     +78.6s P=4.786958000 ExoFOP
+  median |diff| = 39.9s, max = 423.6s
+=== HD 189733 b (paper HD_189733: P=2.218575143 T0=2454632.19046) rows with P+T0: 11
+  2023-03  n=   704 diff=     +22.3s P=2.218574944 Kokori et al. 2023
+  2022-04  n=     0 diff=      +0.0s P=2.218575143 Ivshina &amp; Winn 2022
+  2022-02  n=  -103 diff=     +42.4s P=2.218575190 Kokori et al. 2022
+  2021-07  n=    84 diff=    +970.1s P=2.218555000 Rosenthal et al. 2021  <-- >3sig if composite
+  2019-11  n=  1669 diff=    -127.4s P=2.218577000 Addison et al. 2019
+  2017-07  n=  2316 diff=      -6.1s P=2.218574804 ExoFOP
+  2017-06  n=  -305 diff=     +44.0s P=2.218575200 Bonomo et al. 2017
+  2016-04  n=  -159 diff=     -25.8s P=2.218575670 Cegla et al. 2016
+  2015-07  n=  -305 diff=     +44.0s P=2.218575200 Baluev et al. 2015
+  2010-10  n=  -159 diff=     -25.8s P=2.218575670  Agol et al. 2010 
+  2005-12  n=  -452 diff=    -474.8s P=2.219000000  Bouchy et al. 2005   <-- >3sig if composite
+  median |diff| = 42.4s, max = 970.1s
+=== HATS-15 b (paper HATS-15: P=1.74748753 T0=2456387.212397) rows with P+T0: 2
+  2017-07  n=  2527 diff=    -701.9s P=1.747633045 ExoFOP  <-- >3sig if composite
+  2016-07  n=     0 diff=     -68.0s P=1.747487530 Ciceri et al. 2016
+  median |diff| = 701.9s, max = 701.9s
+=== KELT-24 b (paper KELT-24: P=5.5514946 T0=2458856.912636) rows with P+T0: 8
+  2024-09  n=    57 diff=     -34.8s P=5.551492960 Giovinazzi et al. 2024
+  2023-03  n=    37 diff=      +4.7s P=5.551493440 Kokori et al. 2023
+  2022-05  n=     7 diff=      +6.2s P=5.551497500 Patel &amp; Espinoza 2022
+  2022-04  n=     0 diff=      +0.0s P=5.551494600 Ivshina &amp; Winn 2022
+  2020-09  n=  -106 diff=     +33.0s P=5.551491800 Maciejewski 2020
+  2019-11  n=   -57 diff=     +12.6s P=5.551492600 Rodriguez et al. 2019
+  2019-11  n=  -106 diff=     +68.4s P=5.551490000 Hjorth et al. 2019
+  2017-07  n=   271 diff=     -99.5s P=5.551488800 ExoFOP
+  median |diff| = 33.0s, max = 99.5s
+=== XO-3 b (paper XO-3: P=3.191524 T0=2454178.58918) rows with P+T0: 12
+  2025-11  n=  1804 diff=     -69.6s P=3.191522558 Sodickson &amp; Grunblatt 2025
+  2025-04  n=  1017 diff=  +53461.9s P=3.191523090 Rusznak et al. 2025  <-- >3sig if composite
+  2023-03  n=  1015 diff=     +63.9s P=3.191524490 Kokori et al. 2023
+  2022-05  n=  1457 diff=     +68.4s P=3.191561000 Patel &amp; Espinoza 2022
+  2022-04  n=     0 diff=      +0.0s P=3.191524000 Ivshina &amp; Winn 2022
+  2022-02  n=   265 diff=     +36.3s P=3.191525000 Kokori et al. 2022
+  2017-07  n=  2030 diff=     -29.6s P=3.191525700 ExoFOP
+  2017-06  n=   349 diff=    +138.6s P=3.191532850 Bonomo et al. 2017
+  2017-01  n=    85 diff=     -53.6s P=3.191523000 Garai et al. 2017
+  2014-10  n=   702 diff=    +399.3s P=3.191532470 Wong et al. 2014  <-- >3sig if composite
+  2008-08  n=    85 diff=     -48.4s P=3.191523900  Winn et al. 2008 
+  2008-04  n=   -48 diff=     +58.1s P=3.191542600 Johns-Krull et al. 2008
+  median |diff| = 63.9s, max = 53461.9s
+=== WASP-161 b (paper WASP-161: P=5.405352 T0=2458513.90689) rows with P+T0: 5
+  2023-03  n=    79 diff=   -1305.3s P=5.405620200 Kokori et al. 2023  <-- >3sig if composite
+  2022-05  n=   134 diff=     -13.7s P=5.406042500 Patel &amp; Espinoza 2022
+  2022-04  n=     0 diff=      +0.0s P=5.405352000 Ivshina &amp; Winn 2022
+  2019-02  n=  -203 diff=   -7908.5s P=5.406042500 Barkaoui et al. 2019  <-- >3sig if composite
+  2017-07  n=   136 diff=     +79.0s P=5.405358300 ExoFOP
+  median |diff| = 79.0s, max = 7908.5s
