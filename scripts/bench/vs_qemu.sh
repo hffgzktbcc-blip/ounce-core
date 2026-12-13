@@ -196,6 +196,7 @@ for line in open(out + '/raw/records.tsv'):
 workloads = os.environ['B_WORKLOADS'].split()
 engines = os.environ['B_ENGINES'].split()
 order = ['native', 'qemu', 'interpreter']
+independent_reference = any(e in engines for e in ('native', 'qemu'))
 errors, summary = [], {}
 for h in workloads:
     ref_engine = next(e for e in order if e in engines)
@@ -222,6 +223,8 @@ doc = dict(schema='ounce-core/bench-vs-qemu-v1',
            git=dict(sha=os.environ['B_SHA'], dirty=os.environ['B_DIRTY'] == 'true'),
            tools=dict(ounce_core=os.environ['B_OCV'], qemu_aarch64=os.environ['B_QEMUV'], zig=os.environ['B_ZIGV'], cc=os.environ['B_CCV']),
            runs=int(os.environ['B_RUNS']), engines=engines, workloads=workloads,
+           reference_kind='independent' if independent_reference else 'self-comparison',
+           independent_reference=independent_reference,
            parity_ok=not errors, errors=errors, summary=summary, per_run=rows)
 open(out + '/results.json', 'w').write(json.dumps(doc, indent=2, sort_keys=True) + '\n')
 
@@ -232,9 +235,12 @@ md = ['# ounce-core vs native and qemu-aarch64', '',
       f"- Commit: `{doc['git']['sha']}`{' (dirty tree)' if doc['git']['dirty'] else ''}",
       f"- Tools: ounce-core {doc['tools']['ounce_core']}; qemu: {doc['tools']['qemu_aarch64']}; zig {doc['tools']['zig']}",
       f"- Runs per cell: {doc['runs']}; time is the median wall clock (includes startup and ELF load); RSS is the peak over runs.",
-      f"- Parity: {'every stdout SHA-256 matched the reference' if not errors else 'FAILED, see below'}. Reference per workload: native, else qemu-aarch64, else interpreter.",
+      ('- Parity: ' + ('every stdout SHA-256 matched the reference' if not errors else 'FAILED, see below') + '. Reference per workload: native, else qemu-aarch64.') if independent_reference else
+      ('- Parity (SELF-COMPARISON): ' + ('every stdout SHA-256 matched the interpreter' if not errors else 'FAILED, see below') + '. No native AArch64 or qemu-aarch64 reference on this host, so the interpreter is the reference; engine agreement is regression evidence, not an independent benchmark.'),
       '- "vs native" and "vs qemu" are engine time ÷ that engine\'s time: above 1× is slower, below 1× is faster. "—" means that engine did not run on this host.',
       '- Fallbacks: the Tier-4 report\'s `silent_fallback` flag, summed over runs. Engines share one decoder, so agreement is regression evidence, not proof.', '']
+if not independent_reference:
+    md += ['> **Self-comparison run:** no native AArch64 or qemu-aarch64 oracle on this host. The interpreter is used as the parity reference, so a matching stdout is regression evidence only - it is not an independent benchmark and must not be reported as one.', '']
 for h in workloads:
     s = summary[h]
     nat = s.get('native', {}).get('median_wall_ms')
