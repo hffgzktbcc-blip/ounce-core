@@ -1449,765 +1449,170 @@ static void run_cmp_and_while(void) {
 
 /* ---- predicate instructions: PTRUE/PTRUES, PFALSE, PTEST, predicate logic, CNTP, COMPACT, BRK ---- */
 
-#define PTRUES_IMM(SZ, PAT)                                                                              \
-    static uint64_t ptrues_##SZ##_##PAT(uint8_t *pd) {                                                   \
-        uint64_t f;                                                                                      \
-        __asm__ volatile(SVE_DIR "ptrues p0." #SZ ", #" #PAT "\n\t"                                     \
-                         "str p0, [%0]\n\t"                                                              \
-                         "mrs %1, nzcv"                                                                  \
-                         : "=r"(pd), "=&r"(f)                                                            \
-                         :                                                                               \
-                         : "p0", "cc", "memory");                                                        \
-        return f;                                                                                        \
+/* NZCV is cleared first, so an instruction that must leave the flags alone shows 0 and the flags of a
+ * flag-setting one never depend on earlier code. Every case digests the P register and NZCV. */
+typedef uint64_t (*pred0_fn)(uint8_t *pd);
+#define PRED0(NAME, INSN)                                                                              \
+    static uint64_t NAME(uint8_t *pd) {                                                                \
+        uint64_t f;                                                                                    \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\t"                                                   \
+                         "msr nzcv, xzr\n\t" INSN "\n\t"                                              \
+                         "mrs %0, nzcv\n\t"                                                           \
+                         "str p0, [%1]"                                                                \
+                         : "=&r"(f)                                                                    \
+                         : "r"(pd)                                                                     \
+                         : "p0", "cc", "memory");                                                      \
+        return f;                                                                                      \
     }
-PTRUES_IMM(b, 0) PTRUES_IMM(b, 1) PTRUES_IMM(b, 2) PTRUES_IMM(b, 3)
-PTRUES_IMM(b, 4) PTRUES_IMM(b, 5) PTRUES_IMM(b, 6) PTRUES_IMM(b, 7)
-PTRUES_IMM(b, 8) PTRUES_IMM(b, 9) PTRUES_IMM(b, 10) PTRUES_IMM(b, 11)
-PTRUES_IMM(b, 12) PTRUES_IMM(b, 13) PTRUES_IMM(b, 14) PTRUES_IMM(b, 15)
-PTRUES_IMM(h, 0) PTRUES_IMM(h, 1) PTRUES_IMM(h, 2) PTRUES_IMM(h, 3)
-PTRUES_IMM(h, 4) PTRUES_IMM(h, 5) PTRUES_IMM(h, 6) PTRUES_IMM(h, 7)
-PTRUES_IMM(h, 8) PTRUES_IMM(h, 9) PTRUES_IMM(h, 10) PTRUES_IMM(h, 11)
-PTRUES_IMM(h, 12) PTRUES_IMM(h, 13) PTRUES_IMM(h, 14) PTRUES_IMM(h, 15)
-PTRUES_IMM(s, 0) PTRUES_IMM(s, 1) PTRUES_IMM(s, 2) PTRUES_IMM(s, 3)
-PTRUES_IMM(s, 4) PTRUES_IMM(s, 5) PTRUES_IMM(s, 6) PTRUES_IMM(s, 7)
-PTRUES_IMM(s, 8) PTRUES_IMM(s, 9) PTRUES_IMM(s, 10) PTRUES_IMM(s, 11)
-PTRUES_IMM(s, 12) PTRUES_IMM(s, 13) PTRUES_IMM(s, 14) PTRUES_IMM(s, 15)
-PTRUES_IMM(d, 0) PTRUES_IMM(d, 1) PTRUES_IMM(d, 2) PTRUES_IMM(d, 3)
-PTRUES_IMM(d, 4) PTRUES_IMM(d, 5) PTRUES_IMM(d, 6) PTRUES_IMM(d, 7)
-PTRUES_IMM(d, 8) PTRUES_IMM(d, 9) PTRUES_IMM(d, 10) PTRUES_IMM(d, 11)
-PTRUES_IMM(d, 12) PTRUES_IMM(d, 13) PTRUES_IMM(d, 14) PTRUES_IMM(d, 15)
+#define PATTERNS(X, OP, T)                                                                             \
+    X(OP, T, 0) X(OP, T, 1) X(OP, T, 2) X(OP, T, 3) X(OP, T, 4) X(OP, T, 5) X(OP, T, 6) X(OP, T, 7)  \
+    X(OP, T, 8) X(OP, T, 9) X(OP, T, 10) X(OP, T, 11) X(OP, T, 12) X(OP, T, 13) X(OP, T, 29)          \
+    X(OP, T, 30) X(OP, T, 31)
+#define PTRUE_DEF(OP, T, N) PRED0(OP##_##T##_##N, #OP " p0." #T ", #" #N)
+#define PTRUE_PTR(OP, T, N) OP##_##T##_##N,
+#define PTRUE_SIZES(OP)                                                                                \
+    PATTERNS(PTRUE_DEF, OP, b) PATTERNS(PTRUE_DEF, OP, h) PATTERNS(PTRUE_DEF, OP, s)                  \
+    PATTERNS(PTRUE_DEF, OP, d)                                                                         \
+    static const pred0_fn OP##_b[] = {PATTERNS(PTRUE_PTR, OP, b)};                                    \
+    static const pred0_fn OP##_h[] = {PATTERNS(PTRUE_PTR, OP, h)};                                    \
+    static const pred0_fn OP##_s[] = {PATTERNS(PTRUE_PTR, OP, s)};                                    \
+    static const pred0_fn OP##_d[] = {PATTERNS(PTRUE_PTR, OP, d)};
+PTRUE_SIZES(ptrue)
+PTRUE_SIZES(ptrues)
+PRED0(pfalse_b, "pfalse p0.b")
 
-#define PTRUE_IMM(SZ, PAT)                                                                               \
-    static uint64_t ptrue_##SZ##_##PAT(uint8_t *pd) {                                                    \
-        uint64_t f;                                                                                      \
-        __asm__ volatile(SVE_DIR "ptrue p0." #SZ ", #" #PAT "\n\t"                                      \
-                         "str p0, [%0]\n\t"                                                              \
-                         "mrs %1, nzcv"                                                                  \
-                         : "=r"(pd), "=&r"(f)                                                            \
-                         :                                                                               \
-                         : "p0", "cc", "memory");                                                        \
-        return f;                                                                                        \
-    }
-PTRUE_IMM(b, 0) PTRUE_IMM(b, 1) PTRUE_IMM(b, 2) PTRUE_IMM(b, 3)
-PTRUE_IMM(b, 4) PTRUE_IMM(b, 5) PTRUE_IMM(b, 6) PTRUE_IMM(b, 7)
-PTRUE_IMM(b, 8) PTRUE_IMM(b, 9) PTRUE_IMM(b, 10) PTRUE_IMM(b, 11)
-PTRUE_IMM(b, 12) PTRUE_IMM(b, 13) PTRUE_IMM(b, 14) PTRUE_IMM(b, 15)
-PTRUE_IMM(h, 0) PTRUE_IMM(h, 1) PTRUE_IMM(h, 2) PTRUE_IMM(h, 3)
-PTRUE_IMM(h, 4) PTRUE_IMM(h, 5) PTRUE_IMM(h, 6) PTRUE_IMM(h, 7)
-PTRUE_IMM(h, 8) PTRUE_IMM(h, 9) PTRUE_IMM(h, 10) PTRUE_IMM(h, 11)
-PTRUE_IMM(h, 12) PTRUE_IMM(h, 13) PTRUE_IMM(h, 14) PTRUE_IMM(h, 15)
-PTRUE_IMM(s, 0) PTRUE_IMM(s, 1) PTRUE_IMM(s, 2) PTRUE_IMM(s, 3)
-PTRUE_IMM(s, 4) PTRUE_IMM(s, 5) PTRUE_IMM(s, 6) PTRUE_IMM(s, 7)
-PTRUE_IMM(s, 8) PTRUE_IMM(s, 9) PTRUE_IMM(s, 10) PTRUE_IMM(s, 11)
-PTRUE_IMM(s, 12) PTRUE_IMM(s, 13) PTRUE_IMM(s, 14) PTRUE_IMM(s, 15)
-PTRUE_IMM(d, 0) PTRUE_IMM(d, 1) PTRUE_IMM(d, 2) PTRUE_IMM(d, 3)
-PTRUE_IMM(d, 4) PTRUE_IMM(d, 5) PTRUE_IMM(d, 6) PTRUE_IMM(d, 7)
-PTRUE_IMM(d, 8) PTRUE_IMM(d, 9) PTRUE_IMM(d, 10) PTRUE_IMM(d, 11)
-PTRUE_IMM(d, 12) PTRUE_IMM(d, 13) PTRUE_IMM(d, 14) PTRUE_IMM(d, 15)
-
-static uint64_t ptrue_b(uint8_t *pd, uint8_t pattern) {
-    switch (pattern) {
-        case 0: return ptrue_b_0(pd);
-        case 1: return ptrue_b_1(pd);
-        case 2: return ptrue_b_2(pd);
-        case 3: return ptrue_b_3(pd);
-        case 4: return ptrue_b_4(pd);
-        case 5: return ptrue_b_5(pd);
-        case 6: return ptrue_b_6(pd);
-        case 7: return ptrue_b_7(pd);
-        case 8: return ptrue_b_8(pd);
-        case 9: return ptrue_b_9(pd);
-        case 10: return ptrue_b_10(pd);
-        case 11: return ptrue_b_11(pd);
-        case 12: return ptrue_b_12(pd);
-        case 13: return ptrue_b_13(pd);
-        case 14: return ptrue_b_14(pd);
-        case 15: return ptrue_b_15(pd);
-    }
-    return 0;
+static void digest_pred(digest_t *dg, const uint8_t *pd, uint64_t f) {
+    uint8_t out[3] = {pd[0], pd[1], (uint8_t)(f >> 28)};
+    fnv_bytes(dg, out, 3);
 }
 
-static uint64_t ptrue_h(uint8_t *pd, uint8_t pattern) {
-    switch (pattern) {
-        case 0: return ptrue_h_0(pd);
-        case 1: return ptrue_h_1(pd);
-        case 2: return ptrue_h_2(pd);
-        case 3: return ptrue_h_3(pd);
-        case 4: return ptrue_h_4(pd);
-        case 5: return ptrue_h_5(pd);
-        case 6: return ptrue_h_6(pd);
-        case 7: return ptrue_h_7(pd);
-        case 8: return ptrue_h_8(pd);
-        case 9: return ptrue_h_9(pd);
-        case 10: return ptrue_h_10(pd);
-        case 11: return ptrue_h_11(pd);
-        case 12: return ptrue_h_12(pd);
-        case 13: return ptrue_h_13(pd);
-        case 14: return ptrue_h_14(pd);
-        case 15: return ptrue_h_15(pd);
-    }
-    return 0;
-}
-
-static uint64_t ptrue_s(uint8_t *pd, uint8_t pattern) {
-    switch (pattern) {
-        case 0: return ptrue_s_0(pd);
-        case 1: return ptrue_s_1(pd);
-        case 2: return ptrue_s_2(pd);
-        case 3: return ptrue_s_3(pd);
-        case 4: return ptrue_s_4(pd);
-        case 5: return ptrue_s_5(pd);
-        case 6: return ptrue_s_6(pd);
-        case 7: return ptrue_s_7(pd);
-        case 8: return ptrue_s_8(pd);
-        case 9: return ptrue_s_9(pd);
-        case 10: return ptrue_s_10(pd);
-        case 11: return ptrue_s_11(pd);
-        case 12: return ptrue_s_12(pd);
-        case 13: return ptrue_s_13(pd);
-        case 14: return ptrue_s_14(pd);
-        case 15: return ptrue_s_15(pd);
-    }
-    return 0;
-}
-
-static uint64_t ptrue_d(uint8_t *pd, uint8_t pattern) {
-    switch (pattern) {
-        case 0: return ptrue_d_0(pd);
-        case 1: return ptrue_d_1(pd);
-        case 2: return ptrue_d_2(pd);
-        case 3: return ptrue_d_3(pd);
-        case 4: return ptrue_d_4(pd);
-        case 5: return ptrue_d_5(pd);
-        case 6: return ptrue_d_6(pd);
-        case 7: return ptrue_d_7(pd);
-        case 8: return ptrue_d_8(pd);
-        case 9: return ptrue_d_9(pd);
-        case 10: return ptrue_d_10(pd);
-        case 11: return ptrue_d_11(pd);
-        case 12: return ptrue_d_12(pd);
-        case 13: return ptrue_d_13(pd);
-        case 14: return ptrue_d_14(pd);
-        case 15: return ptrue_d_15(pd);
-    }
-    return 0;
-}
-
-static uint64_t ptrues_b(uint8_t *pd, uint8_t pattern) {
-    switch (pattern) {
-        case 0: return ptrues_b_0(pd);
-        case 1: return ptrues_b_1(pd);
-        case 2: return ptrues_b_2(pd);
-        case 3: return ptrues_b_3(pd);
-        case 4: return ptrues_b_4(pd);
-        case 5: return ptrues_b_5(pd);
-        case 6: return ptrues_b_6(pd);
-        case 7: return ptrues_b_7(pd);
-        case 8: return ptrues_b_8(pd);
-        case 9: return ptrues_b_9(pd);
-        case 10: return ptrues_b_10(pd);
-        case 11: return ptrues_b_11(pd);
-        case 12: return ptrues_b_12(pd);
-        case 13: return ptrues_b_13(pd);
-        case 14: return ptrues_b_14(pd);
-        case 15: return ptrues_b_15(pd);
-    }
-    return 0;
-}
-
-static uint64_t ptrues_h(uint8_t *pd, uint8_t pattern) {
-    switch (pattern) {
-        case 0: return ptrues_h_0(pd);
-        case 1: return ptrues_h_1(pd);
-        case 2: return ptrues_h_2(pd);
-        case 3: return ptrues_h_3(pd);
-        case 4: return ptrues_h_4(pd);
-        case 5: return ptrues_h_5(pd);
-        case 6: return ptrues_h_6(pd);
-        case 7: return ptrues_h_7(pd);
-        case 8: return ptrues_h_8(pd);
-        case 9: return ptrues_h_9(pd);
-        case 10: return ptrues_h_10(pd);
-        case 11: return ptrues_h_11(pd);
-        case 12: return ptrues_h_12(pd);
-        case 13: return ptrues_h_13(pd);
-        case 14: return ptrues_h_14(pd);
-        case 15: return ptrues_h_15(pd);
-    }
-    return 0;
-}
-
-static uint64_t ptrues_s(uint8_t *pd, uint8_t pattern) {
-    switch (pattern) {
-        case 0: return ptrues_s_0(pd);
-        case 1: return ptrues_s_1(pd);
-        case 2: return ptrues_s_2(pd);
-        case 3: return ptrues_s_3(pd);
-        case 4: return ptrues_s_4(pd);
-        case 5: return ptrues_s_5(pd);
-        case 6: return ptrues_s_6(pd);
-        case 7: return ptrues_s_7(pd);
-        case 8: return ptrues_s_8(pd);
-        case 9: return ptrues_s_9(pd);
-        case 10: return ptrues_s_10(pd);
-        case 11: return ptrues_s_11(pd);
-        case 12: return ptrues_s_12(pd);
-        case 13: return ptrues_s_13(pd);
-        case 14: return ptrues_s_14(pd);
-        case 15: return ptrues_s_15(pd);
-    }
-    return 0;
-}
-
-static uint64_t ptrues_d(uint8_t *pd, uint8_t pattern) {
-    switch (pattern) {
-        case 0: return ptrues_d_0(pd);
-        case 1: return ptrues_d_1(pd);
-        case 2: return ptrues_d_2(pd);
-        case 3: return ptrues_d_3(pd);
-        case 4: return ptrues_d_4(pd);
-        case 5: return ptrues_d_5(pd);
-        case 6: return ptrues_d_6(pd);
-        case 7: return ptrues_d_7(pd);
-        case 8: return ptrues_d_8(pd);
-        case 9: return ptrues_d_9(pd);
-        case 10: return ptrues_d_10(pd);
-        case 11: return ptrues_d_11(pd);
-        case 12: return ptrues_d_12(pd);
-        case 13: return ptrues_d_13(pd);
-        case 14: return ptrues_d_14(pd);
-        case 15: return ptrues_d_15(pd);
-    }
-    return 0;
-}
-
-static void pfalse_b(uint8_t *pd) {
-    __asm__ volatile(SVE_DIR ".inst 0x2518E400\n\t"
-                     "str p0, [%0]"
-                     : : "r"(pd) : "p0", "memory");
-}
-static void pfalse_h(uint8_t *pd) {
-    __asm__ volatile(SVE_DIR ".inst 0x2518E400\n\t"
-                     "str p0, [%0]"
-                     : : "r"(pd) : "p0", "memory");
-}
-static void pfalse_s(uint8_t *pd) {
-    __asm__ volatile(SVE_DIR ".inst 0x2518E400\n\t"
-                     "str p0, [%0]"
-                     : : "r"(pd) : "p0", "memory");
-}
-static void pfalse_d(uint8_t *pd) {
-    __asm__ volatile(SVE_DIR ".inst 0x2518E400\n\t"
-                     "str p0, [%0]"
-                     : : "r"(pd) : "p0", "memory");
-}
-
-typedef uint64_t (*ptest_fn)(uint8_t *pd, const uint8_t *pg, const uint8_t *pn);
-#define PTEST(NAME, MN, T)                                                                               \
-    static uint64_t NAME(uint8_t *pd, const uint8_t *pg, const uint8_t *pn) {                            \
-        uint64_t f;                                                                                      \
-        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\t"                                                      \
-                         "ldr p1, [%2]\n\t"                                                              \
-                         MN " p0, p0, p1\n\t"                                                            \
-                         "mrs %0, nzcv"                                                                  \
-                         : "=&r"(f)                                                                      \
-                         : "r"(pd), "r"(pg), "r"(pn)                                                     \
-                         : "p0", "p1", "cc", "memory");                                                  \
-        return f;                                                                                        \
-    }
-PTEST(ptest_b, "ptest", "b")
-PTEST(ptest_h, "ptest", "h")
-PTEST(ptest_s, "ptest", "s")
-PTEST(ptest_d, "ptest", "d")
-
-typedef uint64_t (*pred_logic_fn)(uint8_t *pd, const uint8_t *pg, const uint8_t *pn, const uint8_t *pm);
-#define PRED_LOGIC(NAME, MN)                                                                             \
-    static uint64_t NAME(uint8_t *pd, const uint8_t *pg, const uint8_t *pn, const uint8_t *pm) {         \
-        uint64_t f;                                                                                      \
-        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\t"                                                      \
-                         "ldr p1, [%2]\n\t"                                                              \
-                         "ldr p2, [%3]\n\t"                                                              \
-                         MN " p0, p1, p2\n\t"                                                            \
-                         "str p0, [%0]\n\t"                                                              \
-                         "mrs %1, nzcv"                                                                  \
-                         : "=r"(pd), "=&r"(f)                                                            \
-                         : "r"(pg), "r"(pn), "r"(pm)                                                     \
-                         : "p0", "p1", "p2", "cc", "memory");                                            \
-        return f;                                                                                        \
-    }
-PRED_LOGIC(pred_and, "and")
-PRED_LOGIC(pred_bic, "bic")
-PRED_LOGIC(pred_eor, "eor")
-PRED_LOGIC(pred_orr, "orr")
-PRED_LOGIC(pred_nand, "nand")
-PRED_LOGIC(pred_nor, "nor")
-PRED_LOGIC(pred_orn, "orn")
-
-typedef uint64_t (*cntp_fn)(uint8_t *pd, const uint8_t *pg, const uint8_t *pn, unsigned esize);
-#define CNTP(NAME, T, ES)                                                                                \
-    static uint64_t NAME(uint8_t *pd, const uint8_t *pg, const uint8_t *pn, unsigned esize) {            \
-        uint64_t f;                                                                                      \
-        (void)esize;                                                                                     \
-        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\t"                                                      \
-                         "ldr p1, [%2]\n\t"                                                              \
-                         "cntp p0." T ", p0, p1\n\t"                                                     \
-                         "str p0, [%0]\n\t"                                                              \
-                         "mrs %1, nzcv"                                                                  \
-                         : "=r"(pd), "=&r"(f)                                                            \
-                         : "r"(pg), "r"(pn)                                                              \
-                         : "p0", "p1", "cc", "memory");                                                  \
-        return f;                                                                                        \
-    }
-CNTP(cntp_b, "b", 0)
-CNTP(cntp_h, "h", 1)
-CNTP(cntp_s, "s", 2)
-CNTP(cntp_d, "d", 3)
-
-typedef void (*compact_fn)(uint8_t *d, const uint8_t *pg, const uint8_t *n, unsigned esize);
-#define COMPACT(NAME, T, ES)                                                                             \
-    static void NAME(uint8_t *d, const uint8_t *pg, const uint8_t *n, unsigned esize) {                  \
-        (void)esize;                                                                                     \
-        __asm__ volatile(SVE_DIR "ldr q0, [%2]\n\t"                                                      \
-                         "ldr p0, [%1]\n\t"                                                              \
-                         "compact z0." T ", p0, z0." T "\n\t"                                            \
-                         "str q0, [%0]"                                                                  \
-                         :                                                                               \
-                         : "r"(d), "r"(pg), "r"(n)                                                       \
-                         : "v0", "p0", "memory");                                                        \
-    }
-COMPACT(compact_b, "b", 0)
-COMPACT(compact_h, "h", 1)
-COMPACT(compact_s, "s", 2)
-COMPACT(compact_d, "d", 3)
-
-typedef uint64_t (*brk_fn)(uint8_t *pd, const uint8_t *pg, const uint8_t *pn);
-#define BRK(NAME, MN, T)                                                                                 \
-    static uint64_t NAME(uint8_t *pd, const uint8_t *pg, const uint8_t *pn) {                            \
-        uint64_t f;                                                                                      \
-        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\t"                                                      \
-                         "ldr p1, [%2]\n\t"                                                              \
-                         MN " p0." T ", p0, p1\n\t"                                                      \
-                         "str p0, [%0]\n\t"                                                              \
-                         "mrs %1, nzcv"                                                                  \
-                         : "=r"(pd), "=&r"(f)                                                            \
-                         : "r"(pg), "r"(pn)                                                              \
-                         : "p0", "p1", "cc", "memory");                                                  \
-        return f;                                                                                        \
-    }
-BRK(brka_b, "brka", "b")
-BRK(brkb_b, "brkb", "b")
-BRK(brkas_b, "brkas", "b")
-BRK(brkbs_b, "brkbs", "b")
-BRK(brka_h, "brka", "h")
-BRK(brkb_h, "brkb", "h")
-BRK(brkas_h, "brkas", "h")
-BRK(brkbs_h, "brkbs", "h")
-BRK(brka_s, "brka", "s")
-BRK(brkb_s, "brkb", "s")
-BRK(brkas_s, "brkas", "s")
-BRK(brkbs_s, "brkbs", "s")
-BRK(brka_d, "brka", "d")
-BRK(brkb_d, "brkb", "d")
-BRK(brkas_d, "brkas", "d")
-BRK(brkbs_d, "brkbs", "d")
-
-static void run_ptrue_b(void) {
+static void run_pred0(const char *name, const char *sz, const pred0_fn *fn, unsigned n) {
     digest_t dg;
     fnv_init(&dg);
-    for (unsigned pattern = 0; pattern < 16; pattern++) {
-        uint8_t pd[2] = {0xA5, 0xA5}, out[3];
-        uint64_t f = ptrue_b(pd, (uint8_t)pattern);
-        out[0] = pd[0];
-        out[1] = pd[1];
-        out[2] = (uint8_t)(f >> 28);
-        fnv_bytes(&dg, out, 3);
-        if (pattern < 2) {
-            printf("  ptrue.b pattern=%u", pattern);
-            print_hex("pd,nzcv", out, 3);
-            printf("\n");
-        }
-    }
-    printf("ptrue.b n=16 fnv=%016" PRIx64 "\n", dg.h);
-    total_cases += 16;
-}
-
-static void run_ptrue_h(void) {
-    digest_t dg;
-    fnv_init(&dg);
-    for (unsigned pattern = 0; pattern < 16; pattern++) {
-        uint8_t pd[2] = {0xA5, 0xA5}, out[3];
-        uint64_t f = ptrue_h(pd, (uint8_t)pattern);
-        out[0] = pd[0];
-        out[1] = pd[1];
-        out[2] = (uint8_t)(f >> 28);
-        fnv_bytes(&dg, out, 3);
-        if (pattern < 2) {
-            printf("  ptrue.h pattern=%u", pattern);
-            print_hex("pd,nzcv", out, 3);
-            printf("\n");
-        }
-    }
-    printf("ptrue.h n=16 fnv=%016" PRIx64 "\n", dg.h);
-    total_cases += 16;
-}
-
-static void run_ptrue_s(void) {
-    digest_t dg;
-    fnv_init(&dg);
-    for (unsigned pattern = 0; pattern < 16; pattern++) {
-        uint8_t pd[2] = {0xA5, 0xA5}, out[3];
-        uint64_t f = ptrue_s(pd, (uint8_t)pattern);
-        out[0] = pd[0];
-        out[1] = pd[1];
-        out[2] = (uint8_t)(f >> 28);
-        fnv_bytes(&dg, out, 3);
-        if (pattern < 2) {
-            printf("  ptrue.s pattern=%u", pattern);
-            print_hex("pd,nzcv", out, 3);
-            printf("\n");
-        }
-    }
-    printf("ptrue.s n=16 fnv=%016" PRIx64 "\n", dg.h);
-    total_cases += 16;
-}
-
-static void run_ptrue_d(void) {
-    digest_t dg;
-    fnv_init(&dg);
-    for (unsigned pattern = 0; pattern < 16; pattern++) {
-        uint8_t pd[2] = {0xA5, 0xA5}, out[3];
-        uint64_t f = ptrue_d(pd, (uint8_t)pattern);
-        out[0] = pd[0];
-        out[1] = pd[1];
-        out[2] = (uint8_t)(f >> 28);
-        fnv_bytes(&dg, out, 3);
-        if (pattern < 2) {
-            printf("  ptrue.d pattern=%u", pattern);
-            print_hex("pd,nzcv", out, 3);
-            printf("\n");
-        }
-    }
-    printf("ptrue.d n=16 fnv=%016" PRIx64 "\n", dg.h);
-    total_cases += 16;
-}
-
-static void run_ptrues_b(void) {
-    digest_t dg;
-    fnv_init(&dg);
-    for (unsigned pattern = 0; pattern < 16; pattern++) {
-        uint8_t pd[2] = {0xA5, 0xA5}, out[3];
-        uint64_t f = ptrues_b(pd, (uint8_t)pattern);
-        out[0] = pd[0];
-        out[1] = pd[1];
-        out[2] = (uint8_t)(f >> 28);
-        fnv_bytes(&dg, out, 3);
-        if (pattern < 2) {
-            printf("  ptrues.b pattern=%u", pattern);
-            print_hex("pd,nzcv", out, 3);
-            printf("\n");
-        }
-    }
-    printf("ptrues.b n=16 fnv=%016" PRIx64 "\n", dg.h);
-    total_cases += 16;
-}
-
-static void run_ptrues_h(void) {
-    digest_t dg;
-    fnv_init(&dg);
-    for (unsigned pattern = 0; pattern < 16; pattern++) {
-        uint8_t pd[2] = {0xA5, 0xA5}, out[3];
-        uint64_t f = ptrues_h(pd, (uint8_t)pattern);
-        out[0] = pd[0];
-        out[1] = pd[1];
-        out[2] = (uint8_t)(f >> 28);
-        fnv_bytes(&dg, out, 3);
-        if (pattern < 2) {
-            printf("  ptrues.h pattern=%u", pattern);
-            print_hex("pd,nzcv", out, 3);
-            printf("\n");
-        }
-    }
-    printf("ptrues.h n=16 fnv=%016" PRIx64 "\n", dg.h);
-    total_cases += 16;
-}
-
-static void run_ptrues_s(void) {
-    digest_t dg;
-    fnv_init(&dg);
-    for (unsigned pattern = 0; pattern < 16; pattern++) {
-        uint8_t pd[2] = {0xA5, 0xA5}, out[3];
-        uint64_t f = ptrues_s(pd, (uint8_t)pattern);
-        out[0] = pd[0];
-        out[1] = pd[1];
-        out[2] = (uint8_t)(f >> 28);
-        fnv_bytes(&dg, out, 3);
-        if (pattern < 2) {
-            printf("  ptrues.s pattern=%u", pattern);
-            print_hex("pd,nzcv", out, 3);
-            printf("\n");
-        }
-    }
-    printf("ptrues.s n=16 fnv=%016" PRIx64 "\n", dg.h);
-    total_cases += 16;
-}
-
-static void run_ptrues_d(void) {
-    digest_t dg;
-    fnv_init(&dg);
-    for (unsigned pattern = 0; pattern < 16; pattern++) {
-        uint8_t pd[2] = {0xA5, 0xA5}, out[3];
-        uint64_t f = ptrues_d(pd, (uint8_t)pattern);
-        out[0] = pd[0];
-        out[1] = pd[1];
-        out[2] = (uint8_t)(f >> 28);
-        fnv_bytes(&dg, out, 3);
-        if (pattern < 2) {
-            printf("  ptrues.d pattern=%u", pattern);
-            print_hex("pd,nzcv", out, 3);
-            printf("\n");
-        }
-    }
-    printf("ptrues.d n=16 fnv=%016" PRIx64 "\n", dg.h);
-    total_cases += 16;
-}
-
-static void run_pfalse_b(void) {
-    digest_t dg;
-    fnv_init(&dg);
-    for (unsigned i = 0; i < 10; i++) {
+    for (unsigned i = 0; i < n; i++) {
         uint8_t pd[2] = {0xA5, 0xA5};
-        pfalse_b(pd);
-        fnv_bytes(&dg, pd, 2);
-        if (i < 2) {
-            printf("  pfalse.b i=%u", i);
-            print_hex("pd", pd, 2);
-            printf("\n");
-        }
+        digest_pred(&dg, pd, fn[i](pd));
     }
-    printf("pfalse.b n=10 fnv=%016" PRIx64 "\n", dg.h);
-    total_cases += 10;
+    printf("%s.%s n=%u fnv=%016" PRIx64 "\n", name, sz, n, dg.h);
+    total_cases += n;
 }
 
-static void run_pfalse_h(void) {
-    digest_t dg;
-    fnv_init(&dg);
-    for (unsigned i = 0; i < 10; i++) {
-        uint8_t pd[2] = {0xA5, 0xA5};
-        pfalse_h(pd);
-        fnv_bytes(&dg, pd, 2);
-        if (i < 2) {
-            printf("  pfalse.h i=%u", i);
-            print_hex("pd", pd, 2);
-            printf("\n");
-        }
+/* PTEST, predicate logic and BRK: p1 = governing predicate, p2 and p3 = sources, p0 = destination. */
+typedef uint64_t (*pred3_fn)(uint8_t *pd, const uint8_t *pg, const uint8_t *pn, const uint8_t *pm);
+#define PRED3(NAME, INSN)                                                                              \
+    static uint64_t NAME(uint8_t *pd, const uint8_t *pg, const uint8_t *pn, const uint8_t *pm) {      \
+        uint64_t f;                                                                                    \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\t"                                                   \
+                         "ldr p1, [%2]\n\t"                                                            \
+                         "ldr p2, [%3]\n\t"                                                            \
+                         "ldr p3, [%4]\n\t"                                                            \
+                         "msr nzcv, xzr\n\t" INSN "\n\t"                                              \
+                         "mrs %0, nzcv\n\t"                                                           \
+                         "str p0, [%1]"                                                                \
+                         : "=&r"(f)                                                                    \
+                         : "r"(pd), "r"(pg), "r"(pn), "r"(pm)                                         \
+                         : "p0", "p1", "p2", "p3", "cc", "memory");                                   \
+        return f;                                                                                      \
     }
-    printf("pfalse.h n=10 fnv=%016" PRIx64 "\n", dg.h);
-    total_cases += 10;
-}
+#define PRED_LOGIC(X) X(and) X(ands) X(bic) X(bics) X(eor) X(eors) X(orr) X(orrs) X(nand) X(nands)    \
+    X(nor) X(nors) X(orn) X(orns)
+#define LOGIC_DEF(OP) PRED3(pl_##OP, #OP " p0.b, p1/z, p2.b, p3.b")
+PRED_LOGIC(LOGIC_DEF)
+PRED3(ptest_b, "ptest p1, p2.b")
+PRED3(brka_z, "brka p0.b, p1/z, p2.b")
+PRED3(brkb_z, "brkb p0.b, p1/z, p2.b")
+PRED3(brkas_z, "brkas p0.b, p1/z, p2.b")
+PRED3(brkbs_z, "brkbs p0.b, p1/z, p2.b")
 
-static void run_pfalse_s(void) {
-    digest_t dg;
-    fnv_init(&dg);
-    for (unsigned i = 0; i < 10; i++) {
-        uint8_t pd[2] = {0xA5, 0xA5};
-        pfalse_s(pd);
-        fnv_bytes(&dg, pd, 2);
-        if (i < 2) {
-            printf("  pfalse.s i=%u", i);
-            print_hex("pd", pd, 2);
-            printf("\n");
-        }
-    }
-    printf("pfalse.s n=10 fnv=%016" PRIx64 "\n", dg.h);
-    total_cases += 10;
-}
-
-static void run_pfalse_d(void) {
-    digest_t dg;
-    fnv_init(&dg);
-    for (unsigned i = 0; i < 10; i++) {
-        uint8_t pd[2] = {0xA5, 0xA5};
-        pfalse_d(pd);
-        fnv_bytes(&dg, pd, 2);
-        if (i < 2) {
-            printf("  pfalse.d i=%u", i);
-            print_hex("pd", pd, 2);
-            printf("\n");
-        }
-    }
-    printf("pfalse.d n=10 fnv=%016" PRIx64 "\n", dg.h);
-    total_cases += 10;
-}
-
-static void run_ptest(const char *name, const char *sz, ptest_fn fn) {
+static void run_pred3(const char *name, pred3_fn fn) {
     digest_t dg;
     fnv_init(&dg);
     for (unsigned i = 0; i < CMP_ITERS; i++) {
-        uint8_t pg[2], pn[2], pd[2] = {0xA5, 0xA5}, out[3];
-        gen_pred(pg);
-        gen_pred(pn);
-        uint64_t f = fn(pd, pg, pn);
-        out[0] = pd[0];
-        out[1] = pd[1];
-        out[2] = (uint8_t)(f >> 28);
-        fnv_bytes(&dg, out, 3);
-        if (i < 2) {
-            printf("  %s.%s i=%u", name, sz, i);
-            print_hex("pg", pg, 2);
-            print_hex("pn", pn, 2);
-            print_hex("pd,nzcv", out, 3);
-            printf("\n");
-        }
-    }
-    printf("%s.%s n=%u fnv=%016" PRIx64 "\n", name, sz, CMP_ITERS, dg.h);
-    total_cases += CMP_ITERS;
-}
-
-static void run_pred_logic(const char *name, pred_logic_fn fn) {
-    digest_t dg;
-    fnv_init(&dg);
-    for (unsigned i = 0; i < CMP_ITERS; i++) {
-        uint8_t pg[2], pn[2], pm[2], pd[2] = {0xA5, 0xA5}, out[3];
+        uint8_t pg[2], pn[2], pm[2], pd[2] = {0xA5, 0xA5};
         gen_pred(pg);
         gen_pred(pn);
         gen_pred(pm);
-        uint64_t f = fn(pd, pg, pn, pm);
-        out[0] = pd[0];
-        out[1] = pd[1];
-        out[2] = (uint8_t)(f >> 28);
-        fnv_bytes(&dg, out, 3);
-        if (i < 2) {
-            printf("  %s i=%u", name, i);
-            print_hex("pg", pg, 2);
-            print_hex("pn", pn, 2);
-            print_hex("pm", pm, 2);
-            print_hex("pd,nzcv", out, 3);
-            printf("\n");
-        }
+        digest_pred(&dg, pd, fn(pd, pg, pn, pm));
     }
     printf("%s n=%u fnv=%016" PRIx64 "\n", name, CMP_ITERS, dg.h);
     total_cases += CMP_ITERS;
 }
 
-static void run_cntp(const char *name, const char *sz, cntp_fn fn, unsigned esize) {
+typedef uint64_t (*cntp_fn)(const uint8_t *pg, const uint8_t *pn);
+#define CNTP(T)                                                                                        \
+    static uint64_t cntp_##T(const uint8_t *pg, const uint8_t *pn) {                                  \
+        uint64_t count;                                                                                \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\t"                                                   \
+                         "ldr p1, [%2]\n\t"                                                            \
+                         "cntp %0, p0, p1." #T                                                         \
+                         : "=&r"(count)                                                                \
+                         : "r"(pg), "r"(pn)                                                            \
+                         : "p0", "p1", "memory");                                                      \
+        return count;                                                                                  \
+    }
+CNTP(b) CNTP(h) CNTP(s) CNTP(d)
+
+static void run_cntp(const char *sz, cntp_fn fn) {
     digest_t dg;
     fnv_init(&dg);
     for (unsigned i = 0; i < CMP_ITERS; i++) {
-        uint8_t pg[2], pn[2], pd[2] = {0xA5, 0xA5}, out[3];
+        uint8_t pg[2], pn[2];
         gen_pred(pg);
         gen_pred(pn);
-        uint64_t f = fn(pd, pg, pn, esize);
-        out[0] = pd[0];
-        out[1] = pd[1];
-        out[2] = (uint8_t)(f >> 28);
-        fnv_bytes(&dg, out, 3);
-        if (i < 2) {
-            printf("  %s.%s i=%u", name, sz, i);
-            print_hex("pg", pg, 2);
-            print_hex("pn", pn, 2);
-            print_hex("pd,nzcv", out, 3);
-            printf("\n");
-        }
+        uint8_t count = (uint8_t)fn(pg, pn);
+        fnv_bytes(&dg, &count, 1);
     }
-    printf("%s.%s n=%u fnv=%016" PRIx64 "\n", name, sz, CMP_ITERS, dg.h);
+    printf("cntp.%s n=%u fnv=%016" PRIx64 "\n", sz, CMP_ITERS, dg.h);
     total_cases += CMP_ITERS;
 }
 
-static void run_compact(const char *name, const char *sz, compact_fn fn, unsigned esize) {
+/* COMPACT exists only for .S and .D before SVE2.2. */
+typedef void (*compact_fn)(uint8_t *d, const uint8_t *pg, const uint8_t *n);
+#define COMPACT(T)                                                                                     \
+    static void compact_##T(uint8_t *d, const uint8_t *pg, const uint8_t *n) {                        \
+        __asm__ volatile(SVE_DIR "ldr q1, [%2]\n\t"                                                   \
+                         "ldr p0, [%1]\n\t"                                                            \
+                         "compact z0." #T ", p0, z1." #T "\n\t"                                       \
+                         "str q0, [%0]"                                                                \
+                         :                                                                             \
+                         : "r"(d), "r"(pg), "r"(n)                                                    \
+                         : "v0", "v1", "p0", "memory");                                                \
+    }
+COMPACT(s) COMPACT(d)
+
+static void run_compact(const char *sz, compact_fn fn) {
     digest_t dg;
     fnv_init(&dg);
     for (unsigned i = 0; i < CMP_ITERS; i++) {
-        uint8_t n[16] __attribute__((aligned(16))), pg[2], d[16] __attribute__((aligned(16))), din[16] __attribute__((aligned(16)));
+        uint8_t n[16] __attribute__((aligned(16))), d[16] __attribute__((aligned(16))), pg[2];
         gen_vec(n);
         gen_pred(pg);
-        memcpy(d, n, 16);
-        memcpy(din, n, 16);
-        fn(d, pg, n, esize);
+        fn(d, pg, n);
         fnv_bytes(&dg, d, 16);
-        if (i < 2) {
-            printf("  %s.%s i=%u", name, sz, i);
-            print_hex("pg", pg, 2);
-            print_hex("din", din, 16);
-            print_hex("d", d, 16);
-            printf("\n");
-        }
     }
-    printf("%s.%s n=%u fnv=%016" PRIx64 "\n", name, sz, CMP_ITERS, dg.h);
-    total_cases += CMP_ITERS;
-}
-
-static void run_brk(const char *name, const char *sz, brk_fn fn) {
-    digest_t dg;
-    fnv_init(&dg);
-    for (unsigned i = 0; i < CMP_ITERS; i++) {
-        uint8_t pg[2], pn[2], pd[2] = {0xA5, 0xA5}, out[3];
-        gen_pred(pg);
-        gen_pred(pn);
-        uint64_t f = fn(pd, pg, pn);
-        out[0] = pd[0];
-        out[1] = pd[1];
-        out[2] = (uint8_t)(f >> 28);
-        fnv_bytes(&dg, out, 3);
-        if (i < 2) {
-            printf("  %s.%s i=%u", name, sz, i);
-            print_hex("pg", pg, 2);
-            print_hex("pn", pn, 2);
-            print_hex("pd,nzcv", out, 3);
-            printf("\n");
-        }
-    }
-    printf("%s.%s n=%u fnv=%016" PRIx64 "\n", name, sz, CMP_ITERS, dg.h);
+    printf("compact.%s n=%u fnv=%016" PRIx64 "\n", sz, CMP_ITERS, dg.h);
     total_cases += CMP_ITERS;
 }
 
 static void run_predicate_instructions(void) {
-    run_ptrue_b();
-    run_ptrue_h();
-    run_ptrue_s();
-    run_ptrue_d();
-    run_ptrues_b();
-    run_ptrues_h();
-    run_ptrues_s();
-    run_ptrues_d();
-    run_pfalse_b();
-    run_pfalse_h();
-    run_pfalse_s();
-    run_pfalse_d();
-    run_ptest("ptest", "b", ptest_b);
-    run_ptest("ptest", "h", ptest_h);
-    run_ptest("ptest", "s", ptest_s);
-    run_ptest("ptest", "d", ptest_d);
-    run_pred_logic("pred_and", pred_and);
-    run_pred_logic("pred_bic", pred_bic);
-    run_pred_logic("pred_eor", pred_eor);
-    run_pred_logic("pred_orr", pred_orr);
-    run_pred_logic("pred_nand", pred_nand);
-    run_pred_logic("pred_nor", pred_nor);
-    run_pred_logic("pred_orn", pred_orn);
-    run_cntp("cntp", "b", cntp_b, 0);
-    run_cntp("cntp", "h", cntp_h, 1);
-    run_cntp("cntp", "s", cntp_s, 2);
-    run_cntp("cntp", "d", cntp_d, 3);
-    run_compact("compact", "b", compact_b, 0);
-    run_compact("compact", "h", compact_h, 1);
-    run_compact("compact", "s", compact_s, 2);
-    run_compact("compact", "d", compact_d, 3);
-    run_brk("brka", "b", brka_b);
-    run_brk("brkb", "b", brkb_b);
-    run_brk("brkas", "b", brkas_b);
-    run_brk("brkbs", "b", brkbs_b);
-    run_brk("brka", "h", brka_h);
-    run_brk("brkb", "h", brkb_h);
-    run_brk("brkas", "h", brkas_h);
-    run_brk("brkbs", "h", brkbs_h);
-    run_brk("brka", "s", brka_s);
-    run_brk("brkb", "s", brkb_s);
-    run_brk("brkas", "s", brkas_s);
-    run_brk("brkbs", "s", brkbs_s);
-    run_brk("brka", "d", brka_d);
-    run_brk("brkb", "d", brkb_d);
-    run_brk("brkas", "d", brkas_d);
-    run_brk("brkbs", "d", brkbs_d);
+#define RUN_PTRUE(OP, T) run_pred0(#OP, #T, OP##_##T, sizeof OP##_##T / sizeof OP##_##T[0]);
+    RUN_PTRUE(ptrue, b) RUN_PTRUE(ptrue, h) RUN_PTRUE(ptrue, s) RUN_PTRUE(ptrue, d)
+    RUN_PTRUE(ptrues, b) RUN_PTRUE(ptrues, h) RUN_PTRUE(ptrues, s) RUN_PTRUE(ptrues, d)
+    static const pred0_fn pfalse[] = {pfalse_b};
+    run_pred0("pfalse", "b", pfalse, 1);
+#define RUN_LOGIC(OP) run_pred3("pred_" #OP, pl_##OP);
+    PRED_LOGIC(RUN_LOGIC)
+    run_pred3("ptest", ptest_b);
+    run_pred3("brka", brka_z);
+    run_pred3("brkb", brkb_z);
+    run_pred3("brkas", brkas_z);
+    run_pred3("brkbs", brkbs_z);
+    run_cntp("b", cntp_b);
+    run_cntp("h", cntp_h);
+    run_cntp("s", cntp_s);
+    run_cntp("d", cntp_d);
+    run_compact("s", compact_s);
+    run_compact("d", compact_d);
 }
 
 int main(void) {

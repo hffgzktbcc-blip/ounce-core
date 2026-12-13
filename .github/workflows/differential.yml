@@ -337,7 +337,7 @@ jobs:
       - name: Run Linux ARM64 ELF matrix
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            python3 scripts/run_linux_arm64_matrix.py --only lz4 xxhash lua --work "$EVIDENCE_ROOT/linux-arm64-matrix" --report "$EVIDENCE_ROOT/linux-arm64-matrix-report.json"
+            python3 scripts/run_linux_arm64_matrix.py --only lz4 xxhash lua sve-kat --work "$EVIDENCE_ROOT/linux-arm64-matrix" --report "$EVIDENCE_ROOT/linux-arm64-matrix-report.json"
           else
             python3 scripts/run_linux_arm64_matrix.py --work "$EVIDENCE_ROOT/linux-arm64-matrix" --report "$EVIDENCE_ROOT/linux-arm64-matrix-report.json"
           fi

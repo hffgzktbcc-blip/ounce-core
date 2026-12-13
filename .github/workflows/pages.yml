@@ -46,6 +46,10 @@ jobs:
           toolchain: stable
           targets: wasm32-unknown-unknown
           components: rust-docs
+      # rust-toolchain.toml takes precedence over the "stable" toolchain above, so the pinned
+      # toolchain needs the wasm target too (same step as playground.yml).
+      - name: Add wasm target to the pinned toolchain
+        run: rustup target add wasm32-unknown-unknown
       - name: Install pinned WebAssembly binding tool
         run: |
           curl -fsSL https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.129/wasm-bindgen-0.2.129-x86_64-unknown-linux-musl.tar.gz -o bindgen.tar.gz
