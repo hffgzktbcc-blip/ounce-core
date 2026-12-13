@@ -56,6 +56,14 @@ done
 OC=$(cd "$(dirname "$OC")" && pwd)/$(basename "$OC")
 mkdir -p "$WORK"; WORK=$(cd "$WORK" && pwd)
 echo "host: $(uname -sm); work: $WORK"
+# The crates are built outside this repository, where rust-toolchain.toml does not apply. Name the
+# repository's toolchain explicitly, or the target below is added to one Rust and the crates are
+# built by another.
+if [ -z "${RUSTUP_TOOLCHAIN:-}" ]; then
+  RUSTUP_TOOLCHAIN=$(cd "$ROOT" && rustup show active-toolchain | cut -d' ' -f1)
+  export RUSTUP_TOOLCHAIN
+fi
+echo "toolchain: $(rustc --version)"
 rustup target list --installed | grep -qx "$TARGET" || rustup target add "$TARGET"
 
 # Print "name<TAB>kind<TAB>path" for each test executable in a cargo JSON stream.
