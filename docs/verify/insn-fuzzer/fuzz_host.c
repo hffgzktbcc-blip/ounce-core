@@ -70,6 +70,14 @@ static int host_sve_vl(void) {
 }
 #endif
 
+#ifdef FUZZ_HOST_MODEL
+// Built by tools/sail-oracle/build.sh: an ISA model stands in for this CPU. Same seed, same words, same input states.
+int model_vl_bytes(void);
+// NULL: the word ran. "undefined": UNDEFINED. Anything else: why the model gave no result (printed as a K line).
+const char *model_step(uint32_t w, const uint64_t *x, uint64_t nzcv, const uint64_t *v, const uint16_t *p,
+                       uint64_t *ox, uint64_t *onzcv, uint64_t *ofpsr, uint64_t *ov, uint16_t *op);
+#endif
+
 // Context layout (bytes): in.x @0, in.nzcv @248, in.v @256, out.x @768, out.nzcv @1016, out.fpsr @1024,
 // out.v @1040, in.p @1552, out.p @1584 (SVE predicates P0-P15, 2 bytes each at a 128-bit vector length), taken @1616
 // (the "_br" copy only: 1 when the branch word jumped, 0 when it fell through).
@@ -284,8 +292,28 @@ static void print_inputs(void) {
     if (g_pred) print_preds(c.pin);
 }
 
+// The T (or TF) line of a case that ran: inputs, "=>", outputs.
+static void print_result(uint32_t w, uint64_t fpcr) {
+    if (fpcr) printf("TF %llx %08x", (unsigned long long)fpcr, w);
+    else printf("T %08x", w);
+    print_inputs();
+    printf(" => %llx %llx", (unsigned long long)(c.onzcv >> 28), (unsigned long long)c.ofpsr);
+    for (int i = 0; i < 31; i++) printf(" %llx", (unsigned long long)c.ox[i]);
+    for (int i = 0; i < 32; i++) printf(" %016llx%016llx", (unsigned long long)c.ov[2 * i + 1], (unsigned long long)c.ov[2 * i]);
+    if (g_mem) { printf(" M "); print_hex(data_page, WIN); }
+    if (g_pred) print_preds(c.pout);
+    if (g_br) printf(" B %d", (int)(c.taken & 1));
+    printf("\n");
+}
+
 // Runs word `w` under FPCR `fpcr` with the registers in `c`, prints one trace line (T, TF when fpcr != 0, U, or S).
 static void run_case(uint32_t w, uint64_t fpcr) {
+#ifdef FUZZ_HOST_MODEL
+    const char *why = fpcr || !g_pred ? "model-not-sve" : model_step(w, c.x, c.nzcv, c.v, c.pin, c.ox, &c.onzcv, &c.ofpsr, c.ov, c.pout);
+    if (!why) { nt++; print_result(w, fpcr); }
+    else if (!strcmp(why, "undefined")) { printf("U %08x\n", w); nu++; }
+    else { printf("K %s %08x\n", why, w); nk++; }
+#else
     size_t off = g_br ? woff_br : g_pred ? woff_sve : woff;
     JIT_WRITE(1);
     memcpy(page + off, &w, 4);
@@ -307,16 +335,8 @@ static void run_case(uint32_t w, uint64_t fpcr) {
     (g_br ? fn_br : g_pred ? fn_sve : fn)(&c);
     in_case = 0;
     nt++;
-    if (fpcr) printf("TF %llx %08x", (unsigned long long)fpcr, w);
-    else printf("T %08x", w);
-    print_inputs();
-    printf(" => %llx %llx", (unsigned long long)(c.onzcv >> 28), (unsigned long long)c.ofpsr);
-    for (int i = 0; i < 31; i++) printf(" %llx", (unsigned long long)c.ox[i]);
-    for (int i = 0; i < 32; i++) printf(" %016llx%016llx", (unsigned long long)c.ov[2 * i + 1], (unsigned long long)c.ov[2 * i]);
-    if (g_mem) { printf(" M "); print_hex(data_page, WIN); }
-    if (g_pred) print_preds(c.pout);
-    if (g_br) printf(" B %d", (int)(c.taken & 1));
-    printf("\n");
+    print_result(w, fpcr);
+#endif
 }
 
 // ---- loads and stores (--family mem, or any load/store word from word_mask/word_value) -----------------------
@@ -966,7 +986,12 @@ int main(int argc, char **argv) {
                    missing_i8mm ? "i8mm" : "");
         }
     }
+#ifdef FUZZ_HOST_MODEL
+    if (strcmp(family, "sve") || wmask) { fprintf(stderr, "model build: only --family sve is wired up\n"); return 2; }
+    int sve_vl = model_vl_bytes();
+#else
     int sve_vl = host_sve_vl();
+#endif
     if (!strcmp(family, "sve")) {
         // Predicates are only compared at a 128-bit vector length (what Ounce-Core models); say so and stop otherwise.
         const char *why = sve_vl == 0 ? "sve-unavailable" : sve_vl != 16 ? "sve-vl-not-128" : NULL;
