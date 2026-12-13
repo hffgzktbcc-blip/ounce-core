@@ -26,7 +26,9 @@ awk '/^struct zProcState \{/,/^\};/' "$out/armv9.c" > "$out/model_types.h"
 inc=(-I "$out" -I "$out/lib"); libs=(-lgmp -lz -lm)
 if [ -n "${GMP:-}" ]; then inc+=(-I "$GMP/include"); libs=("$GMP/lib/libgmp.a" -lz -lm); fi
 
-[ -f "$out/armv9.o" ] || "$CC" -O1 -w -DHAVE_SETCONFIG -Dmain=sail_unused_main "${inc[@]}" -c "$out/armv9.c" -o "$out/armv9.o"
+deep=()   # clang stops at 256 nested brackets by default; the generated model goes deeper
+if "$CC" --version | grep -q clang; then deep=(-fbracket-depth=1024); fi
+[ -f "$out/armv9.o" ] || "$CC" -O1 -w ${deep[@]+"${deep[@]}"} -DHAVE_SETCONFIG -Dmain=sail_unused_main "${inc[@]}" -c "$out/armv9.c" -o "$out/armv9.o"
 "$CC" -O1 -w -DFUZZ_HOST_MODEL "${inc[@]}" "$here/../../docs/verify/insn-fuzzer/fuzz_host.c" "$here/sail_model.c" \
   "$out/armv9.o" "$out"/lib/*.c "${libs[@]}" -o "$out/sail_host"
 echo "built $out/sail_host"
