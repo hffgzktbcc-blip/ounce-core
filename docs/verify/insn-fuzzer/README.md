@@ -22,6 +22,8 @@ writes (the host data window) and the SVE predicate registers P0-P15 (see "Memor
 - Run: `cargo build --release && docs/verify/insn-fuzzer/run.sh <seed> <words>`. Nothing is stored on disk (about 1.6 KB per
   case); the same seed and word count reproduce the same trace on the same host.
 
+Without SVE hardware, [tools/sail-oracle](../../../tools/sail-oracle/README.md) builds this same generator with Arm's Sail model in place of the chip (`-DFUZZ_HOST_MODEL`, `--family sve` only).
+
 ## Memory, integer and SVE predicate families
 `fuzz_host --family mem|int|atomic|branch|sve` (workflow input `family`) adds families on top of the 16 above (`int`, `atomic` and `branch` are described after `mem`). The default family list and its
 seeded word sequence are unchanged, and older traces still replay unchanged.
