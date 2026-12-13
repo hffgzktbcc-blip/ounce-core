@@ -3,13 +3,14 @@
 # test with a named reference (native AArch64 Linux, or qemu-aarch64). Nothing is skipped or hidden: every
 # test lands in exactly one bucket and the failing/unsupported names are listed in the report.
 #
-#   scripts/verify/external_scoreboards.sh <qemu-tcg|musl-libc-test|gcc-torture|all> [options]
+#   scripts/verify/external_scoreboards.sh <qemu-tcg|musl-libc-test|gcc-torture|compcert-c|all> [options]
 #
 #   --bin <path>        ounce-core binary (default target/release/ounce-core). Tier-4 is run only if the
 #                       binary reports "native-jit (Tier-4): enabled" (build with --features native-jit).
 #   --out <dir>         report directory (default ./external-scoreboards-<date>)
 #   --limit <N>         run only the first N tests of each suite (smoke runs)
-#   --timeout <sec>     wall-clock limit per run, reference included (default 15)
+#   --timeout <sec>     wall-clock limit per run, reference included (default 15; 1200 for compcert-c,
+#                       whose programs take minutes on the interpreter)
 #   --ref <native|qemu|auto>
 #                       reference: native needs an AArch64 Linux host; qemu uses $QEMU (default
 #                       qemu-aarch64); auto picks native on AArch64 Linux, else qemu. Default auto.
@@ -41,6 +42,9 @@ GCC_URL="https://github.com/gcc-mirror/gcc"
 GCC_TAG="releases/gcc-14.2.0"
 GCC_PIN="04696df09633baf97cdbbdd6e9929b9d472161d3"
 MANIFEST_IN="$ROOT/scripts/verify/gcc_torture_manifest.txt"
+# The test/ submodule of CompCert v3.16; its C programs are in c/. Fetched at run time, never committed here.
+CCTESTS_URL="https://github.com/AbsInt/CompCert-small-tests"
+CCTESTS_PIN="ddb2ea33a776bb576edb79a4476b06280087fb84"
 MAX_INSNS=2000000000000
 LOG_CAP=65536
 
@@ -48,6 +52,8 @@ BIN="$ROOT/target/release/ounce-core"
 OUT=""
 LIMIT=""
 TIMEOUT=15
+TIMEOUT_SET=0
+CC_TIMEOUT=1200
 REFMODE=auto
 FAIL_ON_GAP=1
 BUILD_ONLY=0
@@ -58,15 +64,15 @@ die() { echo "error: $*" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    qemu-tcg|musl-libc-test|gcc-torture|all) [ -z "$CMD" ] || die "more than one subcommand"; CMD=$1 ;;
+    qemu-tcg|musl-libc-test|gcc-torture|compcert-c|all) [ -z "$CMD" ] || die "more than one subcommand"; CMD=$1 ;;
     --bin) [ $# -ge 2 ] || die "--bin needs a value"; BIN=$2; shift ;;
     --bin=*) BIN=${1#*=} ;;
     --out) [ $# -ge 2 ] || die "--out needs a value"; OUT=$2; shift ;;
     --out=*) OUT=${1#*=} ;;
     --limit) [ $# -ge 2 ] || die "--limit needs a value"; LIMIT=$2; shift ;;
     --limit=*) LIMIT=${1#*=} ;;
-    --timeout) [ $# -ge 2 ] || die "--timeout needs a value"; TIMEOUT=$2; shift ;;
-    --timeout=*) TIMEOUT=${1#*=} ;;
+    --timeout) [ $# -ge 2 ] || die "--timeout needs a value"; TIMEOUT=$2; TIMEOUT_SET=1; shift ;;
+    --timeout=*) TIMEOUT=${1#*=}; TIMEOUT_SET=1 ;;
     --ref) [ $# -ge 2 ] || die "--ref needs a value"; REFMODE=$2; shift ;;
     --ref=*) REFMODE=${1#*=} ;;
     --no-fail-on-gap) FAIL_ON_GAP=0 ;;
@@ -79,6 +85,7 @@ done
 [ -n "$CMD" ] || { usage >&2; exit 2; }
 case "$TIMEOUT" in ''|*[!0-9]*) die "--timeout must be a positive integer" ;; esac
 [ "$TIMEOUT" -gt 0 ] || die "--timeout must be a positive integer"
+[ "$TIMEOUT_SET" = 0 ] || CC_TIMEOUT=$TIMEOUT
 if [ -n "$LIMIT" ]; then
   case "$LIMIT" in ''|*[!0-9]*) die "--limit must be a positive integer" ;; esac
   [ "$LIMIT" -gt 0 ] || die "--limit must be a positive integer"
@@ -183,6 +190,7 @@ keep_logs() { # suite safe-name engine|ref   (copy that run's and the reference 
   done
 }
 
+GUEST_FLAGS=()  # extra run-elf flags a suite needs
 run_test() { # suite test elf
   local suite=$1 test=$2 elf=$3 t eng rrc safe
   safe=$(printf '%s' "$test" | tr '/@ ' '___')
@@ -191,7 +199,7 @@ run_test() { # suite test elf
   rrc=$RC
   if [ "$rrc" = 124 ]; then record "$suite" "$test" ref TIMEOUT "reference timed out after ${TIMEOUT}s; engines not run"; keep_logs "$suite" "$safe" ref; return; fi
   for eng in $ENGINES; do
-    run_capture "$t/$safe.$eng" "$(dirname "$elf")" "$BIN" run-elf --deterministic --cpu="$eng" --max-insns=$MAX_INSNS "$elf"
+    run_capture "$t/$safe.$eng" "$(dirname "$elf")" "$BIN" run-elf --deterministic ${GUEST_FLAGS[@]+"${GUEST_FLAGS[@]}"} --cpu="$eng" --max-insns=$MAX_INSNS "$elf"
     # 126/127: the shell or timeout could not execute the binary. That is a broken run, not a test result.
     case "$RC" in 126|127) die "engine $eng on $suite $test exited $RC: $(clean "$(head -c 200 "$t/$safe.$eng.err")")" ;; esac
     classify "$suite" "$test" "$eng" "$t/$safe.$eng" "$t/$safe.ref" "$RC" "$rrc"
@@ -300,11 +308,38 @@ suite_gcc_torture() {
   echo "    $s: $n tests x 2 optimisation levels"
 }
 
+suite_compcert_c() {
+  local s=compcert-c src="$WORK/compcert-tests" bdir="$WORK/build/compcert-c" n=0 f name opt bin
+  local TIMEOUT=$CC_TIMEOUT  # seen by run_test and run_capture (bash dynamic scope)
+  echo "==> $s: fetching CompCert-small-tests ($CCTESTS_PIN)"
+  fetch_pin "$src" "$CCTESTS_URL" "$CCTESTS_PIN" no
+  printf 'compcert-c\t%s\t%s\n' "$CCTESTS_PIN" "$CCTESTS_URL" >> "$PINS"
+  mkdir -p "$bdir/Results"
+  local GUEST_FLAGS=(--root="$bdir" --host-cwd)  # run-elf hides host files unless asked
+  # knucleotide.c opens this path relative to its working directory, which is the folder of the ELF.
+  cp "$src/c/Results/knucleotide-input.txt" "$bdir/Results/"
+  for f in $(ls "$src/c" | grep -E '\.c$' | LC_ALL=C sort); do
+    [ -z "$LIMIT" ] || [ "$n" -lt "$LIMIT" ] || break
+    n=$((n + 1)); name=${f%.c}
+    for opt in O0 O2 O3; do
+      bin="$bdir/$name.$opt"
+      # Zig turns on undefined-behaviour traps at -O0; they stop sha3 and nsievebits early on any host.
+      if zcc -"$opt" -w -fno-sanitize=undefined -o "$bin" "$src/c/$f" -lm 2> "$bin.build.err"; then
+        [ "$BUILD_ONLY" = 1 ] && record "$s" "$name@$opt" build BUILT "" || run_test "$s" "$name@$opt" "$bin"
+      else
+        record "$s" "$name@$opt" build BUILD_FAIL "$(head -c 200 "$bin.build.err")"
+      fi
+    done
+  done
+  echo "    $s: $n programs x 3 optimisation levels"
+}
+
 case "$CMD" in
   qemu-tcg) suite_qemu_tcg ;;
   musl-libc-test) suite_musl_libc_test ;;
   gcc-torture) suite_gcc_torture ;;
-  all) suite_qemu_tcg; suite_musl_libc_test; suite_gcc_torture ;;
+  compcert-c) suite_compcert_c ;;
+  all) suite_qemu_tcg; suite_musl_libc_test; suite_gcc_torture; suite_compcert_c ;;
 esac
 
 # ---- report -----------------------------------------------------------------------------------------
@@ -332,6 +367,7 @@ META="$OUT/.meta"
   printf 'engines\t%s\n' "${ENGINES:-none}"
   printf 'limit\t%s\n' "${LIMIT:-none}"
   printf 'timeout_s\t%s\n' "$TIMEOUT"
+  case "$CMD" in compcert-c|all) printf 'compcert_c_timeout_s\t%s\n' "$CC_TIMEOUT" ;; esac
   printf 'build_only\t%s\n' "$BUILD_ONLY"
   printf 'fail_on_gap\t%s\n' "$FAIL_ON_GAP"
 } > "$META"
@@ -372,7 +408,7 @@ for (suite, eng), c in table.items():
     L.append("| %s | %s | %s | %d |" % (suite, eng, " | ".join(str(c[b]) for b in buckets + ["BUILT"]), sum(c.values())))
 L += ["", "## Environment", ""]
 for k in ["date", "host", "cpu", "zig", "c_compiler", "ounce_core", "ounce_core_sha", "ounce_core_bin_sha256",
-          "reference", "reference_version", "engines", "timeout_s"]:
+          "reference", "reference_version", "engines", "timeout_s", "compcert_c_timeout_s"]:
     L.append("- %s: `%s`" % (k, meta.get(k, "")))
 L += ["", "## Pinned upstream", ""]
 for p in pins:
