@@ -46,6 +46,12 @@ jobs:
           toolchain: stable
           targets: wasm32-unknown-unknown
           components: rust-docs
+      # rust-toolchain.toml pins 1.99.0, and rustup gives that pin precedence over
+      # the "stable" toolchain above, so the wasm target must also exist for the
+      # pinned toolchain (it was installed for stable only, and the wasm build
+      # failed with "can't find crate for std").
+      - name: Add wasm target to the pinned toolchain
+        run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/ounce-learn -> ../../target/learn
