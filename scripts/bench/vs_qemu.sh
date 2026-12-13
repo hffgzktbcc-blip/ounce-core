@@ -199,83 +199,10 @@ CC_VERSION=$(firstline cc --version)
 HOST_UNAME=$(uname -srm)
 export B_OUT=$OUT B_RUNS=$RUNS B_CPU=$cpu B_OS=$HOST_UNAME B_SHA=$GIT_SHA B_DIRTY=$GIT_DIRTY \
   B_OCV=$OC_VERSION B_QEMUV=$QEMU_VERSION B_ZIGV=$ZIG_VERSION B_CCV=$CC_VERSION \
-  B_WORKLOADS="${BUILT[*]}" B_ENGINES="${ENGINES[*]}" B_REF_INDEPENDENT=$REF_INDEPENDENT
+  B_WORKLOADS="${BUILT[*]}" B_ENGINES="${ENGINES[*]}" B_REF_INDEPENDENT=$REF_INDEPENDENT B_ALLOW_SELF=$SELFCMP
 
 parity=0
-python3 -I - <<'PY' || parity=$?
-import json, os, statistics, sys
-out = os.environ['B_OUT']
-rows = []
-for line in open(out + '/raw/records.tsv'):
-    h, e, n, ms, rss, sha, fb, rc = line.rstrip('\n').split('\t')
-    rows.append(dict(workload=h, engine=e, run=int(n), wall_ms=round(int(ms) / 1000, 1), peak_rss_kb=int(rss), stdout_sha256=sha,
-                     tier4_fallback=None if fb == '-' else int(fb), exit_code=int(rc)))
-workloads = os.environ['B_WORKLOADS'].split()
-engines = os.environ['B_ENGINES'].split()
-ref_independent = os.environ['B_REF_INDEPENDENT'] == '1'
-order = ['native', 'qemu', 'interpreter']
-errors, summary = [], {}
-for h in workloads:
-    ref_engine = next(e for e in order if e in engines)
-    ref_rows = [r for r in rows if r['workload'] == h and r['engine'] == ref_engine]
-    ref = ref_rows[0]['stdout_sha256'] if ref_rows else None
-    summary[h] = {}
-    for e in engines:
-        rs = [r for r in rows if r['workload'] == h and r['engine'] == e]
-        bad = [r for r in rs if r['exit_code'] != 0]
-        diff = sorted({r['stdout_sha256'] for r in rs if r['stdout_sha256'] != ref})
-        if bad:
-            errors.append(f'{h}/{e}: {len(bad)} run(s) exited non-zero')
-        if diff:
-            errors.append(f'{h}/{e}: stdout sha256 differs from {ref_engine} reference ({ref})')
-        fbs = [r['tier4_fallback'] for r in rs if r['tier4_fallback'] is not None]
-        summary[h][e] = dict(median_wall_ms=statistics.median([r['wall_ms'] for r in rs]),
-                             peak_rss_kb=max(r['peak_rss_kb'] for r in rs),
-                             stdout_sha256=rs[0]['stdout_sha256'],
-                             tier4_fallbacks=sum(fbs) if fbs else None,
-                             parity='identical' if not diff and not bad else 'FAILED')
-    summary[h]['_reference'] = ref_engine
-doc = dict(schema='ounce-core/bench-vs-qemu-v1',
-           host=dict(cpu=os.environ['B_CPU'], os=os.environ['B_OS']),
-           git=dict(sha=os.environ['B_SHA'], dirty=os.environ['B_DIRTY'] == 'true'),
-           tools=dict(ounce_core=os.environ['B_OCV'], qemu_aarch64=os.environ['B_QEMUV'], zig=os.environ['B_ZIGV'], cc=os.environ['B_CCV']),
-           runs=int(os.environ['B_RUNS']), engines=engines, workloads=workloads,
-           reference_independent=ref_independent, self_comparison=not ref_independent,
-           parity_ok=not errors, errors=errors, summary=summary, per_run=rows)
-open(out + '/results.json', 'w').write(json.dumps(doc, indent=2, sort_keys=True) + '\n')
-
-def ratio(a, b):
-    return '—' if a is None or b is None or b == 0 else f'{a / b:.2f}×'
-md = ['# ounce-core vs native and qemu-aarch64', '',
-      f"- Host: {doc['host']['cpu']} ({doc['host']['os']})",
-      f"- Commit: `{doc['git']['sha']}`{' (dirty tree)' if doc['git']['dirty'] else ''}",
-      f"- Tools: ounce-core {doc['tools']['ounce_core']}; qemu: {doc['tools']['qemu_aarch64']}; zig {doc['tools']['zig']}",
-      f"- Runs per cell: {doc['runs']}; time is the median wall clock (includes startup and ELF load); RSS is the peak over runs.",
-      f"- Parity: {'every stdout SHA-256 matched the reference' if not errors else 'FAILED, see below'}. Reference per workload: native, else qemu-aarch64, else interpreter.",
-      '- "vs native" and "vs qemu" are engine time ÷ that engine\'s time: above 1× is slower, below 1× is faster. "—" means that engine did not run on this host.',
-      '- Fallbacks: the Tier-4 report\'s `silent_fallback` flag, summed over runs. Engines share one decoder, so agreement is regression evidence, not proof.', '']
-if not ref_independent:
-    md += ['> **SELF-COMPARISON**: no native AArch64 or qemu-aarch64 reference was available, so every engine is compared',
-           '> against the interpreter, which shares the decoder. These parity results are regression evidence only, not',
-           '> independent parity. Re-run on AArch64 Linux or with qemu-aarch64 for an outside reference.', '']
-for h in workloads:
-    s = summary[h]
-    nat = s.get('native', {}).get('median_wall_ms')
-    q = s.get('qemu', {}).get('median_wall_ms')
-    md += [f'## {h}', '', '| Engine | Median ms | Peak RSS KB | vs native | vs qemu | Tier-4 fallbacks | stdout SHA-256 (first 12) |',
-           '| :--- | ---: | ---: | ---: | ---: | ---: | :--- |']
-    for e in engines:
-        c = s[e]
-        fb = '—' if c['tier4_fallbacks'] is None else str(c['tier4_fallbacks'])
-        md.append(f"| {e} | {c['median_wall_ms']:g} | {c['peak_rss_kb']} | {ratio(c['median_wall_ms'], nat)} | {ratio(c['median_wall_ms'], q)} | {fb} | `{c['stdout_sha256'][:12]}` |")
-    md.append('')
-if errors:
-    md += ['## Parity failures', ''] + [f'- {x}' for x in errors] + ['']
-open(out + '/RESULTS.md', 'w').write('\n'.join(md))
-for x in errors:
-    print('PARITY FAILURE:', x, file=sys.stderr)
-sys.exit(1 if errors else 0)
-PY
+python3 -I "$ROOT/scripts/bench/vs_qemu_report.py" || parity=$?
 
 # --- MANIFEST.txt (`<sha256>  <file>`, paths relative to this folder, as ounce-artifacts/verify.sh expects) --------------
 {
@@ -284,4 +211,4 @@ PY
 } > "$OUT/MANIFEST.txt"
 
 echo "wrote $OUT/RESULTS.md $OUT/results.json $OUT/MANIFEST.txt" >&2
-[ "$parity" -eq 0 ] || { echo "vs_qemu: parity check failed" >&2; exit 1; }
+[ "$parity" -eq 0 ] || { echo "vs_qemu: parity check failed or had no independent reference (see above)" >&2; exit 1; }
