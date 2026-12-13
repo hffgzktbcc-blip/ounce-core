@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Wall-clock, peak-RSS and output-parity comparison of ounce-core engines against native AArch64 and qemu-aarch64.
 #
-#   scripts/bench/vs_qemu.sh [--out-dir DIR] [--runs N] [--workloads a,b,c,d]
+#   scripts/bench/vs_qemu.sh [--out-dir DIR] [--runs N] [--workloads a,b,c,d] [--allow-self-comparison]
 #
 # Workloads are harnesses from docs/verify/differential.json. Each ELF is built by scripts/verify_linux_elf.py
 # (static aarch64-linux-musl via Zig), so the build logic is the repo's own. Without --workloads the script takes the
@@ -16,8 +16,10 @@
 #   tier4        ounce-core run-elf --cpu=tier4 (build with --features native-jit)
 #   nce          ounce-core run-elf --cpu=native (Linux aarch64, build with --features nce)
 #
-# Parity: every run's stdout SHA-256 must equal the reference's (native, else qemu, else interpreter). Any difference,
-# failed run or missing reference exits non-zero; the output files are still written.
+# Parity reference must be independent: native AArch64, else qemu-aarch64. When neither is available the interpreter
+# alone would be a self-comparison (the engines share one decoder), so the script exits non-zero before running unless
+# --allow-self-comparison is given; that flag runs anyway and labels RESULTS.md and results.json as a self-comparison.
+# Any stdout difference or failed run exits non-zero; the output files are still written.
 # Timing is wall clock around /usr/bin/time (bash 5 $EPOCHREALTIME, else perl Time::HiRes, ~ms overhead) and includes
 # ounce-core startup and ELF load. Peak RSS comes from /usr/bin/time (-v on Linux, -l on macOS).
 # Tier-4 "fallback" is the report's `silent_fallback` flag (ounce.run.v1), 0 or 1 per run.
@@ -30,6 +32,7 @@ OC=${OUNCE_CORE:-$ROOT/target/release/ounce-core}
 OUT=/tmp/ounce-bench-vs-qemu
 RUNS=3
 WORKLOADS=
+SELFCMP=0
 BUDGET=4000000000
 
 die() { echo "vs_qemu: $*" >&2; exit 2; }
@@ -39,6 +42,7 @@ while [ $# -gt 0 ]; do
     --out-dir) [ $# -ge 2 ] || die "--out-dir needs a value"; OUT=$2; shift 2;;
     --runs) [ $# -ge 2 ] || die "--runs needs a value"; RUNS=$2; shift 2;;
     --workloads) [ $# -ge 2 ] || die "--workloads needs a value"; WORKLOADS=$2; shift 2;;
+    --allow-self-comparison) SELFCMP=1; shift;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d;s/^# \{0,1\}//'; exit 0;;
     *) die "unknown argument: $1";;
   esac
@@ -78,6 +82,28 @@ HOST_ARCH=$(uname -m)
 QEMU=
 if command -v qemu-aarch64 >/dev/null; then QEMU=$(command -v qemu-aarch64); fi
 
+# --- engines available on this host (probed before building so a missing independent reference fails fast) -----------
+probe() { "$OC" run-elf "$ROOT/tests/linux-elf/bin/hello.elf" "$@" >/dev/null 2>&1; }
+ENGINES=()
+[ "$HOST_OS/$HOST_ARCH" = Linux/aarch64 ] && ENGINES+=(native)
+[ -n "$QEMU" ] && ENGINES+=(qemu)
+ENGINES+=(interpreter tier3)
+if probe --cpu=tier4; then ENGINES+=(tier4); else echo "tier4 unavailable in this ounce-core build" >&2; fi
+if [ "$HOST_OS/$HOST_ARCH" = Linux/aarch64 ] && probe --cpu=native; then ENGINES+=(nce); else echo "nce (--cpu=native) not run on this host/build" >&2; fi
+
+# --- the parity reference must be independent: native AArch64 or qemu, never the interpreter alone ------------------
+REF_INDEPENDENT=0
+for e in "${ENGINES[@]}"; do
+  if [ "$e" = native ] || [ "$e" = qemu ]; then REF_INDEPENDENT=1; fi
+done
+if [ "$REF_INDEPENDENT" -eq 0 ]; then
+  if [ "$SELFCMP" -eq 1 ]; then
+    echo "vs_qemu: WARNING no native or qemu-aarch64 independent reference; every engine is compared against the interpreter, which shares the decoder. This run is a self-comparison and is labelled as such." >&2
+  else
+    die "no independent parity reference on this host: neither native AArch64 nor qemu-aarch64 is available. Comparing engines against the interpreter would be a self-comparison (they share one decoder), not independent evidence. Install qemu-aarch64, run on AArch64 Linux, or pass --allow-self-comparison to label this run explicitly."
+  fi
+fi
+
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 rm -rf "$OUT/work" "$OUT/elf" "$OUT/raw"
@@ -113,15 +139,6 @@ else
   done
   [ ${#BUILT[@]} -ge 4 ] || die "only ${#BUILT[@]} default workloads built; see $OUT/raw/build-*.log"
 fi
-
-# --- engines available on this host ---------------------------------------------------------------------------------
-probe() { "$OC" run-elf "$ROOT/tests/linux-elf/bin/hello.elf" "$@" >/dev/null 2>&1; }
-ENGINES=()
-[ "$HOST_OS/$HOST_ARCH" = Linux/aarch64 ] && ENGINES+=(native)
-[ -n "$QEMU" ] && ENGINES+=(qemu)
-ENGINES+=(interpreter tier3)
-if probe --cpu=tier4; then ENGINES+=(tier4); else echo "tier4 unavailable in this ounce-core build" >&2; fi
-if [ "$HOST_OS/$HOST_ARCH" = Linux/aarch64 ] && probe --cpu=native; then ENGINES+=(nce); else echo "nce (--cpu=native) not run on this host/build" >&2; fi
 
 # --- measure ---------------------------------------------------------------------------------------------------------
 measure() { # workload engine run
@@ -182,7 +199,7 @@ CC_VERSION=$(firstline cc --version)
 HOST_UNAME=$(uname -srm)
 export B_OUT=$OUT B_RUNS=$RUNS B_CPU=$cpu B_OS=$HOST_UNAME B_SHA=$GIT_SHA B_DIRTY=$GIT_DIRTY \
   B_OCV=$OC_VERSION B_QEMUV=$QEMU_VERSION B_ZIGV=$ZIG_VERSION B_CCV=$CC_VERSION \
-  B_WORKLOADS="${BUILT[*]}" B_ENGINES="${ENGINES[*]}"
+  B_WORKLOADS="${BUILT[*]}" B_ENGINES="${ENGINES[*]}" B_REF_INDEPENDENT=$REF_INDEPENDENT
 
 parity=0
 python3 -I - <<'PY' || parity=$?
@@ -195,6 +212,7 @@ for line in open(out + '/raw/records.tsv'):
                      tier4_fallback=None if fb == '-' else int(fb), exit_code=int(rc)))
 workloads = os.environ['B_WORKLOADS'].split()
 engines = os.environ['B_ENGINES'].split()
+ref_independent = os.environ['B_REF_INDEPENDENT'] == '1'
 order = ['native', 'qemu', 'interpreter']
 errors, summary = [], {}
 for h in workloads:
@@ -222,6 +240,7 @@ doc = dict(schema='ounce-core/bench-vs-qemu-v1',
            git=dict(sha=os.environ['B_SHA'], dirty=os.environ['B_DIRTY'] == 'true'),
            tools=dict(ounce_core=os.environ['B_OCV'], qemu_aarch64=os.environ['B_QEMUV'], zig=os.environ['B_ZIGV'], cc=os.environ['B_CCV']),
            runs=int(os.environ['B_RUNS']), engines=engines, workloads=workloads,
+           reference_independent=ref_independent, self_comparison=not ref_independent,
            parity_ok=not errors, errors=errors, summary=summary, per_run=rows)
 open(out + '/results.json', 'w').write(json.dumps(doc, indent=2, sort_keys=True) + '\n')
 
@@ -235,6 +254,10 @@ md = ['# ounce-core vs native and qemu-aarch64', '',
       f"- Parity: {'every stdout SHA-256 matched the reference' if not errors else 'FAILED, see below'}. Reference per workload: native, else qemu-aarch64, else interpreter.",
       '- "vs native" and "vs qemu" are engine time ÷ that engine\'s time: above 1× is slower, below 1× is faster. "—" means that engine did not run on this host.',
       '- Fallbacks: the Tier-4 report\'s `silent_fallback` flag, summed over runs. Engines share one decoder, so agreement is regression evidence, not proof.', '']
+if not ref_independent:
+    md += ['> **SELF-COMPARISON**: no native AArch64 or qemu-aarch64 reference was available, so every engine is compared',
+           '> against the interpreter, which shares the decoder. These parity results are regression evidence only, not',
+           '> independent parity. Re-run on AArch64 Linux or with qemu-aarch64 for an outside reference.', '']
 for h in workloads:
     s = summary[h]
     nat = s.get('native', {}).get('median_wall_ms')
