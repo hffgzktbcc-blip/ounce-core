@@ -29,7 +29,7 @@ DOCS_FILES = {"README.md", "CHANGELOG.md", "CONTRIBUTING.md"}
 def is_public_code(path, repo):
     if path.startswith("tests/") or "/tests/" in path:
         return False
-    if path.endswith(("_test.rs", "_tests.rs", ".test.js", ".spec.js")):
+    if path.endswith(("/tests.rs", "_test.rs", "_tests.rs", ".test.js", ".spec.js")):
         return False
     return path in PUBLIC_ROOT_FILES.get(repo, set()) or path.startswith(
         PUBLIC_PREFIXES.get(repo, ())
