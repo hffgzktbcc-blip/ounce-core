@@ -1,0 +1,88 @@
+# Sail-ARM against Ounce-Core, SVE words at VL=128. Recorded 13 Dec 2026 on an Apple M3-class Mac (macOS arm64), model built with clang -O1.
+# ounce-core 05ad677f release build (no native-jit, so Tier-4 was not run). Model: rems-project/sail-arm 329d5009.
+
+$ sail_host --family sve --seed 20261213 --count 5000 | ounce-core fuzz-replay --engine tier3 -
+fuzz_host seed=20261213 words=5000 executed=2671 undefined(SIGILL)=2280 faulted(SIGSEGV/SIGBUS)=0 skipped(K)=49
+-- engine tier3
+host executed (not SIGILL):     2671
+host UNDEFINED (SIGILL):        2280
+emulator unimplemented:         984 (630 classes)
+emulator other errors:          0
+emulator executed:              1687
+  distinct classes executed:    875
+  exact match (X,V,NZCV,QC):    1687
+  MISMATCH:                     0 (0 with QC wrong)
+  FPSR exception flags (IOC DZC OFC UFC IXC IDC) differ on matching results: 0
+host SVE vector length (bytes): 16
+predicate cases compared (P0-P15 as well): 1687, with a predicate differing: 0
+host skipped, not run (model-assert: 33, model-trap: 13, sve-sp: 3): 49
+emulator runs a word the host calls UNDEFINED: 0
+-- engine interpreter
+host executed (not SIGILL):     2671
+host UNDEFINED (SIGILL):        2280
+emulator unimplemented:         984 (630 classes)
+emulator other errors:          0
+emulator executed:              1687
+  distinct classes executed:    875
+  exact match (X,V,NZCV,QC):    1687
+  MISMATCH:                     0 (0 with QC wrong)
+  FPSR exception flags (IOC DZC OFC UFC IXC IDC) differ on matching results: 0
+host SVE vector length (bytes): 16
+predicate cases compared (P0-P15 as well): 1687, with a predicate differing: 0
+host skipped, not run (model-assert: 33, model-trap: 13, sve-sp: 3): 49
+emulator runs a word the host calls UNDEFINED: 0
+-- words the model gave no result for (all reported as K lines, none compared)
+model-assert: 651c075e 65020617 6539035a 65342882 65030ae2 65110447 6522064b 65381b34 65323995 6521135f 65058803 65250e58 65312d5e 653d0014 65370c07 653910f0 650694e7 6521272a 6508049a 652f1c00 653a208f 65232d8c 652a0ac1 65393a7f 653e3c5d 652d27e9 653524ba 65223e13 65250d91 642526ba 65382b9c 65241503 653e3d6f
+model-trap: 04385db2 04665fb6 04275f45 042b5db3 046c5d90 04755f30 047c5f76 04345f48 043d5c12 04605d69 04205c3b 04275b88 043d5ced
+sve-sp: 046251bf 047f50dc 043f570c
+-- where the model asserted
+   1 Assertion failed: src/instrs64_sve.sail:11265.49-11265.50
+   1 Assertion failed: src/instrs64_sve.sail:4792.53-4792.54
+   1 Assertion failed: src/instrs64_sve.sail:4861.53-4861.54
+  12 Assertion failed: src/instrs64_sve.sail:6416.53-6416.54
+  13 Assertion failed: src/instrs64_sve.sail:6497.57-6497.58
+   1 Assertion failed: src/instrs64_sve.sail:7181.49-7181.50
+   4 Assertion failed: src/instrs64_sve.sail:7242.49-7242.50
+
+$ sail_host --family sve --seed 20261214 --count 5000 | ounce-core fuzz-replay --engine tier3 -
+fuzz_host seed=20261214 words=5000 executed=2642 undefined(SIGILL)=2314 faulted(SIGSEGV/SIGBUS)=0 skipped(K)=44
+-- engine tier3
+host executed (not SIGILL):     2642
+host UNDEFINED (SIGILL):        2314
+emulator unimplemented:         987 (644 classes)
+emulator other errors:          0
+emulator executed:              1655
+  distinct classes executed:    824
+  exact match (X,V,NZCV,QC):    1655
+  MISMATCH:                     0 (0 with QC wrong)
+  FPSR exception flags (IOC DZC OFC UFC IXC IDC) differ on matching results: 0
+host SVE vector length (bytes): 16
+predicate cases compared (P0-P15 as well): 1655, with a predicate differing: 0
+host skipped, not run (model-assert: 38, model-trap: 5, sve-sp: 1): 44
+emulator runs a word the host calls UNDEFINED: 0
+-- engine interpreter
+host executed (not SIGILL):     2642
+host UNDEFINED (SIGILL):        2314
+emulator unimplemented:         987 (644 classes)
+emulator other errors:          0
+emulator executed:              1655
+  distinct classes executed:    824
+  exact match (X,V,NZCV,QC):    1655
+  MISMATCH:                     0 (0 with QC wrong)
+  FPSR exception flags (IOC DZC OFC UFC IXC IDC) differ on matching results: 0
+host SVE vector length (bytes): 16
+predicate cases compared (P0-P15 as well): 1655, with a predicate differing: 0
+host skipped, not run (model-assert: 38, model-trap: 5, sve-sp: 1): 44
+emulator runs a word the host calls UNDEFINED: 0
+-- words the model gave no result for (all reported as K lines, none compared)
+model-assert: 653d0465 65321d47 653c3b21 650d0973 65261073 65332e56 652b1931 6530207c 65350223 651004f4 65213625 653e2c77 652f1336 652e0359 6529392f 651609f6 65202e71 65352abf 65213345 65310423 652d27d8 65321da6 652a16e0 652d1e6a 653623c5 65301468 65350257 65250aad 652c3a0f 6521301e 65383ae9 65069d5d 652b3802 652a2397 652c0018 65393ccd 65261b63 652d1a7e
+model-trap: 042a588b 047b5d22 047b58ef 04bf5873 04375b2c
+sve-sp: 047f53a7
+-- where the model asserted
+   1 Assertion failed: src/instrs64_sve.sail:4861.53-4861.54
+  17 Assertion failed: src/instrs64_sve.sail:6416.53-6416.54
+  17 Assertion failed: src/instrs64_sve.sail:6497.57-6497.58
+   2 Assertion failed: src/instrs64_sve.sail:7181.49-7181.50
+   1 Assertion failed: src/instrs64_sve.sail:7242.49-7242.50
+
+# Negative control: word 053bff77 matched; with bit 0 of the model's X0 flipped, fuzz-replay exits 1 with MISMATCH: 1.

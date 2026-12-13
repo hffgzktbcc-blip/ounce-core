@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- `tools/sail-oracle`: Arm's Sail model as a second reference for single SVE words (VL=128). First run: 3,342 words match exactly, 0 mismatches; see its README for what is not covered.
+
 ## v1.1.0 (2026-12-14)
 
 _Newest first. Where an older entry conflicts with a newer one above it, the newer one wins; both are kept rather than deleted._
