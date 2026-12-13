@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Wall-clock, peak-RSS and output-parity comparison of ounce-core engines against native AArch64 and qemu-aarch64.
 #
-#   scripts/bench/vs_qemu.sh [--out-dir DIR] [--runs N] [--workloads a,b,c,d]
+#   scripts/bench/vs_qemu.sh [--out-dir DIR] [--runs N] [--workloads a,b,c,d] [--self-comparison]
 #
 # Workloads are harnesses from docs/verify/differential.json. Each ELF is built by scripts/verify_linux_elf.py
 # (static aarch64-linux-musl via Zig), so the build logic is the repo's own. Without --workloads the script takes the
@@ -16,13 +16,17 @@
 #   tier4        ounce-core run-elf --cpu=tier4 (build with --features native-jit)
 #   nce          ounce-core run-elf --cpu=native (Linux aarch64, build with --features nce)
 #
-# Parity: every run's stdout SHA-256 must equal the reference's (native, else qemu, else interpreter). Any difference,
-# failed run or missing reference exits non-zero; the output files are still written.
+# Parity: every run's stdout SHA-256 must equal the reference's. The independent reference is native AArch64
+# (Linux/aarch64), else qemu-aarch64. Neither available means the interpreter would be both a measured engine and the
+# reference: that is self-comparison, not an outside-oracle check. The script stops in that case unless
+# --self-comparison is given, and then labels the run as self-comparison (engine agreement, regression evidence only).
+# Any stdout difference, failed run or missing reference exits non-zero; the output files are still written.
 # Timing is wall clock around /usr/bin/time (bash 5 $EPOCHREALTIME, else perl Time::HiRes, ~ms overhead) and includes
 # ounce-core startup and ELF load. Peak RSS comes from /usr/bin/time (-v on Linux, -l on macOS).
 # Tier-4 "fallback" is the report's `silent_fallback` flag (ounce.run.v1), 0 or 1 per run.
 #
-# Environment: OUNCE_CORE (default target/release/ounce-core), ZIG (a zig binary; default: python3 -m ziglang, then zig).
+# Environment: OUNCE_CORE (default target/release/ounce-core), ZIG (a zig binary; default: python3 -m ziglang, then zig),
+# QEMU_AARCH64 (qemu-aarch64 binary; set it empty to force "no qemu" and exercise the self-comparison path).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -31,6 +35,8 @@ OUT=/tmp/ounce-bench-vs-qemu
 RUNS=3
 WORKLOADS=
 BUDGET=4000000000
+ALLOW_SELF=0
+CHECK_REFERENCE=0
 
 die() { echo "vs_qemu: $*" >&2; exit 2; }
 
@@ -39,6 +45,8 @@ while [ $# -gt 0 ]; do
     --out-dir) [ $# -ge 2 ] || die "--out-dir needs a value"; OUT=$2; shift 2;;
     --runs) [ $# -ge 2 ] || die "--runs needs a value"; RUNS=$2; shift 2;;
     --workloads) [ $# -ge 2 ] || die "--workloads needs a value"; WORKLOADS=$2; shift 2;;
+    --self-comparison) ALLOW_SELF=1; shift;;
+    --check-reference) CHECK_REFERENCE=1; shift;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d;s/^# \{0,1\}//'; exit 0;;
     *) die "unknown argument: $1";;
   esac
@@ -46,6 +54,43 @@ done
 case "$RUNS" in ''|*[!0-9]*|0) die "--runs must be a positive integer";; esac
 [ -x "$OC" ] || die "ounce-core not found at $OC (cargo build --release --features native-jit, or set OUNCE_CORE)"
 command -v python3 >/dev/null || die "python3 is required"
+
+# --- independent reference: native AArch64, else qemu-aarch64, else none ------------------------------------------
+HOST_OS=$(uname -s)
+HOST_ARCH=$(uname -m)
+QEMU=
+if [ -n "${QEMU_AARCH64+x}" ]; then
+  QEMU=$QEMU_AARCH64
+elif command -v qemu-aarch64 >/dev/null; then
+  QEMU=$(command -v qemu-aarch64)
+fi
+if [ "$HOST_OS/$HOST_ARCH" = Linux/aarch64 ]; then
+  REFERENCE=native
+elif [ -n "$QEMU" ]; then
+  REFERENCE=qemu
+else
+  REFERENCE=self
+fi
+[ "$CHECK_REFERENCE" -eq 1 ] && { printf '%s\n' "$REFERENCE"; exit 0; }
+
+SELF_COMPARISON=0
+if [ "$REFERENCE" = self ]; then
+  if [ "$ALLOW_SELF" -eq 0 ]; then
+    cat >&2 <<'EOF'
+vs_qemu: no independent parity reference on this host.
+  native AArch64 (Linux/aarch64) is not available and qemu-aarch64 was not found. The interpreter
+  would be both a measured engine and the parity reference, which is self-comparison: engine
+  agreement is regression evidence only, not an outside-oracle check. Re-run with
+  --self-comparison to run and label that explicitly, or install qemu-user (qemu-aarch64), or run
+  on AArch64 Linux, for an independent reference.
+EOF
+    exit 2
+  fi
+  SELF_COMPARISON=1
+  echo "vs_qemu: no native or qemu-aarch64 reference; running as SELF-COMPARISON (interpreter reference, engine agreement only)." >&2
+elif [ "$ALLOW_SELF" -eq 1 ]; then
+  echo "vs_qemu: --self-comparison ignored; independent reference '$REFERENCE' is available." >&2
+fi
 
 case "$(uname -s)" in
   Linux) TIMEBIN=/usr/bin/time; TIMEFLAG=-v;;
@@ -72,11 +117,6 @@ now_us() {
 sha() {
   if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
-
-HOST_OS=$(uname -s)
-HOST_ARCH=$(uname -m)
-QEMU=
-if command -v qemu-aarch64 >/dev/null; then QEMU=$(command -v qemu-aarch64); fi
 
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
@@ -182,7 +222,7 @@ CC_VERSION=$(firstline cc --version)
 HOST_UNAME=$(uname -srm)
 export B_OUT=$OUT B_RUNS=$RUNS B_CPU=$cpu B_OS=$HOST_UNAME B_SHA=$GIT_SHA B_DIRTY=$GIT_DIRTY \
   B_OCV=$OC_VERSION B_QEMUV=$QEMU_VERSION B_ZIGV=$ZIG_VERSION B_CCV=$CC_VERSION \
-  B_WORKLOADS="${BUILT[*]}" B_ENGINES="${ENGINES[*]}"
+  B_WORKLOADS="${BUILT[*]}" B_ENGINES="${ENGINES[*]}" B_SELF=$SELF_COMPARISON
 
 parity=0
 python3 -I - <<'PY' || parity=$?
@@ -196,9 +236,10 @@ for line in open(out + '/raw/records.tsv'):
 workloads = os.environ['B_WORKLOADS'].split()
 engines = os.environ['B_ENGINES'].split()
 order = ['native', 'qemu', 'interpreter']
+self_comparison = os.environ.get('B_SELF') == '1'
+ref_engine = next(e for e in order if e in engines)
 errors, summary = [], {}
 for h in workloads:
-    ref_engine = next(e for e in order if e in engines)
     ref_rows = [r for r in rows if r['workload'] == h and r['engine'] == ref_engine]
     ref = ref_rows[0]['stdout_sha256'] if ref_rows else None
     summary[h] = {}
@@ -222,17 +263,18 @@ doc = dict(schema='ounce-core/bench-vs-qemu-v1',
            git=dict(sha=os.environ['B_SHA'], dirty=os.environ['B_DIRTY'] == 'true'),
            tools=dict(ounce_core=os.environ['B_OCV'], qemu_aarch64=os.environ['B_QEMUV'], zig=os.environ['B_ZIGV'], cc=os.environ['B_CCV']),
            runs=int(os.environ['B_RUNS']), engines=engines, workloads=workloads,
-           parity_ok=not errors, errors=errors, summary=summary, per_run=rows)
+           reference=ref_engine, self_comparison=self_comparison,
+           parity_ok=not errors, engine_agreement_ok=not errors, errors=errors, summary=summary, per_run=rows)
 open(out + '/results.json', 'w').write(json.dumps(doc, indent=2, sort_keys=True) + '\n')
 
 def ratio(a, b):
     return '—' if a is None or b is None or b == 0 else f'{a / b:.2f}×'
-md = ['# ounce-core vs native and qemu-aarch64', '',
+md = [('# ounce-core self-comparison (no native or qemu reference)' if self_comparison else '# ounce-core vs native and qemu-aarch64'), '',
       f"- Host: {doc['host']['cpu']} ({doc['host']['os']})",
       f"- Commit: `{doc['git']['sha']}`{' (dirty tree)' if doc['git']['dirty'] else ''}",
       f"- Tools: ounce-core {doc['tools']['ounce_core']}; qemu: {doc['tools']['qemu_aarch64']}; zig {doc['tools']['zig']}",
       f"- Runs per cell: {doc['runs']}; time is the median wall clock (includes startup and ELF load); RSS is the peak over runs.",
-      f"- Parity: {'every stdout SHA-256 matched the reference' if not errors else 'FAILED, see below'}. Reference per workload: native, else qemu-aarch64, else interpreter.",
+      f"- {'SELF-COMPARISON: no native AArch64 or qemu-aarch64 reference was available, so the interpreter is both a measured engine and the reference. The numbers below are engine agreement (regression evidence), NOT an outside-oracle parity check.' if self_comparison else 'Parity: ' + ('every stdout SHA-256 matched the ' + ref_engine + ' reference' if not errors else 'FAILED, see below') + '.'}",
       '- "vs native" and "vs qemu" are engine time ÷ that engine\'s time: above 1× is slower, below 1× is faster. "—" means that engine did not run on this host.',
       '- Fallbacks: the Tier-4 report\'s `silent_fallback` flag, summed over runs. Engines share one decoder, so agreement is regression evidence, not proof.', '']
 for h in workloads:
@@ -247,10 +289,10 @@ for h in workloads:
         md.append(f"| {e} | {c['median_wall_ms']:g} | {c['peak_rss_kb']} | {ratio(c['median_wall_ms'], nat)} | {ratio(c['median_wall_ms'], q)} | {fb} | `{c['stdout_sha256'][:12]}` |")
     md.append('')
 if errors:
-    md += ['## Parity failures', ''] + [f'- {x}' for x in errors] + ['']
+    md += [('## Engine agreement failures' if self_comparison else '## Parity failures'), ''] + [f'- {x}' for x in errors] + ['']
 open(out + '/RESULTS.md', 'w').write('\n'.join(md))
 for x in errors:
-    print('PARITY FAILURE:', x, file=sys.stderr)
+    print(('ENGINE AGREEMENT FAILURE:' if self_comparison else 'PARITY FAILURE:'), x, file=sys.stderr)
 sys.exit(1 if errors else 0)
 PY
 
