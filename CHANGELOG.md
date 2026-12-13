@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+## v1.1.0 (2026-12-14)
+
 - Added: [triomphe](https://crates.io/crates/triomphe) 0.1.17 is the eleventh verified real crate in [`scripts/verify/crates.sh`](scripts/verify/crates.sh) (sha256-pinned). On an Apple M3 its lib test binary passed 63/63 under `run-elf` with 0 differences against the same tests run natively (`rc=0` on both sides, re-run 13 Dec 2026). See [`docs/REAL_CRATES.md`](docs/REAL_CRATES.md).
 - Added: SVE2 interleaved widening add/subtract (`SADDLBT`, `SSUBLBT`, `SSUBLTB`) and interleaved saturating doubling widening multiply-accumulate/subtract (`SQDMLALBT`, `SQDMLSLBT`) now decode and execute (`src/cpu/sve.rs`). No harness cases yet: the SVE KAT does not exercise these encodings, so execution is covered only by the existing SVE suite passing unchanged.
 
