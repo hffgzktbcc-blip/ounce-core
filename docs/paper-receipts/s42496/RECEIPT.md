@@ -8,13 +8,28 @@ exist, and it says nothing about real spacecraft.
 ## Rerun it
 
 ```
+python3 docs/paper-receipts/s42496/rerun.py
+```
+
+`rerun.py` runs `check.py` (about 13 minutes on 8 cores), then compares its output with the
+recorded hash below. It exits 0 on MATCH, 1 on MISMATCH (printing the first differing line) and 2
+if `check.py` itself changed since this receipt. `--compare FILE` checks an output saved earlier,
+and `--control` alters one line of the recorded output to show that the comparison does detect a
+change.
+
+By hand:
+
+```
 python3 -I docs/paper-receipts/s42496/check.py > out.txt
 shasum -a 256 docs/paper-receipts/s42496/check.py out.txt
 ```
 
-- `check.py` SHA-256: `0409051ae1beaa2620c27e9a1671ab07100a2c2cf5675f86d61902d266a6958a`
+- `check.py` SHA-256: `92b2cf8d1943584c110d63b173d64f9cfa565b2f2dccf847ff7bee7fe2d9d459`
+  (re-pinned 2026-12-13: the 9 Dec folder rename changed only the path in its docstring)
+- `expected-out.txt` holds the recorded output below; its SHA-256 is the output line next.
 - output SHA-256: `8ee5f2322f82e85fecfafdfc4573ff79180a28e18341bda3be5b5fd8bca7c22e`
-- Run with Python 3.9.6 on macOS arm64, standard library only, about 7 minutes on 8 cores.
+- Run with Python 3.9.6 on macOS arm64, standard library only, about 13 minutes on 8 cores
+  (13:28 wall measured 2026-12-13).
   Another platform's maths library may change last digits, and so the output hash.
 - ounce-core and its engines were not used; no chip comparison is claimed.
 
