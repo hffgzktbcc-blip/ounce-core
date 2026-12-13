@@ -6067,7 +6067,11 @@ mod fuzz_scalar_nan {
     fn failing_store_exclusive_faults_on_a_page_it_cannot_write() {
         for word in [0xc801_7c04, 0xc821_1404] {
             // stxr w1,x4,[x0] and stxp w1,x4,x5,[x0]
-            for (perm, ok) in [(Some(Permission::READ_WRITE), true), (Some(Permission::READ_ONLY), false), (None, false)] {
+            for (perm, ok) in [
+                (Some(Permission::READ_WRITE), true),
+                (Some(Permission::READ_ONLY), false),
+                (None, false),
+            ] {
                 let mut mmu = Memory::new();
                 let mut cpu = Cpu::new();
                 mmu.map_range(0x1000, 0x1000, Permission::READ_WRITE_EXECUTE);
@@ -6078,9 +6082,17 @@ mod fuzz_scalar_nan {
                 cpu.regs.pc = 0x1000;
                 (cpu.regs.x[0], cpu.regs.x[1], cpu.regs.x[4]) = (0x2000, 9, 7);
                 assert_eq!(cpu.step(&mut mmu).is_ok(), ok, "{word:#x} {perm:?}");
-                assert_eq!(cpu.regs.x[1], if ok { 1 } else { 9 }, "status is written only without a fault");
+                assert_eq!(
+                    cpu.regs.x[1],
+                    if ok { 1 } else { 9 },
+                    "status is written only without a fault"
+                );
                 if perm.is_some() {
-                    assert_eq!(mmu.read_u64(0x2000).unwrap(), 0, "a failing store-exclusive stores nothing");
+                    assert_eq!(
+                        mmu.read_u64(0x2000).unwrap(),
+                        0,
+                        "a failing store-exclusive stores nothing"
+                    );
                 }
             }
         }

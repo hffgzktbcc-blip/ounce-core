@@ -74,8 +74,21 @@ I could not check which classes they are.
 doubleword pairs). They run against the same data window as `mem`: the base register is set to the address itself, aligned to the
 access size in 7 cases of 8 and left random (so often misaligned) in the 8th, and about 1 case in 16 aims at the guard page.
 Registers, flags and every window byte are compared; a fault on the host must be a fault in the emulator. Exclusives
-(`LDXR`/`STXR` and friends) stay `K mem-unsupported`: the host's exclusive monitor can clear between instructions, so a
-store-exclusive result cannot be reproduced.
+(`LDXR`/`STXR` and friends) are the `excl` family below.
+
+**`excl`: load/store-exclusives.** `LDXR`/`LDAXR`/`STXR`/`STLXR` (byte to doubleword) and the pair forms, addressed like
+the atomics. The host runs `CLREX` before every case, so a load-exclusive is an ordinary comparison and a store-exclusive
+must report failure (status 1) and leave memory alone. A store-exclusive that **succeeds** is not covered: it needs a
+load-exclusive first, and the host's monitor can clear between two instructions. Should-be-one register fields are set to
+11111 and the CONSTRAINED UNPREDICTABLE register overlaps are rewritten, so those encodings are not covered either; nor is
+`SP` as the base register.
+
+First runs, seed 20261209, 100,000 words (92,128 executed, 7,872 aimed at the no-access guard page): registers, flags and
+memory matched in all 92,128 executed cases, but the emulator ran 2,098 failing store-exclusives that the chip faulted
+(Apple M3; a Neoverse-V3 in [run 49142561872](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/49142561872) gave the same counts). After the fix: 0 differences on the M3
+(interpreter, Tier-3 and Tier-4, seeds 20261209 and 7) and on a Neoverse-N2 (Tier-3 and Tier-4, seed 20261209,
+[run 49143069089](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/49143069089)). The guard page only covers no-access memory, so `excl_fault_probe.c` (this directory) checks a
+read-only page as well: a failing `STXR` faulted there too on the M3 (native macOS) and the Neoverse-N2.
 
 Finding from the first runs (seeds 20261209 and 7, 100,000 words each; Apple M3, and seed 20261209 on a Neoverse-N2): an atomic
 that is misaligned but stays inside one aligned 16-byte block runs on the chip (about 1,000 cases per seed, all matched), and one

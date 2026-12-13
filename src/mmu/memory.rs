@@ -712,7 +712,9 @@ impl Memory {
         if len == 0 {
             return Ok(());
         }
-        let end = addr.checked_add((len - 1) as u64).ok_or(MemoryError::Unmapped { addr })?;
+        let end = addr
+            .checked_add((len - 1) as u64)
+            .ok_or(MemoryError::Unmapped { addr })?;
         let mut next = addr;
         loop {
             let page = self
