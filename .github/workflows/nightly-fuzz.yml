@@ -44,7 +44,7 @@ on:
         required: false
         default: ''
       family:
-        description: 'Optional: mem = loads/stores (memory contents compared), int = integer scalar words, atomic = LSE atomics and CAS/CASP, branch = conditional branches (taken or not), sve = SVE words with random predicates (default: the 16 data-processing families)'
+        description: 'Optional: mem = loads/stores (memory contents compared), int = integer scalar words, atomic = LSE atomics and CAS/CASP, excl = load/store-exclusives, branch = conditional branches (taken or not), sve = SVE words with random predicates (default: the 16 data-processing families)'
         required: false
         default: ''
         type: choice
@@ -53,6 +53,7 @@ on:
           - mem
           - int
           - atomic
+          - excl
           - branch
           - sve
       corpus:
@@ -133,7 +134,7 @@ jobs:
           fi
           case "$corpus" in ""|edge) ;; *) echo "corpus must be empty or edge"; exit 2;; esac
           family="${FAMILY_INPUT:-}"
-          case "$family" in ""|mem|int|atomic|branch|sve) ;; *) echo "family must be empty, mem, int, atomic, branch or sve"; exit 2;; esac
+          case "$family" in ""|mem|int|atomic|excl|branch|sve) ;; *) echo "family must be empty, mem, int, atomic, excl, branch or sve"; exit 2;; esac
           [ -z "$family" ] || [ -z "$corpus" ] || { echo "family does not apply to corpus=$corpus"; exit 2; }
           echo "seed=$seed" >> "$GITHUB_OUTPUT"
           echo "words=$words" >> "$GITHUB_OUTPUT"
