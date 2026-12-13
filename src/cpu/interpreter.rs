@@ -2276,7 +2276,8 @@ impl Cpu {
                 let key = Some((addr, size_bytes));
                 if !is_load && is_exclusive && self.exclusive.take() != key {
                     // The monitor was lost (CLREX, another thread ran, or it tags another address or size):
-                    // fail, no store.
+                    // fail, no store. A page that cannot be written still faults (Apple M3 and Neoverse-V3).
+                    mmu.check_write(addr, size_bytes as usize)?;
                     self.regs.write_w(rs, 1);
                     self.regs.advance_pc();
                     return Ok(StepResult::Continue);
@@ -2336,6 +2337,7 @@ impl Cpu {
                     self.regs.write_x(rt, lo);
                     self.regs.write_x(rt2, hi);
                 } else if self.exclusive.take() != Some((addr, (elem * 2) as u8)) {
+                    mmu.check_write(addr, (elem * 2) as usize)?;
                     self.regs.write_w(rs, 1);
                 } else {
                     let (lo, hi) = (self.regs.read_x(rt), self.regs.read_x(rt2));
@@ -6055,6 +6057,43 @@ mod fuzz_scalar_nan {
                 cpu.regs.pc = 0x1000;
                 cpu.regs.x[0] = 0x1800 + off;
                 assert_eq!(cpu.step(&mut mmu).is_ok(), off + bytes <= 16, "{name} at offset {off}");
+            }
+        }
+    }
+
+    /// A store-exclusive that fails (monitor open) stores nothing, but still faults on a page the guest cannot
+    /// write, as the Apple M3 and Neoverse-V3 do (`docs/verify/insn-fuzzer/excl_fault_probe.c`).
+    #[test]
+    fn failing_store_exclusive_faults_on_a_page_it_cannot_write() {
+        for word in [0xc801_7c04, 0xc821_1404] {
+            // stxr w1,x4,[x0] and stxp w1,x4,x5,[x0]
+            for (perm, ok) in [
+                (Some(Permission::READ_WRITE), true),
+                (Some(Permission::READ_ONLY), false),
+                (None, false),
+            ] {
+                let mut mmu = Memory::new();
+                let mut cpu = Cpu::new();
+                mmu.map_range(0x1000, 0x1000, Permission::READ_WRITE_EXECUTE);
+                mmu.write_u32(0x1000, word).unwrap();
+                if let Some(perm) = perm {
+                    mmu.map_range(0x2000, 0x1000, perm);
+                }
+                cpu.regs.pc = 0x1000;
+                (cpu.regs.x[0], cpu.regs.x[1], cpu.regs.x[4]) = (0x2000, 9, 7);
+                assert_eq!(cpu.step(&mut mmu).is_ok(), ok, "{word:#x} {perm:?}");
+                assert_eq!(
+                    cpu.regs.x[1],
+                    if ok { 1 } else { 9 },
+                    "status is written only without a fault"
+                );
+                if perm.is_some() {
+                    assert_eq!(
+                        mmu.read_u64(0x2000).unwrap(),
+                        0,
+                        "a failing store-exclusive stores nothing"
+                    );
+                }
             }
         }
     }

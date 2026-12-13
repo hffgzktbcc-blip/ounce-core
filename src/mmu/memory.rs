@@ -707,6 +707,34 @@ impl Memory {
         Ok(())
     }
 
+    /// The fault a store of `len` bytes at `addr` would take, without storing anything.
+    pub(crate) fn check_write(&self, addr: u64, len: usize) -> Result<(), MemoryError> {
+        if len == 0 {
+            return Ok(());
+        }
+        let end = addr
+            .checked_add((len - 1) as u64)
+            .ok_or(MemoryError::Unmapped { addr })?;
+        let mut next = addr;
+        loop {
+            let page = self
+                .pages
+                .get(&(next >> 12))
+                .ok_or_else(|| absent_write(&self.past_eof, next))?;
+            if !page.perm.write {
+                return Err(MemoryError::PermissionDenied {
+                    addr: next,
+                    required: "WRITE",
+                    actual: page.perm,
+                });
+            }
+            if next >> 12 == end >> 12 {
+                return Ok(());
+            }
+            next = (next | (PAGE_SIZE as u64 - 1)) + 1;
+        }
+    }
+
     /// Write raw byte slice into virtual memory.
     #[inline]
     pub fn write_bytes(&mut self, addr: u64, data: &[u8]) -> Result<(), MemoryError> {
@@ -716,25 +744,7 @@ impl Memory {
         // A faulting cross-page guest store must not modify its accessible prefix.
         // Keep the common single-page path to one page-table lookup.
         if !data.is_empty() && addr >> 12 != (addr + (data.len() - 1) as u64) >> 12 {
-            let mut next = addr;
-            let end = addr + (data.len() - 1) as u64;
-            loop {
-                let page = self
-                    .pages
-                    .get(&(next >> 12))
-                    .ok_or_else(|| absent_write(&self.past_eof, next))?;
-                if !page.perm.write {
-                    return Err(MemoryError::PermissionDenied {
-                        addr: next,
-                        required: "WRITE",
-                        actual: page.perm,
-                    });
-                }
-                if next >> 12 == end >> 12 {
-                    break;
-                }
-                next = (next | (PAGE_SIZE as u64 - 1)) + 1;
-            }
+            self.check_write(addr, data.len())?;
         }
         let mut curr_addr = addr;
         let mut offset = 0;

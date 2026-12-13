@@ -4,6 +4,11 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Fixed: a store-exclusive (`STXR`, `STLXR`, `STXP`, `STLXP`) that fails because no load-exclusive armed the monitor now still faults when the page cannot be written, as the Apple M3 and Arm Neoverse chips do. Before, it returned status 1 and carried on. Found by the new `fuzz_host --family excl` ([run before](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/49142561872), [run after](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/49143069089)).
+
+- `tools/sail-oracle`: the Sail model is now compared with real chips too (Neoverse-V3 and N2, 5,000 SVE words each): every word both ran is identical; 301 words the model runs are UNDEFINED on the chips, and 2 `PMULLB .Q` words the V3 runs are UNDEFINED in the model. Manual `sail` input on the nightly fuzz workflow.
+- `tools/sail-oracle`: Arm's Sail model as a second reference for single SVE words (VL=128). First run: 3,342 words match exactly, 0 mismatches; see its README for what is not covered.
+
 ## v1.1.0 (2026-12-14)
 
 _Newest first. Where an older entry conflicts with a newer one above it, the newer one wins; both are kept rather than deleted._

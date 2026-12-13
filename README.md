@@ -3,7 +3,7 @@
 # Ounce-Core
 
 **Run 64-bit ARM Linux programs on your laptop - then check the answer.**
-Three engines execute the same program, and the result is compared against real ARM silicon and published scientific results: every claim links to a rerunnable receipt. Written in safe Rust, one download, no Docker or VM. Not a QEMU replacement.
+Three engines execute the same program, and the result is compared against a named outside reference - real ARM silicon first, QEMU second. Written in safe Rust, one download, no Docker or VM. Not a QEMU replacement.
 
 [![CI](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml)
 [![Differential](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml)
@@ -41,6 +41,8 @@ curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-core/main/tests
 It prints `hello from aarch64 linux`, a `[run-elf] engine=Tier-3 instructions=17 syscalls=2` line, the system calls it made, and writes the JSON report. For Linux use `ounce-core-linux-x86_64.tar.gz` or `ounce-core-linux-arm64.tar.gz`; for Windows use `ounce-core-windows-x86_64.zip`. Each release ships `.sha256` files, `SHA256SUMS`, SBOMs and build attestations ([verify your download](docs/QUICKSTART.md#verify-your-download)). Also available: `cargo install ounce-core` and a [container](docs/QUICKSTART.md#install-from-cratesio-container-or-source).
 
 ## Science you can check
+
+The science receipt product is [Assay](https://github.com/hffgzktbcc-blip/assay), a sibling with its own identity; the checks and receipts here are evidence kept with the emulator.
 
 Each row is a published result rebuilt as a small program. Every receipt says what was and was not checked. A match means the numbers come out of the method; it does not mean the paper's wider claims are right.
 
