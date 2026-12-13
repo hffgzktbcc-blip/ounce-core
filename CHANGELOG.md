@@ -5,6 +5,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 ## Unreleased
 
 - Added: [triomphe](https://crates.io/crates/triomphe) 0.1.17 is the eleventh verified real crate in [`scripts/verify/crates.sh`](scripts/verify/crates.sh) (sha256-pinned). On an Apple M3 its lib test binary passed 63/63 under `run-elf` with 0 differences against the same tests run natively (`rc=0` on both sides, re-run 13 Dec 2026). See [`docs/REAL_CRATES.md`](docs/REAL_CRATES.md).
+- Added: SVE2 interleaved widening add/subtract (`SADDLBT`, `SSUBLBT`, `SSUBLTB`) and interleaved saturating doubling widening multiply-accumulate/subtract (`SQDMLALBT`, `SQDMLSLBT`) now decode and execute (`src/cpu/sve.rs`). No harness cases yet: the SVE KAT does not exercise these encodings, so execution is covered only by the existing SVE suite passing unchanged.
 
 - Benchmarks: `scripts/bench/vs_qemu.sh` now refuses to run without an independent parity reference. When neither a native AArch64 host nor `qemu-aarch64` is available, comparing the engines against the interpreter would be a self-comparison (they share one decoder), so the script exits 2 before building; the new `--allow-self-comparison` flag runs anyway and writes a `SELF-COMPARISON` banner into `RESULTS.md` and `self_comparison: true` / `reference_independent: false` into `results.json`. This is the 12 Dec benchmark rule, and the engine probe now runs before the ELF build so the refusal is immediate. Regression tests: `scripts/test_bench_vs_qemu_reference.py`.
 
