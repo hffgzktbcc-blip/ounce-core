@@ -29,6 +29,8 @@ if [ -n "${GMP:-}" ]; then inc+=(-I "$GMP/include"); libs=("$GMP/lib/libgmp.a" -
 deep=()   # clang stops at 256 nested brackets by default; the generated model goes deeper
 if "$CC" --version | grep -q clang; then deep=(-fbracket-depth=1024); fi
 [ -f "$out/armv9.o" ] || "$CC" -O1 -w ${deep[@]+"${deep[@]}"} -DHAVE_SETCONFIG -Dmain=sail_unused_main "${inc[@]}" -c "$out/armv9.c" -o "$out/armv9.o"
-"$CC" -O1 -w -DFUZZ_HOST_MODEL "${inc[@]}" "$here/../../docs/verify/insn-fuzzer/fuzz_host.c" "$here/sail_model.c" \
-  "$out/armv9.o" "$out"/lib/*.c "${libs[@]}" -o "$out/sail_host"
+# The fuzzer is compiled without the model's include paths: Sail's lib/elf.h would shadow the system <elf.h>,
+# which Linux's <sys/auxv.h> includes.
+"$CC" -O1 -w -DFUZZ_HOST_MODEL -c "$here/../../docs/verify/insn-fuzzer/fuzz_host.c" -o "$out/fuzz_host.o"
+"$CC" -O1 -w "${inc[@]}" "$out/fuzz_host.o" "$here/sail_model.c" "$out/armv9.o" "$out"/lib/*.c "${libs[@]}" -o "$out/sail_host"
 echo "built $out/sail_host"
