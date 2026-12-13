@@ -1,0 +1,3 @@
+baseline refit  n=2026 t0(BTJD)=3644.616279 +- 0.000321 diff=-45.4s comb=187.5s sigma=-0.24 match=True
+control  (+0.008 d)  n=2026 t0(BTJD)=3644.624279 +- 0.000321 diff=+645.8s comb=187.5s sigma=+3.44 match=False
+expected flip: MATCH -> MISMATCH; observed: FLIPPED

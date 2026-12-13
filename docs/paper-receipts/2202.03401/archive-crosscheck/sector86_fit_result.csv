@@ -1,0 +1,2 @@
+sector,cadence_s,n_points_pdcsap,n_points_fit,fitted_t0_bjd,fitted_t0_err_d,predicted_bjd,predicted_err_d,diff_s,combined_err_s,diff_sigma,match_within_3sigma,depth,duration_d
+86,120,9563,864,2460644.616279,0.000321,2460644.616804,0.002147,-45.37,187.54,-0.242,True,0.007858,0.118773
