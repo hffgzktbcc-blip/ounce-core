@@ -113,19 +113,26 @@ def main():
                          tier4_fallback=None if fb == '-' else int(fb), exit_code=int(rc)))
     workloads = os.environ['B_WORKLOADS'].split()
     engines = os.environ['B_ENGINES'].split()
+    allow_self = os.environ.get('B_ALLOW_SELF', '0') == '1'
     errors, summary, self_comparisons = aggregate(rows, engines, workloads)
     metadata = dict(cpu=os.environ['B_CPU'], os=os.environ['B_OS'], sha=os.environ['B_SHA'],
                     dirty=os.environ['B_DIRTY'] == 'true',
                     ounce_core=os.environ['B_OCV'], qemu_aarch64=os.environ['B_QEMUV'],
                     zig=os.environ['B_ZIGV'], cc=os.environ['B_CCV'])
+    reference_kind = reference_engine(engines)
+    # The shell computes REF_INDEPENDENT once; when it is passed, it is authoritative.
+    ref_env = os.environ.get('B_REF_INDEPENDENT')
+    reference_independent = (ref_env == '1') if ref_env is not None else reference_kind in ('native', 'qemu')
     doc = dict(schema='ounce-core/bench-vs-qemu-v1',
                host=dict(cpu=metadata['cpu'], os=metadata['os']),
                git=dict(sha=metadata['sha'], dirty=metadata['dirty']),
                tools=dict(ounce_core=metadata['ounce_core'], qemu_aarch64=metadata['qemu_aarch64'],
                           zig=metadata['zig'], cc=metadata['cc']),
                runs=int(os.environ['B_RUNS']), engines=engines, workloads=workloads,
-               reference_kind=reference_engine(engines),
+               reference_kind=reference_kind,
+               reference_independent=reference_kind in ('native', 'qemu'),
                self_comparison=bool(self_comparisons), self_comparisons=self_comparisons,
+               self_comparison_allowed=allow_self,
                parity_ok=not errors and not self_comparisons, errors=errors,
                summary=summary, per_run=rows, metadata=metadata)
     with open(out + '/results.json', 'w') as f:
@@ -135,9 +142,12 @@ def main():
     for x in errors:
         print('PARITY FAILURE:', x, file=sys.stderr)
     if self_comparisons:
+        suffix = ' (allowed by --allow-self-comparison)' if allow_self else ''
         print('SELF-COMPARISON: no native AArch64 or qemu-aarch64 available; the interpreter baseline is not an '
-              f'independent reference for {", ".join(self_comparisons)}.', file=sys.stderr)
-    sys.exit(0 if not errors and not self_comparisons else 1)
+              f'independent reference for {", ".join(self_comparisons)}{suffix}.', file=sys.stderr)
+    # A self-comparison is never green parity (parity_ok stays False above), but --allow-self-comparison lets the
+    # script finish and write its labelled output with a zero exit. Without the flag, a self-comparison is an error.
+    sys.exit(0 if not errors and (not self_comparisons or allow_self) else 1)
 
 
 if __name__ == '__main__':
