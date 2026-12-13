@@ -190,6 +190,7 @@ keep_logs() { # suite safe-name engine|ref   (copy that run's and the reference 
   done
 }
 
+GUEST_FLAGS=()  # extra run-elf flags a suite needs
 run_test() { # suite test elf
   local suite=$1 test=$2 elf=$3 t eng rrc safe
   safe=$(printf '%s' "$test" | tr '/@ ' '___')
@@ -198,7 +199,7 @@ run_test() { # suite test elf
   rrc=$RC
   if [ "$rrc" = 124 ]; then record "$suite" "$test" ref TIMEOUT "reference timed out after ${TIMEOUT}s; engines not run"; keep_logs "$suite" "$safe" ref; return; fi
   for eng in $ENGINES; do
-    run_capture "$t/$safe.$eng" "$(dirname "$elf")" "$BIN" run-elf --deterministic --cpu="$eng" --max-insns=$MAX_INSNS "$elf"
+    run_capture "$t/$safe.$eng" "$(dirname "$elf")" "$BIN" run-elf --deterministic ${GUEST_FLAGS[@]+"${GUEST_FLAGS[@]}"} --cpu="$eng" --max-insns=$MAX_INSNS "$elf"
     # 126/127: the shell or timeout could not execute the binary. That is a broken run, not a test result.
     case "$RC" in 126|127) die "engine $eng on $suite $test exited $RC: $(clean "$(head -c 200 "$t/$safe.$eng.err")")" ;; esac
     classify "$suite" "$test" "$eng" "$t/$safe.$eng" "$t/$safe.ref" "$RC" "$rrc"
@@ -314,6 +315,7 @@ suite_compcert_c() {
   fetch_pin "$src" "$CCTESTS_URL" "$CCTESTS_PIN" no
   printf 'compcert-c\t%s\t%s\n' "$CCTESTS_PIN" "$CCTESTS_URL" >> "$PINS"
   mkdir -p "$bdir/Results"
+  local GUEST_FLAGS=(--root="$bdir" --host-cwd)  # run-elf hides host files unless asked
   # knucleotide.c opens this path relative to its working directory, which is the folder of the ELF.
   cp "$src/c/Results/knucleotide-input.txt" "$bdir/Results/"
   for f in $(ls "$src/c" | grep -E '\.c$' | LC_ALL=C sort); do
@@ -321,7 +323,8 @@ suite_compcert_c() {
     n=$((n + 1)); name=${f%.c}
     for opt in O0 O2 O3; do
       bin="$bdir/$name.$opt"
-      if zcc -"$opt" -w -o "$bin" "$src/c/$f" -lm 2> "$bin.build.err"; then
+      # Zig turns on undefined-behaviour traps at -O0; they stop sha3 and nsievebits early on any host.
+      if zcc -"$opt" -w -fno-sanitize=undefined -o "$bin" "$src/c/$f" -lm 2> "$bin.build.err"; then
         [ "$BUILD_ONLY" = 1 ] && record "$s" "$name@$opt" build BUILT "" || run_test "$s" "$name@$opt" "$bin"
       else
         record "$s" "$name@$opt" build BUILD_FAIL "$(head -c 200 "$bin.build.err")"
