@@ -29,8 +29,8 @@ Take the user's task, or else the top item. Remove it when its PR merges. Items 
 
 ## In flight
 
-None.
+| #1391 | CompCert scoreboards rerun against real ARM | open |
 
 ## Decisions waiting on the owner
 
-- **Leftover branch.** Delete `tmp-cargotest-hw` (a push-triggered scratch branch for the cargo-test hardware run, no PR); the agent proxy refuses ref deletes. <!-- done-if: none branches on GitHub are not visible to the check -->
+None.
