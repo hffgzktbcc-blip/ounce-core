@@ -6505,6 +6505,51 @@ fn dev_urandom_reads_deterministic_bytes_and_proc_self_exe_names_the_program() {
     );
 }
 
+/// `/dev/random` (character device 1:8). Since Linux 5.18 it reads like `/dev/urandom` once the pool is ready, so here
+/// it is the same seeded stream. A `--root` tree with its own `dev/random` is used instead.
+#[test]
+fn dev_random_reads_the_urandom_stream_and_is_character_device_1_8() {
+    use super::syscalls::{Outcome, Process, SYS_FSTAT, SYS_NEWFSTATAT, SYS_OPENAT, SYS_READ};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    // the first 32 bytes of `path`, then (mode, rdev), which must agree by descriptor and by path
+    let read_from = |path: &[u8], root: Option<&std::path::Path>| {
+        let mut proc = Process::new_deterministic(0x10_0000);
+        if let Some(root) = root {
+            proc.set_host_root(root).unwrap();
+        }
+        let mut mem = Memory::new();
+        mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+        mem.write_bytes(0x1000, path).unwrap();
+        let mut call = |nr: u64, a: [u64; 6], mem: &mut Memory| match proc.dispatch(nr, a, mem, &mut Capture::default())
+        {
+            Outcome::Return(v) => v,
+            other => panic!("{nr}: {other:?}"),
+        };
+        assert_eq!(call(SYS_OPENAT, [AT_FDCWD, 0x1000, 0, 0, 0, 0], &mut mem), 3);
+        let n = call(SYS_READ, [3, 0x2000, 32, 0, 0, 0], &mut mem) as usize;
+        let mut bytes = vec![0u8; n];
+        mem.read_bytes(0x2000, &mut bytes).unwrap();
+        assert_eq!(call(SYS_FSTAT, [3, 0x3000, 0, 0, 0, 0], &mut mem), 0);
+        let stat = (mem.read_u32(0x3010).unwrap(), mem.read_u32(0x3020).unwrap());
+        assert_eq!(call(SYS_NEWFSTATAT, [AT_FDCWD, 0x1000, 0x3000, 0, 0, 0], &mut mem), 0);
+        assert_eq!((mem.read_u32(0x3010).unwrap(), mem.read_u32(0x3020).unwrap()), stat);
+        (bytes, stat)
+    };
+
+    let (random, stat) = read_from(b"/dev/random\0", None);
+    assert_eq!(stat, (0o20666, 0x0108), "character device 1:8");
+    assert_eq!(random.len(), 32);
+    assert_eq!(random, read_from(b"/dev/urandom\0", None).0, "the same seeded stream");
+
+    let dir = std::env::temp_dir().join(format!("ounce-random-root-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("dev")).unwrap();
+    std::fs::write(dir.join("dev/random"), [7u8; 32]).unwrap();
+    let (bytes, _) = read_from(b"/dev/random\0", Some(&dir));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(bytes, [7u8; 32], "the --root tree's own file");
+}
+
 /// A `--root` tree without its own `dev/urandom` still gets the built-in one.
 #[test]
 fn dev_urandom_is_built_in_under_a_root_that_has_none() {
@@ -7687,10 +7732,10 @@ fn lseek_seek_data_and_seek_hole_on_non_regular_files_match_linux() {
 }
 
 /// `/dev` is a directory that lists the virtual device nodes, and those entries open. Reference: Linux 6.x arm64
-/// in Docker on Apple M3 (`stat("/dev")` is a `drwxr-xr-x` directory, `readdir` shows `.`, `..`, `null`, `urandom`;
+/// in Docker on Apple M3 (`stat("/dev")` is a `drwxr-xr-x` directory, `readdir` shows `.`, `..`, `null`, `random`, `urandom`;
 /// the real `/dev` has more entries, in a different order, so only the presence of these is compared).
 #[test]
-fn dev_is_a_virtual_directory_listing_null_and_urandom() {
+fn dev_is_a_virtual_directory_listing_null_random_and_urandom() {
     use super::syscalls::{EISDIR, Outcome, Process, SYS_FSTAT, SYS_GETDENTS64, SYS_NEWFSTATAT, SYS_OPENAT, SYS_READ};
     use crate::mmu::{Memory, Permission};
     const AT_FDCWD: u64 = -100i64 as u64;
@@ -7733,7 +7778,7 @@ fn dev_is_a_virtual_directory_listing_null_and_urandom() {
     names.sort();
     // d_type: DT_DIR 4 for the dots. The device nodes are DT_REG 8 on the reference: Docker's `/dev` is a tmpfs with
     // the devices bind-mounted over placeholder files, so `readdir` sees files while `stat` sees character devices.
-    let want: Vec<(String, u8)> = [(".", 4), ("..", 4), ("null", 8), ("urandom", 8)]
+    let want: Vec<(String, u8)> = [(".", 4), ("..", 4), ("null", 8), ("random", 8), ("urandom", 8)]
         .iter()
         .map(|&(n, t)| (n.to_string(), t))
         .collect();
@@ -7745,7 +7790,7 @@ fn dev_is_a_virtual_directory_listing_null_and_urandom() {
     );
 
     // both listed entries open from their absolute path
-    for path in [&b"/dev/urandom\0"[..], b"/dev/null\0"] {
+    for path in [&b"/dev/urandom\0"[..], b"/dev/random\0", b"/dev/null\0"] {
         mem.write_bytes(0x10000, path).unwrap();
         let fd = call(SYS_OPENAT, [AT_FDCWD, 0x10000, 0, 0, 0, 0], &mut mem);
         assert!(fd >= 3, "{path:?}");

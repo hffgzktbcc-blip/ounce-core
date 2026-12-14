@@ -136,6 +136,12 @@ impl StatMeta {
     }
 }
 
+/// The stat of `/dev/random` (character device 1:8) or `/dev/urandom` (1:9).
+const fn random_meta(ino: u64) -> StatMeta {
+    let rdev = if ino == RANDOM_INO { 0x0108 } else { 0x0109 };
+    StatMeta::new(5, ino, 0o20666, 1, rdev, 0)
+}
+
 pub const SYS_CLOCK_GETTIME: u64 = 113;
 pub const SYS_CLOCK_GETRES: u64 = 114;
 pub const SYS_SCHED_SETAFFINITY: u64 = 122;
@@ -213,6 +219,8 @@ const AT_FDCWD: i64 = -100;
 const AT_EMPTY_PATH: u64 = 0x1000;
 /// Inodes 1 to 3 are `/dev/null`, `/proc/self/auxv` and `/tmp`; scratch files start at 10.
 const URANDOM_INO: u64 = 4;
+/// `/dev/random`: the same stream as `/dev/urandom` (as on Linux since 5.18, once the pool is ready).
+const RANDOM_INO: u64 = 8;
 /// `lseek` whence values beyond `SEEK_END`
 const SEEK_DATA: u64 = 3;
 const SEEK_HOLE: u64 = 4;
@@ -325,7 +333,7 @@ enum InodeKind {
     ProcAuxv,
     /// `/proc/self/stat`: one fixed line in the Linux layout (see `proc_stat_line`), read-only
     ProcStat,
-    /// `/dev/urandom`: the same fixed-seed stream as `getrandom`
+    /// `/dev/urandom` and `/dev/random`: the same fixed-seed stream as `getrandom`
     Urandom,
     /// One end of an `AF_UNIX` `socketpair`: the bytes waiting for this end, and the other end's inode
     /// (gone once its last descriptor closes). `reset`: a stream peer closed with unread data, so one read is
@@ -734,6 +742,17 @@ impl Process {
             },
         );
         dentries.insert("/dev/urandom".to_string(), URANDOM_INO);
+
+        inodes.insert(
+            RANDOM_INO,
+            Inode {
+                kind: InodeKind::Urandom,
+                ino: RANDOM_INO,
+                mode: 0o20666,
+                nlink: 1,
+            },
+        );
+        dentries.insert("/dev/random".to_string(), RANDOM_INO);
 
         inodes.insert(
             3,
@@ -1164,11 +1183,11 @@ impl Process {
         self.is_fixed_node(path) || is_scratch_tree(path)
     }
 
-    /// The files outside the scratch tree that every guest has. `/dev/urandom` gives way to a `--root` tree
+    /// The files outside the scratch tree that every guest has. `/dev/urandom` and `/dev/random` give way to a `--root` tree
     /// that has its own (see `set_host_root`). `/dev` is a directory of those device nodes, unless `--root` has a `/dev`.
     fn is_fixed_node(&self, path: &str) -> bool {
         matches!(path, "/dev/null" | "/proc/self/auxv" | "/proc/self/stat")
-            || (path == "/dev/urandom" && self.dentries.contains_key(path))
+            || (matches!(path, "/dev/urandom" | "/dev/random") && self.dentries.contains_key(path))
             || (path == "/dev" && self.host_lookup("/dev", false).is_err())
     }
 
@@ -1213,8 +1232,10 @@ impl Process {
             ));
         }
         self.host_root = Some(canonical);
-        if self.host_lookup("/dev/urandom", false).is_ok() {
-            self.dentries.remove("/dev/urandom");
+        for node in ["/dev/urandom", "/dev/random"] {
+            if self.host_lookup(node, false).is_ok() {
+                self.dentries.remove(node);
+            }
         }
         Ok(())
     }
@@ -2129,14 +2150,18 @@ impl Process {
             };
         }
         let wants_dir = flags & O_DIRECTORY != 0;
-        if norm == "/dev/null" || norm == "/dev/urandom" {
+        if matches!(norm.as_str(), "/dev/null" | "/dev/urandom" | "/dev/random") {
             if wants_dir {
                 return -ENOTDIR;
             }
             let cloexec = flags & O_CLOEXEC != 0;
             return match self.alloc_fd(
                 OpenFile {
-                    kind: FileKind::Inode(if norm == "/dev/null" { 1 } else { URANDOM_INO }),
+                    kind: FileKind::Inode(match norm.as_str() {
+                        "/dev/null" => 1,
+                        "/dev/urandom" => URANDOM_INO,
+                        _ => RANDOM_INO,
+                    }),
                     offset: 0,
                     flags,
                     dir: None,
@@ -4874,7 +4899,7 @@ impl Process {
                     InodeKind::Regular(d) => Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, d.len() as i64)),
                     InodeKind::HostFile(d) => Ok(StatMeta::new(11, inode.ino, inode.mode, 1, 0, d.len() as i64)),
                     InodeKind::Pipe(buf) => Ok(StatMeta::new(1, ino, inode.mode, 1, 0, buf.len() as i64)),
-                    InodeKind::Urandom => Ok(StatMeta::new(5, URANDOM_INO, 0o20666, 1, 0x0109, 0)),
+                    InodeKind::Urandom => Ok(random_meta(ino)),
                     InodeKind::Socket { .. } => Ok(StatMeta::new(7, ino, inode.mode, 1, 0, 0)),
                     InodeKind::EventFd { .. } => Ok(StatMeta::new(7, ino, inode.mode, 1, 0, 0)),
                     InodeKind::Directory if file.dir.as_deref() == Some("/dev") => {
@@ -4939,7 +4964,10 @@ impl Process {
             return Ok(StatMeta::new(5, 1, 0o20666, 1, 0x0103, 0));
         }
         if norm == "/dev/urandom" {
-            return Ok(StatMeta::new(5, URANDOM_INO, 0o20666, 1, 0x0109, 0));
+            return Ok(random_meta(URANDOM_INO));
+        }
+        if norm == "/dev/random" {
+            return Ok(random_meta(RANDOM_INO));
         }
         if norm == "/proc/self/auxv" {
             return Ok(StatMeta::new(6, 2, 0o100444, 1, 0, self.auxv_data.len() as i64));
@@ -5163,7 +5191,7 @@ impl Process {
         }
         if matches!(
             norm.as_str(),
-            "/dev/null" | "/dev/urandom" | "/dev" | "/tmp" | "/var/tmp"
+            "/dev/null" | "/dev/urandom" | "/dev/random" | "/dev" | "/tmp" | "/var/tmp"
         ) {
             return if keeps_owner(uid, gid) { 0 } else { -EPERM };
         }
@@ -5197,7 +5225,10 @@ impl Process {
         if norm == "/proc/self/auxv" || norm == "/proc/self/stat" {
             return -EROFS;
         }
-        if norm == "/dev/null" || norm == "/dev/urandom" || norm == "/dev" || norm == "/tmp" || norm == "/var/tmp" {
+        if matches!(
+            norm.as_str(),
+            "/dev/null" | "/dev/urandom" | "/dev/random" | "/dev" | "/tmp" | "/var/tmp"
+        ) {
             return 0;
         }
         if let Some(&ino) = self.dentries.get(&norm)

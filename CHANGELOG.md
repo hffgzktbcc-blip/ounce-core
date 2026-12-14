@@ -4,7 +4,10 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: `/dev/random` (character device 1:8), the same stream as `/dev/urandom`, as on Linux since 5.18 once the pool is ready. A `--root` tree with its own `dev/random` is used instead. It fixes the one MicroPython `tests/basics` file that did not match on real hardware (`import random` raised `OSError`): all 576 now match on the interpreter, Tier-3 and Tier-4 (run 49227118035).
+
 - Fixed: host memory no longer grows with the amount of guest code on Tier-3, the default engine (13 Dec audit M1). Tier-3 keeps at most 262,144 super-blocks, 4,194,304 cached instructions and 1,048,576 hot counters, the interpreter's decode cache (which Tier-3 and Tier-4 use for cold code) at most about 1,048,576 instructions, and Tier-4 now caps its own hot counters too. Each is freed whole at its cap, which costs recompilation, not correctness. On an Apple M3, `scripts/verify/tier3_memory.sh` measured a Tier-3 peak of 1,741 MB at 1,000,000 blocks and 6,952 MB at 4,000,000 before, and 292 MB and 280 MB after.
+
 - CI: the decode oracle now caps valid-but-unimplemented words per mnemonic ([`known_gaps.json`](tools/decode-oracle/known_gaps.json): 7,452 words for seed 20261206) instead of by one total, so a wrongly rejected valid instruction fails the job even when another gap closed in the same change. A rejection offset by a fix for the same mnemonic still goes unseen (audit H2).
 
 - `scripts/verify/external_scoreboards.sh micropython` reruns MicroPython v1.29.0's 576 `tests/basics` files against the reference run of the same ELF. On Neoverse-N2, 575 matched on the interpreter, Tier-3 and Tier-4 (run 49221112501). The one that did not needs `/dev/random`, which ounce-core does not provide yet.
