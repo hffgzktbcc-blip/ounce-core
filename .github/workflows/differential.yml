@@ -14,6 +14,7 @@ on:
       - 'conformance/**'
       - 'scripts/run_conformance.py'
       - 'scripts/test_run_conformance.py'
+      - 'scripts/check_decode_gaps.py'
       - 'tests/linux-elf/**'
       - 'crates/**'
       - 'tools/decode-oracle/**'
@@ -32,6 +33,7 @@ on:
       - 'conformance/**'
       - 'scripts/run_conformance.py'
       - 'scripts/test_run_conformance.py'
+      - 'scripts/check_decode_gaps.py'
       - 'tests/linux-elf/**'
       - 'crates/**'
       - 'tools/decode-oracle/**'
@@ -117,43 +119,8 @@ jobs:
           cargo run --release --locked --manifest-path tools/decode-oracle/Cargo.toml -- \
             --sweep --seed "$(date -u +%Y%m%d)" --count 100000 --out decode-oracle-rolling.json
       - name: Check for decoder gaps
-        env:
-          # ORACLE_OK_OUNCE_UNDEF for the baseline seed (20261206, 100000 words): valid instructions the
-          # oracle accepts and ounce-core does not implement yet. Lower it when gaps are closed; never raise it.
-          KNOWN_DECODER_GAPS: '7462'
-        run: |
-          python3 - <<'PY'
-          import json, os, sys
-          known = int(os.environ['KNOWN_DECODER_GAPS'])
-          failed = False
-
-          def load(name):
-              with open(name) as f:
-                  return json.load(f)['random']
-
-          def hard(name, r):
-              global failed
-              a, b = r.get('tier_a', {}), r.get('tier_b', {})
-              bad = a.get('OUNCE_OK_ORACLE_UNDEF', 0) + a.get('OUNCE_PANIC', 0) + b.get('MISMATCH', 0)
-              if bad:
-                  print(f'::error::{name}: {bad} words accepted by ounce-core but rejected by the oracle, '
-                        f'or panicking, or with mismatched operands')
-                  failed = True
-
-          baseline = load('decode-oracle-report.json')
-          rolling = load('decode-oracle-rolling.json')
-          hard('baseline', baseline)
-          hard('rolling', rolling)
-          gaps = baseline.get('tier_a', {}).get('ORACLE_OK_OUNCE_UNDEF', 0)
-          if gaps > known:
-              print(f'::error::baseline: known decoder gaps grew: {gaps} > {known}')
-              failed = True
-          for name, r in (('baseline', baseline), ('rolling', rolling)):
-              print(f'{name}: ' + ', '.join(f'{k}={v}' for k, v in sorted(r.get('tier_a', {}).items())))
-          if failed:
-              sys.exit(1)
-          print(f'Decode oracle check passed ({gaps} known decoder gaps <= {known})')
-          PY
+        # Known gaps per mnemonic live in tools/decode-oracle/known_gaps.json; lower them when gaps close.
+        run: python3 scripts/check_decode_gaps.py decode-oracle-report.json decode-oracle-rolling.json
   linux-library:
     name: Static Linux ELF (${{ matrix.os }}, LZ4 xxHash cJSON zlib)
     if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && (github.event_name != 'workflow_dispatch' || inputs.target == 'default')

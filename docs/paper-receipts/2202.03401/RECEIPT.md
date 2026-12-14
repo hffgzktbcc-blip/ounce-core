@@ -40,6 +40,19 @@ shasum -a 256 docs/paper-receipts/2202.03401/check.py out.txt
 - Run twice (once from a local copy of the two CSVs, once downloading): identical output.
 - CLAIMS.md SHA-256 before the first run: `4803ca730f3bacb9d2d89961cb9b481189f1cf21087c89ae1283c6c1f42f36d4` (the file has since gained only its last section).
 
+## Pins (2026-12-14)
+
+- PDF SHA-256: `c07047683b2edb7b431b2b54f487519f43660cb2329fa624254f3b531bf68fc7` - downloaded from arXiv on 2026-12-14 and hashed again; it equals the pin in CLAIMS.md. The PDF itself is not stored in the repo.
+- `check.py` SHA-256: `8ba11dc63c172681fcd254ff11aa269ae0a616c641e98dc67d84d4d12d879286` - `rerun.sh` refuses to run if the file changes.
+- output SHA-256: `febec7dc66598b96f30bc6c4a4389e21e64c23345dcca6181cdc43a9ceb93c96` - the pin `rerun.sh` compares against; the full output above hashes to it.
+
+## Rerun evidence (2026-12-14)
+
+- `bash docs/paper-receipts/2202.03401/rerun.sh` on this Mac (Darwin arm64, Python 3.9.6), fresh download of the Zenodo release: **MATCH, exit 0** - the output is byte-identical to the pin.
+- `bash docs/paper-receipts/2202.03401/rerun.sh --control`: **4/4 cases behaved as expected** - the recorded output MATCHes the pin, and a number changed by 50%, a one-word change and a dropped line each come back MISMATCH. A comparison that cannot fail is not a check.
+- This run speaks to the Machine Check only (T1: output identity on real arm64 hardware). It does not re-check the Science Check marks (T2-T5), which are per claim above.
+- On AArch64 Linux the same rerun is recorded in CI: the `Paper receipt 2202.03401` workflow runs this script on `ubuntu-24.04-arm` on every change to this folder, and run [#49225564143](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/49225564143) (merge of PR #1400, 2026-12-14) printed `host: Linux aarch64  python: Python 3.12.3` and MATCH with the same pin. The 2026-12-09 machine check below is the separate emulator-vs-chip record.
+
 ## Machine Check run (2026-12-09)
 
 - ounce-core at `9c6b54f`, `run-elf <root>/usr/bin/python3.12 --cpu=tier4 --root=<root> --deterministic --max-insns=1000000000000 -- -I /work/check.py /work/data`. The two CSVs came from the Zenodo zip (hash as in CLAIMS.md) and were copied into `/work/data` first, because ounce-core has no network.

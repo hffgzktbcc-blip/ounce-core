@@ -53,3 +53,11 @@ From `docs/paper-receipts/2202.03401/archive-crosscheck/` (or wherever the Secto
 lives):
 
     python3 scripts/fit_sector86.py   # needs network access to MAST
+
+## Note added 2026-12-14: git cannot show this came first
+
+This file, `scripts/fit_sector86.py` and `sector86_result.json` were all added in the same
+commit (`e5193c5d`, 2026-12-13). The statement above that it was written before the Sector 86
+data was downloaded or fitted is the author's account only; the repository history cannot
+confirm it. Read the Sector 86 result as a check with a stated rule, not as a proven
+pre-registered prediction. The text above this note is unchanged.
