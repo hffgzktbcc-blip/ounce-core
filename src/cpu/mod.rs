@@ -29,6 +29,8 @@ pub use tier3_jit::{SuperBlock, Tier3JitEngine};
 #[cfg(test)]
 mod audit_tests;
 #[cfg(test)]
+mod blindspot_tests;
+#[cfg(test)]
 mod fixed_conv_tests;
 #[cfg(test)]
 mod fuzz_insn_tests;
