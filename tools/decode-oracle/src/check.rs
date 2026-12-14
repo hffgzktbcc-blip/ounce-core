@@ -8,7 +8,7 @@ use ounce_core::decode_oracle_hook::{Instruction, decode};
 pub enum Bucket {
     BothOk,
     BothUndef,
-    /// Coverage report only; never fails the run.
+    /// Never fails this tool; CI caps the count per mnemonic (scripts/check_decode_gaps.py).
     OracleOkOunceUndef,
     /// Hard fail.
     OunceOkOracleUndef,
