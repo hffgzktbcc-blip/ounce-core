@@ -4,20 +4,21 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+## v1.1.1 (2026-12-14)
+
 - Added: `/dev/random` (character device 1:8), the same stream as `/dev/urandom`, as on Linux since 5.18 once the pool is ready. A `--root` tree with its own `dev/random` is used instead. It fixes the one MicroPython `tests/basics` file that did not match on real hardware (`import random` raised `OSError`): all 576 now match on the interpreter, Tier-3 and Tier-4 (run 49227118035).
 
 - Fixed: host memory no longer grows with the amount of guest code on Tier-3, the default engine (13 Dec audit M1). Tier-3 keeps at most 262,144 super-blocks, 4,194,304 cached instructions and 1,048,576 hot counters, the interpreter's decode cache (which Tier-3 and Tier-4 use for cold code) at most about 1,048,576 instructions, and Tier-4 now caps its own hot counters too. Each is freed whole at its cap, which costs recompilation, not correctness. On an Apple M3, `scripts/verify/tier3_memory.sh` measured a Tier-3 peak of 1,741 MB at 1,000,000 blocks and 6,952 MB at 4,000,000 before, and 292 MB and 280 MB after.
 
-- CI: the decode oracle now caps valid-but-unimplemented words per mnemonic ([`known_gaps.json`](tools/decode-oracle/known_gaps.json): 7,452 words for seed 20261206) instead of by one total, so a wrongly rejected valid instruction fails the job even when another gap closed in the same change. A rejection offset by a fix for the same mnemonic still goes unseen (audit H2).
+- CI: the decode oracle now caps valid-but-unimplemented words per mnemonic ([`known_gaps.json`](tools/decode-oracle/known_gaps.json): 7,452 words for seed 20261206) instead of by one total, so a wrongly rejected valid instruction fails the job even when another gap closed in the same change. It still only catches wrongly rejected instructions that the random sweep happens to hit: a word the sweep never generates, or a rejection offset by a fix for the same mnemonic, goes unseen (audit H2; see the Known limits in [`docs/releases/v1.1.1.md`](docs/releases/v1.1.1.md)).
 
-- `scripts/verify/external_scoreboards.sh micropython` reruns MicroPython v1.29.0's 576 `tests/basics` files against the reference run of the same ELF. On Neoverse-N2, 575 matched on the interpreter, Tier-3 and Tier-4 (run 49221112501). The one that did not needs `/dev/random`, which ounce-core does not provide yet.
 - `scripts/verify/external_scoreboards.sh compcert-c` reruns CompCert's 24 C test programs (pinned upstream, fetched at run time) at -O0, -O2 and -O3 against the reference run of the same ELF. On Neoverse-N2 all 72 builds matched on the interpreter, Tier-3 and Tier-4 (run 49155253494).
 - Fixed: a store-exclusive (`STXR`, `STLXR`, `STXP`, `STLXP`) that fails because no load-exclusive armed the monitor now still faults when the page cannot be written, as the Apple M3 and Arm Neoverse chips do. Before, it returned status 1 and carried on. Found by the new `fuzz_host --family excl` ([run before](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/49142561872), [run after](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/49143069089)).
 
 - `tools/sail-oracle`: the Sail model is now compared with real chips too (Neoverse-V3 and N2, 5,000 SVE words each): every word both ran is identical; 301 words the model runs are UNDEFINED on the chips, and 2 `PMULLB .Q` words the V3 runs are UNDEFINED in the model. Manual `sail` input on the nightly fuzz workflow.
 - `tools/sail-oracle`: Arm's Sail model as a second reference for single SVE words (VL=128). First run: 3,342 words match exactly, 0 mismatches; see its README for what is not covered.
 
-## v1.1.0 (2026-12-14)
+## v1.1.0 (2026-12-13)
 
 _Newest first. Where an older entry conflicts with a newer one above it, the newer one wins; both are kept rather than deleted._
 
