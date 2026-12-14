@@ -1,7 +1,7 @@
 name: Conformance scoreboards
 
 # Manual only: runs third-party AArch64 suites (QEMU tcg, musl libc-test, a 100-test GCC torture manifest,
-# CompCert's C test programs)
+# CompCert's C test programs, MicroPython's tests/basics)
 # under ounce-core against native AArch64 Linux and uploads the report folder. Records every mismatch
 # instead of failing the job (--no-fail-on-gap) so each suite finishes and writes its report.
 on:
@@ -10,7 +10,7 @@ on:
       suite:
         description: Which suite to run.
         type: choice
-        options: [all, qemu-tcg, musl-libc-test, gcc-torture, compcert-c]
+        options: [all, qemu-tcg, musl-libc-test, gcc-torture, compcert-c, micropython]
         default: all
       limit:
         description: Optional cap on tests per suite (smoke run). Leave empty for the full suite.
