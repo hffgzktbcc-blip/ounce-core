@@ -1003,10 +1003,10 @@ fn enter_cwd(proc: &mut Process, mmu: &mut Memory, scratch: u64, cwd: &str) -> R
     }
 }
 
-/// `--inherit-env`: the host environment as `NAME=value` strings (names or values that are not UTF-8 are skipped),
-/// with `TMPDIR` forced to `/tmp`, the one writable directory the guest has.
-fn inherited_env() -> Vec<String> {
-    let mut env: Vec<String> = std::env::vars_os()
+/// `--inherit-env`: the host environment (`vars`) as `NAME=value` strings (names or values that are not UTF-8 are
+/// skipped), with `TMPDIR` forced to `/tmp`, the one writable directory the guest has.
+pub(super) fn inherited_env(vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Vec<String> {
+    let mut env: Vec<String> = vars
         .filter_map(|(k, v)| Some(format!("{}={}", k.to_str()?, v.to_str()?)))
         .filter(|kv| !kv.starts_with("TMPDIR="))
         .collect();
@@ -1151,7 +1151,7 @@ pub fn cli(args: &[String]) -> i32 {
         }
     }
     if inherit_env {
-        opts.envp = inherited_env();
+        opts.envp = inherited_env(std::env::vars_os());
     }
     if host_cwd {
         match host_cwd_in_root(opts.root.as_deref()) {

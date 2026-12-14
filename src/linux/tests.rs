@@ -6178,10 +6178,21 @@ fn environment_and_working_directory_reach_the_program() {
     }
 }
 
+/// What `--inherit-env` hands the guest, checked with a made-up environment: a test must never print or compare
+/// the real one, which holds keys.
+#[test]
+fn inherit_env_copies_variables_and_forces_tmpdir() {
+    let vars = [("A", "1"), ("TMPDIR", "/var/folders/x"), ("B", "x=y")];
+    let env = super::runner::inherited_env(vars.iter().map(|(k, v)| (k.into(), v.into())));
+    assert_eq!(env, ["A=1", "B=x=y", "TMPDIR=/tmp"]);
+}
+
 #[test]
 fn run_elf_cli_inherit_env_and_host_cwd() {
     use super::runner::cli;
-    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/envcwd.elf").to_string();
+    // `cli` writes guest output straight to the real stdout, past the test harness's capture. The guest here must
+    // not print its environment or working directory: with `--inherit-env` those are the host's, keys included.
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/hello.elf").to_string();
     let run_cli = |flags: &[&str]| {
         let mut a: Vec<String> = flags.iter().map(|s| s.to_string()).collect();
         a.extend(["--".into(), fixture.clone()]);
