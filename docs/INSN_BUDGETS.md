@@ -1,7 +1,11 @@
 # Instruction budgets
 
 Issue #479. CI catches performance regressions by counting guest instructions, not by timing. Wall time on shared
-runners varies too much to fail a build on. The number of guest instructions a fixed program executes does not vary.
+runners varies too much to fail a build on. The number of guest instructions a fixed program executes does not vary
+on the interpreter or Tier-3 (both count every instruction exactly). Tier-4's count **does vary between runs**:
+its JIT recompiler compiles blocks natively after a hotness threshold, and block compilation timing depends on JIT
+warm-up, so two runs of the same binary can produce different `insns_executed` counts. See docs/LIMITS.md
+"Tier-4 instruction counts are not deterministic".
 
 ## What is checked
 
@@ -40,6 +44,12 @@ fixtures.
 
 Before #479 the Switch runtime kept the host clock: its `input.nro` fixture gave 7,602 or 8,207 instructions
 depending on host timing, and 7,602 on every run once the clock was fixed.
+
+**Tier-4 caveat:** Tier-4's JIT recompiler does not count deterministically. Blocks are compiled to host code
+after a hotness threshold, and when `MAX_TRANSLATIONS` is reached every translation is freed and the hot counters
+reset. Block compilation timing varies between runs, so Tier-4's `insns_executed` can differ by thousands of
+instructions on the same binary. `scripts/insn_budgets.py` excludes Tier-4 from the exact cross-tier comparison
+and checks it against its own `tier4_budget` only.
 
 ## Using it
 

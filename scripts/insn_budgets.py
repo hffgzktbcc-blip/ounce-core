@@ -8,13 +8,17 @@ report. It fails when a workload:
   * executes more guest instructions than its budget (the regression this guards against: the HLE kernel or a
     service makes the same guest program do more work, for example by spinning longer in a wait loop);
   * stops differently than recorded (a count from a run that crashed early is not comparable);
-  * gets different counts on different tiers (every tier must count the same instructions);
+  * gets different counts on interpreter vs Tier-3 (both count every instruction exactly and must agree);
+  * gets a Tier-4 count outside its budget (Tier-4's JIT compiles blocks natively after a hotness threshold,
+    so its instruction count is non-deterministic across runs — see docs/LIMITS.md "Tier-4 instruction counts
+    are not deterministic"). Tier-4 is checked against its own budget only, not against interpreter/Tier-3.
   * no longer matches the recorded fixture SHA-256 (a rebuilt fixture needs a new baseline).
 
-The guest instruction count of a fixed binary does not depend on the host, so a budget is exact and needs no
-tolerance for runner noise. The headroom over the baseline lets small, intended changes through; a larger increase
-needs the baseline updated (`--update`) and a reason in the PR. Wall time is printed for information only: shared CI
-runners are too noisy to fail on it.
+The guest instruction count of a fixed binary does not depend on the host for interpreter and Tier-3, so a
+budget is exact and needs no tolerance for runner noise. Tier-4's count varies between runs because block
+compilation timing depends on JIT warm-up; its budget needs headroom for JIT variation. The headroom over the
+baseline lets small, intended changes through; a larger increase needs the baseline updated (`--update`) and a
+reason in the PR. Wall time is printed for information only: shared CI runners are too noisy to fail on it.
 """
 import argparse
 import hashlib
@@ -67,8 +71,13 @@ def run_once(binary, command, tier, workdir):
 
 
 def measure(binary, spec, tiers):
-    """Run `spec` on every tier. Returns (insns, stop_kind, wall seconds, list of problems)."""
-    problems, results, wall = [], {}, 0.0
+    """Run `spec` on every tier. Returns (insns, stop_kind, wall seconds, list of problems).
+
+    `insns` is the interpreter/Tier-3 count (they must agree). Tier-4 results are tracked separately
+    in `tier4_results` because its JIT makes its count non-deterministic across runs.
+    """
+    problems, results, wall, tier4_results = [], {}, 0.0, {}
+    exact_tiers = [t for t in tiers if t != 'tier4']
     with tempfile.TemporaryDirectory(prefix='ounce-insn-budget-') as workdir:
         for tier in tiers:
             report, seconds, failure = run_once(binary, spec['command'], tier, workdir)
@@ -83,12 +92,17 @@ def measure(binary, spec, tiers):
                 problems.append(f'{tier}: the program exited with status {status}, so it did not do its work and its '
                                 'instruction count is not comparable')
                 continue
-            results[tier] = (report['insns_executed'], report['stop_kind'])
+            insns = report['insns_executed']
+            stop = report['stop_kind']
+            if tier == 'tier4':
+                tier4_results[tier] = (insns, stop)
+            else:
+                results[tier] = (insns, stop)
     if len(set(results.values())) > 1:
         seen = ', '.join(f'{tier} {insns:,} ({stop})' for tier, (insns, stop) in results.items())
-        problems.append(f'tiers disagree: {seen}; every tier must execute and count the same guest instructions')
+        problems.append(f'exact-count tiers disagree: {seen}; interpreter and Tier-3 must execute and count the same guest instructions')
     insns, stop = next(iter(results.values()), (None, None))
-    return insns, stop, wall, problems
+    return insns, stop, wall, problems, tier4_results
 
 
 def check(binary, data, only, update):
@@ -104,17 +118,33 @@ def check(binary, data, only, update):
                                 'fixture executes different code, so re-record its baseline with --update.')
                 continue
             spec['sha256'] = sha256(fixture)
-        insns, stop, wall, problems = measure(binary, spec, tiers)
+        insns, stop, wall, problems, tier4_results = measure(binary, spec, tiers)
         if insns is not None and stop != spec['stop_kind']:
             problems.append(f'stopped with {stop}, recorded {spec["stop_kind"]}: an instruction count from a '
                             'different stop is not comparable')
+        # Tier-4 budget check: its count is non-deterministic across runs (JIT block compilation timing
+        # varies), so it is checked against its own budget only, never against interpreter/Tier-3.
+        tier4_insns = tier4_results.get('tier4', (None, None))[0]
+        tier4_stop = tier4_results.get('tier4', (None, None))[1]
+        if tier4_insns is not None and tier4_stop != spec['stop_kind']:
+            problems.append(f'tier4: stopped with {tier4_stop}, recorded {spec["stop_kind"]}: an instruction count '
+                            'from a different stop is not comparable')
+        if tier4_insns is not None and spec.get('tier4_budget') is not None:
+            if tier4_insns > spec['tier4_budget']:
+                failures.append(
+                    f'{name}: tier4 {tier4_insns:,} guest instructions is over its tier4 budget of '
+                    f'{spec["tier4_budget"]:,}. Tier-4 counts vary between runs; raise the tier4_budget only '
+                    f'with --update and a reason in the PR.')
         if problems:
             failures.extend(f'{name}: {p}' for p in problems)
-            rows.append((name, stop or '-', insns, spec['budget'], spec['baseline'], wall))
+            rows.append((name, stop or '-', insns, spec['budget'], spec['baseline'], wall,
+                         tier4_insns, spec.get('tier4_budget')))
             continue
         if update:
             spec['baseline'] = insns
             spec['budget'] = budget_for(insns, data['headroom_percent'])
+            if tier4_insns is not None:
+                spec['tier4_budget'] = budget_for(tier4_insns, data['headroom_percent'])
         elif insns > spec['budget']:
             failures.append(
                 f'{name}: {insns:,} guest instructions is over its budget of {spec["budget"]:,} '
@@ -124,7 +154,8 @@ def check(binary, data, only, update):
         elif insns < spec['baseline']:
             notices.append(f'{name}: {insns:,} guest instructions, below its baseline of {spec["baseline"]:,} '
                            f'({percent(insns, spec["baseline"])}). Run --update to lock the improvement in.')
-        rows.append((name, stop, insns, spec['budget'], spec['baseline'], wall))
+        rows.append((name, stop, insns, spec['budget'], spec['baseline'], wall,
+                     tier4_insns, spec.get('tier4_budget')))
     return rows, failures, notices
 
 
@@ -136,7 +167,8 @@ def table(rows, tiers):
     lines = [f'Tiers: {", ".join(tiers)}. Wall time is advisory and never fails the check.', '',
              '| Workload | Stop | Guest instructions | Budget | vs baseline | Wall time (advisory) |',
              '|---|---|---:|---:|---:|---:|']
-    for name, stop, insns, budget, baseline, wall in rows:
+    for row in rows:
+        name, stop, insns, budget, baseline, wall = row[:6]
         count = f'{insns:,}' if insns is not None else '-'
         change = percent(insns, baseline) if insns is not None else '-'
         lines.append(f'| `{name}` | {stop} | {count} | {budget:,} | {change} | {wall:.2f} s |')
