@@ -51,7 +51,7 @@ shasum -a 256 docs/paper-receipts/2202.03401/check.py out.txt
 - `bash docs/paper-receipts/2202.03401/rerun.sh` on this Mac (Darwin arm64, Python 3.9.6), fresh download of the Zenodo release: **MATCH, exit 0** - the output is byte-identical to the pin.
 - `bash docs/paper-receipts/2202.03401/rerun.sh --control`: **4/4 cases behaved as expected** - the recorded output MATCHes the pin, and a number changed by 50%, a one-word change and a dropped line each come back MISMATCH. A comparison that cannot fail is not a check.
 - This run speaks to the Machine Check only (T1: output identity on real arm64 hardware). It does not re-check the Science Check marks (T2-T5), which are per claim above.
-- On AArch64 Linux (the `ubuntu-24.04-arm` runner) this rerun is **could_not_check** so far: not run there in this record. The 2026-12-09 machine check below is the separate emulator-vs-chip record.
+- On AArch64 Linux the same rerun is recorded in CI: the `Paper receipt 2202.03401` workflow runs this script on `ubuntu-24.04-arm` on every change to this folder, and run [#49225564143](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/49225564143) (merge of PR #1400, 2026-12-14) printed `host: Linux aarch64  python: Python 3.12.3` and MATCH with the same pin. The 2026-12-09 machine check below is the separate emulator-vs-chip record.
 
 ## Machine Check run (2026-12-09)
 
