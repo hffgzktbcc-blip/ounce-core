@@ -2767,6 +2767,48 @@ mod tests {
         assert_eq!(e.blocks_compiled, 1);
     }
 
+    /// Tier-4 instruction counts are non-deterministic across runs: JIT block compilation timing
+    /// depends on warm-up, and `flush_translations()` resets hot counters at `MAX_TRANSLATIONS`.
+    /// Two runs of the same program on Tier-4 can produce different `insns_executed` counts while
+    /// producing byte-identical output. This test documents the counts on each run; it asserts
+    /// output equality (correctness) but not count equality (that would be flaky).
+    /// See docs/LIMITS.md "Tier-4 instruction counts are not deterministic".
+    #[test]
+    fn tier4_counts_can_vary_between_runs() {
+        // A tight loop: counter = 1000; loop: counter--; if counter != 0 goto loop; svc #0
+        let words: &[u32] = &[
+            0xD28003E8, // movz x0, #1000
+            0xCB000020, // sub x0, x0, #1
+            0xB4000001, // cbnz x0, CODE+4  (loop back)
+            0xD4000001, // svc #0
+        ];
+
+        // Run 1 with default threshold (64) so compilation timing can vary
+        let (cpu1, mmu1) = setup(words);
+        let mut e1 = Tier4JitEngine::new();
+        let outcome1 = run_engine(|c, m, n| e1.run_slice(c, m, n), cpu1, mmu1, 100_000);
+
+        // Run 2 with default threshold
+        let (cpu2, mmu2) = setup(words);
+        let mut e2 = Tier4JitEngine::new();
+        let outcome2 = run_engine(|c, m, n| e2.run_slice(c, m, n), cpu2, mmu2, 100_000);
+
+        // Output must be identical even if counts differ
+        assert_eq!(outcome1, outcome2, "Tier-4 output differs between runs");
+
+        // Log both counts for documentation (counts may or may not differ; the point is they *can*)
+        let total1 = e1.native_insns + e1.fallback_insns;
+        let total2 = e2.native_insns + e2.fallback_insns;
+        eprintln!(
+            "Tier-4 count run 1: {} (native={}, fallback={})",
+            total1, e1.native_insns, e1.fallback_insns
+        );
+        eprintln!(
+            "Tier-4 count run 2: {} (native={}, fallback={})",
+            total2, e2.native_insns, e2.fallback_insns
+        );
+    }
+
     /// Small seeded generator (xorshift64*), so every failure reproduces from its seed.
     struct Rng(u64);
     impl Rng {
