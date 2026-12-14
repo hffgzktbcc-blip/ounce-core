@@ -1,6 +1,6 @@
 # Real crates' test suites under `run-elf`
 
-**Eleven popular pure-Rust crates' own unit and integration tests pass under `ounce-core run-elf`, with the same per-test results as a native run: memchr, regex-syntax, bytes, smallvec, miniz_oxide, byteorder, bitflags, cfg-if, either, proc-macro2 and triomphe.** An agent cross-compiled each crate's tests as static AArch64 Linux (musl) executables with `cargo test --no-run`, ran every test binary under `run-elf` on Tier-4, and compared each test's `ok`/`FAILED`/`ignored` line with the same tests built for the x86-64 host and run natively. Run on 29 Nov 2026; nothing was changed in Ounce-Core or in the crates to make them pass.
+**Twenty-four pure-Rust crates' own unit and integration tests pass under `ounce-core run-elf`, with the same per-test results as a native run: memchr, regex-syntax, bytes, smallvec, miniz_oxide, byteorder, bitflags, cfg-if, either, proc-macro2, triomphe, fnv, scopeguard, adler2, arrayvec, slab, crossbeam-utils, fixedbitset, percent-encoding, lru, indexmap, log, fastrand and heck.** All twenty-four ran together on native AArch64 Linux in [run 49144787432](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/49144787432) (see below). For the first five, an agent cross-compiled each crate's tests as static AArch64 Linux (musl) executables with `cargo test --no-run`, ran every test binary under `run-elf` on Tier-4, and compared each test's `ok`/`FAILED`/`ignored` line with the same tests built for the x86-64 host and run natively. Run on 29 Nov 2026; nothing was changed in Ounce-Core or in the crates to make them pass.
 
 | Crate | Version | Test binaries | Tests passed under `run-elf` | Native | Differences |
 |---|---|---|---|---|---|
@@ -58,6 +58,31 @@ memchr's suite needs about 17 seconds natively on one thread, so it was split in
 ### On a native AArch64 runner (29 Nov 2026)
 
 The same five suites also ran on GitHub's `ubuntu-24.04-arm` runner with `scripts/verify/crates.sh`, dispatched from the `Differential verification` workflow with target `crates` on `main` at `7a0f2de` ([run 46267384156](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/46267384156)). There the native side is AArch64 hardware running the same tests, NEON code included. All 18 test binaries matched: 1,433 tests passed under `run-elf` on Tier-4 and natively, with no differences and every exit status 0. memchr's 112 tests, including the 29 `arch::aarch64::neon` ones, all have a native twin on that runner. The run took 3,112 seconds, memchr included unsharded.
+
+### Thirteen more crates (13 Dec 2026)
+
+Versions and SHA-256 pins are in [`scripts/verify/crates.sh`](../scripts/verify/crates.sh). Counts are tests passed under `run-elf` on Tier-4, each with the same result natively. They were first run on macOS ARM64 (native side: macOS builds of the same tests), then on the Linux AArch64 runner (run 49144787432).
+
+| Crate | Version | Tests passed |
+|---|---|---|
+| fnv | 1.0.7 | 1 |
+| scopeguard | 1.2.0 | 8 |
+| adler2 | 2.0.1 | 6 |
+| arrayvec | 0.7.9 | 56 |
+| slab | 0.4.12 | 47 |
+| crossbeam-utils | 0.8.23 | 62 |
+| fixedbitset | 0.5.9 | 65 |
+| percent-encoding | 2.3.2 | 18 |
+| lru | 0.19.2 | 72 |
+| indexmap | 2.15.0 | 190 |
+| log | 0.4.35 | 32 (1 more ignored on both sides) |
+| fastrand | 2.5.0 | 32 |
+| heck | 0.5.0 | 111 |
+
+Two more were tried and are **not** on the list:
+
+- **once_cell 1.21.4** fails 2 of its tests under `run-elf` that pass natively (macOS ARM64). `get_or_init_stress` starts 1,000 threads with Rust's default 2 MiB stacks; thread creation failed with `EAGAIN` after about 510, at `run-elf`'s [1 GiB `mmap` limit](LIMITS.md), and the run then reported a deadlock. With `RUST_MIN_STACK=65536` (`--inherit-env`) that test passes. `reentrant_init` starts a child process, which `run-elf` does not support (`ENOSYS`).
+- **unicode-width 0.2.3**: `emoji_test_file` needs a data file the published crate does not ship, so it fails under `run-elf` and natively alike (35 passed, 1 failed on both).
 
 ## How to rerun it
 

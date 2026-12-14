@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: thirteen more real crates in [`scripts/verify/crates.sh`](scripts/verify/crates.sh), 24 in all (fnv, scopeguard, adler2, arrayvec, slab, crossbeam-utils, fixedbitset, percent-encoding, lru, indexmap, log, fastrand, heck); see [REAL_CRATES.md](docs/REAL_CRATES.md), which also records that once_cell does not pass (1 GiB `mmap` limit and no child processes).
+
 ## v1.1.0 (2026-12-14)
 
 _Newest first. Where an older entry conflicts with a newer one above it, the newer one wins; both are kept rather than deleted._
