@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- `scripts/verify/external_scoreboards.sh micropython` reruns MicroPython v1.29.0's 576 `tests/basics` files against the reference run of the same ELF. On Neoverse-N2, 575 matched on the interpreter, Tier-3 and Tier-4 (run 49221112501). The one that did not needs `/dev/random`, which ounce-core does not provide yet.
 - `scripts/verify/external_scoreboards.sh compcert-c` reruns CompCert's 24 C test programs (pinned upstream, fetched at run time) at -O0, -O2 and -O3 against the reference run of the same ELF. On Neoverse-N2 all 72 builds matched on the interpreter, Tier-3 and Tier-4 (run 49155253494).
 - Fixed: a store-exclusive (`STXR`, `STLXR`, `STXP`, `STLXP`) that fails because no load-exclusive armed the monitor now still faults when the page cannot be written, as the Apple M3 and Arm Neoverse chips do. Before, it returned status 1 and carried on. Found by the new `fuzz_host --family excl` ([run before](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/49142561872), [run after](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/49143069089)).
 
