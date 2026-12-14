@@ -39,13 +39,15 @@ against the archive's current composite values.
 ## Results
 
 Composite comparison (`results-composite.txt`): 342 of 382 planets matched;
-**324 agree within 3 sigma, 18 disagree**. Two independent models (SubQ Savant and
-Muse Ember) redid this with their own code and got 343 matched / 326 agree / 17
-disagree, with an identical worst-10 list; the small difference is name matching.
+**324 agree within 3 sigma, 18 disagree**. Two other AI agents (SubQ Savant and
+Muse Ember) were reported to have redone this with their own code and got 343
+matched / 326 agree / 17 disagree, with the same worst-10 list, the difference put
+down to name matching. Their code and output are not committed here, so this folder
+cannot check that, and AI reruns are not independent outside review.
 
-Raw observations (`results-observations.txt`): an independent implementation of the receipt's criterion (nearest cycle of the claimed P and T0, dof = N-2, matches when chi2 <= dof + 3*sqrt(2*dof)) on the paper's own measured times reproduces the receipt's counts exactly: 218 match, 102 do not match within reported errors, 61 could not check (fewer than 3 times), 1 no observation.
+Raw observations (`results-observations.txt`): a second implementation (same author, `scripts/03-observations-recompute.py`) of the receipt's criterion (nearest cycle of the claimed P and T0, dof = N-2, matches when chi2 <= dof + 3*sqrt(2*dof)) on the paper's own measured times reproduces the receipt's counts exactly: 218 match, 102 do not match within reported errors, 61 could not check (fewer than 3 times), 1 no observation.
 
-Per-reference check of the worst planets (`results-per-reference.txt`, `data/perref/`): (`results-per-reference.txt`, `data/perref/`):
+Per-reference check of the worst planets (`results-per-reference.txt`, `data/perref/`):
 the large pulls come from single outlier archive rows (mostly ExoFOP compilation
 entries), not from a coherent body of newer observations:
 
@@ -83,8 +85,24 @@ individual reference row we fetched shows that difference; provenance unresolved
 
 ## Rerun
 
-    python3 scripts/01-composite-compare.py     # needs data/table3.csv and data/pscomppars-2026-12-11.csv in cwd
-    python3 scripts/02-per-reference.py          # reads data/perref/*.csv
+    sha256sum -c MANIFEST.txt                        # every committed file matches its hash
+    python3 scripts/01-composite-compare.py          # reads data/table3.csv, data/pscomppars-2026-12-11.csv
+    python3 scripts/02-per-reference.py              # reads data/table3.csv, data/perref/*.csv
+    python3 scripts/03-observations-recompute.py     # reads data/table3.csv, data/table4.csv
 
-The scripts expect the data files in the working directory; see the paths at the
-top of each script.
+Run them from this folder. The Sector 86 check (`scripts/fit_sector86.py`) is separate
+and needs network access; see `T5-SECTOR86-PREREGISTER.md`.
+
+## Differences from the ounce-artifacts copy
+
+The original is `ounce-artifacts/papers/2202.03401/2026-12-11/` (PR #35, commit `8991b04`).
+
+- `scripts/01-composite-compare.py` and `scripts/02-per-reference.py` differ in file
+  paths only: the originals point at the author's temporary folder (01) or `perref/`
+  (02), these point at `data/`. Their SHA-256 values therefore differ. Original 01:
+  `ee7afedc523276e2bf65f73d5b8d82f54ce3cd5609320790f997542cb5ff6168`; original 02:
+  `499db3a79d7efef47860da6ef5155acbc6894aeb847ffd82777171b0ddae6429`.
+- The original manifest also lists `tt/tt-master/3_database/table3.csv`. It is not
+  copied here: it is byte-identical to `data/table3.csv`, so the entry was dropped.
+- This README has been edited since, and `MANIFEST.txt` was regenerated from the
+  files in this folder.

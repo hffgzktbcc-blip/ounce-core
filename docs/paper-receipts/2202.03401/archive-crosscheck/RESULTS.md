@@ -6,13 +6,15 @@ standard library only).
 ## What was rerun
 
 The cross-check scripts from `ounce-artifacts` PR #35 (merged commit `8991b04`),
-committed into this repo at `docs/paper-receipts/2202.03401/archive-crosscheck/`:
+committed into this repo at `docs/paper-receipts/2202.03401/archive-crosscheck/`. Scripts 01 and 02
+had their input paths changed to `data/` when they were copied (see README.md), so their hashes
+are not the PR #35 ones:
 
 - `scripts/01-composite-compare.py` - paper ephemerides vs NASA Exoplanet Archive composite
 - `scripts/02-per-reference.py` - per-reference check of worst planets
-- `scripts/03-observations-recompute.py` - independent recompute of the receipt's observation criterion
+- `scripts/03-observations-recompute.py` - second implementation (same author) of the receipt's observation criterion
 
-## Rerun results (identical to archived PR #35 results)
+## Rerun results (same output as archived PR #35 results)
 
 **Composite comparison** (`results-composite-rerun.txt`):
 - 382 paper planets, 342 matched to a newer archive entry, 40 no match
@@ -37,8 +39,8 @@ Patel & Espinoza 2022 row agrees within 14 s.
 | `data/table3.csv` | `368335b7355a007088a7853badcdb324a925408596b2ae3c2d90c847f1732fa4` | Zenodo 10.5281/zenodo.5904270, `tt-master/3_database/table3.csv` |
 | `data/table4.csv` | `1660b204ffb06f3d56f9260c5b9f65fbb1cb0b8e58d3cd7c0aa6062554b8231c` | Zenodo 10.5281/zenodo.5904270, `tt-master/3_database/table4.csv` |
 | `data/pscomppars-2026-12-11.csv` | `79b602b12980cfdddfc09ee37c1adf575feef59f8294b54ac2d79015ae8a1aae` | NASA Exoplanet Archive pscomppars TAP snapshot, taken 2026-12-11 |
-| `scripts/01-composite-compare.py` | `ee7afedc523276e2bf65f73d5b8d82f54ce3cd5609320790f997542cb5ff6168` | ounce-artifacts PR #35 |
-| `scripts/02-per-reference.py` | `499db3a79d7efef47860da6ef5155acbc6894aeb847ffd82777171b0ddae6429` | ounce-artifacts PR #35 |
+| `scripts/01-composite-compare.py` | `987d224ee961f5f7da6d57e7159afbe21466732195ec5893fcb267236a0932e1` | ounce-artifacts PR #35, input paths changed |
+| `scripts/02-per-reference.py` | `e1381c1b3713b31103e3f9c7c851a4654042982f26d04f64990dc38a8ce26406` | ounce-artifacts PR #35, input paths changed |
 | `scripts/03-observations-recompute.py` | `c0a1ca1a965bfe409aa03081433dd753cb1b3337e140f8a24d0a38f9c310c9b7` | ounce-artifacts PR #35 |
 
 Note: `pl_pubdate` is blank for every row of the composite snapshot, so entries could not be
