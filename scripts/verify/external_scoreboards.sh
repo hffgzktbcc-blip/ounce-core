@@ -3,7 +3,7 @@
 # test with a named reference (native AArch64 Linux, or qemu-aarch64). Nothing is skipped or hidden: every
 # test lands in exactly one bucket and the failing/unsupported names are listed in the report.
 #
-#   scripts/verify/external_scoreboards.sh <qemu-tcg|musl-libc-test|gcc-torture|compcert-c|all> [options]
+#   scripts/verify/external_scoreboards.sh <qemu-tcg|musl-libc-test|gcc-torture|compcert-c|micropython|all> [options]
 #
 #   --bin <path>        ounce-core binary (default target/release/ounce-core). Tier-4 is run only if the
 #                       binary reports "native-jit (Tier-4): enabled" (build with --features native-jit).
@@ -23,6 +23,8 @@
 #
 # Per-test target features for the qemu-tcg sources are in suite_qemu_tcg (zig takes -mcpu=generic+feature); a source Zig
 # cannot build stays a visible BUILD_FAIL.
+# micropython builds the unix port and runs every tests/basics/*.py with that ELF. PASS means "same as the
+# reference run of the same build", not "what MicroPython's own run-tests.py expects".
 # Buckets: PASS, FAIL_OUTPUT_MISMATCH, FAIL_EXIT_MISMATCH, FAIL_SIGNAL_MISMATCH, UNSUPPORTED_SYSCALL,
 # UNSUPPORTED_INSN, TIMEOUT, BUILD_FAIL (engine "build", separate from runtime results). A run is judged
 # against the reference run of the same ELF: killing signal first, then exit status, then stdout bytes.
@@ -45,6 +47,9 @@ MANIFEST_IN="$ROOT/scripts/verify/gcc_torture_manifest.txt"
 # The test/ submodule of CompCert v3.16; its C programs are in c/. Fetched at run time, never committed here.
 CCTESTS_URL="https://github.com/AbsInt/CompCert-small-tests"
 CCTESTS_PIN="ddb2ea33a776bb576edb79a4476b06280087fb84"
+UPY_URL="https://github.com/micropython/micropython"
+UPY_TAG="v1.29.0"
+UPY_PIN="0fd6c573ea815774668bbb16b8e197c8822368b2"
 MAX_INSNS=2000000000000
 LOG_CAP=65536
 
@@ -64,7 +69,7 @@ die() { echo "error: $*" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    qemu-tcg|musl-libc-test|gcc-torture|compcert-c|all) [ -z "$CMD" ] || die "more than one subcommand"; CMD=$1 ;;
+    qemu-tcg|musl-libc-test|gcc-torture|compcert-c|micropython|all) [ -z "$CMD" ] || die "more than one subcommand"; CMD=$1 ;;
     --bin) [ $# -ge 2 ] || die "--bin needs a value"; BIN=$2; shift ;;
     --bin=*) BIN=${1#*=} ;;
     --out) [ $# -ge 2 ] || die "--out needs a value"; OUT=$2; shift ;;
@@ -191,15 +196,16 @@ keep_logs() { # suite safe-name engine|ref   (copy that run's and the reference 
 }
 
 GUEST_FLAGS=()  # extra run-elf flags a suite needs
+GUEST_ARGS=()   # arguments for the test program, the same for the reference and every engine
 run_test() { # suite test elf
   local suite=$1 test=$2 elf=$3 t eng rrc safe
   safe=$(printf '%s' "$test" | tr '/@ ' '___')
   t="$WORK/run/$suite"; mkdir -p "$t"
-  run_capture "$t/$safe.ref" "$(dirname "$elf")" ${REF[@]+"${REF[@]}"} "$elf"
+  run_capture "$t/$safe.ref" "$(dirname "$elf")" ${REF[@]+"${REF[@]}"} "$elf" ${GUEST_ARGS[@]+"${GUEST_ARGS[@]}"}
   rrc=$RC
   if [ "$rrc" = 124 ]; then record "$suite" "$test" ref TIMEOUT "reference timed out after ${TIMEOUT}s; engines not run"; keep_logs "$suite" "$safe" ref; return; fi
   for eng in $ENGINES; do
-    run_capture "$t/$safe.$eng" "$(dirname "$elf")" "$BIN" run-elf --deterministic ${GUEST_FLAGS[@]+"${GUEST_FLAGS[@]}"} --cpu="$eng" --max-insns=$MAX_INSNS "$elf"
+    run_capture "$t/$safe.$eng" "$(dirname "$elf")" "$BIN" run-elf --deterministic ${GUEST_FLAGS[@]+"${GUEST_FLAGS[@]}"} --cpu="$eng" --max-insns=$MAX_INSNS "$elf" ${GUEST_ARGS[@]+-- "${GUEST_ARGS[@]}"}
     # 126/127: the shell or timeout could not execute the binary. That is a broken run, not a test result.
     case "$RC" in 126|127) die "engine $eng on $suite $test exited $RC: $(clean "$(head -c 200 "$t/$safe.$eng.err")")" ;; esac
     classify "$suite" "$test" "$eng" "$t/$safe.$eng" "$t/$safe.ref" "$RC" "$rrc"
@@ -334,12 +340,68 @@ suite_compcert_c() {
   echo "    $s: $n programs x 3 optimisation levels"
 }
 
+suite_micropython() {
+  local s=micropython src="$WORK/micropython" bdir="$WORK/build/micropython" n=0 f skipped=0 refbad=0 wrap t
+  echo "==> $s: fetching micropython $UPY_TAG ($UPY_PIN)"
+  fetch_pin "$src" "$UPY_URL" "$UPY_PIN" no
+  printf 'micropython\t%s\t%s (%s)\n' "$UPY_PIN" "$UPY_URL" "$UPY_TAG" >> "$PINS"
+  mkdir -p "$bdir"
+  # MicroPython preprocesses several sources, or stdin, in one -E call, and zig cc then loses the libc
+  # include paths. Give it one real file at a time.
+  wrap="$WORK/upy-cc"
+  {
+    echo '#!/usr/bin/env bash'
+    printf 'ZCC=(%s)\n' "$(printf '%q ' "${ZIGCMD[@]}" "${CCARGS[@]}")"
+    cat <<'WRAP'
+opts=(); srcs=(); pp=0; tmp=""
+for a in "$@"; do
+  case "$a" in
+    -E) pp=1; opts+=("$a") ;;
+    -) tmp=$(mktemp -d) || exit; cat > "$tmp/stdin.c"; srcs+=("$tmp/stdin.c") ;;
+    *.c) srcs+=("$a") ;;
+    *) opts+=("$a") ;;
+  esac
+done
+[ "$pp" = 1 ] || exec "${ZCC[@]}" "$@"
+rc=0
+for f in "${srcs[@]}"; do "${ZCC[@]}" "${opts[@]}" -I. "$f" || { rc=$?; break; }; done
+[ -z "$tmp" ] || rm -rf "$tmp"
+exit $rc
+WRAP
+  } > "$wrap"
+  chmod +x "$wrap"
+  echo "==> $s: building the unix port (standard variant, static; no ffi, btree, ssl or frozen modules)"
+  # LDFLAGS_ARCH is set because on a macOS build host the Makefile would pass Apple linker flags.
+  if ! make -C "$src/ports/unix" -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" VARIANT=standard \
+      BUILD="$bdir/obj" CC="$wrap" LDFLAGS_EXTRA=-static LDFLAGS_ARCH=-Wl,--gc-sections \
+      CFLAGS_EXTRA=-fno-sanitize=undefined FROZEN_MANIFEST= MICROPY_PY_FFI=0 MICROPY_PY_BTREE=0 \
+      MICROPY_PY_SSL=0 STRIP= SIZE=true > "$bdir/build.log" 2>&1; then
+    record "$s" micropython build BUILD_FAIL "$(grep -m1 'error' "$bdir/build.log" || echo 'make failed')"
+    return
+  fi
+  cp "$bdir/obj/micropython" "$src/tests/basics/micropython.elf"
+  if [ "$BUILD_ONLY" = 1 ]; then record "$s" micropython build BUILT ""; return; fi
+  local GUEST_FLAGS=(--root="$src/tests/basics" --host-cwd) GUEST_ARGS=()
+  for f in $(ls "$src/tests/basics" | grep -E '\.py$' | LC_ALL=C sort); do
+    [ -z "$LIMIT" ] || [ "$n" -lt "$LIMIT" ] || break
+    n=$((n + 1)); GUEST_ARGS=("$f")
+    run_test "$s" "${f%.py}" "$src/tests/basics/micropython.elf"
+    t="$WORK/run/$s/${f%.py}.ref"
+    if [ "$(head -n 1 "$t.out")" = SKIP ]; then skipped=$((skipped + 1)); fi
+    case "$(awk -F'\t' -v s="$s" -v n="${f%.py}" '$1 == s && $2 == n && $4 == "PASS" {print $5; exit}' "$RECORDS")" in
+      ''|rc=0) ;; *) refbad=$((refbad + 1)) ;;
+    esac
+  done
+  echo "    $s: $n tests; the reference printed SKIP for $skipped; $refbad passing tests exit nonzero"
+}
+
 case "$CMD" in
   qemu-tcg) suite_qemu_tcg ;;
   musl-libc-test) suite_musl_libc_test ;;
   gcc-torture) suite_gcc_torture ;;
   compcert-c) suite_compcert_c ;;
-  all) suite_qemu_tcg; suite_musl_libc_test; suite_gcc_torture; suite_compcert_c ;;
+  micropython) suite_micropython ;;
+  all) suite_qemu_tcg; suite_musl_libc_test; suite_gcc_torture; suite_compcert_c; suite_micropython ;;
 esac
 
 # ---- report -----------------------------------------------------------------------------------------
