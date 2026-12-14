@@ -122,6 +122,8 @@ impl Tier2Block {
         if insns.is_empty() {
             None
         } else {
+            // The cache caps count instructions, so spare capacity must not be kept.
+            insns.shrink_to_fit();
             Some(Self {
                 start_pc,
                 end_pc: cur_pc,

@@ -1543,6 +1543,8 @@ pub struct Tier4JitEngine {
     /// Live translations allowed before `flush_translations` frees them all (see
     /// [`Tier4JitEngine::MAX_TRANSLATIONS`]).
     max_translations: usize,
+    /// Cold-code hot counters kept before they all restart ([`Tier3JitEngine::MAX_HOT_PCS`]).
+    max_hot_pcs: usize,
     seen_code_gen: u64,
     /// Runs cold and untranslatable code.
     pub tier3: Tier3JitEngine,
@@ -1592,7 +1594,9 @@ impl Tier4JitEngine {
     /// bound: the 11 Dec audit measured about 5.8 KB of host memory per compiled block, and that cost is
     /// per region (one executable mapping and one compiled function), so 131,072 regions is roughly
     /// 760 MB at worst, in line with the 1 GiB guest mmap cap (SECURITY.md lists unbounded host resource
-    /// use as in scope). Reaching the cap costs hotness and recompilation, not correctness.
+    /// use as in scope). Reaching the cap costs hotness and recompilation, not correctness. That 760 MB is an
+    /// estimate, not the process peak: on an Apple M3 a program of 500,000 hot two-instruction blocks peaked
+    /// at about 2.3 GB (14 Dec; docs/LIMITS.md).
     pub const MAX_TRANSLATIONS: usize = 131_072;
 
     pub fn new() -> Self {
@@ -1611,6 +1615,7 @@ impl Tier4JitEngine {
             no_compile: HashSet::new(),
             threshold: threshold.max(1),
             max_translations: Self::MAX_TRANSLATIONS,
+            max_hot_pcs: Tier3JitEngine::MAX_HOT_PCS,
             seen_code_gen: 0,
             tier3: Tier3JitEngine::new(),
             native_block_runs: 0,
@@ -1714,6 +1719,11 @@ impl Tier4JitEngine {
         }
         if self.no_compile.contains(&pc) {
             return None;
+        }
+        // Code run too rarely to be translated must not grow host memory without bound either.
+        if self.hot.len() >= self.max_hot_pcs {
+            self.hot.clear();
+            self.no_compile.clear();
         }
         let n = self.hot.entry(pc).or_insert(0);
         *n += 1;
@@ -2096,6 +2106,22 @@ mod tests {
         assert_eq!(got, want);
         assert!(e.flushes >= 1, "compiling a second region must free the first");
         assert!(e.blocks.len() <= 1, "{} translations are live", e.blocks.len());
+    }
+
+    /// Code that never gets hot enough to translate still leaves a counter per address, so the
+    /// counters have their own cap.
+    #[test]
+    fn cold_code_counters_are_capped() {
+        let mut words = vec![0xD503_201Fu32; 500]; // nop
+        words.push(0xD400_0001); // svc #0
+        let (cpu, mmu) = setup(&words);
+        let mut e = Tier4JitEngine::new();
+        e.max_hot_pcs = 16;
+        let (c2, m2) = clone(&cpu, &mmu);
+        let want = run_interp(c2, m2, 1_000);
+        let got = run_engine(|c, m, n| e.run_slice(c, m, n), cpu, mmu, 1_000);
+        assert_eq!(got, want);
+        assert!(e.hot.len() <= 16, "{} counters are live", e.hot.len());
     }
 
     fn run_tier3(cpu: Cpu, mmu: Memory, limit: usize) -> Outcome {
