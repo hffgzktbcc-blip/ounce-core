@@ -44,6 +44,7 @@ pub struct JitBlockCache {
     pub instructions_compiled: u64,
     pub cache_hits: u64,
     pub cache_misses: u64,
+    max_entries: usize,
 }
 
 impl Default for JitBlockCache {
@@ -53,6 +54,10 @@ impl Default for JitBlockCache {
 }
 
 impl JitBlockCache {
+    /// Pre-decoded instructions kept before the whole map is dropped, so a guest running ever more
+    /// code cannot grow host memory without bound. A dropped instruction is simply decoded again.
+    pub const MAX_ENTRIES: usize = 1_048_576;
+
     pub fn new() -> Self {
         let l1: Box<[L1Slot; L1_SIZE]> = vec![L1Slot::EMPTY; L1_SIZE]
             .into_boxed_slice()
@@ -66,6 +71,7 @@ impl JitBlockCache {
             instructions_compiled: 0,
             cache_hits: 0,
             cache_misses: 0,
+            max_entries: Self::MAX_ENTRIES,
         }
     }
 
@@ -171,6 +177,10 @@ impl JitBlockCache {
     pub fn compile_basic_block(&mut self, start_pc: u64, mmu: &Memory) -> u64 {
         self.blocks_compiled += 1;
         let mut cur_pc = start_pc;
+        // One block adds at most 64 entries, so the map never exceeds the cap by more than that.
+        if self.entries.len() >= self.max_entries {
+            self.entries.clear();
+        }
 
         for _ in 0..64 {
             let Ok(raw) = mmu.fetch_u32(cur_pc) else {
@@ -245,6 +255,23 @@ mod tests {
         let _ = jit.fetch_or_compile(base + 8, block[2], &mmu);
         assert_eq!(jit.cache_hits, 2);
         assert_eq!(jit.cache_misses, 1);
+    }
+
+    #[test]
+    fn test_decode_cache_is_capped() {
+        let mut mmu = Memory::new();
+        let mut jit = JitBlockCache::new();
+        jit.max_entries = 128;
+        let base = 0x8000_0000u64;
+        mmu.map_range(base, 0x4000, Permission::READ_WRITE_EXECUTE);
+        for i in 0..4096u64 {
+            mmu.write_u32(base + i * 4, 0xD503_201F).unwrap(); // nop
+        }
+        for i in 0..4096u64 {
+            let got = jit.fetch_or_compile_pc(base + i * 4, &mut mmu).unwrap();
+            assert_eq!(got, decode(0xD503_201F));
+            assert!(jit.entries.len() <= 128 + 64, "{} entries", jit.entries.len());
+        }
     }
 
     #[test]
