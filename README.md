@@ -69,7 +69,7 @@ The [instruction fuzzer](docs/verify/insn-fuzzer/README.md) generates random ins
 | Atomics ([#1015](https://github.com/hffgzktbcc-blip/ounce-core/pull/1015)) | Apple M3 and GitHub's Arm server | A real bug: an atomic crossing a 16-byte block should fault, and the emulator did not (580 words differed). Fixed; 0 differences afterwards on the M3. |
 | Conditional branches | Apple M3 and Neoverse-N2, 81,288 words each | 0 differences. Not covered: `BL` and register branches. |
 
-Not covered yet: exclusive loads and stores, system instructions. These are random words on two chips, so they check those families only, not the whole instruction set. Also compared with hardware: Berkeley TestFloat, SVE permutes and conversions ([LIMITS](docs/LIMITS.md)).
+Not covered yet: system instructions, and a store-exclusive that succeeds (the `excl` family covers load-exclusives and failing store-exclusives). These are random words on two chips, so they check those families only, not the whole instruction set. Also compared with hardware: Berkeley TestFloat, SVE permutes and conversions ([LIMITS](docs/LIMITS.md)).
 
 ## Our own bug, caught by testing
 
