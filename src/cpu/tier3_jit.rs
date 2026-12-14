@@ -50,6 +50,7 @@ impl SuperBlock {
         }
 
         if !trace.fused_blocks.is_empty() {
+            trace.fused_blocks.shrink_to_fit();
             Some(trace)
         } else {
             None
@@ -98,6 +99,13 @@ pub struct Tier3JitEngine {
     pub total_super_block_executions: u64,
     pub total_super_block_insns: u64,
     pub super_blocks_invalidated: u64,
+    /// Times every super-block was freed at once because a cache cap was reached.
+    pub flushes: u64,
+    /// Guest instructions held by all live super-blocks.
+    cached_insns: usize,
+    max_super_blocks: usize,
+    max_cached_insns: usize,
+    max_hot_pcs: usize,
     /// `Memory::code_write_gen` as of the last invalidation sweep.
     seen_code_gen: u64,
 }
@@ -111,6 +119,14 @@ impl Default for Tier3JitEngine {
 impl Tier3JitEngine {
     pub const HOT_THRESHOLD: u32 = 4; // Number of entries before fusing into a SuperBlock
 
+    /// Cache caps: these are the host-memory bound (13 Dec audit M1: 1M compiled blocks took about
+    /// 1.7 GB). At the super-block or instruction cap every super-block is freed, and at the counter
+    /// cap every hot counter restarts, as Tier-4 does at `MAX_TRANSLATIONS`. Reaching a cap costs
+    /// hotness and recompilation, not correctness.
+    pub const MAX_SUPER_BLOCKS: usize = 262_144;
+    pub const MAX_CACHED_INSNS: usize = 4_194_304;
+    pub const MAX_HOT_PCS: usize = 1_048_576;
+
     pub fn new() -> Self {
         Self {
             super_blocks: U64Map::with_capacity_and_hasher(512, Default::default()),
@@ -118,6 +134,11 @@ impl Tier3JitEngine {
             total_super_block_executions: 0,
             total_super_block_insns: 0,
             super_blocks_invalidated: 0,
+            flushes: 0,
+            cached_insns: 0,
+            max_super_blocks: Self::MAX_SUPER_BLOCKS,
+            max_cached_insns: Self::MAX_CACHED_INSNS,
+            max_hot_pcs: Self::MAX_HOT_PCS,
             seen_code_gen: 0,
         }
     }
@@ -130,10 +151,16 @@ impl Tier3JitEngine {
         }
         let since = self.seen_code_gen;
         let before = self.super_blocks.len();
+        let cached_insns = &mut self.cached_insns;
         self.super_blocks.retain(|_, sb| {
-            !sb.fused_blocks
+            let stale = sb
+                .fused_blocks
                 .iter()
-                .any(|b| mmu.code_written_since(b.start_pc, b.end_pc, since))
+                .any(|b| mmu.code_written_since(b.start_pc, b.end_pc, since));
+            if stale {
+                *cached_insns -= sb.total_instructions;
+            }
+            !stale
         });
         self.super_blocks_invalidated += (before - self.super_blocks.len()) as u64;
         self.seen_code_gen = code_gen;
@@ -146,6 +173,9 @@ impl Tier3JitEngine {
             return Some(Arc::clone(sb));
         }
 
+        if self.hot_pc_counters.len() >= self.max_hot_pcs {
+            self.hot_pc_counters.clear();
+        }
         let counter = self.hot_pc_counters.entry(pc).or_insert(0);
         *counter += 1;
 
@@ -155,6 +185,15 @@ impl Tier3JitEngine {
             for b in &sb.fused_blocks {
                 mmu.mark_code_range(b.start_pc, b.end_pc);
             }
+            // Bound host memory: free every super-block before adding one past a cap.
+            if self.super_blocks.len() >= self.max_super_blocks
+                || self.cached_insns + sb.total_instructions > self.max_cached_insns
+            {
+                self.super_blocks.clear();
+                self.cached_insns = 0;
+                self.flushes += 1;
+            }
+            self.cached_insns += sb.total_instructions;
             let arc_sb = Arc::new(sb);
             self.super_blocks.insert(pc, Arc::clone(&arc_sb));
             return Some(arc_sb);
@@ -364,5 +403,74 @@ mod tests {
             assert_eq!(cpu.regs.read_x(0), 7);
         }
         assert!(engine.total_super_block_executions > 0);
+    }
+
+    /// `n` two-instruction blocks (`add x0, x0, #1; cbnz xzr, .+4`) run `passes` times, then `svc #0`.
+    fn many_blocks(n: u32, passes: u32) -> (Cpu, Memory) {
+        let base = 0x8000_0000u64;
+        let mut words = Vec::new();
+        for _ in 0..n {
+            words.extend([0x9100_0400u32, 0xB500_003F]);
+        }
+        // subs x19, x19, #1; b.eq done; b base; done: svc #0
+        words.extend([0xF100_0673u32, 0x5400_0040]);
+        let back = -((words.len() as i64) * 4);
+        words.extend([0x1400_0000 | ((back / 4) as u32 & 0x03FF_FFFF), 0xD400_0001]);
+        let mut mmu = Memory::new();
+        mmu.map_range(
+            base,
+            (words.len() * 4).next_multiple_of(4096),
+            Permission::READ_WRITE_EXECUTE,
+        );
+        for (i, w) in words.iter().enumerate() {
+            mmu.write_u32(base + i as u64 * 4, *w).unwrap();
+        }
+        let mut cpu = Cpu::new();
+        cpu.regs.pc = base;
+        cpu.regs.write_x(19, u64::from(passes));
+        (cpu, mmu)
+    }
+
+    fn run_to_svc(engine: &mut Tier3JitEngine, cpu: &mut Cpu, mmu: &mut Memory) {
+        while engine.run_slice(cpu, mmu, 100_000).1 != (BlockExit::Svc { svc_id: 0 }) {}
+    }
+
+    fn held_insns(engine: &Tier3JitEngine) -> usize {
+        engine.super_blocks.values().map(|sb| sb.total_instructions).sum()
+    }
+
+    #[test]
+    fn test_tier3_super_block_cache_is_capped() {
+        // Half as many blocks again as the real cap, each run often enough to be cached.
+        let n = Tier3JitEngine::MAX_SUPER_BLOCKS as u32 * 3 / 2;
+        let (mut cpu, mut mmu) = many_blocks(n, 6);
+        let mut engine = Tier3JitEngine::new();
+        run_to_svc(&mut engine, &mut cpu, &mut mmu);
+
+        assert_eq!(cpu.regs.read_x(0), u64::from(n) * 6);
+        assert!(engine.flushes >= 1, "the cap was never reached");
+        assert!(engine.super_blocks.len() <= Tier3JitEngine::MAX_SUPER_BLOCKS);
+        assert!(engine.hot_pc_counters.len() <= Tier3JitEngine::MAX_HOT_PCS);
+        assert_eq!(engine.cached_insns, held_insns(&engine));
+    }
+
+    #[test]
+    fn test_tier3_instruction_and_counter_caps() {
+        let (mut cpu, mut mmu) = many_blocks(100, 6);
+        let mut engine = Tier3JitEngine::new();
+        engine.max_cached_insns = 32;
+        engine.max_hot_pcs = 1_000;
+        run_to_svc(&mut engine, &mut cpu, &mut mmu);
+        assert_eq!(cpu.regs.read_x(0), 600);
+        assert!(engine.flushes >= 1);
+        assert!(held_insns(&engine) <= 32, "{} instructions held", held_insns(&engine));
+        assert_eq!(engine.cached_insns, held_insns(&engine));
+
+        let (mut cpu, mut mmu) = many_blocks(100, 6);
+        let mut engine = Tier3JitEngine::new();
+        engine.max_hot_pcs = 8;
+        run_to_svc(&mut engine, &mut cpu, &mut mmu);
+        assert_eq!(cpu.regs.read_x(0), 600);
+        assert!(engine.hot_pc_counters.len() <= 8);
     }
 }
