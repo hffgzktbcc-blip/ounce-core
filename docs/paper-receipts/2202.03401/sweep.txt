@@ -1,0 +1,75 @@
+input table3.csv sha256 368335b7355a007088a7853badcdb324a925408596b2ae3c2d90c847f1732fa4
+input table4.csv sha256 1660b204ffb06f3d56f9260c5b9f65fbb1cb0b8e58d3cd7c0aa6062554b8231c
+
+== A: is the period changing? 16 readings each, rule: claimed sign and >= 3 sigma ==
+WASP-012 claim -30.27 ms/yr: survives | detected 16/16, claimed sign 16/16 | value -30.48 to -29.43, 10.7 to 23.8 sigma, n=147
+WASP-004 claim -5.81 ms/yr: survives | detected 16/16, claimed sign 16/16 | value -7.82 to -5.82, 3.8 to 10.6 sigma, n=122
+WASP-045 claim -262.57 ms/yr: depends on method | detected 6/16, claimed sign 16/16 | value -291.04 to -30.06, 0.5 to 10.4 sigma, n=24
+CoRoT-02 claim -103.76 ms/yr: depends on method | detected 11/16, claimed sign 16/16 | value -140.26 to -19.63, 0.6 to 23.9 sigma, n=118
+TrES-1 claim -18.36 ms/yr: depends on method | detected 10/16, claimed sign 16/16 | value -33.92 to -13.61, 1.7 to 10.2 sigma, n=61
+TrES-5 claim -17.47 ms/yr: depends on method | detected 10/16, claimed sign 16/16 | value -31.52 to -16.40, 0.4 to 8.2 sigma, n=73
+WASP-161 claim -15500.00 ms/yr: depends on method | detected 14/16, claimed sign 16/16 | value -15637.87 to -15604.28, 2.6 to 62.9 sigma, n=9
+WASP-099 claim -305.85 ms/yr: depends on method | detected 4/16, claimed sign 16/16 | value -316.27 to -311.23, 2.3 to 3.3 sigma, n=12
+WASP-019 claim -3.54 ms/yr: depends on method | detected 8/16, claimed sign 16/16 | value -8.65 to -3.56, 2.3 to 12.0 sigma, n=141
+XO-3 claim -182.08 ms/yr: depends on method | detected 8/16, claimed sign 16/16 | value -181.61 to -110.31, 2.1 to 14.5 sigma, n=41
+A totals: depends on method 8, survives 2
+
+== A: leave one source out (rule's fit: sigma0 added, no floor, no clipping) ==
+WASP-012: 13 sources, detected without any one of them
+WASP-004: 14 sources, detected without any one of them
+WASP-045: not detected with all sources (-95.34 +/- 78.92)
+CoRoT-02: not detected with all sources (-19.69 +/- 30.16)
+TrES-1: not detected with all sources (-13.85 +/- 8.25)
+TrES-5: not detected with all sources (-18.08 +/- 49.56)
+WASP-161: not detected with all sources (-15637.87 +/- 5915.04)
+WASP-099: not detected with all sources (-316.27 +/- 134.88)
+WASP-019: not detected with all sources (-3.93 +/- 1.47)
+XO-3: not detected with all sources (-110.31 +/- 51.74)
+
+== Added after the first run (no rule changed) ==
+The paper's period changes reproduce without sigma0 (RECEIPT.md), so the fit above is not theirs.
+detected, split by sigma0 (8 readings each):
+  WASP-012: without sigma0 8/8, with sigma0 8/8
+  WASP-004: without sigma0 8/8, with sigma0 8/8
+  WASP-045: without sigma0 6/8, with sigma0 0/8
+  CoRoT-02: without sigma0 7/8, with sigma0 4/8
+  TrES-1: without sigma0 7/8, with sigma0 3/8
+  TrES-5: without sigma0 6/8, with sigma0 4/8
+  WASP-161: without sigma0 8/8, with sigma0 6/8
+  WASP-099: without sigma0 0/8, with sigma0 4/8
+  WASP-019: without sigma0 6/8, with sigma0 2/8
+  XO-3: without sigma0 8/8, with sigma0 0/8
+leave one source out again (0.0003 d floor, no sigma0, no clipping):
+WASP-012: 13 sources, detected without any one of them
+WASP-004: 14 sources, lost without: This work (47 of 122 times; then -5.67 +/- 2.60)
+WASP-045: 3 sources, lost without: 2016MNRAS.456..990C (9 of 24 times; then 30.29 +/- 39.10) | This work (14 of 24 times; then 769.80 +/- 258.17)
+CoRoT-02: 5 sources, lost without: 2019MNRAS.486.2290O (85 of 118 times; then 11.67 +/- 21.33)
+TrES-1: 8 sources, lost without: 2014ApJ…797…42C; 2005ApJ...626..523C (12 of 61 times; then -10.72 +/- 4.17)
+TrES-5: 6 sources, lost without: 2016AcA....66...55M (4 of 73 times; then -11.96 +/- 4.02) | 2021A&A...656A..88M (12 of 73 times; then -13.32 +/- 4.48)
+WASP-161: 2 sources, lost without: 2019AJ....157...43B (1 of 9 times; then 26333.58 +/- 25689.67) | This work (8 of 9 times; then too few times left)
+WASP-099: not detected with all sources (-311.23 +/- 106.93)
+WASP-019: 10 sources, lost without: 2020AJ....159..150P (3 of 141 times; then -3.53 +/- 1.21) | 2020AJ….159..150P; 2010ApJ…708..224H (1 of 141 times; then -3.56 +/- 1.19) | 2020AJ….159..150P; 2011AJ….142..115D (1 of 141 times; then -3.50 +/- 1.19) | 2020AJ….159..150P; 2013A&A…552A...2L (15 of 141 times; then -3.78 +/- 1.31) | 2020AJ….159..150P; 2013MNRAS.428.3671T (3 of 141 times; then -3.35 +/- 1.24) | 2020AJ….159..150P; 2013MNRAS.436….2M (23 of 141 times; then -3.65 +/- 1.22) | 2020AJ….159..150P; 2019MNRAS.482.2065E (5 of 141 times; then -1.66 +/- 1.28) | This work (54 of 141 times; then -3.74 +/- 2.79)
+XO-3: 6 sources, lost without: 10.1088/0004-637x/794/2/134 (2 of 41 times; then -78.08 +/- 37.64) | This work (6 of 41 times; then 172.17 +/- 54.04)
+
+== B: do the published P and T0 predict the 2030 transit? 8 readings, rule: within claimed 1 sigma ==
+rows swept: 324
+  depends on method: 33
+  survives: 291
+does not survive: none
+depends on method: CoRoT-02, CoRoT-06, HAT-P-08, HAT-P-26, HAT-P-32, HAT-P-33, HAT-P-38, HD_097658, KELT-20, Kepler-448, Qatar-1, Qatar-5, TrES-3, TrES-5, WASP-004, WASP-012, WASP-017, WASP-019, WASP-041, WASP-043, WASP-046, WASP-047b, WASP-048, WASP-052, WASP-055, WASP-057, WASP-080, WASP-086, WASP-107, WASP-121, WASP-127, WASP-148, XO-2N
+largest disagreements at 2030 (times the claimed 1 sigma, minutes):
+  TrES-3 15.1 sigma, 20.8 min
+  WASP-019 4.7 sigma, 1.1 min
+  Qatar-1 4.1 sigma, 1.0 min
+  TrES-5 3.3 sigma, 2.6 min
+  WASP-086 2.9 sigma, 40.5 min
+  WASP-004 2.7 sigma, 0.4 min
+  WASP-043 2.6 sigma, 0.7 min
+  CoRoT-02 2.6 sigma, 5.7 min
+  WASP-121 2.4 sigma, 1.5 min
+  WASP-012 2.3 sigma, 0.9 min
+
+== Controls ==
+control 1 (no period change): 0 of 200 trials detected in all 16 readings, limit 10: passed
+control 2 (claimed sign negated): 0 planets survive, limit 0: passed
+detrending: could_not_check (this starts from the released mid-times, not light curves)
