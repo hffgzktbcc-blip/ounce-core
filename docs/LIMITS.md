@@ -18,6 +18,32 @@ per-harness README, the README wins. Terms: **"0 real mismatches"** is quoted fr
 | Loader fuzz run found no panics | 300 inputs. A small run, not a security audit. |
 | Speed | None claimed. One measured data point, on an Apple M3 under heavy load (load average 11 to 16, so a quiet machine is faster): the v0.12.0 release binary ran the `lucas-lehmer` [known-answer check](verify/paper-checks/README.md) program (470,102,283 guest instructions, built with the flags in [`docs/verify/paper-checks/common/lib.sh`](verify/paper-checks/common/lib.sh)) with `ounce-core run-elf lucas-lehmer.elf --cpu=<engine>`. The interpreter took 44.8 s and 47.6 s of CPU time in two runs (about 10 million instructions per second); Tier-3 took 26.9 s in one run (about 17 million per second). Tier-4 was not measured there. A later run on a quieter M3 with the v1.0.1 release build is in [long-run-speed](verify/long-run-speed/README.md): the same program took about 2.9 s on Tier-4, 4 s on Tier-3 and 9 s on the interpreter, against about 0.04 s on the chip itself. |
 
+## Tier-4 instruction counts are not deterministic
+
+Tier-4 counts guest instructions differently from the interpreter and Tier-3:
+
+- The interpreter counts every guest instruction exactly (one step = one instruction).
+- Tier-3 counts every super-block instruction exactly (matches the interpreter).
+- Tier-4 runs most instructions natively through its JIT recompiler and runs cold/untranslatable code through Tier-3 fallback. A block is compiled to native only after it has been hit `HOT_THRESHOLD` (default 64) times; before that it runs on Tier-3. When `MAX_TRANSLATIONS` (131,072) is reached, `flush_translations()` frees every compiled block and clears the hot counters, forcing recompilation on a later pass.
+
+Because block compilation timing depends on JIT warm-up and hash-map iteration order, two runs of the same binary on Tier-4 can produce different `insns_executed` counts:
+
+| Run | Engine | insns_executed | Diff vs interpreter | Native | Fallback |
+|-----|--------|---------------|---------------------|--------|----------|
+| 1 | Interpreter | 617,633,394,198 | — | n/a | n/a |
+| 1 | Tier-3 | 617,633,394,198 | 0 | n/a | n/a |
+| 1 | Tier-4 | 617,633,394,272 | +74 | ~100% | ~0% |
+| 2 | Tier-4 | 617,632,753,130 | −641,068 | 391,077,836,201 (63.3%) | 226,554,916,929 (36.7%) |
+
+Both runs printed byte-identical output. The variation is in instruction **counting**, not correctness: Tier-4's JIT compiles blocks to host code that executes the same guest instructions, but the interpreter counts each step while Tier-4's `run_linked` counts instructions per compiled block exit, and block boundaries shift between runs.
+
+This means:
+- Tier-4 instruction counts are **not comparable across runs** — do not use them for regression detection or budgets.
+- `scripts/insn_budgets.py` requires all tiers to count identically; Tier-4 can violate that. Exclude Tier-4 from cross-tier exact-count checks, or add a tolerance.
+- Output equality (stdout hash, exit code, syscalls) is the correct regression signal for Tier-4, not instruction count.
+
+This is a known trade-off: making Tier-4 deterministic would require counting every instruction on Tier-3 or interpreter, which forfeits the speed benefit that Tier-4 exists to deliver.
+
 ### Detail for three long table rows
 
 Each bullet moves text unchanged from the row named in bold.

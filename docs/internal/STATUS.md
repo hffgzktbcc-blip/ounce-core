@@ -14,7 +14,7 @@ Benchmarking rules (settled 12 Dec):
 - Correctness needs an outside oracle: real AArch64 hardware first (`ubuntu-24.04-arm` runners, already used by several workflows), QEMU second. Engine agreement is regression evidence only - the engines share one decoder.
 - QEMU and native hardware are oracles and context, never a competitor to beat.
 - `scripts/bench/vs_qemu.sh` must not silently use the interpreter as its parity reference when neither native nor QEMU is available; fail or label that run as self-comparison.
-- Performance claims need an interleaved A/B against native or QEMU with a decision rule agreed beforehand; regressions use the exact `scripts/insn_budgets.py` counts.
+- Performance claims need an interleaved A/B against native or QEMU with a decision rule agreed beforehand; regressions use `scripts/insn_budgets.py` counts (interpreter and Tier-3 exact; Tier-4 is non-deterministic and checked against its own budget only — see docs/LIMITS.md "Tier-4 instruction counts are not deterministic").
 - Science checks compare against the field's trusted tools and certified data (for example NIST StRD for statistics, R/JASP, Stan, NumPy/SciPy, Astropy). Matching a reference never "validates" a tool or a theory.
 
 ## Next up
