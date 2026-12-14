@@ -14,6 +14,7 @@ nothing here says the orbits are right in nature. The mid-times were not re-meas
 ## Per claim
 
 Pass marks and readings are in [CLAIMS.md](CLAIMS.md).
+Whether the conclusions survive other method choices is a separate check: [SWEEP.md](SWEEP.md).
 
 | Claim | Result |
 | --- | --- |

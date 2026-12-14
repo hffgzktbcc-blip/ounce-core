@@ -61,3 +61,45 @@ If either control fails, conclusion A is reported as undetermined.
 
 **Detrending is not swept.** The mid-times come from light curves that were detrended before timing;
 this check starts from the released mid-times. It is `could_not_check`.
+
+## Results (first run 2026-12-14)
+
+Everything above this heading is unchanged since before the run. Full output: [sweep.txt](sweep.txt).
+
+| Question | Answer |
+| --- | --- |
+| Do the published P and T0 predict the 2030 transit? | **Mostly yes.** 291 of 324 rows in all 8 readings, 33 depend on method, 0 fail in all. |
+| Is the period changing: WASP-12, WASP-4? | **Yes under all 16 readings.** |
+| Is the period changing: WASP-45, CoRoT-2, TrES-1, TrES-5, WASP-161, WASP-99, WASP-19, XO-3? | **Depends on method.** The sign holds in all 16 readings; 3 sigma does not. |
+| Does any single source carry a detection? (added after the first run) | **Yes, for 8 planets.** With the fit closest to the paper's, only WASP-12 stays detected whichever source is dropped; WASP-99 is under 3 sigma with all of them. |
+| Control: no period change | passed: 0 of 200 trials detected in all 16 readings (limit 10) |
+| Control: claimed sign negated | passed: 0 planets survive |
+| Detrending of the light curves | **Could not check.** |
+
+"Depends on method" does not mean the change is false. It means the reader has to accept a
+particular choice to get a 3 sigma result.
+
+One miss in the rules: they called the fit with sigma0 "the paper's main fit". That is what the
+paper does for constant periods, but its ten period changes reproduce without sigma0 (see the
+receipt). So the leave-one-out run the rules asked for starts with 8 of 10 planets already
+undetected. It is kept in `sweep.txt`, and the sigma0 split and a second leave-one-out (0.0003 d
+floor, no sigma0) were added after the first run and are labelled there.
+
+## Leads
+
+- **S1, TrES-3:** one released time (epoch 1308, BJD 2458533.47377, from 2021AJ....162...18S) is
+  0.575 d from the ephemeris. With it kept (no clipping), the 2030 prediction moves by up to
+  15 claimed sigma (21 min). Next: compare that value with the source paper's table. State: open.
+- **S2, WASP-4:** in the floor-only fit the detection needs the authors' own TESS times (47 of 122);
+  without them it is -5.67 +/- 2.60 ms/yr. State: open.
+- **S3, the eight method-dependent planets:** for each, `sweep.txt` names the sources the detection
+  needs. Next: check those times against their papers. State: open.
+
+## Rerun it
+
+```
+python3 -I docs/paper-receipts/2202.03401/sweep.py | diff - docs/paper-receipts/2202.03401/sweep.txt
+```
+
+About 25 s on an Apple M3, standard library only, no download. Not run inside ounce-core. Not
+independently reviewed.
