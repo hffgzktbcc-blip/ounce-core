@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>What runs on ounce-core</title>
+  <meta name="description" content="Real AArch64 Linux workloads on the ounce-core emulator: what runs, what fails, and the evidence.">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>What runs on ounce-core</h1>
+    <p>Real AArch64 Linux workloads on <a href="https://github.com/hffgzktbcc-blip/ounce-core">ounce-core</a>, an ARM64 emulator written in Rust.</p>
+    <p class="note" id="unmerged" hidden>Some results come from pull requests that are not merged yet, so they may not hold on <code>main</code> or in a release.</p>
+    <p id="summary" class="summary" aria-live="polite">Loading…</p>
+    <ul class="legend" aria-label="History legend">
+      <li><span class="mark runs"></span>runs</li>
+      <li><span class="mark partial"></span>partial</li>
+      <li><span class="mark fails"></span>fails</li>
+      <li><span class="mark unknown"></span>unknown</li>
+    </ul>
+    <p><small>History: one line per engine and environment, oldest check on the left. Open “Evidence” for the details.</small></p>
+  </header>
+  <main>
+    <table id="board" hidden>
+      <thead>
+        <tr><th>Workload</th><th>Status</th><th>Engine</th><th>Commit</th><th>Time vs native</th><th>PRs</th><th>Checked</th><th>History</th></tr>
+      </thead>
+    </table>
+    <noscript><p>This page needs JavaScript. The data is at <a href="api/board.json">api/board.json</a>.</p></noscript>
+  </main>
+  <footer>
+    <p><b>runs</b>: every current observation passed. <b>partial</b>: some pass and some do not. <b>fails</b>: none pass. <b>unknown</b>: nothing confirmed.</p>
+    <p>Engines: interpreter; Tier-3 (a decoded-instruction block cache, not a JIT); native-jit (Tier-4). No cookies, analytics or third-party requests.</p>
+  </footer>
+</body>
+</html>

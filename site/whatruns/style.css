@@ -1,0 +1,65 @@
+:root {
+  color-scheme: light dark;
+  --bg: #fcfcfb; --card: #fff; --text: #0b0b0b; --muted: #52514e; --line: #e4e3df; --link: #1c5cab;
+  --runs: #0ca30c; --partial: #fab219; --fails: #d03b3b; --unknown: #8a8984;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #111110; --card: #1a1a19; --text: #fff; --muted: #c3c2b7; --line: #34332f; --link: #86b6ef; }
+}
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 1200px; padding: 16px; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+a { color: var(--link); }
+h1 { font-size: 1.6rem; margin: 8px 0; }
+small, footer, th small { color: var(--muted); font-size: .82rem; }
+.note { border-left: 4px solid var(--partial); padding: 4px 12px; }
+.summary { font-weight: 600; }
+ul { list-style: none; margin: 0; padding: 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 12px; color: var(--muted); font-size: .85rem; }
+.legend li { display: flex; align-items: flex-end; gap: 5px; }
+
+table { width: 100%; border-collapse: collapse; background: var(--card); }
+th, td { text-align: left; vertical-align: top; padding: 8px; }
+thead th { border-bottom: 2px solid var(--line); font-size: .8rem; color: var(--muted); }
+tbody { border-bottom: 1px solid var(--line); }
+tbody th { min-width: 190px; }
+th small { display: block; font-weight: 400; }
+td[data-label="Checked"] { white-space: nowrap; }
+.evidence td { padding-top: 0; }
+details summary { cursor: pointer; color: var(--muted); font-size: .82rem; padding: 4px 0; }
+details li { border-top: 1px solid var(--line); padding: 8px 0; font-size: .85rem; }
+details p { margin: 4px 0 0; color: var(--muted); }
+
+/* Status is shown by icon and word as well as colour. */
+.badge, .engine { white-space: nowrap; }
+.badge { display: inline-block; border: 1.5px solid; border-radius: 999px; padding: 0 8px; font-weight: 600; font-size: .85rem; }
+.badge.runs { border-color: var(--runs); }
+.badge.partial { border-color: var(--partial); }
+.badge.fails { border-color: var(--fails); }
+.badge.unknown { border-color: var(--unknown); }
+.engine { font-size: .85rem; }
+.prs { display: flex; flex-wrap: wrap; gap: 0 6px; max-width: 12rem; font-size: .85rem; }
+.prs .merged { font-weight: 700; }
+
+/* History marks: height carries the status too. */
+.history { display: grid; gap: 3px; }
+.lane { display: flex; align-items: flex-end; gap: 2px; height: 14px; border-bottom: 1px solid var(--line); }
+.mark { display: inline-block; width: 9px; border-radius: 3px 3px 0 0; }
+.mark.runs { height: 13px; background: var(--runs); }
+.mark.partial { height: 8px; background: var(--partial); }
+.mark.fails { height: 4px; background: var(--fails); }
+.mark.unknown { height: 11px; border: 1px solid var(--unknown); }
+.mark.none { height: 0; }
+
+@media (max-width: 899px) {
+  table, tbody, tr, th, td { display: block; min-width: 0; }
+  table { background: none; }
+  thead { display: none; }
+  tbody { background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 12px; padding: 4px; }
+  td[data-label] { display: grid; grid-template-columns: 7.5rem 1fr; padding: 3px 8px; }
+  td[data-label]::before { content: attr(data-label); color: var(--muted); font-size: .8rem; }
+  .prs { max-width: none; }
+  .evidence td { padding: 0 8px; }
+  details li { overflow-wrap: anywhere; }
+  details summary { padding: 10px 0; }
+  .prs a, td li a { display: inline-block; padding: 4px 2px; }
+}
