@@ -4,7 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
-- Added: `/dev/random` (character device 1:8), the same stream as `/dev/urandom`, as on Linux since 5.18 once the pool is ready. A `--root` tree with its own `dev/random` is used instead. It is the one MicroPython `tests/basics` file that did not match on real hardware (`import random` raised `OSError`).
+- Added: `/dev/random` (character device 1:8), the same stream as `/dev/urandom`, as on Linux since 5.18 once the pool is ready. A `--root` tree with its own `dev/random` is used instead. It fixes the one MicroPython `tests/basics` file that did not match on real hardware (`import random` raised `OSError`): all 576 now match on the interpreter, Tier-3 and Tier-4 (run 49227118035).
 
 - CI: the decode oracle now caps valid-but-unimplemented words per mnemonic ([`known_gaps.json`](tools/decode-oracle/known_gaps.json): 7,452 words for seed 20261206) instead of by one total, so a wrongly rejected valid instruction fails the job even when another gap closed in the same change. A rejection offset by a fix for the same mnemonic still goes unseen (audit H2).
 
