@@ -24,7 +24,7 @@ The headline table with outcomes is in the [README](../README.md#science-you-can
 
 - [RECOVERY dexamethasone trial](../docs/paper-receipts/32678530/RECEIPT.md)
 - [Exoplanet transit ephemerides](../docs/paper-receipts/2202.03401/RECEIPT.md)
-- [Orbit table (a published miss)](../docs/paper-receipts/s42496/RECEIPT.md)
+- [Orbit table (legacy receipt, 0 of 4 rows pass its rule)](../docs/paper-receipts/s42496/RECEIPT.md)
 
 The raw run archives are in [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts).
 
