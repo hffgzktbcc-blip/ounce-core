@@ -653,10 +653,23 @@ pub enum Outcome {
     /// Value for x0 (negative errno on failure, as the kernel returns it).
     Return(i64),
     Exit(i32),
+    /// The process died of the default action of signal `sig` (1 to 64): the runner ends the run
+    /// with the shell status `128 + sig`, and a forked child's parent reaps the raw signalled
+    /// wait status (the signal's number, as `wait(2)` encodes it).
+    Signalled(u64),
     /// A fork-style `clone`: the runner creates the child task and returns its pid to the parent.
     Fork(ForkSpec),
     /// `execve`/`execveat`: the runner replaces the task's image with this program.
     Exec(ExecSpec),
+    /// `kill`/`rt_sigqueueinfo` aimed at another guest process: the runner resolves the pid
+    /// against the task table (the syscall layer only sees its own task). `info` is the first 48
+    /// bytes of the `siginfo` to deliver with the signal, synthesised for a plain `kill`'s
+    /// `SI_USER` and taken from the guest for `rt_sigqueueinfo`.
+    Kill {
+        pid: u32,
+        sig: u64,
+        info: Option<[u8; 48]>,
+    },
     /// `wait4` found no exited child while its children still run: block the calling thread until one exits.
     WaitForChild,
     /// Syscall mode (or signal delivery) this layer does not implement; the string says which. Stops the run.
@@ -705,7 +718,9 @@ struct SharedPage {
     shadow: Vec<u8>,
 }
 
-/// A child process made with fork, and its exit status once it has exited (`None` while it runs).
+/// A child process made with fork, and its raw Linux wait status once it has exited (`None` while
+/// it runs): a normal exit's `code << 8`, or a signal death's signal number (low 7 bits, the
+/// core-dump bit `0x80` never set here). `wait4` writes it out unchanged.
 #[derive(Clone)]
 struct Child {
     pid: u32,
@@ -1872,11 +1887,17 @@ impl Process {
     pub(super) fn child_exit_signal(&self, pid: u32) -> Option<u64> {
         self.children.iter().find(|c| c.pid == pid).map(|c| c.exit_signal)
     }
-    /// The child `pid` exited with `status`: a later `wait4` reaps it.
+    /// The child `pid` exited with `status`, the raw Linux wait status a normal exit's `code << 8`
+    /// or a signal death's signal number: a later `wait4` reaps it unchanged.
     pub fn record_child_exit(&mut self, pid: u32, status: i32) {
         if let Some(child) = self.children.iter_mut().find(|c| c.pid == pid) {
             child.status = Some(status);
         }
+    }
+    /// Whether an exited, not yet reaped child `pid` (a zombie) is recorded here: its pid still
+    /// exists for `kill`, which says 0 and drops the signal, as on Linux.
+    pub fn is_zombie_child(&self, pid: u32) -> bool {
+        self.children.iter().any(|c| c.pid == pid && c.status.is_some())
     }
 
     /// The `clone` arguments for a fork-style child, or the errno the call returns.
@@ -1976,7 +1997,8 @@ impl Process {
     /// `wait4(pid, status, options, rusage)`: reaps one exited child, `WaitForChild` when a child still runs
     /// and the caller did not ask `WNOHANG`, or `ECHILD` when there is nothing to wait for. Without a real
     /// process group, `pid <= 0` means any child, and only exits are reported (`WUNTRACED`/`WCONTINUED` never
-    /// have anything to say). The status is Linux's 16-bit wait status for a normal exit; `rusage` is zeroed.
+    /// have anything to say). The status is Linux's 16-bit wait status as recorded: a normal exit's
+    /// `code << 8` or a signal death's signal number (`WIFSIGNALED`/`WTERMSIG`); `rusage` is zeroed.
     fn sys_wait4(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
         let pid = a[0] as i64;
         let options = a[2] as u32;
@@ -1995,8 +2017,8 @@ impl Process {
             };
         };
         let child = self.children.remove(index);
-        // a normal exit: exit code << 8, as wait(2) encodes it
-        let status = ((child.status.unwrap_or(0) & 0xff) << 8) as u32;
+        // the raw wait status, as recorded: a normal exit's code << 8 or a signal's number
+        let status = child.status.unwrap_or(0) as u32;
         if a[1] != 0 && mmu.write_u32(a[1], status).is_err() {
             // Linux reaps the child before copying the status out, so the error does not undo the reap
             return Outcome::Return(-EFAULT);

@@ -336,6 +336,24 @@ fn sigchld_is_raised_on_child_exit_on_every_tier() {
     }
 }
 
+/// `killother.c`: `kill(2)` at another guest process: a forked child signalled by its parent, reaped
+/// with Linux's signalled wait status (`WIFSIGNALED`/`WTERMSIG`), plus `kill(pid, 0)` existence
+/// checks, `ESRCH` for a missing pid, `SIGKILL` beating a handler, a handler signal delivered at the
+/// child's next syscall boundary, and a blocked signal delivered when unblocked. It also runs
+/// unchanged on Linux AArch64 hardware, the reference for the wait-status encoding.
+#[test]
+fn kill_of_another_guest_process_reports_linux_wait_status_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/killother.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["killother"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(
+            out, "signalled 15\nsigkill 9\nhandler ok\nblocked then delivered 15\nkillother: ok\n",
+            "{tier:?}"
+        );
+    }
+}
+
 #[test]
 fn rt_sigpending_reports_blocked_raised_signals_and_validates_args() {
     use super::syscalls::{EFAULT, EINVAL, Outcome, PID, Process, SYS_RT_SIGACTION, SYS_RT_SIGPROCMASK};
@@ -1320,15 +1338,25 @@ fn a_vfork_parent_stays_blocked_when_the_child_fails_to_exec() {
     }
 }
 
-/// A vfork child killed by a signal still wakes the parent: SIGKILL ends the child with status 137
-/// (128 + 9, the runner's encoding of a signal death), which `wait4` hands back like an exit.
+/// A vfork child killed by a signal still wakes the parent, and `wait4` now reports Linux's
+/// signalled wait status: the raw word is the signal's number (9), so the parent exits with
+/// `WTERMSIG(status)` = 9, not with the old `128 + signal` exit encoding.
 #[test]
 fn a_vfork_child_killed_by_a_signal_wakes_the_parent() {
     let mut g = GuestAsm::new();
     let status = g.scratch(4);
     let to_child = vfork_head(&mut g);
-    // parent: wait4(pid, &status, 0, 0), then exit(status >> 8)
-    wait4_and_exit_status(&mut g, status);
+    // parent: wait4(pid, &status, 0, 0), then exit(status & 0x7f), the WTERMSIG of the raw word
+    g.mov(9, 0);
+    g.mov(0, 9);
+    g.addr(10, status);
+    g.mov(1, 10);
+    g.zero(2);
+    g.zero(3);
+    g.syscall(260); // wait4
+    g.word(0xB940_0000 | 10 << 5); // ldr w0, [x10]
+    g.word(0x1200_1800); // and w0, w0, #0x7f
+    g.syscall(93); // exit
     let child = g.code.len();
     g.patch_branch(to_child, child);
     // child: kill(getpid(), SIGKILL)
@@ -1340,8 +1368,48 @@ fn a_vfork_child_killed_by_a_signal_wakes_the_parent() {
     let elf = g.elf();
     for tier in TIERS {
         let (r, out) = go(&elf, &["vfork"], tier);
-        assert_eq!(r.stop, Stop::Exited(137), "{tier:?}: {r:?}");
+        assert_eq!(r.stop, Stop::Exited(9), "{tier:?}: {r:?}");
         assert_eq!(out, "", "{tier:?}");
+    }
+}
+
+/// A child that kills the main process ends the run with the shell status `128 + signal`, as on
+/// Linux: the main process is blocked in `wait4`, the child signals it, and the run ends with the
+/// signal's shell status (137 for `SIGKILL`) instead of the child's own exit.
+#[test]
+fn a_child_that_kills_the_main_process_ends_the_run_with_the_shell_status() {
+    let mut g = GuestAsm::new();
+    let status = g.scratch(4);
+    // fork: clone(SIGCHLD), branch on x0 (the child gets 0)
+    g.movz(0, 0x11);
+    for reg in 1..=4 {
+        g.zero(reg);
+    }
+    g.syscall(220); // clone
+    let to_child = g.branch_if_zero(0);
+    // parent: wait4(pid, &status, 0, 0); exit 1 only if the child never signalled it
+    g.mov(9, 0);
+    g.mov(0, 9);
+    g.addr(10, status);
+    g.mov(1, 10);
+    g.zero(2);
+    g.zero(3);
+    g.syscall(260); // wait4
+    g.movz(0, 1);
+    g.syscall(93); // exit
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    // child: kill(getppid(), SIGKILL); exit 1 only if the run did not end
+    g.syscall(173); // getppid: the main process's pid stays in x0
+    g.mov(9, 0);
+    g.movz(1, 9); // SIGKILL
+    g.syscall(129); // kill
+    g.movz(0, 1);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, _) = go(&elf, &["killmain"], tier);
+        assert_eq!(r.stop, Stop::Exited(128 + 9), "{tier:?}: {r:?}");
     }
 }
 
@@ -2160,7 +2228,8 @@ fn exec_reset_keeps_pid_ppid_cwd_root_and_children() {
         Outcome::Return(0)
     );
     proc.add_child(9, 17);
-    proc.record_child_exit(9, 42);
+    // the raw wait status of a normal exit: code << 8
+    proc.record_child_exit(9, 42 << 8);
 
     proc.exec_reset(0x2000, "/args", &[], Vec::new());
 
@@ -3137,28 +3206,29 @@ fn tgkill_abort_sequence_ends_the_guest_with_status_134() {
         proc.dispatch(TGKILL, [PID, PID, 6, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(0)
     );
-    // restoring the old mask (SIG_SETMASK) delivers it: default action, terminated by SIGABRT = status 134
+    // restoring the old mask (SIG_SETMASK) delivers it: default action, terminated by SIGABRT.
+    // The signal layer answers `Signalled(sig)`; the runner turns it into status 134, as before.
     assert_eq!(
         proc.dispatch(SYS_RT_SIGPROCMASK, [2, DATA + 8, 0, 8, 0, 0], &mut mem, &mut out),
-        Outcome::Exit(128 + 6)
+        Outcome::Signalled(6)
     );
 
     // unblocked, the default action takes effect at once
     let mut proc = Process::new(0x10_0000);
     assert_eq!(
         proc.dispatch(TGKILL, [PID, PID, 6, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Exit(134)
+        Outcome::Signalled(6)
     );
     let mut proc = Process::new(0x10_0000);
     assert_eq!(
         proc.dispatch(TGKILL, [PID, PID, 15, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Exit(143)
+        Outcome::Signalled(15)
     );
     // musl's raise() uses tkill(tid, sig) rather than tgkill: the same effect, the same checks
     let mut proc = Process::new(0x10_0000);
     assert_eq!(
         proc.dispatch(TKILL, [PID, 6, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Exit(134)
+        Outcome::Signalled(6)
     );
     assert_eq!(
         proc.dispatch(TKILL, [PID + 1, 6, 0, 0, 0, 0], &mut mem, &mut out),
@@ -4324,9 +4394,10 @@ fn wait4_reaps_an_exited_child_and_blocks_while_it_runs() {
     // unknown option bits
     assert_eq!(wait(&mut proc, any, 0x10, &mut mem), Outcome::Return(-EINVAL));
 
-    proc.record_child_exit(7, 42);
+    // the raw Linux wait status a normal exit records: exit code << 8
+    proc.record_child_exit(7, 42 << 8);
     assert_eq!(wait(&mut proc, 7, 0, &mut mem), Outcome::Return(7));
-    // Linux's status for a normal exit: exit code << 8; rusage is zeroed
+    // wait4 writes the recorded status unchanged; rusage is zeroed
     assert_eq!(mem.read_u32(0x1000).unwrap(), 42 << 8);
     assert_eq!(mem.read_u64(0x2000).unwrap(), 0);
     // reaped once: the child is gone
@@ -8187,6 +8258,10 @@ fn parity_call(proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory
     }
 }
 
+/// `kill` at the only process (the guest itself) keeps the Linux errnos and the `SI_USER`
+/// siginfo. A positive pid that is not the caller's is another guest process: the syscall layer
+/// cannot see other tasks, so it answers [`Outcome::Kill`] and the runner resolves the pid
+/// (`kill_pid_resolution_answers_the_runner` below covers -ESRCH, 0 and the signalled death).
 #[test]
 fn kill_targets_the_only_process_with_linux_errnos_and_si_user() {
     use super::syscalls::Outcome;
@@ -8199,8 +8274,39 @@ fn kill_targets_the_only_process_with_linux_errnos_and_si_user() {
     assert_eq!(sys!(129, 0, 0), 0);
     assert_eq!(sys!(129, 1, 65), -22);
     assert_eq!(sys!(129, 1, -1), -22);
-    assert_eq!(sys!(129, 999_999, 0), -3);
-    assert_eq!(sys!(129, 999_999, 65), -3);
+    // another guest process: the runner resolves it, with the caller's SI_USER siginfo synthesised
+    let call = |proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory, pid: u64, sig: u64| {
+        proc.dispatch(129, [pid, sig, 0, 0, 0, 0], mem, &mut Capture::default())
+    };
+    assert!(
+        matches!(
+            call(&mut proc, &mut mem, 999_999, 0),
+            Outcome::Kill {
+                pid: 999_999,
+                sig: 0,
+                ..
+            }
+        ),
+        "sig 0 is an existence check for the runner"
+    );
+    let kill_info = call(&mut proc, &mut mem, 999_999, 15);
+    let Outcome::Kill { pid, sig, info } = kill_info else {
+        panic!("expected Outcome::Kill, got {kill_info:?}")
+    };
+    assert_eq!((pid, sig), (999_999, 15));
+    let info = info.expect("a kill synthesises its SI_USER siginfo");
+    assert_eq!(u32::from_le_bytes(info[0..4].try_into().unwrap()), 15, "si_signo");
+    assert_eq!(
+        u32::from_le_bytes(info[8..12].try_into().unwrap()),
+        0,
+        "si_code SI_USER"
+    );
+    assert_eq!(
+        u32::from_le_bytes(info[16..20].try_into().unwrap()),
+        1,
+        "si_pid is the caller"
+    );
+    assert_eq!(u32::from_le_bytes(info[20..24].try_into().unwrap()), 1000, "si_uid");
     // -1 is every process but the caller, and any other negative pid is a group with nobody in it
     assert_eq!(sys!(129, -1, 0), -3);
     assert_eq!(sys!(129, -999, 0), -3);
@@ -8237,10 +8343,10 @@ fn kill_targets_the_only_process_with_linux_errnos_and_si_user() {
     assert_eq!(sys!(130, 1, 10), 0);
     assert_eq!(deliver(&mut proc, &mut mem, &mut cpu).1, -6);
 
-    // a default action that terminates
+    // a default action that terminates: the signal layer names the signal, the runner the status
     assert_eq!(
         proc.dispatch(129, [1, 15, 0, 0, 0, 0], &mut mem, &mut Capture::default()),
-        Outcome::Exit(143)
+        Outcome::Signalled(15)
     );
 }
 
@@ -8797,10 +8903,34 @@ fn rt_sigqueueinfo_delivers_the_callers_siginfo_and_queues_realtime_signals() {
     assert_eq!(sys!(138, 1, -1, 0x3000), -22);
     assert_eq!(sys!(138, 1, 0, 0x3000), 0);
     assert_eq!(sys!(138, 1, 36, 0), -14);
-    for pid in [999_999, 0, -1] {
-        assert_eq!(sys!(138, pid, 36, 0x3000), -3, "pid {pid}");
-    }
-    assert_eq!(sys!(138, 999_999, 65, 0x3000), -3);
+    // a positive pid that is not the caller's is another guest process: the runner resolves it
+    // (a missing one is ESRCH, as the hardware showed; the resolution itself is covered by
+    // `kill_resolution_answers_esrch_and_existence_checks`)
+    let sigqueue = |proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory, pid: u64, sig: u64| {
+        proc.dispatch(138, [pid, sig, 0x3000, 0, 0, 0], mem, &mut Capture::default())
+    };
+    assert!(matches!(
+        sigqueue(&mut proc, &mut mem, 999_999, 36),
+        Outcome::Kill {
+            pid: 999_999,
+            sig: 36,
+            ..
+        }
+    ));
+    assert!(
+        matches!(
+            sigqueue(&mut proc, &mut mem, 999_999, 65),
+            Outcome::Kill {
+                pid: 999_999,
+                sig: 65,
+                ..
+            }
+        ),
+        "the pid resolves before the signal number, as the hardware showed"
+    );
+    // 0 is not the caller's process group here, and a negative pid names nobody
+    assert_eq!(sys!(138, 0, 36, 0x3000), -3);
+    assert_eq!(sys!(138, -1, 36, 0x3000), -3);
     for code in [0, -6] {
         write_siginfo(&mut mem, 0x3000, code, 1);
         assert_eq!(sys!(138, 999_999, 36, 0x3000), -1, "si_code {code} to another process");
