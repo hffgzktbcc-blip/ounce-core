@@ -232,6 +232,25 @@ pub struct Memory {
     arena: Option<ounce_nce::Arena>,
 }
 
+/// A fork's copy of the address space: every page is copied, so stores in one never reach the other.
+/// Native execution's host window (`arena`) is not copied: a forked guest under `--cpu=native`
+/// starts without one, so fork must stay off that path until the arena can be shared.
+#[allow(clippy::derivable_impls)] // the nce arena is deliberately dropped, so this is not a plain derive
+impl Clone for Memory {
+    fn clone(&self) -> Self {
+        Self {
+            pages: self.pages.clone(),
+            past_eof: self.past_eof.clone(),
+            guarded_pages: self.guarded_pages,
+            code_write_gen: self.code_write_gen,
+            unmapped_code_gen: self.unmapped_code_gen.clone(),
+            exec_map_gen: self.exec_map_gen,
+            #[cfg(feature = "nce")]
+            arena: None,
+        }
+    }
+}
+
 impl Memory {
     pub fn new() -> Self {
         Self {
@@ -1318,5 +1337,21 @@ mod fault_atomicity_tests {
             mem.write_u64(0x1ffc, 42).unwrap();
             assert_eq!(mem.read_u64(0x1ffc).unwrap(), 42);
         }
+    }
+
+    /// A fork's address space is a copy: stores in it never reach the original, and a page mapped
+    /// only there is absent from the original.
+    #[test]
+    fn a_cloned_address_space_is_independent() {
+        let mut original = Memory::new();
+        original.map_range(0x10_000, PAGE_SIZE, Permission::READ_WRITE);
+        original.write_u64(0x10_000, 0xaaaa).unwrap();
+        let mut copy = original.clone();
+        copy.write_u64(0x10_000, 0xbbbb).unwrap();
+        assert_eq!(original.read_u64(0x10_000).unwrap(), 0xaaaa);
+        assert_eq!(copy.read_u64(0x10_000).unwrap(), 0xbbbb);
+        copy.map_range(0x20_000, PAGE_SIZE, Permission::READ_ONLY);
+        assert!(original.read_u64(0x20_000).is_err());
+        assert_eq!(copy.read_u64(0x20_000).unwrap(), 0);
     }
 }
