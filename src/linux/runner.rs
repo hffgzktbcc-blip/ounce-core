@@ -277,9 +277,9 @@ pub(super) fn handle_svc(
     // signals are the process's: a tkill/tgkill aimed at any live thread goes to the process
     // (129 `kill` and 138 `rt_sigqueueinfo` take a thread's id too, as on Linux)
     if matches!(nr, SYS_TKILL | 129 | 138) && threads.is_live(args[0]) {
-        args[0] = super::syscalls::PID;
+        args[0] = u64::from(proc.pid);
     } else if nr == SYS_TGKILL && threads.is_live(args[1]) {
-        args[1] = super::syscalls::PID;
+        args[1] = u64::from(proc.pid);
     }
     let step = match guarded(|| threads.syscall(nr, args, cpu, mmu)) {
         Ok(s) => s,
@@ -788,7 +788,7 @@ fn run_traced(
         return fail(why, EXIT_LOAD_ERROR, StopDetail::not_started(), "none", 0, 0);
     }
     let (mut insns, mut syscalls) = (0u64, 0u64);
-    let mut threads = super::threads::Threads::new();
+    let mut threads = super::threads::Threads::new(proc.pid);
     // While a trace records, the engine runs one instruction at a time; the thread quantum still counts whole slices.
     let mut quantum_used = 0usize;
     // Every stop breaks out with its report, so the engine counters are read in one place.

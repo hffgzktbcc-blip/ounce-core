@@ -1,7 +1,7 @@
 //! Linux AArch64 signal delivery: synchronous SIGSEGV, SIGBUS, SIGILL and SIGTRAP, and signals raised with
 //! `tkill`/`tgkill`, `kill` or `rt_sigqueueinfo`. Frames follow the Linux UAPI rt_sigframe/ucontext layout; guest handlers may return or
 //! siglongjmp away.
-use super::syscalls::{E2BIG, EAGAIN, EFAULT, EINVAL, ENOMEM, EPERM, ESRCH, Outcome, PID, Process, UID};
+use super::syscalls::{E2BIG, EAGAIN, EFAULT, EINVAL, ENOMEM, EPERM, ESRCH, Outcome, Process, UID};
 use crate::cpu::{Cpu, CpuError, Instruction};
 use crate::mmu::{Memory, MemoryError, Permission};
 
@@ -132,7 +132,7 @@ impl Process {
         if (a[0] as i64) <= 0 {
             return Outcome::Return(-EINVAL);
         }
-        if a[0] != PID {
+        if a[0] != u64::from(self.pid) {
             return Outcome::Return(-ESRCH);
         }
         self.sys_tkill([a[1], a[2], 0, 0, 0, 0])
@@ -142,7 +142,7 @@ impl Process {
         if (a[0] as i64) <= 0 || a[1] > 64 {
             return Outcome::Return(-EINVAL);
         }
-        if a[0] != PID {
+        if a[0] != u64::from(self.pid) {
             return Outcome::Return(-ESRCH);
         }
         if a[1] == 0 {
@@ -155,7 +155,7 @@ impl Process {
     /// `-1` is every process but the caller, so it and every other pid are `ESRCH`.
     pub(super) fn sys_kill(&mut self, a: [u64; 6]) -> Outcome {
         let (pid, sig) = (a[0] as i32, a[1] as i32);
-        if pid != 0 && pid != PID as i32 {
+        if pid != 0 && pid != self.pid as i32 {
             return Outcome::Return(-ESRCH);
         }
         if !(0..=64).contains(&sig) {
@@ -195,11 +195,11 @@ impl Process {
             }
         }
         // only a process itself may claim to be the kernel, `kill` or `tkill`
-        if (code >= 0 || code == SI_TKILL) && pid != PID as i32 {
+        if (code >= 0 || code == SI_TKILL) && pid != self.pid as i32 {
             return Outcome::Return(-EPERM);
         }
         // unlike `kill`, `0` is not the caller's process group here
-        if pid != PID as i32 {
+        if pid != self.pid as i32 {
             return Outcome::Return(-ESRCH);
         }
         if !(0..=64).contains(&sig) {
@@ -312,7 +312,7 @@ impl Process {
                 thread, info: queued, ..
             } = self.signals.remove(next);
             // siginfo's `_kill` member is {si_pid, si_uid}
-            let sender = PID | UID << 32;
+            let sender = u64::from(self.pid) | UID << 32;
             let pc = cpu.regs.pc;
             let code = if thread { SI_TKILL } else { SI_USER };
             if !self.push_signal_frame(sig, code as u32, sender, 0, None, pc, cpu, mmu)

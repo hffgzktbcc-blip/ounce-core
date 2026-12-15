@@ -229,17 +229,17 @@ const EXE_INO: u64 = 5;
 const EXE_LINK_INO: u64 = 6;
 /// The inode of `/proc/self/stat`.
 const PROC_STAT_INO: u64 = 7;
-/// What reading `/proc/self/stat` gives: one line of the 52 fields Linux prints, in its order. The guest is process 1
-/// with no parent, one thread, state `R`; the name is the program's file name cut to 15 bytes like Linux's `comm`.
+/// What reading `/proc/self/stat` gives: one line of the 52 fields Linux prints, in its order. The guest is one
+/// process with no parent, one thread, state `R`; the name is the program's file name cut to 15 bytes like Linux's `comm`.
 /// Times, memory sizes and addresses are 0: this is a fixed line, not a live reading, and every guest sees the same.
-fn proc_stat_line(exe: &str) -> Vec<u8> {
+fn proc_stat_line(exe: &str, pid: u32) -> Vec<u8> {
     let base = exe.rsplit('/').next().unwrap_or("");
     let comm: String = if base.is_empty() {
         "ounce".into()
     } else {
         base.chars().take(15).collect()
     };
-    let mut f: Vec<String> = vec![PID.to_string(), format!("({comm})"), "R".into()];
+    let mut f: Vec<String> = vec![pid.to_string(), format!("({comm})"), "R".into()];
     // 4..=52: ppid, pgrp, session, tty_nr, tpgid, flags, then the counters
     let rest: [&str; 49] = [
         "0",
@@ -589,6 +589,10 @@ struct SharedPage {
 }
 
 pub struct Process {
+    /// This process's id, what `getpid` reports; a thread's id starts here too.
+    pub pid: u32,
+    /// The parent process's id (`getppid`); 0 for the first process, as on Linux.
+    pub ppid: u32,
     pub brk_start: u64,
     pub brk_cur: u64,
     brk_mapped_end: u64,
@@ -767,6 +771,8 @@ impl Process {
         dentries.insert("/var/tmp".to_string(), 3);
 
         Self {
+            pid: PID as u32,
+            ppid: 0,
             brk_start,
             brk_cur: brk_start,
             brk_mapped_end: brk_start,
@@ -847,7 +853,7 @@ impl Process {
             && norm
                 .strip_prefix("/proc/")
                 .and_then(|rest| rest.strip_suffix("/exe"))
-                .is_some_and(|who| who == "self" || who.parse() == Ok(PID))
+                .is_some_and(|who| who == "self" || who.parse() == Ok(u64::from(self.pid)))
     }
 
     /// Whether `norm` names something below that link, which is a file, so `ENOTDIR`.
@@ -1734,7 +1740,7 @@ impl Process {
                     -ENOTTY
                 }
             }
-            SYS_SET_TID_ADDRESS => PID as i64,
+            SYS_SET_TID_ADDRESS => i64::from(self.pid),
             // set_robust_list(head, len): Linux accepts any head and checks only that len is the size of
             // `struct robust_list_head` (24 on AArch64). The list is not walked when a thread exits, so a
             // robust mutex held by a dying thread is not marked FUTEX_OWNER_DIED.
@@ -1937,11 +1943,11 @@ impl Process {
             SYS_CLOCK_NANOSLEEP => return self.sys_nanosleep(Some(a[0]), a[1], a[2], a[3], mmu),
             SYS_GETITIMER => self.sys_getitimer(a[0], a[1], mmu),
             SYS_SETITIMER => return self.sys_setitimer(a[0], a[1], a[2], mmu),
-            SYS_GETPID | SYS_GETTID => PID as i64,
-            SYS_GETPPID => 0,
+            SYS_GETPID | SYS_GETTID => i64::from(self.pid),
+            SYS_GETPPID => i64::from(self.ppid),
             SYS_GETPGID => {
-                if a[0] == 0 || a[0] == PID {
-                    PID as i64
+                if a[0] == 0 || a[0] == u64::from(self.pid) {
+                    i64::from(self.pid)
                 } else {
                     -ESRCH
                 }
@@ -1980,8 +1986,8 @@ impl Process {
             }
             153 => self.sys_times(a[0], mmu),
             156 => match a[0] as i32 {
-                0 => PID as i64,
-                p if p as i64 == PID as i64 => PID as i64,
+                0 => i64::from(self.pid),
+                p if i64::from(p) == i64::from(self.pid) => i64::from(self.pid),
                 _ => -ESRCH,
             },
             SYS_GETUID | SYS_GETEUID => UID as i64,
@@ -3217,7 +3223,7 @@ impl Process {
                 match &mut inode.kind {
                     InodeKind::DevNull => 0,
                     InodeKind::ProcStat => {
-                        let line = proc_stat_line(&self.exe);
+                        let line = proc_stat_line(&self.exe, self.pid);
                         let off = file_offset as usize;
                         if off >= line.len() {
                             return 0;
@@ -3353,7 +3359,7 @@ impl Process {
                 match &inode.kind {
                     InodeKind::DevNull => 0,
                     InodeKind::ProcStat => {
-                        let line = proc_stat_line(&self.exe);
+                        let line = proc_stat_line(&self.exe, self.pid);
                         if off >= line.len() {
                             return 0;
                         }
