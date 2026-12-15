@@ -4404,6 +4404,132 @@ fn wait4_reaps_an_exited_child_and_blocks_while_it_runs() {
     assert_eq!(wait(&mut proc, any, 0, &mut mem), Outcome::Return(-ECHILD));
 }
 
+/// `waitid` shares the child table with `wait4`: it fills a real 128-byte `siginfo`, `WNOWAIT` leaves the
+/// child for a later `wait4`, `WNOHANG` returns 0 (and zeroes the siginfo) while the child runs, and a bad
+/// `infop` is `EFAULT` after the reap, as on Linux.
+#[test]
+fn waitid_reports_a_child_with_a_siginfo_and_wnohang_does_not_block() {
+    use super::syscalls::{ECHILD, EFAULT, EINVAL, Outcome, Process, SYS_WAIT4, SYS_WAITID, WEXITED, WNOHANG, WNOWAIT};
+    use crate::mmu::{Memory, Permission};
+    const P_ALL: u64 = 0;
+    const P_PID: u64 = 1;
+    const P_PGID: u64 = 2;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    // one page for wait4's status, one for the siginfo; 0x9000 stays unmapped
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut out4 = Capture::default();
+    let info = 0x2000u64;
+    let mut waitid = |proc: &mut Process, idtype: u64, id: u64, infop: u64, options: u32, mem: &mut Memory| {
+        proc.dispatch(SYS_WAITID, [idtype, id, infop, u64::from(options), 0, 0], mem, &mut out)
+    };
+    let mut wait4 = |proc: &mut Process, pid: u64, mem: &mut Memory| {
+        proc.dispatch(SYS_WAIT4, [pid, 0x1000, 0, 0, 0, 0], mem, &mut out4)
+    };
+
+    // no children: ECHILD
+    assert_eq!(
+        waitid(&mut proc, P_ALL, 0, info, WEXITED, &mut mem),
+        Outcome::Return(-ECHILD)
+    );
+    // at least one event to wait for is required, and unknown option bits or id types are EINVAL
+    assert_eq!(waitid(&mut proc, P_ALL, 0, info, 0, &mut mem), Outcome::Return(-EINVAL));
+    assert_eq!(
+        waitid(&mut proc, P_ALL, 0, info, WEXITED | 0x10, &mut mem),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        waitid(&mut proc, 9, 0, info, WEXITED, &mut mem),
+        Outcome::Return(-EINVAL)
+    );
+    // Linux checks id before children: P_PID needs a positive id and P_PGID/P_PIDFD a non-negative
+    // one, so a bad id is EINVAL even with no children at all (not ECHILD)
+    for (idtype, id) in [
+        (P_PID, 0),
+        (P_PID, u64::from(u32::MAX)),
+        (P_PGID, u64::from(u32::MAX)),
+        (3, u64::from(u32::MAX)),
+    ] {
+        assert_eq!(
+            waitid(&mut proc, idtype, id, info, WEXITED, &mut mem),
+            Outcome::Return(-EINVAL)
+        );
+    }
+
+    proc.add_child(7, 17);
+    // a child that still runs: WNOHANG returns 0 at once and zeroes the siginfo
+    mem.write_u32(info, 0xffff_ffff).unwrap();
+    assert_eq!(
+        waitid(&mut proc, P_PID, 7, info, WEXITED | WNOHANG, &mut mem),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u32(info).unwrap(), 0);
+    // without WNOHANG the thread must wait; a pid that is not a child is ECHILD
+    assert_eq!(
+        waitid(&mut proc, P_PID, 7, info, WEXITED, &mut mem),
+        Outcome::WaitForChild
+    );
+    assert_eq!(
+        waitid(&mut proc, P_PID, 8, info, WEXITED | WNOHANG, &mut mem),
+        Outcome::Return(-ECHILD)
+    );
+
+    // the raw wait status of a normal exit (code << 8): CLD_EXITED with the exit code
+    proc.record_child_exit(7, 42 << 8);
+    // no stopped/continued state is modelled: a WSTOPPED-only (2) wait never reports the zombie
+    assert_eq!(
+        waitid(&mut proc, P_PID, 7, info, 2 | WNOHANG, &mut mem),
+        Outcome::Return(0)
+    );
+    // WNOWAIT reports the child but leaves it waitable
+    assert_eq!(
+        waitid(&mut proc, P_PID, 7, info, WEXITED | WNOWAIT, &mut mem),
+        Outcome::Return(0)
+    );
+    // a real siginfo: SIGCHLD, CLD_EXITED, the child's pid, uid 1000, status 42
+    assert_eq!(mem.read_u32(info).unwrap(), 17);
+    assert_eq!(mem.read_u32(info + 8).unwrap(), 1);
+    assert_eq!(mem.read_u32(info + 16).unwrap(), 7);
+    assert_eq!(mem.read_u32(info + 20).unwrap(), 1000);
+    assert_eq!(mem.read_u32(info + 24).unwrap(), 42);
+    // still there: wait4 reaps it
+    assert_eq!(wait4(&mut proc, 7, &mut mem), Outcome::Return(7));
+    assert_eq!(mem.read_u32(0x1000).unwrap(), 42 << 8);
+    assert_eq!(
+        waitid(&mut proc, P_ALL, 0, info, WEXITED, &mut mem),
+        Outcome::Return(-ECHILD)
+    );
+
+    // a second child, ended by SIGKILL (raw status 9): WNOHANG with a zombie still reports and reaps
+    // it, as CLD_KILLED with the signal as si_status
+    proc.add_child(9, 17);
+    proc.record_child_exit(9, 9);
+    assert_eq!(
+        waitid(&mut proc, P_PGID, 0, info, WEXITED | WNOHANG, &mut mem),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u32(info + 8).unwrap(), 2);
+    assert_eq!(mem.read_u32(info + 16).unwrap(), 9);
+    assert_eq!(mem.read_u32(info + 24).unwrap(), 9);
+    assert_eq!(
+        waitid(&mut proc, P_ALL, 0, info, WEXITED, &mut mem),
+        Outcome::Return(-ECHILD)
+    );
+
+    // an unwritable infop is EFAULT, and the child was reaped before the copyout
+    proc.add_child(11, 17);
+    proc.record_child_exit(11, 3);
+    assert_eq!(
+        waitid(&mut proc, P_PID, 11, 0x9000, WEXITED, &mut mem),
+        Outcome::Return(-EFAULT)
+    );
+    assert_eq!(
+        waitid(&mut proc, P_PID, 11, info, WEXITED | WNOHANG, &mut mem),
+        Outcome::Return(-ECHILD)
+    );
+}
+
 /// Two guest threads from a raw `clone` (musl's pthread flags plus CLONE_CHILD_SETTID): futex hand-off, 200,000
 /// racing LDXR/STXR increments, TLS and gettid per thread, and a join through CLONE_CHILD_CLEARTID. The expected
 /// output is what the same ELF prints under `qemu-aarch64` on Linux.
