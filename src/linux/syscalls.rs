@@ -889,6 +889,7 @@ impl Process {
         );
         dentries.insert("/tmp".to_string(), 3);
         dentries.insert("/var/tmp".to_string(), 3);
+        dentries.insert("/dev/shm".to_string(), 3);
 
         Self {
             pid: PID as u32,
@@ -1253,7 +1254,7 @@ impl Process {
             .rsplit_once('/')
             .map(|(p, _)| if p.is_empty() { "/" } else { p })
             .unwrap_or("/");
-        if parent == "/tmp" || parent == "/var/tmp" {
+        if parent == "/tmp" || parent == "/var/tmp" || parent == "/dev/shm" {
             return Ok(());
         }
         match self.dentries.get(parent).and_then(|ino| self.inodes.get(ino)) {
@@ -1261,7 +1262,7 @@ impl Process {
             Some(_) => Err(-ENOTDIR),
             None => {
                 let mut cur = parent;
-                while cur != "/tmp" && cur != "/var/tmp" {
+                while cur != "/tmp" && cur != "/var/tmp" && cur != "/dev/shm" {
                     if let Some(inode) = self.dentries.get(cur).and_then(|ino| self.inodes.get(ino))
                         && !matches!(inode.kind, InodeKind::Directory)
                     {
@@ -2511,7 +2512,42 @@ impl Process {
         if tmpfile && (norm == "/tmp" || norm == "/var/tmp") {
             return self.open_tmpfile(flags, mode);
         }
-        if norm == "/tmp" || norm == "/var/tmp" || norm == "/dev" {
+        if norm == "/tmp" || norm == "/var/tmp" {
+            if flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0 {
+                return -EISDIR;
+            }
+            let cloexec = flags & O_CLOEXEC != 0;
+            return match self.alloc_fd(
+                OpenFile {
+                    kind: FileKind::Inode(3),
+                    offset: 0,
+                    flags,
+                    dir: Some(norm.clone()),
+                },
+                cloexec,
+                0,
+            ) {
+                Ok(fd) => fd as i64,
+                Err(e) => e,
+            };
+        }
+        if norm == "/dev/shm" {
+            let cloexec = flags & O_CLOEXEC != 0;
+            return match self.alloc_fd(
+                OpenFile {
+                    kind: FileKind::Inode(3),
+                    offset: 0,
+                    flags,
+                    dir: Some(norm.clone()),
+                },
+                cloexec,
+                0,
+            ) {
+                Ok(fd) => fd as i64,
+                Err(e) => e,
+            };
+        }
+        if norm == "/dev" {
             if flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0 {
                 return -EISDIR;
             }
@@ -7399,7 +7435,12 @@ fn host_perm(meta: &std::fs::Metadata, fallback: u32) -> u32 {
 }
 
 fn is_scratch_tree(path: &str) -> bool {
-    path == "/tmp" || path.starts_with("/tmp/") || path == "/var/tmp" || path.starts_with("/var/tmp/")
+    path == "/tmp"
+        || path.starts_with("/tmp/")
+        || path == "/var/tmp"
+        || path.starts_with("/var/tmp/")
+        || path == "/dev/shm"
+        || path.starts_with("/dev/shm/")
 }
 
 fn is_strict_ancestor(parent: &str, child: &str) -> bool {
