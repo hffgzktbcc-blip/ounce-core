@@ -1403,6 +1403,125 @@ fn exec_guest(path: &str, argv: &[&str]) -> Vec<u8> {
     tiny_elf(&code)
 }
 
+/// A guest that calls `execve` (221) or `execveat` (281) with the given dirfd, path, argv, envp and
+/// flags, exiting with x0 (the errno) if the call returns. An empty `envp` slice means a NULL envp
+/// pointer, as on Linux. The strings and pointer arrays live in its own RWX segment, after the code.
+fn exec_call_guest(nr: u16, dirfd: i64, path: &str, argv: &[&str], envp: &[&str], flags: u64) -> Vec<u8> {
+    const BASE: u64 = 0x40_0000;
+    const CODE_OFF: u64 = 120;
+    let mut data: Vec<u8> = Vec::new();
+    let path_off = data.len() as u64;
+    data.extend(path.bytes());
+    data.push(0);
+    let mut arg_offs = Vec::new();
+    for a in argv {
+        arg_offs.push(data.len() as u64);
+        data.extend(a.bytes());
+        data.push(0);
+    }
+    let mut env_offs = Vec::new();
+    for e in envp {
+        env_offs.push(data.len() as u64);
+        data.extend(e.bytes());
+        data.push(0);
+    }
+    while !data.len().is_multiple_of(8) {
+        data.push(0);
+    }
+    // The argv and envp pointer arrays are filled in below, once the code length (and so the data
+    // start) is known; both end with a NULL pointer.
+    let argv_off = data.len() as u64;
+    data.resize(data.len() + 8 * (arg_offs.len() + 1), 0);
+    let envp_off = data.len() as u64;
+    data.resize(data.len() + 8 * (env_offs.len() + 1), 0);
+
+    let build = |path_addr: u64, argv_addr: u64, envp_addr: u64| -> Vec<u32> {
+        let mut code: Vec<u32> = Vec::new();
+        if nr == 281 {
+            if dirfd == -100 {
+                code.push(0x9280_0C60); // movn x0, #99 (AT_FDCWD = -100)
+            } else {
+                code.extend(load_imm(0, dirfd as u64));
+            }
+            code.extend(load_imm(1, path_addr));
+            code.extend(load_imm(2, argv_addr));
+            code.extend(load_imm(3, envp_addr));
+            code.extend(load_imm(4, flags));
+        } else {
+            code.extend(load_imm(0, path_addr));
+            code.extend(load_imm(1, argv_addr));
+            code.extend(load_imm(2, envp_addr));
+        }
+        code.push(0xD280_0000 | u32::from(nr) << 5 | 8); // mov x8, #nr
+        code.push(0xD400_0001); // svc #0
+        code.push(0xD280_0BA8); // mov x8, #93 (exit)
+        code.push(0xD400_0001); // svc #0
+        code
+    };
+    let code_words = build(0, 0, 0).len() as u64;
+    let data_start = BASE + CODE_OFF + code_words * 4;
+    for (i, off) in arg_offs.iter().enumerate() {
+        data[(argv_off as usize + 8 * i)..(argv_off as usize + 8 * i + 8)]
+            .copy_from_slice(&(data_start + off).to_le_bytes());
+    }
+    for (i, off) in env_offs.iter().enumerate() {
+        data[(envp_off as usize + 8 * i)..(envp_off as usize + 8 * i + 8)]
+            .copy_from_slice(&(data_start + off).to_le_bytes());
+    }
+    let envp_addr = if envp.is_empty() { 0 } else { data_start + envp_off };
+    let mut code = build(data_start + path_off, data_start + argv_off, envp_addr);
+    for chunk in data.chunks(4) {
+        let mut w = [0u8; 4];
+        w[..chunk.len()].copy_from_slice(chunk);
+        code.push(u32::from_le_bytes(w));
+    }
+    tiny_elf(&code)
+}
+
+/// A guest that writes `image` to `/tmp/prog` in the scratch area and execs it, exiting with x0 (the
+/// errno) if the exec returns. This is the one way to exec a scratch program without `--root`.
+fn scratch_writer_guest(image: &[u8]) -> Vec<u8> {
+    const BASE: u64 = 0x40_0000;
+    const CODE_OFF: u64 = 120;
+    let mut data: Vec<u8> = Vec::new();
+    data.extend(b"/tmp/prog\0");
+    let img_off = data.len() as u64;
+    data.extend(image);
+    let build = |path_addr: u64, img_addr: u64| -> Vec<u32> {
+        let mut code: Vec<u32> = Vec::new();
+        code.push(0x9280_0C60); // movn x0, #99 (AT_FDCWD = -100)
+        code.extend(load_imm(10, path_addr));
+        code.push(0xAA0A_03E1); // mov x1, x10
+        code.extend(load_imm(2, 0o101)); // O_CREAT | O_WRONLY
+        code.extend(load_imm(3, 0o644));
+        code.push(0xD280_0000 | 56 << 5 | 8); // mov x8, #56 (openat)
+        code.push(0xD400_0001); // svc #0
+        code.push(0xAA00_03E9); // mov x9, x0 (the fd)
+        code.push(0xAA09_03E0); // mov x0, x9
+        code.extend(load_imm(1, img_addr));
+        code.extend(load_imm(2, image.len() as u64));
+        code.push(0xD280_0000 | 64 << 5 | 8); // mov x8, #64 (write)
+        code.push(0xD400_0001); // svc #0
+        code.push(0xAA0A_03E0); // mov x0, x10
+        code.push(0xAA1F_03E1); // mov x1, xzr (argv = NULL)
+        code.push(0xAA1F_03E2); // mov x2, xzr (envp = NULL)
+        code.push(0xD280_0000 | 221 << 5 | 8); // mov x8, #221 (execve)
+        code.push(0xD400_0001); // svc #0
+        code.push(0xD280_0BA8); // mov x8, #93 (exit)
+        code.push(0xD400_0001); // svc #0
+        code
+    };
+    let code_words = build(0, 0).len() as u64;
+    let data_start = BASE + CODE_OFF + code_words * 4;
+    let mut code = build(data_start, data_start + img_off);
+    for chunk in data.chunks(4) {
+        let mut w = [0u8; 4];
+        w[..chunk.len()].copy_from_slice(chunk);
+        code.push(u32::from_le_bytes(w));
+    }
+    tiny_elf(&code)
+}
+
 /// `execve` replaces the running program: the new image runs with the new argv and envp, on every
 /// engine, and the process keeps its pid and files.
 #[test]
@@ -1491,6 +1610,760 @@ fn exec_closes_o_cloexec_descriptors_and_keeps_the_rest() {
     proc.exec_reset(0x2000, "/args", &[], Vec::new());
     assert!(proc.is_fd_open(kept), "a descriptor without O_CLOEXEC survives exec");
     assert!(!proc.is_fd_open(closed), "O_CLOEXEC closes it");
+}
+
+/// `execveat` with a plain path and `flags = 0` replaces the image exactly like `execve`.
+#[test]
+fn execveat_with_a_plain_path_replaces_the_image() {
+    let dir = std::env::temp_dir().join(format!("ounce_execat_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("args"), ARGS).unwrap();
+    let elf = exec_call_guest(281, -100, "/args", &["args", "one", "two words"], &[], 0);
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            root: Some(dir.clone()),
+            ..Options::default()
+        };
+        let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(3), "{tier:?}: {r:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&cap.out),
+            "argc=3\nargv: args\nargv: one\nargv: two words\npagesz=4096\n",
+            "{tier:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `execveat` flags other than 0 are `EOPNOTSUPP` (#1437): `AT_EMPTY_PATH` (0x1000) and
+/// `AT_SYMLINK_NOFOLLOW` (0x100) must not silently exec, and the old image keeps running.
+#[test]
+fn execveat_with_flags_is_eopnotsupp_and_the_old_image_runs() {
+    use super::syscalls::EOPNOTSUPP;
+    let dir = std::env::temp_dir().join(format!("ounce_execflags_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("args"), ARGS).unwrap();
+    for flags in [0x1000u64, 0x100] {
+        let elf = exec_call_guest(281, -100, "/args", &["args"], &[], flags);
+        for tier in TIERS {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                root: Some(dir.clone()),
+                ..Options::default()
+            };
+            let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+            // the guest exits with x0, the errno execveat returned; ARGS would exit 1 and print
+            assert_eq!(
+                r.stop,
+                Stop::Exited(-(EOPNOTSUPP as i32)),
+                "flags={flags:#x} {tier:?}: {r:?}"
+            );
+            assert_eq!(r.exit_status(), 161, "flags={flags:#x} {tier:?}");
+            assert!(cap.out.is_empty(), "flags={flags:#x} {tier:?}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The new image gets the new `envp` (not the environment the run started with) and the caller keeps
+/// its working directory, as on Linux: ENVCWD prints both from inside the exec'd program.
+#[test]
+fn execve_passes_the_new_environment_and_keeps_the_working_directory() {
+    let dir = std::env::temp_dir().join(format!("ounce_execenv_{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("work/sub")).unwrap();
+    std::fs::write(dir.join("envcwd"), ENVCWD).unwrap();
+    let elf = exec_call_guest(221, 0, "/envcwd", &["envcwd"], &["NEW=2", "B=3"], 0);
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            envp: vec!["OLD=1".to_string()],
+            root: Some(dir.clone()),
+            cwd: Some("/work/sub".to_string()),
+            ..Options::default()
+        };
+        let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&cap.out),
+            "env: NEW=2\nenv: B=3\ncwd: /work/sub\n",
+            "{tier:?}: OLD=1 must not survive the exec, and the cwd must"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Exec keeps the process identity: the new image's `getpid` (and `getppid`, 0 for the first
+/// process) is the caller's, not a fresh process's.
+#[test]
+fn exec_keeps_the_process_identity() {
+    let dir = std::env::temp_dir().join(format!("ounce_execpid_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, nr, want) in [("mypid", 172u16, 1), ("myppid", 173, 0)] {
+        let mut g = GuestAsm::new();
+        g.syscall(nr); // getpid / getppid: the result stays in x0
+        g.syscall(93); // exit(x0)
+        std::fs::write(dir.join(file), g.elf()).unwrap();
+        let elf = exec_guest(&format!("/{file}"), &[file]);
+        for tier in TIERS {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                root: Some(dir.clone()),
+                ..Options::default()
+            };
+            let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+            assert_eq!(r.stop, Stop::Exited(want), "{file} {tier:?}: {r:?}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Every load failure returns its own errno and the old program keeps running (it exits with x0,
+/// which only the code after the `execve` reaches): a `#!` script is `ENOEXEC`, a dynamic program
+/// whose interpreter is not under `--root` is `ENOENT`, and a directory is `EACCES`.
+#[test]
+fn exec_failures_return_their_errno_and_keep_the_old_image_running() {
+    use super::syscalls::{EACCES, ENOENT, ENOEXEC};
+    let dir = std::env::temp_dir().join(format!("ounce_execfail_{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("somedir")).unwrap();
+    std::fs::write(dir.join("script"), b"#!/bin/sh\necho hi\n").unwrap();
+    std::fs::write(dir.join("dynmain"), DYNMAIN).unwrap(); // needs /lib/fake-ld.so, absent here
+    for (path, errno, status) in [
+        ("/script", ENOEXEC, 248),
+        ("/dynmain", ENOENT, 254),
+        ("/somedir", EACCES, 243),
+    ] {
+        let elf = exec_guest(path, &[path]);
+        for tier in TIERS {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                root: Some(dir.clone()),
+                ..Options::default()
+            };
+            let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+            assert_eq!(r.stop, Stop::Exited(-(errno as i32)), "{path} {tier:?}: {r:?}");
+            assert_eq!(r.exit_status(), status, "{path} {tier:?}");
+            assert!(cap.out.is_empty(), "{path} {tier:?}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A path that escapes `--root` must not exec the host file behind it: neither `..` in the guest
+/// path nor a symlink inside the root pointing out of it. Both are `ENOENT` and the writer outside
+/// the root never runs (its text is `escaped`, so empty output proves it).
+#[cfg(unix)]
+#[test]
+fn exec_cannot_escape_the_root() {
+    use super::syscalls::ENOENT;
+    let base = std::env::temp_dir().join(format!("ounce_execescape_{}", std::process::id()));
+    let root = base.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(base.join("writer"), writer_guest("escaped\n")).unwrap();
+    std::os::unix::fs::symlink("../writer", root.join("link")).unwrap();
+    for path in ["/../writer", "/link"] {
+        let elf = exec_guest(path, &[path]);
+        for tier in TIERS {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                root: Some(root.clone()),
+                ..Options::default()
+            };
+            let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+            assert_eq!(r.stop, Stop::Exited(-(ENOENT as i32)), "{path} {tier:?}: {r:?}");
+            assert!(cap.out.is_empty(), "{path} {tier:?}: the file outside --root ran");
+        }
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// A failed exec must leave the old image's state alone: the `O_CLOEXEC` descriptor is still open
+/// (with its flag set) after an `ENOEXEC`, so `F_GETFD` on it still returns 1. If the failed exec
+/// had closed it, `F_GETFD` would return `-EBADF` and the guest would exit 247 instead.
+#[test]
+fn a_failed_exec_does_not_close_a_cloexec_descriptor() {
+    let dir = std::env::temp_dir().join(format!("ounce_execfd_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("bad"), b"not an elf\n").unwrap();
+    let mut g = GuestAsm::new();
+    let file = g.text("/tmp/data");
+    let bad = g.text("/bad");
+    g.word(0x9280_0C60); // movn x0, #99 (AT_FDCWD = -100)
+    g.addr(1, file);
+    g.movz(2, 0o102); // O_CREAT | O_RDWR
+    g.movz(3, 0o644);
+    g.syscall(56); // openat
+    g.mov(9, 0);
+    g.mov(0, 9);
+    g.movz(1, 2); // F_SETFD
+    g.movz(2, 1); // FD_CLOEXEC
+    g.syscall(25); // fcntl
+    g.addr(0, bad);
+    g.zero(1);
+    g.zero(2);
+    g.syscall(221); // execve: returns -ENOEXEC, x0 is overwritten below
+    g.mov(0, 9);
+    g.movz(1, 1); // F_GETFD
+    g.movz(2, 0);
+    g.syscall(25); // fcntl: x0 = 1 if the descriptor survived with its flag, -EBADF if closed
+    g.syscall(93); // exit(x0)
+    let elf = g.elf();
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            root: Some(dir.clone()),
+            ..Options::default()
+        };
+        let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(1), "{tier:?}: {r:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A descriptor without `O_CLOEXEC` survives a successful exec with its file offset and contents:
+/// the guest writes `kept` to a scratch file, seeks back, execs a reader, and the new image reads
+/// the same descriptor (fd 3) and writes what it finds. A closed fd would read `-EBADF` instead.
+#[test]
+fn exec_keeps_a_plain_descriptor_open_with_its_contents() {
+    let dir = std::env::temp_dir().join(format!("ounce_execkeep_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut reader = GuestAsm::new();
+    let buf = reader.scratch(16);
+    reader.movz(0, 3);
+    reader.addr(1, buf);
+    reader.movz(2, 16);
+    reader.syscall(63); // read(3, buf, 16)
+    reader.mov(9, 0);
+    reader.movz(0, 1);
+    reader.addr(1, buf);
+    reader.mov(2, 9);
+    reader.syscall(64); // write(1, buf, n)
+    reader.movz(0, 0);
+    reader.syscall(93); // exit(0)
+    std::fs::write(dir.join("reader"), reader.elf()).unwrap();
+
+    let mut g = GuestAsm::new();
+    let file = g.text("/tmp/data");
+    let contents = g.text("kept\n");
+    let target = g.text("/reader");
+    g.word(0x9280_0C60); // movn x0, #99 (AT_FDCWD = -100)
+    g.addr(1, file);
+    g.movz(2, 0o102); // O_CREAT | O_RDWR
+    g.movz(3, 0o644);
+    g.syscall(56); // openat
+    g.mov(9, 0);
+    g.mov(0, 9);
+    g.addr(1, contents);
+    g.movz(2, 5);
+    g.syscall(64); // write(fd, "kept\n", 5)
+    g.mov(0, 9);
+    g.movz(1, 0);
+    g.movz(2, 0); // SEEK_SET
+    g.syscall(62); // lseek back to the start, so the new image reads the contents
+    g.addr(0, target);
+    g.zero(1);
+    g.zero(2);
+    g.syscall(221); // execve
+    g.movz(0, 9); // only reached if the exec returned
+    g.syscall(93);
+    let elf = g.elf();
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            root: Some(dir.clone()),
+            ..Options::default()
+        };
+        let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(String::from_utf8_lossy(&cap.out), "kept\n", "{tier:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Exec works from the scratch area too, not only under `--root`: the guest writes a whole program
+/// to `/tmp/prog` and execs it.
+#[test]
+fn execve_runs_a_program_written_to_the_scratch_area() {
+    let elf = scratch_writer_guest(&writer_guest("from scratch\n"));
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["exec"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(out, "from scratch\n", "{tier:?}");
+    }
+}
+
+/// `--cpu=native` has one fixed host window for its address space, so an exec there stops the run
+/// as unimplemented instead of replacing the image (#1437). Only a Linux AArch64 build with the
+/// `nce` feature can run the native tier at all; the scratch guest above is the control.
+#[cfg(all(target_arch = "aarch64", target_os = "linux", feature = "nce"))]
+#[test]
+fn execve_under_the_native_tier_is_unimplemented() {
+    use super::runner::EXIT_UNIMPLEMENTED_SYSCALL;
+    let elf = scratch_writer_guest(&writer_guest("from scratch\n"));
+    let mut cap = Capture::default();
+    let opts = Options {
+        tier: CpuTier::Native,
+        ..Options::default()
+    };
+    let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+    let Stop::Failed { diagnosis, status } = &r.stop else {
+        panic!("expected the native exec stop: {r:?}");
+    };
+    assert_eq!(*status, EXIT_UNIMPLEMENTED_SYSCALL, "{r:?}");
+    assert!(diagnosis.contains("execve under --cpu=native"), "{diagnosis}");
+    assert!(cap.out.is_empty(), "the exec'd program must not run natively");
+}
+
+/// Linux's exec signal state, at the `Process` level: caught handlers reset to the default (0),
+/// ignored ones (`SIG_IGN` = 1) stay ignored, pending signals are dropped, the blocked mask is
+/// kept, and the alternate stack is disabled. Each half is read back through the syscall that
+/// reports it, so dropping any one line of `exec_reset` fails this test.
+#[test]
+fn exec_reset_signal_state_matches_linux() {
+    use super::syscalls::{Outcome, PID, Process, SYS_RT_SIGACTION, SYS_RT_SIGPROCMASK};
+    const SYS_RT_SIGPENDING: u64 = 136;
+    const SYS_SIGALTSTACK: u64 = 132;
+    const SIGUSR1: u64 = 10;
+    const SIGUSR2: u64 = 12;
+    const SET: u64 = 0x10000;
+    const PEND: u64 = 0x10100;
+    const ACT: u64 = 0x10200;
+    const OLD: u64 = 0x10300;
+    const SS: u64 = 0x10400;
+    const OSS: u64 = 0x10500;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    // a caught handler for SIGUSR1 and SIG_IGN for SIGUSR2, both blocked, SIGUSR1 raised pending
+    mem.write_u64(ACT, 0x4000).unwrap(); // sa_handler = a guest address
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGACTION, [SIGUSR1, ACT, 0, 8, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    mem.write_u64(ACT, 1).unwrap(); // sa_handler = SIG_IGN
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGACTION, [SIGUSR2, ACT, 0, 8, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let both = (1 << (SIGUSR1 - 1)) | (1 << (SIGUSR2 - 1));
+    mem.write_u64(SET, both).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPROCMASK, [0, SET, 0, 8, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(131, [PID, PID, SIGUSR1, 0, 0, 0], &mut mem, &mut out), // tgkill
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPENDING, [PEND, 8, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        mem.read_u64(PEND).unwrap(),
+        1 << (SIGUSR1 - 1),
+        "SIGUSR1 pending before exec"
+    );
+    // an alternate stack, so exec must disable it
+    mem.write_u64(SS, 0x18000).unwrap();
+    mem.write_u32(SS + 8, 0).unwrap();
+    mem.write_u64(SS + 16, 8192).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_SIGALTSTACK, [SS, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    proc.exec_reset(0x2000, "/args", &[], Vec::new());
+
+    // caught -> default (handler 0); ignored -> still ignored (handler 1)
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGACTION, [SIGUSR1, 0, OLD, 8, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        mem.read_u64(OLD).unwrap(),
+        0,
+        "a caught handler must reset to the default on exec"
+    );
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGACTION, [SIGUSR2, 0, OLD, 8, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        mem.read_u64(OLD).unwrap(),
+        1,
+        "an ignored signal must stay ignored on exec"
+    );
+    // pending dropped: the mask still blocks SIGUSR1, so a surviving pending bit would still report
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPENDING, [PEND, 8, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        mem.read_u64(PEND).unwrap(),
+        0,
+        "pending signals must be dropped on exec"
+    );
+    // the blocked mask is kept
+    assert_eq!(
+        proc.dispatch(SYS_RT_SIGPROCMASK, [0, 0, OLD, 8, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u64(OLD).unwrap(), both, "the signal mask must survive exec");
+    // the alternate stack is disabled: sigaltstack reports [0, SS_DISABLE, 0]
+    assert_eq!(
+        proc.dispatch(SYS_SIGALTSTACK, [0, OSS, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        (
+            mem.read_u64(OSS).unwrap(),
+            mem.read_u64(OSS + 8).unwrap(),
+            mem.read_u64(OSS + 16).unwrap()
+        ),
+        (0, 2, 0),
+        "the alternate stack must be disabled on exec"
+    );
+}
+
+/// The address-space bookkeeping restarts where the new image starts: `brk` comes back at the new
+/// `brk_start`, and the first `mmap` after the exec reuses the address the first `mmap` before it
+/// got (the mmap cursor is back at its base, not where the old image left it).
+#[test]
+fn exec_reset_restarts_the_address_space_bookkeeping() {
+    use super::syscalls::{Outcome, Process, SYS_BRK, SYS_MMAP};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mmap = |proc: &mut Process, mem: &mut Memory, out: &mut Capture| match proc.dispatch(
+        SYS_MMAP,
+        [0, 0x1000, 3, 0x22, u64::MAX, 0],
+        mem,
+        out,
+    ) {
+        Outcome::Return(addr) if addr > 0 => addr as u64,
+        other => panic!("mmap failed: {other:?}"),
+    };
+    assert_eq!(
+        proc.dispatch(SYS_BRK, [0x10_1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0x10_1000)
+    );
+    let first = mmap(&mut proc, &mut mem, &mut out);
+    let second = mmap(&mut proc, &mut mem, &mut out);
+    assert_ne!(first, second);
+
+    proc.exec_reset(0x20_0000, "/args", &[], Vec::new());
+
+    assert_eq!((proc.brk_start, proc.brk_cur), (0x20_0000, 0x20_0000));
+    assert_eq!(
+        proc.dispatch(SYS_BRK, [0, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0x20_0000),
+        "the break must restart at the new image's brk_start"
+    );
+    let after = mmap(&mut proc, &mut mem, &mut out);
+    assert_eq!(after, first, "the mmap cursor must restart at its base on exec");
+}
+
+/// Exec keeps the process: pid and ppid, the working directory, `--root`, and the children (an
+/// exited child recorded before the exec is still reapable by `wait4` after it).
+#[test]
+fn exec_reset_keeps_pid_ppid_cwd_root_and_children() {
+    use super::syscalls::{
+        ECHILD, Outcome, Process, SYS_CHDIR, SYS_GETCWD, SYS_GETPID, SYS_GETPPID, SYS_MKDIRAT, SYS_WAIT4,
+    };
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let mut proc = Process::new(0x1000);
+    proc.pid = 7;
+    proc.ppid = 5;
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let dir = std::env::temp_dir().join(format!("ounce_execroot_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    proc.set_host_root(&dir).unwrap();
+    mem.write_bytes(0x1000, b"/tmp/work\0").unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_MKDIRAT, [AT_FDCWD, 0x1000, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_CHDIR, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    proc.add_child(9);
+    proc.record_child_exit(9, 42);
+
+    proc.exec_reset(0x2000, "/args", &[], Vec::new());
+
+    assert_eq!((proc.pid, proc.ppid), (7, 5));
+    assert_eq!(
+        proc.dispatch(SYS_GETPID, [0; 6], &mut mem, &mut out),
+        Outcome::Return(7),
+        "getpid must report the same pid after exec"
+    );
+    assert_eq!(
+        proc.dispatch(SYS_GETPPID, [0; 6], &mut mem, &mut out),
+        Outcome::Return(5)
+    );
+    assert_eq!(
+        proc.dispatch(SYS_GETCWD, [0x1100, 256, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(10) // "/tmp/work" plus its NUL
+    );
+    let mut cwd = [0u8; 9];
+    mem.read_bytes(0x1100, &mut cwd).unwrap();
+    assert_eq!(&cwd, b"/tmp/work", "the working directory must survive exec");
+    assert_eq!(
+        proc.host_root(),
+        Some(std::fs::canonicalize(&dir).unwrap().as_path()),
+        "--root must survive exec"
+    );
+    mem.write_u32(0x1200, 0).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_WAIT4, [9, 0x1200, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(9),
+        "a child recorded before the exec must still be reapable after it"
+    );
+    assert_eq!(mem.read_u32(0x1200).unwrap(), 42 << 8);
+    assert_eq!(
+        proc.dispatch(SYS_WAIT4, [9, 0x1200, 1, 0, 0, 0], &mut mem, &mut out), // WNOHANG
+        Outcome::Return(-ECHILD),
+        "the child was reaped by the wait above"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A descriptor opened with `O_CLOEXEC` in its open flags (not only via `F_SETFD` afterwards, as
+/// `exec_closes_o_cloexec_descriptors_and_keeps_the_rest` covers) closes on exec, while a plain
+/// descriptor and the scratch file behind it keep working.
+#[test]
+fn exec_closes_a_descriptor_opened_with_o_cloexec_and_keeps_scratch_files() {
+    use super::syscalls::{Outcome, Process, SYS_LSEEK, SYS_OPENAT, SYS_READ, SYS_WRITE};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const O_CLOEXEC: u64 = 0o2000000;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    mem.write_bytes(0x1000, b"/tmp/a\0").unwrap();
+    mem.write_bytes(0x1010, b"/tmp/b\0").unwrap();
+    mem.write_bytes(0x2000, b"hi").unwrap();
+    let mut out = Capture::default();
+    let open = |proc: &mut Process, mem: &mut Memory, path: u64, flags: u64, out: &mut Capture| match proc.dispatch(
+        SYS_OPENAT,
+        [AT_FDCWD, path, flags, 0o644, 0, 0],
+        mem,
+        out,
+    ) {
+        Outcome::Return(fd) if fd >= 3 => fd as u64,
+        other => panic!("open failed: {other:?}"),
+    };
+    let kept = open(&mut proc, &mut mem, 0x1000, 0o102, &mut out);
+    let closed = open(&mut proc, &mut mem, 0x1010, 0o102 | O_CLOEXEC, &mut out);
+    assert_eq!(
+        proc.dispatch(SYS_WRITE, [kept, 0x2000, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+
+    proc.exec_reset(0x2000, "/args", &[], Vec::new());
+
+    assert!(proc.is_fd_open(kept), "a descriptor without O_CLOEXEC survives exec");
+    assert!(
+        !proc.is_fd_open(closed),
+        "a descriptor opened with O_CLOEXEC closes on exec"
+    );
+    // the scratch file is still there and still holds what was written before the exec
+    let reopened = open(&mut proc, &mut mem, 0x1000, 0, &mut out);
+    assert_eq!(
+        proc.dispatch(SYS_READ, [reopened, 0x2100, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    let mut bytes = [0u8; 2];
+    mem.read_bytes(0x2100, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"hi", "scratch files and their contents survive exec");
+    // and the kept descriptor is at the offset the write left it (lseek still works on it)
+    assert_eq!(
+        proc.dispatch(SYS_LSEEK, [kept, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+}
+
+/// The `execveat` edges at the dispatch level: any nonzero flags are `EOPNOTSUPP` (before the path
+/// is even read), an empty path is `ENOENT`, and an over-long path or argv string is
+/// `ENAMETOOLONG`. None of them reaches the runner, so the old image is untouched.
+#[test]
+fn execveat_flags_empty_path_and_overlong_strings_are_rejected() {
+    use super::syscalls::{ENAMETOOLONG, ENOENT, EOPNOTSUPP, Outcome, Process, SYS_EXECVE, SYS_EXECVEAT, SYS_OPENAT};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x10000, Permission::READ_WRITE);
+    mem.write_bytes(0x1000, b"/tmp/prog\0").unwrap();
+    let mut out = Capture::default();
+    assert!(matches!(
+        proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out),
+        Outcome::Return(fd) if fd >= 3
+    ));
+
+    for flags in [0x1000u64, 0x100] {
+        assert_eq!(
+            proc.dispatch(SYS_EXECVEAT, [AT_FDCWD, 0x1000, 0, 0, flags, 0], &mut mem, &mut out),
+            Outcome::Return(-EOPNOTSUPP),
+            "execveat flags {flags:#x}"
+        );
+    }
+    // an empty path is ENOENT (already covered for a missing file by execve_of_a_missing_path_is_enoent)
+    mem.write_bytes(0x1100, b"\0").unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_EXECVE, [0x1100, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+    // a path with no NUL inside the 4 KiB cap, and so too an argv string
+    for i in 0..4100 {
+        mem.write_bytes(0x2000 + i, b"a").unwrap();
+    }
+    assert_eq!(
+        proc.dispatch(SYS_EXECVE, [0x2000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENAMETOOLONG),
+        "an over-long path"
+    );
+    mem.write_u64(0x3000, 0x2000).unwrap(); // argv = { long_string, NULL }
+    assert_eq!(
+        proc.dispatch(SYS_EXECVE, [0x1000, 0x3000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENAMETOOLONG),
+        "an over-long argv string"
+    );
+}
+
+/// `execveat` with a directory descriptor resolves a relative path against that directory, and
+/// hands the runner the normalized path, the argv/envp it was given, and the file's bytes.
+#[test]
+fn execveat_resolves_a_relative_path_against_its_dirfd() {
+    use super::syscalls::{Outcome, Process, SYS_EXECVEAT, SYS_MKDIRAT, SYS_OPENAT, SYS_WRITE};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x10000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    mem.write_bytes(0x1000, b"/tmp/sub\0").unwrap();
+    mem.write_bytes(0x1010, b"/tmp/sub/prog\0").unwrap();
+    mem.write_bytes(0x1100, b"prog\0").unwrap();
+    mem.write_bytes(0x1300, b"x\0").unwrap();
+    mem.write_bytes(0x1400, b"A=1\0").unwrap();
+    mem.write_u64(0x1200, 0x1100).unwrap(); // argv = {"prog", "x", NULL}
+    mem.write_u64(0x1208, 0x1300).unwrap();
+    mem.write_u64(0x1210, 0).unwrap();
+    mem.write_u64(0x1280, 0x1400).unwrap(); // envp = {"A=1", NULL}
+    mem.write_u64(0x1288, 0).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_MKDIRAT, [AT_FDCWD, 0x1000, 0o755, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let image = writer_guest("hi\n");
+    mem.write_bytes(0x4000, &image).unwrap();
+    let file = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1010, 0o102, 0o644, 0, 0], &mut mem, &mut out) {
+        Outcome::Return(fd) if fd >= 3 => fd as u64,
+        other => panic!("open failed: {other:?}"),
+    };
+    assert_eq!(
+        proc.dispatch(
+            SYS_WRITE,
+            [file, 0x4000, image.len() as u64, 0, 0, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(image.len() as i64)
+    );
+    // O_DIRECTORY = 0o200000
+    let dirfd = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1000, 0o200000, 0, 0, 0], &mut mem, &mut out) {
+        Outcome::Return(fd) if fd >= 3 => fd,
+        other => panic!("open of the directory failed: {other:?}"),
+    };
+
+    let r = proc.dispatch(
+        SYS_EXECVEAT,
+        [dirfd as u64, 0x1100, 0x1200, 0x1280, 0, 0],
+        &mut mem,
+        &mut out,
+    );
+    let Outcome::Exec(spec) = r else {
+        panic!("execveat against a dirfd must reach the runner: {r:?}");
+    };
+    assert_eq!(spec.path, "/tmp/sub/prog", "the path is normalized against the dirfd");
+    assert_eq!(spec.argv, ["prog", "x"]);
+    assert_eq!(spec.envp, ["A=1"]);
+    assert_eq!(spec.image, image, "the runner gets the file's bytes");
+}
+
+/// Exec from a process with more than one live thread stops the run as unimplemented (#1437,
+/// Linux kills the other threads), while the same call from the only thread reaches the runner as
+/// an exec. Exercised through `handle_svc`, where the multi-thread guard lives.
+#[test]
+fn execve_with_more_than_one_thread_stops_as_unimplemented() {
+    use super::runner::{SvcAction, SvcStop, handle_svc};
+    use super::syscalls::{Outcome, PID, Process, SYS_EXECVE, SYS_OPENAT, SYS_WRITE};
+    use super::threads::Threads;
+    use crate::cpu::Cpu;
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x5000, Permission::READ_WRITE);
+    mem.write_bytes(0x1000, b"/tmp/prog\0").unwrap();
+    let image = writer_guest("hi\n");
+    mem.write_bytes(0x4000, &image).unwrap();
+    let mut out = Capture::default();
+    let fd = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) {
+        Outcome::Return(fd) if fd >= 3 => fd as u64,
+        other => panic!("open failed: {other:?}"),
+    };
+    assert_eq!(
+        proc.dispatch(SYS_WRITE, [fd, 0x4000, image.len() as u64, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(image.len() as i64)
+    );
+
+    let mut cpu = Cpu::new();
+    cpu.regs.sp = 0x5000;
+    let mut threads = Threads::new(PID as u32);
+    let mut syscalls = 0u64;
+    let mut call = |nr: u64, args: [u64; 6], cpu: &mut Cpu, threads: &mut Threads| {
+        cpu.regs.write_x(8, nr);
+        for (i, a) in args.iter().enumerate() {
+            cpu.regs.write_x(i as u8, *a);
+        }
+        handle_svc(0, cpu, &mut mem, &mut proc, threads, &mut out, &mut syscalls, None)
+    };
+    // single-threaded: the exec reaches the runner
+    match call(SYS_EXECVE, [0x1000, 0, 0, 0, 0, 0], &mut cpu, &mut threads) {
+        SvcAction::Exec(spec) => {
+            assert_eq!(spec.path, "/tmp/prog");
+            assert_eq!(spec.image, image);
+        }
+        _other => panic!("a single-threaded exec must reach the runner"),
+    }
+    // with a second live thread (pthread_create's clone flags): the run stops, named
+    let cloned = call(
+        220,
+        [0x3d0f00, 0x3000, 0x2000, 0x2100, 0x2200, 0],
+        &mut cpu,
+        &mut threads,
+    );
+    assert!(matches!(cloned, SvcAction::Continue));
+    assert!(!threads.is_single());
+    let stopped = call(SYS_EXECVE, [0x1000, 0, 0, 0, 0, 0], &mut cpu, &mut threads);
+    let SvcAction::Stop(SvcStop::Unimplemented { nr, why, .. }) = stopped else {
+        panic!("a multi-threaded exec must stop the run");
+    };
+    assert_eq!(nr, SYS_EXECVE);
+    assert!(why.contains("execve with more than one thread"), "{why}");
 }
 
 #[test]
