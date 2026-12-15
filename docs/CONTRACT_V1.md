@@ -7,13 +7,13 @@
 > **Stage 2 is FROZEN (owner decision 2026-12-05):** core `run-elf` CLI flags (`--cpu`, `--deterministic`,
 > `--max-insns`, `--root`, `--stdin`, and all 3 `--report-json` spellings) and the cleaned-up public Rust library
 > API (`EngineKind`, `RunOptions` without `headless`, `StopClass` without dead Switch-era variants, `StopReport`,
-> `run_elf`). `ounce.trace.v1` remains unfrozen; **Stage 3** was released as `v1.0.0` on **2026-12-07**, and `v1.0.1` is the current release.
+> `run_elf`). `ounce.trace.v1` remains unfrozen; **Stage 3** was released as `v1.0.0` on **2026-12-07**, and `v1.1.1` is the current release.
 
 | Stage | Status | Scope |
 |---|---|---|
 | **Stage 1** | **FROZEN (2026-12-04)** | `ounce.run.v1` (19 keys including `insns_counted`, 7 dead Switch keys removed), additive-only rule, reachable `stop_kind` -> `exit_code` (`0`, `10`, `11`, `12`, `14`, `16`, `17`), open enums (`tier`, `stop_kind`), `--report-json` on `run-elf`, `diverge`/`trace-diff` `0`/`1`/`2` |
 | **Stage 2** | **FROZEN (2026-12-05)** | Core `run-elf` CLI flags (`--cpu`, `--deterministic`, `--max-insns`, `--root`, `--stdin`, and all 3 `--report-json` spellings) and public Rust library API (`src/lib.rs`: `EngineKind`, `RunOptions`, `StopClass`, `StopReport`, `run_elf`). `ounce.trace.v1` remains unfrozen pending a second active consumer. |
-| **Stage 3** | **RELEASED (`v1.0.0` tagged 2026-12-07; `v1.0.1` current)** | `Cargo.toml` `1.0.x` and release notes in `docs/releases/` |
+| **Stage 3** | **RELEASED (`v1.0.0` tagged 2026-12-07; `v1.1.1` current)** | `Cargo.toml` `1.0.x` and release notes in `docs/releases/` |
 
 > **Switch homebrew removed (2026-11-29).** The `run` and `run-nro` commands, their flags (`--max-frames`, `--sdmc`,
 > `--present`, `--press`) and the NRO test programs were removed with the Switch runtime (#620). This draft now
