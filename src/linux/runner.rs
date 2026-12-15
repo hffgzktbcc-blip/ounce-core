@@ -363,12 +363,8 @@ pub(super) fn handle_svc(
             }
         }
         Outcome::Fork(spec) => SvcAction::Forked(spec),
-        // Linux kills every other thread on exec; until that is modelled, only a single-threaded exec runs
-        Outcome::Exec(_) if !threads.is_single() => SvcAction::Stop(SvcStop::Unimplemented {
-            pc,
-            nr,
-            why: "execve with more than one thread".into(),
-        }),
+        // as on Linux, every other thread dies on exec and only the caller survives, as the leader;
+        // `exec_task` drops the rest of the thread table once the new image has loaded
         Outcome::Exec(spec) => SvcAction::Exec(spec),
         Outcome::BudgetExhausted(why) => SvcAction::Stop(SvcStop::Budget { pc, why }),
         Outcome::Unimplemented(why) => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
@@ -950,7 +946,9 @@ fn load_program(
 
 /// `execve` in the current task: a freshly loaded image replaces its address space and the registers
 /// go to the new entry. The process (pid, ppid, cwd, `--root`, files without `O_CLOEXEC`, signal mask)
-/// stays; [`Process::exec_reset`] closes the rest. An error is the errno the old image gets back.
+/// stays; [`Process::exec_reset`] closes the rest. Only a successful load reaches the resets, so a
+/// failed exec leaves every thread of the old image running, as on Linux. An error is the errno the
+/// old image gets back.
 fn exec_task(
     task: &mut Task,
     cpu: &mut Cpu,
