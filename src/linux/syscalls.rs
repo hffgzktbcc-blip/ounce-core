@@ -183,7 +183,75 @@ pub const SYS_FADVISE64: u64 = 223;
 pub const SYS_MPROTECT: u64 = 226;
 pub const SYS_MINCORE: u64 = 232;
 pub const SYS_CLONE3: u64 = 435;
+pub const SYS_WAIT4: u64 = 260;
 pub const CLONE_THREAD: u64 = 0x0001_0000;
+const CLONE_VM: u64 = 0x100;
+const CLONE_FS: u64 = 0x200;
+const CLONE_FILES: u64 = 0x400;
+const CLONE_SIGHAND: u64 = 0x800;
+const CLONE_VFORK: u64 = 0x4000;
+const CLONE_SETTLS: u64 = 0x8_0000;
+const CLONE_PARENT_SETTID: u64 = 0x10_0000;
+const CLONE_CHILD_CLEARTID: u64 = 0x20_0000;
+const CLONE_DETACHED: u64 = 0x40_0000;
+const CLONE_CHILD_SETTID: u64 = 0x100_0000;
+/// The `clone` flags a fork-style child (no `CLONE_THREAD`) may pass: the kernel's fork/vfork sharing
+/// hints, the tid/stack/TLS arguments, and the low byte (the exit signal). Anything else (pidfd, the
+/// namespace and tracing flags) is refused with `EINVAL` rather than silently ignored.
+const CLONE_FORK_KNOWN: u64 = 0xFF
+    | CLONE_VM
+    | CLONE_FS
+    | CLONE_FILES
+    | CLONE_SIGHAND
+    | CLONE_VFORK
+    | CLONE_SETTLS
+    | CLONE_PARENT_SETTID
+    | CLONE_CHILD_CLEARTID
+    | CLONE_DETACHED
+    | CLONE_CHILD_SETTID;
+/// `wait4` options: `WNOHANG` returns 0 instead of waiting. Stopped/continued children are never
+/// reported, so `WUNTRACED` and `WCONTINUED` only make the wait not hang.
+pub const WNOHANG: u32 = 1;
+const WUNTRACED: u32 = 2;
+const WCONTINUED: u32 = 8;
+pub const ECHILD: i64 = 10;
+
+/// The arguments of a fork-style `clone` that the runner needs the new pid for. `Process::dispatch`
+/// validates the flags and hands this to the runner, which creates the child task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForkSpec {
+    pub flags: u64,
+    pub stack: u64,
+    pub ptid: u64,
+    pub tls: u64,
+    pub ctid: u64,
+}
+
+impl ForkSpec {
+    /// Where `CLONE_PARENT_SETTID` asks the parent's memory to receive the child tid.
+    pub fn parent_settid(&self) -> Option<u64> {
+        (self.flags & CLONE_PARENT_SETTID != 0).then_some(self.ptid)
+    }
+
+    /// Where `CLONE_CHILD_SETTID` asks the child's memory to receive its tid.
+    pub fn child_settid(&self) -> Option<u64> {
+        (self.flags & CLONE_CHILD_SETTID != 0).then_some(self.ctid)
+    }
+
+    /// The child's `TPIDR_EL0` under `CLONE_SETTLS`.
+    pub fn tls(&self) -> Option<u64> {
+        (self.flags & CLONE_SETTLS != 0).then_some(self.tls)
+    }
+
+    /// The word the child's leader zeroes and wakes when it exits under `CLONE_CHILD_CLEARTID` (0: none).
+    pub fn child_cleartid(&self) -> u64 {
+        if self.flags & CLONE_CHILD_CLEARTID != 0 {
+            self.ctid
+        } else {
+            0
+        }
+    }
+}
 
 const O_ACCMODE: u32 = 0o3;
 const O_PATH: u32 = 0o10_000_000;
@@ -539,11 +607,15 @@ pub trait Output {
     fn write(&mut self, fd: u64, data: &[u8]);
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// Value for x0 (negative errno on failure, as the kernel returns it).
     Return(i64),
     Exit(i32),
+    /// A fork-style `clone`: the runner creates the child task and returns its pid to the parent.
+    Fork(ForkSpec),
+    /// `wait4` found no exited child while its children still run: block the calling thread until one exits.
+    WaitForChild,
     /// Syscall mode (or signal delivery) this layer does not implement; the string says which. Stops the run.
     Unimplemented(String),
     /// A syscall number this layer does not implement. The runner answers `-ENOSYS`, or stops under
@@ -557,6 +629,7 @@ pub enum Outcome {
 const ITIMER_REAL: u64 = 0;
 
 /// An armed `ITIMER_REAL`, in nanoseconds on [`Process::itimer_now`]'s clock.
+#[derive(Clone)]
 pub(super) struct ITimer {
     deadline: u128,
     interval: u128,
@@ -577,6 +650,7 @@ struct Mapping {
 
 /// One page of a `MAP_SHARED` mapping of a file opened for writing. Guest memory holds a copy of the file, kept
 /// coherent by `Process::sync_shared` around every system call: only a system call can look at the file.
+#[derive(Clone)]
 struct SharedPage {
     ino: u64,
     offset: usize,
@@ -588,11 +662,21 @@ struct SharedPage {
     shadow: Vec<u8>,
 }
 
+/// A child process made with fork, and its exit status once it has exited (`None` while it runs).
+#[derive(Clone)]
+struct Child {
+    pid: u32,
+    status: Option<i32>,
+}
+
+#[derive(Clone)]
 pub struct Process {
     /// This process's id, what `getpid` reports; a thread's id starts here too.
     pub pid: u32,
     /// The parent process's id (`getppid`); 0 for the first process, as on Linux.
     pub ppid: u32,
+    /// Children made with fork: `wait4` reports an exited one and forgets it. The child's own copy is empty.
+    children: Vec<Child>,
     pub brk_start: u64,
     pub brk_cur: u64,
     brk_mapped_end: u64,
@@ -638,7 +722,6 @@ pub struct Process {
     dentries: std::collections::BTreeMap<String, u64>,
     next_ino: u64,
     rng: u64,
-    warned_clone_thread: bool,
     /// Interest lists by epoll instance
     epolls: BTreeMap<u64, Vec<EpollWatch>>,
     warned_epoll: bool,
@@ -773,6 +856,7 @@ impl Process {
         Self {
             pid: PID as u32,
             ppid: 0,
+            children: Vec::new(),
             brk_start,
             brk_cur: brk_start,
             brk_mapped_end: brk_start,
@@ -817,7 +901,6 @@ impl Process {
             dentries,
             next_ino: 10,
             rng: super::host_entropy(),
-            warned_clone_thread: false,
             epolls: BTreeMap::new(),
             warned_epoll: false,
             strict_syscalls: false,
@@ -1673,6 +1756,83 @@ impl Process {
         }
     }
 
+    /// The process state of a child made by fork: a copy of this process's files, working directory and
+    /// signal handlers under a new `pid`, whose parent is this process. The child starts with no children
+    /// of its own (the parent's list would otherwise make it wait for its siblings).
+    pub fn forked(&self, pid: u32) -> Self {
+        let mut child = self.clone();
+        child.ppid = self.pid;
+        child.pid = pid;
+        child.children.clear();
+        child
+    }
+
+    /// Records a new child so `wait4` can find it.
+    pub fn add_child(&mut self, pid: u32) {
+        self.children.push(Child { pid, status: None });
+    }
+
+    /// The child `pid` exited with `status`: a later `wait4` reaps it.
+    pub fn record_child_exit(&mut self, pid: u32, status: i32) {
+        if let Some(child) = self.children.iter_mut().find(|c| c.pid == pid) {
+            child.status = Some(status);
+        }
+    }
+
+    /// The `clone` arguments for a fork-style child, or the errno the call returns.
+    fn fork_spec(&self, a: [u64; 6]) -> Result<ForkSpec, i64> {
+        let flags = a[0];
+        // CLONE_THREAD clones go to the thread layer before dispatch; a thread's clone needs
+        // CLONE_SIGHAND, and CLONE_SIGHAND without CLONE_VM is invalid (kernel copy_process checks).
+        if flags & CLONE_THREAD != 0 || (flags & (CLONE_SIGHAND | CLONE_VM)) == CLONE_SIGHAND {
+            return Err(-EINVAL);
+        }
+        if flags & !CLONE_FORK_KNOWN != 0 {
+            return Err(-EINVAL);
+        }
+        Ok(ForkSpec {
+            flags,
+            stack: a[1],
+            ptid: a[2],
+            tls: a[3],
+            ctid: a[4],
+        })
+    }
+
+    /// `wait4(pid, status, options, rusage)`: reaps one exited child, `WaitForChild` when a child still runs
+    /// and the caller did not ask `WNOHANG`, or `ECHILD` when there is nothing to wait for. Without a real
+    /// process group, `pid <= 0` means any child, and only exits are reported (`WUNTRACED`/`WCONTINUED` never
+    /// have anything to say). The status is Linux's 16-bit wait status for a normal exit; `rusage` is zeroed.
+    fn sys_wait4(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
+        let pid = a[0] as i64;
+        let options = a[2] as u32;
+        if options & !(WNOHANG | WUNTRACED | WCONTINUED) != 0 {
+            return Outcome::Return(-EINVAL);
+        }
+        let matches = |c: &Child| (pid > 0 && u64::from(c.pid) == a[0]) || pid <= 0;
+        if !self.children.iter().any(matches) {
+            return Outcome::Return(-ECHILD);
+        }
+        let Some(index) = self.children.iter().position(|c| matches(c) && c.status.is_some()) else {
+            return if options & WNOHANG != 0 {
+                Outcome::Return(0)
+            } else {
+                Outcome::WaitForChild
+            };
+        };
+        let child = self.children.remove(index);
+        // a normal exit: exit code << 8, as wait(2) encodes it
+        let status = ((child.status.unwrap_or(0) & 0xff) << 8) as u32;
+        if a[1] != 0 && mmu.write_u32(a[1], status).is_err() {
+            // Linux reaps the child before copying the status out, so the error does not undo the reap
+            return Outcome::Return(-EFAULT);
+        }
+        if a[3] != 0 && mmu.write_bytes(a[3], &[0u8; RUSAGE_SIZE]).is_err() {
+            return Outcome::Return(-EFAULT);
+        }
+        Outcome::Return(i64::from(child.pid))
+    }
+
     /// The default answer to an unknown syscall: one stderr line per number, so a guest loop cannot flood it.
     pub(super) fn refuse_unknown(&mut self, nr: u64, out: &mut dyn Output) -> i64 {
         if self.noted_unknown.insert(nr) {
@@ -2059,25 +2219,14 @@ impl Process {
             SYS_SCHED_SETAFFINITY => sys_sched_setaffinity(a[0], a[1], a[2], mmu),
             SYS_SCHED_GETAFFINITY => sys_sched_getaffinity(a[0], a[1], a[2], mmu),
             SYS_GETCPU => sys_getcpu(a[0], a[1], a[2], mmu),
-            SYS_CLONE | SYS_CLONE3 => {
-                let flags = if nr == SYS_CLONE3 {
-                    // clone3 takes (struct clone_args *uargs, size_t size); flags is the first u64 field.
-                    mmu.read_u64(a[0]).unwrap_or(0)
-                } else {
-                    a[0]
-                };
-                // threads come through `clone` (the runner's `threads` module takes those before dispatch);
-                // `clone3` is ENOSYS so glibc falls back to `clone`. New processes (fork) are not supported.
-                if (flags & CLONE_THREAD) == 0 && !self.warned_clone_thread {
-                    self.warned_clone_thread = true;
-                    let msg = format!(
-                        "[run-elf] guest tried to start a process (clone flags {:#x}); fork is not supported, clone returned ENOSYS\n",
-                        flags
-                    );
-                    out.write(2, msg.as_bytes());
-                }
-                -ENOSYS
-            }
+            // Thread clones are taken by the runner's `threads` module before dispatch; a fork-style one
+            // becomes a second task. `clone3` stays ENOSYS so glibc falls back to `clone`.
+            SYS_CLONE => match self.fork_spec(a) {
+                Ok(spec) => return Outcome::Fork(spec),
+                Err(e) => e,
+            },
+            SYS_CLONE3 => -ENOSYS,
+            SYS_WAIT4 => return self.sys_wait4(a, mmu),
             SYS_EPOLL_CREATE1 => self.sys_epoll_create1(a[0]),
             SYS_EPOLL_CTL => self.sys_epoll_ctl(a, mmu, out),
             SYS_EPOLL_PWAIT => return self.sys_epoll_pwait(a, mmu),

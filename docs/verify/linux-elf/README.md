@@ -27,7 +27,7 @@ Maturity: the runner implements static, PIE and dynamically linked musl AArch64 
   `clock_gettime` (realtime, monotonic), `uname`, `openat` on a bounded in-memory scratch file system (`/tmp`, `/var/tmp`, `/dev/null`, `/dev/urandom`, `/proc/self/auxv`, `/proc/self/stat`, `/proc/self/exe`; other paths ENOENT unless `--root` is given), `readlinkat` (text for `/proc/self/exe` and for links under `--root`, `EINVAL` otherwise),
   `sched_getaffinity` (one CPU: an 8-byte mask with CPU 0 set), `sched_setaffinity` and `getcpu` (the same single CPU),
   `clone` with thread flags, `futex`, `gettid`, `set_tid_address`, `prctl(PR_SET_NAME/PR_GET_NAME)`, `nanosleep` and
-  `clock_nanosleep` (guest threads scheduled one at a time; see LIMITS.md), and `clone3` (ENOSYS, so glibc falls back to `clone`).
+  `clock_nanosleep` (guest threads scheduled one at a time; see LIMITS.md), `clone` without thread flags and `wait4` (a forked child is a copied task; see LIMITS.md), and `clone3` (ENOSYS, so glibc falls back to `clone`).
 - Test programs: `tests/linux-elf/src/*.c`, built by `tests/linux-elf/src/build.sh` (clang plus LLD,
   or rustup's `rust-lld`) into `tests/linux-elf/bin/` (each ELF is about 1-2 KB). Tests run each
   program on `tier3` and `tier4` (without `--features native-jit` a Tier-4 request exits 2 with a message (the engine-comparison tooling then has nothing to check)).
@@ -40,7 +40,7 @@ Maturity: the runner implements static, PIE and dynamically linked musl AArch64 
   Each stops with a diagnosis naming the syscall. See [LIMITS.md](../../LIMITS.md#known-gaps-in-what-the-linux-elf-runner-and-cpu-models-execute).
 - Dynamic executables run when their program interpreter and shared libraries are under `--root` (musl programs, and Ubuntu 24.04 glibc programs via `/lib/ld-linux-aarch64.so.1` under `--root=/`, which run on the three emulated engines in `ubuntu-24.04-arm` CI; broader glibc workloads remain lightly exercised, see [LIMITS.md](../../LIMITS.md#known-gaps-in-what-the-linux-elf-runner-and-cpu-models-execute)), and a static-PIE loads at a base. `--cpu=native` accepts static executables only. 32-bit and big-endian ELF are rejected. `PT_TLS` is not
   set up (libc startup is expected to do it).
-- No host files unless `--root=DIR` is given (then a read-only view of `DIR`; see LIMITS.md); otherwise only the in-memory scratch area above. No `AF_INET`/`AF_INET6` sockets (only connected `AF_UNIX` `socketpair` ends), no `execve`, no `fork`, and asynchronous signals are partial; threads run one at a time on one host thread. Synchronous memory faults can deliver a guest
+- No host files unless `--root=DIR` is given (then a read-only view of `DIR`; see LIMITS.md); otherwise only the in-memory scratch area above. No `AF_INET`/`AF_INET6` sockets (only connected `AF_UNIX` `socketpair` ends), no `execve` (so a forked child runs the same program), and asynchronous signals are partial; threads and forked processes run one at a time on one host thread. Synchronous memory faults can deliver a guest
   SIGSEGV handler (including an alternate stack and `rt_sigreturn`).
 - ELF segment pages are mapped with their `p_flags` (`src/linux/elf.rs`): read-only segments are read-only, so a write to code or read-only data without `mprotect` faults. `mmap` and `mprotect` do apply the requested `PROT_*` bits to pages they map.
 - Accessible memory is allocated eagerly: `brk` growth is capped at 512 MiB, one accessible

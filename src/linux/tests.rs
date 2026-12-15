@@ -985,44 +985,79 @@ fn getcpu_reports_cpu_zero_and_node_zero() {
 }
 
 #[test]
-fn fork_style_clone_and_clone3_return_enosys_with_one_time_warning() {
+fn fork_style_clone_asks_the_runner_for_a_child_and_clone3_stays_enosys() {
     // Threads are created by the runner (`threads.rs`) before dispatch; what reaches dispatch is a fork-style
-    // clone (no CLONE_THREAD), which stays ENOSYS with one stderr note, and clone3, which is ENOSYS so glibc
-    // falls back to clone.
-    use super::syscalls::{CLONE_THREAD, ENOSYS, Outcome, Process, SYS_CLONE, SYS_CLONE3};
+    // clone (no CLONE_THREAD), which now asks the runner for a second task, and clone3, which stays ENOSYS so
+    // glibc falls back to clone.
+    use super::syscalls::{EINVAL, ENOSYS, ForkSpec, Outcome, Process, SYS_CLONE, SYS_CLONE3};
     use crate::mmu::{Memory, Permission};
     let mut proc = Process::new(0x1000);
     let mut mem = Memory::new();
     mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
     let mut out = Capture::default();
+    let spec = |flags, stack, ptid, tls, ctid| ForkSpec {
+        flags,
+        stack,
+        ptid,
+        tls,
+        ctid,
+    };
 
-    let fork = 0x11; // SIGCHLD only, as fork(2) passes
+    // fork(2): SIGCHLD only
     assert_eq!(
-        proc.dispatch(SYS_CLONE, [fork, 0, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(-ENOSYS)
+        proc.dispatch(SYS_CLONE, [0x11, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Fork(spec(0x11, 0, 0, 0, 0))
     );
-    let expected_msg = format!(
-        "[run-elf] guest tried to start a process (clone flags {:#x}); fork is not supported, clone returned ENOSYS\n",
-        fork
-    );
-    assert_eq!(String::from_utf8_lossy(&out.err), expected_msg);
-    assert!(out.out.is_empty(), "stdout must remain clean");
+    // what glibc's fork passes on aarch64: SIGCHLD | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID
     assert_eq!(
-        proc.dispatch(SYS_CLONE, [fork, 0, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(-ENOSYS)
+        proc.dispatch(SYS_CLONE, [0x120_0011, 0, 0, 0x1000, 0x1004, 0], &mut mem, &mut out),
+        Outcome::Fork(spec(0x120_0011, 0, 0, 0x1000, 0x1004))
+    );
+    // what vfork/posix_spawn passes: CLONE_VM | CLONE_VFORK | SIGCHLD
+    assert_eq!(
+        proc.dispatch(SYS_CLONE, [0x4111, 0x9000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Fork(spec(0x4111, 0x9000, 0, 0, 0))
+    );
+    // CLONE_SIGHAND needs CLONE_VM (the kernel's check), and flags this layer cannot honour are refused
+    assert_eq!(
+        proc.dispatch(SYS_CLONE, [0x811, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
     );
     assert_eq!(
-        String::from_utf8_lossy(&out.err),
-        expected_msg,
-        "the note is printed once"
+        // CLONE_NEWUSER
+        proc.dispatch(SYS_CLONE, [0x1000_0011, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    assert!(
+        out.err.is_empty(),
+        "a fork is not refused any more: {:?}",
+        String::from_utf8_lossy(&out.err)
     );
 
-    mem.write_u64(0x1000, CLONE_THREAD).unwrap();
     assert_eq!(
         proc.dispatch(SYS_CLONE3, [0x1000, 88, 0, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(-ENOSYS)
     );
-    assert_eq!(String::from_utf8_lossy(&out.err), expected_msg, "clone3 adds no note");
+}
+
+/// A forked child runs as a second task: the parent's `wait4` blocks until the child exits, the child's
+/// store stays in its own address space, and its exit status comes back as 42 << 8.
+#[test]
+fn fork_child_runs_as_a_second_task_and_wait4_reaps_it() {
+    // clone(SIGCHLD); child: store 0x22 at 0x400f00, exit 42; parent: wait4(child, &status),
+    // status must be 42 << 8 and the store must not be visible, else exit 1.
+    let code = [
+        0xd2800220, 0xd2800001, 0xd2800002, 0xd2800003, 0xd2800004, 0xd2801b88, 0xd4000001, 0xb5000100, 0xd281e001,
+        0xf2a00801, 0x52800442, 0xb9000022, 0xd2800540, 0xd2800ba8, 0xd4000001, 0xb4000240, 0xd281e081, 0xf2a00801,
+        0xd2800002, 0xd2800003, 0xd2802088, 0xd4000001, 0xd281e005, 0xf2a00805, 0xb94000a6, 0x35000106, 0xb9400026,
+        0x52854007, 0x6b0700df, 0x54000081, 0xd2800000, 0xd2800ba8, 0xd4000001, 0xd2800020, 0xd2800ba8, 0xd4000001,
+    ];
+    let elf = tiny_elf(&code);
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["fork"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert!(out.is_empty());
+    }
 }
 
 #[test]
@@ -2892,6 +2927,44 @@ fn sendfile_between_files_matches_the_chip() {
         proc.dispatch(71, [dst, src, 0x2100, 3, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EINVAL)
     );
+}
+
+#[test]
+fn wait4_reaps_an_exited_child_and_blocks_while_it_runs() {
+    use super::syscalls::{ECHILD, EINVAL, Outcome, Process, SYS_WAIT4, WNOHANG};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let any = -1i64 as u64;
+    let mut wait = |proc: &mut Process, pid: u64, options: u32, mem: &mut Memory| {
+        proc.dispatch(
+            SYS_WAIT4,
+            [pid, 0x1000, u64::from(options), 0x2000, 0, 0],
+            mem,
+            &mut out,
+        )
+    };
+
+    // no children: ECHILD, before any blocking
+    assert_eq!(wait(&mut proc, any, 0, &mut mem), Outcome::Return(-ECHILD));
+    proc.add_child(7);
+    // a child that still runs: the thread must wait, unless WNOHANG
+    assert_eq!(wait(&mut proc, any, 0, &mut mem), Outcome::WaitForChild);
+    assert_eq!(wait(&mut proc, 7, WNOHANG, &mut mem), Outcome::Return(0));
+    // a pid that is not a child of this process
+    assert_eq!(wait(&mut proc, 8, 0, &mut mem), Outcome::Return(-ECHILD));
+    // unknown option bits
+    assert_eq!(wait(&mut proc, any, 0x10, &mut mem), Outcome::Return(-EINVAL));
+
+    proc.record_child_exit(7, 42);
+    assert_eq!(wait(&mut proc, 7, 0, &mut mem), Outcome::Return(7));
+    // Linux's status for a normal exit: exit code << 8; rusage is zeroed
+    assert_eq!(mem.read_u32(0x1000).unwrap(), 42 << 8);
+    assert_eq!(mem.read_u64(0x2000).unwrap(), 0);
+    // reaped once: the child is gone
+    assert_eq!(wait(&mut proc, any, 0, &mut mem), Outcome::Return(-ECHILD));
 }
 
 /// Two guest threads from a raw `clone` (musl's pthread flags plus CLONE_CHILD_SETTID): futex hand-off, 200,000
@@ -5390,10 +5463,8 @@ fn run_guest(args: &[&str], tier: CpuTier, root: Option<std::path::PathBuf>) -> 
 
 fn assert_guest_syscall_lines(report: &Report, out: &str, err: &str, checks: usize) {
     assert_eq!(report.stop, Stop::Exited(134), "{:?}\n{out}\n{err}", report.stop);
-    assert!(
-        err.contains("clone flags 0x0") && err.contains("returned ENOSYS"),
-        "{err}"
-    );
+    // clone3 is still ENOSYS, and no longer worth a note now that clone can fork
+    assert!(err.is_empty(), "{err}");
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines.len(), checks + 1, "{out}");
     assert_eq!(lines[checks], "done", "{out}");
@@ -6709,12 +6780,12 @@ fn nonblocking_descriptors_still_get_eagain_and_a_closed_writer_gives_eof() {
 
 #[test]
 fn a_blocking_read_nothing_can_satisfy_is_a_diagnosed_deadlock() {
-    use super::runner::{SvcAction, SvcStop};
+    use super::runner::SvcAction;
     for socket in [false, true] {
         let mut s = Svc::new();
         let (r, _) = s.channel(socket, 0);
-        let SvcAction::Stop(SvcStop::Budget { why, .. }) = s.call(63, [r, 0x1200, 8, 0, 0, 0]) else {
-            panic!("a lone blocking read must stop")
+        let SvcAction::Blocked { why, .. } = s.call(63, [r, 0x1200, 8, 0, 0, 0]) else {
+            panic!("a lone blocking read must report that nothing can run")
         };
         assert!(why.contains("deadlock") && why.contains("read"), "{why}");
 
@@ -6724,7 +6795,7 @@ fn a_blocking_read_nothing_can_satisfy_is_a_diagnosed_deadlock() {
         s.spawn();
         assert!(matches!(s.call(63, [r, 0x1200, 8, 0, 0, 0]), SvcAction::Continue));
         let second = s.call(63, [r, 0x1200, 8, 0, 0, 0]);
-        assert!(matches!(second, SvcAction::Stop(SvcStop::Budget { .. })));
+        assert!(matches!(second, SvcAction::Blocked { .. }));
     }
 }
 

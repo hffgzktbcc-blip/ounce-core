@@ -4,8 +4,8 @@ use super::elf::{self, ElfError};
 use super::layout::Layout;
 use super::signals::SyncFault;
 use super::syscalls::{
-    EAGAIN, LOCK_NB, MSG_DONTWAIT, Outcome, Output, Process, RWF_NOWAIT, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_PREADV2,
-    SYS_PSELECT6, SYS_READ, SYS_READV,
+    EAGAIN, EFAULT, ForkSpec, LOCK_NB, MSG_DONTWAIT, Outcome, Output, Process, RWF_NOWAIT, SYS_EPOLL_PWAIT, SYS_FLOCK,
+    SYS_PREADV2, SYS_PSELECT6, SYS_READ, SYS_READV,
 };
 use super::threads::{SYS_TGKILL, SYS_TKILL, Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
@@ -229,6 +229,13 @@ fn fail(
 /// Outcome of handling one `svc` trap from either the emulated engines or the native driver.
 pub(super) enum SvcAction {
     Continue,
+    /// A fork-style `clone`: the runner creates the child task and gives the parent its pid.
+    Forked(ForkSpec),
+    /// Every thread of this task is blocked: another task may run instead.
+    Blocked {
+        pc: u64,
+        why: String,
+    },
     Stop(SvcStop),
 }
 
@@ -297,8 +304,8 @@ pub(super) fn handle_svc(
                     SvcAction::Continue
                 }
                 Step::ProcessExit(code) => SvcAction::Stop(SvcStop::Exited { code, pc }),
-                // a deadlocked guest would run forever: report it as an exhausted budget
-                Step::Deadlock(why) => SvcAction::Stop(SvcStop::Budget { pc, why }),
+                // every thread of this task is blocked: another task may still run
+                Step::Deadlock(why) => SvcAction::Blocked { pc, why },
                 Step::Switched | Step::NotMine => SvcAction::Continue,
             };
         }
@@ -319,8 +326,9 @@ pub(super) fn handle_svc(
     let blocked = outcome == Outcome::Return(-EAGAIN) && (locked || (waits && proc.is_blocking_stream(args[0])));
     // `pselect6` and `epoll_pwait` answer EAGAIN only to ask the thread to wait
     let selecting = matches!(nr, SYS_PSELECT6 | SYS_EPOLL_PWAIT) && outcome == Outcome::Return(-EAGAIN);
+    let waiting_child = outcome == Outcome::WaitForChild;
     if let Some(log) = trace {
-        if blocked || selecting {
+        if blocked || selecting || waiting_child {
             log(&format!("syscall {nr} {args:#x?} -> blocked"));
         } else {
             log(&format!("syscall {nr} {args:#x?} -> {outcome:?}"));
@@ -331,7 +339,7 @@ pub(super) fn handle_svc(
         cpu.regs.pc = pc;
         *syscalls -= 1;
         return match threads.block_on_io(cpu, selecting && proc.wait_timed) {
-            Step::Deadlock(why) => SvcAction::Stop(SvcStop::Budget { pc, why }),
+            Step::Deadlock(why) => SvcAction::Blocked { pc, why },
             _ => SvcAction::Continue,
         };
     }
@@ -343,6 +351,16 @@ pub(super) fn handle_svc(
             run_raised_handlers(pc, nr, cpu, mmu, proc, threads)
         }
         Outcome::Exit(code) => SvcAction::Stop(SvcStop::Exited { code, pc }),
+        // no exited child yet: back up onto the `svc`; a child's exit wakes the thread and the call retries
+        Outcome::WaitForChild => {
+            cpu.regs.pc = pc;
+            *syscalls -= 1;
+            match threads.block_on_wait(cpu) {
+                Step::Deadlock(why) => SvcAction::Blocked { pc, why },
+                _ => SvcAction::Continue,
+            }
+        }
+        Outcome::Fork(spec) => SvcAction::Forked(spec),
         Outcome::BudgetExhausted(why) => SvcAction::Stop(SvcStop::Budget { pc, why }),
         Outcome::Unimplemented(why) => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
         Outcome::UnknownSyscall(why) if proc.strict_syscalls => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
@@ -687,18 +705,19 @@ fn native_failure(e: &super::native::NativeError) -> (i32, StopDetail) {
 }
 
 /// One guest task: its address space, its process state (files, signals, cwd) and its threads.
-/// The runner keeps a table of them; today there is exactly one task.
-/// `fork` will add `pid`, `parent` and `exit` fields once a second task can exist.
 struct Task {
     mmu: Memory,
     proc: Process,
     threads: Threads,
 }
 
-/// The guest's tasks (one per process) and which one the CPU is running.
+/// The guest's tasks (one per process) and which one the CPU is running. The first task is the main
+/// process: when it exits the run ends. A forked child is a second task with a copy of the address space.
 struct TaskTable {
     tasks: Vec<Task>,
     current: usize,
+    /// Pids handed to forked children, from 2 up (the main process is 1); never reused in this slice.
+    next_pid: u32,
 }
 
 impl TaskTable {
@@ -706,12 +725,100 @@ impl TaskTable {
         Self {
             tasks: vec![task],
             current: 0,
+            next_pid: 2,
         }
     }
 
     /// The task the CPU runs.
     fn current(&mut self) -> &mut Task {
         &mut self.tasks[self.current]
+    }
+
+    /// A new process id, or `EAGAIN` once the u32 space is spent.
+    fn allocate_pid(&mut self) -> Result<u32, i64> {
+        let pid = self.next_pid;
+        self.next_pid = pid.checked_add(1).ok_or(-EAGAIN)?;
+        Ok(pid)
+    }
+
+    /// `clone` without `CLONE_THREAD`: copies the current task into a new one and leaves the parent
+    /// running with the child's pid in `x0`. Returns the child's pid, or the errno the parent gets.
+    fn fork_current(&mut self, cpu: &mut Cpu, spec: ForkSpec) -> Result<u32, i64> {
+        let pid = self.allocate_pid()?;
+        let parent = &mut self.tasks[self.current];
+        // as on Linux, a bad tid pointer fails the clone (the pid stays spent)
+        if let Some(ptid) = spec.parent_settid()
+            && parent.mmu.write_u32(ptid, pid).is_err()
+        {
+            return Err(-EFAULT);
+        }
+        let mut child_mmu = parent.mmu.clone();
+        if let Some(ctid) = spec.child_settid()
+            && child_mmu.write_u32(ctid, pid).is_err()
+        {
+            return Err(-EFAULT);
+        }
+        parent.proc.add_child(pid);
+        let child_proc = parent.proc.forked(pid);
+        let threads = Threads::forked(
+            pid,
+            cpu,
+            parent.threads.current_name(),
+            spec.stack,
+            spec.tls(),
+            spec.child_cleartid(),
+        );
+        self.tasks.push(Task {
+            mmu: child_mmu,
+            proc: child_proc,
+            threads,
+        });
+        cpu.regs.write_x(0, u64::from(pid));
+        Ok(pid)
+    }
+
+    /// Leaves the current task and enters the next runnable one, round-robin. A blocked task stays
+    /// blocked. False when no task can run.
+    fn switch_to_runnable(&mut self, cpu: &mut Cpu) -> bool {
+        self.tasks[self.current].threads.save_running(cpu);
+        let start = (self.current + 1) % self.tasks.len();
+        self.enter_runnable_from(start, cpu)
+    }
+
+    /// Enters the first runnable task at or after `current` (used after the running task was removed).
+    fn enter_runnable(&mut self, cpu: &mut Cpu) -> bool {
+        self.enter_runnable_from(self.current, cpu)
+    }
+
+    fn enter_runnable_from(&mut self, start: usize, cpu: &mut Cpu) -> bool {
+        let n = self.tasks.len();
+        for k in 0..n {
+            let i = (start + k) % n;
+            if self.tasks[i].threads.has_runnable() {
+                self.current = i;
+                self.tasks[i].threads.resume_running(cpu);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Records the current task's exit status in its parent, whose threads waiting in `wait4` wake,
+    /// and removes it from the table. The status stays in the parent's child list (a zombie without
+    /// the address space), so a fork/wait loop does not keep every dead child's memory.
+    /// Returns the exiting task's pid.
+    fn exit_current(&mut self, status: i32) -> u32 {
+        let task = &self.tasks[self.current];
+        let (pid, ppid) = (task.proc.pid, task.proc.ppid);
+        if let Some(parent) = self.tasks.iter_mut().find(|t| t.proc.pid == ppid) {
+            parent.proc.record_child_exit(pid, status);
+            parent.threads.wake_child_waiters();
+        }
+        self.tasks.remove(self.current);
+        if self.current >= self.tasks.len() {
+            self.current = 0;
+        }
+        pid
     }
 }
 
@@ -817,7 +924,6 @@ fn run_traced(
         return fail(why, EXIT_LOAD_ERROR, StopDetail::not_started(), "none", 0, 0);
     }
     let (mut insns, mut syscalls) = (0u64, 0u64);
-    // One task today: `fork` will push more and point `current` at the one that runs.
     let pid = proc.pid;
     let mut tasks = TaskTable::new(Task {
         mmu,
@@ -828,6 +934,8 @@ fn run_traced(
     let mut quantum_used = 0usize;
     // Every stop breaks out with its report, so the engine counters are read in one place.
     let mut report = loop {
+        // the main process's exit ends the run; a forked child's does not
+        let is_main = tasks.current == 0;
         let task = tasks.current();
         if insns >= opts.max_instructions {
             break fail(
@@ -918,6 +1026,43 @@ fn run_traced(
                     trace,
                 ) {
                     SvcAction::Continue => continue,
+                    SvcAction::Forked(spec) => {
+                        // a failed fork returns its errno to the parent, which keeps running
+                        if let Err(e) = tasks.fork_current(&mut cpu, spec) {
+                            cpu.regs.write_x(0, e as u64);
+                        }
+                        continue;
+                    }
+                    SvcAction::Blocked { pc, why } => {
+                        if tasks.switch_to_runnable(&mut cpu) {
+                            continue;
+                        }
+                        // nothing else can run: same deadlock stop as before fork existed
+                        break svc_stop_report(
+                            SvcStop::Budget { pc, why },
+                            Some(&cpu),
+                            None,
+                            engine_name,
+                            insns,
+                            syscalls,
+                        );
+                    }
+                    SvcAction::Stop(SvcStop::Exited { code, pc }) if !is_main => {
+                        let pid = tasks.exit_current(code);
+                        if tasks.enter_runnable(&mut cpu) {
+                            continue;
+                        }
+                        break fail(
+                            format!(
+                                "deadlock: child process {pid} exited with status {code} and no other task can run"
+                            ),
+                            EXIT_BUDGET,
+                            StopDetail::at("budget_exhausted", &cpu, pc),
+                            engine_name,
+                            insns,
+                            syscalls,
+                        );
+                    }
                     SvcAction::Stop(stop) => {
                         break svc_stop_report(stop, Some(&cpu), Some(&task.mmu), engine_name, insns, syscalls);
                     }
@@ -1372,5 +1517,86 @@ mod svc_stop_tests {
             assert_eq!(r.exit_status(), s_with);
             assert_eq!(r.detail, d_with);
         }
+    }
+}
+
+#[cfg(test)]
+mod fork_tests {
+    use super::*;
+    use crate::mmu::Permission;
+
+    struct Sink;
+    impl Output for Sink {
+        fn write(&mut self, _fd: u64, _data: &[u8]) {}
+    }
+
+    /// `clone` without `CLONE_THREAD` makes a second task: the parent gets the pid in `x0`, the child
+    /// gets 0, and the child's address space is its own copy.
+    #[test]
+    fn fork_copies_the_task_and_the_parent_reaps_it_with_wait4() {
+        use super::super::syscalls::SYS_WAIT4;
+
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+        mmu.write_u64(0x10_000, 0x1234).unwrap();
+        let mut cpu = Cpu::new();
+        cpu.regs.pc = 0x4000;
+        let mut tasks = TaskTable::new(Task {
+            mmu,
+            proc: Process::new(0x10_000),
+            threads: Threads::new(1),
+        });
+        let spec = ForkSpec {
+            flags: 0x11,
+            stack: 0,
+            ptid: 0,
+            tls: 0,
+            ctid: 0,
+        };
+        assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(2));
+        assert_eq!(tasks.tasks.len(), 2);
+        assert_eq!(cpu.regs.read_x(0), 2, "the parent gets the child's pid");
+        assert_eq!((tasks.tasks[1].proc.pid, tasks.tasks[1].proc.ppid), (2, 1));
+
+        // entering the child: its x0 is 0, with the parent's registers at the call
+        assert!(tasks.switch_to_runnable(&mut cpu));
+        assert_eq!(tasks.current, 1);
+        assert_eq!(cpu.regs.read_x(0), 0);
+        assert_eq!(cpu.regs.pc, 0x4000);
+        tasks.tasks[1].mmu.write_u64(0x10_000, 0xffff).unwrap();
+        assert_eq!(tasks.tasks[1].mmu.read_u64(0x10_000).unwrap(), 0xffff);
+        assert_eq!(
+            tasks.tasks[0].mmu.read_u64(0x10_000).unwrap(),
+            0x1234,
+            "a child store must not reach the parent"
+        );
+
+        // the parent waits; the child's exit wakes it and wait4 reaps the status
+        let mut sink = Sink;
+        let parent = &mut tasks.tasks[0];
+        assert_eq!(
+            parent.proc.dispatch(
+                SYS_WAIT4,
+                [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
+                &mut parent.mmu,
+                &mut sink
+            ),
+            Outcome::WaitForChild
+        );
+        assert_eq!(tasks.exit_current(42), 2);
+        assert_eq!(tasks.tasks.len(), 1, "an exited child leaves no task behind");
+        assert!(tasks.enter_runnable(&mut cpu));
+        assert_eq!(tasks.current, 0);
+        let parent = &mut tasks.tasks[0];
+        assert_eq!(
+            parent.proc.dispatch(
+                SYS_WAIT4,
+                [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
+                &mut parent.mmu,
+                &mut sink
+            ),
+            Outcome::Return(2)
+        );
+        assert_eq!(parent.mmu.read_u32(0x10_000).unwrap(), 42 << 8);
     }
 }

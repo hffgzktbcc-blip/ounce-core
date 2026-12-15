@@ -215,6 +215,17 @@ fn drive_with_clock(
                 last_svc = elapsed();
                 match handle_svc(id, cpu, mmu, proc, &mut threads, out, &mut syscalls, None) {
                     SvcAction::Continue => {}
+                    // A child process needs its own copy of the address space, which the native
+                    // engine's host window cannot give (see `impl Clone for Memory`).
+                    SvcAction::Forked(_) => {
+                        return Err(NativeError::Unimplemented {
+                            pc: cpu.regs.pc.wrapping_sub(4),
+                            nr: 220, // clone
+                            why: "fork under --cpu=native: the native address space cannot be copied".into(),
+                        });
+                    }
+                    // one task natively: every thread blocked is a deadlock
+                    SvcAction::Blocked { pc, why } => return Err(NativeError::Budget { pc, why }),
                     SvcAction::Stop(SvcStop::Exited { code, .. }) => {
                         return Ok(NativeRun {
                             exit_code: code,
