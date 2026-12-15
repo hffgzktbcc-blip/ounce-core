@@ -1373,6 +1373,49 @@ fn a_vfork_child_killed_by_a_signal_wakes_the_parent() {
     }
 }
 
+/// A signalled child can leave its parent as the only task, still blocked in a timed futex. With no
+/// runnable task left, the timed wait expires and the parent finishes instead of stopping as a deadlock.
+#[test]
+fn a_signalled_child_expires_a_timed_parent_wait_when_nothing_can_run() {
+    let mut g = GuestAsm::new();
+    let after = g.text("after\n");
+    let word = g.scratch(4);
+    let timeout = g.scratch(8);
+    // fork: clone(SIGCHLD), branch on x0 (the child gets 0)
+    g.movz(0, 0x11);
+    for reg in 1..=4 {
+        g.zero(reg);
+    }
+    g.syscall(220); // clone
+    let to_child = g.branch_if_zero(0);
+    // parent: FUTEX_WAIT (timed), then prove that it resumed and finished
+    g.addr(0, word);
+    g.zero(1);
+    g.zero(2);
+    g.addr(3, timeout);
+    g.syscall(98); // futex
+    g.movz(0, 1);
+    g.addr(1, after);
+    g.movz(2, 6);
+    g.syscall(64); // write
+    g.zero(0);
+    g.syscall(93); // exit
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    // child: kill(getpid(), SIGKILL), leaving no runnable task until the parent's wait expires
+    g.syscall(172); // getpid, the pid stays in x0
+    g.movz(1, 9); // SIGKILL
+    g.syscall(129); // kill
+    g.movz(0, 1);
+    g.syscall(93); // exit, if the kill did not end it
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["signalled-child-timed-parent"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(out, "after\n", "{tier:?}");
+    }
+}
+
 /// A child that kills the main process ends the run with the shell status `128 + signal`, as on
 /// Linux: the main process is blocked in `wait4`, the child signals it, and the run ends with the
 /// signal's shell status (137 for `SIGKILL`) instead of the child's own exit.
@@ -1436,6 +1479,112 @@ fn a_vfork_child_that_fails_to_exec_then_exits_still_wakes_the_parent() {
         let (r, out) = go(&elf, &["vfork"], tier);
         assert_eq!(r.stop, Stop::Exited(7), "{tier:?}: {r:?}");
         assert_eq!(out, "", "{tier:?}");
+    }
+}
+
+/// The shared head of the thread-plus-vfork guests below: clone a thread (its entry is the caller's to
+/// append, reached by the returned branch), then vfork. The parent writes `parent\n` and exits 0; the
+/// vfork child (the other returned branch) is the caller's to append. The raw thread code touches no
+/// stack, so the clone passes `stack = 0`. Returns the builder, the two branch ids, the thread text's
+/// label, and labels for a zero futex word and a timeout word.
+fn thread_vfork_head(thread_text: &str) -> (GuestAsm, usize, usize, u64, u64, u64) {
+    let mut g = GuestAsm::new();
+    let parent_text = g.text("parent\n");
+    let thread_msg = g.text(thread_text);
+    let word = g.scratch(4);
+    let timeout = g.scratch(8);
+    // clone(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM, 0, 0, 0, 0)
+    for w in load_imm(0, 0x5_0f00) {
+        g.word(w);
+    }
+    g.zero(1);
+    g.zero(2);
+    g.zero(3);
+    g.zero(4);
+    g.syscall(220); // clone
+    let to_thread = g.branch_if_zero(0);
+    let to_child = vfork_head(&mut g);
+    // parent: runs only once the child has exited (the vfork block)
+    g.movz(0, 1);
+    g.addr(1, parent_text);
+    g.movz(2, 7);
+    g.syscall(64); // write
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    (g, to_thread, to_child, thread_msg, word, timeout)
+}
+
+/// Appends a thread entry that writes `thread_text` and exits the way glibc's thread exit does: the
+/// `exit` svc inside a branch back to itself, so registers resumed there re-run the exit (the shape
+/// that turned a clobbered parent into a silent process exit 0 in #1445).
+fn thread_exit_tail(g: &mut GuestAsm, msg: u64, len: u16) {
+    g.movz(0, 1);
+    g.addr(1, msg);
+    g.movz(2, len);
+    g.syscall(64); // write
+    g.movz(8, 93);
+    let svc_at = g.code.len();
+    g.word(0xD400_0001); // svc #0 (SYS_exit)
+    let at = g.code.len();
+    g.word(0x1400_0000 | ((svc_at as i64 - at as i64) as u32 & 0x03ff_ffff)); // b back to the svc
+}
+
+/// A thread that runs and exits while the main thread is blocked on a vfork child must not disturb
+/// the parent: the child writes and exits 7, the parent then writes and exits 0. Before the fix the
+/// exiting thread's registers overwrote the parent's saved state when the runner switched tasks, so
+/// the parent resumed in the thread's exit loop and the process exited 0 with `parent` never written.
+#[test]
+fn a_thread_exiting_during_a_vfork_leaves_the_parent_intact() {
+    let (mut g, to_thread, to_child, thread_msg, _, _) = thread_vfork_head("worker\n");
+    let child_text = g.text("child\n");
+    let thread_at = g.code.len();
+    g.patch_branch(to_thread, thread_at);
+    thread_exit_tail(&mut g, thread_msg, 7);
+    let child_at = g.code.len();
+    g.patch_branch(to_child, child_at);
+    g.movz(0, 1);
+    g.addr(1, child_text);
+    g.movz(2, 6);
+    g.syscall(64); // write
+    g.movz(0, 7);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["thread-vfork"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(out, "worker\nchild\nparent\n", "{tier:?}");
+    }
+}
+
+/// A thread blocked in a timed futex wait must not expire while the main thread waits on a vfork
+/// child that can still run and wake it: the child and parent go first, and the timed wait expires
+/// only once no task can run (here, after the parent exits and the thread is all that is left).
+#[test]
+fn a_timed_futex_wait_does_not_expire_while_a_vfork_child_can_run() {
+    let (mut g, to_thread, to_child, thread_msg, word, timeout) = thread_vfork_head("timer\n");
+    let child_text = g.text("child\n");
+    let thread_at = g.code.len();
+    g.patch_branch(to_thread, thread_at);
+    // thread: FUTEX_WAIT (timed) on the zero word, then write and exit
+    g.addr(0, word);
+    g.zero(1);
+    g.zero(2);
+    g.addr(3, timeout);
+    g.syscall(98); // futex
+    thread_exit_tail(&mut g, thread_msg, 6);
+    let child_at = g.code.len();
+    g.patch_branch(to_child, child_at);
+    g.movz(0, 1);
+    g.addr(1, child_text);
+    g.movz(2, 6);
+    g.syscall(64); // write
+    g.movz(0, 7);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["thread-vfork-timed"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(out, "child\nparent\ntimer\n", "{tier:?}");
     }
 }
 

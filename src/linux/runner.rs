@@ -840,13 +840,28 @@ impl TaskTable {
         self.enter_runnable_from(self.current, cpu)
     }
 
+    /// No task can run: expire the timed waits of the first task (from `current`, wrapping) that has any
+    /// and enter its first expired thread. False when no task has a timed wait left.
+    fn expire_and_enter(&mut self, cpu: &mut Cpu) -> bool {
+        let n = self.tasks.len();
+        for k in 0..n {
+            let i = (self.current + k) % n;
+            if self.tasks[i].threads.expire_timed_waits() {
+                self.current = i;
+                self.tasks[i].threads.enter_first_runnable(cpu);
+                return true;
+            }
+        }
+        false
+    }
+
     fn enter_runnable_from(&mut self, start: usize, cpu: &mut Cpu) -> bool {
         let n = self.tasks.len();
         for k in 0..n {
             let i = (start + k) % n;
             if self.tasks[i].threads.has_runnable() {
                 self.current = i;
-                self.tasks[i].threads.resume_running(cpu);
+                self.tasks[i].threads.enter_first_runnable(cpu);
                 return true;
             }
         }
@@ -1314,7 +1329,10 @@ fn run_traced(
                             // CLONE_VFORK (vfork, posix_spawn): the parent sleeps until the child execs or exits
                             Ok(pid) if spec.is_vfork() => {
                                 let step = tasks.block_on_vfork(pid, &mut cpu);
-                                if matches!(step, Step::Deadlock(_)) && !tasks.switch_to_runnable(&mut cpu) {
+                                if matches!(step, Step::Deadlock(_))
+                                    && !tasks.switch_to_runnable(&mut cpu)
+                                    && !tasks.expire_and_enter(&mut cpu)
+                                {
                                     // the new child is runnable, so this cannot happen; never spin silently
                                     break fail(
                                         "deadlock: the vfork parent is blocked and no task can run".into(),
@@ -1346,6 +1364,10 @@ fn run_traced(
                     }
                     SvcAction::Blocked { pc, why } => {
                         if tasks.switch_to_runnable(&mut cpu) {
+                            continue;
+                        }
+                        // no task can run: timed waits expire before the run is called deadlocked
+                        if tasks.expire_and_enter(&mut cpu) {
                             continue;
                         }
                         // nothing else can run: same deadlock stop as before fork existed
@@ -1410,7 +1432,7 @@ fn run_traced(
                     }
                     SvcAction::Stop(SvcStop::Exited { code, pc }) if !is_main => {
                         let pid = tasks.exit_current(code);
-                        if tasks.enter_runnable(&mut cpu) {
+                        if tasks.enter_runnable(&mut cpu) || tasks.expire_and_enter(&mut cpu) {
                             continue;
                         }
                         break fail(
@@ -1428,7 +1450,7 @@ fn run_traced(
                         // a child that died of a signal: its parent reaps the signalled wait
                         // status, and another task may run
                         let pid = tasks.exit_signalled(sig);
-                        if tasks.enter_runnable(&mut cpu) {
+                        if tasks.enter_runnable(&mut cpu) || tasks.expire_and_enter(&mut cpu) {
                             continue;
                         }
                         break fail(
