@@ -695,7 +695,7 @@ fn tier_of(inst: &Instruction, o: &O, variant: &str) -> Tier {
 
 #[cfg(test)]
 mod tests {
-    use super::ounce_verdict;
+    use super::{Bucket, ounce_verdict, run};
 
     #[test]
     fn verdict_accepts_nop_and_add_rejects_all_ones_and_zero() {
@@ -703,5 +703,56 @@ mod tests {
         assert!(ounce_verdict(0x8b02_0020).0, "add x0, x1, x2");
         assert!(!ounce_verdict(0xffff_ffff).0, "all ones is unallocated");
         assert!(!ounce_verdict(0x0000_0000).0, "udf #0 raises SIGILL");
+    }
+
+    /// Words the 15 Dec audit found the random 100k sweeps had never sampled, one per encoding
+    /// family a wholesale class rejection would silently lose. Each expectation comes from the Arm
+    /// ARM encoding, not from the current decoder output, so a regression fails here
+    /// deterministically instead of waiting for the random sweep to land on the word again.
+    #[test]
+    fn targeted_words_the_random_sweeps_missed() {
+        // (word, expected bucket, oracle mnemonic, fragments the ounce-core decode must contain)
+        let cases: &[(u32, Bucket, Option<&str>, &[&str])] = &[
+            // Data-processing (1 source): sf=1, opcode=000101 -> CLS <Xd>, <Xn>.
+            (0xdac0_1420, Bucket::BothOk, Some("cls"), &["Cls", "is_64: true"]),
+            // Logical (shifted register): sf=1, opc=00, shift=ROR, imm6=3 -> ORR <Xd>, <Xn>, <Xm>, ROR #3.
+            (0xaac2_0c20, Bucket::BothOk, Some("orr"), &["Ror"]),
+            // Add/subtract (immediate): sf=0, op=1, S=1, imm12=1 -> SUBS <Wd>, <Wn>, #1.
+            (
+                0x7100_0420,
+                Bucket::BothOk,
+                Some("subs"),
+                &["is_sub: true", "set_flags: true", "is_64: false"],
+            ),
+            // Add/subtract (shifted register) with shift=ROR: reserved by the Arm ARM, undefined.
+            (0x8bc2_0020, Bucket::BothUndef, None, &["Undefined"]),
+        ];
+        for &(word, bucket, mnemonic, ounce_fragments) in cases {
+            let o = run(word);
+            assert_eq!(
+                o.bucket, bucket,
+                "0x{word:08x}: ounce={}, oracle={}",
+                o.ounce_text, o.oracle_text
+            );
+            assert!(
+                !o.is_failure(),
+                "0x{word:08x} is a failure: ounce={}, oracle={}",
+                o.ounce_text,
+                o.oracle_text
+            );
+            assert_eq!(
+                o.oracle_mnemonic.as_deref(),
+                mnemonic,
+                "0x{word:08x}: oracle={}",
+                o.oracle_text
+            );
+            for fragment in ounce_fragments {
+                assert!(
+                    o.ounce_text.contains(fragment),
+                    "0x{word:08x}: ounce decode {:?} lacks {fragment:?}",
+                    o.ounce_text
+                );
+            }
+        }
     }
 }
