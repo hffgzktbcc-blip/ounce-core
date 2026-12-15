@@ -331,6 +331,71 @@ fn sdiv32() {
     ]);
 }
 
+// The 14 Dec audit planted one-line bugs in the paths below and found the suite still passed: the ADD/SUB
+// immediate flag path (yesterday's ADDS test only used the shifted-register form), CLS 32-bit, and the ROR
+// shifted-register path. Values read from the same Apple M3.
+
+#[test]
+fn adds_imm64_v() {
+    #[rustfmt::skip]
+    check_rows(&[
+        (0xb100_0420, 0, 0x7fff_ffff_ffff_ffff, 0, 0, 0x8000_0000_0000_0000, 9), // adds x0, x1, #1
+        (0xb100_0420, 0, 0xffff_ffff_ffff_ffff, 0, 0, 0x0, 6), // adds x0, x1, #1
+        (0xb100_0420, 0, 0x0, 0, 0, 0x1, 0), // adds x0, x1, #1
+        (0xb100_0420, 0, 0x8000_0000_0000_0000, 0, 0, 0x8000_0000_0000_0001, 8), // adds x0, x1, #1
+        (0xb13f_fc20, 0, 0x0, 0, 0, 0xfff, 0), // adds x0, x1, #4095
+        (0xb13f_fc20, 0, 0x8000_0000_0000_0000, 0, 0, 0x8000_0000_0000_0fff, 8), // adds x0, x1, #4095
+        (0xb13f_fc20, 0, 0xffff_ffff_ffff_ffff, 0, 0, 0xffe, 2), // adds x0, x1, #4095
+    ]);
+}
+
+#[test]
+fn subs_imm64_v() {
+    #[rustfmt::skip]
+    check_rows(&[
+        (0xf100_0420, 0, 0x8000_0000_0000_0000, 0, 0, 0x7fff_ffff_ffff_ffff, 3), // subs x0, x1, #1
+        (0xf100_0420, 0, 0x0, 0, 0, 0xffff_ffff_ffff_ffff, 8), // subs x0, x1, #1
+        (0xf100_0420, 0, 0x1, 0, 0, 0x0, 6), // subs x0, x1, #1
+        (0xf100_0420, 0, 0x10, 0, 0, 0xf, 2), // subs x0, x1, #1
+        (0xf100_4020, 0, 0x8000_0000_0000_0000, 0, 0, 0x7fff_ffff_ffff_fff0, 3), // subs x0, x1, #16
+        (0xf100_4020, 0, 0x0, 0, 0, 0xffff_ffff_ffff_fff0, 8), // subs x0, x1, #16
+        (0xf100_4020, 0, 0x1, 0, 0, 0xffff_ffff_ffff_fff1, 8), // subs x0, x1, #16
+        (0xf100_4020, 0, 0x10, 0, 0, 0x0, 6), // subs x0, x1, #16
+    ]);
+}
+
+#[test]
+fn cls_32() {
+    #[rustfmt::skip]
+    check_rows(&[
+        (0x5ac0_1420, 0, 0x1, 0, 0, 30, 0), // cls w0, w1
+        (0x5ac0_1420, 0, 0x0, 0, 0, 31, 0), // cls w0, w1
+        (0x5ac0_1420, 0, 0x8000_0000, 0, 0, 0, 0), // cls w0, w1
+        (0x5ac0_1420, 0, 0xffff_ffff, 0, 0, 31, 0), // cls w0, w1
+        (0x5ac0_1420, 0, 0xc000_0000, 0, 0, 1, 0), // cls w0, w1
+        (0x5ac0_1420, 0, 0x7fff_ffff, 0, 0, 0, 0), // cls w0, w1
+        (0x5ac0_1420, 0, 0x0000_ffff, 0, 0, 15, 0), // cls w0, w1
+        // Only the low 32 bits are read; the high half must not affect the count.
+        (0x5ac0_1420, 0, 0xffff_ffff_0000_0001, 0, 0, 30, 0), // cls w0, w1
+    ]);
+}
+
+#[test]
+fn orr_ror_reg_32() {
+    // `orr w0, w1, w2, ror #k`. The add/sub shifted-register encoding reserves shift type 11 (ROR) and
+    // rejects it, so this is the reachable ROR path; a ROR made ROL would show up here.
+    #[rustfmt::skip]
+    check_rows(&[
+        (0x2ac2_1020, 0, 0x0, 0x1, 0, 0x1000_0000, 0), // orr w0, w1, w2, ror #4
+        (0x2ac2_1020, 0, 0x1234_0000, 0xf, 0, 0xf234_0000, 0), // orr w0, w1, w2, ror #4
+        (0x2ac2_1020, 0, 0x0, 0x1234_5678, 0, 0x8123_4567, 0), // orr w0, w1, w2, ror #4
+        // ORR does not set flags; the incoming NZCV must survive unchanged.
+        (0x2ac2_1020, 0, 0x0, 0x1, 0xf, 0x1000_0000, 0xf), // orr w0, w1, w2, ror #4
+        (0x2ac2_2020, 0, 0x0, 0xff, 0, 0xff00_0000, 0), // orr w0, w1, w2, ror #8
+        (0x2ac2_2020, 0, 0x1234_0000, 0xf, 0, 0x1f34_0000, 0), // orr w0, w1, w2, ror #8
+    ]);
+}
+
 #[test]
 fn saddlbt() {
     #[rustfmt::skip]
