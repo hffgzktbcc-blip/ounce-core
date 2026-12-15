@@ -40,6 +40,19 @@ curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-core/main/tests
 
 It prints `hello from aarch64 linux`, a `[run-elf] engine=Tier-3 instructions=17 syscalls=2` line, the system calls it made, and writes the JSON report. For Linux use `ounce-core-linux-x86_64.tar.gz` or `ounce-core-linux-arm64.tar.gz`; for Windows use `ounce-core-windows-x86_64.zip`. Each release ships `.sha256` files, `SHA256SUMS`, SBOMs and build attestations ([verify your download](docs/QUICKSTART.md#verify-your-download)). Also available: `cargo install ounce-core` and a [container](docs/QUICKSTART.md#install-from-cratesio-container-or-source).
 
+## Reproduce our results in one command
+
+```bash
+git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core && cd ounce-core
+bash scripts/reproduce.sh paper
+```
+
+The last line is the verdict: MATCH means your machine got the same result we recorded, DIFFERENT means the numbers came out different, and COULD NOT RUN means something on the machine or download stopped it (and that is useful too).
+
+Needs bash, curl, git and Python 3; works on Linux (x86-64 or arm64) and Apple Silicon Macs (Windows: WSL). Two other checks exist: `bash scripts/reproduce.sh sgp4` and `bash scripts/reproduce.sh tcc`; see [docs/REPRODUCE.md](docs/REPRODUCE.md) for all three.
+
+Please tell us how it went with [I reproduced this (or tried to)](https://github.com/hffgzktbcc-blip/ounce-core/issues/new?template=reproduced.yml) — failed or different attempts are welcome.
+
 ## Science you can check
 
 The science receipt product is [Assay](https://github.com/hffgzktbcc-blip/assay), a sibling with its own identity; the checks and receipts here are evidence kept with the emulator.

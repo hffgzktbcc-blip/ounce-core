@@ -1,5 +1,5 @@
-name: I reproduced a result
-description: You ran one of the published checks on your own machine. MATCH, DIFFERENT and COULD NOT RUN are all useful.
+name: I reproduced this (or tried to)
+description: Ran one of the one-command checks? Tell us what happened. Failed or different attempts are just as welcome as matches.
 title: "Reproduction: "
 body:
   - type: dropdown
@@ -13,28 +13,42 @@ body:
         - Another result
     validations:
       required: true
-  - type: dropdown
-    id: outcome
-    attributes:
-      label: Outcome
-      options:
-        - MATCH
-        - DIFFERENT
-        - COULD NOT RUN
-    validations:
-      required: true
   - type: input
     id: machine
     attributes:
       label: Your machine
-      description: CPU, operating system, and whether it is a real ARM chip, an emulator or container, or not ARM.
+      description: OS, version and chip, e.g. macOS 15 on Apple M3, or Ubuntu 24.04 on x86-64
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ounce-core version
+      description: e.g. v1.1.1, or the release the script downloaded
+    validations:
+      required: false
+  - type: input
+    id: command
+    attributes:
+      label: The command you ran
+      description: e.g. bash scripts/reproduce.sh paper
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Worked: same result (MATCH)
+        - Different numbers (DIFFERENT)
+        - Failed or could not run (COULD NOT RUN)
     validations:
       required: true
   - type: textarea
     id: output
     attributes:
       label: Output
-      description: Paste the host line, the real-chip comparison line and the last line.
+      description: Paste the output, especially the last line.
       render: text
     validations:
       required: true
