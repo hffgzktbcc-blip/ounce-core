@@ -23,7 +23,7 @@ The headline table with outcomes is in the [README](../README.md#science-you-can
 [`docs/paper-receipts/`](../docs/paper-receipts/) holds the newer, more careful format: a `RECEIPT.md` that separates the **Machine Check** (does the program give the same numbers on a real chip, or against a recorded hash) from the **Science Check** (do the paper's numbers come out), including what could not be checked. Running the program under ounce-core's engines is optional in a receipt: when it is done, engine agreement is regression evidence only (the engines share one decoder), and a receipt without an emulator run is still a receipt, as in [s42496](../docs/paper-receipts/s42496/RECEIPT.md).
 
 - [RECOVERY dexamethasone trial](../docs/paper-receipts/32678530/RECEIPT.md)
-- [Exoplanet transit ephemerides](../docs/paper-receipts/2202.03401/RECEIPT.md)
+- [Exoplanet transit ephemerides: public evidence bundle](../docs/paper-receipts/2202.03401/EVIDENCE_BUNDLE.md) ([receipt](../docs/paper-receipts/2202.03401/RECEIPT.md))
 - [Orbit table (legacy receipt, 0 of 4 rows pass its rule)](../docs/paper-receipts/s42496/RECEIPT.md)
 
 The raw run archives are in [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts).

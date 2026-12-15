@@ -10,11 +10,13 @@ on:
     branches: [main]
     paths:
       - 'docs/paper-receipts/2202.03401/**'
+      - 'scripts/test_evidence_bundle.py'
       - '.github/workflows/paper-receipt-2202.03401.yml'
   push:
     branches: [main]
     paths:
       - 'docs/paper-receipts/2202.03401/**'
+      - 'scripts/test_evidence_bundle.py'
       - '.github/workflows/paper-receipt-2202.03401.yml'
   workflow_dispatch:
 
@@ -32,6 +34,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Verify the public evidence bundle
+        run: python3 -m unittest -v scripts/test_evidence_bundle.py
       - name: Rerun the receipt
         run: bash docs/paper-receipts/2202.03401/rerun.sh
       - name: Rerun the sensitivity sweep
