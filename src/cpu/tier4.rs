@@ -77,11 +77,12 @@ impl MemoryBus for MmuBus<'_> {
 
     fn query_page(&mut self, page_num: u64) -> Option<PageMapping<'_>> {
         let page = self.mmu.direct_page(page_num)?;
+        let (read, write, holds_code) = (page.perm.read, page.perm.write, page.holds_code);
         Some(PageMapping {
-            data: page.data.as_mut(),
-            read: page.perm.read,
-            write: page.perm.write,
-            holds_code: page.holds_code,
+            data: page.data_mut(),
+            read,
+            write,
+            holds_code,
         })
     }
 }

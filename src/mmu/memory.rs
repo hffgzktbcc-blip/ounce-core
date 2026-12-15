@@ -2,6 +2,7 @@
 
 use super::u64_map::U64Map;
 use std::cell::Cell;
+use std::sync::Arc;
 
 pub const PAGE_SIZE: usize = 4096;
 pub const PAGE_MASK: u64 = !(PAGE_SIZE as u64 - 1);
@@ -41,9 +42,33 @@ impl Permission {
     };
 }
 
+/// A page's 4 KiB of bytes. Cloning shares them (one refcount bump); a write to shared bytes copies
+/// the page first, so address spaces forked from one another never see each other's stores.
+#[derive(Debug, Clone)]
+struct PageData(Arc<[u8; PAGE_SIZE]>);
+
+impl PageData {
+    fn zeroed() -> Self {
+        Self(Arc::new([0u8; PAGE_SIZE]))
+    }
+
+    #[inline]
+    fn read(&self) -> &[u8; PAGE_SIZE] {
+        &self.0
+    }
+
+    /// The bytes for writing, copied first if another address space shares them.
+    #[inline]
+    fn write(&mut self) -> &mut [u8; PAGE_SIZE] {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+/// One 4 KiB page: its bytes and the metadata of the address space mapping it. `Clone` shares the
+/// bytes and copies the metadata; a write through [`Page::data_mut`] copies shared bytes first.
 #[derive(Debug, Clone)]
 pub struct Page {
-    pub data: Box<[u8; PAGE_SIZE]>,
+    data: PageData,
     pub perm: Permission,
     /// Set when a block cache has compiled instructions from this page.
     pub holds_code: bool,
@@ -56,12 +81,24 @@ pub struct Page {
 impl Page {
     pub fn new(perm: Permission) -> Self {
         Self {
-            data: Box::new([0u8; PAGE_SIZE]),
+            data: PageData::zeroed(),
             perm,
             holds_code: false,
             code_write_gen: 0,
             guarded: false,
         }
+    }
+
+    /// The page's bytes.
+    #[inline]
+    pub(crate) fn data(&self) -> &[u8; PAGE_SIZE] {
+        self.data.read()
+    }
+
+    /// The page's bytes for writing. Copies the page first if another address space shares it.
+    #[inline]
+    pub(crate) fn data_mut(&mut self) -> &mut [u8; PAGE_SIZE] {
+        self.data.write()
     }
 }
 
@@ -303,7 +340,7 @@ impl Memory {
         out
     }
 
-    /// Page bytes from the arena when there is one; `None` without an arena (use `Page::data`).
+    /// Page bytes from the arena when there is one; `None` without an arena (use `Page::data()`).
     #[inline]
     fn arena_read(&self, addr: u64, buf: &mut [u8]) -> Option<Result<(), MemoryError>> {
         #[cfg(feature = "nce")]
@@ -659,7 +696,7 @@ impl Memory {
     }
 
     /// Borrows actual page storage for one translated access. Arena-backed memory must use
-    /// the ordinary accessors: its Page::data is metadata storage, not the guest bytes.
+    /// the ordinary accessors: its Page::data() is metadata storage, not the guest bytes.
     pub(crate) fn direct_page(&mut self, page_num: u64) -> Option<&mut Page> {
         #[cfg(feature = "nce")]
         if self.arena.is_some() {
@@ -714,7 +751,7 @@ impl Memory {
             match self.arena_read(curr_addr, &mut buf[offset..offset + bytes_in_page]) {
                 Some(result) => result?,
                 None => buf[offset..offset + bytes_in_page]
-                    .copy_from_slice(&page.data[page_offset..page_offset + bytes_in_page]),
+                    .copy_from_slice(&page.data()[page_offset..page_offset + bytes_in_page]),
             }
 
             offset += bytes_in_page;
@@ -799,7 +836,7 @@ impl Memory {
             #[cfg(not(feature = "nce"))]
             let in_arena = false;
             if !in_arena {
-                page.data[page_offset..page_offset + bytes_in_page]
+                page.data_mut()[page_offset..page_offset + bytes_in_page]
                     .copy_from_slice(&data[offset..offset + bytes_in_page]);
             }
             if page.holds_code {
@@ -841,7 +878,7 @@ impl Memory {
                 });
             }
             let mut buf = [0u8; N];
-            buf.copy_from_slice(&page.data[page_offset..page_offset + N]);
+            buf.copy_from_slice(&page.data()[page_offset..page_offset + N]);
             return Ok(buf);
         }
         let mut buf = [0u8; N];
@@ -864,7 +901,7 @@ impl Memory {
                     actual: page.perm,
                 });
             }
-            page.data[page_offset..page_offset + N].copy_from_slice(&data);
+            page.data_mut()[page_offset..page_offset + N].copy_from_slice(&data);
             if page.holds_code {
                 self.code_write_gen += 1;
                 page.code_write_gen = self.code_write_gen;
@@ -909,7 +946,7 @@ impl Memory {
         let offset = (addr as usize) & (PAGE_SIZE - 1);
         if offset <= PAGE_SIZE - 4 && !self.has_arena() {
             let mut word = [0u8; 4];
-            word.copy_from_slice(&page.data[offset..offset + 4]);
+            word.copy_from_slice(&page.data()[offset..offset + 4]);
             return Ok(u32::from_le_bytes(word));
         }
         let mut word = [0u8; 4];
@@ -1312,6 +1349,75 @@ mod tests {
             memory.read_u8(0x1000),
             Err(MemoryError::Unmapped { addr: 0x1000 })
         ));
+    }
+
+    /// A page clone shares its bytes; the first write on either side copies them, so each keeps its
+    /// own contents, and a second write on the now-unshared page copies nothing.
+    #[test]
+    fn cloned_pages_share_bytes_until_a_write() {
+        let mut original = Page::new(Permission::READ_WRITE);
+        original.data_mut()[0] = 0x11;
+        let mut copy = original.clone();
+        assert!(
+            Arc::ptr_eq(&original.data.0, &copy.data.0),
+            "a cloned page shares its bytes"
+        );
+
+        copy.data_mut()[0] = 0x22;
+        assert_eq!(
+            original.data()[0],
+            0x11,
+            "a store in the copy must not reach the original"
+        );
+        assert_eq!(copy.data()[0], 0x22);
+        assert!(
+            !Arc::ptr_eq(&original.data.0, &copy.data.0),
+            "the first write unshares the page"
+        );
+
+        let unshared = Arc::as_ptr(&copy.data.0);
+        copy.data_mut()[0] = 0x33;
+        assert_eq!(
+            Arc::as_ptr(&copy.data.0),
+            unshared,
+            "a second write on an unshared page copies nothing"
+        );
+        assert_eq!(copy.data()[0], 0x33);
+        assert_eq!(original.data()[0], 0x11);
+    }
+
+    /// Every read path of a cloned address space reads the shared bytes without copying them: the
+    /// page stays shared and the allocation is the same.
+    #[test]
+    fn reads_of_a_cloned_address_space_do_not_copy_page_bytes() {
+        let mut memory = Memory::new();
+        memory.map_range(0x10_000, PAGE_SIZE, Permission::READ_WRITE_EXECUTE);
+        memory.write_u32(0x10_000, 0x1122_3344).unwrap();
+        let copy = memory.clone();
+        let page = 0x10_000 >> 12;
+        assert!(
+            Arc::ptr_eq(
+                &memory.pages.get(&page).unwrap().data.0,
+                &copy.pages.get(&page).unwrap().data.0
+            ),
+            "a cloned address space shares its page bytes"
+        );
+        let shared = Arc::as_ptr(&copy.pages.get(&page).unwrap().data.0);
+
+        // The scalar, slice and instruction-fetch read paths.
+        assert_eq!(copy.read_u8(0x10_000).unwrap(), 0x44);
+        assert_eq!(copy.read_u32(0x10_000).unwrap(), 0x1122_3344);
+        let mut bytes = [0u8; 4];
+        copy.read_bytes(0x10_000, &mut bytes).unwrap();
+        assert_eq!(bytes, [0x44, 0x33, 0x22, 0x11]);
+        assert_eq!(copy.fetch_u32(0x10_000).unwrap(), 0x1122_3344);
+
+        assert_eq!(
+            Arc::as_ptr(&copy.pages.get(&page).unwrap().data.0),
+            shared,
+            "reads must not copy the page"
+        );
+        assert_eq!(Arc::strong_count(&copy.pages.get(&page).unwrap().data.0), 2);
     }
 }
 
