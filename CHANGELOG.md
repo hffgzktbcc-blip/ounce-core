@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- CI: the decode oracle now also walks the opcode space instead of only sampling it. `decode-oracle --encodings` enumerates every word whose opcode sits in bits 31..10 (4,194,304 words, about 4 s) and `scripts/check_decode_gaps.py` compares its per-mnemonic counts with `tools/decode-oracle/known_encoding_gaps.json` (868 mnemonics, 331,336 valid words ounce-core does not implement yet). A random 100,000-word sweep hits one 64-bit `CLS` encoding about 0.02 times, so a decoder that wrongly rejects a whole instruction passed CI; with the planted 14 Dec audit bug (every 64-bit `CLS` unimplemented) the random sweeps still passed and the encoding sweep failed with `cls: 65 > 64`. Not covered: operand bits 9..0 are cleared, so encodings whose opcode bits lie there are only swept at one operand value.
 - Docs: README and `science/README.md` now describe the s42496 (De Leo & Pontani 2022) receipt as a legacy example that predates the "could not check" default verdict, matching Assay's README/SPEC, instead of a bare "published miss" (14 Dec audit, low-medium: the two repos disagreed).
 
 ## v1.1.1 (2026-12-14)

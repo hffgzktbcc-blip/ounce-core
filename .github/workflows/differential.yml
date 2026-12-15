@@ -109,18 +109,22 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Run decode oracle sweeps (a fixed baseline seed and today's seed)
+      - name: Run decode oracle sweeps (a fixed baseline seed, today's seed, and the encoding sweep)
         run: |
           set -euo pipefail
           # The baseline seed keeps the known-gap count comparable between runs; the rolling seed
-          # covers fresh words, like the instruction fuzzer's date-based seed.
+          # covers fresh words, like the instruction fuzzer's date-based seed; --encodings walks every
+          # opcode in bits 31..10, which a random sweep almost never reaches (one word per instruction).
           cargo run --release --locked --manifest-path tools/decode-oracle/Cargo.toml -- \
             --sweep --seed 20261206 --count 100000 --out decode-oracle-report.json
           cargo run --release --locked --manifest-path tools/decode-oracle/Cargo.toml -- \
             --sweep --seed "$(date -u +%Y%m%d)" --count 100000 --out decode-oracle-rolling.json
+          cargo run --release --locked --manifest-path tools/decode-oracle/Cargo.toml -- \
+            --encodings --out decode-oracle-encodings.json
       - name: Check for decoder gaps
-        # Known gaps per mnemonic live in tools/decode-oracle/known_gaps.json; lower them when gaps close.
-        run: python3 scripts/check_decode_gaps.py decode-oracle-report.json decode-oracle-rolling.json
+        # Known gaps per mnemonic live in tools/decode-oracle/known_gaps.json and
+        # known_encoding_gaps.json; lower them when gaps close.
+        run: python3 scripts/check_decode_gaps.py decode-oracle-report.json decode-oracle-rolling.json --encodings decode-oracle-encodings.json
   linux-library:
     name: Static Linux ELF (${{ matrix.os }}, LZ4 xxHash cJSON zlib)
     if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && (github.event_name != 'workflow_dispatch' || inputs.target == 'default')
