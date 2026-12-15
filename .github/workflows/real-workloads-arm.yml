@@ -68,7 +68,9 @@ jobs:
           printf '%s\n' \
             'numpy==1.26.4 --hash=sha256:9fad7dcb1aac3c7f0584a5a8133e3a43eeb2fe127f47e3632d43d677c66c102b' \
             > "$RUNNER_TEMP/numpy-requirements.txt"
-          python3 -m pip install --break-system-packages \
+          # sudo: otherwise pip installs into the user site (~/.local), which the
+          # guest python under run-elf does not import.
+          sudo python3 -m pip install --break-system-packages \
             --no-deps \
             --require-hashes \
             -r "$RUNNER_TEMP/numpy-requirements.txt"

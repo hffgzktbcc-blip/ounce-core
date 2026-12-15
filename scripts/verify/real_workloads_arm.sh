@@ -428,7 +428,7 @@ b = np.array([5.0, 6.0, 7.0, 8.0], dtype=np.float64)
 result = np.dot(a, b)
 print(f"dot_result={result:.9f}")
 '
-diff_case "python3/numpy-dot" "" "$(command -v python3)" -S -c "$PY_NUMPY_DOT"
+diff_case "python3/numpy-dot" "" "$(command -v python3)" -c "$PY_NUMPY_DOT"
 
 PY_NUMPY='
 import numpy as np
