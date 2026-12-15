@@ -111,7 +111,7 @@ The long version is [VISION.md](docs/VISION.md): understand why programs fail, a
 ## In CI
 
 ```yaml
-      - uses: hffgzktbcc-blip/ounce-core@v1.0.1
+      - uses: hffgzktbcc-blip/ounce-core@v1.1.1
         with:
           programs: build/myprog                # an AArch64 Linux ELF
 ```
