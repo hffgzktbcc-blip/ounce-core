@@ -162,6 +162,17 @@ impl CpuEngine {
         }
     }
 
+    /// Forgets every compiled guest block: an `execve` replaced the address space, so code cached
+    /// for the old image must never run.
+    pub fn flush_after_exec(&mut self) {
+        match self {
+            CpuEngine::Interpreter => {}
+            CpuEngine::Tier3(e) => e.flush_all(),
+            #[cfg(feature = "native-jit")]
+            CpuEngine::Tier4(e) => e.flush_all(),
+        }
+    }
+
     pub fn run_slice(&mut self, cpu: &mut Cpu, mmu: &mut Memory, max_instructions: usize) -> (usize, BlockExit) {
         // A pending BTI check (indirect branch into a guarded page) runs before any native block;
         // Tier-4 does not check landing pads itself yet.
