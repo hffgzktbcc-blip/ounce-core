@@ -4,8 +4,11 @@
 Takes two decode-oracle reports: the sweep with the baseline's fixed seed, and a sweep with another
 seed. In both, ounce-core accepting a word the oracle rejects, a panic or an operand mismatch fails.
 In the baseline sweep, so does a mnemonic whose count of valid-but-unimplemented words is above
-tools/decode-oracle/known_gaps.json, or that is not listed there. Counts are per mnemonic, so a new
-rejection that lands together with a fix for the same mnemonic still goes unseen.
+tools/decode-oracle/known_gaps.json, or that is not listed there. The rolling sweep samples other
+words, so its per-mnemonic counts are checked against the same recorded counts with a sampling
+tolerance (see _rolling_limit) instead of exactly. When a report carries the gap words themselves
+(`oracle_ok_ounce_undef_words`) and the baseline records them (`words` in known_gaps.json), any new
+gap word in the baseline sweep fails even when the mnemonic's count does not grow.
 
 Usage: check_decode_gaps.py BASELINE_REPORT ROLLING_REPORT
        check_decode_gaps.py --write-baseline BASELINE_REPORT
@@ -24,6 +27,24 @@ def load_baseline(path):
 
 def gap_counts(report):
     return {m['mnemonic']: m['count'] for m in report['random']['oracle_ok_ounce_undef_mnemonics']}
+
+
+def gap_words(report):
+    """Per-mnemonic unimplemented word sets from the optional report field, or None when absent."""
+    words = (report.get('random') or {}).get('oracle_ok_ounce_undef_words')
+    if words is None:
+        return None
+    out = {}
+    for w in words:
+        out.setdefault(w['mnemonic'], set()).add(w['word'])
+    return out
+
+
+def _rolling_limit(was):
+    # The rolling seed draws different words, so counts vary by sampling alone. Allow up to double
+    # the recorded count, at least +10: a decoder that newly rejects a common instruction exceeds
+    # that by far, while ordinary seed-to-seed noise does not.
+    return was + max(10, was)
 
 
 def check(baseline, rolling, known):
@@ -51,6 +72,28 @@ def check(baseline, rolling, known):
     for m, was in sorted(recorded.items()):
         if counts.get(m, 0) < was:
             notes.append(f'{m}: {counts.get(m, 0)} < {was}, lower it in {BASELINE.name}')
+    # Rolling sweep: unimplemented words count here too, against the recorded counts with the
+    # sampling tolerance above (its words differ from the baseline seed's, so an exact cap would
+    # fail on noise alone).
+    rolling_counts = gap_counts(rolling)
+    rolling_total = rolling['random']['tier_a'].get('ORACLE_OK_OUNCE_UNDEF', 0)
+    if sum(rolling_counts.values()) != rolling_total:
+        errors.append(f'rolling: the mnemonic counts add up to {sum(rolling_counts.values())}, not {rolling_total}')
+    for m, n in sorted(rolling_counts.items()):
+        was = recorded.get(m, 0)
+        if n > _rolling_limit(was):
+            errors.append(f'rolling: valid instructions ounce-core rejects grew for {m}: {n} > {_rolling_limit(was)} '
+                          f'(recorded {was}, sampling tolerance included; decode one with `decode-oracle --word <hex>`)')
+    # Baseline gap words, when both sides carry them: a new word fails even if a fix for the same
+    # mnemonic kept the count flat (counts alone cannot see that swap).
+    words, known_words = gap_words(baseline), known.get('words')
+    if words is not None and known_words is not None:
+        for m, ws in sorted(words.items()):
+            new = ws - set(known_words.get(m, []))
+            if new:
+                joined = ', '.join(sorted(new))
+                errors.append(f'baseline: new unimplemented words for {m}: {joined} '
+                              '(decode one with `decode-oracle --word <hex>`)')
     return errors, notes
 
 
@@ -58,6 +101,9 @@ def main(argv):
     if len(argv) == 2 and argv[0] == '--write-baseline':
         report = load_baseline(argv[1])
         known = {'seed': report['seed'], 'count': report['count'], 'mnemonics': dict(sorted(gap_counts(report).items()))}
+        words = gap_words(report)
+        if words is not None:
+            known['words'] = {m: sorted(ws) for m, ws in sorted(words.items())}
         BASELINE.write_text(json.dumps(known, indent=1) + '\n')
         return 0
     if len(argv) != 2:

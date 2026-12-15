@@ -21,7 +21,8 @@
 //! two-word block `[word, svc #0]` (see [`exec`]); `tier3` is the Tier-3 super-block engine and
 //! `tier4` the native recompiler (`--features native-jit`). `--engine-vs-engine` needs no host
 //! trace: it generates random words and inputs and compares interpreter, Tier-3 and Tier-4
-//! against each other (see [`run_engines`]).
+//! against each other (see [`run_engines`]). `--strict-unimplemented` makes any emulator-
+//! unimplemented word fail the run (exit 1) instead of summary-only.
 
 use crate::cpu::decoder::decode;
 use crate::cpu::tier3_jit::Tier3JitEngine;
@@ -995,6 +996,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut dossier_saved = false;
     let mut top = 60usize;
     let mut list_unimpl = false;
+    let mut strict_unimpl = false;
     // `--filter MASK:VALUE` (hex): also count executed/matching words with `word & MASK == VALUE`, for per-class evidence
     let mut filter: Vec<(u32, u32)> = Vec::new();
     let (mut f_exec, mut f_match) = (0u64, 0u64);
@@ -1045,6 +1047,7 @@ pub fn run(args: &[String]) -> i32 {
                 }
             },
             "--list-unimplemented" => list_unimpl = true,
+            "--strict-unimplemented" => strict_unimpl = true,
             "--top" => top = it.next().and_then(|v| v.parse().ok()).unwrap_or(60),
             "--engine" => match Engine::parse_arg(it.next().map(String::as_str).unwrap_or("")) {
                 Ok(e) => engine = e,
@@ -1084,7 +1087,7 @@ pub fn run(args: &[String]) -> i32 {
     }
     let Some(input) = input else {
         eprintln!(
-            "usage: fuzz-replay [--show N] [--top N] [--filter MASK:VALUE]... [--list-unimplemented] [--engine interp|tier3|tier4] [--first-difference NEW-DIR] [--results NEW-FILE] <trace-file|->"
+            "usage: fuzz-replay [--show N] [--top N] [--filter MASK:VALUE]... [--list-unimplemented] [--strict-unimplemented] [--engine interp|tier3|tier4] [--first-difference NEW-DIR] [--results NEW-FILE] <trace-file|->"
         );
         eprintln!("       fuzz-replay --engine-vs-engine [--seed N] [--count N] [--show N]");
         return 2;
@@ -1413,7 +1416,13 @@ pub fn run(args: &[String]) -> i32 {
     );
     dump("unimplemented classes", &unimpl_classes);
     dump("classes the emulator runs but the host rejects", &accepts);
-    if t.value_mismatch + t.other_errors + t.emu_runs_undefined > 0 {
+    if strict_unimpl && t.unimplemented > 0 {
+        println!(
+            "--strict-unimplemented: emulator unimplemented {} counts as a failure",
+            t.unimplemented
+        );
+    }
+    if t.value_mismatch + t.other_errors + t.emu_runs_undefined > 0 || (strict_unimpl && t.unimplemented > 0) {
         1
     } else {
         0
@@ -1821,6 +1830,39 @@ mod tests {
     fn unimplemented_words_are_reported_as_such() {
         let l = line(0x0000_0000, &[], &[], 0, 0, 0);
         assert_eq!(replay(&case(&l)), Outcome::Unimplemented);
+    }
+
+    #[test]
+    fn strict_unimplemented_flag_fails_a_trace_with_unimplemented_words() {
+        // 0x0000_0000 is UDF #0, unimplemented above; the fadd case is the known-good one in
+        // replay_matches_a_known_good_case (1.0 + 2.0 = 3.0). Sources: those tests / Arm ARM UDF.
+        let unimpl = line(0x0000_0000, &[], &[], 0, 0, 0);
+        let good = line(
+            0x1e22_2820,
+            &[(1, 0x3f80_0000), (2, 0x4000_0000)],
+            &[(0, 0x4040_0000), (1, 0x3f80_0000), (2, 0x4000_0000)],
+            0,
+            0,
+            0,
+        );
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let bad_path = dir.join(format!("ounce_fuzz_strict_unimpl_{pid}.trace"));
+        std::fs::write(&bad_path, format!("{unimpl}\n")).unwrap();
+        let path = bad_path.to_str().unwrap().to_string();
+        assert_eq!(run(std::slice::from_ref(&path)), 0, "default stays summary-only");
+        assert_eq!(run(&["--strict-unimplemented".to_string(), path.clone()]), 1);
+        std::fs::remove_file(&bad_path).unwrap();
+        let ok_path = dir.join(format!("ounce_fuzz_strict_ok_{pid}.trace"));
+        std::fs::write(&ok_path, format!("{good}\n")).unwrap();
+        assert_eq!(
+            run(&[
+                "--strict-unimplemented".to_string(),
+                ok_path.to_str().unwrap().to_string()
+            ]),
+            0
+        );
+        std::fs::remove_file(&ok_path).unwrap();
     }
 
     #[test]
