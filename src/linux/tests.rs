@@ -9360,10 +9360,18 @@ fn dev_is_a_virtual_directory_listing_null_random_and_urandom() {
     names.sort();
     // d_type: DT_DIR 4 for the dots. The device nodes are DT_REG 8 on the reference: Docker's `/dev` is a tmpfs with
     // the devices bind-mounted over placeholder files, so `readdir` sees files while `stat` sees character devices.
-    let want: Vec<(String, u8)> = [(".", 4), ("..", 4), ("null", 8), ("random", 8), ("urandom", 8)]
-        .iter()
-        .map(|&(n, t)| (n.to_string(), t))
-        .collect();
+    // /dev/shm is now a writable scratch directory under /dev (sorted alphabetically)
+    let want: Vec<(String, u8)> = [
+        (".", 4),
+        ("..", 4),
+        ("null", 8),
+        ("random", 8),
+        ("shm", 4),
+        ("urandom", 8),
+    ]
+    .iter()
+    .map(|&(n, t)| (n.to_string(), t))
+    .collect();
     assert_eq!(names, want);
     assert_eq!(
         call(SYS_GETDENTS64, [dfd, 0x10800, 1024, 0, 0, 0], &mut mem),
