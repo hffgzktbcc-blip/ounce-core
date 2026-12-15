@@ -141,6 +141,21 @@ def is_self_comparison(reference):
     return reference is None
 
 
+def exact_values(cells, field):
+    """Every observed value of one count across the exact tiers, lists flattened.
+
+    An exact engine is deterministic, so a list here means the count varied
+    between repeats. Flattening keeps every sample in the comparison instead of
+    dropping the engine when its value is not a single int."""
+    values = set()
+    for cell in cells:
+        raw = cell[field]
+        if raw is None:
+            continue
+        values.update(raw if isinstance(raw, list) else [raw])
+    return values
+
+
 def parse_runelf_stderr(data):
     """(engine, instructions token, syscalls) from stderr, or None if not exactly one line."""
     matches = RUNELF_LINE.findall(data)
@@ -405,6 +420,13 @@ def main(argv=None):
         for engine in ORACLE_ENGINES:
             if engine in host_oracle and engine not in engines and not requested:
                 engines.append(engine)
+        # R2 compares against the reference, so the reference itself must run:
+        # --engines may name only the engines under test (e.g. interpreter,tier3
+        # on AArch64 Linux), and comparing against a reference that never ran
+        # would fail every engine's stdout against None.
+        if reference and reference not in engines:
+            engines.append(reference)
+            notes.append(f'{reference}: added as the R2 reference (not in --engines)')
         if not engines:
             die('no engines left to measure after probing')
 
@@ -469,8 +491,17 @@ def main(argv=None):
                     'samples': [{k: r.get(k) for k in ('wall_seconds', 'cpu_seconds', 'insns',
                                                        'syscalls', 'exit_code', 'stop_kind')} for r in measured]}
             exact = [cells[e] for e in EXACT_ENGINES if e in cells]
-            exact_insns = {c['insns'] for c in exact if isinstance(c['insns'], int)}
-            exact_syscalls = {c['syscalls'] for c in exact if isinstance(c['syscalls'], int)}
+            exact_insns = exact_values(exact, 'insns')
+            exact_syscalls = exact_values(exact, 'syscalls')
+            for engine in EXACT_ENGINES:
+                cell = cells.get(engine)
+                if cell is None:
+                    continue
+                for field in ('insns', 'syscalls'):
+                    if isinstance(cell[field], list):
+                        failures.append(f'{workload}/{engine}: {field} vary between repeats: '
+                                        f'{cell[field]}; an exact tier must be deterministic (R1), '
+                                        'so these samples cannot be dropped from the comparison')
             if len(exact_insns) > 1 or len(exact_syscalls) > 1:
                 failures.append(f'{workload}: exact tiers disagree: ' +
                                 ', '.join(f'{e} insns={cells[e]["insns"]} syscalls={cells[e]["syscalls"]}'
@@ -478,7 +509,7 @@ def main(argv=None):
             ops = next(iter(params[workload].values()))
             entry = {'params': params[workload], 'ops': ops, 'guest_sha256': guest_hash[workload],
                      'engines': cells}
-            if exact_insns:
+            if len(exact_insns) == 1:
                 entry['exact_insns'] = next(iter(exact_insns))
                 entry['exact_syscalls'] = next(iter(exact_syscalls)) if len(exact_syscalls) == 1 else None
                 entry['insns_per_op'] = entry['exact_insns'] / ops
