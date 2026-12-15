@@ -91,11 +91,11 @@ The long version is [VISION.md](docs/VISION.md): understand why programs fail, a
 
 ## Use QEMU (or GitHub's free native ARM runners) instead if...
 
-> Ounce-Core runs bounded, single-process ARM64 Linux programs. Pick something else when you need:
+> Ounce-Core runs bounded ARM64 Linux programs (one guest process at a time). Pick something else when you need:
 >
 > - **ARM containers or whole applications**: use QEMU, Docker with `binfmt`, or a native ARM machine.
 > - **CI on a public repository**: GitHub's `ubuntu-24.04-arm` runners are free and native.
-> - **`fork`, networking or real parallel threads**: not supported (threads run one at a time).
+> - **`execve`, networking or real parallel threads**: not supported (threads and forked processes run one at a time).
 > - **Speed**: on the one program measured, Tier-4 ran about 70 times slower than the chip ([measurement](docs/verify/long-run-speed/README.md)).
 > - **x86 programs on an ARM machine, or a whole operating system**: use QEMU full-system or Rosetta.
 

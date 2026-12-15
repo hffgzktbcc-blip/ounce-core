@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: `clone` without `CLONE_THREAD` (what `fork`, `vfork` and `posix_spawn` call) now starts a second guest process as a copied task, and `wait4` reaps it. The parent gets the child's pid in `x0` and the child 0; each child has its own deep-copied address space, its own pid (from 2 up) and `ppid`, and one thread (the caller as leader). A child's exit records its status in the parent instead of ending the run, the runner switches tasks when a task's threads all block or a child exits, and `wait4` blocks while a child runs, honours `WNOHANG` and returns `ECHILD` as Linux does. Guest Python 3.12 under an Ubuntu rootfs runs `os.fork()`/`os.waitpid()` and reports the child's status 10752, matching the same program natively. Limits (no `execve`, no copy-on-write, `vfork` does not share memory, `--cpu=native` cannot fork) are in [LIMITS.md](docs/LIMITS.md) ([#1092](https://github.com/hffgzktbcc-blip/ounce-core/issues/1092)).
+
 - CI: new `.github/workflows/rerun-no-runner.yml` watches completed CI and Differential verification runs and reruns the failed jobs once when a cancelled job carries GitHub's "not acquired by Runner" message; run_attempt 1 only, same-repository runs only ([#1419](https://github.com/hffgzktbcc-blip/ounce-core/pull/1419)).
 
 - Added: public evidence bundle for 2202.03401 at `evidence-bundles/2202.03401-evidence-bundle.zip` (1,243,148 bytes, sha256 `66020d4f1319dba04a20bb2dbe07368a0e3a98cd7e699ab10b1adb90fed84c6b`) with the receipt, sensitivity sweep, check and rerun scripts, and archive-crosscheck data; see `evidence-bundles/README.md` ([#1416](https://github.com/hffgzktbcc-blip/ounce-core/pull/1416)).

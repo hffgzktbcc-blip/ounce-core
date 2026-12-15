@@ -35,6 +35,7 @@ const SIGNAL_QUEUE_LIMIT: usize = 1024;
 /// One signal waiting to be delivered. As in Linux there are two queues, the thread's own (`tkill`, `tgkill`) and
 /// the process's (`kill`, `rt_sigqueueinfo`). Each holds a standard signal at most once and a real-time signal once
 /// per send, and the thread's queue is emptied first.
+#[derive(Clone)]
 pub(super) struct PendingSignal {
     sig: u64,
     thread: bool,
