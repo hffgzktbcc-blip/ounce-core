@@ -495,7 +495,7 @@ fn a_raised_signal_with_a_handler_and_two_threads_is_unimplemented() {
     mmu.map_range(0x1000, 0x4000, Permission::READ_WRITE);
     let mut cpu = Cpu::new();
     cpu.regs.sp = 0x5000;
-    let mut threads = Threads::new();
+    let mut threads = Threads::new(PID as u32);
     let mut out = Capture::default();
     let mut syscalls = 0;
     let mut call = |nr: u64, args: [u64; 6], cpu: &mut Cpu, mmu: &mut Memory, threads: &mut Threads| {
@@ -6606,7 +6606,7 @@ impl Svc {
             proc: super::syscalls::Process::new(0x10_0000),
             mmu,
             cpu,
-            threads: super::threads::Threads::new(),
+            threads: super::threads::Threads::new(1),
             out: Capture::default(),
             syscalls: 0,
         }

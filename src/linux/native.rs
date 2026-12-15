@@ -206,7 +206,7 @@ fn drive_with_clock(
     tick: impl Fn() -> u64,
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<NativeRun, NativeError> {
-    let mut threads = Threads::new();
+    let mut threads = Threads::new(proc.pid);
     let mut syscalls = 0u64;
     let mut last_svc = elapsed();
     loop {

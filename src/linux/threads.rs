@@ -8,7 +8,6 @@
 //! which is the same thing in a single process (Linux keeps them apart, so a program that waits with
 //! `FUTEX_PRIVATE_FLAG` for the shared `CLONE_CHILD_CLEARTID` wake hangs there; here it is woken).
 
-use super::syscalls::PID;
 use crate::cpu::interpreter::Cpu;
 use crate::cpu::registers::CpuRegisters;
 use crate::mmu::memory::Memory;
@@ -107,6 +106,8 @@ pub enum Step {
 }
 
 pub struct Threads {
+    /// The process id: the main thread's tid, and the leader whose exit status `wait` reports.
+    pid: u32,
     list: Vec<Thread>,
     current: usize,
     next_tid: u32,
@@ -116,15 +117,15 @@ pub struct Threads {
 
 impl Default for Threads {
     fn default() -> Self {
-        Self::new()
+        Self::new(1)
     }
 }
 
 impl Threads {
-    pub fn new() -> Self {
+    pub fn new(pid: u32) -> Self {
         Threads {
             list: vec![Thread {
-                tid: PID as u32,
+                tid: pid,
                 regs: None,
                 clear_child_tid: 0,
                 wait: None,
@@ -134,8 +135,9 @@ impl Threads {
                 name: [0; 16],
             }],
             current: 0,
-            next_tid: PID as u32 + 1,
+            next_tid: pid + 1,
             leader_status: None,
+            pid,
         }
     }
 
@@ -362,7 +364,7 @@ impl Threads {
 
     fn exit_thread(&mut self, status: i32, cpu: &mut Cpu, mmu: &mut Memory) -> Step {
         let me = &self.list[self.current];
-        if me.tid == PID as u32 {
+        if me.tid == self.pid {
             self.leader_status = Some(status);
         }
         // CLONE_CHILD_CLEARTID: zero the word and wake one waiter, as the kernel does on thread exit
@@ -447,7 +449,7 @@ mod tests {
     /// `clone` stops at `MAX_LIVE_THREADS` live threads (the main thread included) with `EAGAIN`.
     #[test]
     fn clone_is_eagain_at_the_live_thread_limit() {
-        let mut threads = Threads::new();
+        let mut threads = Threads::new(1);
         let mut cpu = Cpu::new();
         let mut mmu = Memory::new();
         mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
@@ -463,7 +465,7 @@ mod tests {
     /// The next id must be `EAGAIN`, not a host overflow panic.
     #[test]
     fn clone_is_eagain_when_tids_are_exhausted() {
-        let mut threads = Threads::new();
+        let mut threads = Threads::new(1);
         let mut cpu = Cpu::new();
         let mut mmu = Memory::new();
         mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
