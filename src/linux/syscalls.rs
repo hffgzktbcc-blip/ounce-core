@@ -189,6 +189,7 @@ pub const SYS_MPROTECT: u64 = 226;
 pub const SYS_MINCORE: u64 = 232;
 pub const SYS_CLONE3: u64 = 435;
 pub const SYS_WAIT4: u64 = 260;
+pub const SYS_WAITID: u64 = 95;
 pub const CLONE_THREAD: u64 = 0x0001_0000;
 const CLONE_VM: u64 = 0x100;
 const CLONE_FS: u64 = 0x200;
@@ -214,11 +215,17 @@ const CLONE_FORK_KNOWN: u64 = 0xFF
     | CLONE_CHILD_CLEARTID
     | CLONE_DETACHED
     | CLONE_CHILD_SETTID;
-/// `wait4` options: `WNOHANG` returns 0 instead of waiting. Stopped/continued children are never
-/// reported, so `WUNTRACED` and `WCONTINUED` only make the wait not hang.
+/// `wait4`/`waitid` options: `WNOHANG` returns 0 instead of waiting. Stopped/continued children are
+/// never reported, so `WUNTRACED`/`WSTOPPED` and `WCONTINUED` only make the wait not hang.
 pub const WNOHANG: u32 = 1;
 const WUNTRACED: u32 = 2;
+/// `waitid`'s name for `WUNTRACED`.
+const WSTOPPED: u32 = WUNTRACED;
 const WCONTINUED: u32 = 8;
+/// `waitid` option: report exit events (the only event this model can produce).
+pub const WEXITED: u32 = 4;
+/// `waitid` option: report the child but leave it waitable for a later call.
+pub const WNOWAIT: u32 = 0x0100_0000;
 pub const ECHILD: i64 = 10;
 
 /// The arguments of a fork-style `clone` that the runner needs the new pid for. `Process::dispatch`
@@ -2105,6 +2112,18 @@ impl Process {
         std::fs::read(&real).map_err(|_| -EACCES)
     }
 
+    /// Takes the first exited child that `matches`, removing it from the table unless `keep`, and returns
+    /// its pid and recorded status. `None` when no matching child has exited.
+    fn take_exited_child(&mut self, matches: impl Fn(&Child) -> bool, keep: bool) -> Option<(u32, i32)> {
+        let index = self.children.iter().position(|c| matches(c) && c.status.is_some())?;
+        if keep {
+            let child = &self.children[index];
+            return Some((child.pid, child.status.unwrap_or(0)));
+        }
+        let child = self.children.remove(index);
+        Some((child.pid, child.status.unwrap_or(0)))
+    }
+
     /// `wait4(pid, status, options, rusage)`: reaps one exited child, `WaitForChild` when a child still runs
     /// and the caller did not ask `WNOHANG`, or `ECHILD` when there is nothing to wait for. Without a real
     /// process group, `pid <= 0` means any child, and only exits are reported (`WUNTRACED`/`WCONTINUED` never
@@ -2120,16 +2139,15 @@ impl Process {
         if !self.children.iter().any(matches) {
             return Outcome::Return(-ECHILD);
         }
-        let Some(index) = self.children.iter().position(|c| matches(c) && c.status.is_some()) else {
+        let Some((child_pid, child_status)) = self.take_exited_child(matches, false) else {
             return if options & WNOHANG != 0 {
                 Outcome::Return(0)
             } else {
                 Outcome::WaitForChild
             };
         };
-        let child = self.children.remove(index);
         // the raw wait status, as recorded: a normal exit's code << 8 or a signal's number
-        let status = child.status.unwrap_or(0) as u32;
+        let status = child_status as u32;
         if a[1] != 0 && mmu.write_u32(a[1], status).is_err() {
             // Linux reaps the child before copying the status out, so the error does not undo the reap
             return Outcome::Return(-EFAULT);
@@ -2137,7 +2155,79 @@ impl Process {
         if a[3] != 0 && mmu.write_bytes(a[3], &[0u8; RUSAGE_SIZE]).is_err() {
             return Outcome::Return(-EFAULT);
         }
-        Outcome::Return(i64::from(child.pid))
+        Outcome::Return(i64::from(child_pid))
+    }
+
+    /// `waitid(idtype, id, infop, options[, rusage])`: reports one waitable child in Linux's 128-byte
+    /// `siginfo_t`, reaping it unless `WNOWAIT`. Only exits are events in this model, so only `WEXITED` can
+    /// report anything; `WSTOPPED`/`WCONTINUED` are accepted as Linux accepts them but never match, since
+    /// no stopped or continued state exists (as `wait4`'s `WUNTRACED`/`WCONTINUED`). With `WNOHANG` and
+    /// nothing waitable, `infop` is zeroed (POSIX requires `si_signo`/`si_pid` to read 0) and 0 returned.
+    /// A null `infop` is accepted, as Linux accepts it (its man page lists it as a bug); a non-null one
+    /// that cannot take the 128 bytes is `EFAULT`.
+    /// A `P_PID` id of 0 or less, or a negative `P_PGID`/`P_PIDFD` id, is `EINVAL` before any child lookup,
+    /// as Linux's `kernel_waitid_prepare` checks (`P_PGID` 0 means the caller's group). The `siginfo`'s
+    /// `si_code`/`si_status` decode the child's raw wait status as Linux's `wait_task_zombie` does:
+    /// `CLD_EXITED` with `status >> 8`, or `CLD_KILLED`/`CLD_DUMPED` with the signal.
+    fn sys_waitid(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
+        const P_ALL: u32 = 0;
+        const P_PID: u32 = 1;
+        const P_PGID: u32 = 2;
+        const P_PIDFD: u32 = 3;
+        let idtype = a[0] as u32;
+        // `id` is a pid_t (int), so only the low 32 bits count, sign-extended
+        let id = a[1] as u32 as i32 as i64;
+        let (infop, options) = (a[2], a[3] as u32);
+        if options & !(WNOHANG | WNOWAIT | WEXITED | WSTOPPED | WCONTINUED) != 0
+            || options & (WEXITED | WSTOPPED | WCONTINUED) == 0
+            || idtype > P_PIDFD
+        {
+            return Outcome::Return(-EINVAL);
+        }
+        // as Linux's kernel_waitid_prepare: P_PID needs a positive id and P_PGID/P_PIDFD a non-negative
+        // one (P_PGID 0 is the caller's own group), so a bad id is EINVAL, not ECHILD
+        if (idtype == P_PID && id <= 0) || ((idtype == P_PGID || idtype == P_PIDFD) && id < 0) {
+            return Outcome::Return(-EINVAL);
+        }
+        if idtype == P_PIDFD {
+            // no pidfd is ever open here, so a non-negative descriptor is never a pidfd: EBADF
+            return Outcome::Return(-EBADF);
+        }
+        let mypid = i64::from(self.pid);
+        // There are no real process groups: `getpgid` reports the caller's pid and a forked child
+        // inherits that group, so P_PGID matches every child for id 0 (the caller's group) or the
+        // caller's pid, and none otherwise. P_ALL ignores id.
+        let matches = |c: &Child| match idtype {
+            P_ALL => true,
+            P_PID => i64::from(c.pid) == id,
+            P_PGID => id == 0 || id == mypid,
+            _ => false, // P_PIDFD was answered above
+        };
+        if !self.children.iter().any(matches) {
+            return Outcome::Return(-ECHILD);
+        }
+        let exited = if options & WEXITED != 0 {
+            self.take_exited_child(matches, options & WNOWAIT != 0)
+        } else {
+            None
+        };
+        let Some((child_pid, child_status)) = exited else {
+            if options & WNOHANG == 0 {
+                return Outcome::WaitForChild;
+            }
+            if infop != 0 && mmu.write_bytes(infop, &[0u8; SIGINFO_SIZE]).is_err() {
+                return Outcome::Return(-EFAULT);
+            }
+            return Outcome::Return(0);
+        };
+        if infop != 0 && mmu.write_bytes(infop, &child_siginfo(child_pid, child_status)).is_err() {
+            // as wait4: Linux reaps the child before the copyout, so the error does not undo it
+            return Outcome::Return(-EFAULT);
+        }
+        if a[4] != 0 && mmu.write_bytes(a[4], &[0u8; RUSAGE_SIZE]).is_err() {
+            return Outcome::Return(-EFAULT);
+        }
+        Outcome::Return(0)
     }
 
     /// The default answer to an unknown syscall: one stderr line per number, so a guest loop cannot flood it.
@@ -2537,6 +2627,7 @@ impl Process {
             // execveat(dirfd, path, argv, envp, flags)
             SYS_EXECVEAT => return self.sys_exec(a[1], a[2], a[3], a[0] as i64, a[4], mmu),
             SYS_WAIT4 => return self.sys_wait4(a, mmu),
+            SYS_WAITID => return self.sys_waitid(a, mmu),
             SYS_EPOLL_CREATE1 => self.sys_epoll_create1(a[0]),
             SYS_EPOLL_CTL => self.sys_epoll_ctl(a, mmu, out),
             SYS_EPOLL_PWAIT => return self.sys_epoll_pwait(a, mmu),
@@ -7160,6 +7251,39 @@ impl Process {
 /// Size of the AArch64 Linux `struct rusage`: two `timeval`s (`ru_utime`, `ru_stime`, 16 bytes each) then
 /// fourteen 8-byte longs (`ru_maxrss` .. `ru_nivcsw`).
 const RUSAGE_SIZE: usize = 2 * 16 + 14 * 8;
+
+/// Size of the AArch64 Linux `siginfo_t`.
+const SIGINFO_SIZE: usize = 128;
+/// `si_signo` of a child state change.
+const SIGCHLD: i32 = 17;
+/// `si_code` of a `SIGCHLD` siginfo for a child that exited normally.
+const CLD_EXITED: i32 = 1;
+/// `si_code` of a `SIGCHLD` siginfo for a child killed by a signal.
+const CLD_KILLED: i32 = 2;
+/// `si_code` of a `SIGCHLD` siginfo for a child killed by a signal that dumped core.
+const CLD_DUMPED: i32 = 3;
+
+/// Linux's 128-byte `SIGCHLD` `siginfo_t` for an exited child: `si_code`/`si_status` decoded from the raw
+/// wait status as `wait_task_zombie` does, and the `_sigchld` fields at their arm64 offsets (`si_pid` 16,
+/// `si_uid` 20, `si_status` 24); everything else is zero. A normal exit (`code << 8`) is `CLD_EXITED` with
+/// the exit code, and a signal death (the signal number, core-dump bit 0x80) is `CLD_KILLED`/`CLD_DUMPED`
+/// with the signal.
+fn child_siginfo(pid: u32, status: i32) -> [u8; SIGINFO_SIZE] {
+    let (code, si_status) = if status & 0x7f == 0 {
+        (CLD_EXITED, status >> 8)
+    } else if status & 0x80 != 0 {
+        (CLD_DUMPED, status & 0x7f)
+    } else {
+        (CLD_KILLED, status & 0x7f)
+    };
+    let mut info = [0u8; SIGINFO_SIZE];
+    info[0..4].copy_from_slice(&SIGCHLD.to_le_bytes());
+    info[8..12].copy_from_slice(&code.to_le_bytes());
+    info[16..20].copy_from_slice(&(pid as i32).to_le_bytes());
+    info[20..24].copy_from_slice(&(UID as u32).to_le_bytes());
+    info[24..28].copy_from_slice(&si_status.to_le_bytes());
+    info
+}
 
 /// `getrusage(who, usage)` for `RUSAGE_SELF` (0) and `RUSAGE_CHILDREN` (-1). The guest keeps no resource
 /// accounting and never has waited-for children, so every field is zero: the answer is the same on every run.
