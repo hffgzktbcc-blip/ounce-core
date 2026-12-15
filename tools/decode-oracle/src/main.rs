@@ -6,6 +6,7 @@
 
 mod aliases;
 mod check;
+mod directed;
 mod elf;
 mod report;
 
@@ -18,6 +19,8 @@ use report::Stats;
 struct Args {
     word: Option<u32>,
     sweep: bool,
+    /// Encoding-directed sweep: every word of each template class in `directed::CLASSES`.
+    directed: bool,
     seed: u64,
     count: usize,
     elfs: Vec<String>,
@@ -28,7 +31,7 @@ struct Args {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: decode-oracle --word <hex> | --sweep --seed <u64> --count <usize> [--elf <path>...] [--out <path>] [--dump <path>]"
+        "usage: decode-oracle --word <hex> | --sweep --seed <u64> --count <usize> | --directed [--elf <path>...] [--out <path>] [--dump <path>]"
     );
     std::process::exit(2)
 }
@@ -37,6 +40,7 @@ fn parse_args() -> Args {
     let mut a = Args {
         word: None,
         sweep: false,
+        directed: false,
         seed: 0,
         count: 0,
         elfs: vec![],
@@ -54,6 +58,7 @@ fn parse_args() -> Args {
                 a.word = Some(u32::from_str_radix(v, 16).unwrap_or_else(|_| usage()));
             }
             "--sweep" => a.sweep = true,
+            "--directed" => a.directed = true,
             "--seed" => {
                 a.seed = val().parse().unwrap_or_else(|_| usage());
                 have_seed = true;
@@ -72,7 +77,10 @@ fn parse_args() -> Args {
             _ => usage(),
         }
     }
-    if a.word.is_none() && !(a.sweep && have_seed && have_count) {
+    if a.word.is_none() && !a.directed && !(a.sweep && have_seed && have_count) {
+        usage();
+    }
+    if a.sweep && !(have_seed && have_count) {
         usage();
     }
     a
@@ -165,7 +173,27 @@ fn main() -> ExitCode {
     }
 
     let failed = random.failed() || elf_stats.values().any(Stats::failed);
-    let json = report::to_json(args.seed, args.count, &random, &elf_stats, failed);
+    let directed: BTreeMap<String, Stats> = if args.directed {
+        directed::sweep().into_iter().map(|(n, s)| (n.to_string(), s)).collect()
+    } else {
+        BTreeMap::new()
+    };
+    let mut directed_failed = false;
+    for (name, st) in &directed {
+        // These classes are all implemented, so a valid word ounce-core rejects is a new gap, not a
+        // known one: no cap here, unlike the random sweep.
+        if st.gaps() > 0 || st.failed() {
+            directed_failed = true;
+            eprintln!(
+                "directed {name}: {} of {} words ounce-core rejects but the oracle accepts, failed={}",
+                st.gaps(),
+                st.total,
+                st.failed()
+            );
+        }
+    }
+    let failed = failed || directed_failed;
+    let json = report::to_json(args.seed, args.count, &random, &elf_stats, &directed, failed);
     match &args.out {
         Some(p) => {
             if let Err(e) = std::fs::write(p, &json) {
