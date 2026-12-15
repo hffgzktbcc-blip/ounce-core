@@ -1,5 +1,6 @@
 //! Neighbouring-mutant regression tests (H1 follow-up): encoding forms next to the 13 Dec planted bugs that
-//! still survived -- ADDS/SUBS immediate 64-bit V, CLS 32-bit, and ROR shifted-register 32-bit.
+//! still survived -- ADDS/SUBS immediate 64-bit V, CLS 32-bit, and ROR shifted-register 32-bit; plus their
+//! 15 Dec neighbours SUBS/CMP immediate 32-bit V and ROR shifted-register 64-bit, which survived all 738 tests.
 //! Expected values come from the Arm Architecture Reference Manual: overflow from the AddWithCarry
 //! definition, CLS as the count of leading sign bits minus one, and ROR as a rotate-right of the shifted
 //! operand. Encodings were checked with the Apple clang assembler, and every row was also run natively on
@@ -116,6 +117,62 @@ fn cls32_count() {
         (0x5ac0_1420, 0x0, 0x1, 0x0, 0, 30, 0), // cls w0, w1
         (0x5ac0_1420, 0x0, 0xffff_fffe, 0x0, 0, 30, 0), // cls w0, w1
     ]);
+}
+
+#[test]
+fn ror_shifted_reg64() {
+    // 64-bit logical shifted-register ROR (the 64-bit neighbour of ror_shifted_reg32): per the
+    // Arm ARM, ROR is a rotate-right of the shifted operand. A left rotate would give 0x2 for
+    // the ror #1 row below, not 0x8000_0000_0000_0000.
+    #[rustfmt::skip]
+    check_rows(&[
+        (0xaac2_13e0, 0x0, 0x0, 0x1, 0, 0x1000_0000_0000_0000, 0), // orr x0, xzr, x2, ror #4
+        (0xaac2_07e0, 0x0, 0x0, 0x1, 0, 0x8000_0000_0000_0000, 0), // orr x0, xzr, x2, ror #1
+        (0x8ac2_2020, 0x0, 0xffff_ffff_ffff_ffff, 0x0123_4567_89ab_cdef, 0, 0xef01_2345_6789_abcd, 0), // and x0, x1, x2, ror #8
+    ]);
+}
+
+#[test]
+fn subs_imm32_v() {
+    // 32-bit SUBS/CMP immediate V (the 32-bit neighbour of subs_imm64_v): the overflow term is
+    // (op1 ^ op2) & (op1 ^ res) & bit 31, not bit 30. The 0x4000_0000 row has bit 30 set in that
+    // term but no overflow, so a bit-30 mutant sets V wrongly there.
+    #[rustfmt::skip]
+    check_rows(&[
+        (0x7100_043f, 0x0, 0x8000_0000, 0x0, 0, 0x0, 3), // cmp w1, #1 (subs wzr, w1, #1): V=1
+        (0x7100_043f, 0x0, 0x7fff_ffff, 0x0, 0, 0x0, 2), // cmp w1, #1: V=0
+        (0x7100_043f, 0x0, 0x4000_0000, 0x0, 0, 0x0, 2), // cmp w1, #1: V=0 (bit 30 set in the overflow term)
+        (0x7100_0420, 0x0, 0x8000_0000, 0x0, 0, 0x7fff_ffff, 3), // subs w0, w1, #1: V=1, w0=0x7fff_ffff
+    ]);
+}
+
+/// Runs `cmp w1, #1; <b.cond +8>` from CODE and returns the pc after the branch.
+fn branch_after_cmp(w1: u32, branch: u32) -> u64 {
+    let mut mem = Memory::new();
+    mem.map_range(CODE, 0x1000, Permission::READ_WRITE_EXECUTE);
+    for (i, word) in [0x7100_043f, branch, 0x5280_0000, 0x5280_0020, SVC].iter().enumerate() {
+        mem.write_u32(CODE + 4 * i as u64, *word).unwrap();
+    }
+    let mut cpu = Cpu::new();
+    cpu.regs.pc = CODE;
+    cpu.regs.write_x(1, w1 as u64);
+    for _ in 0..2 {
+        assert!(matches!(cpu.step(&mut mem), Ok(StepResult::Continue)));
+    }
+    cpu.regs.pc
+}
+
+#[test]
+fn cmp_imm32_v_drives_b_vs_and_b_lt() {
+    // `cmp w1, #1` sets V=1 for w1 = 0x8000_0000 (INT_MIN - 1 overflows), so `b.vs` is taken and
+    // `b.lt` is taken too (N=0 != V=1); for w1 = 0x7fff_ffff neither is taken.
+    let (taken, fallthrough) = (CODE + 12, CODE + 8);
+    for &(w1, vs_taken, lt_taken) in &[(0x8000_0000u32, true, true), (0x7fff_ffff, false, false)] {
+        let vs = branch_after_cmp(w1, 0x5400_0046); // b.vs #8
+        assert_eq!(vs, if vs_taken { taken } else { fallthrough }, "b.vs w1={w1:#x}");
+        let lt = branch_after_cmp(w1, 0x5400_004b); // b.lt #8
+        assert_eq!(lt, if lt_taken { taken } else { fallthrough }, "b.lt w1={w1:#x}");
+    }
 }
 
 #[test]
