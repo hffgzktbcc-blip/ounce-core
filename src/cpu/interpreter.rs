@@ -512,7 +512,10 @@ impl Cpu {
                         ShiftType::Lsl => raw_rm.wrapping_shl(sh),
                         ShiftType::Lsr => raw_rm.wrapping_shr(sh),
                         ShiftType::Asr => ((raw_rm as i64).wrapping_shr(sh)) as u64,
-                        ShiftType::Ror => raw_rm.rotate_right(sh),
+                        // Decoder returns Undefined for ADD/SUB shifted-register shift type 11.
+                        ShiftType::Ror => {
+                            unreachable!("ADD/SUB shifted-register has no ROR form (decoder reserves shift 11)")
+                        }
                     }
                 } else {
                     let sh = (shift_amount & 31) as u32;
@@ -521,7 +524,10 @@ impl Cpu {
                         ShiftType::Lsl => rm32.wrapping_shl(sh),
                         ShiftType::Lsr => rm32.wrapping_shr(sh),
                         ShiftType::Asr => ((rm32 as i32).wrapping_shr(sh)) as u32,
-                        ShiftType::Ror => rm32.rotate_right(sh),
+                        // Decoder returns Undefined for ADD/SUB shifted-register shift type 11.
+                        ShiftType::Ror => {
+                            unreachable!("ADD/SUB shifted-register has no ROR form (decoder reserves shift 11)")
+                        }
                     };
                     shifted32 as u64
                 };
