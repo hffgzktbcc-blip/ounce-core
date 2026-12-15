@@ -686,6 +686,35 @@ fn native_failure(e: &super::native::NativeError) -> (i32, StopDetail) {
     }
 }
 
+/// One guest task: its address space, its process state (files, signals, cwd) and its threads.
+/// The runner keeps a table of them; today there is exactly one task.
+/// `fork` will add `pid`, `parent` and `exit` fields once a second task can exist.
+struct Task {
+    mmu: Memory,
+    proc: Process,
+    threads: Threads,
+}
+
+/// The guest's tasks (one per process) and which one the CPU is running.
+struct TaskTable {
+    tasks: Vec<Task>,
+    current: usize,
+}
+
+impl TaskTable {
+    fn new(task: Task) -> Self {
+        Self {
+            tasks: vec![task],
+            current: 0,
+        }
+    }
+
+    /// The task the CPU runs.
+    fn current(&mut self) -> &mut Task {
+        &mut self.tasks[self.current]
+    }
+}
+
 fn run_traced(
     elf_bytes: &[u8],
     argv: &[String],
@@ -788,11 +817,18 @@ fn run_traced(
         return fail(why, EXIT_LOAD_ERROR, StopDetail::not_started(), "none", 0, 0);
     }
     let (mut insns, mut syscalls) = (0u64, 0u64);
-    let mut threads = super::threads::Threads::new(proc.pid);
+    // One task today: `fork` will push more and point `current` at the one that runs.
+    let pid = proc.pid;
+    let mut tasks = TaskTable::new(Task {
+        mmu,
+        proc,
+        threads: super::threads::Threads::new(pid),
+    });
     // While a trace records, the engine runs one instruction at a time; the thread quantum still counts whole slices.
     let mut quantum_used = 0usize;
     // Every stop breaks out with its report, so the engine counters are read in one place.
     let mut report = loop {
+        let task = tasks.current();
         if insns >= opts.max_instructions {
             break fail(
                 format!(
@@ -810,13 +846,15 @@ fn run_traced(
             cpu.counter_ticks = cpu.counter_ticks.max(insns);
         }
         // an `alarm`/`setitimer` expiry is noticed between slices, system call or not
-        proc.set_retired_instructions(insns);
-        if proc.itimer_due() {
-            let outcome = proc.fire_itimer();
+        task.proc.set_retired_instructions(insns);
+        if task.proc.itimer_due() {
+            let outcome = task.proc.fire_itimer();
             // as on Linux, an interrupted exclusive sequence has to start again
             cpu.exclusive = None;
             let action = match outcome {
-                Outcome::Return(0) => run_raised_handlers(cpu.regs.pc, 103, &mut cpu, &mut mmu, &mut proc, &threads),
+                Outcome::Return(0) => {
+                    run_raised_handlers(cpu.regs.pc, 103, &mut cpu, &mut task.mmu, &mut task.proc, &task.threads)
+                }
                 Outcome::Exit(code) => SvcAction::Stop(SvcStop::Exited { code, pc: cpu.regs.pc }),
                 other => SvcAction::Stop(SvcStop::Panic {
                     nr: 103,
@@ -824,20 +862,20 @@ fn run_traced(
                 }),
             };
             if let SvcAction::Stop(stop) = action {
-                break svc_stop_report(stop, Some(&cpu), Some(&mmu), engine_name, insns, syscalls);
+                break svc_stop_report(stop, Some(&cpu), Some(&task.mmu), engine_name, insns, syscalls);
             }
         }
-        let slice = threads.slice(opts.max_instructions - insns);
+        let slice = task.threads.slice(opts.max_instructions - insns);
         let slice = match recorder.as_ref().and_then(|r| r.skip_remaining()) {
             Some(rem) => slice.min(rem.min(usize::MAX as u64) as usize),
             None => slice,
         };
         let tracing = recorder.as_ref().is_some_and(|r| r.recording());
         let (n, exit) = if let Some(rec) = recorder.as_deref_mut().filter(|_| tracing) {
-            let pending = rec.pre(&cpu, &mmu);
-            let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut mmu, 1)) {
+            let pending = rec.pre(&cpu, &task.mmu);
+            let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut task.mmu, 1)) {
                 Ok(r) => r,
-                Err(why) => break internal_error(&why, "engine", &cpu, &mmu, engine_name, insns, syscalls),
+                Err(why) => break internal_error(&why, "engine", &cpu, &task.mmu, engine_name, insns, syscalls),
             };
             match n {
                 1 => rec.post(&cpu, pending),
@@ -854,9 +892,9 @@ fn run_traced(
             }
             (n, exit)
         } else {
-            let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut mmu, slice)) {
+            let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut task.mmu, slice)) {
                 Ok(r) => r,
-                Err(why) => break internal_error(&why, "engine", &cpu, &mmu, engine_name, insns, syscalls),
+                Err(why) => break internal_error(&why, "engine", &cpu, &task.mmu, engine_name, insns, syscalls),
             };
             if let Some(rec) = recorder.as_deref_mut() {
                 rec.count_unrecorded(n as u64);
@@ -867,30 +905,30 @@ fn run_traced(
         insns += n as u64;
         match exit {
             BlockExit::Svc { svc_id } => {
-                proc.set_retired_instructions(insns);
+                task.proc.set_retired_instructions(insns);
                 let trace: Option<&mut dyn FnMut(&str)> = if opts.trace_syscalls { Some(log) } else { None };
                 match handle_svc(
                     svc_id,
                     &mut cpu,
-                    &mut mmu,
-                    &mut proc,
-                    &mut threads,
+                    &mut task.mmu,
+                    &mut task.proc,
+                    &mut task.threads,
                     out,
                     &mut syscalls,
                     trace,
                 ) {
                     SvcAction::Continue => continue,
                     SvcAction::Stop(stop) => {
-                        break svc_stop_report(stop, Some(&cpu), Some(&mmu), engine_name, insns, syscalls);
+                        break svc_stop_report(stop, Some(&cpu), Some(&task.mmu), engine_name, insns, syscalls);
                     }
                 }
             }
             BlockExit::Fault { pc } => {
-                let delivery = proc.deliver_fault(&mut cpu, &mut mmu, pc);
+                let delivery = task.proc.deliver_fault(&mut cpu, &mut task.mmu, pc);
                 if matches!(delivery, SyncFault::Delivered) {
                     continue;
                 }
-                let (diagnosis, detail) = diagnose_fault(&mut cpu, &mut mmu, pc, &image.symbols);
+                let (diagnosis, detail) = diagnose_fault(&mut cpu, &mut task.mmu, pc, &image.symbols);
                 if let SyncFault::Fatal(sig) = delivery {
                     // Default action of a forced SIGILL/SIGBUS: the process dies of the signal, which a shell
                     // reports as 128 + signal. The diagnosis still names the instruction or register.
@@ -911,7 +949,7 @@ fn run_traced(
                 break fail(diagnosis, EXIT_FAULT, detail, engine_name, insns, syscalls);
             }
             // the slice ran out: the next runnable thread gets the CPU
-            _ => threads.preempt(&mut cpu),
+            _ => task.threads.preempt(&mut cpu),
         }
     };
     if let Some((native, fallback)) = engine.tier4_counters() {
