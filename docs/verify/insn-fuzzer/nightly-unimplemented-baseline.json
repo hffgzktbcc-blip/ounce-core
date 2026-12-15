@@ -1,0 +1,74 @@
+{
+  "schema": "ounce-core/nightly-unimplemented-baseline-v1",
+  "purpose": "Per-family expected 'emulator unimplemented' counts for nightly-fuzz.yml. A family gets fuzz-replay --strict-unimplemented automatically only when expect_zero_unimplemented is true here; a manual dispatch can always opt in. Counts come from the recorded traces named in each entry; families with no recorded trace are never auto-strict.",
+  "families": {
+    "int": {
+      "expect_zero_unimplemented": true,
+      "recorded": {
+        "seed": 20261211,
+        "words": 200000,
+        "host_executed": 69535,
+        "emulator_unimplemented": {"tier3": 0, "tier4": 0}
+      },
+      "sources": [
+        "docs/verify/insn-fuzzer/m3-20261211-int.host.log",
+        "docs/verify/insn-fuzzer/m3-20261211-int.tier3.log",
+        "docs/verify/insn-fuzzer/m3-20261211-int.tier4.log"
+      ],
+      "note": "Zero recorded on Apple M3 (m3-20261211 logs, retained 12 Dec 2026). docs/verify/insn-fuzzer/README.md (int section) records several hundred more host-executed int words unimplemented on Neoverse-N2 than on Apple, so a strict manual run on ubuntu-24.04-arm can fail on host-extension words; the scheduled nightly runs macos-latest."
+    },
+    "sve": {
+      "expect_zero_unimplemented": false,
+      "recorded": {
+        "seeds": [20261213, 20261214],
+        "words_per_seed": 5000,
+        "host_executed_per_seed": [2671, 2642],
+        "emulator_unimplemented": {"20261213": 984, "20261214": 987}
+      },
+      "sources": ["tools/sail-oracle/run-20261213.txt"],
+      "note": "SVE is partial (docs/LIMITS.md): about 37% of host-executed SVE words were unimplemented in both recorded seeds, so strict would fail every run. Auto-strict stays off."
+    },
+    "default": {
+      "expect_zero_unimplemented": false,
+      "recorded": {"emulator_unimplemented": null},
+      "sources": ["docs/verify/insn-fuzzer/README.md"],
+      "note": "README 'Not covered' records about 11% of host-executed words unimplemented in the recorded default-space run (top classes 0x4f00fc00, 0x0f00fc00, 0x6e20f800); no exact count is retained in the repo, so none is baselined here."
+    },
+    "mem": {
+      "expect_zero_unimplemented": false,
+      "recorded": {"emulator_unimplemented": null},
+      "sources": [],
+      "note": "No recorded unimplemented count for --family mem in the repo (could not check); never auto-strict until a trace is recorded."
+    },
+    "atomic": {
+      "expect_zero_unimplemented": false,
+      "recorded": {"emulator_unimplemented": null},
+      "sources": [],
+      "note": "No recorded unimplemented count for --family atomic in the repo (could not check); never auto-strict until a trace is recorded."
+    },
+    "excl": {
+      "expect_zero_unimplemented": false,
+      "recorded": {"emulator_unimplemented": null},
+      "sources": ["docs/verify/insn-fuzzer/README.md"],
+      "note": "README records 0 differences after the store-exclusive fix (seed 20261209, 100000 words, 92128 executed, Apple M3 and Neoverse) but retains no unimplemented count, so this is not baselined as zero."
+    },
+    "branch": {
+      "expect_zero_unimplemented": false,
+      "recorded": {"emulator_unimplemented": null},
+      "sources": [],
+      "note": "No recorded unimplemented count for --family branch in the repo (could not check); never auto-strict until a trace is recorded."
+    },
+    "edge": {
+      "expect_zero_unimplemented": false,
+      "recorded": {"emulator_unimplemented": null},
+      "sources": [],
+      "note": "Corpus edge (fixed FP edge-case corpus): no recorded unimplemented count in the repo (could not check); never auto-strict until a trace is recorded."
+    },
+    "mask": {
+      "expect_zero_unimplemented": false,
+      "recorded": {"emulator_unimplemented": null},
+      "sources": [],
+      "note": "word_mask/word_value picks an arbitrary encoding class per run, so there is no per-family expectation to baseline; never auto-strict (manual opt-in still available)."
+    }
+  }
+}
