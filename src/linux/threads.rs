@@ -82,13 +82,15 @@ struct Thread {
     io_expired: bool,
     /// Blocked in `wait4` for a child of its process: another task's exit wakes it.
     waiting_child: bool,
+    /// Blocked in a `CLONE_VFORK` clone until this child execs or exits (Linux's `wait_for_vfork_done`).
+    vfork_child: Option<u32>,
     /// `prctl(PR_SET_NAME)`: at most 15 bytes, NUL-padded as the kernel keeps `comm`
     name: [u8; 16],
 }
 
 impl Thread {
     fn runnable(&self) -> bool {
-        self.wait.is_none() && !self.io_blocked && !self.waiting_child
+        self.wait.is_none() && !self.io_blocked && !self.waiting_child && self.vfork_child.is_none()
     }
 }
 
@@ -135,6 +137,7 @@ impl Threads {
                 io_timed: false,
                 io_expired: false,
                 waiting_child: false,
+                vfork_child: None,
                 name: [0; 16],
             }],
             current: 0,
@@ -166,6 +169,7 @@ impl Threads {
                 io_timed: false,
                 io_expired: false,
                 waiting_child: false,
+                vfork_child: None,
                 name,
             }],
             current: 0,
@@ -230,6 +234,7 @@ impl Threads {
             io_timed: false,
             io_expired: false,
             waiting_child: false,
+            vfork_child: None,
             name: [0; 16],
         }];
         self.current = 0;
@@ -299,6 +304,22 @@ impl Threads {
         }
     }
 
+    /// The running thread cloned with `CLONE_VFORK`: it sleeps until `child` execs or exits, as Linux's
+    /// `wait_for_vfork_done` does. Another thread of the process may still run.
+    pub fn block_on_vfork(&mut self, child: u32, cpu: &mut Cpu) -> Step {
+        self.list[self.current].vfork_child = Some(child);
+        self.switch_from_current(cpu)
+    }
+
+    /// `child` exec'd or exited: a thread of this process waiting on it may run again.
+    pub fn wake_vfork_waiters(&mut self, child: u32) {
+        for t in self.list.iter_mut() {
+            if t.vfork_child == Some(child) {
+                t.vfork_child = None;
+            }
+        }
+    }
+
     /// Whether the running thread's timed wait has just run out.
     pub fn take_expired(&mut self) -> bool {
         std::mem::take(&mut self.list[self.current].io_expired)
@@ -354,6 +375,7 @@ impl Threads {
             io_timed: false,
             io_expired: false,
             waiting_child: false,
+            vfork_child: None,
             name,
         });
         Step::Return(i64::from(tid))
@@ -516,7 +538,10 @@ impl Threads {
                             .map(|t| match &t.wait {
                                 Some(w) => format!("tid {} in futex on {:#x}", t.tid, w.addr),
                                 None if t.waiting_child => format!("tid {} waiting for a child", t.tid),
-                                None => format!("tid {} waiting to read or select", t.tid),
+                                None => match t.vfork_child {
+                                    Some(child) => format!("tid {} waiting for vfork child {}", t.tid, child),
+                                    None => format!("tid {} waiting to read or select", t.tid),
+                                },
                             })
                             .collect();
                         return Step::Deadlock(format!(

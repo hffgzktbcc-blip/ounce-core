@@ -1060,6 +1060,296 @@ fn fork_child_runs_as_a_second_task_and_wait4_reaps_it() {
     }
 }
 
+/// A tiny AArch64 guest builder for the vfork tests: `word` instructions plus `addr` placeholders for
+/// string/scratch labels in the same RWX segment, resolved when `elf` is called (the data follows the code).
+#[derive(Default)]
+struct GuestAsm {
+    code: Vec<u32>,
+    data: Vec<u8>,
+    /// `(first of three mov_imm words, register, offset in data)` to patch with the final address.
+    labels: Vec<(usize, u32, u64)>,
+    /// `(cbz word, register)` to patch with a branch target.
+    branches: Vec<(usize, u32)>,
+}
+
+impl GuestAsm {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn word(&mut self, w: u32) {
+        self.code.push(w);
+    }
+
+    /// `movz x{reg}, #{imm}` (a 16-bit immediate).
+    fn movz(&mut self, reg: u32, imm: u16) {
+        self.word(0xD280_0000 | u32::from(imm) << 5 | reg);
+    }
+
+    /// `mov x{reg}, xzr`.
+    fn zero(&mut self, reg: u32) {
+        self.word(0xAA1F03E0 | reg);
+    }
+
+    /// `mov x{dst}, x{src}`.
+    fn mov(&mut self, dst: u32, src: u32) {
+        self.word(0xAA0003E0 | src << 16 | dst);
+    }
+
+    /// `x{reg}` = the address of a data label (filled in by `elf`).
+    fn addr(&mut self, reg: u32, label: u64) {
+        self.labels.push((self.code.len(), reg, label));
+        self.code.extend([0, 0, 0]);
+    }
+
+    /// A NUL-terminated string in the data area; returns its label.
+    fn text(&mut self, s: &str) -> u64 {
+        let at = self.data.len() as u64;
+        self.data.extend(s.bytes());
+        self.data.push(0);
+        at
+    }
+
+    /// Zeroed scratch bytes in the data area; returns their label.
+    fn scratch(&mut self, len: usize) -> u64 {
+        let at = self.data.len() as u64;
+        self.data.resize(self.data.len() + len, 0);
+        at
+    }
+
+    /// `svc #0` with `x8 = {nr}`.
+    fn syscall(&mut self, nr: u16) {
+        self.movz(8, nr);
+        self.word(0xD400_0001);
+    }
+
+    /// `cbz x{reg}, <target>`; returns a branch id for `patch_branch`.
+    fn branch_if_zero(&mut self, reg: u32) -> usize {
+        self.branches.push((self.code.len(), reg));
+        self.code.push(0);
+        self.branches.len() - 1
+    }
+
+    fn patch_branch(&mut self, branch: usize, target: usize) {
+        let (at, reg) = self.branches[branch];
+        let words = target.wrapping_sub(at) as u32;
+        self.code[at] = 0xB400_0000 | (words & 0x7FFFF) << 5 | reg;
+    }
+
+    fn elf(&mut self) -> Vec<u8> {
+        let data_start = 0x40_0000 + 120 + 4 * self.code.len() as u64;
+        for (at, reg, offset) in std::mem::take(&mut self.labels) {
+            self.code[at..at + 3].copy_from_slice(&load_imm(reg, data_start + offset));
+        }
+        let data = std::mem::take(&mut self.data);
+        for chunk in data.chunks(4) {
+            let mut w = [0u8; 4];
+            w[..chunk.len()].copy_from_slice(chunk);
+            self.code.push(u32::from_le_bytes(w));
+        }
+        tiny_elf(&self.code)
+    }
+}
+
+/// The image a vfork child execs in the tests: writes `text` to stdout and exits 0.
+fn writer_guest(text: &str) -> Vec<u8> {
+    let mut g = GuestAsm::new();
+    let msg = g.text(text);
+    g.movz(0, 1);
+    g.addr(1, msg);
+    g.movz(2, text.len() as u16);
+    g.syscall(64); // write
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    g.elf()
+}
+
+/// Emits `clone(CLONE_VM | CLONE_VFORK | SIGCHLD)` and a `cbz` the caller patches to a child block:
+/// returns the branch id for `patch_branch`.
+fn vfork_head(g: &mut GuestAsm) -> usize {
+    g.movz(0, 0x4111);
+    for reg in 1..=4 {
+        g.zero(reg);
+    }
+    g.syscall(220); // clone
+    g.branch_if_zero(0)
+}
+
+/// Parent tail: `wait4(x9, &status, 0, 0)`, then exit with the child's exit code (`status >> 8`).
+fn wait4_and_exit_status(g: &mut GuestAsm, status: u64) {
+    g.mov(9, 0);
+    g.mov(0, 9);
+    g.addr(10, status);
+    g.mov(1, 10);
+    g.zero(2);
+    g.zero(3);
+    g.syscall(260); // wait4
+    g.word(0xB940_0000 | 10 << 5); // ldr w0, [x10]
+    g.word(0x5308_7C00); // lsr w0, w0, #8
+    g.syscall(93); // exit
+}
+
+/// A vfork child runs the exec'd image while the parent waits: the parent's write only comes after the
+/// child's `exec ok`, which is what CLONE_VFORK means (without it the parent writes first).
+#[test]
+fn a_vfork_parent_resumes_after_the_child_execs() {
+    let dir = std::env::temp_dir().join(format!("ounce_vfork_exec_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("writer"), writer_guest("exec ok\n")).unwrap();
+    let mut g = GuestAsm::new();
+    let path = g.text("/writer");
+    let parent_text = g.text("parent\n");
+    let to_child = vfork_head(&mut g);
+    // parent: runs only once the child has exec'd (or exited)
+    g.movz(0, 1);
+    g.addr(1, parent_text);
+    g.movz(2, 7);
+    g.syscall(64); // write
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    // child: exec the writer; an exec that returns is a failure
+    g.addr(0, path);
+    g.zero(1);
+    g.zero(2);
+    g.syscall(221); // execve
+    g.movz(0, 1);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            root: Some(dir.clone()),
+            ..Options::default()
+        };
+        let r = run(&elf, &["vfork".to_string()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(String::from_utf8_lossy(&cap.out), "exec ok\nparent\n", "{tier:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A vfork child that exits without exec wakes the parent with a normal child exit: `wait4` returns its
+/// pid and the status word is the child's exit code << 8, which the parent turns back into its own exit code.
+#[test]
+fn a_vfork_child_that_exits_without_exec_hands_its_status_to_wait4() {
+    let mut g = GuestAsm::new();
+    let child_text = g.text("child\n");
+    let status = g.scratch(4);
+    let to_child = vfork_head(&mut g);
+    // parent: wait4(pid, &status, 0, 0), then exit(status >> 8)
+    wait4_and_exit_status(&mut g, status);
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    // child: write and exit 42 without exec
+    g.movz(0, 1);
+    g.addr(1, child_text);
+    g.movz(2, 6);
+    g.syscall(64); // write
+    g.movz(0, 42);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["vfork"], tier);
+        assert_eq!(r.stop, Stop::Exited(42), "{tier:?}: {r:?}");
+        assert_eq!(out, "child\n", "{tier:?}");
+    }
+}
+
+/// A failed exec in the child does not wake the parent: the child then waits on a futex nobody can wake,
+/// so with the parent still blocked the run stops as the deadlock, and the parent's write never happens.
+#[test]
+fn a_vfork_parent_stays_blocked_when_the_child_fails_to_exec() {
+    use super::runner::EXIT_BUDGET;
+    let mut g = GuestAsm::new();
+    let missing = g.text("/missing");
+    let parent_text = g.text("parent\n");
+    let word = g.scratch(4);
+    let to_child = vfork_head(&mut g);
+    // parent: must never run
+    g.movz(0, 1);
+    g.addr(1, parent_text);
+    g.movz(2, 7);
+    g.syscall(64); // write
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    // child: exec fails, then FUTEX_WAIT on a word that stays 0 with no other thread to wake it
+    g.addr(0, missing);
+    g.zero(1);
+    g.zero(2);
+    g.syscall(221); // execve
+    g.addr(0, word);
+    g.movz(1, 0); // FUTEX_WAIT
+    g.movz(2, 0);
+    g.syscall(98); // futex
+    g.movz(0, 1);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["vfork"], tier);
+        assert!(
+            matches!(r.stop, Stop::Failed { status, .. } if status == EXIT_BUDGET),
+            "{tier:?}: {r:?}"
+        );
+        assert_eq!(out, "", "{tier:?}: the parent ran before the child exited");
+    }
+}
+
+/// A vfork child killed by a signal still wakes the parent: SIGKILL ends the child with status 137
+/// (128 + 9, the runner's encoding of a signal death), which `wait4` hands back like an exit.
+#[test]
+fn a_vfork_child_killed_by_a_signal_wakes_the_parent() {
+    let mut g = GuestAsm::new();
+    let status = g.scratch(4);
+    let to_child = vfork_head(&mut g);
+    // parent: wait4(pid, &status, 0, 0), then exit(status >> 8)
+    wait4_and_exit_status(&mut g, status);
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    // child: kill(getpid(), SIGKILL)
+    g.syscall(172); // getpid, the pid stays in x0
+    g.movz(1, 9); // SIGKILL
+    g.syscall(129); // kill
+    g.movz(0, 1);
+    g.syscall(93); // exit, if the kill did not end it
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["vfork"], tier);
+        assert_eq!(r.stop, Stop::Exited(137), "{tier:?}: {r:?}");
+        assert_eq!(out, "", "{tier:?}");
+    }
+}
+
+/// A vfork child that fails to exec and then exits still wakes the parent, which reaps its status.
+#[test]
+fn a_vfork_child_that_fails_to_exec_then_exits_still_wakes_the_parent() {
+    let mut g = GuestAsm::new();
+    let missing = g.text("/missing");
+    let status = g.scratch(4);
+    let to_child = vfork_head(&mut g);
+    // parent: wait4(pid, &status, 0, 0), then exit(status >> 8)
+    wait4_and_exit_status(&mut g, status);
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    // child: the exec fails, then it exits 7
+    g.addr(0, missing);
+    g.zero(1);
+    g.zero(2);
+    g.syscall(221); // execve
+    g.movz(0, 7);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["vfork"], tier);
+        assert_eq!(r.stop, Stop::Exited(7), "{tier:?}: {r:?}");
+        assert_eq!(out, "", "{tier:?}");
+    }
+}
+
 /// `movz`/`movk`: loads a 64-bit value into `reg` from its three low 16-bit halves.
 fn load_imm(reg: u32, value: u64) -> [u32; 3] {
     let half = |i: u32| ((value >> (16 * i)) & 0xffff) as u32;

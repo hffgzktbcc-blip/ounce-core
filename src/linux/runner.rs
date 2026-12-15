@@ -815,6 +815,7 @@ impl TaskTable {
     /// Records the current task's exit status in its parent, whose threads waiting in `wait4` wake,
     /// and removes it from the table. The status stays in the parent's child list (a zombie without
     /// the address space), so a fork/wait loop does not keep every dead child's memory.
+    /// A `CLONE_VFORK` parent sleeping on this child wakes too, exec or not, as on Linux.
     /// Returns the exiting task's pid.
     fn exit_current(&mut self, status: i32) -> u32 {
         let task = &self.tasks[self.current];
@@ -822,12 +823,26 @@ impl TaskTable {
         if let Some(parent) = self.tasks.iter_mut().find(|t| t.proc.pid == ppid) {
             parent.proc.record_child_exit(pid, status);
             parent.threads.wake_child_waiters();
+            parent.threads.wake_vfork_waiters(pid);
         }
         self.tasks.remove(self.current);
         if self.current >= self.tasks.len() {
             self.current = 0;
         }
         pid
+    }
+
+    /// The current task cloned with `CLONE_VFORK`: its calling thread sleeps until `child` execs or exits.
+    fn block_on_vfork(&mut self, child: u32, cpu: &mut Cpu) -> Step {
+        self.tasks[self.current].threads.block_on_vfork(child, cpu)
+    }
+
+    /// The current task exec'd: a parent sleeping in `CLONE_VFORK` on it may run again.
+    fn wake_vfork_parent(&mut self) {
+        let (pid, ppid) = (self.tasks[self.current].proc.pid, self.tasks[self.current].proc.ppid);
+        if let Some(parent) = self.tasks.iter_mut().find(|t| t.proc.pid == ppid) {
+            parent.threads.wake_vfork_waiters(pid);
+        }
     }
 }
 
@@ -1038,10 +1053,20 @@ fn run_traced(
     });
     // While a trace records, the engine runs one instruction at a time; the thread quantum still counts whole slices.
     let mut quantum_used = 0usize;
+    // The task whose code is in the engines' caches (each task has its own address space).
+    let mut running = 0usize;
     // Every stop breaks out with its report, so the engine counters are read in one place.
     let mut report = loop {
         // the main process's exit ends the run; a forked child's does not
         let is_main = tasks.current == 0;
+        // The engines cache decoded and compiled code by pc alone, but each task has its own address
+        // space: after an exec the child and its parent share pcs with different code. Never let one
+        // task's cached code run in another.
+        if tasks.current != running {
+            running = tasks.current;
+            cpu.jit.invalidate_all();
+            engine.flush_after_exec();
+        }
         let task = tasks.current();
         if insns >= opts.max_instructions {
             break fail(
@@ -1134,15 +1159,35 @@ fn run_traced(
                     SvcAction::Continue => continue,
                     SvcAction::Forked(spec) => {
                         // a failed fork returns its errno to the parent, which keeps running
-                        if let Err(e) = tasks.fork_current(&mut cpu, spec) {
-                            cpu.regs.write_x(0, e as u64);
+                        match tasks.fork_current(&mut cpu, spec) {
+                            Err(e) => cpu.regs.write_x(0, e as u64),
+                            // CLONE_VFORK (vfork, posix_spawn): the parent sleeps until the child execs or exits
+                            Ok(pid) if spec.is_vfork() => {
+                                let step = tasks.block_on_vfork(pid, &mut cpu);
+                                if matches!(step, Step::Deadlock(_)) && !tasks.switch_to_runnable(&mut cpu) {
+                                    // the new child is runnable, so this cannot happen; never spin silently
+                                    break fail(
+                                        "deadlock: the vfork parent is blocked and no task can run".into(),
+                                        EXIT_BUDGET,
+                                        StopDetail::at("budget_exhausted", &cpu, cpu.regs.pc),
+                                        engine_name,
+                                        insns,
+                                        syscalls,
+                                    );
+                                }
+                            }
+                            Ok(_) => {}
                         }
                         continue;
                     }
                     SvcAction::Exec(spec) => {
                         // a failed exec returns its errno and the old image keeps running, as on Linux
                         match exec_task(task, &mut cpu, &mut engine, spec, opts, &mut image) {
-                            Ok(()) => continue,
+                            Ok(()) => {
+                                // a vfork child that execs releases its sleeping parent, as on Linux
+                                tasks.wake_vfork_parent();
+                                continue;
+                            }
                             Err(errno) => {
                                 cpu.regs.write_x(0, errno as u64);
                                 continue;

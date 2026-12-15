@@ -162,8 +162,9 @@ impl CpuEngine {
         }
     }
 
-    /// Forgets every compiled guest block: an `execve` replaced the address space, so code cached
-    /// for the old image must never run.
+    /// Forgets every compiled guest block: an `execve` replaced the address space (or the runner
+    /// switched to another guest task, which has its own), so code cached for the old image must
+    /// never run.
     pub fn flush_after_exec(&mut self) {
         match self {
             CpuEngine::Interpreter => {}
