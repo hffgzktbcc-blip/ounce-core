@@ -1,0 +1,9 @@
+# Encoding-directed class sweep: `<name> <mask> <value>`, all hex. Every 32-bit word that matches
+# `value` on the set bits of `mask` is enumerated with the other bits varied, and checked against the
+# oracle. Unlike `--sweep`, this cannot miss a small class: all 64-bit `CLS` words are in the
+# dataproc-1source class below, which the random baseline seed hits about 0.02 times per 100,000 words.
+# A class must have at most 24 wildcard bits. Add a class only after checking it has no known gaps
+# (a class with a real gap is an honest finding, but it must not silently become routine).
+#
+# name                 mask        value
+dataproc-1source       0x7fffe000  0x5ac00000   # sf 1 0 11010110 00000 opcode Rn Rd (RBIT REV16 REV32 REV64 CLZ CLS)
