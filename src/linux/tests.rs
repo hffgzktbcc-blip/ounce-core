@@ -7580,8 +7580,12 @@ fn run_elf_cli_inherit_env_and_host_cwd() {
     assert_eq!(run_cli(&["--host-cwd"]), 2);
     assert_eq!(run_cli(&["--host-cwd", "--root=/"]), 0);
     assert_eq!(run_cli(&["--host-cwd", "--root=."]), 0);
-    // a real folder that does not contain the working directory
-    let outside = format!("--root={}", std::env::temp_dir().canonicalize().unwrap().display());
+    // a real folder that does not contain the working directory: a child of the working directory never does,
+    // whatever the host puts in TMPDIR. `std::env::temp_dir()` was used here, so a TMPDIR above the checkout made
+    // this assertion host-dependent (a checkout under TMPDIR exits 0 because the root then does contain the cwd).
+    let outside_dir = std::env::current_dir().unwrap().join("src");
+    assert!(outside_dir.is_dir(), "{}", outside_dir.display());
+    let outside = format!("--root={}", outside_dir.canonicalize().unwrap().display());
     assert_eq!(run_cli(&["--host-cwd", &outside]), 2);
     // the native engine has neither
     for flag in ["--inherit-env", "--host-cwd"] {
