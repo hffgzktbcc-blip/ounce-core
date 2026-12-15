@@ -224,6 +224,14 @@ fn drive_with_clock(
                             why: "fork under --cpu=native: the native address space cannot be copied".into(),
                         });
                     }
+                    // exec would replace the address space, which natively is one fixed host window
+                    SvcAction::Exec(_) => {
+                        return Err(NativeError::Unimplemented {
+                            pc: cpu.regs.pc.wrapping_sub(4),
+                            nr: 221, // execve
+                            why: "execve under --cpu=native: the native address space is one host window".into(),
+                        });
+                    }
                     // one task natively: every thread blocked is a deadlock
                     SvcAction::Blocked { pc, why } => return Err(NativeError::Budget { pc, why }),
                     SvcAction::Stop(SvcStop::Exited { code, .. }) => {

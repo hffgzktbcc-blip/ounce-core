@@ -213,6 +213,29 @@ impl Threads {
         self.list.len() == 1
     }
 
+    /// `execve` in this process: the calling thread takes over the leader's identity (`gettid` is the
+    /// pid again, as Linux's `de_thread` makes it) and is all that is left. The state exec clears (a
+    /// `clear_child_tid` address, a futex or I/O wait, `comm`) starts over. Tids are never reused, so
+    /// the next id handed out stays above every one given so far. The caller has already put the new
+    /// image's entry in the registers.
+    pub fn exec_reset(&mut self) {
+        let old = self.list[self.current].tid;
+        self.next_tid = self.next_tid.max(old.saturating_add(1));
+        self.list = vec![Thread {
+            tid: self.pid,
+            regs: None,
+            clear_child_tid: 0,
+            wait: None,
+            io_blocked: false,
+            io_timed: false,
+            io_expired: false,
+            waiting_child: false,
+            name: [0; 16],
+        }];
+        self.current = 0;
+        self.leader_status = None;
+    }
+
     /// Whether `tid` names a live thread of this process (for `tkill`/`tgkill`).
     pub fn is_live(&self, tid: u64) -> bool {
         self.list.iter().any(|t| u64::from(t.tid) == tid)
@@ -554,5 +577,25 @@ mod tests {
             Step::Return(v) if v == -EAGAIN
         ));
         assert_eq!(threads.list.len(), 2);
+    }
+
+    /// `execve` leaves one thread, the leader identity, and never lets a tid be reused.
+    #[test]
+    fn exec_reset_leaves_one_thread_with_the_leader_identity() {
+        let mut threads = Threads::new(1);
+        let mut cpu = Cpu::new();
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+        let clone = [THREAD_SHARE, 0, 0, 0, 0, 0];
+        assert!(matches!(
+            threads.syscall(SYS_CLONE, clone, &mut cpu, &mut mmu),
+            Step::Return(2)
+        ));
+        assert!(!threads.is_single());
+        let next = threads.next_tid;
+        threads.exec_reset();
+        assert!(threads.is_single());
+        assert_eq!(threads.current_tid(), 1);
+        assert_eq!(threads.next_tid, next, "a tid once handed out is never reused");
     }
 }

@@ -1060,6 +1060,149 @@ fn fork_child_runs_as_a_second_task_and_wait4_reaps_it() {
     }
 }
 
+/// `movz`/`movk`: loads a 64-bit value into `reg` from its three low 16-bit halves.
+fn load_imm(reg: u32, value: u64) -> [u32; 3] {
+    let half = |i: u32| ((value >> (16 * i)) & 0xffff) as u32;
+    [
+        0xD280_0000 | half(0) << 5 | reg,           // movz x{reg}, #half0
+        0xF280_0000 | 1 << 21 | half(1) << 5 | reg, // movk x{reg}, #half1, lsl 16
+        0xF280_0000 | 2 << 21 | half(2) << 5 | reg, // movk x{reg}, #half2, lsl 32
+    ]
+}
+
+/// A guest that `execve`s `path` with `argv` and an empty environment, exiting with `x0` (the
+/// errno) if the exec returns. The path and strings live in its own RWX segment.
+fn exec_guest(path: &str, argv: &[&str]) -> Vec<u8> {
+    const BASE: u64 = 0x40_0000;
+    const CODE_OFF: u64 = 120;
+    const CODE_WORDS: u64 = 11;
+    let data_start = BASE + CODE_OFF + CODE_WORDS * 4;
+    let mut data: Vec<u8> = Vec::new();
+    let path_addr = data_start + data.len() as u64;
+    data.extend(path.bytes());
+    data.push(0);
+    let mut arg_addrs = Vec::new();
+    for a in argv {
+        arg_addrs.push(data_start + data.len() as u64);
+        data.extend(a.bytes());
+        data.push(0);
+    }
+    while !data.len().is_multiple_of(8) {
+        data.push(0);
+    }
+    let argv_addr = data_start + data.len() as u64;
+    for a in arg_addrs {
+        data.extend(a.to_le_bytes());
+    }
+    data.extend(0u64.to_le_bytes());
+
+    let mut code: Vec<u32> = Vec::new();
+    code.extend(load_imm(0, path_addr));
+    code.extend(load_imm(1, argv_addr));
+    code.push(0xD280_0002); // mov x2, #0 (envp = NULL)
+    code.push(0xD280_1BA8); // mov x8, #221 (execve)
+    code.push(0xD400_0001); // svc #0
+    code.push(0xD280_0BA8); // mov x8, #93 (exit)
+    code.push(0xD400_0001); // svc #0
+    assert_eq!(code.len() as u64, CODE_WORDS);
+    for chunk in data.chunks(4) {
+        let mut w = [0u8; 4];
+        w[..chunk.len()].copy_from_slice(chunk);
+        code.push(u32::from_le_bytes(w));
+    }
+    tiny_elf(&code)
+}
+
+/// `execve` replaces the running program: the new image runs with the new argv and envp, on every
+/// engine, and the process keeps its pid and files.
+#[test]
+fn execve_replaces_the_image_and_runs_it_with_new_args() {
+    let dir = std::env::temp_dir().join(format!("ounce_exec_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("args"), ARGS).unwrap();
+    let elf = exec_guest("/args", &["args", "one", "two words"]);
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            root: Some(dir.clone()),
+            ..Options::default()
+        };
+        let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(3), "{tier:?}: {r:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&cap.out),
+            "argc=3\nargv: args\nargv: one\nargv: two words\npagesz=4096\n",
+            "{tier:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A file that is not a runnable ELF: `execve` returns `ENOEXEC` and the old program keeps running.
+#[test]
+fn execve_of_a_non_elf_returns_enoexec_and_the_old_image_runs() {
+    use super::syscalls::ENOEXEC;
+    let dir = std::env::temp_dir().join(format!("ounce_exec_bad_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("bad"), b"not an elf\n").unwrap();
+    let elf = exec_guest("/bad", &["bad"]);
+    let mut cap = Capture::default();
+    let opts = Options {
+        root: Some(dir.clone()),
+        ..Options::default()
+    };
+    let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+    // the guest exits with x0, the errno execve returned
+    assert_eq!(r.stop, Stop::Exited(-(ENOEXEC as i32)), "{r:?}");
+    assert_eq!(r.exit_status(), 248);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn execve_of_a_missing_path_is_enoent() {
+    use super::syscalls::{ENOENT, Outcome, Process, SYS_EXECVE};
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    mem.write_bytes(0x1000, b"/nope\0").unwrap();
+    let mut out = Capture::default();
+    let r = proc.dispatch(SYS_EXECVE, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out);
+    assert_eq!(r, Outcome::Return(-ENOENT));
+}
+
+#[test]
+fn exec_closes_o_cloexec_descriptors_and_keeps_the_rest() {
+    use super::syscalls::{Outcome, Process, SYS_FCNTL, SYS_OPENAT};
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    mem.write_bytes(0x1000, b"/tmp/a\0").unwrap();
+    mem.write_bytes(0x1010, b"/tmp/b\0").unwrap();
+    let mut out = Capture::default();
+    // AT_FDCWD, O_CREAT | O_RDWR
+    let at_fdcwd = (-100i64) as u64;
+    let mut open = |proc: &mut Process, mem: &mut Memory, path| match proc.dispatch(
+        SYS_OPENAT,
+        [at_fdcwd, path, 0o102, 0, 0, 0],
+        mem,
+        &mut out,
+    ) {
+        Outcome::Return(fd) if fd >= 3 => fd as u64,
+        other => panic!("open failed: {other:?}"),
+    };
+    let kept = open(&mut proc, &mut mem, 0x1000);
+    let closed = open(&mut proc, &mut mem, 0x1010);
+    // F_SETFD with FD_CLOEXEC on one of them
+    assert_eq!(
+        proc.dispatch(SYS_FCNTL, [closed, 2, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    proc.exec_reset(0x2000, "/args", &[], Vec::new());
+    assert!(proc.is_fd_open(kept), "a descriptor without O_CLOEXEC survives exec");
+    assert!(!proc.is_fd_open(closed), "O_CLOEXEC closes it");
+}
+
 #[test]
 fn single_cpu_and_clone_syscalls_execute_across_all_tiers() {
     // AArch64 machine code that exercises:

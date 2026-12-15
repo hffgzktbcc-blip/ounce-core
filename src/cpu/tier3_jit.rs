@@ -166,6 +166,15 @@ impl Tier3JitEngine {
         self.seen_code_gen = code_gen;
     }
 
+    /// Drops every super-block and hot counter: the guest's code changed under the engine (an
+    /// `execve` replaced the address space).
+    pub fn flush_all(&mut self) {
+        self.super_blocks.clear();
+        self.hot_pc_counters.clear();
+        self.cached_insns = 0;
+        self.seen_code_gen = 0;
+    }
+
     /// Evaluates if `pc` qualifies for Tier-3 Super-Block optimization.
     pub fn get_or_compile_super_block(&mut self, pc: u64, mmu: &mut Memory) -> Option<Arc<SuperBlock>> {
         self.sync_code_writes(mmu);

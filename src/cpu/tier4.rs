@@ -1663,6 +1663,14 @@ impl Tier4JitEngine {
         }
     }
 
+    /// Frees every translation: the guest's code changed under the engine (an `execve` replaced
+    /// the address space), so nothing compiled for the old image may run.
+    pub fn flush_all(&mut self) {
+        self.flush_translations();
+        self.tier3.flush_all();
+        self.seen_code_gen = 0;
+    }
+
     pub fn sync_code_writes(&mut self, mmu: &Memory) {
         let code_gen = mmu.code_write_gen();
         if code_gen == self.seen_code_gen {
