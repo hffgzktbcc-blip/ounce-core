@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Outsider reproduction: three checks with the v1.0.1 release download, no Rust build.
+# Outsider reproduction: three checks with the v1.1.1 release download, no Rust build.
 #
 #   bash scripts/reproduce.sh paper|sgp4|tcc
 #
@@ -12,7 +12,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/ounce-repro.XXXXXX")}
 mkdir -p "$WORK" || exit 2
 WORK=$(cd "$WORK" && pwd)
-REL=https://github.com/hffgzktbcc-blip/ounce-core/releases/download/v1.0.1
+REL=https://github.com/hffgzktbcc-blip/ounce-core/releases/download/v1.1.1
 PAPER_SHA=dd769a0d9bc152361bd59ace53d695a388e7a7e780b941c9c859826b90e717ac
 SGP4_SHA=530a725b7f1198bc24f4733e1040dc9e933f5caf2b065c1332d0766d35f9d26b
 TCC_SHA=f45e541e1b083699eb865b3b4fcf4d6c39e279febac3f25f1b4f07b9ef8b4447
@@ -28,7 +28,7 @@ case "$(uname -s) $(uname -m)" in
   "Linux x86_64") PLAT=linux-x86_64 ;;
   "Linux aarch64"|"Linux arm64") PLAT=linux-arm64 ;;
   "Darwin arm64") PLAT=macos-arm64 ;;
-  *) could_not "no v1.0.1 release binary for $(uname -sm)" ;;
+  *) could_not "no v1.1.1 release binary for $(uname -sm)" ;;
 esac
 
 if [ -z "${OUNCE_CORE:-}" ]; then

@@ -29,10 +29,10 @@ Ounce-Core is not a faster QEMU. It is a *correctness* emulator: you run an ARM6
 
 Zero install: **[open the playground](https://hffgzktbcc-blip.github.io/ounce-core/playground/)**.
 
-On your machine, with the v1.0.1 release archive (Linux x86-64 and arm64, macOS Apple Silicon, Windows x86-64; no Intel Mac archive). This Linux/macOS example is the Apple Silicon one; pick your platform's archive from [Releases](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest):
+On your machine, with the v1.1.1 release archive (Linux x86-64 and arm64, macOS Apple Silicon, Windows x86-64; no Intel Mac archive). This Linux/macOS example is the Apple Silicon one; pick your platform's archive from [Releases](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest):
 
 ```bash
-curl -LO https://github.com/hffgzktbcc-blip/ounce-core/releases/download/v1.0.1/ounce-core-macos-arm64.tar.gz
+curl -LO https://github.com/hffgzktbcc-blip/ounce-core/releases/download/v1.1.1/ounce-core-macos-arm64.tar.gz
 tar xzf ounce-core-macos-arm64.tar.gz                 # gives ./ounce-core
 curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-core/main/tests/linux-elf/bin/hello.elf
 ./ounce-core run-elf hello.elf --trace-syscalls --report-json=report.json
