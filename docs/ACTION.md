@@ -2,7 +2,7 @@
 
 `action.yml` at the root of this repository is a reusable GitHub Action. It installs a published Ounce-Core release, runs your bounded AArch64 Linux programs (static, PIE, or dynamically linked) on the Ounce-Core engines, and fails the job when they disagree or do not finish. It writes an [`ounce.run.v1` report](OUNCE_RUN_V1_SCHEMA.md) (or a `diverge` report) per program and a job summary. `--root` works with `run-elf`, so use it with `mode: run`. The default `diverge` mode rejects `--root`.
 
-**Status (8 December 2026):** the action ships in v0.13.0 and later. Pin `uses: hffgzktbcc-blip/ounce-core@v1.0.1`, the newest release (published 7 December 2026). The owner listed it on the GitHub Marketplace as [**Ounce-Core ARM64 Check**](https://github.com/marketplace/actions/ounce-core-arm64-check) on 1 December 2026.
+**Status (15 December 2026):** the action ships in v0.13.0 and later. Pin `uses: hffgzktbcc-blip/ounce-core@v1.1.1`, the newest release (published 14 December 2026). The owner listed it on the GitHub Marketplace as [**Ounce-Core ARM64 Check**](https://github.com/marketplace/actions/ounce-core-arm64-check) on 1 December 2026.
 
 ## What a pass means
 
@@ -25,7 +25,7 @@ jobs:
       - name: Build a static AArch64 Linux program
         run: ./build-aarch64.sh            # produces build/myprog
       - name: Compare Ounce-Core's engines on it
-        uses: hffgzktbcc-blip/ounce-core@v1.0.1
+        uses: hffgzktbcc-blip/ounce-core@v1.1.1
         with:
           programs: build/myprog
           version: v0.12.0                 # pin the Ounce-Core release for repeatable CI
@@ -37,7 +37,7 @@ Check an exit status and keep the reports:
 
 ```yaml
       - id: ounce
-        uses: hffgzktbcc-blip/ounce-core@v1.0.1
+        uses: hffgzktbcc-blip/ounce-core@v1.1.1
         with:
           mode: run                        # run each program on each engine in `engines`
           programs: |
