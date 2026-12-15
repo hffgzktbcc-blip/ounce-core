@@ -1,0 +1,52 @@
+{
+  "schema": "ounce.exec-chain-baseline.v1",
+  "about": "Baselines for scripts/bench/exec_chain_bench.py (R1). Exact counts are host-independent for interpreter/Tier-3 with these guest bytes; wall times are not recorded and never budgeted. Re-record only from a parent build with a reason in the PR.",
+  "recorded_from": {
+    "git": "6d1abd2bbbd814b1596af4cb713aaf84ffc32076",
+    "host": "macOS-26.6.2-arm64-arm-64bit",
+    "guest_pie_mode": "static-pie"
+  },
+  "budget_percent_default": 2.0,
+  "workloads": {
+    "fork_wait": {
+      "guest_sha256": "60d9a0b0ddc84d80029a3c3a5c23c083b9cec019714e241aa7f1fdb9739f2459",
+      "params": {
+        "n": 256
+      },
+      "ops": 256,
+      "insns": 66278,
+      "syscalls": 2563,
+      "insns_per_op": 258.8984375
+    },
+    "exec_chain": {
+      "guest_sha256": "636f2fce8bc6aa70b85c0ab1067db9e9e279ac226c9e5d58333982e6aec584e8",
+      "params": {
+        "steps": 64
+      },
+      "ops": 64,
+      "insns": 213671,
+      "syscalls": 131,
+      "insns_per_op": 3338.609375
+    },
+    "vfork_exec": {
+      "guest_sha256": "5f0b50c2c28808a5121361d2434567133274f2ea279df4957d8a675029b8fe79",
+      "params": {
+        "n": 128
+      },
+      "ops": 128,
+      "insns": 191731,
+      "syscalls": 643,
+      "insns_per_op": 1497.8984375
+    },
+    "spin": {
+      "guest_sha256": "b0dd84a3213e4e7d31b2004ceed3d1d3315c6a340117d6c326c1fff651a0e77e",
+      "params": {
+        "iters": 5000000
+      },
+      "ops": 5000000,
+      "insns": 35003350,
+      "syscalls": 3,
+      "insns_per_op": 7.00067
+    }
+  }
+}
