@@ -1,0 +1,65 @@
+name: Rerun no-runner jobs
+
+# A job can be cancelled before any step starts when GitHub never assigns a hosted runner
+# ("The job was not acquired by Runner of type hosted even after multiple attempts"). That is a
+# capacity failure, not a code failure, and it left Differential run 49389534612 red on
+# 2026-12-14 even though every job that actually ran passed. This workflow watches completed
+# runs and, when a cancelled job carries that annotation, reruns the failed jobs once.
+#
+# One time only: the job below runs only for run_attempt 1, so the rerun (attempt 2) is never
+# itself rerun by this workflow.
+#
+# Scope: CI and Differential verification, the two workflows where this was observed. The
+# nightly fuzz has its own watchdog (nightly-fuzz-watchdog.yml) that re-dispatches it, so it is
+# deliberately not listed here. Add a workflow name below to cover it too.
+on:
+  workflow_run:
+    workflows: ['CI', 'Differential verification']
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Rerun failed jobs once when no runner was acquired
+    if: >-
+      github.repository == 'hffgzktbcc-blip/ounce-core' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write # rerun the failed jobs of the watched run
+      checks: read # read check-run annotations of cancelled jobs
+    steps:
+      - name: Rerun failed jobs if a job was cancelled for lack of a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          cancelled_ids=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" --paginate \
+            --jq '[.jobs[] | select(.conclusion == "cancelled") | .id] | .[]')
+          if [ -z "$cancelled_ids" ]; then
+            echo "No cancelled job in run $RUN_ID. Nothing to do."
+            exit 0
+          fi
+          found=0
+          while read -r job_id; do
+            messages=$(gh api "repos/$GH_REPO/check-runs/$job_id/annotations" --paginate \
+              --jq '[.[] | .message // empty] | join("\n")')
+            case "$messages" in
+              *"not acquired by Runner"*)
+                echo "Job $job_id was cancelled because no runner was acquired."
+                found=1
+                ;;
+            esac
+          done <<< "$cancelled_ids"
+          if [ "$found" -eq 0 ]; then
+            echo "No cancelled job in run $RUN_ID carries the 'not acquired by Runner' annotation. Nothing to do."
+            exit 0
+          fi
+          echo "Rerunning the failed jobs of run $RUN_ID once."
+          gh run rerun "$RUN_ID" --failed
