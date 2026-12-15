@@ -1,0 +1,8 @@
+source: Saha et al. (2021), Table 8, DOI 10.3847/1538-3881/ac01dd
+rule: released central time = source rounded to released digits; released uncertainty = larger one-sided source uncertainty rounded to released digits
+epoch 1308: source 2458533.473769 +0.000382/-0.000400 -> released 2458533.47377 +/-0.0004 MATCH
+epoch 1365: source 2458607.351900 +0.000405/-0.000402 -> released 2458607.3519 +/-0.000405 MATCH
+epoch 1620: source 2458940.426286 +0.000337/-0.000281 -> released 2458940.42629 +/-0.000337 MATCH
+source rows checked: 3 of 3 released rows; source-only rows not checked: 1 (2459114.150846)
+negative control: source time +0.00001 d -> MISMATCH (wanted MISMATCH) ok
+result: 3 MATCH, 0 MISMATCH; transcription confirmed, residual cause not checked
