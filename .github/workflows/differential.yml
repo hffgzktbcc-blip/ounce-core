@@ -121,6 +121,11 @@ jobs:
       - name: Check for decoder gaps
         # Known gaps per mnemonic live in tools/decode-oracle/known_gaps.json; lower them when gaps close.
         run: python3 scripts/check_decode_gaps.py decode-oracle-report.json decode-oracle-rolling.json
+      - name: Targeted decode regression words
+        # Fixed Arm ARM encodings the 100k random sweeps missed (15 Dec audit): 64-bit CLS,
+        # 64-bit logical ROR, 32-bit SUBS immediate and reserved ADD/SUB ROR. Deterministic,
+        # unlike the sweeps: losing any one of them fails here.
+        run: cargo test --release --locked --manifest-path tools/decode-oracle/Cargo.toml
   linux-library:
     name: Static Linux ELF (${{ matrix.os }}, LZ4 xxHash cJSON zlib)
     if: (github.event_name != 'schedule' || github.repository == 'hffgzktbcc-blip/ounce-core') && (github.event_name != 'workflow_dispatch' || inputs.target == 'default')
