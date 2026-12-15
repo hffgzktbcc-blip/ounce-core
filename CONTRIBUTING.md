@@ -105,7 +105,7 @@ ARM64 (GitHub-hosted Apple Silicon) and Windows, including all 108 published kno
 30-day `paper-checks-logs` artifact. If CI cannot cover a machine you need for a change
 and you have that hardware, please run the check and paste the command and output in the
 PR.
-`differential.yml` runs all 59 Linux ARM64 programs on its own Monday schedule and on
+`differential.yml` runs all 63 Linux ARM64 programs on its own Monday schedule and on
 `workflow_dispatch`. Full release
 qualification remains separate. See the workflow files for exact triggers.
 Rust changes must build without warnings: the `lint` job runs
@@ -127,7 +127,7 @@ Outside dependencies block their dependent action, not all other work.
 
 ## Versioning and releases
 
-The project owner tags releases. Until `v1.0.0`, versions are `0.MINOR.PATCH`:
+The project owner tags releases. Until `v1.0.0`, versions were `0.MINOR.PATCH` (kept here for history):
 
 - **Minor (`0.13.0`)**: anything users see or rely on changes. That covers new features or flags, changed CLI
   output, `ounce.run.v1`, `ounce.trace.v1` or `ounce.repro.v1` schema changes, exit codes, the Rust library API,
@@ -150,7 +150,7 @@ A release ships only when:
 
 1. CI is green on the full platform matrix, including Linux x86-64, Linux ARM64, Windows and macOS (pull requests run only part of it,
    so run `ci.yml` and `differential.yml` by hand (`workflow_dispatch`) on the release branch: together they run the full
-   platform matrix, all 59 Linux ARM64 programs and all 108 published known-answer checks);
+   platform matrix, all 63 Linux ARM64 programs and all 108 published known-answer checks);
 2. `python3 scripts/refresh_notice_review.py --check` passes, and the notice review has no open items;
 3. the release notes (`docs/releases/vX.Y.Z.md`) use absolute links, because GitHub publishes the file as the
    release page;

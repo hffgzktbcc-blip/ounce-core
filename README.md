@@ -95,7 +95,7 @@ The long version is [VISION.md](docs/VISION.md): understand why programs fail, a
 >
 > - **ARM containers or whole applications**: use QEMU, Docker with `binfmt`, or a native ARM machine.
 > - **CI on a public repository**: GitHub's `ubuntu-24.04-arm` runners are free and native.
-> - **`execve`, networking or real parallel threads**: not supported (threads and forked processes run one at a time).
+> - **Networking or real parallel threads**: not supported (threads and forked processes run one at a time).
 > - **Speed**: on the one program measured, Tier-4 ran about 70 times slower than the chip ([measurement](docs/verify/long-run-speed/README.md)).
 > - **x86 programs on an ARM machine, or a whole operating system**: use QEMU full-system or Rosetta.
 
