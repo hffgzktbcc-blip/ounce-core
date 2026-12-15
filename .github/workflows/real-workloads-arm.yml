@@ -59,7 +59,15 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
-            g++ sqlite3 python3-numpy libopenblas-dev xz-utils shellcheck
+            g++ sqlite3 python3 python3-pip libopenblas-dev xz-utils shellcheck
+
+      - name: Install pinned NumPy wheel (1.26.4, cp312, manylinux2014 aarch64)
+        run: |
+          python3 -m pip install --break-system-packages \
+            --no-deps \
+            --require-hashes \
+            "numpy==1.26.4" \
+            --hash=sha256:9fad7dcb1aac3c7f0584a5a8133e3a43eeb2fe127f47e3632d43d677c66c102b
 
       - name: Lint runner script
         run: shellcheck scripts/verify/real_workloads_arm.sh

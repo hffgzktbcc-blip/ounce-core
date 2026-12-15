@@ -420,6 +420,16 @@ with tempfile.TemporaryDirectory() as d:
 '
 diff_case "python3/stdlib-fs-archives" "" "$(command -v python3)" -c "$PY_STDLIB"
 
+# 5b. NumPy dot product (pinned wheel, OPENBLAS_NUM_THREADS=1)
+PY_NUMPY_DOT='
+import numpy as np
+a = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float64)
+b = np.array([5.0, 6.0, 7.0, 8.0], dtype=np.float64)
+result = np.dot(a, b)
+print(f"dot_result={result:.9f}")
+'
+diff_case "python3/numpy-dot" "" "$(command -v python3)" -S -c "$PY_NUMPY_DOT"
+
 PY_NUMPY='
 import numpy as np
 n = 64
