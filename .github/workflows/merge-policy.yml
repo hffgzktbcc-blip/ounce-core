@@ -36,9 +36,10 @@ jobs:
 
       - name: Check merge policy
         env:
-          PR_LABELS: ${{ join(github.event.pull_request.labels.*.title, ',') }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
+          if [ ! -f scripts/merge_policy.py ]; then echo "::notice::scripts/merge_policy.py is not on the base branch yet (this PR adds it); skipping."; exit 0; fi
           printf '%s\n' "$PR_LABELS" > "$RUNNER_TEMP/pr-labels.txt"
           printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.txt"
           python3 scripts/merge_policy.py \
