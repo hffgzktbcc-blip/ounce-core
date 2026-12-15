@@ -29,6 +29,9 @@ const SI_USER: i32 = 0;
 /// `si_code` of the kernel's own `SIGALRM`.
 const SI_KERNEL: i32 = 128;
 pub(super) const SIGALRM: u64 = 14;
+pub(super) const SIGCHLD: u64 = 17;
+/// `si_code` for a child that exited normally (`CLD_EXITED`).
+const CLD_EXITED: i32 = 1;
 /// Most real-time signals held for delivery before `EAGAIN`, in place of `RLIMIT_SIGPENDING`.
 const SIGNAL_QUEUE_LIMIT: usize = 1024;
 
@@ -238,6 +241,35 @@ impl Process {
         info[0..4].copy_from_slice(&(SIGALRM as i32).to_le_bytes());
         info[8..12].copy_from_slice(&SI_KERNEL.to_le_bytes());
         self.send_signal(SIGALRM, false, Some(info))
+    }
+
+    /// Queues the exit signal of a child that just exited (`clone`'s low byte: what glibc's `fork`
+    /// passes as `SIGCHLD`), process-directed as Linux sends it, with `si_code` `CLD_EXITED`,
+    /// `si_pid` the child and `si_status` its exit code masked to a byte, as `wait4` reports it.
+    /// A byte of 0 (or past 64) queues nothing. The 48-byte siginfo is synthesised here and
+    /// reused through the `info` path in `deliver_raised`, which writes it over the frame it
+    /// pushes; a standard signal already pending stays pending once, as in Linux. The
+    /// disposition decides later, at the next syscall boundary: default and `SIG_IGN` drop it
+    /// in `deliver_pending`, a blocked signal stays pending, a handler is framed there. Only
+    /// normal exits queue here; a signal-killed child (`CLD_KILLED`) is not modelled yet.
+    pub(super) fn queue_child_exit_signal(&mut self, exit_signal: u64, child_pid: u32, status: i32) {
+        if !(1..=64).contains(&exit_signal) {
+            return;
+        }
+        if exit_signal < 32 && self.signals.iter().any(|p| p.sig == exit_signal && !p.thread) {
+            return;
+        }
+        let mut info = [0u8; 48];
+        info[0..4].copy_from_slice(&(exit_signal as i32).to_le_bytes());
+        info[8..12].copy_from_slice(&CLD_EXITED.to_le_bytes());
+        info[16..20].copy_from_slice(&child_pid.to_le_bytes());
+        info[20..24].copy_from_slice(&(UID as u32).to_le_bytes());
+        info[24..28].copy_from_slice(&(status & 0xff).to_le_bytes());
+        self.signals.push(PendingSignal {
+            sig: exit_signal,
+            thread: false,
+            info: Some(info),
+        });
     }
 
     /// The pending signals as a mask (bit `n - 1`), both queues together.
@@ -626,6 +658,80 @@ mod tests {
                 SyncFault::NotDelivered
             ));
         }
+    }
+
+    fn siginfo_u32(mmu: &Memory, sp: u64, byte_off: u64) -> u32 {
+        mmu.read_u32(sp + byte_off).unwrap()
+    }
+
+    #[test]
+    fn child_exit_signal_runs_the_handler_with_child_pid_and_status() {
+        let mut proc = Process::new(0x20_0000);
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_0000, 0x8000, Permission::READ_WRITE);
+        let mut cpu = Cpu::new();
+        cpu.regs.sp = 0x10_8000;
+        cpu.regs.pc = 0x40_2000;
+        // SA_SIGINFO handler for SIGCHLD
+        set_sigaction(&mut proc, 17, 0x40_8000, 4, 0, 0);
+
+        proc.queue_child_exit_signal(SIGCHLD, 2, 42);
+        assert_eq!(proc.pending_set(), 1 << 16, "SIGCHLD is pending");
+        // a second child exit before delivery coalesces, as a standard signal does
+        proc.queue_child_exit_signal(SIGCHLD, 3, 7);
+        assert_eq!(proc.signals.len(), 1);
+
+        assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu, true), None);
+        assert_eq!(cpu.regs.pc, 0x40_8000, "the handler runs");
+        assert_eq!(cpu.regs.x[0], 17);
+        assert_eq!(cpu.regs.x[1], cpu.regs.sp, "SA_SIGINFO: x1 is the siginfo");
+        let sp = cpu.regs.sp;
+        assert_eq!(siginfo_u32(&mmu, sp, 0), 17, "si_signo");
+        assert_eq!(siginfo_u32(&mmu, sp, 4), 0, "si_errno");
+        assert_eq!(siginfo_u32(&mmu, sp, 8), CLD_EXITED as u32, "si_code");
+        assert_eq!(siginfo_u32(&mmu, sp, 16), 2, "si_pid is the child");
+        assert_eq!(siginfo_u32(&mmu, sp, 20), UID as u32, "si_uid");
+        assert_eq!(siginfo_u32(&mmu, sp, 24), 42, "si_status is the exit code");
+        assert_eq!(proc.pending_set(), 0);
+    }
+
+    #[test]
+    fn default_and_ignored_sigchld_are_dropped() {
+        for handler in [0u64, 1] {
+            let mut proc = Process::new(0x20_0000);
+            set_sigaction(&mut proc, 17, handler, 0, 0, 0);
+            proc.queue_child_exit_signal(SIGCHLD, 2, 42);
+            assert_eq!(proc.pending_set(), 1 << 16, "handler {handler}: queued");
+            // the syscall boundary drops a default-ignore / SIG_IGN SIGCHLD, as Linux does
+            assert_eq!(proc.deliver_pending(), None, "handler {handler}");
+            assert_eq!(proc.pending_set(), 0, "handler {handler}: dropped");
+        }
+        // a clone exit-signal byte of 0 queues nothing
+        let mut proc = Process::new(0x20_0000);
+        proc.queue_child_exit_signal(0, 2, 42);
+        assert_eq!(proc.pending_set(), 0);
+    }
+
+    #[test]
+    fn blocked_sigchld_stays_pending_until_unblocked() {
+        let mut proc = Process::new(0x20_0000);
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_0000, 0x8000, Permission::READ_WRITE);
+        let mut cpu = Cpu::new();
+        cpu.regs.sp = 0x10_8000;
+        cpu.regs.pc = 0x40_2000;
+        set_sigaction(&mut proc, 17, 0x40_8000, 4, 0, 0);
+        proc.signal_mask = 1 << 16;
+
+        proc.queue_child_exit_signal(SIGCHLD, 2, 42);
+        assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu, true), None);
+        assert_eq!(cpu.regs.pc, 0x40_2000, "blocked: the handler does not run");
+        assert_eq!(proc.pending_set(), 1 << 16, "blocked: still pending");
+
+        proc.signal_mask = 0;
+        assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu, true), None);
+        assert_eq!(cpu.regs.pc, 0x40_8000, "unblocked: the handler runs");
+        assert_eq!(siginfo_u32(&mmu, cpu.regs.sp, 24), 42);
     }
 
     #[test]

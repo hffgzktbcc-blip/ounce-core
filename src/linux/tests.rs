@@ -316,6 +316,26 @@ fn raised_signals_and_brk_reach_guest_handlers_on_every_tier() {
     }
 }
 
+/// `sigchld.c`: a forked child exiting raises `SIGCHLD` in the parent with the child's pid and
+/// exit code (`CLD_EXITED`); blocked it stays pending until unblocked; default and `SIG_IGN`
+/// drop it and `wait4` still reaps.
+#[test]
+fn sigchld_is_raised_on_child_exit_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/sigchld.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["sigchld"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(
+            out,
+            "handler pid=2 status=42 code=1\n\
+             blocked then unblocked: pid=3 status=7\n\
+             default and ignored SIGCHLD dropped, wait4 reaped\n\
+             sigchld: ok\n",
+            "{tier:?}"
+        );
+    }
+}
+
 #[test]
 fn rt_sigpending_reports_blocked_raised_signals_and_validates_args() {
     use super::syscalls::{EFAULT, EINVAL, Outcome, PID, Process, SYS_RT_SIGACTION, SYS_RT_SIGPROCMASK};
@@ -2139,7 +2159,7 @@ fn exec_reset_keeps_pid_ppid_cwd_root_and_children() {
         proc.dispatch(SYS_CHDIR, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(0)
     );
-    proc.add_child(9);
+    proc.add_child(9, 17);
     proc.record_child_exit(9, 42);
 
     proc.exec_reset(0x2000, "/args", &[], Vec::new());
@@ -4295,7 +4315,7 @@ fn wait4_reaps_an_exited_child_and_blocks_while_it_runs() {
 
     // no children: ECHILD, before any blocking
     assert_eq!(wait(&mut proc, any, 0, &mut mem), Outcome::Return(-ECHILD));
-    proc.add_child(7);
+    proc.add_child(7, 17);
     // a child that still runs: the thread must wait, unless WNOHANG
     assert_eq!(wait(&mut proc, any, 0, &mut mem), Outcome::WaitForChild);
     assert_eq!(wait(&mut proc, 7, WNOHANG, &mut mem), Outcome::Return(0));
