@@ -6,7 +6,9 @@ use super::elf::{PAGE, align_up};
 use super::layout::Layout;
 use super::signals::PendingSignal;
 use crate::mmu::{Memory, Permission};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
 use std::time::Instant;
 
 pub const EPERM: i64 = 1;
@@ -495,6 +497,9 @@ enum FileKind {
     Stdin,
     Stdout,
     Stderr,
+    /// `/proc/self/exe`, opened: this process's own executable image (see `Process::exe_image`),
+    /// read-only and seekable. Unlike [`FileKind::Inode`] it is not shared through `SharedFiles`.
+    Exe,
     Inode(u64),
     /// `timerfd_create`: the key of its `TimerFdState` in `Process::timerfds`
     TimerFd(u64),
@@ -588,10 +593,6 @@ fn iov_total(iov: u64, cnt: u64, mmu: &Memory) -> u64 {
                 .map(|len| sum.saturating_add(len))
         })
         .unwrap_or(0)
-}
-
-fn desc<'a>(files: &BTreeMap<u32, Fd>, descs: &'a BTreeMap<u64, OpenFile>, fd: u32) -> Option<&'a OpenFile> {
-    descs.get(&files.get(&fd)?.desc)
 }
 
 fn desc_mut<'a>(
@@ -729,6 +730,27 @@ struct Child {
     exit_signal: u64,
 }
 
+/// File state shared by a process and the children it forks, as Linux shares open file descriptions:
+/// `descs` holds each description once (offset and status flags included), so a pipe write in one sharing
+/// process is readable in another, file offsets move together, and `pipe_has_writers` sees every live end.
+/// `desc_refs` counts descriptors across all sharing processes; a description leaves `descs` only at the
+/// global last close. The descriptor tables themselves stay per-process (see `Process::files`), so each
+/// process keeps its own `O_CLOEXEC` flags. The scheduler is one host thread, so `Rc`/`RefCell` is sound.
+struct SharedFiles {
+    descs: RefCell<BTreeMap<u64, OpenFile>>,
+    desc_refs: RefCell<BTreeMap<u64, usize>>,
+    /// `flock` locks by open file description: `true` is exclusive
+    flocks: RefCell<BTreeMap<u64, bool>>,
+    timerfds: RefCell<BTreeMap<u64, TimerFdState>>,
+    next_timerfd: Cell<u64>,
+    inodes: RefCell<BTreeMap<u64, Inode>>,
+    dentries: RefCell<BTreeMap<String, u64>>,
+    next_desc: Cell<u64>,
+    next_ino: Cell<u64>,
+    /// Interest lists by epoll instance
+    epolls: RefCell<BTreeMap<u64, Vec<EpollWatch>>>,
+}
+
 #[derive(Clone)]
 pub struct Process {
     /// This process's id, what `getpid` reports; a thread's id starts here too.
@@ -766,24 +788,16 @@ pub struct Process {
     pub auxv_data: Vec<u8>,
     pub stdin_data: Vec<u8>,
     files: BTreeMap<u32, Fd>,
-    descs: BTreeMap<u64, OpenFile>,
-    /// `flock` locks by open file description: `true` is exclusive
-    flocks: BTreeMap<u64, bool>,
-    next_desc: u64,
-    timerfds: BTreeMap<u64, TimerFdState>,
+    /// Open file descriptions, inodes and the rest shared with forked children (see [`SharedFiles`]);
+    /// `forked` clones this handle and bumps each inherited descriptor's reference count.
+    shared_files: Rc<SharedFiles>,
     /// Set by a `pselect6` that found nothing ready and asks to wait: whether the wait can time out.
     pub(super) wait_timed: bool,
     /// Set by the runner on the retry of a timed wait that no other thread can end.
     pub(super) wait_expired: bool,
-    next_timerfd: u64,
-    inodes: std::collections::BTreeMap<u64, Inode>,
     /// `MAX_HOST_FILES_TOTAL`, lowered by unit tests so they need not hold a gigabyte.
     host_files_limit: u64,
-    dentries: std::collections::BTreeMap<String, u64>,
-    next_ino: u64,
     rng: u64,
-    /// Interest lists by epoll instance
-    epolls: BTreeMap<u64, Vec<EpollWatch>>,
     warned_epoll: bool,
     /// `--strict-syscalls`: an unknown syscall number stops the run instead of returning `-ENOSYS`.
     pub(super) strict_syscalls: bool,
@@ -795,6 +809,10 @@ pub struct Process {
     cwd: String,
     /// What `/proc/self/exe` links to: the program path as a normalized absolute guest path (empty: no link)
     exe: String,
+    /// The bytes opening `/proc/self/exe` reads: this process's own executable image. It is per
+    /// process, not shared through [`SharedFiles`]: a forked child's exec replaces only its own
+    /// (the `Rc` keeps a fork from copying the image).
+    exe_image: Option<Rc<[u8]>>,
     /// The file mode creation mask (`umask`); new scratch files get `mode & !umask`
     umask: u32,
     /// `membarrier(REGISTER_PRIVATE_EXPEDITED)` has been called.
@@ -804,6 +822,82 @@ pub struct Process {
 }
 
 impl Process {
+    fn descs(&self) -> Ref<'_, BTreeMap<u64, OpenFile>> {
+        self.shared_files.descs.borrow()
+    }
+
+    fn descs_mut(&self) -> RefMut<'_, BTreeMap<u64, OpenFile>> {
+        self.shared_files.descs.borrow_mut()
+    }
+
+    fn inodes(&self) -> Ref<'_, BTreeMap<u64, Inode>> {
+        self.shared_files.inodes.borrow()
+    }
+
+    fn inodes_mut(&self) -> RefMut<'_, BTreeMap<u64, Inode>> {
+        self.shared_files.inodes.borrow_mut()
+    }
+
+    fn dentries(&self) -> Ref<'_, BTreeMap<String, u64>> {
+        self.shared_files.dentries.borrow()
+    }
+
+    fn dentries_mut(&self) -> RefMut<'_, BTreeMap<String, u64>> {
+        self.shared_files.dentries.borrow_mut()
+    }
+
+    fn timerfds(&self) -> Ref<'_, BTreeMap<u64, TimerFdState>> {
+        self.shared_files.timerfds.borrow()
+    }
+
+    fn timerfds_mut(&self) -> RefMut<'_, BTreeMap<u64, TimerFdState>> {
+        self.shared_files.timerfds.borrow_mut()
+    }
+
+    fn epolls(&self) -> Ref<'_, BTreeMap<u64, Vec<EpollWatch>>> {
+        self.shared_files.epolls.borrow()
+    }
+
+    fn epolls_mut(&self) -> RefMut<'_, BTreeMap<u64, Vec<EpollWatch>>> {
+        self.shared_files.epolls.borrow_mut()
+    }
+
+    fn flocks(&self) -> Ref<'_, BTreeMap<u64, bool>> {
+        self.shared_files.flocks.borrow()
+    }
+
+    fn flocks_mut(&self) -> RefMut<'_, BTreeMap<u64, bool>> {
+        self.shared_files.flocks.borrow_mut()
+    }
+
+    /// A copy of the open file description behind descriptor `fd`, if it is open.
+    fn file_of(&self, fd: u32) -> Option<OpenFile> {
+        let desc = self.files.get(&fd)?.desc;
+        self.shared_files.descs.borrow().get(&desc).cloned()
+    }
+
+    /// One more descriptor referring to open file description `desc`.
+    fn ref_desc(&self, desc: u64) {
+        let mut refs = self.shared_files.desc_refs.borrow_mut();
+        *refs.entry(desc).or_insert(0) += 1;
+    }
+
+    /// One fewer descriptor referring to `desc`; true when that was the last one across all sharing
+    /// processes, so the description itself goes away.
+    fn unref_desc(&self, desc: u64) -> bool {
+        let mut refs = self.shared_files.desc_refs.borrow_mut();
+        let Some(count) = refs.get_mut(&desc) else {
+            return true;
+        };
+        *count -= 1;
+        if *count == 0 {
+            refs.remove(&desc);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Soft and hard limit `getrlimit` / `prlimit64` report, or `None` when the resource stays `EINVAL`.
     fn reported_rlimit(&self, resource: u64) -> Option<u64> {
         match resource {
@@ -949,25 +1043,29 @@ impl Process {
                     )
                 })
                 .collect(),
-            descs: std_files,
-            flocks: BTreeMap::new(),
-            next_desc: 3,
-            timerfds: BTreeMap::new(),
+            shared_files: Rc::new(SharedFiles {
+                desc_refs: RefCell::new(std_files.keys().map(|&desc| (desc, 1)).collect()),
+                descs: RefCell::new(std_files),
+                flocks: RefCell::new(BTreeMap::new()),
+                timerfds: RefCell::new(BTreeMap::new()),
+                next_timerfd: Cell::new(1),
+                inodes: RefCell::new(inodes),
+                dentries: RefCell::new(dentries),
+                next_desc: Cell::new(3),
+                next_ino: Cell::new(10),
+                epolls: RefCell::new(BTreeMap::new()),
+            }),
             wait_timed: false,
             wait_expired: false,
-            next_timerfd: 1,
-            inodes,
             host_files_limit: MAX_HOST_FILES_TOTAL,
-            dentries,
-            next_ino: 10,
             rng: super::host_entropy(),
-            epolls: BTreeMap::new(),
             warned_epoll: false,
             strict_syscalls: false,
             noted_unknown: Default::default(),
             host_root: None,
             cwd: "/".to_string(),
             exe: String::new(),
+            exe_image: None,
             umask: 0o022,
             membarrier_private: false,
         }
@@ -980,14 +1078,7 @@ impl Process {
 
     /// Sets the bytes that opening `/proc/self/exe` reads.
     pub(super) fn set_exe_image(&mut self, image: &[u8]) {
-        let kind = InodeKind::HostFile(image.to_vec());
-        let inode = Inode {
-            kind,
-            ino: EXE_INO,
-            mode: 0o100755,
-            nlink: 1,
-        };
-        self.inodes.insert(EXE_INO, inode);
+        self.exe_image = Some(Rc::from(image));
     }
 
     /// Whether `norm` names the program's own `/proc/<self or pid>/exe` link.
@@ -1006,10 +1097,7 @@ impl Process {
     }
 
     fn exe_image_len(&self) -> Option<usize> {
-        match &self.inodes.get(&EXE_INO)?.kind {
-            InodeKind::HostFile(data) => Some(data.len()),
-            _ => None,
-        }
+        self.exe_image.as_ref().map(|i| i.len())
     }
 
     /// `openat` of the exe link: it opens the program image, read-only, as Linux does for a running program.
@@ -1030,7 +1118,7 @@ impl Process {
             return -ETXTBSY;
         }
         let file = OpenFile {
-            kind: FileKind::Inode(EXE_INO),
+            kind: FileKind::Exe,
             offset: 0,
             flags,
             dir: None,
@@ -1061,22 +1149,24 @@ impl Process {
 
     pub fn is_fd_readable(&self, fd: u64) -> bool {
         let Ok(fd32) = u32::try_from(fd) else { return false };
-        let Some(f) = desc(&self.files, &self.descs, fd32) else {
+        let Some(f) = self.file_of(fd32) else {
             return false;
         };
         match f.kind {
             FileKind::Stdin => true,
             FileKind::Stdout | FileKind::Stderr => false,
+            // the program image is a regular file, opened read-only
+            FileKind::Exe => true,
             FileKind::TimerFd(id) => self.timerfd_readable(id),
             // an epoll instance is never watched by another, so this cannot recurse
             FileKind::Epoll(id) => !self.epoll_scan(id, 1).is_empty(),
             FileKind::Inode(ino) => {
-                if let Some(inode) = self.inodes.get(&ino) {
+                if let Some(inode) = self.inodes().get(&ino) {
                     match &inode.kind {
                         InodeKind::DevNull | InodeKind::ProcAuxv | InodeKind::ProcStat | InodeKind::Urandom => true,
                         InodeKind::Socket { dgram: Some(d), .. } => !d.lens.is_empty(),
                         InodeKind::Socket { rx, peer, reset, .. } => {
-                            !rx.is_empty() || *reset || !self.inodes.contains_key(peer)
+                            !rx.is_empty() || *reset || !self.inodes().contains_key(peer)
                         }
                         InodeKind::Regular(_) => f.flags & O_ACCMODE != O_WRONLY,
                         InodeKind::EventFd { count, .. } => *count > 0,
@@ -1095,18 +1185,19 @@ impl Process {
 
     pub fn is_fd_writable(&self, fd: u64) -> bool {
         let Ok(fd32) = u32::try_from(fd) else { return false };
-        let Some(f) = desc(&self.files, &self.descs, fd32) else {
+        let Some(f) = self.file_of(fd32) else {
             return false;
         };
         match f.kind {
             FileKind::Stdin => false,
             FileKind::Stdout | FileKind::Stderr => true,
+            FileKind::Exe => false,
             FileKind::TimerFd(_) | FileKind::Epoll(_) => false,
             FileKind::Inode(ino) => {
-                if let Some(inode) = self.inodes.get(&ino) {
+                if let Some(inode) = self.inodes().get(&ino) {
                     match &inode.kind {
                         InodeKind::DevNull | InodeKind::Urandom => true,
-                        InodeKind::Socket { peer, .. } => match self.inodes.get(peer).map(|i| &i.kind) {
+                        InodeKind::Socket { peer, .. } => match self.inodes().get(peer).map(|i| &i.kind) {
                             Some(InodeKind::Socket { rx, dgram: Some(d), .. }) => {
                                 rx.len() < MAX_DGRAM && d.lens.len() < MAX_QUEUED_DGRAMS
                             }
@@ -1141,10 +1232,8 @@ impl Process {
 
     /// Bytes held by open `--root` host files (each is freed with its last descriptor).
     fn host_file_bytes(&self) -> u64 {
-        self.inodes
-            .iter()
-            .filter(|&(&ino, _)| ino != EXE_INO)
-            .map(|(_, i)| i)
+        self.inodes()
+            .values()
             .map(|i| match &i.kind {
                 InodeKind::HostFile(d) => d.len() as u64,
                 _ => 0,
@@ -1153,12 +1242,12 @@ impl Process {
     }
 
     fn alloc_fd(&mut self, file: OpenFile, cloexec: bool, min_fd: u32) -> Result<u32, i64> {
-        let desc = self.next_desc;
-        self.next_desc += 1;
-        self.descs.insert(desc, file);
+        let desc = self.shared_files.next_desc.get();
+        self.shared_files.next_desc.set(self.shared_files.next_desc.get() + 1);
+        self.descs_mut().insert(desc, file);
         let fd = self.install_fd(desc, cloexec, min_fd);
         if fd.is_err() {
-            self.descs.remove(&desc);
+            self.descs_mut().remove(&desc);
         }
         fd
     }
@@ -1172,32 +1261,43 @@ impl Process {
             .find(|fd| !self.files.contains_key(fd))
             .ok_or(-EMFILE)?;
         self.files.insert(fd, Fd { desc, cloexec });
+        self.ref_desc(desc);
         Ok(fd)
     }
 
-    /// Closes `fd`; its open file description goes with its last descriptor, and a deleted file with its last
-    /// open file description.
+    /// Closes `fd`; its open file description goes with its last descriptor in any sharing process, and a
+    /// deleted file with its last open file description.
     fn close_fd(&mut self, fd: u32) -> i64 {
         let Some(slot) = self.files.remove(&fd) else {
             return -EBADF;
         };
-        if self.files.values().any(|f| f.desc == slot.desc) {
+        if !self.unref_desc(slot.desc) {
             return 0;
         }
-        self.flocks.remove(&slot.desc);
-        if let Some(file) = self.descs.remove(&slot.desc) {
+        self.flocks_mut().remove(&slot.desc);
+        let file = self.descs_mut().remove(&slot.desc);
+        if let Some(file) = file {
             match file.kind {
                 FileKind::Inode(ino) => self.cleanup_inode(ino),
                 FileKind::TimerFd(id) => {
-                    self.timerfds.remove(&id);
+                    self.timerfds_mut().remove(&id);
                 }
                 FileKind::Epoll(id) => {
-                    self.epolls.remove(&id);
+                    self.epolls_mut().remove(&id);
                 }
                 _ => {}
             }
         }
         0
+    }
+
+    /// Closes every descriptor of this process, as exiting does; descriptions other processes still refer
+    /// to stay alive for them.
+    pub(super) fn close_all_fds(&mut self) {
+        let fds: Vec<u32> = self.files.keys().copied().collect();
+        for fd in fds {
+            self.close_fd(fd);
+        }
     }
 
     /// `dup3(old, new, flags)`: `new` becomes another descriptor for `old`'s open file description, closing
@@ -1223,27 +1323,34 @@ impl Process {
                 cloexec: flags != 0,
             },
         );
+        self.ref_desc(slot.desc);
         new as i64
     }
 
     fn cleanup_inode(&mut self, ino: u64) {
-        let still_open = self.descs.values().any(|f| f.kind == FileKind::Inode(ino));
-        if !still_open
-            && let Some(inode) = self.inodes.get(&ino)
-            && inode.nlink == 0
-            && let Some(inode) = self.inodes.remove(&ino)
-            && let InodeKind::Socket {
-                rx, peer, dgram: None, ..
-            } = inode.kind
+        let still_open = self.descs().values().any(|f| f.kind == FileKind::Inode(ino));
+        if still_open {
+            return;
+        }
+        let unlinked = self.inodes().get(&ino).is_some_and(|inode| inode.nlink == 0);
+        if !unlinked {
+            return;
+        }
+        let Some(inode) = self.inodes_mut().remove(&ino) else {
+            return;
+        };
+        if let InodeKind::Socket {
+            rx, peer, dgram: None, ..
+        } = inode.kind
             && !rx.is_empty()
-            && let Some(InodeKind::Socket { reset, .. }) = self.inodes.get_mut(&peer).map(|i| &mut i.kind)
+            && let Some(InodeKind::Socket { reset, .. }) = self.inodes_mut().get_mut(&peer).map(|i| &mut i.kind)
         {
             *reset = true;
         }
     }
 
     fn total_scratch_bytes(&self) -> usize {
-        self.inodes
+        self.inodes()
             .values()
             .map(|i| match &i.kind {
                 InodeKind::Regular(data) => data.len(),
@@ -1255,7 +1362,7 @@ impl Process {
     }
 
     fn scratch_inode_count(&self) -> usize {
-        self.inodes
+        self.inodes()
             .iter()
             .filter(|&(&ino, i)| {
                 ino >= 4
@@ -1279,13 +1386,15 @@ impl Process {
         if parent == "/tmp" || parent == "/var/tmp" {
             return Ok(());
         }
-        match self.dentries.get(parent).and_then(|ino| self.inodes.get(ino)) {
+        let dentries = self.dentries();
+        let inodes = self.inodes();
+        match dentries.get(parent).and_then(|ino| inodes.get(ino)) {
             Some(inode) if matches!(inode.kind, InodeKind::Directory) => Ok(()),
             Some(_) => Err(-ENOTDIR),
             None => {
                 let mut cur = parent;
                 while cur != "/tmp" && cur != "/var/tmp" {
-                    if let Some(inode) = self.dentries.get(cur).and_then(|ino| self.inodes.get(ino))
+                    if let Some(inode) = dentries.get(cur).and_then(|ino| inodes.get(ino))
                         && !matches!(inode.kind, InodeKind::Directory)
                     {
                         return Err(-ENOTDIR);
@@ -1305,26 +1414,24 @@ impl Process {
 
     /// `POLLHUP` when the other end of a socket has closed, plus `POLLERR` while ECONNRESET is pending.
     fn socket_poll_flags(&self, fd: u64) -> i16 {
-        let kind = u32::try_from(fd)
-            .ok()
-            .and_then(|fd| desc(&self.files, &self.descs, fd))
-            .and_then(|f| match f.kind {
-                FileKind::Inode(ino) => self.inodes.get(&ino),
-                _ => None,
-            })
-            .map(|i| &i.kind);
-        // a datagram socket reports neither when its peer closes
-        let Some(InodeKind::Socket {
-            peer,
-            reset,
-            dgram: None,
-            ..
-        }) = kind
-        else {
+        let Some(file) = u32::try_from(fd).ok().and_then(|fd| self.file_of(fd)) else {
             return 0;
         };
-        let hup = if self.inodes.contains_key(peer) { 0 } else { 0x0010 };
-        hup | if *reset { 0x0008 } else { 0 }
+        let FileKind::Inode(ino) = file.kind else {
+            return 0;
+        };
+        // a datagram socket reports neither when its peer closes
+        let (peer, reset) = match self.inodes().get(&ino).map(|i| &i.kind) {
+            Some(InodeKind::Socket {
+                peer,
+                reset,
+                dgram: None,
+                ..
+            }) => (*peer, *reset),
+            _ => return 0,
+        };
+        let hup = if self.inodes().contains_key(&peer) { 0 } else { 0x0010 };
+        hup | if reset { 0x0008 } else { 0 }
     }
 
     /// A path served from memory: a fixed node or the scratch tree. Any other path is looked up under `--root`.
@@ -1336,14 +1443,14 @@ impl Process {
     /// that has its own (see `set_host_root`). `/dev` is a directory of those device nodes, unless `--root` has a `/dev`.
     fn is_fixed_node(&self, path: &str) -> bool {
         matches!(path, "/dev/null" | "/proc/self/auxv" | "/proc/self/stat")
-            || (matches!(path, "/dev/urandom" | "/dev/random") && self.dentries.contains_key(path))
+            || (matches!(path, "/dev/urandom" | "/dev/random") && self.dentries().contains_key(path))
             || (path == "/dev" && self.host_lookup("/dev", false).is_err())
     }
 
     /// Whether `fd` is a pipe, socket or eventfd without `O_NONBLOCK`: a read of it that found nothing (`EAGAIN`) must
     /// wait instead of returning to the guest.
     pub(super) fn is_blocking_stream(&self, fd: u64) -> bool {
-        let Some(file) = u32::try_from(fd).ok().and_then(|fd| desc(&self.files, &self.descs, fd)) else {
+        let Some(file) = u32::try_from(fd).ok().and_then(|fd| self.file_of(fd)) else {
             return false;
         };
         if matches!(file.kind, FileKind::TimerFd(_)) {
@@ -1353,19 +1460,19 @@ impl Process {
         let FileKind::Inode(ino) = file.kind else { return false };
         file.flags & O_NONBLOCK == 0
             && matches!(
-                self.inodes.get(&ino).map(|i| &i.kind),
+                self.inodes().get(&ino).map(|i| &i.kind),
                 Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
             )
     }
 
     fn pipe_has_writers(&self, ino: u64) -> bool {
-        self.descs
+        self.descs()
             .values()
             .any(|f| f.kind == FileKind::Inode(ino) && (f.flags & O_ACCMODE) != O_RDONLY)
     }
 
     fn pipe_has_readers(&self, ino: u64) -> bool {
-        self.descs
+        self.descs()
             .values()
             .any(|f| f.kind == FileKind::Inode(ino) && (f.flags & O_ACCMODE) != O_WRONLY)
     }
@@ -1383,7 +1490,7 @@ impl Process {
         self.host_root = Some(canonical);
         for node in ["/dev/urandom", "/dev/random"] {
             if self.host_lookup(node, false).is_ok() {
-                self.dentries.remove(node);
+                self.dentries_mut().remove(node);
             }
         }
         Ok(())
@@ -1427,8 +1534,8 @@ impl Process {
             return n as i64;
         }
         if self.is_allowed_path(&norm) {
-            if let Some(&ino) = self.dentries.get(&norm)
-                && let Some(inode) = self.inodes.get(&ino)
+            if let Some(&ino) = self.dentries().get(&norm)
+                && let Some(inode) = self.inodes().get(&ino)
             {
                 if let InodeKind::Symlink(target) = &inode.kind {
                     let n = target.len().min(bufsiz as usize);
@@ -1531,11 +1638,11 @@ impl Process {
             }
             (InodeKind::HostFile(data), 0o100000 | host_perm(&meta, 0o444))
         };
-        let key = self.next_ino;
-        self.next_ino += 1;
+        let key = self.shared_files.next_ino.get();
+        self.shared_files.next_ino.set(self.shared_files.next_ino.get() + 1);
         // nlink 0: no dentry in the scratch area, so the inode goes with its last descriptor.
         // Store the host inode number in `inode.ino` so `fstat` agrees with `newfstatat`/`statx`.
-        self.inodes.insert(
+        self.inodes_mut().insert(
             key,
             Inode {
                 kind,
@@ -1553,7 +1660,7 @@ impl Process {
         match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
             Ok(fd) => fd as i64,
             Err(e) => {
-                self.inodes.remove(&key);
+                self.inodes_mut().remove(&key);
                 e
             }
         }
@@ -1565,23 +1672,25 @@ impl Process {
         let Ok(fd32) = u32::try_from(fd) else {
             return Outcome::Return(-EBADF);
         };
-        let Some(file) = desc_mut(&self.files, &mut self.descs, fd32) else {
+        let Some(file) = self.file_of(fd32) else {
             return Outcome::Return(-EBADF);
         };
         let FileKind::Inode(ino) = file.kind else {
             return Outcome::Return(-ENOTDIR);
         };
-        let entries: std::borrow::Cow<[(String, u8)]> = match self.inodes.get(&ino).map(|i| &i.kind) {
+        let dentries = self.dentries();
+        let inodes = self.inodes();
+        let entries: std::borrow::Cow<[(String, u8)]> = match inodes.get(&ino).map(|i| &i.kind) {
             Some(InodeKind::HostDir(e)) => e.into(),
             // `/tmp`, `/var/tmp`, or a scratch subdirectory: `.`, `..`, then direct children, sorted
             Some(InodeKind::Directory) => {
                 let prefix = format!("{}/", file.dir.as_deref().unwrap_or("/tmp"));
                 let mut listing = vec![(".".to_string(), 4u8), ("..".to_string(), 4u8)];
-                for (path, &child_ino) in &self.dentries {
+                for (path, &child_ino) in dentries.iter() {
                     if let Some(name) = path.strip_prefix(&prefix)
                         && !name.contains('/')
                     {
-                        let d_type = match self.inodes.get(&child_ino).map(|i| &i.kind) {
+                        let d_type = match inodes.get(&child_ino).map(|i| &i.kind) {
                             Some(InodeKind::Directory) => 4u8,
                             Some(InodeKind::Symlink(_)) => 10u8,
                             _ => 8u8,
@@ -1615,7 +1724,7 @@ impl Process {
         if mmu.write_bytes(dirp, &buf).is_err() {
             return Outcome::Return(-EFAULT);
         }
-        file.offset = next as u64;
+        desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().offset = next as u64;
         Outcome::Return(buf.len() as i64)
     }
 
@@ -1666,8 +1775,8 @@ impl Process {
             if is_scratch_tree(&cur)
                 && cur != "/tmp"
                 && cur != "/var/tmp"
-                && let Some(&ino) = self.dentries.get(&cur)
-                && let Some(inode) = self.inodes.get(&ino)
+                && let Some(&ino) = self.dentries().get(&cur)
+                && let Some(inode) = self.inodes().get(&ino)
             {
                 match &inode.kind {
                     InodeKind::Symlink(target) if follow_last || !todo.is_empty() => {
@@ -1695,10 +1804,7 @@ impl Process {
 
     /// The guest path of directory descriptor `fd`.
     fn dir_path(&self, fd: i64) -> Result<String, i64> {
-        let file = u32::try_from(fd)
-            .ok()
-            .and_then(|fd| desc(&self.files, &self.descs, fd))
-            .ok_or(-EBADF)?;
+        let file = u32::try_from(fd).ok().and_then(|fd| self.file_of(fd)).ok_or(-EBADF)?;
         file.dir.clone().ok_or(-ENOTDIR)
     }
 
@@ -1735,8 +1841,8 @@ impl Process {
                 true
             } else if self.is_fixed_node(&norm) {
                 false
-            } else if let Some(&ino) = self.dentries.get(&norm) {
-                matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory))
+            } else if let Some(&ino) = self.dentries().get(&norm) {
+                matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Directory))
             } else {
                 return -ENOENT;
             }
@@ -1780,7 +1886,7 @@ impl Process {
         }
         if self.is_allowed_path(&norm) {
             let known = (self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp")
-                || self.dentries.contains_key(&norm);
+                || self.dentries().contains_key(&norm);
             return if known { 0 } else { -ENOENT };
         }
         let Some(real) = self.host_path(&norm) else {
@@ -1816,16 +1922,21 @@ impl Process {
         }
     }
 
-    /// The process state of a child made by fork: a copy of this process's files, working directory and
-    /// signal handlers under a new `pid`, whose parent is this process. The child starts with no children
-    /// of its own (the parent's list would otherwise make it wait for its siblings) and, as on Linux, no
-    /// pending signals (the parent's queued `SIGCHLD` must not be delivered again in the child).
+    /// The process state of a child made by fork: its own descriptor table (with its own close-on-exec
+    /// flags) over the same open file descriptions, working directory and signal handlers under a new
+    /// `pid`, whose parent is this process. The child starts with no children of its own (the parent's
+    /// list would otherwise make it wait for its siblings) and, as on Linux, no pending signals (the
+    /// parent's queued `SIGCHLD` must not be delivered again in the child).
     pub fn forked(&self, pid: u32) -> Self {
         let mut child = self.clone();
         child.ppid = self.pid;
         child.pid = pid;
         child.children.clear();
         child.signals.clear();
+        let inherited: Vec<u64> = child.files.values().map(|f| f.desc).collect();
+        for desc in inherited {
+            child.ref_desc(desc);
+        }
         child
     }
 
@@ -1973,10 +2084,10 @@ impl Process {
             if norm == "/tmp" || norm == "/var/tmp" {
                 return Err(-EACCES);
             }
-            let Some(&ino) = self.dentries.get(norm) else {
+            let Some(&ino) = self.dentries().get(norm) else {
                 return Err(-ENOENT);
             };
-            return match self.inodes.get(&ino).map(|i| &i.kind) {
+            return match self.inodes().get(&ino).map(|i| &i.kind) {
                 Some(InodeKind::Regular(data)) => Ok(data.clone()),
                 _ => Err(-EACCES),
             };
@@ -2572,8 +2683,9 @@ impl Process {
                 Err(e) => e,
             };
         }
-        if let Some(&ino) = self.dentries.get(&norm) {
-            let is_symlink = matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Symlink(_)));
+        let found_ino = self.dentries().get(&norm).copied();
+        if let Some(ino) = found_ino {
+            let is_symlink = matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Symlink(_)));
             if is_symlink {
                 return if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
                     -EEXIST
@@ -2581,7 +2693,7 @@ impl Process {
                     -ELOOP
                 };
             }
-            let is_dir = matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory));
+            let is_dir = matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Directory));
             if tmpfile && is_dir {
                 return self.open_tmpfile(flags, mode);
             }
@@ -2595,7 +2707,7 @@ impl Process {
             } else if wants_dir {
                 return -ENOTDIR;
             }
-            if let Some(inode) = self.inodes.get_mut(&ino)
+            if let Some(inode) = self.inodes_mut().get_mut(&ino)
                 && let InodeKind::Regular(buf) = &mut inode.kind
                 && flags & O_TRUNC != 0
                 && (flags & O_ACCMODE == O_WRONLY || flags & O_ACCMODE == O_RDWR)
@@ -2626,9 +2738,9 @@ impl Process {
             if self.scratch_inode_count() >= MAX_SCRATCH_FILES {
                 return -ENOSPC;
             }
-            let ino = self.next_ino;
-            self.next_ino += 1;
-            self.inodes.insert(
+            let ino = self.shared_files.next_ino.get();
+            self.shared_files.next_ino.set(self.shared_files.next_ino.get() + 1);
+            self.inodes_mut().insert(
                 ino,
                 Inode {
                     kind: InodeKind::Regular(Vec::new()),
@@ -2637,7 +2749,7 @@ impl Process {
                     nlink: 1,
                 },
             );
-            self.dentries.insert(norm, ino);
+            self.dentries_mut().insert(norm, ino);
             let cloexec = flags & O_CLOEXEC != 0;
             match self.alloc_fd(
                 OpenFile {
@@ -2660,9 +2772,9 @@ impl Process {
         if self.scratch_inode_count() >= MAX_SCRATCH_FILES {
             return -ENOSPC;
         }
-        let ino = self.next_ino;
-        self.next_ino += 1;
-        self.inodes.insert(
+        let ino = self.shared_files.next_ino.get();
+        self.shared_files.next_ino.set(self.shared_files.next_ino.get() + 1);
+        self.inodes_mut().insert(
             ino,
             Inode {
                 kind: InodeKind::Regular(Vec::new()),
@@ -2684,7 +2796,7 @@ impl Process {
         ) {
             Ok(fd) => fd as i64,
             Err(e) => {
-                self.inodes.remove(&ino);
+                self.inodes_mut().remove(&ino);
                 e
             }
         }
@@ -2712,9 +2824,9 @@ impl Process {
         if self.scratch_inode_count() >= MAX_SCRATCH_FILES {
             return -ENOSPC;
         }
-        let ino = self.next_ino;
-        self.next_ino += 1;
-        self.inodes.insert(
+        let ino = self.shared_files.next_ino.get();
+        self.shared_files.next_ino.set(self.shared_files.next_ino.get() + 1);
+        self.inodes_mut().insert(
             ino,
             Inode {
                 kind: InodeKind::Regular(Vec::new()),
@@ -2736,7 +2848,7 @@ impl Process {
         ) {
             Ok(fd) => fd as i64,
             Err(e) => {
-                self.inodes.remove(&ino);
+                self.inodes_mut().remove(&ino);
                 e
             }
         }
@@ -2744,12 +2856,12 @@ impl Process {
 
     /// The inode of the socket behind `fd`, and whether it is a datagram one.
     fn socket_of(&self, fd: u64) -> Result<(u64, bool), i64> {
-        let file = u32::try_from(fd).ok().and_then(|fd| desc(&self.files, &self.descs, fd));
+        let file = u32::try_from(fd).ok().and_then(|fd| self.file_of(fd));
         let ino = match file.ok_or(-EBADF)?.kind {
             FileKind::Inode(ino) => ino,
             _ => return Err(-ENOTSOCK),
         };
-        match self.inodes.get(&ino).map(|i| &i.kind) {
+        match self.inodes().get(&ino).map(|i| &i.kind) {
             Some(InodeKind::Socket { dgram, .. }) => Ok((ino, dgram.is_some())),
             _ => Err(-ENOTSOCK),
         }
@@ -2758,7 +2870,8 @@ impl Process {
     /// Takes the next datagram of socket `ino` into `bufs` (`(address, length)` pairs). What does not fit is
     /// dropped; `MSG_TRUNC` returns the full length and `MSG_PEEK` leaves the datagram queued.
     fn recv_datagram(&mut self, ino: u64, bufs: &[(u64, u64)], flags: u64, mmu: &mut Memory) -> i64 {
-        let Some(InodeKind::Socket { rx, dgram: Some(d), .. }) = self.inodes.get_mut(&ino).map(|i| &mut i.kind) else {
+        let mut inodes = self.inodes_mut();
+        let Some(InodeKind::Socket { rx, dgram: Some(d), .. }) = inodes.get_mut(&ino).map(|i| &mut i.kind) else {
             return -EBADF;
         };
         let Some(&len) = d.lens.front() else {
@@ -2817,15 +2930,20 @@ impl Process {
     }
 
     fn recv_stream(&mut self, ino: u64, fd: u64, buf: u64, len: u64, flags: u64, mmu: &mut Memory) -> i64 {
-        let Some(InodeKind::Socket { rx, peer, .. }) = self.inodes.get(&ino).map(|i| &i.kind) else {
-            return -EBADF;
+        let (rx_empty, peer_open, peek) = {
+            let inodes = self.inodes();
+            let Some(InodeKind::Socket { rx, peer, .. }) = inodes.get(&ino).map(|i| &i.kind) else {
+                return -EBADF;
+            };
+            let peek = (flags & MSG_PEEK != 0 && !rx.is_empty())
+                .then(|| rx.iter().take(len as usize).copied().collect::<Vec<u8>>());
+            (rx.is_empty(), inodes.contains_key(peer), peek)
         };
         // unlike `read`, an empty receive waits for data
-        if len == 0 && rx.is_empty() && self.inodes.contains_key(peer) {
+        if len == 0 && rx_empty && peer_open {
             return -EAGAIN;
         }
-        if flags & MSG_PEEK != 0 && !rx.is_empty() {
-            let chunk: Vec<u8> = rx.iter().take(len as usize).copied().collect();
+        if let Some(chunk) = peek {
             return match mmu.write_bytes(buf, &chunk) {
                 Ok(()) => chunk.len() as i64,
                 Err(_) => -EFAULT,
@@ -2866,8 +2984,8 @@ impl Process {
         if self.files.len() + 2 > MAX_OPEN_FDS {
             return -EMFILE;
         }
-        let first = self.next_ino;
-        self.next_ino += 2;
+        let first = self.shared_files.next_ino.get();
+        self.shared_files.next_ino.set(self.shared_files.next_ino.get() + 2);
         for (ino, peer) in [(first, first + 1), (first + 1, first)] {
             let kind = InodeKind::Socket {
                 rx: VecDeque::new(),
@@ -2875,7 +2993,7 @@ impl Process {
                 reset: false,
                 dgram: datagram.then(Datagrams::default),
             };
-            self.inodes.insert(
+            self.inodes_mut().insert(
                 ino,
                 Inode {
                     kind,
@@ -2899,8 +3017,8 @@ impl Process {
                     if i == 1 {
                         self.close_fd(fds[0]);
                     }
-                    self.inodes.remove(&first);
-                    self.inodes.remove(&(first + 1));
+                    self.inodes_mut().remove(&first);
+                    self.inodes_mut().remove(&(first + 1));
                     return e;
                 }
             }
@@ -2926,9 +3044,9 @@ impl Process {
         if self.files.len() + 2 > MAX_OPEN_FDS {
             return -EMFILE;
         }
-        let ino = self.next_ino;
-        self.next_ino += 1;
-        self.inodes.insert(
+        let ino = self.shared_files.next_ino.get();
+        self.shared_files.next_ino.set(self.shared_files.next_ino.get() + 1);
+        self.inodes_mut().insert(
             ino,
             Inode {
                 kind: InodeKind::Pipe(VecDeque::new()),
@@ -3022,7 +3140,7 @@ impl Process {
                 -ENOENT
             };
         }
-        if self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp" || self.dentries.contains_key(&norm) {
+        if self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp" || self.dentries().contains_key(&norm) {
             return -EEXIST;
         }
         if let Err(e) = self.check_scratch_parent(&norm) {
@@ -3031,9 +3149,9 @@ impl Process {
         if self.scratch_inode_count() >= MAX_SCRATCH_FILES {
             return -ENOSPC;
         }
-        let ino = self.next_ino;
-        self.next_ino += 1;
-        self.inodes.insert(
+        let ino = self.shared_files.next_ino.get();
+        self.shared_files.next_ino.set(self.shared_files.next_ino.get() + 1);
+        self.inodes_mut().insert(
             ino,
             Inode {
                 kind: InodeKind::Directory,
@@ -3042,7 +3160,7 @@ impl Process {
                 nlink: 2,
             },
         );
-        self.dentries.insert(norm, ino);
+        self.dentries_mut().insert(norm, ino);
         0
     }
 
@@ -3070,23 +3188,23 @@ impl Process {
         if self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp" {
             return -EPERM;
         }
-        let Some(&ino) = self.dentries.get(&norm) else {
+        let Some(&ino) = self.dentries().get(&norm) else {
             return -ENOENT;
         };
-        let is_dir = matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory));
+        let is_dir = matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Directory));
         if flags & AT_REMOVEDIR != 0 {
             if !is_dir {
                 return -ENOTDIR;
             }
             let prefix = format!("{norm}/");
-            if self.dentries.keys().any(|k| k.starts_with(&prefix)) {
+            if self.dentries().keys().any(|k| k.starts_with(&prefix)) {
                 return -ENOTEMPTY;
             }
         } else if is_dir {
             return -EISDIR;
         }
-        self.dentries.remove(&norm);
-        if let Some(inode) = self.inodes.get_mut(&ino) {
+        self.dentries_mut().remove(&norm);
+        if let Some(inode) = self.inodes_mut().get_mut(&ino) {
             inode.nlink = if is_dir { 0 } else { inode.nlink.saturating_sub(1) };
         }
         self.cleanup_inode(ino);
@@ -3115,7 +3233,7 @@ impl Process {
         if !is_scratch_tree(&norm) {
             return -EROFS;
         }
-        if norm == "/tmp" || norm == "/var/tmp" || self.dentries.contains_key(&norm) {
+        if norm == "/tmp" || norm == "/var/tmp" || self.dentries().contains_key(&norm) {
             return -EEXIST;
         }
         if link_raw.ends_with('/') {
@@ -3126,7 +3244,9 @@ impl Process {
             .map(|(p, _)| if p.is_empty() { "/" } else { p })
             .unwrap_or("/");
         if parent != "/tmp" && parent != "/var/tmp" {
-            match self.dentries.get(parent).and_then(|ino| self.inodes.get(ino)) {
+            let dentries = self.dentries();
+            let inodes = self.inodes();
+            match dentries.get(parent).and_then(|ino| inodes.get(ino)) {
                 Some(inode) if matches!(inode.kind, InodeKind::Directory) => {}
                 Some(_) => return -ENOTDIR,
                 None => {
@@ -3138,15 +3258,15 @@ impl Process {
                 }
             }
         }
-        if self.dentries.len() >= MAX_SCRATCH_FILES + 4 {
+        if self.dentries().len() >= MAX_SCRATCH_FILES + 4 {
             return -ENOSPC;
         }
         if self.total_scratch_bytes() + target.len() > MAX_TOTAL_SCRATCH_BYTES {
             return -ENOSPC;
         }
-        let ino = self.next_ino;
-        self.next_ino += 1;
-        self.inodes.insert(
+        let ino = self.shared_files.next_ino.get();
+        self.shared_files.next_ino.set(self.shared_files.next_ino.get() + 1);
+        self.inodes_mut().insert(
             ino,
             Inode {
                 kind: InodeKind::Symlink(target),
@@ -3155,7 +3275,7 @@ impl Process {
                 nlink: 1,
             },
         );
-        self.dentries.insert(norm, ino);
+        self.dentries_mut().insert(norm, ino);
         0
     }
 
@@ -3197,13 +3317,14 @@ impl Process {
             let Ok(fd32) = u32::try_from(olddirfd) else {
                 return -EBADF;
             };
-            let Some(file) = desc(&self.files, &self.descs, fd32) else {
+            let Some(file) = self.file_of(fd32) else {
                 return -EBADF;
             };
             let FileKind::Inode(ino) = file.kind else {
                 return -EXDEV;
             };
-            let Some(inode) = self.inodes.get(&ino) else {
+            let inodes = self.inodes();
+            let Some(inode) = inodes.get(&ino) else {
                 return -EBADF;
             };
             match &inode.kind {
@@ -3257,7 +3378,7 @@ impl Process {
                 };
             }
             if !new_scratch {
-                let exists = old_norm == "/tmp" || old_norm == "/var/tmp" || self.dentries.contains_key(&old_norm);
+                let exists = old_norm == "/tmp" || old_norm == "/var/tmp" || self.dentries().contains_key(&old_norm);
                 if !exists {
                     return if self.scratch_ancestor_not_dir(&old_norm) {
                         -ENOTDIR
@@ -3270,14 +3391,14 @@ impl Process {
             if old_norm == "/tmp" || old_norm == "/var/tmp" {
                 return -EPERM;
             }
-            let Some(&ino) = self.dentries.get(&old_norm) else {
+            let Some(&ino) = self.dentries().get(&old_norm) else {
                 return if self.scratch_ancestor_not_dir(&old_norm) {
                     -ENOTDIR
                 } else {
                     -ENOENT
                 };
             };
-            if matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory)) {
+            if matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Directory)) {
                 return -EPERM;
             }
             if old_raw.ends_with('/') {
@@ -3293,7 +3414,9 @@ impl Process {
             .map(|(p, _)| if p.is_empty() { "/" } else { p })
             .unwrap_or("/");
         if new_parent != "/tmp" && new_parent != "/var/tmp" {
-            match self.dentries.get(new_parent).and_then(|ino| self.inodes.get(ino)) {
+            let dentries = self.dentries();
+            let inodes = self.inodes();
+            match dentries.get(new_parent).and_then(|ino| inodes.get(ino)) {
                 Some(inode) if matches!(inode.kind, InodeKind::Directory) => {}
                 Some(_) => return -ENOTDIR,
                 None => {
@@ -3305,19 +3428,19 @@ impl Process {
                 }
             }
         }
-        if self.dentries.contains_key(&new_norm) {
+        if self.dentries().contains_key(&new_norm) {
             return -EEXIST;
         }
         if new_raw.ends_with('/') {
             return -ENOENT;
         }
-        if self.dentries.len() >= MAX_SCRATCH_FILES + 4 {
+        if self.dentries().len() >= MAX_SCRATCH_FILES + 4 {
             return -ENOSPC;
         }
-        if let Some(inode) = self.inodes.get_mut(&old_ino) {
+        if let Some(inode) = self.inodes_mut().get_mut(&old_ino) {
             inode.nlink = inode.nlink.saturating_add(1);
         }
-        self.dentries.insert(new_norm, old_ino);
+        self.dentries_mut().insert(new_norm, old_ino);
         0
     }
 
@@ -3327,8 +3450,8 @@ impl Process {
             if parent.is_empty() || parent == "/tmp" || parent == "/var/tmp" {
                 break;
             }
-            if let Some(&ino) = self.dentries.get(parent)
-                && !matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory))
+            if let Some(&ino) = self.dentries().get(parent)
+                && !matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Directory))
             {
                 return true;
             }
@@ -3393,7 +3516,7 @@ impl Process {
         }
         if old_scratch != new_scratch {
             if old_scratch {
-                let exists = old_norm == "/tmp" || old_norm == "/var/tmp" || self.dentries.contains_key(&old_norm);
+                let exists = old_norm == "/tmp" || old_norm == "/var/tmp" || self.dentries().contains_key(&old_norm);
                 if !exists {
                     return if self.scratch_ancestor_not_dir(&old_norm) {
                         -ENOTDIR
@@ -3411,14 +3534,14 @@ impl Process {
         if old_norm == "/tmp" || old_norm == "/var/tmp" || new_norm == "/tmp" || new_norm == "/var/tmp" {
             return -EBUSY;
         }
-        let Some(&old_ino) = self.dentries.get(&old_norm) else {
+        let Some(&old_ino) = self.dentries().get(&old_norm) else {
             return if self.scratch_ancestor_not_dir(&old_norm) {
                 -ENOTDIR
             } else {
                 -ENOENT
             };
         };
-        let old_is_dir = matches!(self.inodes.get(&old_ino).map(|i| &i.kind), Some(InodeKind::Directory));
+        let old_is_dir = matches!(self.inodes().get(&old_ino).map(|i| &i.kind), Some(InodeKind::Directory));
         if old_raw.ends_with('/') && !old_is_dir {
             return -ENOTDIR;
         }
@@ -3427,7 +3550,9 @@ impl Process {
             .map(|(p, _)| if p.is_empty() { "/" } else { p })
             .unwrap_or("/");
         if new_parent != "/tmp" && new_parent != "/var/tmp" {
-            match self.dentries.get(new_parent).and_then(|ino| self.inodes.get(ino)) {
+            let dentries = self.dentries();
+            let inodes = self.inodes();
+            match dentries.get(new_parent).and_then(|ino| inodes.get(ino)) {
                 Some(inode) if matches!(inode.kind, InodeKind::Directory) => {}
                 Some(_) => return -ENOTDIR,
                 None => {
@@ -3443,29 +3568,29 @@ impl Process {
             return if flags & RENAME_NOREPLACE != 0 { -EEXIST } else { 0 };
         }
         if flags & RENAME_EXCHANGE != 0 {
-            let Some(&new_ino) = self.dentries.get(&new_norm) else {
+            let Some(&new_ino) = self.dentries().get(&new_norm) else {
                 return -ENOENT;
             };
-            let new_is_dir = matches!(self.inodes.get(&new_ino).map(|i| &i.kind), Some(InodeKind::Directory));
+            let new_is_dir = matches!(self.inodes().get(&new_ino).map(|i| &i.kind), Some(InodeKind::Directory));
             if new_raw.ends_with('/') && !new_is_dir {
                 return -ENOTDIR;
             }
             if is_strict_ancestor(&old_norm, &new_norm) || is_strict_ancestor(&new_norm, &old_norm) {
                 return -EINVAL;
             }
-            let old_dentries = std::mem::take(&mut self.dentries);
+            let old_dentries = std::mem::take(&mut *self.dentries_mut());
             for (k, ino) in old_dentries {
                 let mapped = remap_path(&k, &old_norm, &new_norm)
                     .or_else(|| remap_path(&k, &new_norm, &old_norm))
                     .unwrap_or(k);
-                self.dentries.insert(mapped, ino);
+                self.dentries_mut().insert(mapped, ino);
             }
             if let Some(mapped) =
                 remap_path(&self.cwd, &old_norm, &new_norm).or_else(|| remap_path(&self.cwd, &new_norm, &old_norm))
             {
                 self.cwd = mapped;
             }
-            for desc in self.descs.values_mut() {
+            for desc in self.descs_mut().values_mut() {
                 if let Some(dir) = desc.dir.as_deref()
                     && let Some(mapped) =
                         remap_path(dir, &old_norm, &new_norm).or_else(|| remap_path(dir, &new_norm, &old_norm))
@@ -3478,11 +3603,12 @@ impl Process {
         if old_is_dir && is_strict_ancestor(&old_norm, &new_norm) {
             return -EINVAL;
         }
-        if let Some(&new_ino) = self.dentries.get(&new_norm) {
+        let found_new_ino = self.dentries().get(&new_norm).copied();
+        if let Some(new_ino) = found_new_ino {
             if flags & RENAME_NOREPLACE != 0 {
                 return -EEXIST;
             }
-            let new_is_dir = matches!(self.inodes.get(&new_ino).map(|i| &i.kind), Some(InodeKind::Directory));
+            let new_is_dir = matches!(self.inodes().get(&new_ino).map(|i| &i.kind), Some(InodeKind::Directory));
             if new_raw.ends_with('/') && !new_is_dir {
                 return -ENOTDIR;
             }
@@ -3497,27 +3623,27 @@ impl Process {
             }
             if old_is_dir && new_is_dir {
                 let prefix = format!("{new_norm}/");
-                if self.dentries.keys().any(|k| k.starts_with(&prefix)) {
+                if self.dentries().keys().any(|k| k.starts_with(&prefix)) {
                     return -ENOTEMPTY;
                 }
             }
-            self.dentries.remove(&new_norm);
-            if let Some(inode) = self.inodes.get_mut(&new_ino) {
+            self.dentries_mut().remove(&new_norm);
+            if let Some(inode) = self.inodes_mut().get_mut(&new_ino) {
                 inode.nlink = if new_is_dir { 0 } else { inode.nlink.saturating_sub(1) };
             }
             self.cleanup_inode(new_ino);
         } else if new_raw.ends_with('/') && !old_is_dir {
             return -ENOTDIR;
         }
-        let old_dentries = std::mem::take(&mut self.dentries);
+        let old_dentries = std::mem::take(&mut *self.dentries_mut());
         for (k, ino) in old_dentries {
             let mapped = remap_path(&k, &old_norm, &new_norm).unwrap_or(k);
-            self.dentries.insert(mapped, ino);
+            self.dentries_mut().insert(mapped, ino);
         }
         if let Some(mapped) = remap_path(&self.cwd, &old_norm, &new_norm) {
             self.cwd = mapped;
         }
-        for desc in self.descs.values_mut() {
+        for desc in self.descs_mut().values_mut() {
             if let Some(dir) = desc.dir.as_deref()
                 && let Some(mapped) = remap_path(dir, &old_norm, &new_norm)
             {
@@ -3529,7 +3655,7 @@ impl Process {
 
     fn sys_read(&mut self, fd: u64, buf: u64, count: u64, mmu: &mut Memory) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+        let Some(file) = self.file_of(fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_WRONLY {
@@ -3548,7 +3674,7 @@ impl Process {
                 if mmu.write_bytes(buf, &self.stdin_data[off..off + avail]).is_err() {
                     return -EFAULT;
                 }
-                desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset += avail as u64;
+                desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().offset += avail as u64;
                 avail as i64
             }
             FileKind::Stdout | FileKind::Stderr => -EBADF,
@@ -3563,9 +3689,40 @@ impl Process {
                     }
                 },
             ),
+            FileKind::Exe => {
+                let Some(image) = &self.exe_image else {
+                    return -EBADF;
+                };
+                let off = file_offset as usize;
+                if off >= image.len() {
+                    return 0;
+                }
+                let avail = (image.len() - off).min(count);
+                if mmu.write_bytes(buf, &image[off..off + avail]).is_err() {
+                    return -EFAULT;
+                }
+                desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().offset += avail as u64;
+                avail as i64
+            }
             FileKind::Inode(ino) => {
                 let has_writers = self.pipe_has_writers(ino);
-                let Some(inode) = self.inodes.get_mut(&ino) else {
+                // a datagram socket is served by `recv_datagram`, which borrows the inodes itself
+                let is_dgram = matches!(
+                    self.inodes().get(&ino).map(|i| &i.kind),
+                    Some(InodeKind::Socket { dgram: Some(_), .. })
+                );
+                if is_dgram && count != 0 {
+                    return self.recv_datagram(ino, &[(buf, count as u64)], 0, mmu);
+                }
+                if matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Urandom)) {
+                    let data = random_bytes(&mut self.rng, count);
+                    if mmu.write_bytes(buf, &data).is_err() {
+                        return -EFAULT;
+                    }
+                    return count as i64;
+                }
+                let mut inodes = self.inodes_mut();
+                let Some(inode) = inodes.get_mut(&ino) else {
                     return -EBADF;
                 };
                 match &mut inode.kind {
@@ -3580,7 +3737,7 @@ impl Process {
                         if mmu.write_bytes(buf, &line[off..off + avail]).is_err() {
                             return -EFAULT;
                         }
-                        desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset += avail as u64;
+                        desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().offset += avail as u64;
                         avail as i64
                     }
                     InodeKind::ProcAuxv => {
@@ -3592,7 +3749,7 @@ impl Process {
                         if mmu.write_bytes(buf, &self.auxv_data[off..off + avail]).is_err() {
                             return -EFAULT;
                         }
-                        desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset += avail as u64;
+                        desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().offset += avail as u64;
                         avail as i64
                     }
                     InodeKind::Regular(data) | InodeKind::HostFile(data) => {
@@ -3604,29 +3761,21 @@ impl Process {
                         if mmu.write_bytes(buf, &data[off..off + avail]).is_err() {
                             return -EFAULT;
                         }
-                        desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset += avail as u64;
+                        desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().offset += avail as u64;
                         avail as i64
                     }
-                    InodeKind::Urandom => {
-                        let data = random_bytes(&mut self.rng, count);
-                        if mmu.write_bytes(buf, &data).is_err() {
-                            return -EFAULT;
-                        }
-                        count as i64
-                    }
-                    InodeKind::Socket { rx, peer, reset, dgram } => {
+                    // served by the `/dev/urandom` check before the inodes are borrowed
+                    InodeKind::Urandom => unreachable!(),
+                    InodeKind::Socket { rx, peer, reset, .. } => {
                         let peer = *peer;
                         if count == 0 {
                             return 0;
-                        }
-                        if dgram.is_some() {
-                            return self.recv_datagram(ino, &[(buf, count as u64)], 0, mmu);
                         }
                         if rx.is_empty() {
                             if std::mem::take(reset) {
                                 return -ECONNRESET;
                             }
-                            return if self.inodes.contains_key(&peer) { -EAGAIN } else { 0 };
+                            return if inodes.contains_key(&peer) { -EAGAIN } else { 0 };
                         }
                         let n = count.min(rx.len());
                         let chunk: Vec<u8> = rx.iter().take(n).copied().collect();
@@ -3677,7 +3826,7 @@ impl Process {
 
     fn sys_pread64(&mut self, fd: u64, buf: u64, count: u64, offset: u64, mmu: &mut Memory) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+        let Some(file) = self.file_of(fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_WRONLY {
@@ -3700,8 +3849,29 @@ impl Process {
                 avail as i64
             }
             FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => -ESPIPE,
+            FileKind::Exe => {
+                let Some(image) = &self.exe_image else {
+                    return -EBADF;
+                };
+                if off >= image.len() {
+                    return 0;
+                }
+                let avail = (image.len() - off).min(count);
+                if mmu.write_bytes(buf, &image[off..off + avail]).is_err() {
+                    return -EFAULT;
+                }
+                avail as i64
+            }
             FileKind::Inode(ino) => {
-                let Some(inode) = self.inodes.get(&ino) else {
+                if matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Urandom)) {
+                    let data = random_bytes(&mut self.rng, count);
+                    if mmu.write_bytes(buf, &data).is_err() {
+                        return -EFAULT;
+                    }
+                    return count as i64;
+                }
+                let inodes = self.inodes();
+                let Some(inode) = inodes.get(&ino) else {
                     return -EBADF;
                 };
                 match &inode.kind {
@@ -3738,13 +3908,8 @@ impl Process {
                         avail as i64
                     }
                     InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. } => -ESPIPE,
-                    InodeKind::Urandom => {
-                        let data = random_bytes(&mut self.rng, count);
-                        if mmu.write_bytes(buf, &data).is_err() {
-                            return -EFAULT;
-                        }
-                        count as i64
-                    }
+                    // served by the `/dev/urandom` check before the inodes are borrowed
+                    InodeKind::Urandom => unreachable!(),
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
                     InodeKind::Symlink(_) => -EBADF,
                 }
@@ -3803,7 +3968,7 @@ impl Process {
     fn sys_write(&mut self, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> i64 {
         let (fd, buf, count) = (a[0], a[1], a[2].min(MAX_IO_CALL));
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+        let Some(file) = self.file_of(fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_RDONLY {
@@ -3820,7 +3985,7 @@ impl Process {
     /// and `writev`, so both reach every kind of open file: standard output and error (also through a
     /// `dup`), `/dev/null` and scratch files.
     fn write_data(&mut self, fd32: u32, data: &[u8], out: &mut dyn Output) -> i64 {
-        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+        let Some(file) = self.file_of(fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_RDONLY {
@@ -3829,6 +3994,7 @@ impl Process {
         let count = data.len() as u64;
         match file.kind {
             FileKind::Stdin => -EBADF,
+            FileKind::Exe => -EBADF,
             FileKind::Stdout => {
                 out.write(1, data);
                 count as i64
@@ -3843,7 +4009,8 @@ impl Process {
                 let cur_offset = file.offset;
                 let total_scratch = self.total_scratch_bytes();
                 let has_readers = self.pipe_has_readers(ino);
-                let Some(inode) = self.inodes.get_mut(&ino) else {
+                let mut inodes = self.inodes_mut();
+                let Some(inode) = inodes.get_mut(&ino) else {
                     return -EBADF;
                 };
                 match &mut inode.kind {
@@ -3857,13 +4024,13 @@ impl Process {
                             return -EMSGSIZE;
                         }
                         let Some(InodeKind::Socket { rx, dgram: queue, .. }) =
-                            self.inodes.get_mut(&peer).map(|i| &mut i.kind)
+                            inodes.get_mut(&peer).map(|i| &mut i.kind)
                         else {
                             if !datagram {
                                 return -EPIPE;
                             }
                             let Some(InodeKind::Socket { dgram: Some(own), .. }) =
-                                self.inodes.get_mut(&ino).map(|i| &mut i.kind)
+                                inodes.get_mut(&ino).map(|i| &mut i.kind)
                             else {
                                 return -EBADF;
                             };
@@ -3953,8 +4120,7 @@ impl Process {
                             content.resize(new_end as usize, 0);
                         }
                         content[write_at as usize..new_end as usize].copy_from_slice(data);
-                        let file_mut = desc_mut(&self.files, &mut self.descs, fd32).unwrap();
-                        file_mut.offset = new_end;
+                        desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().offset = new_end;
                         count as i64
                     }
                 }
@@ -3965,7 +4131,7 @@ impl Process {
     fn sys_pwrite64(&mut self, fd: u64, buf: u64, count: u64, offset: u64, mmu: &mut Memory) -> i64 {
         let count = count.min(MAX_IO_CALL);
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+        let Some(file) = self.file_of(fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_RDONLY {
@@ -3981,9 +4147,11 @@ impl Process {
         match file.kind {
             FileKind::Stdin => -EBADF,
             FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => -ESPIPE,
+            FileKind::Exe => -EBADF,
             FileKind::Inode(ino) => {
                 let total_scratch = self.total_scratch_bytes();
-                let Some(inode) = self.inodes.get_mut(&ino) else {
+                let mut inodes = self.inodes_mut();
+                let Some(inode) = inodes.get_mut(&ino) else {
                     return -EBADF;
                 };
                 match &mut inode.kind {
@@ -4052,35 +4220,42 @@ impl Process {
         let (Ok(in_fd32), Ok(out_fd32)) = (u32::try_from(fd_in), u32::try_from(fd_out)) else {
             return -EBADF;
         };
-        let (Some(in_file), Some(out_file)) = (
-            desc(&self.files, &self.descs, in_fd32).cloned(),
-            desc(&self.files, &self.descs, out_fd32).cloned(),
-        ) else {
+        let (Some(in_file), Some(out_file)) = (self.file_of(in_fd32), self.file_of(out_fd32)) else {
             return -EBADF;
         };
         // Check inode types before access-mode flags so a directory fd_out (opened O_RDONLY) yields EISDIR, not EBADF.
         // Cross-filesystem copy from --root (HostFile) to scratch (Regular) is allowed (Linux 5.3+, used by GNU cp).
         let in_ino = match in_file.kind {
-            FileKind::Inode(ino) => match self.inodes.get(&ino).map(|i| &i.kind) {
+            FileKind::Inode(ino) => match self.inodes().get(&ino).map(|i| &i.kind) {
                 Some(InodeKind::Regular(_) | InodeKind::HostFile(_)) => ino,
                 // sendfile reads through the page cache, which a directory has none of: EINVAL, not EISDIR
                 Some(InodeKind::Directory | InodeKind::HostDir(_)) => return if sendfile { -EINVAL } else { -EISDIR },
                 Some(_) => return -EINVAL,
                 None => return -EBADF,
             },
-            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => {
+            FileKind::Stdin
+            | FileKind::Stdout
+            | FileKind::Stderr
+            | FileKind::Exe
+            | FileKind::TimerFd(_)
+            | FileKind::Epoll(_) => {
                 return -EINVAL;
             }
         };
         let out_ino = match out_file.kind {
-            FileKind::Inode(ino) => match self.inodes.get(&ino).map(|i| &i.kind) {
+            FileKind::Inode(ino) => match self.inodes().get(&ino).map(|i| &i.kind) {
                 Some(InodeKind::Regular(_)) => ino,
                 Some(InodeKind::Directory | InodeKind::HostDir(_)) => return -EISDIR,
                 Some(InodeKind::HostFile(_)) => return -EBADF,
                 Some(_) => return -EINVAL,
                 None => return -EBADF,
             },
-            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => {
+            FileKind::Stdin
+            | FileKind::Stdout
+            | FileKind::Stderr
+            | FileKind::Exe
+            | FileKind::TimerFd(_)
+            | FileKind::Epoll(_) => {
                 return -EINVAL;
             }
         };
@@ -4116,7 +4291,7 @@ impl Process {
         if len == 0 {
             return 0;
         }
-        let src_len = match &self.inodes[&in_ino].kind {
+        let src_len = match &self.inodes()[&in_ino].kind {
             InodeKind::Regular(d) | InodeKind::HostFile(d) => d.len() as u64,
             _ => unreachable!(),
         };
@@ -4139,7 +4314,7 @@ impl Process {
             return -EFBIG;
         }
         let total_scratch = self.total_scratch_bytes();
-        let cur_out_len = match &self.inodes[&out_ino].kind {
+        let cur_out_len = match &self.inodes()[&out_ino].kind {
             InodeKind::Regular(d) => d.len(),
             _ => unreachable!(),
         };
@@ -4147,7 +4322,7 @@ impl Process {
         if total_scratch + growth > MAX_TOTAL_SCRATCH_BYTES {
             return -ENOSPC;
         }
-        let copied = match &self.inodes[&in_ino].kind {
+        let copied = match &self.inodes()[&in_ino].kind {
             InodeKind::Regular(d) | InodeKind::HostFile(d) => d[in_off as usize..(in_off + n) as usize].to_vec(),
             _ => unreachable!(),
         };
@@ -4160,28 +4335,28 @@ impl Process {
             }
             return -EFAULT;
         }
-        if let InodeKind::Regular(dst) = &mut self.inodes.get_mut(&out_ino).unwrap().kind {
+        if let InodeKind::Regular(dst) = &mut self.inodes_mut().get_mut(&out_ino).unwrap().kind {
             if (new_end as usize) > dst.len() {
                 dst.resize(new_end as usize, 0);
             }
             dst[out_off as usize..new_end as usize].copy_from_slice(&copied);
         }
         if off_in_ptr == 0 {
-            desc_mut(&self.files, &mut self.descs, in_fd32).unwrap().offset = in_off + n;
+            desc_mut(&self.files, &mut self.descs_mut(), in_fd32).unwrap().offset = in_off + n;
         }
         if off_out_ptr == 0 {
-            desc_mut(&self.files, &mut self.descs, out_fd32).unwrap().offset = out_off + n;
+            desc_mut(&self.files, &mut self.descs_mut(), out_fd32).unwrap().offset = out_off + n;
         }
         n as i64
     }
 
     fn sys_fadvise64(&self, fd: u64, _offset: u64, len: u64, advice: u64) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+        let Some(file) = self.file_of(fd32) else {
             return -EBADF;
         };
         if let FileKind::Inode(ino) = file.kind
-            && matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Pipe(_)))
+            && matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Pipe(_)))
         {
             return -ESPIPE;
         }
@@ -4239,7 +4414,7 @@ impl Process {
 
     fn sys_lseek(&mut self, fd: u64, offset: i64, whence: u64) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = desc_mut(&self.files, &mut self.descs, fd32) else {
+        let Some(file) = self.file_of(fd32) else {
             return -EBADF;
         };
         let cur = file.offset as i64;
@@ -4247,8 +4422,10 @@ impl Process {
             FileKind::Stdin => self.stdin_data.len() as i64,
             FileKind::Stdout | FileKind::Stderr => return -ESPIPE,
             FileKind::TimerFd(_) | FileKind::Epoll(_) => return 0,
+            FileKind::Exe => self.exe_image.as_ref().map_or(0, |i| i.len()) as i64,
             FileKind::Inode(ino) => {
-                let Some(inode) = self.inodes.get(&ino) else {
+                let inodes = self.inodes();
+                let Some(inode) = inodes.get(&ino) else {
                     return -EBADF;
                 };
                 match &inode.kind {
@@ -4287,13 +4464,13 @@ impl Process {
         if new_offset < 0 {
             return -EINVAL;
         }
-        file.offset = new_offset as u64;
+        desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().offset = new_offset as u64;
         new_offset
     }
 
     fn sys_ftruncate(&mut self, fd: u64, length: u64) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+        let Some(file) = self.file_of(fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_RDONLY {
@@ -4307,7 +4484,8 @@ impl Process {
             return -EFBIG;
         }
         let total_scratch = self.total_scratch_bytes();
-        let Some(inode) = self.inodes.get_mut(&ino) else {
+        let mut inodes = self.inodes_mut();
+        let Some(inode) = inodes.get_mut(&ino) else {
             return -EBADF;
         };
         let InodeKind::Regular(data) = &mut inode.kind else {
@@ -4343,7 +4521,7 @@ impl Process {
         const KEEP_SIZE: u64 = 1;
         const PUNCH_HOLE: u64 = 2;
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+        let Some(file) = self.file_of(fd32) else {
             return -EBADF;
         };
         let (flags, kind) = (file.flags, file.kind);
@@ -4359,7 +4537,8 @@ impl Process {
         }
         let FileKind::Inode(ino) = kind else { return -ENODEV };
         let total_scratch = self.total_scratch_bytes();
-        let Some(inode) = self.inodes.get_mut(&ino) else {
+        let mut inodes = self.inodes_mut();
+        let Some(inode) = inodes.get_mut(&ino) else {
             return -EBADF;
         };
         let data = match &mut inode.kind {
@@ -4438,9 +4617,9 @@ impl Process {
                 0
             }
             // F_GETFL and F_SETFL: the shared open file description's status flags
-            3 => self.descs.get(&slot.desc).map_or(-EBADF, |f| f.flags as i64),
+            3 => self.descs().get(&slot.desc).map_or(-EBADF, |f| f.flags as i64),
             4 => {
-                if let Some(f) = self.descs.get_mut(&slot.desc) {
+                if let Some(f) = self.descs_mut().get_mut(&slot.desc) {
                     let settable = O_APPEND | O_NONBLOCK;
                     f.flags = (f.flags & !settable) | (arg as u32 & settable);
                 }
@@ -4521,7 +4700,7 @@ impl Process {
         let Some(slot) = u32::try_from(fd).ok().and_then(|fd| self.files.get(&fd)).copied() else {
             return -EBADF;
         };
-        let Some(file) = self.descs.get(&slot.desc) else {
+        let Some(file) = self.shared_files.descs.borrow().get(&slot.desc).cloned() else {
             return -EBADF;
         };
         if file.flags & O_PATH != 0 {
@@ -4529,22 +4708,22 @@ impl Process {
         }
         let kind = file.kind;
         let Some(exclusive) = want else {
-            self.flocks.remove(&slot.desc);
+            self.flocks_mut().remove(&slot.desc);
             return 0;
         };
-        if self.flocks.get(&slot.desc) == Some(&exclusive) {
+        if self.flocks().get(&slot.desc) == Some(&exclusive) {
             return 0;
         }
         // as on Linux, converting drops the old lock first, so a refused conversion leaves none
-        self.flocks.remove(&slot.desc);
+        self.flocks_mut().remove(&slot.desc);
         let conflict = self
-            .flocks
+            .flocks()
             .iter()
-            .any(|(d, &ex)| (ex || exclusive) && self.descs.get(d).is_some_and(|f| f.kind == kind));
+            .any(|(d, &ex)| (ex || exclusive) && self.descs().get(d).is_some_and(|f| f.kind == kind));
         if conflict {
             return -EAGAIN;
         }
-        self.flocks.insert(slot.desc, exclusive);
+        self.flocks_mut().insert(slot.desc, exclusive);
         0
     }
 
@@ -4565,7 +4744,7 @@ impl Process {
 
     /// Whether `fd` counts as ready in `select`'s read, write and except sets.
     fn select_ready(&self, fd: u32) -> [bool; 3] {
-        let Some(f) = desc(&self.files, &self.descs, fd) else {
+        let Some(f) = self.file_of(fd) else {
             return [false; 3];
         };
         // Linux reports an `O_PATH` descriptor as invalid, which `select` counts in all three sets
@@ -4583,14 +4762,14 @@ impl Process {
                 | InodeKind::ProcStat
                 | InodeKind::DevNull
                 | InodeKind::Urandom,
-            ) = self.inodes.get(&ino).map(|i| &i.kind)
+            ) = self.inodes().get(&ino).map(|i| &i.kind)
             {
                 return [true, true, false];
             }
         }
         // the write end of a pipe nobody reads is in error, which `select` reports as readable too
         let broken_pipe = matches!(f.kind, FileKind::Inode(ino)
-            if f.flags & O_ACCMODE == O_WRONLY && matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Pipe(_)))
+            if f.flags & O_ACCMODE == O_WRONLY && matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Pipe(_)))
                 && !self.pipe_has_readers(ino));
         let socket = self.socket_poll_flags(u64::from(fd));
         [
@@ -4630,11 +4809,11 @@ impl Process {
             if read[fd as usize / 64] & (1 << (fd % 64)) == 0 {
                 continue;
             }
-            let Some(FileKind::TimerFd(id)) = desc(&self.files, &self.descs, fd).map(|f| f.kind) else {
+            let Some(FileKind::TimerFd(id)) = self.file_of(fd).map(|f| f.kind) else {
                 continue;
             };
             self.timerfd_sync(id);
-            let Some(expiry) = self.timerfds.get(&id).and_then(|t| t.next_expiry_ns) else {
+            let Some(expiry) = self.timerfds().get(&id).and_then(|t| t.next_expiry_ns) else {
                 continue;
             };
             let wait = expiry.saturating_sub(self.timerfd_now(id));
@@ -4744,7 +4923,7 @@ impl Process {
         if flags & !u64::from(O_CLOEXEC) != 0 {
             return -EINVAL;
         }
-        let id = self.next_desc;
+        let id = self.shared_files.next_desc.get();
         let file = OpenFile {
             kind: FileKind::Epoll(id),
             offset: 0,
@@ -4753,7 +4932,7 @@ impl Process {
         };
         match self.alloc_fd(file, flags != 0, 0) {
             Ok(fd) => {
-                self.epolls.insert(id, Vec::new());
+                self.epolls_mut().insert(id, Vec::new());
                 i64::from(fd)
             }
             Err(e) => e,
@@ -4762,7 +4941,7 @@ impl Process {
 
     /// The epoll instance behind `fd`, or the errno-style result for a descriptor that is not one.
     fn epoll_id(&self, fd: u32) -> Result<u64, i64> {
-        match desc(&self.files, &self.descs, fd).map(|f| f.kind) {
+        match self.file_of(fd).map(|f| f.kind) {
             Some(FileKind::Epoll(id)) => Ok(id),
             Some(_) => Err(-EINVAL),
             None => Err(-EBADF),
@@ -4773,7 +4952,7 @@ impl Process {
     fn epoll_can_watch(&self, kind: FileKind) -> bool {
         match kind {
             FileKind::Inode(ino) => matches!(
-                self.inodes.get(&ino).map(|i| &i.kind),
+                self.inodes().get(&ino).map(|i| &i.kind),
                 Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
             ),
             _ => true,
@@ -4795,11 +4974,11 @@ impl Process {
             };
             (events, data) = (e as u32, d);
         }
-        let (Some(ep), Some(slot)) = (desc(&self.files, &self.descs, epfd), self.files.get(&fd).copied()) else {
+        let (Some(ep), Some(slot)) = (self.file_of(epfd), self.files.get(&fd).copied()) else {
             return -EBADF;
         };
         let ep = ep.kind;
-        let Some(target) = self.descs.get(&slot.desc).map(|f| f.kind) else {
+        let Some(target) = self.descs().get(&slot.desc).map(|f| f.kind) else {
             return -EBADF;
         };
         if !self.epoll_can_watch(target) {
@@ -4820,11 +4999,12 @@ impl Process {
             return -EINVAL;
         }
         // entries whose open file description is gone were removed by the last close
-        for list in self.epolls.values_mut() {
-            list.retain(|w| self.descs.contains_key(&w.desc));
+        for list in self.epolls_mut().values_mut() {
+            list.retain(|w| self.descs().contains_key(&w.desc));
         }
-        let total: usize = self.epolls.values().map(Vec::len).sum();
-        let Some(list) = self.epolls.get_mut(&id) else {
+        let total: usize = self.epolls().values().map(Vec::len).sum();
+        let mut epolls = self.epolls_mut();
+        let Some(list) = epolls.get_mut(&id) else {
             return -EINVAL;
         };
         let at = list.iter().position(|w| w.fd == fd && w.desc == slot.desc);
@@ -4868,9 +5048,9 @@ impl Process {
         if socket & EPOLLHUP != 0 {
             r |= EPOLLRDHUP;
         }
-        if let Some(f) = desc(&self.files, &self.descs, fd)
+        if let Some(f) = self.file_of(fd)
             && let FileKind::Inode(ino) = f.kind
-            && let Some(InodeKind::Pipe(buf)) = self.inodes.get(&ino).map(|i| &i.kind)
+            && let Some(InodeKind::Pipe(buf)) = self.inodes().get(&ino).map(|i| &i.kind)
         {
             if f.flags & O_ACCMODE != O_WRONLY && !self.pipe_has_writers(ino) {
                 r |= EPOLLHUP;
@@ -4887,7 +5067,8 @@ impl Process {
 
     /// Up to `max` ready entries of instance `id`, as (position in the list, events to report).
     fn epoll_scan(&self, id: u64, max: usize) -> Vec<(usize, u32)> {
-        let Some(list) = self.epolls.get(&id) else {
+        let epolls = self.epolls();
+        let Some(list) = epolls.get(&id) else {
             return Vec::new();
         };
         // any descriptor of the watched description will do: the one it was added with may be closed
@@ -4906,11 +5087,11 @@ impl Process {
     /// Nanoseconds until the first watched timer expires, if one is armed.
     fn epoll_next_timer(&mut self, id: u64) -> Option<u128> {
         let timers: Vec<u64> = self
-            .epolls
+            .epolls()
             .get(&id)?
             .iter()
             .filter(|w| !w.spent && w.events & EPOLLIN != 0)
-            .filter_map(|w| match self.descs.get(&w.desc)?.kind {
+            .filter_map(|w| match self.descs().get(&w.desc)?.kind {
                 FileKind::TimerFd(t) => Some(t),
                 _ => None,
             })
@@ -4918,7 +5099,7 @@ impl Process {
         let mut first: Option<u128> = None;
         for t in timers {
             self.timerfd_sync(t);
-            let Some(expiry) = self.timerfds.get(&t).and_then(|s| s.next_expiry_ns) else {
+            let Some(expiry) = self.timerfds().get(&t).and_then(|s| s.next_expiry_ns) else {
                 continue;
             };
             let wait = expiry.saturating_sub(self.timerfd_now(t));
@@ -4970,7 +5151,8 @@ impl Process {
             }
             ready = self.epoll_scan(id, max as usize);
         }
-        let Some(list) = self.epolls.get_mut(&id) else {
+        let mut epolls = self.epolls_mut();
+        let Some(list) = epolls.get_mut(&id) else {
             return fail(EINVAL);
         };
         let mut done = Vec::with_capacity(ready.len());
@@ -5142,7 +5324,7 @@ impl Process {
                 || norm == "/dev"
                 || norm == "/tmp"
                 || norm == "/var/tmp"
-                || self.dentries.contains_key(&norm);
+                || self.dentries().contains_key(&norm);
             scratch.then_some(GuestFs::Scratch)
         } else {
             self.host_path(&norm).map(|_| GuestFs::Root)
@@ -5151,12 +5333,13 @@ impl Process {
 
     /// The file system that descriptor `fd` is on, or `None` for a closed descriptor.
     fn fd_fs(&self, fd: u64) -> Option<GuestFs> {
-        let file = desc(&self.files, &self.descs, u32::try_from(fd).ok()?)?;
+        let file = self.file_of(u32::try_from(fd).ok()?)?;
         Some(match file.kind {
             FileKind::Stdin => GuestFs::Scratch,
             FileKind::Stdout | FileKind::Stderr => GuestFs::Terminal,
             FileKind::TimerFd(_) | FileKind::Epoll(_) => GuestFs::Scratch,
-            FileKind::Inode(ino) => match self.inodes.get(&ino)?.kind {
+            FileKind::Exe => GuestFs::Root,
+            FileKind::Inode(ino) => match self.inodes().get(&ino)?.kind {
                 InodeKind::ProcAuxv | InodeKind::ProcStat => GuestFs::Proc,
                 InodeKind::HostFile(_) | InodeKind::HostDir(_) => GuestFs::Root,
                 InodeKind::Regular(_)
@@ -5234,7 +5417,7 @@ impl Process {
         let Ok(fd32) = u32::try_from(fd) else {
             return Err(-EBADF);
         };
-        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+        let Some(file) = self.file_of(fd32) else {
             return Err(-EBADF);
         };
         match file.kind {
@@ -5242,8 +5425,17 @@ impl Process {
             FileKind::Stdout => Ok(StatMeta::new(2, 1, 0o20620, 1, 0x0501, 0)),
             FileKind::Stderr => Ok(StatMeta::new(2, 2, 0o20620, 1, 0x0501, 0)),
             FileKind::TimerFd(id) | FileKind::Epoll(id) => Ok(StatMeta::new(7, id, 0o600, 1, 0, 0)),
+            FileKind::Exe => Ok(StatMeta::new(
+                11,
+                EXE_INO,
+                0o100755,
+                1,
+                0,
+                self.exe_image_len().unwrap_or(0) as i64,
+            )),
             FileKind::Inode(ino) => {
-                let Some(inode) = self.inodes.get(&ino) else {
+                let inodes = self.inodes();
+                let Some(inode) = inodes.get(&ino) else {
                     return Err(-EBADF);
                 };
                 match &inode.kind {
@@ -5335,8 +5527,8 @@ impl Process {
         if norm == "/dev" {
             return Ok(StatMeta::new(5, 3, 0o40755, 2, 0, 4096));
         }
-        if let Some(&ino) = self.dentries.get(&norm)
-            && let Some(inode) = self.inodes.get(&ino)
+        if let Some(&ino) = self.dentries().get(&norm)
+            && let Some(inode) = self.inodes().get(&ino)
         {
             let size = match &inode.kind {
                 InodeKind::Regular(d) => d.len() as i64,
@@ -5425,7 +5617,7 @@ impl Process {
             || norm == "/dev"
             || norm == "/tmp"
             || norm == "/var/tmp"
-            || self.dentries.contains_key(&norm)
+            || self.dentries().contains_key(&norm)
         {
             0
         } else {
@@ -5435,13 +5627,15 @@ impl Process {
 
     fn sys_fchmod(&mut self, fd: u64, mode: u32) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(kind) = desc(&self.files, &self.descs, fd32).map(|f| f.kind) else {
+        let Some(kind) = self.file_of(fd32).map(|f| f.kind) else {
             return -EBADF;
         };
         match kind {
             FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => 0,
+            FileKind::Exe => -EROFS,
             FileKind::Inode(ino) => {
-                let Some(inode) = self.inodes.get_mut(&ino) else {
+                let mut inodes = self.inodes_mut();
+                let Some(inode) = inodes.get_mut(&ino) else {
                     return -EBADF;
                 };
                 match inode.kind {
@@ -5467,11 +5661,18 @@ impl Process {
     /// ownership never really changes. What does change is the mode: see `kill_suid_sgid`.
     fn sys_fchown(&mut self, fd: u64, uid: u32, gid: u32) -> i64 {
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(kind) = desc(&self.files, &self.descs, fd32).map(|f| f.kind) else {
+        let Some(kind) = self.file_of(fd32).map(|f| f.kind) else {
             return -EBADF;
         };
         match kind {
             FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => {
+                if keeps_owner(uid, gid) {
+                    0
+                } else {
+                    -EPERM
+                }
+            }
+            FileKind::Exe => {
                 if keeps_owner(uid, gid) {
                     0
                 } else {
@@ -5483,7 +5684,8 @@ impl Process {
     }
 
     fn chown_inode(&mut self, ino: u64, uid: u32, gid: u32) -> i64 {
-        let Some(inode) = self.inodes.get_mut(&ino) else {
+        let mut inodes = self.inodes_mut();
+        let Some(inode) = inodes.get_mut(&ino) else {
             return -EBADF;
         };
         if matches!(
@@ -5535,9 +5737,11 @@ impl Process {
         if norm == "/proc/self/auxv" || norm == "/proc/self/stat" {
             return -EROFS;
         }
-        if let Some(&ino) = self.dentries.get(&norm) {
+        let found_ino = self.dentries().get(&norm).copied();
+        if let Some(ino) = found_ino {
             // `file/` names a directory that is not there
-            if path_str.ends_with('/') && !matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::Directory))
+            if path_str.ends_with('/')
+                && !matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Directory))
             {
                 return -ENOTDIR;
             }
@@ -5585,8 +5789,8 @@ impl Process {
         ) {
             return 0;
         }
-        if let Some(&ino) = self.dentries.get(&norm)
-            && let Some(inode) = self.inodes.get_mut(&ino)
+        if let Some(&ino) = self.dentries().get(&norm)
+            && let Some(inode) = self.inodes_mut().get_mut(&ino)
         {
             if matches!(inode.kind, InodeKind::Symlink(_)) {
                 return -EOPNOTSUPP;
@@ -5601,7 +5805,7 @@ impl Process {
     fn sys_writev(&mut self, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> i64 {
         let (fd, iov, cnt) = (a[0], a[1], a[2]);
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+        let Some(file) = self.file_of(fd32) else {
             return -EBADF;
         };
         if file.flags & O_ACCMODE == O_RDONLY {
@@ -5673,24 +5877,25 @@ impl Process {
             return -EINVAL;
         }
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+        let Some(file) = self.file_of(fd32) else {
             return -EBADF;
         };
         let saved = file.offset;
         let unseekable = match file.kind {
             FileKind::Stdin => false,
             FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => true,
+            FileKind::Exe => false,
             FileKind::Inode(ino) => matches!(
-                self.inodes.get(&ino).map(|i| &i.kind),
+                self.inodes().get(&ino).map(|i| &i.kind),
                 Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
             ),
         };
         if unseekable {
             return -ESPIPE;
         }
-        desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset = offset;
+        desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().offset = offset;
         let written = self.sys_writev([fd, iov, cnt, 0, 0, 0], mmu, out);
-        desc_mut(&self.files, &mut self.descs, fd32).unwrap().offset = saved;
+        desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().offset = saved;
         written
     }
 
@@ -5705,18 +5910,27 @@ impl Process {
         }
         // Linux's order: the descriptor's errors, then the flags, and no flag check with nothing to move
         let Ok(fd32) = u32::try_from(fd) else { return -EBADF };
-        let Some(file) = desc(&self.files, &self.descs, fd32) else {
+        let Some(file) = self.file_of(fd32) else {
             return -EBADF;
         };
         let (kind, old_flags) = (file.kind, file.flags);
-        let inode = match kind {
-            FileKind::Inode(ino) => self.inodes.get(&ino).map(|i| &i.kind),
-            _ => None,
+        let (stream, is_eventfd, no_nowait) = match kind {
+            FileKind::Inode(ino) => {
+                let inodes = self.inodes();
+                match inodes.get(&ino).map(|i| &i.kind) {
+                    Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. }) => (
+                        true,
+                        matches!(inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::EventFd { .. })),
+                        false,
+                    ),
+                    Some(
+                        InodeKind::Regular(_) | InodeKind::HostFile(_) | InodeKind::ProcAuxv | InodeKind::ProcStat,
+                    ) => (false, false, true),
+                    _ => (false, false, false),
+                }
+            }
+            _ => (false, false, false),
         };
-        let stream = matches!(
-            inode,
-            Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
-        );
         if !at_cursor && (stream || matches!(kind, FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_))) {
             return -ESPIPE;
         }
@@ -5727,12 +5941,8 @@ impl Process {
         let mut set = old_flags;
         if cnt <= MAX_IOV && iov_total(iov, cnt, mmu) > 0 {
             // an eventfd has no `write_iter`, so Linux takes only RWF_HIPRI there
-            let hipri_only = write && matches!(inode, Some(InodeKind::EventFd { .. }));
-            // as on tmpfs: a regular file cannot promise not to wait
-            let no_nowait = matches!(
-                inode,
-                Some(InodeKind::Regular(_) | InodeKind::HostFile(_) | InodeKind::ProcAuxv | InodeKind::ProcStat)
-            );
+            let hipri_only = write && is_eventfd;
+            // as on tmpfs: a regular file cannot promise not to wait (see `no_nowait` above)
             if flags & !RWF_KNOWN != 0
                 || (hipri_only && flags & !RWF_HIPRI != 0)
                 || (no_nowait && flags & RWF_NOWAIT != 0)
@@ -5749,23 +5959,23 @@ impl Process {
             }
         }
         // RWF_APPEND and RWF_NOAPPEND are O_APPEND for this one call
-        desc_mut(&self.files, &mut self.descs, fd32).unwrap().flags = set;
+        desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().flags = set;
         let r = match (write, at_cursor) {
             (true, true) => self.sys_writev([fd, iov, cnt, 0, 0, 0], mmu, out),
             (true, false) => self.sys_pwritev(fd, iov, cnt, offset, mmu, out),
             (false, true) => self.sys_readv(fd, iov, cnt, mmu),
             (false, false) => self.sys_preadv(fd, iov, cnt, offset, mmu),
         };
-        desc_mut(&self.files, &mut self.descs, fd32).unwrap().flags = old_flags;
+        desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().flags = old_flags;
         r
     }
 
     fn is_eventfd(&self, fd: u64) -> bool {
-        let Some(file) = u32::try_from(fd).ok().and_then(|fd| desc(&self.files, &self.descs, fd)) else {
+        let Some(file) = u32::try_from(fd).ok().and_then(|fd| self.file_of(fd)) else {
             return false;
         };
         matches!(file.kind, FileKind::Inode(ino)
-            if matches!(self.inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::EventFd { .. })))
+            if matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::EventFd { .. })))
     }
 
     fn sys_eventfd2(&mut self, initval: u32, flags: u32) -> i64 {
@@ -5779,9 +5989,9 @@ impl Process {
         if self.files.len() >= MAX_OPEN_FDS {
             return -EMFILE;
         }
-        let ino = self.next_ino;
-        self.next_ino += 1;
-        self.inodes.insert(
+        let ino = self.shared_files.next_ino.get();
+        self.shared_files.next_ino.set(self.shared_files.next_ino.get() + 1);
+        self.inodes_mut().insert(
             ino,
             Inode {
                 kind: InodeKind::EventFd {
@@ -5809,10 +6019,7 @@ impl Process {
     }
 
     fn fd_kind(&self, fd: u64) -> Option<FileKind> {
-        u32::try_from(fd)
-            .ok()
-            .and_then(|fd| desc(&self.files, &self.descs, fd))
-            .map(|f| f.kind)
+        u32::try_from(fd).ok().and_then(|fd| self.file_of(fd)).map(|f| f.kind)
     }
 
     fn is_timerfd(&self, fd: u64) -> bool {
@@ -5823,10 +6030,7 @@ impl Process {
     /// negative or closed one, `EINVAL` for a descriptor that is not a timerfd.
     fn timerfd_of(&self, fd: u64) -> Result<u64, i64> {
         let fd = fd as i32;
-        let file = u32::try_from(fd)
-            .ok()
-            .and_then(|fd| desc(&self.files, &self.descs, fd))
-            .ok_or(-EBADF)?;
+        let file = u32::try_from(fd).ok().and_then(|fd| self.file_of(fd)).ok_or(-EBADF)?;
         match file.kind {
             FileKind::TimerFd(id) => Ok(id),
             _ => Err(-EINVAL),
@@ -5845,9 +6049,11 @@ impl Process {
             8 | 9 => return -EPERM,
             _ => return -EINVAL,
         }
-        let id = self.next_timerfd;
-        self.next_timerfd += 1;
-        self.timerfds.insert(
+        let id = self.shared_files.next_timerfd.get();
+        self.shared_files
+            .next_timerfd
+            .set(self.shared_files.next_timerfd.get() + 1);
+        self.timerfds_mut().insert(
             id,
             TimerFdState {
                 clockid: clockid as u64,
@@ -5865,7 +6071,7 @@ impl Process {
         match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
             Ok(fd) => fd as i64,
             Err(e) => {
-                self.timerfds.remove(&id);
+                self.timerfds_mut().remove(&id);
                 e
             }
         }
@@ -5873,7 +6079,7 @@ impl Process {
 
     /// The current time of timer `id`'s clock in nanoseconds.
     fn timerfd_now(&self, id: u64) -> u128 {
-        let clockid = self.timerfds.get(&id).map_or(1, |t| t.clockid);
+        let clockid = self.timerfds().get(&id).map_or(1, |t| t.clockid);
         let (sec, nsec) = self.clock_now(clockid).unwrap_or((0, 0));
         u128::from(sec) * 1_000_000_000 + u128::from(nsec)
     }
@@ -5882,7 +6088,8 @@ impl Process {
     /// that went by for a periodic one) into `expirations`.
     fn timerfd_sync(&mut self, id: u64) {
         let now = self.timerfd_now(id);
-        let Some(t) = self.timerfds.get_mut(&id) else { return };
+        let mut timerfds = self.timerfds_mut();
+        let Some(t) = timerfds.get_mut(&id) else { return };
         let Some(expiry) = t.next_expiry_ns.filter(|&e| e <= now) else {
             return;
         };
@@ -5903,14 +6110,14 @@ impl Process {
     /// Time left to the next expiry (zero when disarmed) and the interval, as `timerfd_gettime` reports them.
     fn timerfd_remaining(&self, id: u64) -> (u128, u128) {
         let now = self.timerfd_now(id);
-        self.timerfds.get(&id).map_or((0, 0), |t| {
+        self.timerfds().get(&id).map_or((0, 0), |t| {
             (t.next_expiry_ns.map_or(0, |e| e.saturating_sub(now)), t.interval_ns)
         })
     }
 
     fn timerfd_readable(&self, id: u64) -> bool {
         let now = self.timerfd_now(id);
-        self.timerfds
+        self.timerfds()
             .get(&id)
             .is_some_and(|t| t.expirations > 0 || t.next_expiry_ns.is_some_and(|e| e <= now))
     }
@@ -5955,7 +6162,7 @@ impl Process {
         let now = self.timerfd_now(id);
         let to_ns = |sec: i64, nsec: i64| sec as u128 * 1_000_000_000 + nsec as u128;
         let value = to_ns(value_sec, value_nsec);
-        if let Some(t) = self.timerfds.get_mut(&id) {
+        if let Some(t) = self.timerfds_mut().get_mut(&id) {
             t.interval_ns = to_ns(interval_sec, interval_nsec);
             t.expirations = 0;
             t.next_expiry_ns = match value {
@@ -5981,7 +6188,7 @@ impl Process {
             return Err(-EINVAL);
         }
         self.timerfd_sync(id);
-        match self.timerfds.get_mut(&id) {
+        match self.timerfds_mut().get_mut(&id) {
             Some(t) if t.expirations > 0 => Ok(std::mem::take(&mut t.expirations)),
             Some(_) => Err(-EAGAIN),
             None => Err(-EBADF),
@@ -6027,16 +6234,19 @@ impl Process {
     /// the read has, since a read that fails with `EINVAL` waits for nothing. A disarmed timer is not waited
     /// for here: its read answers `EAGAIN` and the runner parks the thread (`is_blocking_stream`).
     fn timerfd_wait(&mut self, fd: u64, space: u64) -> Option<Outcome> {
-        let file = u32::try_from(fd)
-            .ok()
-            .and_then(|fd| desc(&self.files, &self.descs, fd))?;
+        let file = u32::try_from(fd).ok().and_then(|fd| self.file_of(fd))?;
         let FileKind::TimerFd(id) = file.kind else { return None };
         if space < 8 || file.flags & O_NONBLOCK != 0 {
             return None;
         }
         self.timerfd_sync(id);
-        let t = self.timerfds.get(&id)?;
-        let expiry = t.next_expiry_ns.filter(|_| t.expirations == 0)?;
+        let expiry = {
+            let timerfds = self.timerfds();
+            timerfds
+                .get(&id)
+                .and_then(|t| t.next_expiry_ns.filter(|_| t.expirations == 0))
+        };
+        let expiry = expiry?;
         let wait = expiry.saturating_sub(self.timerfd_now(id));
         self.wait_on_clock(wait, "read a timerfd that expires in")
     }
@@ -6091,9 +6301,10 @@ impl Process {
     /// Merges each shared page with its file: bytes the guest stored go to the file, and the rest of the page takes
     /// the file's bytes. The bytes of the last page past the end of the file stay in memory only, as on Linux.
     fn sync_shared(&mut self, mmu: &mut Memory) -> Result<(), String> {
+        let mut inodes = self.shared_files.inodes.borrow_mut();
         for (&addr, page) in &mut self.shared_pages {
             // A file that is unlinked and closed is gone: nothing can look at it any more.
-            let Some(InodeKind::Regular(data)) = self.inodes.get_mut(&page.ino).map(|inode| &mut inode.kind) else {
+            let Some(InodeKind::Regular(data)) = inodes.get_mut(&page.ino).map(|inode| &mut inode.kind) else {
                 continue;
             };
             if data.len() != page.file_len {
@@ -6239,7 +6450,7 @@ impl Process {
         }
         let is_file = flags & MAP_ANONYMOUS == 0;
         let open_file = if is_file {
-            match u32::try_from(fd).ok().and_then(|fd| desc(&self.files, &self.descs, fd)) {
+            match u32::try_from(fd).ok().and_then(|fd| self.file_of(fd)) {
                 Some(file) => Some((file.flags, file.kind)),
                 None => return Ok(-EBADF),
             }
@@ -6301,7 +6512,7 @@ impl Process {
         // Pages wholly past the end of the file are reserved but hold nothing (see `Memory::map_past_eof`).
         let in_file = match file_map {
             Some((ino, ..)) => {
-                let size = match self.inodes.get(&ino).map(|inode| &inode.kind) {
+                let size = match self.inodes().get(&ino).map(|inode| &inode.kind) {
                     Some(InodeKind::Regular(data) | InodeKind::HostFile(data)) => data.len() as u64,
                     _ => 0,
                 };
@@ -6340,15 +6551,15 @@ impl Process {
             file: file_map.map(|(ino, ..)| ino),
         });
         if let Some((ino, start, end, shared)) = file_map {
-            let bytes = match self.inodes.get(&ino).map(|inode| &inode.kind) {
-                Some(InodeKind::Regular(data) | InodeKind::HostFile(data)) => &data[start..end],
-                _ => &[],
+            let bytes: Vec<u8> = match self.inodes().get(&ino).map(|inode| &inode.kind) {
+                Some(InodeKind::Regular(data) | InodeKind::HostFile(data)) => data[start..end].to_vec(),
+                _ => Vec::new(),
             };
             mmu.map_range(base, in_file as usize, Permission::READ_WRITE);
-            mmu.write_bytes(base, bytes)
+            mmu.write_bytes(base, &bytes)
                 .map_err(|e| format!("mmap: copying the file: {e}"))?;
             if shared {
-                let file_len = match self.inodes.get(&ino).map(|inode| &inode.kind) {
+                let file_len = match self.inodes().get(&ino).map(|inode| &inode.kind) {
                     Some(InodeKind::Regular(data)) => data.len(),
                     _ => 0,
                 };
@@ -6409,11 +6620,10 @@ impl Process {
         let FileKind::Inode(ino) = file_kind else {
             return Err(-ENODEV);
         };
-        let data = match self.inodes.get(&ino).map(|inode| &inode.kind) {
-            Some(InodeKind::Regular(data) | InodeKind::HostFile(data)) => data,
+        let size = match self.inodes().get(&ino).map(|inode| &inode.kind) {
+            Some(InodeKind::Regular(data) | InodeKind::HostFile(data)) => data.len() as u64,
             _ => return Err(-ENODEV),
         };
-        let size = data.len() as u64;
         let (start, end) = (offset.min(size) as usize, offset.saturating_add(len).min(size) as usize);
         Ok((ino, start, end, kind != MAP_PRIVATE && access == O_RDWR))
     }
