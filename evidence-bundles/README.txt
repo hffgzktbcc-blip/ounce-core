@@ -16,8 +16,9 @@ Three commands
 
        shasum -a 256 2202.03401-evidence-bundle.zip
 
-   (On Linux, sha256sum does the same job.) If the two hashes differ,
-   stop: you do not have the published bundle.
+   (On Linux, the spelling is sha256sum:
+   `sha256sum 2202.03401-evidence-bundle.zip` does the same job.)
+   If the two hashes differ, stop: you do not have the published bundle.
 
 2. Unzip it:
 
@@ -31,7 +32,32 @@ Three commands
    part). It needs bash and python3 (standard library only), plus
    shasum or sha256sum. One step, the Sector 86 control, also needs
    numpy and scipy if you want that step run; verify.sh will not
-   install anything.
+   install anything. When numpy or scipy is missing, verify.sh
+   reports COULD NOT CHECK for the Sector 86 control.
+   Expected run times for the manual checks below: check.py about
+   10 s offline; the sweep about 30-50 s.
+
+Manual checks (inside docs/paper-receipts/2202.03401/)
+------------------------------------------------------
+
+   The main way to run check.py is the offline form:
+
+       python3 -I check.py archive-crosscheck/data
+
+   That uses the bundled tables, takes about 10 s, and needs no
+   network. The no-argument form, `python3 -I check.py`, instead
+   downloads 27 MB from Zenodo; the output hash is the same either
+   way because the tables match by hash.
+
+       python3 -I sweep.py | diff - sweep.txt
+
+   The sweep takes about 30-50 s. `diff` printing nothing means it
+   matched sweep.txt.
+
+       bash rerun.sh --control
+
+   `bash rerun.sh --control` only tests the hash-comparison logic
+   in rerun.sh; it does not rerun check.py or the sweep.
 
 What the results mean
 ---------------------
@@ -57,15 +83,29 @@ archive-crosscheck/data tables, so no download is needed; those tables
 are covered by the manifests and carry the same SHA-256 values as the
 paper release tables.
 
+Results in brief
+----------------
+
+- Refit: 247/324 pass all marks; 67 more pass P/T0 only; 10 pass
+  neither all marks nor P/T0 only (they miss P or T0 too).
+- Observations: 218/382 match; 102 don't match (98 have sigma0>0);
+  61 CNC; 1 has no observation.
+- Lead S1, TrES-3: moves the 2030 prediction by 15.1 sigma
+  (20.8 min).
+
 What this bundle cannot check
 -----------------------------
 
 - The machine check (emulator output compared with a real chip) is a
   record in RECEIPT.md only. No emulator and no chip run is in this
   zip, so verify.sh cannot re-check it.
-- The full Sector 86 fit needs the raw TESS download and lightkurve.
-  The control in this bundle only refits a saved window, and only
-  when numpy and scipy are already installed.
+- The two Sector 86 scripts need numpy and scipy:
+  sector86_control.py needs numpy and scipy, and the full fit in
+  fit_sector86.py also needs lightkurve and astropy. The full fit
+  also needs the raw TESS download. The control in this bundle only
+  refits a saved window, and only when numpy and scipy are already
+  installed; verify.sh reports COULD NOT CHECK for the control when
+  numpy or scipy is missing.
 - Light-curve detrending was not checked. The checks here start from
   the released mid-transit times.
 - The other papers, and any claim not listed in CLAIMS.md, are not

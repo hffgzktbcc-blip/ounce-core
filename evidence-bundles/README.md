@@ -4,13 +4,13 @@ This directory contains public evidence bundles for paper receipts verified by o
 
 ## 2202.03401 - Ephemerides of Ivshina & Winn (2022)
 
-**File:** `2202.03401-evidence-bundle.zip` (1,241,569 bytes, about 1.2 MB)
-**SHA-256:** `69fd0225b4a3461afaf46f7887a31a979e874ccac04d573c8ce324dc2740e179`
+**File:** `2202.03401-evidence-bundle.zip` (1,243,148 bytes, about 1.2 MB)
+**SHA-256:** `66020d4f1319dba04a20bb2dbe07368a0e3a98cd7e699ab10b1adb90fed84c6b`
 
 ### Download, check, run
 
 ```bash
-shasum -a 256 2202.03401-evidence-bundle.zip   # compare with the SHA-256 above
+shasum -a 256 2202.03401-evidence-bundle.zip   # compare with the SHA-256 above; Linux spelling: sha256sum 2202.03401-evidence-bundle.zip
 unzip 2202.03401-evidence-bundle.zip
 bash verify.sh                                 # run from the unzipped folder
 ```
@@ -20,11 +20,15 @@ count line. Exit 0 means every step passed, 1 means a step failed, and
 2 means nothing failed but something could not be checked here.
 It runs the two SHA-256 manifests (41 files, then 33 files), the
 `check.py` hash and output hash, the sweep, the three
-archive-crosscheck scripts, the Sector 86 control (needs numpy and
-scipy already installed; it installs nothing), and
+archive-crosscheck scripts, the Sector 86 control, and
 `rerun.sh --control`. It needs no network: `check.py` and `sweep.py`
-run against the bundled `archive-crosscheck/data` tables. Allow about
-a minute.
+run against the bundled `archive-crosscheck/data` tables.
+Expected run times: `verify.sh` about a minute; `check.py` about 10 s
+offline (see below); the sweep about 30-50 s.
+The two Sector 86 scripts need numpy and scipy already installed
+(the full fit also needs lightkurve and astropy; `verify.sh` installs
+nothing). When numpy or scipy is missing, `verify.sh` reports
+COULD NOT CHECK for the Sector 86 control.
 
 ### Contents
 
@@ -60,25 +64,35 @@ python3 evidence-bundles/build.py --check   # rebuild in memory; exit 1 if it di
 ```bash
 unzip 2202.03401-evidence-bundle.zip
 cd docs/paper-receipts/2202.03401
-shasum -a 256 -c EVIDENCE_BUNDLE_MANIFEST.txt
+shasum -a 256 -c EVIDENCE_BUNDLE_MANIFEST.txt   # Linux spelling: sha256sum -c ...
 python3 -I check.py archive-crosscheck/data > out.txt
-shasum -a 256 check.py out.txt
+shasum -a 256 check.py out.txt                  # Linux spelling: sha256sum ...
 # check.py SHA-256: 8ba11dc63c172681fcd254ff11aa269ae0a616c641e98dc67d84d4d12d879286
 # output SHA-256:  febec7dc66598b96f30bc6c4a4389e21e64c23345dcca6181cdc43a9ceb93c96
 python3 -I sweep.py | diff - sweep.txt
 bash rerun.sh --control
 ```
 
-Running `check.py` with no folder argument downloads the paper's
-release tables from Zenodo instead of using the bundled copies; the
-output hash is the same either way because the tables match by hash.
+The main way to run `check.py` is the offline form above,
+`python3 -I check.py archive-crosscheck/data` (about 10 s, no
+download). Running `check.py` with no folder argument instead
+downloads 27 MB from Zenodo; the output hash is the same either way
+because the tables match by hash.
+The sweep takes about 30-50 s; `diff` printing nothing means it
+matched `sweep.txt`.
+`bash rerun.sh --control` only tests the hash-comparison logic in
+`rerun.sh`; it does not rerun `check.py` or the sweep.
 
 ### What this bundle cannot check
 
 - The machine check (emulator vs chip) is a record in `RECEIPT.md`
   only. The bundle contains no emulator, so `verify.sh` cannot re-run it.
-- The full Sector 86 fit needs the raw MAST download and lightkurve.
-  The bundled control only refits a saved window.
+- The two Sector 86 scripts need numpy and scipy
+  (`sector86_control.py` needs numpy and scipy; the full fit in
+  `fit_sector86.py` also needs lightkurve and astropy). The full fit
+  also needs the raw MAST download; the bundled control only refits a
+  saved window. `verify.sh` reports COULD NOT CHECK for the control
+  when numpy or scipy is missing.
 - Light-curve detrending was not checked; the checks start from the
   released mid-transit times.
 
@@ -87,8 +101,8 @@ output hash is the same either way because the tables match by hash.
 | Check | Result |
 |-------|--------|
 | Machine Check (emulator vs chip) | All three engines match the chip (Tier-3, Tier-4, interpreter) |
-| Science Check: refit | 247/324 rows pass all marks; 67 more pass P/T0 only |
-| Science Check: observations | 218/382 match; 102 don't match (98 have sigma0>0); 61 CNC |
+| Science Check: refit | 247/324 rows pass all marks; 67 more pass P/T0 only; 10 pass neither all marks nor P/T0 only (they miss P or T0 too) |
+| Science Check: observations | 218/382 match; 102 don't match (98 have sigma0>0); 61 CNC; 1 has no observation |
 | Sensitivity Sweep: P/T0 predict 2030 transit | 291/324 survive all methods; 33 depend on method; 0 fail all |
 | Sensitivity Sweep: period changes | WASP-12, WASP-4 survive all 16 readings; 8 depend on method |
 | Controls (no period change) | 0/200 trials detected (limit 10): **passed** |
@@ -97,7 +111,7 @@ output hash is the same either way because the tables match by hash.
 
 ### Leads from Sweep
 
-- **S1, TrES-3:** One released time (epoch 1308) is 0.575 d from ephemeris, moves 2030 prediction by 15σ (21 min)
+- **S1, TrES-3:** One released time (epoch 1308) is 0.575 d from ephemeris, moves 2030 prediction by 15.1 sigma (20.8 min)
 - **S2, WASP-4:** Detection needs authors' TESS times (47/122); without them -5.67 ± 2.60 ms/yr
 - **S3, eight method-dependent planets:** Each needs specific sources named in sweep.txt
 
