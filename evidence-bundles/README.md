@@ -4,12 +4,34 @@ This directory contains public evidence bundles for paper receipts verified by o
 
 ## 2202.03401 - Ephemerides of Ivshina & Winn (2022)
 
-**File:** `2202.03401-evidence-bundle.zip` (335 KB)
-**SHA-256:** `497249e8def3ef0166156af0014c6f2fe08f237f7a1c262c115a85c90fbcc7c3`
+**File:** `2202.03401-evidence-bundle.zip` (1,241,569 bytes, about 1.2 MB)
+**SHA-256:** `69fd0225b4a3461afaf46f7887a31a979e874ccac04d573c8ce324dc2740e179`
+
+### Download, check, run
+
+```bash
+shasum -a 256 2202.03401-evidence-bundle.zip   # compare with the SHA-256 above
+unzip 2202.03401-evidence-bundle.zip
+bash verify.sh                                 # run from the unzipped folder
+```
+
+`verify.sh` prints PASS, FAIL or COULD NOT CHECK per step and a final
+count line. Exit 0 means every step passed, 1 means a step failed, and
+2 means nothing failed but something could not be checked here.
+It runs the two SHA-256 manifests (41 files, then 33 files), the
+`check.py` hash and output hash, the sweep, the three
+archive-crosscheck scripts, the Sector 86 control (needs numpy and
+scipy already installed; it installs nothing), and
+`rerun.sh --control`. It needs no network: `check.py` and `sweep.py`
+run against the bundled `archive-crosscheck/data` tables. Allow about
+a minute.
 
 ### Contents
 
-The bundle contains the complete verification package for arXiv:2202.03401:
+The zip contains the 42 tracked files under
+`docs/paper-receipts/2202.03401/` (including
+`EVIDENCE_BUNDLE_MANIFEST.txt`), plus `README.txt` and `verify.sh` at
+the zip root. In the receipt folder:
 
 - **RECEIPT.md** - Main receipt documenting machine check (emulator vs chip), science checks (refit and observations), and rerun evidence
 - **SWEEP.md** - Sensitivity sweep rules and results (written before first run)
@@ -22,27 +44,43 @@ The bundle contains the complete verification package for arXiv:2202.03401:
   - Data files: `table3.csv`, `table4.csv`, `pscomppars-2026-12-11.csv`, per-reference CSVs
   - Scripts and results for composite, per-reference, and observations checks
   - Sector 86 TESS control
+- **EVIDENCE_BUNDLE_MANIFEST.txt** - SHA-256 for the other 41 receipt files
 
-### Verification
+Rebuild the zip byte-for-byte from a checkout of this repository
+(standard library only; entries are stored, not compressed, so the
+bytes do not depend on a zlib version):
 
 ```bash
-# Verify bundle integrity
-shasum -a 256 2202.03401-evidence-bundle.zip
+python3 evidence-bundles/build.py
+python3 evidence-bundles/build.py --check   # rebuild in memory; exit 1 if it differs
+```
 
-# Extract and run the receipt check
+### Verification (manual steps, inside the receipt folder)
+
+```bash
 unzip 2202.03401-evidence-bundle.zip
 cd docs/paper-receipts/2202.03401
-python3 -I check.py > out.txt
+shasum -a 256 -c EVIDENCE_BUNDLE_MANIFEST.txt
+python3 -I check.py archive-crosscheck/data > out.txt
 shasum -a 256 check.py out.txt
 # check.py SHA-256: 8ba11dc63c172681fcd254ff11aa269ae0a616c641e98dc67d84d4d12d879286
 # output SHA-256:  febec7dc66598b96f30bc6c4a4389e21e64c23345dcca6181cdc43a9ceb93c96
-
-# Run sensitivity sweep
 python3 -I sweep.py | diff - sweep.txt
-
-# Run with negative controls
 bash rerun.sh --control
 ```
+
+Running `check.py` with no folder argument downloads the paper's
+release tables from Zenodo instead of using the bundled copies; the
+output hash is the same either way because the tables match by hash.
+
+### What this bundle cannot check
+
+- The machine check (emulator vs chip) is a record in `RECEIPT.md`
+  only. The bundle contains no emulator, so `verify.sh` cannot re-run it.
+- The full Sector 86 fit needs the raw MAST download and lightkurve.
+  The bundled control only refits a saved window.
+- Light-curve detrending was not checked; the checks start from the
+  released mid-transit times.
 
 ### Results Summary
 
@@ -66,4 +104,4 @@ bash rerun.sh --control
 ### Date
 
 Bundle created: 2026-12-15
-Based on: ounce-core main branch at aa8a1829 (includes PR #1412 sensitivity sweep, PR #1415 numpy-on-ARM64 check)
+Based on: ounce-core main branch at 75da4bf0803849ea37486432905555a3ccc5a7e5

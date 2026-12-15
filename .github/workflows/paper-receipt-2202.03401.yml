@@ -10,11 +10,13 @@ on:
     branches: [main]
     paths:
       - 'docs/paper-receipts/2202.03401/**'
+      - 'evidence-bundles/**'
       - '.github/workflows/paper-receipt-2202.03401.yml'
   push:
     branches: [main]
     paths:
       - 'docs/paper-receipts/2202.03401/**'
+      - 'evidence-bundles/**'
       - '.github/workflows/paper-receipt-2202.03401.yml'
   workflow_dispatch:
 
@@ -37,6 +39,15 @@ jobs:
       - name: Rerun the sensitivity sweep
         shell: bash
         run: python3 -I docs/paper-receipts/2202.03401/sweep.py | diff - docs/paper-receipts/2202.03401/sweep.txt
+      - name: Check the evidence bundle rebuilds byte-for-byte
+        shell: bash
+        run: python3 evidence-bundles/build.py --check
+      - name: Run the evidence bundle verify script
+        shell: bash
+        run: |
+          tmp="$(mktemp -d)"
+          unzip -q evidence-bundles/2202.03401-evidence-bundle.zip -d "$tmp"
+          bash "$tmp/verify.sh"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
