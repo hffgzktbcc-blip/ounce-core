@@ -4,6 +4,10 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- CI: new `.github/workflows/rerun-no-runner.yml` watches completed CI and Differential verification runs and reruns the failed jobs once when a cancelled job carries GitHub's "not acquired by Runner" message; run_attempt 1 only, same-repository runs only ([#1419](https://github.com/hffgzktbcc-blip/ounce-core/pull/1419)).
+
+- Added: public evidence bundle for 2202.03401 at `evidence-bundles/2202.03401-evidence-bundle.zip` (335 KB, sha256 `497249e8def3ef0166156af0014c6f2fe08f237f7a1c262c115a85c90fbcc7c3`) with the receipt, sensitivity sweep, check and rerun scripts, and archive-crosscheck data; see `evidence-bundles/README.md` ([#1416](https://github.com/hffgzktbcc-blip/ounce-core/pull/1416)).
+
 - CI: `real-workloads-arm.yml` runs a pinned PyPI NumPy wheel as well as the distribution package. `scripts/verify/real_workloads_arm.sh` fetches `numpy` 2.5.5 (cp312, manylinux_2_28 aarch64) from `files.pythonhosted.org`, checks its published sha256, unpacks it to a scratch directory and imports it with `python3 -S` (no site-packages), then diffs exit code and stdout against the same command run natively on `ubuntu-24.04-arm`. The `python3-numpy` apt case is kept and is still unpinned.
 
 - Docs: README and `science/README.md` now describe the s42496 (De Leo & Pontani 2022) receipt as a legacy example that predates the "could not check" default verdict, matching Assay's README/SPEC, instead of a bare "published miss" (14 Dec audit, low-medium: the two repos disagreed).

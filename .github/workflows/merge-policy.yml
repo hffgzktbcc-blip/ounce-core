@@ -1,0 +1,48 @@
+name: Merge policy (advisory)
+
+# Advisory and non-required: this workflow only fails a check. It must
+# not be added to branch protection or to required status checks; a
+# maintainer who disagrees with a failure can still merge. It fails a
+# pull request that carries the `hold` label, that changes junk files
+# (.wrangler state, node_modules, *.sqlite state, .DS_Store), or whose
+# body contains key-shaped text. See scripts/merge_policy.py.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  merge-policy:
+    name: Advisory merge policy
+    runs-on: ubuntu-latest
+    steps:
+      # Check out the base commit so the script that runs is the reviewed
+      # version from main, never code supplied by the pull request itself.
+      - name: Checkout base branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+
+      - name: Collect changed file names
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr diff "$PR_NUMBER" --name-only > "$RUNNER_TEMP/changed-files.txt"
+
+      - name: Check merge policy
+        env:
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          if [ ! -f scripts/merge_policy.py ]; then echo "::notice::scripts/merge_policy.py is not on the base branch yet (this PR adds it); skipping."; exit 0; fi
+          printf '%s\n' "$PR_LABELS" > "$RUNNER_TEMP/pr-labels.txt"
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.txt"
+          python3 scripts/merge_policy.py \
+            --files-file "$RUNNER_TEMP/changed-files.txt" \
+            --labels-file "$RUNNER_TEMP/pr-labels.txt" \
+            --body-file "$RUNNER_TEMP/pr-body.txt"
