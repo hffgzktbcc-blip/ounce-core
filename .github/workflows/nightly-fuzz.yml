@@ -17,6 +17,11 @@ name: Nightly instruction fuzz
 # A manual run with `testfloat: true` runs Berkeley TestFloat 3e vectors on this hardware instead of random
 # words (docs/verify/insn-fuzzer/README.md, "TestFloat vectors"). TestFloat is downloaded and built at run
 # time from the pinned archives below and is never committed. This hardware is the reference.
+# Host-replay runs pass `fuzz-replay --strict-unimplemented` (any emulator-unimplemented word fails
+# the run) when the `strict_unimplemented` dispatch input is true, or automatically for families
+# whose recorded baseline is zero (scripts/nightly_strict_unimplemented.py decides from
+# docs/verify/insn-fuzzer/nightly-unimplemented-baseline.json; int is the only zero family today).
+# The engine-vs-engine pass is unchanged: its generator already filters decoder-unimplemented words.
 on:
   schedule:
     - cron: '23 3 * * *'
@@ -89,6 +94,11 @@ on:
         required: false
         default: false
         type: boolean
+      strict_unimplemented:
+        description: 'Optional: fail on any emulator-unimplemented word (--strict-unimplemented). Default false, but families baselined at zero expected-unimplemented (docs/verify/insn-fuzzer/nightly-unimplemented-baseline.json, today only int) run strict anyway; setting this forces strict for any family'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -127,6 +137,7 @@ jobs:
           VALUE_INPUT: ${{ github.event.inputs.word_value }}
           CORPUS_INPUT: ${{ github.event.inputs.corpus }}
           FAMILY_INPUT: ${{ github.event.inputs.family }}
+          STRICT_INPUT: ${{ github.event.inputs.strict_unimplemented }}
         run: |
           set -uo pipefail
           case "$(uname -m)" in arm64|aarch64) ;; *) echo "not an AArch64 host: $(uname -m)"; exit 2;; esac
@@ -143,14 +154,22 @@ jobs:
           family="${FAMILY_INPUT:-}"
           case "$family" in ""|mem|int|atomic|excl|branch|sve) ;; *) echo "family must be empty, mem, int, atomic, excl, branch or sve"; exit 2;; esac
           [ -z "$family" ] || [ -z "$corpus" ] || { echo "family does not apply to corpus=$corpus"; exit 2; }
+          # --strict-unimplemented for this run: manual opt-in, or a zero-baseline family (see header).
+          if [ -n "$corpus" ]; then strict_key=edge
+          elif [ -n "$mask" ]; then strict_key=mask
+          elif [ -n "$family" ]; then strict_key="$family"
+          else strict_key=default; fi
+          strict=$(python3 scripts/nightly_strict_unimplemented.py --family "$strict_key" --requested-strict "${STRICT_INPUT:-false}") || exit 2
+          strict_arg=""; [ "$strict" != true ] || strict_arg="--strict-unimplemented"
           echo "seed=$seed" >> "$GITHUB_OUTPUT"
+          echo "strict_arg=$strict_arg" >> "$GITHUB_OUTPUT"
           echo "words=$words" >> "$GITHUB_OUTPUT"
           mkdir -p fuzz-results
           cc -O1 -Wall -o fuzz-results/fuzz_host docs/verify/insn-fuzzer/fuzz_host.c
           bin=target/release/ounce-core
           rc=0
           {
-            echo "seed=$seed words=$words host=$(uname -sm)${mask:+ word_mask=$mask word_value=$value}${corpus:+ corpus=$corpus}${family:+ family=$family}"
+            echo "seed=$seed words=$words host=$(uname -sm)${mask:+ word_mask=$mask word_value=$value}${corpus:+ corpus=$corpus}${family:+ family=$family}${strict_arg:+ strict-unimplemented}"
             { grep -m1 -i 'model name' /proc/cpuinfo || true; grep -m1 'CPU part' /proc/cpuinfo || true; sysctl -n machdep.cpu.brand_string 2>/dev/null || true; } | sed 's/^/cpu: /'
             if [ -z "$mask$corpus$family" ]; then
               "$bin" fuzz-replay --engine-vs-engine --seed "$seed" --count "$words" --show 10 || rc=1
@@ -167,7 +186,9 @@ jobs:
             fi
             for engine in tier3 tier4; do
               echo "== host vs $engine"
-              fuzz-results/fuzz_host "${host_args[@]}" | "$bin" fuzz-replay --engine "$engine" --show 10 - || rc=1
+              # $strict_arg is empty or the single word --strict-unimplemented, on purpose.
+              # shellcheck disable=SC2086
+              fuzz-results/fuzz_host "${host_args[@]}" | "$bin" fuzz-replay --engine "$engine" --show 10 $strict_arg - || rc=1
             done
           } > fuzz-results/run.log 2>&1
           # The mismatch issue must replay the same word stream (family, mask or corpus included).
@@ -333,6 +354,7 @@ jobs:
           SEED: ${{ steps.fuzz.outputs.seed }}
           WORDS: ${{ steps.fuzz.outputs.words }}
           HOST_ARGS: ${{ steps.fuzz.outputs.host_args }}
+          STRICT_ARG: ${{ steps.fuzz.outputs.strict_arg }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh label create nightly-fuzz --color d93f0b --description "Found by the nightly instruction fuzz" 2>/dev/null || true
@@ -341,7 +363,7 @@ jobs:
 
           - Seed: \`$SEED\`, words: \`$WORDS\`
           - Run: $RUN_URL (the \`run.log\` artifact lists the first mismatches)
-          - Reproduce on Apple Silicon: \`cc -O1 -o fuzz_host docs/verify/insn-fuzzer/fuzz_host.c && ./fuzz_host $HOST_ARGS | target/release/ounce-core fuzz-replay --engine tier4 --show 10 -\`"
+          - Reproduce on Apple Silicon: \`cc -O1 -o fuzz_host docs/verify/insn-fuzzer/fuzz_host.c && ./fuzz_host $HOST_ARGS | target/release/ounce-core fuzz-replay --engine tier4 --show 10 $STRICT_ARG -\`"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
           else
