@@ -47,6 +47,23 @@ cannot check that, and AI reruns are not independent outside review.
 
 Raw observations (`results-observations.txt`): a second implementation (same author, `scripts/03-observations-recompute.py`) of the receipt's criterion (nearest cycle of the claimed P and T0, dof = N-2, matches when chi2 <= dof + 3*sqrt(2*dof)) on the paper's own measured times reproduces the receipt's counts exactly: 218 match, 102 do not match within reported errors, 61 could not check (fewer than 3 times), 1 no observation.
 
+### TrES-3 source-table check (S1)
+
+The official ASCII Table 8 from Saha, Chakrabarty & Sengupta (2021), DOI
+[10.3847/1538-3881/ac01dd](https://doi.org/10.3847/1538-3881/ac01dd), was downloaded on
+2026-12-15 as `data/ajac01ddt8_ascii.txt` and is covered by `MANIFEST.txt`. All four rows in
+`table4.csv` attributed to `2021AJ....162...18S` match that source at the released precision.
+In particular, orbit 1308 is source `2458533.473769 +0.000382/-0.000400` and released
+`2458533.47377 +/-0.0004` BJD-TDB. For each row, the released central time is the source value
+rounded to the released digits, and the released symmetric uncertainty is the larger one-sided
+source uncertainty rounded to its released digits.
+
+`scripts/04-tres3-source-check.py` applies that rule to all four rows and includes a known-wrong
+`+0.00001 d` control; its frozen output is `results-tres3-source.txt`. This closes only the
+transcription question in S1: the 0.575 d ephemeris residual remains unexplained. The source
+values were inspected before the checker was written, so this is not fresh pre-registered
+statistical evidence.
+
 Per-reference check of the worst planets (`results-per-reference.txt`, `data/perref/`):
 the large pulls come from single outlier archive rows (mostly ExoFOP compilation
 entries), not from a coherent body of newer observations:
@@ -89,6 +106,7 @@ individual reference row we fetched shows that difference; provenance unresolved
     python3 scripts/01-composite-compare.py          # reads data/table3.csv, data/pscomppars-2026-12-11.csv
     python3 scripts/02-per-reference.py              # reads data/table3.csv, data/perref/*.csv
     python3 scripts/03-observations-recompute.py     # reads data/table3.csv, data/table4.csv
+    python3 scripts/04-tres3-source-check.py         # checks the four TrES-3 rows against Table 8
 
 Run them from this folder. The Sector 86 check (`scripts/fit_sector86.py`) is separate
 and needs network access; see `T5-SECTOR86-PREREGISTER.md`.
