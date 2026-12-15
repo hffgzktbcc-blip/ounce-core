@@ -231,6 +231,27 @@ xz -c "$WORK_DIR/data/fox.in" > "$WORK_DIR/data/fox.xz"
 cp "$WORK_DIR/data/fox.in" "$WORK_DIR/data/cp_src"
 chmod 751 "$WORK_DIR/data/cp_src"
 
+# Pinned PyPI NumPy wheel: the owner's numpy-on-ARM64 check wants a real wheel, pinned and hashed,
+# not the distribution package. The wheel is fetched once, its published sha256 is checked, and it
+# is unpacked to a scratch directory that the case puts on sys.path itself (`python3 -S` adds no
+# site-packages of its own). Bump the URL and the hash together; the tag must match the host python.
+NUMPY_WHEEL_URL="https://files.pythonhosted.org/packages/c2/22/82184e9a5b50a4a298e9f8fe0bd8cfc483672dbfea8a3b57c78e2376b139/numpy-2.5.5-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl"
+NUMPY_WHEEL_SHA256="a0750f2156d53446caca85663d0b65d67214e1664b9050454a731ea1418d176a"
+NUMPY_SITE="$WORK_DIR/numpy-2.5.5-site"
+PY_TAG=$(python3 -c 'import sys; print("cp%d%d" % sys.version_info[:2])')
+if [ "$PY_TAG" != "cp312" ]; then
+  echo "the pinned NumPy wheel is cp312 but this host's python3 is $PY_TAG; update NUMPY_WHEEL_URL and NUMPY_WHEEL_SHA256" >&2
+  exit 2
+fi
+if [ ! -f "$NUMPY_SITE/numpy/__init__.py" ]; then
+  curl -fsSL --retry 3 --retry-delay 2 -o "$WORK_DIR/data/numpy-2.5.5.whl" "$NUMPY_WHEEL_URL"
+  echo "$NUMPY_WHEEL_SHA256  $WORK_DIR/data/numpy-2.5.5.whl" | sha256sum -c -
+  python3 - "$WORK_DIR/data/numpy-2.5.5.whl" "$NUMPY_SITE" <<'EOF'
+import sys, zipfile
+zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
+EOF
+fi
+
 PASS=0
 FAIL=0
 ROWS=""
@@ -435,6 +456,20 @@ fft = np.fft.rfft(sig)
 print(f"matmul_sum={C.sum():.9f} solve_sum={sol.sum():.9f} fft0={fft[0].real:.9f} fft_abs={np.abs(fft).sum():.9f}")
 '
 diff_case "python3/numpy-matmul-fft" "" "$(command -v python3)" -c "$PY_NUMPY"
+
+# The same wheel question the owner asked, against the pinned PyPI wheel instead of the distribution
+# package: `-S` adds no site-packages, so the only NumPy on the path is the unpacked wheel.
+PY_NUMPY_WHEEL='
+import sys
+sys.path.insert(0, sys.argv[1])
+import numpy
+n = 64
+a = numpy.arange(1, n * n + 1, dtype=numpy.float64).reshape(n, n)
+b = numpy.arange(n * n, 0, -1, dtype=numpy.float64).reshape(n, n)
+c = numpy.dot(a, b)
+print(f"numpy={numpy.__version__} dot_trace={numpy.trace(c):.9f} dot_sum={c.sum():.9f} c00={c[0, 0]:.9f}")
+'
+diff_case "python3/numpy-pinned-wheel" "" "$(command -v python3)" -S -c "$PY_NUMPY_WHEEL" "$NUMPY_SITE"
 
 # 6. OpenBLAS cblas_dgemm 128x128
 diff_case "openblas/dgemm-128" "" "$WORK_DIR/bin/openblas_dgemm.elf"

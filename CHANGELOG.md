@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- CI: `real-workloads-arm.yml` runs a pinned PyPI NumPy wheel as well as the distribution package. `scripts/verify/real_workloads_arm.sh` fetches `numpy` 2.5.5 (cp312, manylinux_2_28 aarch64) from `files.pythonhosted.org`, checks its published sha256, unpacks it to a scratch directory and imports it with `python3 -S` (no site-packages), then diffs exit code and stdout against the same command run natively on `ubuntu-24.04-arm`. The `python3-numpy` apt case is kept and is still unpinned.
+
 - Docs: README and `science/README.md` now describe the s42496 (De Leo & Pontani 2022) receipt as a legacy example that predates the "could not check" default verdict, matching Assay's README/SPEC, instead of a bare "published miss" (14 Dec audit, low-medium: the two repos disagreed).
 
 ## v1.1.1 (2026-12-14)
