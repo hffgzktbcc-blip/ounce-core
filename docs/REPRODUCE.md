@@ -4,7 +4,7 @@ One page for everyone who wants to look, help or check. You can explore the proj
 
 ## Three checks with the release download (no Rust build)
 
-Each block downloads the v1.0.1 release binary, checks it against its `.sha256`, installs the Zig 0.17.1 compiler into a scratch folder, and ends with one line: **MATCH**, **DIFFERENT** or **COULD NOT RUN**. You need bash, curl, git and Python 3 with `venv`, on Linux (x86-64 or arm64) or an Apple Silicon Mac. On Windows use WSL (not tried by us).
+Each block downloads the v1.1.1 release binary, checks it against its `.sha256`, installs the Zig 0.17.1 compiler into a scratch folder, and ends with one line: **MATCH**, **DIFFERENT** or **COULD NOT RUN**. You need bash, curl, git and Python 3 with `venv`, on Linux (x86-64 or arm64) or an Apple Silicon Mac. On Windows use WSL (not tried by us).
 
 ```sh
 git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core && cd ounce-core
@@ -30,7 +30,7 @@ bash scripts/reproduce.sh tcc
 
 **What a MATCH means.** Your machine got the same bytes we recorded. The three engines share one decoder, so their agreement alone is not independent proof. Each run prints a `real-chip comparison` line: it says **SKIPPED** unless the machine can run the ARM64 program itself, and then you have only compared with our recorded hash. **QEMU is not a real chip**: an arm64 container or VM emulated on an x86 machine does not count as hardware, even if the script reports an ARM64 host.
 
-Tell us what happened, whatever it was, with the [I reproduced a result](https://github.com/hffgzktbcc-blip/ounce-core/issues/new?template=reproduced.yml) form.
+Tell us what happened, whatever it was, with the [I reproduced this (or tried to)](https://github.com/hffgzktbcc-blip/ounce-core/issues/new?template=reproduced.yml) form.
 
 ## Start here: five browser-only steps
 1. **See what Ounce-Core does.** It runs selected ARM64 programs on multiple CPU engines,
