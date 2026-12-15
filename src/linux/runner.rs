@@ -2,7 +2,7 @@
 
 use super::elf::{self, ElfError};
 use super::layout::Layout;
-use super::signals::SyncFault;
+use super::signals::{SIGCHLD, SyncFault};
 use super::syscalls::{
     E2BIG, EAGAIN, EFAULT, ENOENT, ENOEXEC, ExecSpec, ForkSpec, LOCK_NB, MSG_DONTWAIT, Outcome, Output, Process,
     RWF_NOWAIT, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_PREADV2, SYS_PSELECT6, SYS_READ, SYS_READV,
@@ -763,7 +763,7 @@ impl TaskTable {
         {
             return Err(-EFAULT);
         }
-        parent.proc.add_child(pid);
+        parent.proc.add_child(pid, spec.exit_signal());
         let child_proc = parent.proc.forked(pid);
         let threads = Threads::forked(
             pid,
@@ -818,6 +818,11 @@ impl TaskTable {
         let (pid, ppid) = (task.proc.pid, task.proc.ppid);
         if let Some(parent) = self.tasks.iter_mut().find(|t| t.proc.pid == ppid) {
             parent.proc.record_child_exit(pid, status);
+            // as on Linux, the parent is told: queue its clone exit signal (`SIGCHLD` for a
+            // fork). It is delivered at the parent's next syscall boundary, after a retried
+            // `wait4` returns; a parent with no task left gets nothing (orphan, gap #7).
+            let exit_signal = parent.proc.child_exit_signal(pid).unwrap_or(SIGCHLD);
+            parent.proc.queue_child_exit_signal(exit_signal, pid, status);
             parent.threads.wake_child_waiters();
             parent.threads.wake_vfork_waiters(pid);
         }
@@ -1757,5 +1762,110 @@ mod fork_tests {
             Outcome::Return(2)
         );
         assert_eq!(parent.mmu.read_u32(0x10_000).unwrap(), 42 << 8);
+    }
+
+    fn fork_table(flags: u64) -> (TaskTable, Cpu) {
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+        let mut cpu = Cpu::new();
+        cpu.regs.pc = 0x4000;
+        let mut tasks = TaskTable::new(Task {
+            mmu,
+            proc: Process::new(0x10_000),
+            threads: Threads::new(1),
+        });
+        let spec = ForkSpec {
+            flags,
+            stack: 0,
+            ptid: 0,
+            tls: 0,
+            // mapped, for the CLONE_CHILD_SETTID|CLONE_CHILD_CLEARTID glibc fork flags
+            ctid: 0x10_800,
+        };
+        assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(2));
+        assert!(tasks.switch_to_runnable(&mut cpu), "the child runs");
+        (tasks, cpu)
+    }
+
+    /// A child's exit queues the clone exit signal on the parent; with the default
+    /// disposition it is dropped at the next boundary and `wait4` still reaps the child.
+    #[test]
+    fn child_exit_queues_sigchld_and_the_default_drops_it_but_wait4_reaps() {
+        use super::super::syscalls::SYS_WAIT4;
+        let (mut tasks, mut cpu) = fork_table(0x11);
+        assert_eq!(tasks.exit_current(42), 2);
+        assert!(tasks.enter_runnable(&mut cpu));
+        let parent = &mut tasks.tasks[0];
+        assert_eq!(
+            parent.proc.pending_set(),
+            1 << 16,
+            "SIGCHLD is queued on the parent at child exit"
+        );
+        let mut sink = Sink;
+        assert_eq!(
+            parent.proc.dispatch(
+                SYS_WAIT4,
+                [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
+                &mut parent.mmu,
+                &mut sink
+            ),
+            Outcome::Return(2)
+        );
+        assert_eq!(parent.mmu.read_u32(0x10_000).unwrap(), 42 << 8);
+        // the raised-handler boundary drops the default-ignore SIGCHLD
+        assert_eq!(parent.proc.deliver_pending(), None);
+        assert_eq!(parent.proc.pending_set(), 0);
+    }
+
+    /// `SIGCHLD` set to `SIG_IGN` is dropped the same way, and `wait4` still reaps.
+    #[test]
+    fn ignored_sigchld_is_dropped_and_wait4_still_reaps() {
+        use super::super::syscalls::SYS_WAIT4;
+        let (mut tasks, mut cpu) = fork_table(0x11);
+        // SIG_IGN (handler == 1) for SIGCHLD in the parent, set before the child exits
+        tasks.tasks[0].proc.sigactions[17][0] = 1;
+        assert_eq!(tasks.exit_current(9), 2);
+        assert!(tasks.enter_runnable(&mut cpu));
+        let parent = &mut tasks.tasks[0];
+        let mut sink = Sink;
+        assert_eq!(
+            parent.proc.dispatch(
+                SYS_WAIT4,
+                [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
+                &mut parent.mmu,
+                &mut sink
+            ),
+            Outcome::Return(2)
+        );
+        assert_eq!(parent.mmu.read_u32(0x10_000).unwrap(), 9 << 8);
+        assert_eq!(parent.proc.deliver_pending(), None);
+        assert_eq!(parent.proc.pending_set(), 0, "the ignored SIGCHLD was dropped");
+    }
+
+    /// A forked child inherits no pending signals, so a `SIGCHLD` queued on the
+    /// parent is not delivered again in the child.
+    #[test]
+    fn forked_child_does_not_inherit_a_pending_sigchld() {
+        let mut proc = Process::new(0x10_000);
+        proc.queue_child_exit_signal(SIGCHLD, 9, 3);
+        assert_eq!(proc.pending_set(), 1 << 16);
+        let child = proc.forked(2);
+        assert_eq!(child.pending_set(), 0);
+        assert_eq!(proc.pending_set(), 1 << 16, "the parent keeps its pending signal");
+    }
+
+    /// The clone low byte chooses the queued signal: glibc fork's `SIGCHLD`, another
+    /// signal, or nothing for a 0 byte.
+    #[test]
+    fn clone_exit_signal_byte_is_honoured_on_child_exit() {
+        for (flags, pending) in [(0x120_0011u64, 1u64 << 16), (10, 1 << 9), (0, 0)] {
+            let (mut tasks, _cpu) = fork_table(flags);
+            assert_eq!(tasks.exit_current(42), 2, "flags {flags:#x}");
+            assert_eq!(
+                tasks.tasks[0].proc.pending_set(),
+                pending,
+                "flags {flags:#x} queue the low byte"
+            );
+        }
     }
 }

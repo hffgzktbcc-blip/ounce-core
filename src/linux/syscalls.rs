@@ -273,6 +273,12 @@ impl ForkSpec {
         (self.flags & CLONE_CHILD_SETTID != 0).then_some(self.ctid)
     }
 
+    /// The low byte of the clone flags: the signal sent to the parent when the child exits
+    /// (what glibc's `fork` passes as `SIGCHLD`; 0 queues nothing).
+    pub fn exit_signal(&self) -> u64 {
+        self.flags & 0xff
+    }
+
     /// The child's `TPIDR_EL0` under `CLONE_SETTLS`.
     pub fn tls(&self) -> Option<u64> {
         (self.flags & CLONE_SETTLS != 0).then_some(self.tls)
@@ -704,6 +710,8 @@ struct SharedPage {
 struct Child {
     pid: u32,
     status: Option<i32>,
+    /// The clone low byte: the signal queued on this process when the child exits.
+    exit_signal: u64,
 }
 
 #[derive(Clone)]
@@ -1795,12 +1803,14 @@ impl Process {
 
     /// The process state of a child made by fork: a copy of this process's files, working directory and
     /// signal handlers under a new `pid`, whose parent is this process. The child starts with no children
-    /// of its own (the parent's list would otherwise make it wait for its siblings).
+    /// of its own (the parent's list would otherwise make it wait for its siblings) and, as on Linux, no
+    /// pending signals (the parent's queued `SIGCHLD` must not be delivered again in the child).
     pub fn forked(&self, pid: u32) -> Self {
         let mut child = self.clone();
         child.ppid = self.pid;
         child.pid = pid;
         child.children.clear();
+        child.signals.clear();
         child
     }
 
@@ -1848,9 +1858,19 @@ impl Process {
         self.host_root.as_deref()
     }
 
-    /// Records a new child so `wait4` can find it.
-    pub fn add_child(&mut self, pid: u32) {
-        self.children.push(Child { pid, status: None });
+    /// Records a new child so `wait4` can find it, with the clone exit signal queued on
+    /// this process when it exits.
+    pub fn add_child(&mut self, pid: u32, exit_signal: u64) {
+        self.children.push(Child {
+            pid,
+            status: None,
+            exit_signal,
+        });
+    }
+
+    /// The clone exit signal recorded for `pid`, if this process forked it.
+    pub(super) fn child_exit_signal(&self, pid: u32) -> Option<u64> {
+        self.children.iter().find(|c| c.pid == pid).map(|c| c.exit_signal)
     }
     /// The child `pid` exited with `status`: a later `wait4` reaps it.
     pub fn record_child_exit(&mut self, pid: u32, status: i32) {
