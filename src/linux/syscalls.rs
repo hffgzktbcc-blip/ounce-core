@@ -257,6 +257,12 @@ impl std::fmt::Debug for ExecSpec {
 }
 
 impl ForkSpec {
+    /// Whether the parent must sleep until the child execs or exits (`CLONE_VFORK`, what `vfork` and
+    /// `posix_spawn` pass): Linux's `wait_for_vfork_done`.
+    pub fn is_vfork(&self) -> bool {
+        self.flags & CLONE_VFORK != 0
+    }
+
     /// Where `CLONE_PARENT_SETTID` asks the parent's memory to receive the child tid.
     pub fn parent_settid(&self) -> Option<u64> {
         (self.flags & CLONE_PARENT_SETTID != 0).then_some(self.ptid)
