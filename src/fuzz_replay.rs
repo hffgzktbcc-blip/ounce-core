@@ -1850,7 +1850,7 @@ mod tests {
         let bad_path = dir.join(format!("ounce_fuzz_strict_unimpl_{pid}.trace"));
         std::fs::write(&bad_path, format!("{unimpl}\n")).unwrap();
         let path = bad_path.to_str().unwrap().to_string();
-        assert_eq!(run(&[path.clone()]), 0, "default stays summary-only");
+        assert_eq!(run(std::slice::from_ref(&path)), 0, "default stays summary-only");
         assert_eq!(run(&["--strict-unimplemented".to_string(), path.clone()]), 1);
         std::fs::remove_file(&bad_path).unwrap();
         let ok_path = dir.join(format!("ounce_fuzz_strict_ok_{pid}.trace"));
