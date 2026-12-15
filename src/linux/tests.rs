@@ -12,6 +12,7 @@ const FAKELD: &[u8] = include_bytes!("../../tests/linux-elf/bin/fakeld.elf");
 const DYNMAIN: &[u8] = include_bytes!("../../tests/linux-elf/bin/dynmain.elf");
 const READFILE: &[u8] = include_bytes!("../../tests/linux-elf/bin/readfile.elf");
 const THREADS: &[u8] = include_bytes!("../../tests/linux-elf/bin/threads.elf");
+const MTEXEC: &[u8] = include_bytes!("../../tests/linux-elf/bin/mtexec.elf");
 const MAPFILE: &[u8] = include_bytes!("../../tests/linux-elf/bin/mapfile.elf");
 const MEMORY: &[u8] = include_bytes!("../../tests/linux-elf/bin/memory.elf");
 const BADSYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/badsyscall.elf");
@@ -1568,6 +1569,43 @@ fn execve_of_a_non_elf_returns_enoexec_and_the_old_image_runs() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `execve` from a process with live threads, on every engine: the calling thread survives as the
+/// leader and the others are gone, however they were blocked. `mtexec.c` mode `main` execs from the
+/// main thread with one worker blocked in a futex wait and one blocked reading an empty pipe; mode
+/// `worker` execs from a non-leader thread. The new image (`after`) checks `gettid == getpid` and
+/// `kill(old_tid, 0) == ESRCH`. Mode `badexec` checks that a failed exec leaves the blocked worker
+/// alive and joinable.
+#[test]
+fn execve_from_a_multi_thread_process_kills_the_other_threads() {
+    let dir = std::env::temp_dir().join(format!("ounce_mtexec_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("mtexec"), MTEXEC).unwrap();
+    for tier in TIERS {
+        let opts = Options {
+            tier,
+            root: Some(dir.clone()),
+            ..Options::default()
+        };
+        for (mode, want) in [
+            ("main", "tid==pid\nold tid gone\nafter ok\n"),
+            ("worker", "tid==pid\nold tid gone\nafter ok\n"),
+            ("badexec", "badexec ok\n"),
+        ] {
+            let mut cap = Capture::default();
+            let r = run(
+                MTEXEC,
+                &["mtexec".to_string(), mode.to_string()],
+                &opts,
+                &mut cap,
+                &mut |_| {},
+            );
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} mode {mode}: {r:?}");
+            assert_eq!(String::from_utf8_lossy(&cap.out), want, "{tier:?} mode {mode}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn execve_of_a_missing_path_is_enoent() {
     use super::syscalls::{ENOENT, Outcome, Process, SYS_EXECVE};
@@ -2304,12 +2342,12 @@ fn execveat_resolves_a_relative_path_against_its_dirfd() {
     assert_eq!(spec.image, image, "the runner gets the file's bytes");
 }
 
-/// Exec from a process with more than one live thread stops the run as unimplemented (#1437,
-/// Linux kills the other threads), while the same call from the only thread reaches the runner as
-/// an exec. Exercised through `handle_svc`, where the multi-thread guard lives.
+/// Exec reaches the runner from a process with more than one live thread as from the only thread:
+/// the runner kills the other threads and the caller runs the new image as the leader (#1092;
+/// this pinned #1437's multi-thread stop until that slice landed). Exercised through `handle_svc`.
 #[test]
-fn execve_with_more_than_one_thread_stops_as_unimplemented() {
-    use super::runner::{SvcAction, SvcStop, handle_svc};
+fn execve_with_more_than_one_thread_reaches_the_runner() {
+    use super::runner::{SvcAction, handle_svc};
     use super::syscalls::{Outcome, PID, Process, SYS_EXECVE, SYS_OPENAT, SYS_WRITE};
     use super::threads::Threads;
     use crate::cpu::Cpu;
@@ -2349,7 +2387,8 @@ fn execve_with_more_than_one_thread_stops_as_unimplemented() {
         }
         _other => panic!("a single-threaded exec must reach the runner"),
     }
-    // with a second live thread (pthread_create's clone flags): the run stops, named
+    // with a second live thread (pthread_create's clone flags): the exec still reaches the runner,
+    // which drops the other thread when it loads the new image
     let cloned = call(
         220,
         [0x3d0f00, 0x3000, 0x2000, 0x2100, 0x2200, 0],
@@ -2358,12 +2397,13 @@ fn execve_with_more_than_one_thread_stops_as_unimplemented() {
     );
     assert!(matches!(cloned, SvcAction::Continue));
     assert!(!threads.is_single());
-    let stopped = call(SYS_EXECVE, [0x1000, 0, 0, 0, 0, 0], &mut cpu, &mut threads);
-    let SvcAction::Stop(SvcStop::Unimplemented { nr, why, .. }) = stopped else {
-        panic!("a multi-threaded exec must stop the run");
-    };
-    assert_eq!(nr, SYS_EXECVE);
-    assert!(why.contains("execve with more than one thread"), "{why}");
+    match call(SYS_EXECVE, [0x1000, 0, 0, 0, 0, 0], &mut cpu, &mut threads) {
+        SvcAction::Exec(spec) => {
+            assert_eq!(spec.path, "/tmp/prog");
+            assert_eq!(spec.image, image);
+        }
+        _other => panic!("a multi-threaded exec must reach the runner"),
+    }
 }
 
 #[test]
