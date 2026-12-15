@@ -185,16 +185,52 @@ impl Threads {
     }
 
     /// Saves the running thread's registers before the runner leaves this task.
+    ///
+    /// `cpu` holds the current thread's registers only while its saved slot is empty (a switch took
+    /// them). When a thread exits leaving every other thread blocked, `exit_thread` reports `Deadlock` with
+    /// the dead thread's registers still in `cpu` and `current` already pointing at a blocked thread whose
+    /// registers were saved when it blocked; saving then would overwrite that thread's state (saved pc/sp)
+    /// with the dead thread's, and it would resume inside the dead thread's exit path.
     pub fn save_running(&mut self, cpu: &Cpu) {
-        self.list[self.current].regs = Some(Box::new(cpu.regs.clone()));
+        if self.list[self.current].regs.is_none() {
+            self.list[self.current].regs = Some(Box::new(cpu.regs.clone()));
+        }
     }
 
-    /// Loads the current thread's registers into `cpu` when the runner enters this task.
-    pub fn resume_running(&mut self, cpu: &mut Cpu) {
-        if let Some(regs) = self.list[self.current].regs.take() {
-            cpu.regs = *regs;
+    /// Expires every timed wait in this task, as `resume` once did inline: timed futex waits return
+    /// `-ETIMEDOUT` and a timed I/O wait stops waiting (`io_expired`, so its retried call times out).
+    /// The first expired thread becomes current. The runner calls this only when no guest task can run,
+    /// so a timed wait no longer expires while a forked child task could still run and wake the waiter.
+    pub fn expire_timed_waits(&mut self) -> bool {
+        let mut expired = None;
+        for (i, t) in self.list.iter_mut().enumerate() {
+            if t.wait.as_ref().is_some_and(|w| w.timed) {
+                t.wait = None;
+                if let Some(r) = t.regs.as_mut() {
+                    r.write_x(0, (-ETIMEDOUT) as u64);
+                }
+                expired.get_or_insert(i);
+            } else if t.io_blocked && t.io_timed {
+                t.io_blocked = false;
+                t.io_expired = true;
+                expired.get_or_insert(i);
+            }
         }
-        cpu.exclusive = None;
+        match expired {
+            Some(i) => {
+                self.current = i;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Enters this task at its first runnable thread at or after `current` (wrapping), loading its
+    /// registers. The runner enters a task this way rather than at `current` itself: `current` may
+    /// name a thread that blocked (a futex wait that a later task switch left pending), which must
+    /// not be resumed. False when no thread of the task can run.
+    pub fn enter_first_runnable(&mut self, cpu: &mut Cpu) -> bool {
+        matches!(self.resume(self.current, cpu), Step::Switched)
     }
 
     /// The current thread's name (`comm`), which a forked child inherits.
@@ -512,49 +548,32 @@ impl Threads {
         self.resume(start, cpu)
     }
 
-    /// Runs the first runnable thread at or after `start` (wrapping). When every thread waits, the timed waits
-    /// expire (there is nothing else to wait for); with no timed wait left the process is deadlocked.
+    /// Runs the first runnable thread at or after `start` (wrapping). When every thread in this task waits,
+    /// none runs here: the runner may switch to another task (a forked child can still run and wake a waiter,
+    /// so timed waits must not expire yet), and only when no task can run does it expire them
+    /// (`expire_timed_waits`); if none is timed the process is deadlocked.
     fn resume(&mut self, start: usize, cpu: &mut Cpu) -> Step {
         let n = self.list.len();
         let pick = (0..n).map(|k| (start + k) % n).find(|&i| self.list[i].runnable());
         let pick = match pick {
             Some(i) => i,
             None => {
-                let mut expired = None;
-                for (i, t) in self.list.iter_mut().enumerate() {
-                    if t.wait.as_ref().is_some_and(|w| w.timed) {
-                        t.wait = None;
-                        if let Some(r) = t.regs.as_mut() {
-                            r.write_x(0, (-ETIMEDOUT) as u64);
-                        }
-                        expired.get_or_insert(i);
-                    } else if t.io_blocked && t.io_timed {
-                        t.io_blocked = false;
-                        t.io_expired = true;
-                        expired.get_or_insert(i);
-                    }
-                }
-                match expired {
-                    Some(i) => i,
-                    None => {
-                        let waits: Vec<String> = self
-                            .list
-                            .iter()
-                            .map(|t| match &t.wait {
-                                Some(w) => format!("tid {} in futex on {:#x}", t.tid, w.addr),
-                                None if t.waiting_child => format!("tid {} waiting for a child", t.tid),
-                                None => match t.vfork_child {
-                                    Some(child) => format!("tid {} waiting for vfork child {}", t.tid, child),
-                                    None => format!("tid {} waiting to read or select", t.tid),
-                                },
-                            })
-                            .collect();
-                        return Step::Deadlock(format!(
-                            "deadlock: every guest thread is blocked and none can wake another ({})",
-                            waits.join(", ")
-                        ));
-                    }
-                }
+                let waits: Vec<String> = self
+                    .list
+                    .iter()
+                    .map(|t| match &t.wait {
+                        Some(w) => format!("tid {} in futex on {:#x}", t.tid, w.addr),
+                        None if t.waiting_child => format!("tid {} waiting for a child", t.tid),
+                        None => match t.vfork_child {
+                            Some(child) => format!("tid {} waiting for vfork child {}", t.tid, child),
+                            None => format!("tid {} waiting to read or select", t.tid),
+                        },
+                    })
+                    .collect();
+                return Step::Deadlock(format!(
+                    "deadlock: every guest thread is blocked and none can wake another ({})",
+                    waits.join(", ")
+                ));
             }
         };
         self.current = pick;
@@ -691,5 +710,84 @@ mod tests {
             "no blocked state carries into the new image"
         );
         assert_eq!(threads.next_tid, 5, "a tid once handed out is never reused");
+    }
+
+    /// A thread that exits while the main thread is blocked (here on a vfork child) reports `Deadlock`
+    /// with the dead thread's registers still in the cpu; the runner's `save_running` on the way to
+    /// another task must not overwrite the blocked thread's saved registers with them. The blocked
+    /// thread would otherwise resume inside the dead thread's exit path and end the process.
+    #[test]
+    fn exiting_thread_does_not_clobber_a_blocked_threads_saved_registers() {
+        let mut threads = Threads::new(1);
+        let mut cpu = Cpu::new();
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+        let clone = [THREAD_SHARE, 0, 0, 0, 0, 0];
+        assert!(matches!(
+            threads.syscall(SYS_CLONE, clone, &mut cpu, &mut mmu),
+            Step::Return(2)
+        ));
+        // the main thread blocked on vfork child 2, its registers saved at the clone svc
+        let mut main_regs = Box::new(cpu.regs.clone());
+        main_regs.pc = 0xa000;
+        main_regs.sp = 0xb000;
+        threads.list[0].regs = Some(main_regs);
+        threads.list[0].vfork_child = Some(2);
+        // the second thread is running and exits: its registers are the ones in the cpu now
+        threads.current = 1;
+        cpu.regs.pc = 0xc000;
+        cpu.regs.sp = 0xd000;
+        assert!(matches!(
+            threads.syscall(SYS_EXIT, [0; 6], &mut cpu, &mut mmu),
+            Step::Deadlock(_)
+        ));
+        threads.save_running(&cpu);
+        let saved = threads.list[0]
+            .regs
+            .as_ref()
+            .expect("main thread keeps saved registers");
+        assert_eq!(saved.pc, 0xa000, "the blocked thread resumes where it blocked");
+        assert_eq!(saved.sp, 0xb000);
+    }
+
+    /// A timed futex wait does not expire merely because every thread of this task waits: a forked
+    /// child task may still run and wake the waiter. It expires only when `expire_timed_waits` is
+    /// asked to, which the runner does when no task can run.
+    #[test]
+    fn timed_futex_waits_expire_only_when_asked() {
+        let mut threads = Threads::new(1);
+        let mut cpu = Cpu::new();
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x2000, Permission::READ_WRITE);
+        let clone = [THREAD_SHARE, 0, 0, 0, 0, 0];
+        assert!(matches!(
+            threads.syscall(SYS_CLONE, clone, &mut cpu, &mut mmu),
+            Step::Return(2)
+        ));
+        // the second thread blocks in a timed futex wait on the zero word at 0x10000
+        threads.current = 1;
+        let futex = [0x1_0000, 0, 0, 0x1_1000, 0, 0];
+        assert!(matches!(
+            threads.syscall(SYS_FUTEX, futex, &mut cpu, &mut mmu),
+            Step::Switched
+        ));
+        assert!(threads.list[1].wait.is_some(), "the timed wait is pending");
+        // the main thread blocks on a vfork child: every thread of the task waits, but the wait
+        // must not expire yet (the child task could still run)
+        threads.current = 0;
+        assert!(matches!(threads.block_on_vfork(2, &mut cpu), Step::Deadlock(_)));
+        assert!(
+            threads.list[1].wait.is_some(),
+            "expiry is the runner's call, not resume's"
+        );
+        // no task can run: now the timed wait expires with -ETIMEDOUT and its thread is current
+        assert!(threads.expire_timed_waits());
+        assert_eq!(threads.current, 1);
+        assert!(threads.list[1].wait.is_none());
+        let regs = threads.list[1]
+            .regs
+            .as_ref()
+            .expect("the expired thread keeps its registers");
+        assert_eq!(regs.read_x(0), (-ETIMEDOUT) as u64);
     }
 }
