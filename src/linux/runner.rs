@@ -896,6 +896,22 @@ impl TaskTable {
         self.tasks[index].proc.close_all_fds();
         let task = &self.tasks[index];
         let (pid, ppid) = (task.proc.pid, task.proc.ppid);
+        // The main process is init (pid 1): when another process exits, its children are
+        // reparented to it, as Linux reparents orphans to init (no subreaper is modelled), so
+        // they keep a live parent to report to and `getppid` answers 1.
+        if index != 0 {
+            let (before, after) = self.tasks.split_at_mut(index);
+            debug_assert_eq!(before[0].proc.pid, 1, "the main process (init) is task 0");
+            let init = &mut before[0];
+            if after[0].proc.reparent_children_to(&mut init.proc) {
+                init.threads.wake_child_waiters();
+            }
+            for task in &mut self.tasks {
+                if task.proc.ppid == pid {
+                    task.proc.ppid = 1;
+                }
+            }
+        }
         if let Some(parent) = self.tasks.iter_mut().find(|t| t.proc.pid == ppid) {
             // the raw wait status, and the `si_code`/`si_status` the parent's exit signal carries
             let (raw_status, si_code, si_status) = match kind {
@@ -905,7 +921,7 @@ impl TaskTable {
             parent.proc.record_child_exit(pid, raw_status);
             // as on Linux, the parent is told: queue its clone exit signal (`SIGCHLD` for a
             // fork). It is delivered at the parent's next syscall boundary, after a retried
-            // `wait4` returns; a parent with no task left gets nothing (orphan, gap #7).
+            // `wait4` returns. Only the main process has no parent task (it is init).
             let exit_signal = parent.proc.child_exit_signal(pid).unwrap_or(SIGCHLD);
             parent
                 .proc
@@ -2368,6 +2384,104 @@ mod fork_tests {
                 "flags {flags:#x} queue the low byte"
             );
         }
+    }
+
+    fn plain_fork_spec() -> ForkSpec {
+        ForkSpec {
+            flags: 0x11,
+            stack: 0,
+            ptid: 0,
+            tls: 0,
+            ctid: 0,
+        }
+    }
+
+    /// A child's children are reparented to the main process (init, pid 1) when it exits, as
+    /// Linux reparents orphans to init: the grandchild's `getppid` reports 1 and its exit is
+    /// recorded on and reaped by init.
+    #[test]
+    fn living_grandchild_is_reparented_to_init_on_parent_exit() {
+        use super::super::syscalls::{SYS_GETPPID, SYS_WAIT4};
+        let (mut tasks, mut cpu) = fork_table(0x11);
+        // the child (current, pid 2) forks a grandchild (pid 3)
+        assert_eq!(tasks.fork_current(&mut cpu, plain_fork_spec()), Ok(3));
+        assert_eq!((tasks.tasks[2].proc.pid, tasks.tasks[2].proc.ppid), (3, 2));
+        // the child exits: the living grandchild moves to init
+        assert_eq!(tasks.exit_current(7), 2);
+        assert_eq!(tasks.tasks.len(), 2);
+        let index = tasks.tasks.iter().position(|t| t.proc.pid == 3).unwrap();
+        assert_eq!(tasks.tasks[index].proc.ppid, 1, "reparented to init");
+        let mut sink = Sink;
+        let grandchild = &mut tasks.tasks[index];
+        assert_eq!(
+            grandchild
+                .proc
+                .dispatch(SYS_GETPPID, [0; 6], &mut grandchild.mmu.borrow_mut(), &mut sink),
+            Outcome::Return(1),
+            "getppid in the reparented grandchild"
+        );
+        // the grandchild exits: init records the status and reaps both children
+        assert_eq!(tasks.exit_current(42), 3);
+        let parent = &mut tasks.tasks[0];
+        assert_eq!(
+            parent.proc.dispatch(
+                SYS_WAIT4,
+                [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
+                &mut parent.mmu.borrow_mut(),
+                &mut sink
+            ),
+            Outcome::Return(2)
+        );
+        assert_eq!(parent.mmu.borrow().read_u32(0x10_000).unwrap(), 7 << 8);
+        assert_eq!(
+            parent.proc.dispatch(
+                SYS_WAIT4,
+                [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
+                &mut parent.mmu.borrow_mut(),
+                &mut sink
+            ),
+            Outcome::Return(3)
+        );
+        assert_eq!(parent.mmu.borrow().read_u32(0x10_000).unwrap(), 42 << 8);
+    }
+
+    /// An already-exited grandchild (a zombie in its parent's child list) moves to init when the
+    /// parent exits, so its status is not lost: init reaps both.
+    #[test]
+    fn zombie_grandchild_is_reparented_to_init_on_parent_exit() {
+        use super::super::syscalls::SYS_WAIT4;
+        let (mut tasks, mut cpu) = fork_table(0x11);
+        assert_eq!(tasks.fork_current(&mut cpu, plain_fork_spec()), Ok(3));
+        // the grandchild runs and exits first: a zombie recorded in the child's list
+        assert!(tasks.switch_to_runnable(&mut cpu));
+        assert_eq!(tasks.current, 2);
+        assert_eq!(tasks.exit_current(55), 3);
+        // the child exits too, and init inherits the zombie
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(8)), 2);
+        assert_eq!(tasks.tasks.len(), 1);
+        let parent = &mut tasks.tasks[0];
+        let mut sink = Sink;
+        assert_eq!(
+            parent.proc.dispatch(
+                SYS_WAIT4,
+                [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
+                &mut parent.mmu.borrow_mut(),
+                &mut sink
+            ),
+            Outcome::Return(2)
+        );
+        assert_eq!(parent.mmu.borrow().read_u32(0x10_000).unwrap(), 8 << 8);
+        assert_eq!(
+            parent.proc.dispatch(
+                SYS_WAIT4,
+                [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
+                &mut parent.mmu.borrow_mut(),
+                &mut sink
+            ),
+            Outcome::Return(3),
+            "the adopted zombie is still reapable"
+        );
+        assert_eq!(parent.mmu.borrow().read_u32(0x10_000).unwrap(), 55 << 8);
     }
 }
 
