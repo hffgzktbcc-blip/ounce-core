@@ -4924,6 +4924,160 @@ fn waitid_reports_a_child_with_a_siginfo_and_wnohang_does_not_block() {
     );
 }
 
+/// Linux's `eligible_child` clone filter for plain `wait4`: a child cloned with an exit signal other
+/// than `SIGCHLD` (0 included) is a "clone child" and is never reported without `__WCLONE`, even by
+/// pid; its existence does not turn `ECHILD` into a block or a `WNOHANG` 0.
+#[test]
+fn wait4_without_clone_options_skips_clone_children() {
+    use super::syscalls::{ECHILD, Outcome, Process, SYS_WAIT4, WNOHANG};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut wait = |proc: &mut Process, pid: u64, options: u32, mem: &mut Memory| {
+        proc.dispatch(SYS_WAIT4, [pid, 0x1000, u64::from(options), 0, 0, 0], mem, &mut out)
+    };
+    let any = -1i64 as u64;
+
+    // a clone child (exit signal SIGUSR1) that still runs is not a child plain wait4 can see: ECHILD,
+    // not a block, and WNOHANG is ECHILD too, not 0
+    proc.add_child(8, 10);
+    assert_eq!(wait(&mut proc, any, 0, &mut mem), Outcome::Return(-ECHILD));
+    assert_eq!(wait(&mut proc, any, WNOHANG, &mut mem), Outcome::Return(-ECHILD));
+    // nor by its pid
+    assert_eq!(wait(&mut proc, 8, 0, &mut mem), Outcome::Return(-ECHILD));
+    // a still-running normal child is eligible, so plain wait4 blocks (a clone zombie is ignored)
+    proc.add_child(7, 17);
+    proc.record_child_exit(8, 42 << 8);
+    assert_eq!(wait(&mut proc, any, 0, &mut mem), Outcome::WaitForChild);
+    // the normal child exits: plain wait4 reaps it, the clone zombie stays
+    proc.record_child_exit(7, 7 << 8);
+    assert_eq!(wait(&mut proc, any, 0, &mut mem), Outcome::Return(7));
+    assert_eq!(wait(&mut proc, any, WNOHANG, &mut mem), Outcome::Return(-ECHILD));
+}
+
+/// `__WCLONE` inverts the filter: only clone children (exit signal not `SIGCHLD`) are reported, and a
+/// normal child is `ECHILD` to it. `__WALL` overrides it and reports both.
+#[test]
+fn wait4_wclone_reports_only_clone_children() {
+    use super::syscalls::{ECHILD, Outcome, Process, SYS_WAIT4, WALL, WCLONE, WNOHANG};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut wait = |proc: &mut Process, options: u32, mem: &mut Memory| {
+        proc.dispatch(
+            SYS_WAIT4,
+            [-1i64 as u64, 0x1000, u64::from(options), 0, 0, 0],
+            mem,
+            &mut out,
+        )
+    };
+
+    // a normal child is invisible to __WCLONE, running or exited
+    proc.add_child(7, 17);
+    assert_eq!(wait(&mut proc, WCLONE, &mut mem), Outcome::Return(-ECHILD));
+    proc.record_child_exit(7, 7 << 8);
+    assert_eq!(wait(&mut proc, WCLONE | WNOHANG, &mut mem), Outcome::Return(-ECHILD));
+    // __WALL beats __WCLONE: the normal child is reported
+    assert_eq!(wait(&mut proc, WCLONE | WALL, &mut mem), Outcome::Return(7));
+
+    // a clone child (exit signal 0) is __WCLONE's, and plain wait4 cannot see it
+    proc.add_child(8, 0);
+    proc.record_child_exit(8, 3 << 8);
+    assert_eq!(wait(&mut proc, 0, &mut mem), Outcome::Return(-ECHILD));
+    assert_eq!(wait(&mut proc, WCLONE, &mut mem), Outcome::Return(8));
+    assert_eq!(mem.read_u32(0x1000).unwrap(), 3 << 8);
+    assert_eq!(wait(&mut proc, WCLONE, &mut mem), Outcome::Return(-ECHILD));
+}
+
+/// `__WALL` reports every child, clone or not, in child-list order; it is also the only way one call
+/// reaps both kinds.
+#[test]
+fn wait4_wall_reports_clone_and_normal_children() {
+    use super::syscalls::{ECHILD, Outcome, Process, SYS_WAIT4, WALL};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut wait = |proc: &mut Process, mem: &mut Memory| {
+        proc.dispatch(
+            SYS_WAIT4,
+            [-1i64 as u64, 0x1000, u64::from(WALL), 0, 0, 0],
+            mem,
+            &mut out,
+        )
+    };
+
+    proc.add_child(7, 17);
+    proc.add_child(8, 10);
+    proc.record_child_exit(7, 1 << 8);
+    proc.record_child_exit(8, 2 << 8);
+    assert_eq!(wait(&mut proc, &mut mem), Outcome::Return(7));
+    assert_eq!(mem.read_u32(0x1000).unwrap(), 1 << 8);
+    assert_eq!(wait(&mut proc, &mut mem), Outcome::Return(8));
+    assert_eq!(mem.read_u32(0x1000).unwrap(), 2 << 8);
+    assert_eq!(wait(&mut proc, &mut mem), Outcome::Return(-ECHILD));
+}
+
+/// `waitid` shares `eligible_child`, so the clone filter applies to it too: `P_ALL` ignores the id but
+/// does not report a clone child without `__WCLONE`, and an explicit `P_PID` naming it is `ECHILD` as
+/// well. `__WCLONE` reports it (with its siginfo), leaving the normal child for a plain call.
+#[test]
+fn waitid_applies_the_clone_filter_even_for_p_all() {
+    use super::syscalls::{ECHILD, Outcome, Process, SYS_WAITID, WALL, WCLONE, WEXITED};
+    use crate::mmu::{Memory, Permission};
+    const P_ALL: u64 = 0;
+    const P_PID: u64 = 1;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let info = 0x1000u64;
+    let mut waitid = |proc: &mut Process, idtype: u64, id: u64, options: u32, mem: &mut Memory| {
+        proc.dispatch(SYS_WAITID, [idtype, id, info, u64::from(options), 0, 0], mem, &mut out)
+    };
+
+    // both children exited: a normal one and a clone one
+    proc.add_child(7, 17);
+    proc.add_child(8, 10);
+    proc.record_child_exit(7, 7 << 8);
+    proc.record_child_exit(8, 8 << 8);
+
+    // P_ALL without __WCLONE only sees the normal child; the clone child is not even a child to block
+    // on, so naming it explicitly is ECHILD too
+    assert_eq!(waitid(&mut proc, P_ALL, 0, WEXITED, &mut mem), Outcome::Return(0));
+    assert_eq!(mem.read_u32(info + 16).unwrap(), 7);
+    assert_eq!(waitid(&mut proc, P_PID, 8, WEXITED, &mut mem), Outcome::Return(-ECHILD));
+    // __WCLONE now reports the clone child, P_ALL or P_PID alike; __WALL would also see it
+    assert_eq!(
+        waitid(&mut proc, P_ALL, 0, WEXITED | WCLONE, &mut mem),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u32(info + 16).unwrap(), 8);
+    assert_eq!(mem.read_u32(info + 24).unwrap(), 8);
+    assert_eq!(waitid(&mut proc, P_ALL, 0, WEXITED, &mut mem), Outcome::Return(-ECHILD));
+
+    // __WALL sees both kinds: a fresh pair, clone child first in the child list
+    proc.add_child(9, 0);
+    proc.add_child(10, 17);
+    proc.record_child_exit(9, 9 << 8);
+    proc.record_child_exit(10, 10 << 8);
+    assert_eq!(
+        waitid(&mut proc, P_ALL, 0, WEXITED | WALL, &mut mem),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u32(info + 16).unwrap(), 9);
+    assert_eq!(
+        waitid(&mut proc, P_ALL, 0, WEXITED | WALL, &mut mem),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u32(info + 16).unwrap(), 10);
+}
+
 /// Two guest threads from a raw `clone` (musl's pthread flags plus CLONE_CHILD_SETTID): futex hand-off, 200,000
 /// racing LDXR/STXR increments, TLS and gettid per thread, and a join through CLONE_CHILD_CLEARTID. The expected
 /// output is what the same ELF prints under `qemu-aarch64` on Linux.

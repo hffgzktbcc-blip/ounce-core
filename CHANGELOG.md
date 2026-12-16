@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Fixed: `wait4` and `waitid` now apply Linux's `eligible_child` clone-child rule (kernel/exit.c, `man 2 wait`): a child cloned with an exit signal other than `SIGCHLD` (0 included) is a "clone child" that a plain call never reports, `__WCLONE` (`0x80000000`) reports those only, and `__WALL` (`0x40000000`) reports both; `waitid`'s `P_ALL` still ignores the id but not the filter (the Linux-specific options work with `waitid` since Linux 4.7). Before, every child was reported to a plain `wait4`. The orphan guest now also checks that a clone middle process is invisible to plain `wait4` and reaped by `__WALL`. `__WNOTHREAD` is still `EINVAL`. Limits are in [LIMITS.md](docs/LIMITS.md) ([#1474](https://github.com/hffgzktbcc-blip/ounce-core/pull/1474), [#1092](https://github.com/hffgzktbcc-blip/ounce-core/issues/1092)).
+
 - Added: the `qemu-user` version behind every `qemu-aarch64` reference in CI is now recorded and enforced. [qemu-user-versions.txt](docs/verify/qemu-user-versions.txt) holds one line per runner image (8.2.2 on Ubuntu 24.04, 10.2.1 on Ubuntu 26.04), `scripts/qemu_user_version.py` checks `qemu-aarch64 --version` after each install and fails the job on a mismatch, and the full version line goes to the job summary. Previously the only record was the prose "8.2.2" in a dated evidence page.
 - Added: the single-instruction fuzzer prints the host CPU identity with its counts (`cpu: arch=... implementer=... architecture=... variant=... part=...`, plus the model name where the kernel has one), so a new trace names the chip that produced it. Older logs stay as they are and do not name the CPU.
 

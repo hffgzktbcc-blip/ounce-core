@@ -226,6 +226,11 @@ const WCONTINUED: u32 = 8;
 pub const WEXITED: u32 = 4;
 /// `waitid` option: report the child but leave it waitable for a later call.
 pub const WNOWAIT: u32 = 0x0100_0000;
+/// `wait4`/`waitid` option (`__WCLONE`): wait for "clone" children only, those whose `clone` exit
+/// signal is not `SIGCHLD` (0 included); ignored when `__WALL` is also set.
+pub const WCLONE: u32 = 0x8000_0000;
+/// `wait4`/`waitid` option (`__WALL`): wait for clone and non-clone children alike.
+pub const WALL: u32 = 0x4000_0000;
 pub const ECHILD: i64 = 10;
 
 /// The arguments of a fork-style `clone` that the runner needs the new pid for. `Process::dispatch`
@@ -2158,15 +2163,19 @@ impl Process {
     /// `wait4(pid, status, options, rusage)`: reaps one exited child, `WaitForChild` when a child still runs
     /// and the caller did not ask `WNOHANG`, or `ECHILD` when there is nothing to wait for. Without a real
     /// process group, `pid <= 0` means any child, and only exits are reported (`WUNTRACED`/`WCONTINUED` never
-    /// have anything to say). The status is Linux's 16-bit wait status as recorded: a normal exit's
-    /// `code << 8` or a signal death's signal number (`WIFSIGNALED`/`WTERMSIG`); `rusage` is zeroed.
+    /// have anything to say). The child set is Linux's `eligible_child`: a child cloned with an exit signal
+    /// other than `SIGCHLD` (0 included) is a "clone child", reported only with `__WCLONE` and skipped
+    /// otherwise; `__WALL` reports both kinds (see `clone_child_matches`). The status is Linux's 16-bit wait
+    /// status as recorded: a normal exit's `code << 8` or a signal death's signal number
+    /// (`WIFSIGNALED`/`WTERMSIG`); `rusage` is zeroed.
     fn sys_wait4(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
         let pid = a[0] as i64;
         let options = a[2] as u32;
-        if options & !(WNOHANG | WUNTRACED | WCONTINUED) != 0 {
+        if options & !(WNOHANG | WUNTRACED | WCONTINUED | WCLONE | WALL) != 0 {
             return Outcome::Return(-EINVAL);
         }
-        let matches = |c: &Child| (pid > 0 && u64::from(c.pid) == a[0]) || pid <= 0;
+        let matches =
+            |c: &Child| ((pid > 0 && u64::from(c.pid) == a[0]) || pid <= 0) && clone_child_matches(c, options);
         if !self.children.iter().any(matches) {
             return Outcome::Return(-ECHILD);
         }
@@ -2197,9 +2206,12 @@ impl Process {
     /// A null `infop` is accepted, as Linux accepts it (its man page lists it as a bug); a non-null one
     /// that cannot take the 128 bytes is `EFAULT`.
     /// A `P_PID` id of 0 or less, or a negative `P_PGID`/`P_PIDFD` id, is `EINVAL` before any child lookup,
-    /// as Linux's `kernel_waitid_prepare` checks (`P_PGID` 0 means the caller's group). The `siginfo`'s
-    /// `si_code`/`si_status` decode the child's raw wait status as Linux's `wait_task_zombie` does:
-    /// `CLD_EXITED` with `status >> 8`, or `CLD_KILLED`/`CLD_DUMPED` with the signal.
+    /// as Linux's `kernel_waitid_prepare` checks (`P_PGID` 0 means the caller's group). `P_ALL` only
+    /// ignores the id: the `__WCLONE`/`__WALL` child filter still applies, as `kernel/exit.c`'s
+    /// `eligible_child` runs for every child whatever the id type (its man page: these options work
+    /// with `waitid` since Linux 4.7). The `siginfo`'s `si_code`/`si_status` decode the child's raw wait
+    /// status as Linux's `wait_task_zombie` does: `CLD_EXITED` with `status >> 8`, or
+    /// `CLD_KILLED`/`CLD_DUMPED` with the signal.
     fn sys_waitid(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
         const P_ALL: u32 = 0;
         const P_PID: u32 = 1;
@@ -2209,7 +2221,7 @@ impl Process {
         // `id` is a pid_t (int), so only the low 32 bits count, sign-extended
         let id = a[1] as u32 as i32 as i64;
         let (infop, options) = (a[2], a[3] as u32);
-        if options & !(WNOHANG | WNOWAIT | WEXITED | WSTOPPED | WCONTINUED) != 0
+        if options & !(WNOHANG | WNOWAIT | WEXITED | WSTOPPED | WCONTINUED | WCLONE | WALL) != 0
             || options & (WEXITED | WSTOPPED | WCONTINUED) == 0
             || idtype > P_PIDFD
         {
@@ -2227,12 +2239,15 @@ impl Process {
         let mypid = i64::from(self.pid);
         // There are no real process groups: `getpgid` reports the caller's pid and a forked child
         // inherits that group, so P_PGID matches every child for id 0 (the caller's group) or the
-        // caller's pid, and none otherwise. P_ALL ignores id.
-        let matches = |c: &Child| match idtype {
-            P_ALL => true,
-            P_PID => i64::from(c.pid) == id,
-            P_PGID => id == 0 || id == mypid,
-            _ => false, // P_PIDFD was answered above
+        // caller's pid, and none otherwise. P_ALL ignores id but still applies the clone filter.
+        let matches = |c: &Child| {
+            let id_matches = match idtype {
+                P_ALL => true,
+                P_PID => i64::from(c.pid) == id,
+                P_PGID => id == 0 || id == mypid,
+                _ => false, // P_PIDFD was answered above
+            };
+            id_matches && clone_child_matches(c, options)
         };
         if !self.children.iter().any(matches) {
             return Outcome::Return(-ECHILD);
@@ -7331,6 +7346,18 @@ const CLD_EXITED: i32 = 1;
 const CLD_KILLED: i32 = 2;
 /// `si_code` of a `SIGCHLD` siginfo for a child killed by a signal that dumped core.
 const CLD_DUMPED: i32 = 3;
+
+/// Linux's `eligible_child` clone check, shared by `wait4` and `waitid`: with `__WALL` (`WALL`) every
+/// child is eligible; otherwise a child is eligible only when its `clone` exit signal is `SIGCHLD` (a
+/// normal child) and `__WCLONE` (`WCLONE`) is clear, or it is not `SIGCHLD` (a "clone" child, exit
+/// signal 0 included) and `__WCLONE` is set. The check is about the child's own exit signal, so a
+/// child reparented to init is `SIGCHLD` again and waits normally (`reparent_leader`).
+fn clone_child_matches(child: &Child, options: u32) -> bool {
+    if options & WALL != 0 {
+        return true;
+    }
+    (child.exit_signal != super::signals::SIGCHLD) == (options & WCLONE != 0)
+}
 
 /// Linux's 128-byte `SIGCHLD` `siginfo_t` for an exited child: `si_code`/`si_status` decoded from the raw
 /// wait status as `wait_task_zombie` does, and the `_sigchld` fields at their arm64 offsets (`si_pid` 16,

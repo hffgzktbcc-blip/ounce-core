@@ -115,10 +115,10 @@ void _start(void) {
 
     /* 4: the grandchild has already exited when its parent does: Linux's reparent_leader
      * notifies init, so a SIGCHLD is pending for the adopted zombie, which init reaps with
-     * its status. The middle process is cloned with exit signal 0, so any SIGCHLD can only
-     * be the adopted zombie's. Linux treats that middle as a "clone child" (wait4 without
-     * __WCLONE never reports it) while ounce-core keeps it a normal zombie: poll, accepting
-     * either, but only the statuses the two may have. */
+     * its status. The middle process is cloned with exit signal 0, a "clone child": plain
+     * wait4 must never report it, __WALL must. Blocking in wait4(__WALL) also gives the
+     * middle process its turn - this guest is scheduled cooperatively, switching tasks
+     * only when one blocks. */
     set = BIT(SIGCHLD);
     CHECK(sigmask(SIG_BLOCK, &set) == 0, 20);
     middle = fork_signal(0);
@@ -130,25 +130,20 @@ void _start(void) {
         sys3(94, 8, 0, 0);
     }
     CHECK(middle > 0, 21);
-    u64 zombie = 0;
-    for (int i = 0; i < 100000 && zombie != (55 << 8); i++) {
-        status = 0;
-        i64 got = sys6(SYS_wait4, -1ULL, (u64)&status, 0, 0, 0, 0);
-        if (got > 0) {
-            CHECK(status == (8 << 8) || status == (55 << 8), 22);
-            zombie = status;
-        } else {
-            CHECK(got == -10 /* ECHILD: no eligible child yet */, 23);
-        }
-    }
-    CHECK(zombie == (55 << 8), 24);
+    status = 0;
+    CHECK(sys6(SYS_wait4, -1ULL, (u64)&status, 0x40000000 /* __WALL */, 0, 0, 0) == middle, 22);
+    CHECK(status == (8 << 8), 23);
+    status = 0;
+    i64 got = sys6(SYS_wait4, -1ULL, (u64)&status, 0, 0, 0, 0);
+    CHECK(got > 0 && got != middle, 24);
+    CHECK(status == (55 << 8), 25);
     pend = pending();
-    CHECK(pend == (i64)BIT(SIGCHLD), 25);
-    CHECK(sigmask(SIG_UNBLOCK, &set) == 0, 26);
+    CHECK(pend == (i64)BIT(SIGCHLD), 26);
+    CHECK(sigmask(SIG_UNBLOCK, &set) == 0, 27);
     put("adopted zombie queued SIGCHLD: pending ");
     putdec((u64)pend);
     put(" status ");
-    putdec(zombie);
+    putdec(status);
     put("\n");
 
     put("orphan: ok\n");
