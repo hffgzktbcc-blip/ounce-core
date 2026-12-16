@@ -1,0 +1,16 @@
+# qemu-user version used as the AArch64 reference, one line per runner image.
+#
+# Format: <ID>-<VERSION_ID from /etc/os-release> <upstream qemu version from `qemu-aarch64 --version`>
+# Checked after every qemu-user install by scripts/qemu_user_version.py; a job fails when the
+# running qemu-aarch64 differs from its line (or has no line). After a deliberate runner or package
+# change, rerun `python3 scripts/qemu_user_version.py --record` on that runner and commit the diff.
+#
+# ubuntu-latest moved to Ubuntu 26.04 in November 2026 (actions/runner-images#14748), so the two
+# runner families carry different qemu packages: 8.2.2 on 24.04, 10.2.1 on 26.04.
+# The 10 November 2026 evidence run that said only "qemu-user 8.2.2" ran on 24.04.
+#
+# Not listed here: the release workflow's arm64 binfmt helper, which is a docker image pinned by
+# digest instead (tonistiigi/binfmt:qemu-v9.2.2@sha256:1b804311...), and the qemu source that
+# scripts/verify/external_scoreboards.sh fetches for its TCG tests (commit ae35f033...).
+ubuntu-24.04 8.2.2
+ubuntu-26.04 10.2.1

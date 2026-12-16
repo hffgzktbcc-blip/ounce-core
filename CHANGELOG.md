@@ -4,6 +4,9 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: the `qemu-user` version behind every `qemu-aarch64` reference in CI is now recorded and enforced. [qemu-user-versions.txt](docs/verify/qemu-user-versions.txt) holds one line per runner image (8.2.2 on Ubuntu 24.04, 10.2.1 on Ubuntu 26.04), `scripts/qemu_user_version.py` checks `qemu-aarch64 --version` after each install and fails the job on a mismatch, and the full version line goes to the job summary. Previously the only record was the prose "8.2.2" in a dated evidence page.
+- Added: the single-instruction fuzzer prints the host CPU identity with its counts (`cpu: arch=... implementer=... architecture=... variant=... part=...`, plus the model name where the kernel has one), so a new trace names the chip that produced it. Older logs stay as they are and do not name the CPU.
+
 - Fixed: the crates.io package builds with `--features native-jit,nce` again. `ounce-recompiler` gained `MemoryBus::query_page_read` after `0.2.0` was published, so the packaged `ounce-core` compiled against the older crates.io source; `ounce-recompiler` is now `0.2.1`, which `ounce-core` requires. `0.2.0` stays published and unchanged, so existing installs are not affected.
 - Added: `CLONE_VM` (what `vfork` and `posix_spawn` pass) now shares the parent's address space instead of copying it: the child is a second handle to the parent's `mm`, so a store or mapping change in either process is seen by the other in both directions, as on Linux. `fork` keeps its copy-on-write copy. The child's `execve` detaches it into a fresh address space and its exit drops only its handle, so the parent's memory (including the child's stores before the exec) stays alive. Limits are in [LIMITS.md](docs/LIMITS.md) ([#1092](https://github.com/hffgzktbcc-blip/ounce-core/issues/1092)).
 

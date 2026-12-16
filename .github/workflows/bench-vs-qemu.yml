@@ -54,6 +54,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-user time
+          # Record the reference version in the log and job summary, and fail on a change (docs/verify/qemu-user-versions.txt).
+          python3 scripts/qemu_user_version.py check
       - name: Install portable C compiler
         run: python3 -m pip install ziglang==0.17.1
       - name: Build ounce-core (${{ matrix.features }})

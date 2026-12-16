@@ -28,6 +28,8 @@ Each surface is checked against a reference outside ounce-core. Engine-vs-engine
 
 [`linux-elf/`](linux-elf/README.md) lists the static and (where noted) other AArch64 Linux programs checked with `scripts/verify_linux_elf.py`, including host, `qemu-user`, Tier-3 and Tier-4 comparisons. Start there to add or rerun a program; see also [Add a Program](../ADD_A_PROGRAM.md) and [REPRODUCE.md](../REPRODUCE.md) (the current, Linux-ELF procedure).
 
+The `qemu-user` version behind every `qemu-aarch64` reference is recorded in [qemu-user-versions.txt](qemu-user-versions.txt), one line per runner image, and checked by `scripts/qemu_user_version.py` after each install in CI: the job fails when the running version differs from the record, and the full `qemu-aarch64 --version` line is written to the job summary. The 10 November 2026 run cited 8.2.2 (Ubuntu 24.04); `ubuntu-latest` moved to Ubuntu 26.04, which ships qemu 10.2.1.
+
 ## Big Tech library reruns
 
 The dated [23 November 2026 Big Tech run](bigtech-2026-11-23.md) records library results against their stated oracles. Follow-up rerun scripts, pins and logs for BLAKE3, SGP4, s2n-bignum and simdjson landed in #612–#615; later reruns for other libraries may still be in flight (see STATUS.md).
