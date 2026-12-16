@@ -355,6 +355,22 @@ fn kill_of_another_guest_process_reports_linux_wait_status_on_every_tier() {
     }
 }
 
+/// `orphan.c`: a process exiting reparents its children to the main process (init, pid 1), as
+/// Linux reparents orphans to init: a living grandchild sees `getppid() == 1`, and an
+/// already-exited grandchild (a zombie) moves to init and is reaped with its status.
+#[test]
+fn orphans_are_reparented_to_the_main_process_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/orphan.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["orphan"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(
+            out, "living grandchild reparented: 10752\nadopted zombie reaped: 2048 14080\norphan: ok\n",
+            "{tier:?}"
+        );
+    }
+}
+
 #[test]
 fn rt_sigpending_reports_blocked_raised_signals_and_validates_args() {
     use super::syscalls::{EFAULT, EINVAL, Outcome, PID, Process, SYS_RT_SIGACTION, SYS_RT_SIGPROCMASK};
