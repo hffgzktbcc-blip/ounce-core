@@ -1135,6 +1135,30 @@ impl GuestAsm {
         self.word(0xAA0003E0 | src << 16 | dst);
     }
 
+    /// `ldr w{dst}, [x{base}]`.
+    fn ldr_w(&mut self, dst: u32, base: u32) {
+        self.word(0xB940_0000 | base << 5 | dst);
+    }
+
+    /// `str w{src}, [x{base}]`.
+    fn str_w(&mut self, src: u32, base: u32) {
+        self.word(0xB900_0000 | base << 5 | src);
+    }
+
+    /// `eor w{dst}, w{dst}, w{other}`: zero exactly when the two words are equal.
+    fn eor_w(&mut self, dst: u32, other: u32) {
+        self.word(0x4A00_0000 | other << 16 | dst << 5 | dst);
+    }
+
+    /// `exit(code)` unless `x{reg}` is zero.
+    fn expect_zero(&mut self, reg: u32, code: u16) {
+        let skip = self.branch_if_zero(reg);
+        self.movz(0, code);
+        self.syscall(93); // exit
+        let here = self.code.len();
+        self.patch_branch(skip, here);
+    }
+
     /// `x{reg}` = the address of a data label (filled in by `elf`).
     fn addr(&mut self, reg: u32, label: u64) {
         self.labels.push((self.code.len(), reg, label));
@@ -1226,6 +1250,125 @@ fn wait4_and_exit_status(g: &mut GuestAsm, status: u64) {
     g.word(0xB940_0000 | 10 << 5); // ldr w0, [x10]
     g.word(0x5308_7C00); // lsr w0, w0, #8
     g.syscall(93); // exit
+}
+
+/// `fork` is copy-on-write end to end: the child's store is not seen by the parent and the parent's
+/// store after the fork is not seen by the child, while each process sees its own write. The main
+/// process exits 0 only when all of that holds (1: the child's store leaked, 2: the parent's own
+/// store was lost, 3: the child's own checks failed).
+#[test]
+fn fork_isolates_writes_in_both_directions() {
+    let mut g = GuestAsm::new();
+    let parent_word = g.scratch(4);
+    let child_word = g.scratch(4);
+    let status = g.scratch(4);
+    // fork: clone(SIGCHLD)
+    g.movz(0, 0x11);
+    for reg in 1..=4 {
+        g.zero(reg);
+    }
+    g.syscall(220); // clone
+    let to_child = g.branch_if_zero(0);
+    // parent: store, wait for the child, then check both words
+    g.addr(11, parent_word);
+    g.movz(9, 0x2222);
+    g.str_w(9, 11);
+    g.addr(10, status);
+    g.mov(1, 10);
+    g.zero(2);
+    g.zero(3);
+    g.syscall(260); // wait4(pid, &status, 0, 0)
+    // its own store is there...
+    g.addr(11, parent_word);
+    g.ldr_w(9, 11);
+    g.movz(10, 0x2222);
+    g.eor_w(9, 10);
+    g.expect_zero(9, 2);
+    // ...the child's is not...
+    g.addr(11, child_word);
+    g.ldr_w(9, 11);
+    g.expect_zero(9, 1);
+    // ...and the child saw none of the parent's (its exit status is 0).
+    g.addr(11, status);
+    g.ldr_w(10, 11);
+    g.expect_zero(10, 3);
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    // child: store, see it, and see none of the parent's
+    g.addr(11, child_word);
+    g.movz(9, 0x1111);
+    g.str_w(9, 11);
+    g.ldr_w(9, 11);
+    g.movz(10, 0x1111);
+    g.eor_w(9, 10);
+    g.expect_zero(9, 0x11);
+    g.addr(11, parent_word);
+    g.ldr_w(9, 11);
+    g.expect_zero(9, 0x22);
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["forkcow"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert!(out.is_empty(), "{tier:?}");
+    }
+}
+
+/// `CLONE_VM` (the flag `vfork` passes) keeps one address space: the parent's store is seen by the
+/// child and the child's store is seen by the parent, unlike `fork`'s copy-on-write. The main
+/// process exits 0 only when both directions hold (1: the child's store did not come back,
+/// 0x22: the parent's store did not reach the child).
+#[test]
+fn clone_vm_shares_writes_between_parent_and_child() {
+    let mut g = GuestAsm::new();
+    let parent_word = g.scratch(4);
+    let child_word = g.scratch(4);
+    let status = g.scratch(4);
+    // clone(CLONE_VM | SIGCHLD)
+    g.movz(0, 0x111);
+    for reg in 1..=4 {
+        g.zero(reg);
+    }
+    g.syscall(220); // clone
+    let to_child = g.branch_if_zero(0);
+    // parent: store, wait for the child, then read the child's store
+    g.addr(11, parent_word);
+    g.movz(9, 0x2222);
+    g.str_w(9, 11);
+    g.addr(10, status);
+    g.mov(1, 10);
+    g.zero(2);
+    g.zero(3);
+    g.syscall(260); // wait4(pid, &status, 0, 0)
+    g.addr(11, child_word);
+    g.ldr_w(9, 11);
+    g.movz(10, 0x1111);
+    g.eor_w(9, 10);
+    g.expect_zero(9, 1);
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    // child: the parent's store is visible, and its own store is shared back
+    g.addr(11, parent_word);
+    g.ldr_w(9, 11);
+    g.movz(10, 0x2222);
+    g.eor_w(9, 10);
+    g.expect_zero(9, 0x22);
+    g.addr(11, child_word);
+    g.movz(9, 0x1111);
+    g.str_w(9, 11);
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["clonevm"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert!(out.is_empty(), "{tier:?}");
+    }
 }
 
 /// A vfork child runs the exec'd image while the parent waits: the parent's write only comes after the
