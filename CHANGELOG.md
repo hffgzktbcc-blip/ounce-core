@@ -30,6 +30,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 - CI: the decode oracle's rolling-sweep check is now an exact two-sample test instead of a fixed `was + max(10, was)` multiple. Two 100k sweeps of the same distribution differ by sampling alone, and the recorded baseline is itself one sample: against 20 consecutive rolling seeds on unchanged code the old rule failed 17 (SVE `cdot`, SVE predicated `facgt` and SME `fmops`, all still unimplemented), while the per-mnemonic conditional-binomial bound at a 0.1% family-wise false-alarm rate fails none and still fails a count far outside the baseline. The rolling sweep must also have the baseline's count to be compared.
 
+- Added: `/dev/shm` as a writable in-memory scratch area with the same limits as `/tmp`, so multiprocessing semaphores work under `--root`.
+
 ## v1.1.1 (2026-12-14)
 
 - Added: `/dev/random` (character device 1:8), the same stream as `/dev/urandom`, as on Linux since 5.18 once the pool is ready. A `--root` tree with its own `dev/random` is used instead. It fixes the one MicroPython `tests/basics` file that did not match on real hardware (`import random` raised `OSError`): all 576 now match on the interpreter, Tier-3 and Tier-4 (run 49227118035).

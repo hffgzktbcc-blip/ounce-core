@@ -9839,10 +9839,18 @@ fn dev_is_a_virtual_directory_listing_null_random_and_urandom() {
     names.sort();
     // d_type: DT_DIR 4 for the dots. The device nodes are DT_REG 8 on the reference: Docker's `/dev` is a tmpfs with
     // the devices bind-mounted over placeholder files, so `readdir` sees files while `stat` sees character devices.
-    let want: Vec<(String, u8)> = [(".", 4), ("..", 4), ("null", 8), ("random", 8), ("urandom", 8)]
-        .iter()
-        .map(|&(n, t)| (n.to_string(), t))
-        .collect();
+    // /dev/shm is now a writable scratch directory under /dev (sorted alphabetically)
+    let want: Vec<(String, u8)> = [
+        (".", 4),
+        ("..", 4),
+        ("null", 8),
+        ("random", 8),
+        ("shm", 4),
+        ("urandom", 8),
+    ]
+    .iter()
+    .map(|&(n, t)| (n.to_string(), t))
+    .collect();
     assert_eq!(names, want);
     assert_eq!(
         call(SYS_GETDENTS64, [dfd, 0x10800, 1024, 0, 0, 0], &mut mem),
@@ -10768,6 +10776,67 @@ fn process_and_scheduler_queries_match_linux_on_every_tier() {
     }
 }
 
+/// Creates a file in /dev/shm, writes data to it, and reads it back.
+/// Verifies that /dev/shm is a writable scratch area (like /tmp).
+#[test]
+fn dev_shm_read_write_test() {
+    use super::syscalls::{Outcome, Process, SYS_CLOSE, SYS_LSEEK, SYS_OPENAT, SYS_READ, SYS_WRITE};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+
+    fn call(proc: &mut Process, mem: &mut Memory, out: &mut Capture, nr: u64, a: [u64; 6]) -> i64 {
+        match proc.dispatch(nr, a, mem, out) {
+            Outcome::Return(v) => v,
+            other => panic!("syscall {nr}: {other:?}"),
+        }
+    }
+
+    let mut proc = Process::new(0x10000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    // Create /dev/shm/testfile
+    mem.write_bytes(0x1000, b"/dev/shm/testfile\0").unwrap();
+    let fd = call(
+        &mut proc,
+        &mut mem,
+        &mut out,
+        SYS_OPENAT,
+        [AT_FDCWD, 0x1000, 2 | 0o100, 0o644, 0, 0],
+    );
+    assert!(fd >= 3, "open /dev/shm/testfile");
+
+    // Write data from a mapped guest buffer.
+    let data = b"hello from /dev/shm";
+    mem.write_bytes(0x2000, data).unwrap();
+    let write_result = call(
+        &mut proc,
+        &mut mem,
+        &mut out,
+        SYS_WRITE,
+        [fd as u64, 0x2000, data.len() as u64, 0, 0, 0],
+    );
+    assert_eq!(write_result, data.len() as i64, "write to /dev/shm/testfile");
+
+    // Rewind, then read it back into another mapped buffer.
+    let seek_result = call(&mut proc, &mut mem, &mut out, SYS_LSEEK, [fd as u64, 0, 0, 0, 0, 0]);
+    assert_eq!(seek_result, 0, "lseek /dev/shm/testfile");
+    let read_result = call(
+        &mut proc,
+        &mut mem,
+        &mut out,
+        SYS_READ,
+        [fd as u64, 0x1000, 32, 0, 0, 0],
+    );
+    assert_eq!(read_result, data.len() as i64, "read from /dev/shm/testfile");
+    let mut got = [0u8; 32];
+    mem.read_bytes(0x1000, &mut got[..data.len()]).unwrap();
+    assert_eq!(&got[..data.len()], data);
+
+    // Close the file
+    call(&mut proc, &mut mem, &mut out, SYS_CLOSE, [fd as u64, 0, 0, 0, 0, 0]);
+}
 /// `AT_RANDOM` is fixed only under `--deterministic` (runs replay); otherwise it varies per run.
 #[test]
 fn at_random_is_fixed_only_under_deterministic() {
