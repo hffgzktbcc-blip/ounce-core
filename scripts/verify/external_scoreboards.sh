@@ -3,7 +3,7 @@
 # test with a named reference (native AArch64 Linux, or qemu-aarch64). Nothing is skipped or hidden: every
 # test lands in exactly one bucket and the failing/unsupported names are listed in the report.
 #
-#   scripts/verify/external_scoreboards.sh <qemu-tcg|musl-libc-test|gcc-torture|compcert-c|micropython|csmith|all> [options]
+#   scripts/verify/external_scoreboards.sh <qemu-tcg|musl-libc-test|gcc-torture|compcert-c|micropython|csmith|yarpgen|all> [options]
 #
 #   --bin <path>        ounce-core binary (default target/release/ounce-core). Tier-4 is run only if the
 #                       binary reports "native-jit (Tier-4): enabled" (build with --features native-jit).
@@ -27,6 +27,10 @@
 # seed 1..N (N = 100, or --limit), compiles each with Zig at -O1, -O2 and -O3 and compares every run with the
 # reference run of the same ELF. A Csmith program prints a checksum of its globals, so a wrong value shows up as
 # a stdout mismatch. Generation is deterministic per seed for a given Csmith commit, so a run can be repeated.
+# yarpgen builds YARPGen (v2, the loop-oriented generator on intel/yarpgen main) from a pinned commit with the host
+# C++ compiler (no cmake), generates one program per seed 1..N (N = 100, or --limit), compiles driver.c and func.c
+# with Zig at -O1, -O2 and -O3 and compares every run with the reference run of the same ELF. A YARPGen program
+# prints one decimal hash of its globals, so a wrong value shows up as a stdout mismatch.
 # micropython builds the unix port and runs every tests/basics/*.py with that ELF. PASS means "same as the
 # reference run of the same build", not "what MicroPython's own run-tests.py expects".
 # Buckets: PASS, FAIL_OUTPUT_MISMATCH, FAIL_EXIT_MISMATCH, FAIL_SIGNAL_MISMATCH, UNSUPPORTED_SYSCALL,
@@ -59,6 +63,10 @@ CSMITH_URL="https://github.com/csmith-project/csmith"
 CSMITH_PIN="0cdc710315cfee9035e22ef4363ca479270d1934"
 CSMITH_SEEDS=100
 CS_TIMEOUT=120  # per run, reference included; the interpreter is slow on the larger programs
+YG_URL="https://github.com/intel/yarpgen"
+YG_PIN="95bbeab657f1dbcbc37d3b55c6f06455aed02b54"  # main as of 29 Nov 2026 (no release tags)
+YG_SEEDS=100
+YG_TIMEOUT=120  # per run, reference included
 MAX_INSNS=2000000000000
 LOG_CAP=65536
 
@@ -78,7 +86,7 @@ die() { echo "error: $*" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    qemu-tcg|musl-libc-test|gcc-torture|compcert-c|micropython|csmith|all) [ -z "$CMD" ] || die "more than one subcommand"; CMD=$1 ;;
+    qemu-tcg|musl-libc-test|gcc-torture|compcert-c|micropython|csmith|yarpgen|all) [ -z "$CMD" ] || die "more than one subcommand"; CMD=$1 ;;
     --bin) [ $# -ge 2 ] || die "--bin needs a value"; BIN=$2; shift ;;
     --bin=*) BIN=${1#*=} ;;
     --out) [ $# -ge 2 ] || die "--out needs a value"; OUT=$2; shift ;;
@@ -382,6 +390,40 @@ suite_csmith() {
   echo "    $s: $n generated programs x 3 optimisation levels"
 }
 
+suite_yarpgen() {
+  local s=yarpgen src="$WORK/yarpgen" bdir="$WORK/build/yarpgen" n=0 seed opt bin total=$YG_SEEDS yg gd
+  [ -z "$LIMIT" ] || [ "$LIMIT" -ge "$total" ] || total=$LIMIT
+  command -v c++ >/dev/null 2>&1 || die "yarpgen needs c++ on the host"
+  echo "==> $s: fetching YARPGen ($YG_PIN) and building it with the host compiler"
+  fetch_pin "$src" "$YG_URL" "$YG_PIN" no
+  printf 'yarpgen\t%s\t%s\n' "$YG_PIN" "$YG_URL" >> "$PINS"
+  mkdir -p "$bdir"
+  yg="$bdir/yarpgen"
+  # The generator is a handful of .cpp files, so it is built directly instead of through cmake.
+  # shellcheck disable=SC2046
+  if ! c++ -std=c++17 -O1 -w -o "$yg" $(ls "$src"/src/*.cpp | grep -v '_test\.cpp$') > "$bdir/yarpgen-build.log" 2>&1; then
+    record "$s" yarpgen-itself build BUILD_FAIL "$(grep -m1 -i 'error' "$bdir/yarpgen-build.log" || echo 'c++ failed')"
+    return
+  fi
+  local TIMEOUT=$YG_TIMEOUT  # seen by run_test and run_capture (bash dynamic scope)
+  for seed in $(seq 1 "$total"); do
+    n=$((n + 1)); gd="$bdir/s$seed"; mkdir -p "$gd"
+    if ! "$yg" --std=c -s "$seed" -o "$gd" > "$gd/gen.out" 2> "$gd/gen.err"; then
+      record "$s" "seed$seed" build BUILD_FAIL "yarpgen failed: $(head -c 200 "$gd/gen.err")"
+      continue
+    fi
+    for opt in O1 O2 O3; do
+      bin="$gd/prog.$opt"
+      if zcc -"$opt" -w -fno-sanitize=undefined -I"$gd" -o "$bin" "$gd/driver.c" "$gd/func.c" 2> "$bin.build.err"; then
+        [ "$BUILD_ONLY" = 1 ] && record "$s" "seed$seed@$opt" build BUILT "" || run_test "$s" "seed$seed@$opt" "$bin"
+      else
+        record "$s" "seed$seed@$opt" build BUILD_FAIL "$(head -c 200 "$bin.build.err")"
+      fi
+    done
+  done
+  echo "    $s: $n generated programs x 3 optimisation levels"
+}
+
 suite_micropython() {
   local s=micropython src="$WORK/micropython" bdir="$WORK/build/micropython" n=0 f skipped=0 refbad=0 wrap t
   echo "==> $s: fetching micropython $UPY_TAG ($UPY_PIN)"
@@ -439,12 +481,13 @@ WRAP
 
 case "$CMD" in
   csmith) suite_csmith ;;
+  yarpgen) suite_yarpgen ;;
   qemu-tcg) suite_qemu_tcg ;;
   musl-libc-test) suite_musl_libc_test ;;
   gcc-torture) suite_gcc_torture ;;
   compcert-c) suite_compcert_c ;;
   micropython) suite_micropython ;;
-  all) suite_qemu_tcg; suite_musl_libc_test; suite_gcc_torture; suite_compcert_c; suite_micropython; suite_csmith ;;
+  all) suite_qemu_tcg; suite_musl_libc_test; suite_gcc_torture; suite_compcert_c; suite_micropython; suite_csmith; suite_yarpgen ;;
 esac
 
 # ---- report -----------------------------------------------------------------------------------------
@@ -474,6 +517,7 @@ META="$OUT/.meta"
   printf 'timeout_s\t%s\n' "$TIMEOUT"
   case "$CMD" in compcert-c|all) printf 'compcert_c_timeout_s\t%s\n' "$CC_TIMEOUT" ;; esac
   case "$CMD" in csmith|all) printf 'csmith_timeout_s\t%s\n' "$CS_TIMEOUT" ;; esac
+  case "$CMD" in yarpgen|all) printf 'yarpgen_timeout_s\t%s\n' "$YG_TIMEOUT" ;; esac
   printf 'build_only\t%s\n' "$BUILD_ONLY"
   printf 'fail_on_gap\t%s\n' "$FAIL_ON_GAP"
 } > "$META"
@@ -514,7 +558,7 @@ for (suite, eng), c in table.items():
     L.append("| %s | %s | %s | %d |" % (suite, eng, " | ".join(str(c[b]) for b in buckets + ["BUILT"]), sum(c.values())))
 L += ["", "## Environment", ""]
 for k in ["date", "host", "cpu", "zig", "c_compiler", "ounce_core", "ounce_core_sha", "ounce_core_bin_sha256",
-          "reference", "reference_version", "engines", "timeout_s", "compcert_c_timeout_s", "csmith_timeout_s"]:
+          "reference", "reference_version", "engines", "timeout_s", "compcert_c_timeout_s", "csmith_timeout_s", "yarpgen_timeout_s"]:
     L.append("- %s: `%s`" % (k, meta.get(k, "")))
 L += ["", "## Pinned upstream", ""]
 for p in pins:
