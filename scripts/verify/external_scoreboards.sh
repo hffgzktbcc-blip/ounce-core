@@ -3,7 +3,7 @@
 # test with a named reference (native AArch64 Linux, or qemu-aarch64). Nothing is skipped or hidden: every
 # test lands in exactly one bucket and the failing/unsupported names are listed in the report.
 #
-#   scripts/verify/external_scoreboards.sh <qemu-tcg|musl-libc-test|gcc-torture|compcert-c|micropython|all> [options]
+#   scripts/verify/external_scoreboards.sh <qemu-tcg|musl-libc-test|gcc-torture|compcert-c|micropython|csmith|all> [options]
 #
 #   --bin <path>        ounce-core binary (default target/release/ounce-core). Tier-4 is run only if the
 #                       binary reports "native-jit (Tier-4): enabled" (build with --features native-jit).
@@ -23,6 +23,10 @@
 #
 # Per-test target features for the qemu-tcg sources are in suite_qemu_tcg (zig takes -mcpu=generic+feature); a source Zig
 # cannot build stays a visible BUILD_FAIL.
+# csmith builds Csmith from a pinned commit (host C++ compiler, cmake and m4 needed), generates one program per
+# seed 1..N (N = 100, or --limit), compiles each with Zig at -O1, -O2 and -O3 and compares every run with the
+# reference run of the same ELF. A Csmith program prints a checksum of its globals, so a wrong value shows up as
+# a stdout mismatch. Generation is deterministic per seed for a given Csmith commit, so a run can be repeated.
 # micropython builds the unix port and runs every tests/basics/*.py with that ELF. PASS means "same as the
 # reference run of the same build", not "what MicroPython's own run-tests.py expects".
 # Buckets: PASS, FAIL_OUTPUT_MISMATCH, FAIL_EXIT_MISMATCH, FAIL_SIGNAL_MISMATCH, UNSUPPORTED_SYSCALL,
@@ -50,6 +54,11 @@ CCTESTS_PIN="ddb2ea33a776bb576edb79a4476b06280087fb84"
 UPY_URL="https://github.com/micropython/micropython"
 UPY_TAG="v1.29.0"
 UPY_PIN="0fd6c573ea815774668bbb16b8e197c8822368b2"
+# Csmith has no 2.4.0 tag upstream; the commit below is master as of 2 Mar 2026.
+CSMITH_URL="https://github.com/csmith-project/csmith"
+CSMITH_PIN="0cdc710315cfee9035e22ef4363ca479270d1934"
+CSMITH_SEEDS=100
+CS_TIMEOUT=120  # per run, reference included; the interpreter is slow on the larger programs
 MAX_INSNS=2000000000000
 LOG_CAP=65536
 
@@ -69,7 +78,7 @@ die() { echo "error: $*" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    qemu-tcg|musl-libc-test|gcc-torture|compcert-c|micropython|all) [ -z "$CMD" ] || die "more than one subcommand"; CMD=$1 ;;
+    qemu-tcg|musl-libc-test|gcc-torture|compcert-c|micropython|csmith|all) [ -z "$CMD" ] || die "more than one subcommand"; CMD=$1 ;;
     --bin) [ $# -ge 2 ] || die "--bin needs a value"; BIN=$2; shift ;;
     --bin=*) BIN=${1#*=} ;;
     --out) [ $# -ge 2 ] || die "--out needs a value"; OUT=$2; shift ;;
@@ -340,6 +349,39 @@ suite_compcert_c() {
   echo "    $s: $n programs x 3 optimisation levels"
 }
 
+suite_csmith() {
+  local s=csmith src="$WORK/csmith" bdir="$WORK/build/csmith" n=0 seed opt bin total=$CSMITH_SEEDS cs t
+  [ -z "$LIMIT" ] || [ "$LIMIT" -ge "$total" ] || total=$LIMIT
+  for t in cmake m4 c++; do command -v "$t" >/dev/null 2>&1 || die "csmith needs $t on the host"; done
+  echo "==> $s: fetching Csmith ($CSMITH_PIN) and building it with the host compiler"
+  fetch_pin "$src" "$CSMITH_URL" "$CSMITH_PIN" no
+  printf 'csmith\t%s\t%s\n' "$CSMITH_PIN" "$CSMITH_URL" >> "$PINS"
+  mkdir -p "$bdir"
+  if ! { cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+           && cmake --build "$src/build" -j 4; } > "$bdir/csmith-build.log" 2>&1; then
+    record "$s" csmith-itself build BUILD_FAIL "$(grep -m1 -i 'error' "$bdir/csmith-build.log" || echo 'cmake failed')"
+    return
+  fi
+  cs="$src/build/src/csmith"
+  local TIMEOUT=$CS_TIMEOUT  # seen by run_test and run_capture (bash dynamic scope)
+  for seed in $(seq 1 "$total"); do
+    n=$((n + 1))
+    if ! "$cs" --seed "$seed" > "$bdir/s$seed.c" 2> "$bdir/s$seed.gen.err"; then
+      record "$s" "seed$seed" build BUILD_FAIL "csmith failed: $(head -c 200 "$bdir/s$seed.gen.err")"
+      continue
+    fi
+    for opt in O1 O2 O3; do
+      bin="$bdir/s$seed.$opt"
+      if zcc -"$opt" -w -fno-sanitize=undefined -I"$src/runtime" -I"$src/build/runtime" -o "$bin" "$bdir/s$seed.c" -lm 2> "$bin.build.err"; then
+        [ "$BUILD_ONLY" = 1 ] && record "$s" "seed$seed@$opt" build BUILT "" || run_test "$s" "seed$seed@$opt" "$bin"
+      else
+        record "$s" "seed$seed@$opt" build BUILD_FAIL "$(head -c 200 "$bin.build.err")"
+      fi
+    done
+  done
+  echo "    $s: $n generated programs x 3 optimisation levels"
+}
+
 suite_micropython() {
   local s=micropython src="$WORK/micropython" bdir="$WORK/build/micropython" n=0 f skipped=0 refbad=0 wrap t
   echo "==> $s: fetching micropython $UPY_TAG ($UPY_PIN)"
@@ -396,12 +438,13 @@ WRAP
 }
 
 case "$CMD" in
+  csmith) suite_csmith ;;
   qemu-tcg) suite_qemu_tcg ;;
   musl-libc-test) suite_musl_libc_test ;;
   gcc-torture) suite_gcc_torture ;;
   compcert-c) suite_compcert_c ;;
   micropython) suite_micropython ;;
-  all) suite_qemu_tcg; suite_musl_libc_test; suite_gcc_torture; suite_compcert_c; suite_micropython ;;
+  all) suite_qemu_tcg; suite_musl_libc_test; suite_gcc_torture; suite_compcert_c; suite_micropython; suite_csmith ;;
 esac
 
 # ---- report -----------------------------------------------------------------------------------------
@@ -430,6 +473,7 @@ META="$OUT/.meta"
   printf 'limit\t%s\n' "${LIMIT:-none}"
   printf 'timeout_s\t%s\n' "$TIMEOUT"
   case "$CMD" in compcert-c|all) printf 'compcert_c_timeout_s\t%s\n' "$CC_TIMEOUT" ;; esac
+  case "$CMD" in csmith|all) printf 'csmith_timeout_s\t%s\n' "$CS_TIMEOUT" ;; esac
   printf 'build_only\t%s\n' "$BUILD_ONLY"
   printf 'fail_on_gap\t%s\n' "$FAIL_ON_GAP"
 } > "$META"
@@ -470,7 +514,7 @@ for (suite, eng), c in table.items():
     L.append("| %s | %s | %s | %d |" % (suite, eng, " | ".join(str(c[b]) for b in buckets + ["BUILT"]), sum(c.values())))
 L += ["", "## Environment", ""]
 for k in ["date", "host", "cpu", "zig", "c_compiler", "ounce_core", "ounce_core_sha", "ounce_core_bin_sha256",
-          "reference", "reference_version", "engines", "timeout_s", "compcert_c_timeout_s"]:
+          "reference", "reference_version", "engines", "timeout_s", "compcert_c_timeout_s", "csmith_timeout_s"]:
     L.append("- %s: `%s`" % (k, meta.get(k, "")))
 L += ["", "## Pinned upstream", ""]
 for p in pins:

@@ -1,7 +1,7 @@
 name: Conformance scoreboards
 
 # Manual only: runs third-party AArch64 suites (QEMU tcg, musl libc-test, a 100-test GCC torture manifest,
-# CompCert's C test programs, MicroPython's tests/basics)
+# CompCert's C test programs, MicroPython's tests/basics, 100 Csmith-generated programs)
 # under ounce-core against native AArch64 Linux and uploads the report folder. Records every mismatch
 # instead of failing the job (--no-fail-on-gap) so each suite finishes and writes its report.
 on:
@@ -10,7 +10,7 @@ on:
       suite:
         description: Which suite to run.
         type: choice
-        options: [all, qemu-tcg, musl-libc-test, gcc-torture, compcert-c, micropython]
+        options: [all, qemu-tcg, musl-libc-test, gcc-torture, compcert-c, micropython, csmith]
         default: all
       limit:
         description: Optional cap on tests per suite (smoke run). Leave empty for the full suite.
@@ -37,6 +37,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Install portable C compiler
         run: python3 -m pip install ziglang==0.17.1
+      - name: Install build tools for Csmith
+        if: ${{ inputs.suite == 'csmith' || inputs.suite == 'all' }}
+        run: sudo apt-get update -q && sudo apt-get install -y -q cmake m4 g++
       - name: Build ounce-core with Tier-4
         run: cargo build --release --locked --features native-jit
       - name: Run scoreboards
