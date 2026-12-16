@@ -58,6 +58,7 @@ UPY_PIN="0fd6c573ea815774668bbb16b8e197c8822368b2"
 CSMITH_URL="https://github.com/csmith-project/csmith"
 CSMITH_PIN="0cdc710315cfee9035e22ef4363ca479270d1934"
 CSMITH_SEEDS=100
+CS_TIMEOUT=120  # per run, reference included; the interpreter is slow on the larger programs
 MAX_INSNS=2000000000000
 LOG_CAP=65536
 
@@ -362,7 +363,7 @@ suite_csmith() {
     return
   fi
   cs="$src/build/src/csmith"
-  local TIMEOUT=120  # seen by run_test and run_capture: the interpreter is slow on the larger programs
+  local TIMEOUT=$CS_TIMEOUT  # seen by run_test and run_capture (bash dynamic scope)
   for seed in $(seq 1 "$total"); do
     n=$((n + 1))
     if ! "$cs" --seed "$seed" > "$bdir/s$seed.c" 2> "$bdir/s$seed.gen.err"; then
@@ -472,6 +473,7 @@ META="$OUT/.meta"
   printf 'limit\t%s\n' "${LIMIT:-none}"
   printf 'timeout_s\t%s\n' "$TIMEOUT"
   case "$CMD" in compcert-c|all) printf 'compcert_c_timeout_s\t%s\n' "$CC_TIMEOUT" ;; esac
+  case "$CMD" in csmith|all) printf 'csmith_timeout_s\t%s\n' "$CS_TIMEOUT" ;; esac
   printf 'build_only\t%s\n' "$BUILD_ONLY"
   printf 'fail_on_gap\t%s\n' "$FAIL_ON_GAP"
 } > "$META"
@@ -512,7 +514,7 @@ for (suite, eng), c in table.items():
     L.append("| %s | %s | %s | %d |" % (suite, eng, " | ".join(str(c[b]) for b in buckets + ["BUILT"]), sum(c.values())))
 L += ["", "## Environment", ""]
 for k in ["date", "host", "cpu", "zig", "c_compiler", "ounce_core", "ounce_core_sha", "ounce_core_bin_sha256",
-          "reference", "reference_version", "engines", "timeout_s", "compcert_c_timeout_s"]:
+          "reference", "reference_version", "engines", "timeout_s", "compcert_c_timeout_s", "csmith_timeout_s"]:
     L.append("- %s: `%s`" % (k, meta.get(k, "")))
 L += ["", "## Pinned upstream", ""]
 for p in pins:
