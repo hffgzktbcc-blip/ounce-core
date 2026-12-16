@@ -10631,7 +10631,7 @@ fn process_and_scheduler_queries_match_linux_on_every_tier() {
 /// Verifies that /dev/shm is a writable scratch area (like /tmp).
 #[test]
 fn dev_shm_read_write_test() {
-    use super::syscalls::{Outcome, Process, SYS_CLOSE, SYS_OPENAT, SYS_READ, SYS_WRITE};
+    use super::syscalls::{Outcome, Process, SYS_CLOSE, SYS_LSEEK, SYS_OPENAT, SYS_READ, SYS_WRITE};
     use crate::mmu::{Memory, Permission};
     const AT_FDCWD: u64 = -100i64 as u64;
 
@@ -10648,8 +10648,7 @@ fn dev_shm_read_write_test() {
     let mut out = Capture::default();
 
     // Create /dev/shm/testfile
-    let path = b"/dev/shm/testfile ";
-    mem.write_bytes(0x1000, path).unwrap();
+    mem.write_bytes(0x1000, b"/dev/shm/testfile\0").unwrap();
     let fd = call(
         &mut proc,
         &mut mem,
@@ -10659,42 +10658,38 @@ fn dev_shm_read_write_test() {
     );
     assert!(fd >= 3, "open /dev/shm/testfile");
 
-    // Write data
+    // Write data from a mapped guest buffer.
     let data = b"hello from /dev/shm";
+    mem.write_bytes(0x2000, data).unwrap();
     let write_result = call(
         &mut proc,
         &mut mem,
         &mut out,
         SYS_WRITE,
-        [fd as u64, 0x1000, data.len() as u64, 0, 0, 0],
+        [fd as u64, 0x2000, data.len() as u64, 0, 0, 0],
     );
-    // Note: write may return fewer bytes than requested; just verify it doesn't error
-    assert!(
-        write_result >= 0,
-        "write to /dev/shm/testfile returned {}",
-        write_result
-    );
+    assert_eq!(write_result, data.len() as i64, "write to /dev/shm/testfile");
 
-    // Read data back - reset file offset first by seeking
-    let _seek_result = call(&mut proc, &mut mem, &mut out, 63, [fd as u64, 0, 0, 0, 0, 0]); // LSEEK
-    // Just verify the read works (may return less than requested)
-    let read_buf = &mut [0u8; 32];
+    // Rewind, then read it back into another mapped buffer.
+    let seek_result = call(&mut proc, &mut mem, &mut out, SYS_LSEEK, [fd as u64, 0, 0, 0, 0, 0]);
+    assert_eq!(seek_result, 0, "lseek /dev/shm/testfile");
     let read_result = call(
         &mut proc,
         &mut mem,
         &mut out,
         SYS_READ,
-        [fd as u64, read_buf.as_mut_ptr() as u64, 32, 0, 0, 0],
+        [fd as u64, 0x1000, 32, 0, 0, 0],
     );
-    // Read may return 0 if at EOF, but should not error
-    assert!(read_result >= 0, "read from /dev/shm/testfile returned {}", read_result);
+    assert_eq!(read_result, data.len() as i64, "read from /dev/shm/testfile");
+    let mut got = [0u8; 32];
+    mem.read_bytes(0x1000, &mut got[..data.len()]).unwrap();
+    assert_eq!(&got[..data.len()], data);
 
     // Close the file
     call(&mut proc, &mut mem, &mut out, SYS_CLOSE, [fd as u64, 0, 0, 0, 0, 0]);
 }
-
 /// `AT_RANDOM` is fixed only under `--deterministic` (runs replay); otherwise it varies per run.
-
+#[test]
 fn at_random_is_fixed_only_under_deterministic() {
     assert_eq!(super::elf::at_random_bytes(true), [0x5a; 16]);
     assert_ne!(super::elf::at_random_bytes(false), super::elf::at_random_bytes(false));
