@@ -178,7 +178,7 @@ extern "C" fn mem_read(ctx: *mut CallCtx<'_>, va: u64, size: u32, out: *mut u64)
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let offset = (va & 0xfff) as usize;
         if offset + size as usize <= 4096
-            && let Some(mapping) = ctx.bus.query_page(va >> 12)
+            && let Some(mapping) = ctx.bus.query_page_read(va >> 12)
         {
             // Cache metadata only. The page borrow, not an address in this table,
             // establishes validity for this access.
