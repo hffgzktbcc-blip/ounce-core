@@ -266,7 +266,8 @@ fn label_match(offset: i64, o: &O, out: &mut Vec<String>) {
 }
 
 /// EL0 DC/IC cache operations (SYS op1=3, CRn=7): (CRm, op2) -> (oracle mnemonic, oracle operation).
-/// These are the operations ounce-core decodes as `Nop` (or `DcZva` for DC ZVA).
+/// The oracle names all of them; ounce-core decodes the non-MTE ones as `Nop` (or `DcZva` for DC
+/// ZVA) and the ten that require FEAT_MTE as `Undefined`, because this CPU does not implement MTE.
 fn el0_cache_op(word: u32) -> Option<(&'static str, &'static str)> {
     if (word & 0xFFFF_F000) != 0xD50B_7000 {
         return None;
@@ -291,6 +292,25 @@ fn el0_cache_op(word: u32) -> Option<(&'static str, &'static str)> {
         (14, 5) => ("dc", "cigdvac"),
         _ => return None,
     })
+}
+
+/// The ten EL0 DC operations that require FEAT_MTE, which ounce-core does not implement:
+/// (CRm, op2) -> (oracle mnemonic, oracle operation). They are UNDEFINED in ounce-core, so a
+/// `Nop` decode of one is a regression, not a passing cache op (DC GZVA would also zero memory).
+fn mte_dc_op(word: u32) -> Option<(&'static str, &'static str)> {
+    match el0_cache_op(word)? {
+        op @ (("dc", "gva")
+        | ("dc", "gzva")
+        | ("dc", "cgvac")
+        | ("dc", "cgdvac")
+        | ("dc", "cgvap")
+        | ("dc", "cgdvap")
+        | ("dc", "cgvadp")
+        | ("dc", "cgdvadp")
+        | ("dc", "cigvac")
+        | ("dc", "cigdvac")) => Some(op),
+        _ => None,
+    }
 }
 
 /// `None` when the variant is not modelled; otherwise the list of mismatches (empty = pass).
@@ -618,6 +638,10 @@ fn check(inst: &Instruction, o: &O, word: u32) -> Option<Vec<String>> {
                         "mnemonic: ounce=nop oracle={} {found} (DC ZVA must decode as DcZva)",
                         o.mnem
                     )),
+                    Some((mnem, op)) if mte_dc_op(word).is_some() => out.push(format!(
+                        "mnemonic: ounce=nop oracle={} {found} (no FEAT_MTE: {mnem} {op} must be Undefined)",
+                        o.mnem
+                    )),
                     Some((mnem, op)) if o.mnem == mnem && o.sys_op.as_deref() == Some(op) => {
                         push(regs_match(o, &[r((word & 0x1F) as u8, true, false)]), &mut out);
                         flags_match(false, o, &mut out);
@@ -851,25 +875,16 @@ mod tests {
 
     #[test]
     fn allocated_el0_dc_ic_cache_ops_pass_tier_b() {
-        // (CRm, op2, oracle mnemonic, oracle operation name, ounce variant)
+        // The EL0 DC/IC cache operations this CPU implements: (CRm, op2, oracle mnemonic,
+        // oracle operation name, ounce variant).
         let ops: &[(u32, u32, &str, &str, &str)] = &[
             (4, 1, "dc", "zva", "DcZva"),
-            (4, 3, "dc", "gva", "Nop"),
-            (4, 4, "dc", "gzva", "Nop"),
             (5, 1, "ic", "ivau", "Nop"),
             (10, 1, "dc", "cvac", "Nop"),
-            (10, 3, "dc", "cgvac", "Nop"),
-            (10, 5, "dc", "cgdvac", "Nop"),
             (11, 1, "dc", "cvau", "Nop"),
             (12, 1, "dc", "cvap", "Nop"),
-            (12, 3, "dc", "cgvap", "Nop"),
-            (12, 5, "dc", "cgdvap", "Nop"),
             (13, 1, "dc", "cvadp", "Nop"),
-            (13, 3, "dc", "cgvadp", "Nop"),
-            (13, 5, "dc", "cgdvadp", "Nop"),
             (14, 1, "dc", "civac", "Nop"),
-            (14, 3, "dc", "cigvac", "Nop"),
-            (14, 5, "dc", "cigdvac", "Nop"),
         ];
         for &(crm, op2, mnem, op, variant) in ops {
             let word = 0xD50B_7000 | (crm << 8) | (op2 << 5) | 5; // Xt = x5
@@ -896,6 +911,78 @@ mod tests {
                 matches!(o.tier, Tier::Pass),
                 "0x{word:08x}: expected Tier B pass for {mnem} {op}, oracle={}",
                 o.oracle_text
+            );
+        }
+        // The ten FEAT_MTE operations: the oracle names them, ounce-core rejects them because
+        // this CPU does not implement MTE. That difference is classified as
+        // ORACLE_OK_OUNCE_UNDEF (tier n/a), never as a passing cache NOP.
+        let mte: &[(u32, u32, &str, &str)] = &[
+            (4, 3, "dc", "gva"),
+            (4, 4, "dc", "gzva"),
+            (10, 3, "dc", "cgvac"),
+            (10, 5, "dc", "cgdvac"),
+            (12, 3, "dc", "cgvap"),
+            (12, 5, "dc", "cgdvap"),
+            (13, 3, "dc", "cgvadp"),
+            (13, 5, "dc", "cgdvadp"),
+            (14, 3, "dc", "cigvac"),
+            (14, 5, "dc", "cigdvac"),
+        ];
+        for &(crm, op2, mnem, op) in mte {
+            let word = 0xD50B_7000 | (crm << 8) | (op2 << 5) | 5; // Xt = x5
+            let o = run(word);
+            assert_eq!(
+                o.bucket,
+                Bucket::OracleOkOunceUndef,
+                "0x{word:08x}: ounce={}, oracle={}",
+                o.ounce_text,
+                o.oracle_text
+            );
+            assert_eq!(
+                o.oracle_mnemonic.as_deref(),
+                Some(mnem),
+                "0x{word:08x}: oracle={}",
+                o.oracle_text
+            );
+            assert!(
+                o.ounce_text.contains("Undefined"),
+                "0x{word:08x}: ounce={} is not Undefined",
+                o.ounce_text
+            );
+            assert!(
+                matches!(o.tier, Tier::NotApplicable),
+                "0x{word:08x}: {mnem} {op} has no Tier B verdict"
+            );
+        }
+    }
+
+    #[test]
+    fn mte_dc_op_decoded_as_nop_is_a_tier_b_mismatch() {
+        use super::{O, check};
+        use ounce_core::decode_oracle_hook::Instruction;
+        for (crm, op2, mnem, op) in [
+            (4u32, 3u32, "dc", "gva"),
+            (4, 4, "dc", "gzva"),
+            (13, 3, "dc", "cgvadp"),
+            (13, 5, "dc", "cgdvadp"),
+        ] {
+            let word = 0xD50B_7000 | (crm << 8) | (op2 << 5) | 5;
+            let o = O {
+                mnem: mnem.into(),
+                regs: vec!["x5".into()],
+                reg_mod: None,
+                imm: None,
+                imms: vec![],
+                label: None,
+                cond: None,
+                mem: None,
+                sys_op: Some(op.into()),
+                writes_flags: false,
+            };
+            let reasons = check(&Instruction::Nop, &o, word).unwrap();
+            assert!(
+                reasons.iter().any(|r| r.contains("no FEAT_MTE")),
+                "0x{word:08x}: {mnem} {op} as Nop was not flagged: {reasons:?}"
             );
         }
     }

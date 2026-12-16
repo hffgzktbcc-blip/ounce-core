@@ -75,23 +75,31 @@ pub fn decode(raw: u32) -> Instruction {
     if (raw & 0xFFFF_F01F) == 0xD503_201F || (raw & 0xFFFF_F000) == 0xD503_3000 {
         return Instruction::Nop;
     }
-    // SYS op1 = 3, CRn = 7 (0xD50B7xxx): only the allocated EL0 DC/IC operations
-    // are silent NOPs here (cache maintenance does not change the memory image).
-    // Every other (CRm, op2) in this space is an unallocated SYS operation and
-    // traps at EL0; it must not sail through as a NOP. Allocated set per the
-    // ARM DC/IC encodings, cross-checked against Capstone/LLVM and exarmo.
+    // SYS op1 = 3, CRn = 7 (0xD50B7xxx): the allocated EL0 DC/IC operations that
+    // this CPU implements are silent NOPs here (cache maintenance does not change
+    // the memory image). Every other (CRm, op2) in this space is an unallocated
+    // SYS operation and traps at EL0; it must not sail through as a NOP.
+    //
+    // Ten of the allocated operations require FEAT_MTE: DC GVA, GZVA, CGVAC,
+    // CGDVAC, CGVAP, CGDVAP, CGVADP, CGDVADP, CIGVAC and CIGDVAC. This CPU does
+    // not implement MTE (HWCAP2_MTE is not set in AT_HWCAP2 and ID_AA64PFR1_EL1
+    // reads 0), so in the Arm ARM they are UNDEFINED here and raise SIGILL at EL0.
+    // DC GZVA is why that matters: as a NOP it would be silently wrong, because
+    // on MTE hardware it also zeroes memory. DC ZVA (4, 1) is handled above and
+    // still zeroes; the non-MTE operations stay NOPs.
+    // Allocated set per the ARM DC/IC encodings, cross-checked against
+    // Capstone/LLVM and exarmo.
     if (raw & 0xFFFF_F000) == 0xD50B_7000 {
         let crm = (raw >> 8) & 0xF;
         let op2 = (raw >> 5) & 0x7;
         if matches!(
             (crm, op2),
-            (4, 3) | (4, 4) // DC GVA / GZVA (DC ZVA is handled above, it zeroes)
-                | (5, 1) // IC IVAU
-                | (10, 1) | (10, 3) | (10, 5) // DC CVAC / CGVAC / CGDVAC
+            (5, 1) // IC IVAU
+                | (10, 1) // DC CVAC
                 | (11, 1) // DC CVAU
-                | (12, 1) | (12, 3) | (12, 5) // DC CVAP / CGVAP / CGDVAP
-                | (13, 1) | (13, 3) | (13, 5) // DC CVADP / CGVADP / CGDVADP (FEAT_DPB2; the latter two also FEAT_MTE)
-                | (14, 1) | (14, 3) | (14, 5) // DC CIVAC / CIGVAC / CIGDVAC
+                | (12, 1) // DC CVAP
+                | (13, 1) // DC CVADP (FEAT_DPB2)
+                | (14, 1) // DC CIVAC
         ) {
             return Instruction::Nop;
         }
@@ -3368,9 +3376,10 @@ mod tests {
 
     #[test]
     fn el0_sys_dc_space_only_allocated_ops_are_nop() {
-        // Allocated EL0 DC/IC operations (SYS op1 = 3, CRn = 7) are NOPs here:
-        // cache maintenance does not change the memory image. DC ZVA is the
-        // exception: it zeroes a block, so it keeps its own decode above.
+        // Allocated EL0 DC/IC operations (SYS op1 = 3, CRn = 7) that do not need
+        // FEAT_MTE are NOPs here: cache maintenance does not change the memory
+        // image. DC ZVA is the exception: it zeroes a block, so it keeps its own
+        // decode above.
         assert_eq!(decode(0xD50B_7420), Instruction::DcZva { rt: 0 });
         for raw in [
             0xD50B_7520,
@@ -3388,35 +3397,59 @@ mod tests {
         assert!(is_undefined(0xD50B_7C46));
         // Enumerated space: every other (CRm, op2) combination traps too, so
         // widening the NOP catch-all again fails here instead of in a sweep.
+        // The ten FEAT_MTE operations (DC GVA/GZVA/CGVAC/CGDVAC/CGVAP/CGDVAP/
+        // CGVADP/CGDVADP/CIGVAC/CIGDVAC) are UNDEFINED because this CPU has no
+        // MTE, so they belong in the trapping branch with the unallocated words.
         for crm in 0..16u32 {
             for op2 in 0..8u32 {
                 let raw = 0xD50B_7000 | (crm << 8) | (op2 << 5);
                 if (crm, op2) == (4, 1) {
                     assert_eq!(decode(raw), Instruction::DcZva { rt: 0 }, "{raw:#010x}");
-                } else if matches!(
-                    (crm, op2),
-                    (4, 3)
-                        | (4, 4)
-                        | (5, 1)
-                        | (10, 1)
-                        | (10, 3)
-                        | (10, 5)
-                        | (11, 1)
-                        | (12, 1)
-                        | (12, 3)
-                        | (12, 5)
-                        | (13, 1)
-                        | (13, 3)
-                        | (13, 5)
-                        | (14, 1)
-                        | (14, 3)
-                        | (14, 5)
-                ) {
+                } else if matches!((crm, op2), (5, 1) | (10, 1) | (11, 1) | (12, 1) | (13, 1) | (14, 1)) {
                     assert_eq!(decode(raw), Instruction::Nop, "{raw:#010x}");
                 } else {
                     assert!(is_undefined(raw), "{raw:#010x}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn el0_mte_dc_ops_are_undefined_without_feat_mte() {
+        // (CRm, op2, name) for the ten EL0 DC operations the Arm ARM makes
+        // UNDEFINED without FEAT_MTE. This CPU does not implement MTE.
+        let mte = [
+            (4, 3, "dc gva"),
+            (4, 4, "dc gzva"),
+            (10, 3, "dc cgvac"),
+            (10, 5, "dc cgdvac"),
+            (12, 3, "dc cgvap"),
+            (12, 5, "dc cgdvap"),
+            (13, 3, "dc cgvadp"),
+            (13, 5, "dc cgdvadp"),
+            (14, 3, "dc cigvac"),
+            (14, 5, "dc cigdvac"),
+        ];
+        for (crm, op2, name) in mte {
+            for rt in [0u32, 5, 31] {
+                let raw = 0xD50B_7000 | (crm << 8) | (op2 << 5) | rt;
+                assert!(
+                    matches!(decode(raw), Instruction::Undefined { raw: r } if r == raw),
+                    "{name} {raw:#010x}"
+                );
+            }
+        }
+        // The six non-MTE EL0 cache operations stay NOPs (DC ZVA is elsewhere).
+        for (crm, op2, name) in [
+            (5, 1, "ic ivau"),
+            (10, 1, "dc cvac"),
+            (11, 1, "dc cvau"),
+            (12, 1, "dc cvap"),
+            (13, 1, "dc cvadp"),
+            (14, 1, "dc civac"),
+        ] {
+            let raw = 0xD50B_7000 | (crm << 8) | (op2 << 5) | 5;
+            assert_eq!(decode(raw), Instruction::Nop, "{name} {raw:#010x}");
         }
     }
 
