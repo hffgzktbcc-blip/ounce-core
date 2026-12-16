@@ -1,0 +1,34 @@
+name: mte-probe
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: MTE and EL0 DC cache-op probe
+        run: |
+          uname -m
+          grep -i mte /proc/cpuinfo || echo "no mte in /proc/cpuinfo"
+          cat > hw.c <<'EOF'
+          #include <stdio.h>
+          #include <sys/auxv.h>
+          int main(void){unsigned long h=getauxval(AT_HWCAP2);printf("AT_HWCAP2=0x%lx HWCAP2_MTE=%lu\n",h,(h>>10)&1);return 0;}
+          EOF
+          cc hw.c -o hw && ./hw
+          set +e
+          for op in CVAP CVADP CGVADP CGDVADP; do
+            case $op in
+              CVAP) a='#3, c7, c12, #1' ;;
+              CVADP) a='#3, c7, c13, #1' ;;
+              CGVADP) a='#3, c7, c13, #3' ;;
+              CGDVADP) a='#3, c7, c13, #5' ;;
+            esac
+            printf '\t.text\n\t.global _start\n_start:\n\tmov x0, sp\n\tsys %s, x0\n\tmov x0, #0\n\tmov x8, #93\n\tsvc #0\n' "$a" > p.s
+            as -o p.o p.s && ld -o p p.o
+            ./p
+            echo "$op exit=$?"
+          done
