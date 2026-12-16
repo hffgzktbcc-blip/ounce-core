@@ -2509,7 +2509,7 @@ impl Process {
                 Err(e) => e,
             };
         }
-        if tmpfile && (norm == "/tmp" || norm == "/var/tmp") {
+        if tmpfile && (norm == "/tmp" || norm == "/var/tmp" || norm == "/dev/shm") {
             return self.open_tmpfile(flags, mode);
         }
         if norm == "/tmp" || norm == "/var/tmp" {
@@ -2532,6 +2532,9 @@ impl Process {
             };
         }
         if norm == "/dev/shm" {
+            if flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0 {
+                return -EISDIR;
+            }
             let cloexec = flags & O_CLOEXEC != 0;
             return match self.alloc_fd(
                 OpenFile {

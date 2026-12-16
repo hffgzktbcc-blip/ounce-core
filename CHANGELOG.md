@@ -22,7 +22,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 - CI: the decode oracle job now also runs a targeted regression test of fixed Arm ARM encodings that the 100k random sweeps had never sampled (15 Dec audit): 64-bit `CLS`, 64-bit logical `ROR`, 32-bit `SUBS` immediate, and reserved `ADD`/`SUB` `ROR` (undefined). The sweeps stay, but losing one of those encodings now fails deterministically instead of by random luck.
 
-## v1.1.1 (2026-12-14)
+
+- Added: /dev/shm as a writable in-memory scratch area, so multiprocessing semaphores work under --root## v1.1.1 (2026-12-14)
 
 - Added: `/dev/random` (character device 1:8), the same stream as `/dev/urandom`, as on Linux since 5.18 once the pool is ready. A `--root` tree with its own `dev/random` is used instead. It fixes the one MicroPython `tests/basics` file that did not match on real hardware (`import random` raised `OSError`): all 576 now match on the interpreter, Tier-3 and Tier-4 (run 49227118035).
 
