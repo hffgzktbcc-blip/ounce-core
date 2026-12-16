@@ -2013,12 +2013,26 @@ impl Process {
     pub(super) fn child_exit_signal(&self, pid: u32) -> Option<u64> {
         self.children.iter().find(|c| c.pid == pid).map(|c| c.exit_signal)
     }
-    /// Moves every child record (a running child or an unreaped exit) to `new_parent`, as Linux
-    /// reparents a dying process's children to init. Returns whether an exited child was among
-    /// them, so a `wait4` blocked in the new parent can be woken.
-    pub(super) fn reparent_children_to(&mut self, new_parent: &mut Process) -> bool {
-        let adopted_zombie = self.children.iter().any(|c| c.status.is_some());
-        new_parent.children.append(&mut self.children);
+
+    /// Moves every child record (a running child or an unreaped exit) to `init`, as Linux's
+    /// `reparent_leader` does when a process dies: the exit signal becomes `SIGCHLD` whatever the
+    /// `clone` asked for, so an orphan cannot kill init with it, and init is sent one for a child
+    /// that has already exited. Returns whether an exited child was among them, so a `wait4`
+    /// blocked in init can be woken.
+    pub(super) fn reparent_children_to(&mut self, init: &mut Process) -> bool {
+        let mut adopted_zombie = false;
+        for mut child in self.children.drain(..) {
+            child.exit_signal = super::signals::SIGCHLD;
+            if let Some(raw) = child.status {
+                adopted_zombie = true;
+                let (code, status) = match raw & 0x7f {
+                    0 => (CLD_EXITED, raw >> 8),
+                    sig => (CLD_KILLED, sig),
+                };
+                init.queue_child_exit_signal(child.exit_signal, child.pid, status, code);
+            }
+            init.children.push(child);
+        }
         adopted_zombie
     }
 

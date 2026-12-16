@@ -2445,6 +2445,51 @@ mod fork_tests {
         assert_eq!(parent.mmu.borrow().read_u32(0x10_000).unwrap(), 42 << 8);
     }
 
+    /// Linux `reparent_leader` resets `exit_signal` to `SIGCHLD` ("We don't want people slaying
+    /// init"): a grandchild cloned with another exit signal must not send that signal to init.
+    #[test]
+    fn reparented_child_reports_to_init_with_sigchld_not_its_clone_signal() {
+        for exit_signal in [10u64, 0] {
+            let (mut tasks, mut cpu) = fork_table(0x11);
+            let spec = ForkSpec {
+                flags: exit_signal,
+                ..plain_fork_spec()
+            };
+            assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(3));
+            assert_eq!(tasks.exit_current(7), 2);
+            // init takes the middle process's own SIGCHLD (dropped by default)
+            assert_eq!(tasks.tasks[0].proc.deliver_pending(), None);
+            assert_eq!(tasks.tasks[0].proc.pending_set(), 0);
+            tasks.current = tasks.tasks.iter().position(|t| t.proc.pid == 3).unwrap();
+            assert_eq!(tasks.exit_current(42), 3);
+            let init = &mut tasks.tasks[0].proc;
+            let pending = init.pending_set();
+            let outcome = init.deliver_pending();
+            assert_eq!(
+                (pending, outcome),
+                (1 << 16, None),
+                "clone signal {exit_signal}: init gets SIGCHLD and lives"
+            );
+        }
+    }
+
+    /// Linux `reparent_leader` calls `do_notify_parent` for an adopted zombie: init gets a
+    /// `SIGCHLD` for it. The middle process has exit signal 0, so it queues nothing itself.
+    #[test]
+    fn adopted_zombie_queues_sigchld_on_init() {
+        let (mut tasks, mut cpu) = fork_table(0);
+        assert_eq!(tasks.fork_current(&mut cpu, plain_fork_spec()), Ok(3));
+        assert!(tasks.switch_to_runnable(&mut cpu));
+        assert_eq!(tasks.exit_current(55), 3);
+        assert_eq!(tasks.tasks[0].proc.pending_set(), 0);
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(8)), 2);
+        assert_eq!(
+            tasks.tasks[0].proc.pending_set(),
+            1 << 16,
+            "SIGCHLD for the adopted zombie"
+        );
+    }
+
     /// An already-exited grandchild (a zombie in its parent's child list) moves to init when the
     /// parent exits, so its status is not lost: init reaps both.
     #[test]
