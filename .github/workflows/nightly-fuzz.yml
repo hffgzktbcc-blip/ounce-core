@@ -170,7 +170,6 @@ jobs:
           rc=0
           {
             echo "seed=$seed words=$words host=$(uname -sm)${mask:+ word_mask=$mask word_value=$value}${corpus:+ corpus=$corpus}${family:+ family=$family}${strict_arg:+ strict-unimplemented}"
-            { grep -m1 -i 'model name' /proc/cpuinfo || true; grep -m1 'CPU part' /proc/cpuinfo || true; sysctl -n machdep.cpu.brand_string 2>/dev/null || true; } | sed 's/^/cpu: /'
             if [ -z "$mask$corpus$family" ]; then
               "$bin" fuzz-replay --engine-vs-engine --seed "$seed" --count "$words" --show 10 || rc=1
             fi
@@ -196,7 +195,7 @@ jobs:
           tail -n 60 fuzz-results/run.log
           # A long encoding-class histogram can push the summary lines out of the tail above, so
           # print the counts on their own, and repeat them on the run summary page.
-          summary=$(grep -E '^(seed=|== host vs |fuzz_host seed=|fuzz_host corpus=|--- fuzz-replay|engine: |words generated:|interpreter unimplemented|compared: |  tier[34] vs interp MISMATCH|host executed|host UNDEFINED|emulator unimplemented|emulator other errors|emulator executed|  exact match|  MISMATCH: |emulator runs a word|host SVE|memory cases|predicate cases|host faulted|host skipped|SKIPPED|(read-write|read-only |no-access ) page:)' fuzz-results/run.log || true)
+          summary=$(grep -E '^(seed=|== host vs |cpu: |fuzz_host seed=|fuzz_host corpus=|--- fuzz-replay|engine: |words generated:|interpreter unimplemented|compared: |  tier[34] vs interp MISMATCH|host executed|host UNDEFINED|emulator unimplemented|emulator other errors|emulator executed|  exact match|  MISMATCH: |emulator runs a word|host SVE|memory cases|predicate cases|host faulted|host skipped|SKIPPED|(read-write|read-only |no-access ) page:)' fuzz-results/run.log || true)
           echo "::group::Fuzz summary counts"
           echo "$summary"
           echo "::endgroup::"

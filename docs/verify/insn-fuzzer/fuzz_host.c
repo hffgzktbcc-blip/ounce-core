@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <pthread.h>
@@ -889,6 +890,47 @@ static int named_case(const char *name) {
     return 1;
 }
 
+// Host CPU identity, printed with every run's counts so a log names the chip that produced it: uname -m, and on Linux
+// the MIDR fields (/proc/cpuinfo CPU implementer/architecture/variant/part) and the model name when present. Older logs
+// (traces and reports written before this line existed) do not name the CPU; only new runs are identified.
+static void print_host_identity(void) {
+    struct utsname u;
+    fprintf(stderr, "cpu: arch=%s", uname(&u) == 0 ? u.machine : "unknown");
+#ifdef __linux__
+    FILE *f = fopen("/proc/cpuinfo", "r");
+    if (f) {
+        char line[256], impl[32] = "", arch[32] = "", var[32] = "", part[32] = "", model[128] = "";
+        while (fgets(line, sizeof line, f)) {
+            char *colon = strchr(line, ':');
+            if (!colon) continue;
+            *colon = 0;
+            char *key = line, *val = colon + 1;
+            while (*val == ' ' || *val == '\t') val++;
+            val[strcspn(val, "\n")] = 0;   // first occurrence only: /proc/cpuinfo repeats these per core
+            if (!strncmp(key, "CPU implementer", 15) && !impl[0]) snprintf(impl, sizeof impl, "%s", val);
+            else if (!strncmp(key, "CPU architecture", 16) && !arch[0]) snprintf(arch, sizeof arch, "%s", val);
+            else if (!strncmp(key, "CPU variant", 11) && !var[0]) snprintf(var, sizeof var, "%s", val);
+            else if (!strncmp(key, "CPU part", 8) && !part[0]) snprintf(part, sizeof part, "%s", val);
+            else if (!strncmp(key, "model name", 10) && !model[0]) snprintf(model, sizeof model, "%s", val);
+        }
+        fclose(f);
+        if (impl[0]) fprintf(stderr, " implementer=%s", impl);
+        if (arch[0]) fprintf(stderr, " architecture=%s", arch);
+        if (var[0]) fprintf(stderr, " variant=%s", var);
+        if (part[0]) fprintf(stderr, " part=%s", part);
+        if (model[0]) fprintf(stderr, " model=\"%s\"", model);
+    }
+#endif
+#ifdef __APPLE__
+    {
+        char brand[128];
+        size_t size = sizeof brand;
+        if (sysctlbyname("machdep.cpu.brand_string", brand, &size, NULL, 0) == 0) fprintf(stderr, " model=\"%s\"", brand);
+    }
+#endif
+    fprintf(stderr, "\n");
+}
+
 int main(int argc, char **argv) {
     uint64_t sd = 1, count = 1000;
     int edge = 0, list_words = 0, fpcr_mix = 0, vexact = 0, vfz = 0;
@@ -960,11 +1002,13 @@ int main(int argc, char **argv) {
     data_page = mmap((void *)(uintptr_t)0x200000000ull, 2 * data_ps, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if ((void *)data_page == MAP_FAILED || mprotect(data_page + data_ps, data_ps, PROT_NONE) != 0) { perror("data page"); return 1; }
     if (vop) {
+        print_host_identity();
         int rc = run_vectors(vop, vrm, vexact, vfz);
         return rc;
     }
     if (case_name) {
         if (!named_case(case_name)) { fprintf(stderr, "unknown case: %s\n", case_name); return 2; }
+        print_host_identity();
         fprintf(stderr, "fuzz_host case=%s executed=%llu undefined(SIGILL)=%llu\n", case_name,
                 (unsigned long long)nt, (unsigned long long)nu);
         return nu ? 1 : 0;
@@ -972,6 +1016,7 @@ int main(int argc, char **argv) {
     if (edge) {
         build_ops();
         edge_corpus();
+        print_host_identity();
         fprintf(stderr, "fuzz_host corpus=edge words=%d executed=%llu undefined(SIGILL)=%llu\n", nops,
                 (unsigned long long)nt, (unsigned long long)nu);
         return 0;
@@ -1047,6 +1092,7 @@ int main(int argc, char **argv) {
         }
         run_case(w, fpcr_mix ? mixes[rnd() % 10] : 0);
     }
+    print_host_identity();
     fprintf(stderr, "fuzz_host seed=%llu words=%llu executed=%llu undefined(SIGILL)=%llu", (unsigned long long)sd,
             (unsigned long long)count, (unsigned long long)nt, (unsigned long long)nu);
     if (nf || nk) fprintf(stderr, " faulted(SIGSEGV/SIGBUS)=%llu skipped(K)=%llu", (unsigned long long)nf, (unsigned long long)nk);
