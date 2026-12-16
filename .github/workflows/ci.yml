@@ -330,6 +330,15 @@ jobs:
       - name: Run unit tests with nce
         run: cargo test --release --features nce
 
+      - name: Run the orphan fixture on the host kernel (pid 1 of a PID namespace)
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        # tests/linux-elf/src/orphan.c models orphans being reparented to init (pid 1). Run as an
+        # ordinary process they reparent to the runner's init instead and the fixture fails by
+        # design (exit 4, documented in its header), so run it as pid 1 of its own PID namespace.
+        # Real AArch64 Linux is the reference the emulator's reparenting is checked against; the
+        # emulator tiers run the same fixture in the Rust suite above.
+        run: sudo unshare -pf --mount-proc ./tests/linux-elf/bin/orphan.elf
+
   # Workspace builds take the helper crates from crates/, so they cannot see that a published helper version is older
   # than that source. AArch64 Linux, where both optional features compile their native code.
   packaged-crate:
