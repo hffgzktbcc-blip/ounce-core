@@ -100,6 +100,12 @@ impl Page {
     pub(crate) fn data_mut(&mut self) -> &mut [u8; PAGE_SIZE] {
         self.data.write()
     }
+
+    /// Whether two pages share one data allocation (tests: fork shares, a write unshares).
+    #[cfg(test)]
+    pub(crate) fn shares_data_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.data.0, &other.data.0)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -269,9 +275,11 @@ pub struct Memory {
     arena: Option<ounce_nce::Arena>,
 }
 
-/// A fork's copy of the address space: every page is copied, so stores in one never reach the other.
-/// Native execution's host window (`arena`) is not copied: a forked guest under `--cpu=native`
-/// starts without one, so fork must stay off that path until the arena can be shared.
+/// A fork's copy of the address space: page bytes are shared with the parent and copied only when
+/// either side writes them, so stores in one never reach the other. The page table (slots, index,
+/// `past_eof`, `unmapped_code_gen`) and each page's metadata are copied. Native execution's host
+/// window (`arena`) is not copied: a forked guest under `--cpu=native` starts without one, so fork
+/// must stay off that path until the arena can be shared.
 #[allow(clippy::derivable_impls)] // the nce arena is deliberately dropped, so this is not a plain derive
 impl Clone for Memory {
     fn clone(&self) -> Self {
@@ -695,8 +703,9 @@ impl Memory {
         self.pages.get(&(addr >> 12)).is_some_and(|p| p.guarded)
     }
 
-    /// Borrows actual page storage for one translated access. Arena-backed memory must use
-    /// the ordinary accessors: its Page::data() is metadata storage, not the guest bytes.
+    /// Borrows actual page storage for one translated access. Materialises copy-on-write bytes, so
+    /// only a store may use it; loads read through [`Memory::get_page`]. Arena-backed memory must
+    /// use the ordinary accessors: its Page::data() is metadata storage, not the guest bytes.
     pub(crate) fn direct_page(&mut self, page_num: u64) -> Option<&mut Page> {
         #[cfg(feature = "nce")]
         if self.arena.is_some() {
@@ -1418,6 +1427,58 @@ mod tests {
             "reads must not copy the page"
         );
         assert_eq!(Arc::strong_count(&copy.pages.get(&page).unwrap().data.0), 2);
+    }
+
+    /// A cloned address space copies page metadata: a permission, guarded or code mark in one is
+    /// not seen in the other, and a write to code bumps only the writer's generation.
+    #[test]
+    fn cloned_address_spaces_have_independent_page_metadata() {
+        let mut original = Memory::new();
+        original.map_range(0x10_000, PAGE_SIZE, Permission::READ_WRITE_EXECUTE);
+        original.write_u32(0x10_000, 0x1234_5678).unwrap();
+        let mut copy = original.clone();
+        let page = 0x10_000 >> 12;
+
+        copy.mark_code_range(0x10_000, 0x11_000);
+        assert!(!original.get_page(page).unwrap().holds_code);
+        let generation = original.code_write_gen();
+        copy.write_u32(0x10_000, 0).unwrap();
+        assert!(
+            copy.code_write_gen() > generation,
+            "the code write bumps the copy's generation"
+        );
+        assert_eq!(original.code_write_gen(), generation, "and not the original's");
+
+        copy.protect_range(0x10_000, PAGE_SIZE, Permission::READ_ONLY);
+        assert_eq!(
+            original.get_page(page).unwrap().perm,
+            Permission::READ_WRITE_EXECUTE,
+            "a child's mprotect must not change the parent's page"
+        );
+        assert_eq!(copy.get_page(page).unwrap().perm, Permission::READ_ONLY);
+
+        copy.set_guarded(0x10_000, PAGE_SIZE as u64, true);
+        assert!(copy.has_guarded_pages());
+        assert!(!original.has_guarded_pages());
+        assert!(!original.get_page(page).unwrap().guarded);
+    }
+
+    /// Dropping a cloned address space leaves the original's page unshared: the shared
+    /// allocation is freed with the last reference, not leaked.
+    #[test]
+    fn dropping_a_cloned_address_space_leaves_the_original_unshared() {
+        let mut original = Memory::new();
+        original.map_range(0x10_000, PAGE_SIZE, Permission::READ_WRITE);
+        original.write_u8(0x10_000, 9).unwrap();
+        let page = 0x10_000 >> 12;
+        let copy = original.clone();
+        assert!(Arc::ptr_eq(
+            &original.pages.get(&page).unwrap().data.0,
+            &copy.pages.get(&page).unwrap().data.0
+        ));
+        drop(copy);
+        assert_eq!(Arc::strong_count(&original.pages.get(&page).unwrap().data.0), 1);
+        assert_eq!(original.read_u8(0x10_000).unwrap(), 9);
     }
 }
 
