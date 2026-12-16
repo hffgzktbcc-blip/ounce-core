@@ -1150,5 +1150,43 @@ mod tests {
             assert_eq!(want, 42);
             assert_eq!(r.exit_code, 42);
         }
+
+        #[test]
+        fn pie_mte_dc_sigill_handler_matches_interpreter() {
+            // The same program as above, but the faulting word is DC CGVADP, one of the ten
+            // EL0 DC operations that need FEAT_MTE: the decoder makes it undefined, and native
+            // execution must raise SIGILL at that pc too instead of letting the host CPU run it.
+            let _guard = native_window_lock();
+            #[rustfmt::skip]
+            const MTE_DC_CODE: [u32; 21] = [
+                0xd100_83ff, // sub sp, sp, #32
+                0x1000_01c2, // adr x2, handler ([15])
+                0xd280_0083, // mov x3, #4 (SA_SIGINFO)
+                0xa900_0fe2, // stp x2, x3, [sp, #0]
+                0xa901_7fff, // stp xzr, xzr, [sp, #16]
+                0xd280_0080, // mov x0, #4 (SIGILL)
+                0x9100_03e1, // mov x1, sp
+                0xd280_0002, // mov x2, #0
+                0xd280_0103, // mov x3, #8
+                0xd280_10c8, // mov x8, #134 (rt_sigaction)
+                0xd400_0001, // svc #0
+                0xd50b_7d60, // dc cgvadp, x0 (FEAT_MTE: SIGILL)
+                0xd280_0bc8, // mov x8, #94 (exit_group)
+                0xd400_0001, // svc #0
+                0x1400_0000, // b .
+                // handler ([15]):
+                0xd280_0549, // mov x9, #42
+                0xf900_5c49, // str x9, [x2, #184] (regs[0] = 42)
+                0xf940_dc49, // ldr x9, [x2, #440] (pc)
+                0x9100_1129, // add x9, x9, #4
+                0xf900_dc49, // str x9, [x2, #440]
+                0xd65f_03c0, // ret
+            ];
+            let elf = tiny_pie_elf(&MTE_DC_CODE);
+            let (_, want) = interpreted(&elf, "mte-dc");
+            let r = run_native(&elf, &["mte-dc".into()], &[], &[], &mut Capture::default()).unwrap();
+            assert_eq!(want, 42);
+            assert_eq!(r.exit_code, 42);
+        }
     }
 }

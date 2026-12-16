@@ -91,6 +91,56 @@ fn svc_tls_x18_resume_and_fault() {
 }
 
 #[test]
+fn mte_dc_words_raise_sigill_at_their_own_pc() {
+    // The ten EL0 DC operations that need FEAT_MTE, Rt 0, then two non-MTE operations and an svc.
+    let mte = [
+        (4, 3),
+        (4, 4),
+        (10, 3),
+        (10, 5),
+        (12, 3),
+        (12, 5),
+        (13, 3),
+        (13, 5),
+        (14, 3),
+        (14, 5),
+    ];
+    let mut program: Vec<u32> = mte
+        .iter()
+        .map(|&(crm, op2)| 0xD50B_7000 | crm << 8 | op2 << 5)
+        .collect();
+    program.extend([
+        0xD50B7A20, // dc cvac, x0
+        0xD50B7C20, // dc cvap, x0
+        0xD40000E1, // svc #7
+    ]);
+    let mut vm = vm(program);
+    {
+        let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+        ctx.sp = vm.stack_top;
+        ctx.x[0] = vm.stack_top - 64;
+    }
+    let code = vm.code;
+    for (i, &(crm, op2)) in mte.iter().enumerate() {
+        let pc = code + i as u64 * 4;
+        let exit = launch(&mut vm, pc);
+        let Exit::Fault {
+            pc: fault_pc, signal, ..
+        } = exit
+        else {
+            panic!("DC CRm={crm} op2={op2}: {exit:?}")
+        };
+        assert_eq!((fault_pc, signal), (pc, 4), "DC CRm={crm} op2={op2}");
+    }
+    // The host still runs the non-MTE operations, and the program reaches its svc.
+    let exit = launch(&mut vm, code + mte.len() as u64 * 4);
+    let Exit::Trampoline(id) = exit else {
+        panic!("dc cvac/cvap: {exit:?}")
+    };
+    assert_eq!(vm.patcher.sites()[id as usize].kind, SiteKind::Svc(7));
+}
+
+#[test]
 fn special_system_registers_round_trip_virtual_x18() {
     let mut vm = vm(vec![
         0xD53BD052, // mrs x18, tpidr_el0
