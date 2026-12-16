@@ -1,10 +1,24 @@
 # Verification evidence
 
-**This directory holds the checks that still run on current `main`:** [published known-answer checks](paper-checks/README.md), [Linux ELF programs](linux-elf/README.md), and [Big Tech library reruns](bigtech-2026-11-23.md). See [STATUS.md](../internal/STATUS.md) for current work; [PLAN.md](../PLAN.md) is a historical Core backlog. [LIMITS.md](../LIMITS.md) explains what a match does not prove.
+**This directory holds the checks that still run on current `main`, indexed surface by surface below.** See [STATUS.md](../internal/STATUS.md) for current work; [PLAN.md](../PLAN.md) is a historical Core backlog. [LIMITS.md](../LIMITS.md) explains what a match does not establish.
 
 > The Switch corpus toolkit was removed on 29 November 2026 ([#621](https://github.com/hffgzktbcc-blip/ounce-core/pull/621)); its last commit is [`9078525`](https://github.com/hffgzktbcc-blip/ounce-core/tree/9078525/docs/verify). Do not run its old commands on current `main`.
 
 A pixel oracle or first-frame report checks the scenario it was registered for, not every later runtime change. Engine agreement is a regression check, not independent evidence. No outside developer has independently reproduced the project's published results yet.
+
+## How we know it is right, surface by surface
+
+Each surface is checked against a reference outside ounce-core. Engine-vs-engine agreement alone never counts as independent evidence (see above).
+
+| Surface | Named reference it is checked against | Detail |
+|---|---|---|
+| Published known-answer checks | Specification/reference vectors and paper numbers | [paper-checks/](paper-checks/README.md), with a manifest of what is and is not checked |
+| Linux ELF programs | Native host runs and `qemu-user` | [linux-elf/](linux-elf/README.md), via `scripts/verify_linux_elf.py` |
+| Big Tech library reruns | Each library's stated oracle | [23 November 2026 run](bigtech-2026-11-23.md) and follow-ups (#612-#615) |
+| Single-step vs a real CPU | A GitHub `ubuntu-24.04-arm` runner under `ptrace` | [stepcheck/](stepcheck/README.md); registers only, memory and syscalls not compared |
+| TinyCC self-compile | Native AArch64 Linux build | [tcc-selfhost/](tcc-selfhost/README.md); byte-identical object on all three engines |
+| Heavyweight workloads | Native runs on GitHub `ubuntu-24.04-arm` | [heavy/](heavy/README.md); correctness at scale only |
+| Limits of the evidence | [LIMITS.md](../LIMITS.md) | What a match does not establish, and what is not covered |
 
 ## Published known-answer checks
 
@@ -24,7 +38,7 @@ The dated [23 November 2026 Big Tech run](bigtech-2026-11-23.md) records library
 
 ## TinyCC self-compile
 
-[`tcc-selfhost/`](tcc-selfhost/README.md) is the first linux-arm run (29 Nov 2026, #676): TinyCC compiles itself under `run-elf`, and the object is byte-identical to a native AArch64 Linux reference on all three engines. The official same-day proof, including five GitHub `linux-arm` repeats and five maintainer-reported Apple M3 repeats, is [`tcc-selfhost-2026-11-29.md`](tcc-selfhost-2026-11-29.md).
+[`tcc-selfhost/`](tcc-selfhost/README.md) is the first linux-arm run (29 Nov 2026, #676): TinyCC compiles itself under `run-elf`, and the object is byte-identical to a native AArch64 Linux reference on all three engines. The official same-day record, including five GitHub `linux-arm` repeats and five maintainer-reported Apple M3 repeats, is [`tcc-selfhost-2026-11-29.md`](tcc-selfhost-2026-11-29.md).
 ## Heavyweight workloads
 
 [`heavy/`](heavy/README.md) runs four memory-heavy programs (zstd 256 MiB, SQLite 500k rows, 1024² linear algebra, a 256 MiB sort) under `run-elf` and natively on GitHub `ubuntu-24.04-arm`: every engine's output was byte-identical to the native run (29 Nov 2026). Correctness at scale only.
