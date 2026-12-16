@@ -90,6 +90,7 @@ pub fn decode(raw: u32) -> Instruction {
                 | (10, 1) | (10, 3) | (10, 5) // DC CVAC / CGVAC / CGDVAC
                 | (11, 1) // DC CVAU
                 | (12, 1) | (12, 3) | (12, 5) // DC CVAP / CGVAP / CGDVAP
+                | (13, 1) | (13, 3) | (13, 5) // DC CVADP / CGVADP / CGDVADP (FEAT_DPB2; the latter two also FEAT_MTE)
                 | (14, 1) | (14, 3) | (14, 5) // DC CIVAC / CIGVAC / CIGDVAC
         ) {
             return Instruction::Nop;
@@ -3376,6 +3377,7 @@ mod tests {
             0xD50B_7A20,
             0xD50B_7B20,
             0xD50B_7C20,
+            0xD50B_7D20, // DC CVADP (FEAT_DPB2)
             0xD50B_7E20,
             0xD50B_7A3F,
         ] {
@@ -3403,6 +3405,9 @@ mod tests {
                         | (12, 1)
                         | (12, 3)
                         | (12, 5)
+                        | (13, 1)
+                        | (13, 3)
+                        | (13, 5)
                         | (14, 1)
                         | (14, 3)
                         | (14, 5)
