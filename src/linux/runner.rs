@@ -1999,6 +1999,63 @@ mod fork_tests {
         assert_eq!(parent.mmu.read_u32(0x10_000).unwrap(), 42 << 8);
     }
 
+    /// A forked child shares page bytes with its parent (copy-on-write), and a write in either is
+    /// private: the child's store is not seen by the parent, and a parent store after the fork is
+    /// not seen by the child. Page metadata (here permissions) is per process too.
+    #[test]
+    fn fork_shares_pages_and_isolates_writes_in_both_directions() {
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x2000, Permission::READ_WRITE);
+        mmu.write_u64(0x10_000, 0xaaaa).unwrap();
+        mmu.write_u64(0x11_000, 0xbbbb).unwrap();
+        let mut cpu = Cpu::new();
+        cpu.regs.pc = 0x4000;
+        let mut tasks = TaskTable::new(Task {
+            mmu,
+            proc: Process::new(0x10_000),
+            threads: Threads::new(1),
+        });
+        let spec = ForkSpec {
+            flags: 0x11,
+            stack: 0,
+            ptid: 0,
+            tls: 0,
+            ctid: 0,
+        };
+        assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(2));
+        let page = 0x10;
+        assert!(
+            tasks.tasks[0]
+                .mmu
+                .get_page(page)
+                .unwrap()
+                .shares_data_with(tasks.tasks[1].mmu.get_page(page).unwrap()),
+            "the fork shares page bytes instead of copying them"
+        );
+
+        // A child store is private.
+        tasks.tasks[1].mmu.write_u64(0x10_000, 0x1111).unwrap();
+        assert_eq!(
+            tasks.tasks[0].mmu.read_u64(0x10_000).unwrap(),
+            0xaaaa,
+            "a child store must not reach the parent"
+        );
+        // A parent store after the fork is private too.
+        tasks.tasks[0].mmu.write_u64(0x11_000, 0x2222).unwrap();
+        assert_eq!(
+            tasks.tasks[1].mmu.read_u64(0x11_000).unwrap(),
+            0xbbbb,
+            "a parent store after the fork must not reach the child"
+        );
+
+        // A permission change in the child stays in the child.
+        tasks.tasks[1]
+            .mmu
+            .protect_range(0x10_000, 0x1000, Permission::READ_ONLY);
+        assert_eq!(tasks.tasks[0].mmu.get_page(page).unwrap().perm, Permission::READ_WRITE);
+        assert_eq!(tasks.tasks[1].mmu.get_page(page).unwrap().perm, Permission::READ_ONLY);
+    }
+
     fn fork_table(flags: u64) -> (TaskTable, Cpu) {
         let mut mmu = Memory::new();
         mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
