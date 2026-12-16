@@ -31,6 +31,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 - CI: the decode oracle's rolling-sweep check is now an exact two-sample test instead of a fixed `was + max(10, was)` multiple. Two 100k sweeps of the same distribution differ by sampling alone, and the recorded baseline is itself one sample: against 20 consecutive rolling seeds on unchanged code the old rule failed 17 (SVE `cdot`, SVE predicated `facgt` and SME `fmops`, all still unimplemented), while the per-mnemonic conditional-binomial bound at a 0.1% family-wise false-alarm rate fails none and still fails a count far outside the baseline. The rolling sweep must also have the baseline's count to be compared.
 
 - Added: `/dev/shm` as a writable in-memory scratch area with the same limits as `/tmp`, so multiprocessing semaphores work under `--root`.
+- Fixed: unallocated SYS words in the EL0 cache-operation space (SYS op1=3, CRn=7 — for example `0xd50b7c46`, `sys #3, c7, c12, #2, x6`) no longer decode as silent NOPs; they are undefined and trap, as unallocated system operations do at EL0. Only the allocated DC/IC operations in that space are NOPs. The blanket `0xD50B7xxx` catch-all has been replaced by the enumerated allocated set, with a regression test over all 128 (CRm, op2) combinations.
 
 ## v1.1.1 (2026-12-14)
 

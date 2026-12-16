@@ -70,10 +70,31 @@ pub fn decode(raw: u32) -> Instruction {
     if (raw & 0xFFFF_F000) == 0xD508_7000 {
         return Instruction::Undefined { raw };
     }
-    // Narrow NOP catch-all to HINTs (0xD5032xxx), barriers (0xD5033xxx), and IC/DC cache ops (0xD5087xxx / 0xD50B7xxx)
+    // Narrow NOP catch-all to HINTs (0xD5032xxx) and barriers (0xD5033xxx)
     // so unimplemented PSTATE immediates stop as unimplemented rather than silent NOPs.
-    if (raw & 0xFFFF_F01F) == 0xD503_201F || (raw & 0xFFFF_F000) == 0xD503_3000 || (raw & 0xFFFF_F000) == 0xD50B_7000 {
+    if (raw & 0xFFFF_F01F) == 0xD503_201F || (raw & 0xFFFF_F000) == 0xD503_3000 {
         return Instruction::Nop;
+    }
+    // SYS op1 = 3, CRn = 7 (0xD50B7xxx): only the allocated EL0 DC/IC operations
+    // are silent NOPs here (cache maintenance does not change the memory image).
+    // Every other (CRm, op2) in this space is an unallocated SYS operation and
+    // traps at EL0; it must not sail through as a NOP. Allocated set per the
+    // ARM DC/IC encodings, cross-checked against Capstone/LLVM and exarmo.
+    if (raw & 0xFFFF_F000) == 0xD50B_7000 {
+        let crm = (raw >> 8) & 0xF;
+        let op2 = (raw >> 5) & 0x7;
+        if matches!(
+            (crm, op2),
+            (4, 3) | (4, 4) // DC GVA / GZVA (DC ZVA is handled above, it zeroes)
+                | (5, 1) // IC IVAU
+                | (10, 1) | (10, 3) | (10, 5) // DC CVAC / CGVAC / CGDVAC
+                | (11, 1) // DC CVAU
+                | (12, 1) | (12, 3) | (12, 5) // DC CVAP / CGVAP / CGDVAP
+                | (14, 1) | (14, 3) | (14, 5) // DC CIVAC / CIGVAC / CIGDVAC
+        ) {
+            return Instruction::Nop;
+        }
+        return Instruction::Undefined { raw };
     }
     // FEAT_FlagM: SETF8 Wn (0x3A00_080D) / SETF16 Wn (0x3A00_480D)
     if (raw & 0xFFFF_BC1F) == 0x3A00_080D {
@@ -3341,7 +3362,57 @@ mod tests {
         assert!(is_undefined(0xD508_7DC1)); // sys #0, c7, c13, #6, x1
         assert!(is_undefined(0xD508_751F)); // ic iallu (op1 = 0, EL1)
         assert!(is_undefined(0xD508_7620)); // dc ivac, x0 (op1 = 0, EL1)
-        assert_eq!(decode(0xD50B_7520), Instruction::Nop); // dc cvac, x0 (op1 = 3, EL0)
+        assert_eq!(decode(0xD50B_7520), Instruction::Nop); // ic ivau, x0 (op1 = 3, EL0)
+    }
+
+    #[test]
+    fn el0_sys_dc_space_only_allocated_ops_are_nop() {
+        // Allocated EL0 DC/IC operations (SYS op1 = 3, CRn = 7) are NOPs here:
+        // cache maintenance does not change the memory image. DC ZVA is the
+        // exception: it zeroes a block, so it keeps its own decode above.
+        assert_eq!(decode(0xD50B_7420), Instruction::DcZva { rt: 0 });
+        for raw in [
+            0xD50B_7520,
+            0xD50B_7A20,
+            0xD50B_7B20,
+            0xD50B_7C20,
+            0xD50B_7E20,
+            0xD50B_7A3F,
+        ] {
+            assert_eq!(decode(raw), Instruction::Nop, "{raw:#010x}");
+        }
+        // sys #3, c7, c12, #2, x6 is not an allocated DC operation (DC CVAP is
+        // C12, #1): it traps instead of sailing through as a silent NOP.
+        assert!(is_undefined(0xD50B_7C46));
+        // Enumerated space: every other (CRm, op2) combination traps too, so
+        // widening the NOP catch-all again fails here instead of in a sweep.
+        for crm in 0..16u32 {
+            for op2 in 0..8u32 {
+                let raw = 0xD50B_7000 | (crm << 8) | (op2 << 5);
+                if (crm, op2) == (4, 1) {
+                    assert_eq!(decode(raw), Instruction::DcZva { rt: 0 }, "{raw:#010x}");
+                } else if matches!(
+                    (crm, op2),
+                    (4, 3)
+                        | (4, 4)
+                        | (5, 1)
+                        | (10, 1)
+                        | (10, 3)
+                        | (10, 5)
+                        | (11, 1)
+                        | (12, 1)
+                        | (12, 3)
+                        | (12, 5)
+                        | (14, 1)
+                        | (14, 3)
+                        | (14, 5)
+                ) {
+                    assert_eq!(decode(raw), Instruction::Nop, "{raw:#010x}");
+                } else {
+                    assert!(is_undefined(raw), "{raw:#010x}");
+                }
+            }
+        }
     }
 
     #[test]
