@@ -28,6 +28,19 @@ class CheckDecodeGaps(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn('ldtp: 4', errors[0])
 
+    def test_rolling_noise_passes_where_a_fixed_doubling_would_have_failed(self):
+        # ldtp: recorded 3, rolling 18. p = P(Binom(21, 1/2) <= 3) = 7.4e-4, above the family
+        # alpha, so it is ordinary seed-to-seed noise, not evidence of a new gap.
+        self.assertEqual(self.errors(report({'ldtp': 3, 'sttp': 2}), report({'ldtp': 18}, seed=2)), [])
+
+    def test_a_rolling_count_far_outside_the_baseline_fails(self):
+        errors = self.errors(report({'ldtp': 3, 'sttp': 2}), report({'ldtp': 40}, seed=2))
+        self.assertEqual(len(errors), 1)
+        self.assertIn('ldtp: 40', errors[0])
+
+    def test_a_rolling_sweep_of_a_different_size_cannot_be_compared(self):
+        self.assertIn('count', self.errors(report({'ldtp': 3}), report({}, seed=2, count=10))[0])
+
     def test_a_new_mnemonic_fails_even_when_the_total_does_not_grow(self):
         errors = self.errors(report({'ldtp': 3, 'add': 1}))
         self.assertEqual(len(errors), 1)
