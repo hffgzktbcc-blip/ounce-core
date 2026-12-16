@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "ounce-recompiler"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
