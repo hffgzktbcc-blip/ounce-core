@@ -1,0 +1,149 @@
+# The guest process model
+
+How the Linux runner models processes and threads, as the code implements them, from reading
+`src/linux/runner.rs`, `src/linux/syscalls.rs`, `src/linux/threads.rs`, `src/linux/signals.rs`,
+`src/mmu/mod.rs` and `src/mmu/memory.rs` (process state lives in `syscalls.rs`; there is no separate
+`process.rs`). [LIMITS.md](LIMITS.md) is the detailed reference for what it does not do.
+
+## One picture
+
+- A run starts as **one task**: the main process. It is pid 1, ppid 0, with one thread (the leader, tid 1).
+  The main process is the guest's init, and it is always task 0 in the table.
+- A **task** is one process (a Linux thread group), not one thread. `Task` is `{ mmu, proc, threads }`
+  (`src/linux/runner.rs`): the address space belongs to the task, the descriptor and signal state to its
+  `Process`, and the per-thread registers and waits to its `Threads`.
+- The **task table** is `TaskTable { tasks, current, next_pid }`. Pids are handed out from 2 upward and are
+  never reused (the counter only advances); the main process is 1.
+- A **thread** (`src/linux/threads.rs`) is its tid, saved registers, `clear_child_tid`, an optional futex
+  wait, an I/O-blocked flag, a child-wait flag, a vfork-wait child and `comm`. Memory, descriptors, cwd,
+  signal mask and handlers are the process's, shared by all its threads. Tids start at `pid + 1` per task
+  and are never reused; pids and tids come from separate counters, so a child's pid can equal a thread id.
+- **Scheduling**: one host thread runs every guest thread, one at a time. Tasks take turns, round-robin
+  from the current one, and the CPU moves to another task only when the running task has no runnable
+  thread (all blocked) or exits. A task that only spins (`wait4` with `WNOHANG`, `sched_yield`) never
+  gives another task a turn. Within a task a thread runs until it blocks, yields, sleeps while another
+  thread can run, exits, or has run 20,000 instructions (`QUANTUM`) when the task has more than one thread.
+- `exit` ends one thread; `exit_group` ends the whole process. When the leader has exited but other
+  threads live, the process keeps running and the leader's status is reported when the last thread exits.
+- When no task can run, timed waits expire; if none is timed the run stops as a deadlock
+  (`budget_exhausted`, status 73, diagnosis starting `deadlock:`).
+- The main process's exit ends the run, as pid 1's exit ends a PID namespace. A child's exit only records
+  its status for its parent and lets another task run.
+
+## fork
+
+`clone` without `CLONE_THREAD` (what `fork`, `vfork` and `posix_spawn` call) creates a second task
+(`TaskTable::fork_current`, `src/linux/runner.rs`). The parent gets the child's pid in `x0`, the child 0.
+
+- **Address space**: `cow_copy` is `Memory::clone()` (`src/mmu/mod.rs`, `src/mmu/memory.rs`): page bytes
+  are `Arc`-shared until either side writes (a write copies that page first), while the page table, its
+  index, the mapping metadata and each page's flags are copied. A store in either process stays private.
+- **Process state**: `Process::forked` (`src/linux/syscalls.rs`) clones the whole `Process` under the new
+  pid with `ppid` set to the parent, clears the child's children list and pending signals, and bumps the
+  reference count of every inherited open file description.
+- **Open file descriptions are shared**: `SharedFiles` (`Rc`) holds each description once - offset,
+  status flags, pipe/socket buffers, epoll interests, timer state - so offsets move together and pipe data
+  written in one process is read in the other. The last close anywhere releases the description.
+- **Descriptor tables are per process** (`files: BTreeMap<u32, Fd>`), and each descriptor has its own
+  `O_CLOEXEC`, so an exec'd child closing its cloexec descriptors does not touch the parent's.
+- **`/proc/self/exe`** (`/proc/<own pid>/exe`) is per process: the path string and the image (an `Rc`
+  shared until that process execs).
+- The child's single thread starts from the calling thread's registers with `x0 = 0`; the stack, TLS and
+  clear-child-tid arguments are applied. `CLONE_PARENT_SETTID`/`CLONE_CHILD_SETTID` write the pid where
+  asked (a bad pointer is `EFAULT`, and the pid stays spent).
+- The child's exit signal is the clone flags' low byte (`SIGCHLD` for a fork, 0 for none), recorded with
+  the child in the parent's list.
+- Only `CLONE_VM` changes the child's address space; `CLONE_FS`, `CLONE_FILES` and `CLONE_SIGHAND` are
+  accepted but the child gets copies. `clone3` is `ENOSYS`.
+
+## CLONE_VM and vfork
+
+- `clone_vm` is a second `MmuHandle` for the same `Memory` (`Rc::clone`): a store or mapping change in
+  either process is seen by both, as Linux shares one `mm` (`src/mmu/mod.rs`).
+- `CLONE_VFORK`: the calling thread blocks (`vfork_child`) until the child execs or exits, as Linux's
+  `wait_for_vfork_done`; another thread of the parent may still run. A failed exec does not release it;
+  the child's exec (`wake_vfork_parent`) or exit (`wake_vfork_waiters`) does.
+- The child's exec **detaches** it: `exec_task` gives the task a new `MmuHandle` over the new image, so
+  the parent keeps the shared address space with whatever the child wrote before exec.
+- The child's exit **drops only its handle** (the task leaves the table), so the parent's memory outlives
+  it.
+- `--cpu=native` cannot fork: its address space is one host window that cannot be copied.
+
+## Signals and waits
+
+- **Wait status** is Linux's raw value: `(code & 0xff) << 8` for a normal exit, the signal number for a
+  signal death. `wait4` copies it verbatim; `waitid` decodes it (`CLD_EXITED` with `status >> 8`,
+  `CLD_KILLED`/`CLD_DUMPED` with the signal). A zombie is only a status in its parent's child list - its
+  task is gone - so a fork/wait loop keeps no dead child's memory.
+- **`wait4`** (`sys_wait4`, `src/linux/syscalls.rs`): `pid > 0` matches that child and `pid <= 0` any
+  child (there are no process groups to tell 0 from -1); `WNOHANG` returns 0 when nothing has exited, no
+  matching child is `ECHILD`, and otherwise the calling thread blocks until a child exits. `rusage` is
+  zeroed; `WUNTRACED`/`WCONTINUED` are accepted but never report, since only exits are events.
+- **`waitid`**: `P_ALL`, `P_PID` and `P_PGID` (id 0 or the caller's pid matches every child, since a child
+  inherits the caller's group); `P_PIDFD` is `EBADF`. One of `WEXITED`/`WSTOPPED`/`WCONTINUED` is required,
+  `WNOWAIT` leaves the child waitable, and `WNOHANG` returns 0 with a zeroed `siginfo`.
+- **The exit signal**: when the child exits, the parent's clone exit signal is queued process-directed
+  with `si_pid`, `si_status` and `CLD_EXITED`/`CLD_KILLED`; a standard signal coalesces as on Linux. It is
+  delivered at the parent's **next system-call boundary** - after a blocking `wait4` returns and reaps, so
+  a handler runs then. Default and `SIG_IGN` drop it, a blocked one stays pending, and a handler is framed
+  if the process has one thread.
+- **Delivery boundary**: raised signals are delivered only after a system call returns (or after
+  `rt_sigreturn`). A call blocked in `read`, `futex` or `ppoll` is not interrupted by a signal queued from
+  another process; it waits until the call returns.
+- The limits: delivery to a handler in a multi-threaded process stops the run as unimplemented; there is
+  one signal mask per process, not per thread, and no way to choose the thread; `SA_NOCLDWAIT` and
+  `SIG_IGN` do not auto-reap; there are no stopped/continued events; `rusage` is zeroed.
+
+## Orphans
+
+When a process other than the main one exits, `remove_task` reparents its children to init:
+
+- Every child record still in its list - running children and zombies alike - moves to init's list with
+  `exit_signal` reset to `SIGCHLD`, whatever the clone asked for, as Linux's `reparent_leader` does
+  (so an orphan cannot kill init with a clone signal).
+- Every task whose `ppid` was the dead process now reports 1, so `getppid` answers 1.
+- An adopted zombie queues `SIGCHLD` on init and wakes its child waiters, so init can `wait4` it.
+- No subreaper is modelled: Linux would reparent to the nearest subreaper first.
+
+## exec
+
+`execve`/`execveat` in the current task (`exec_task`, `src/linux/runner.rs`):
+
+- **Survives**: pid, ppid, children, working directory, `--root`, signal mask, descriptors without
+  `O_CLOEXEC` (over the same shared descriptions), and the process's place in the task table.
+- **Replaced**: a new address space (so a `CLONE_VM` child detaches), brk and mappings, the registers,
+  and `/proc/self/exe`'s path and image. `O_CLOEXEC` descriptors close, caught handlers return to default
+  (ignored ones stay ignored), pending signals are dropped and the alternate stack is disabled.
+- A failed load returns its errno and changes nothing: every thread of the old image keeps running.
+- **Multi-threaded exec**: the calling thread survives as the leader (`gettid` is the pid again), every
+  other thread is terminated however it was blocked, and their tids are not reused.
+- A vfork child's successful exec wakes the sleeping parent.
+
+## kill, tgkill and process groups
+
+- `kill(pid, sig)` with a positive pid of another live task queues the signal there: the runner resolves
+  the pid, since the syscall layer sees only its own task (`TaskTable::resolve_kill`). A zombie child's
+  pid answers 0 and drops the signal; a pid that neither lives nor lingers is `ESRCH`; sig 0 is an
+  existence check.
+- A default-terminate action (`SIGKILL` included, which no handler can take) acts at once: the target
+  dies, its parent reaps the signal's raw status and gets the `CLD_KILLED` exit signal; if the target is
+  the main process, the run ends with `128 + signal`. A handler or a blocked signal waits for the
+  target's next syscall boundary.
+- `rt_sigqueueinfo` takes the same route and delivers the sender's `siginfo`.
+- `kill(0, sig)` signals only the caller's own process. Process groups are not modelled: every negative
+  pid (including -1) is `ESRCH`. `getpgid` and `getsid` answer with the caller's own pid for 0/self and
+  `ESRCH` otherwise.
+- `tgkill`/`tkill` reach only the caller's own threads; a `kill`/`tkill`/`rt_sigqueueinfo` whose pid
+  argument is a live thread id of the caller's process, and `tgkill`'s tid argument, are remapped to the
+  process, since signals here are process-wide.
+- A stop signal aimed at another process stops the run as unimplemented: there is no job control.
+
+## Not modelled
+
+The short list: process groups and sessions, job control (stop/continue), ptrace, per-thread signal masks
+or choosing a thread for delivery, subreapers, pid namespaces, pidfd, descriptor-table sharing
+(`CLONE_FILES` is accepted but ignored), `CLONE_FS`/`CLONE_SIGHAND` sharing, auto-reaping
+(`SA_NOCLDWAIT`, `SIG_IGN`), stopped/continued wait events, fork under `--cpu=native`, and pid reuse. The
+detail - errnos, edge cases and what each limit means - is in [LIMITS.md](LIMITS.md), under "Forked
+processes are copies, scheduled one at a time", "execve/execveat replace the process image" and "Threads
+are scheduled, not parallel".
