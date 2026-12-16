@@ -7,8 +7,9 @@ name: Rerun no-runner jobs
 # runs and, when a cancelled job carries that annotation, reruns the failed jobs once.
 #
 # Cap: up to three attempts total, one rerun per attempt while a cancelled job carries the
-# no-runner annotation. The job below runs for run_attempt <= 3, so attempt 2 can be rerun again
-# (to attempt 3) and attempt 3 is the last.
+# no-runner annotation. The job below runs for run_attempt < 3 (not <= 3: the rerun below raises
+# the attempt number, so firing on attempt 3 would produce attempt 4). Attempt 1 can be rerun (to
+# attempt 2), attempt 2 can be rerun again (to attempt 3), and attempt 3 is the last.
 #
 # Scope: CI and Differential verification, the two workflows where this was observed. The
 # nightly fuzz has its own watchdog (nightly-fuzz-watchdog.yml) that re-dispatches it, so it is
@@ -26,7 +27,7 @@ jobs:
     if: >-
       github.repository == 'hffgzktbcc-blip/ounce-core' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.run_attempt <= 3
+      github.event.workflow_run.run_attempt < 3
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
