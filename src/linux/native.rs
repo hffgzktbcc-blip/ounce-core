@@ -21,7 +21,7 @@
 use super::elf;
 use super::runner::{SvcAction, SvcStop, handle_svc};
 use super::signals::SyncFault;
-use super::syscalls::{Output, Process};
+use super::syscalls::{ESRCH, Output, Process};
 use super::threads::Threads;
 use crate::cpu::Cpu;
 use crate::cpu::nce::{NceEngine, NceExit};
@@ -234,9 +234,20 @@ fn drive_with_clock(
                     }
                     // one task natively: every thread blocked is a deadlock
                     SvcAction::Blocked { pc, why } => return Err(NativeError::Budget { pc, why }),
+                    // a signal aimed at another process: natively the guest is the only process,
+                    // so no task answers to the pid, as on a Linux with just this guest
+                    SvcAction::Kill { .. } => {
+                        cpu.regs.write_x(0, -ESRCH as u64);
+                    }
                     SvcAction::Stop(SvcStop::Exited { code, .. }) => {
                         return Ok(NativeRun {
                             exit_code: code,
+                            syscalls,
+                        });
+                    }
+                    SvcAction::Stop(SvcStop::Signalled { sig, .. }) => {
+                        return Ok(NativeRun {
+                            exit_code: 128 + sig as i32,
                             syscalls,
                         });
                     }

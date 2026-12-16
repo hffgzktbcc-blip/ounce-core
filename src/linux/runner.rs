@@ -2,10 +2,10 @@
 
 use super::elf::{self, ElfError};
 use super::layout::Layout;
-use super::signals::{SIGCHLD, SyncFault};
+use super::signals::{CLD_EXITED, CLD_KILLED, SIGCHLD, SyncFault};
 use super::syscalls::{
-    E2BIG, EAGAIN, EFAULT, ENOENT, ENOEXEC, ExecSpec, ForkSpec, LOCK_NB, MSG_DONTWAIT, Outcome, Output, Process,
-    RWF_NOWAIT, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_PREADV2, SYS_PSELECT6, SYS_READ, SYS_READV,
+    E2BIG, EAGAIN, EFAULT, EINVAL, ENOENT, ENOEXEC, ESRCH, ExecSpec, ForkSpec, LOCK_NB, MSG_DONTWAIT, Outcome, Output,
+    Process, RWF_NOWAIT, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_PREADV2, SYS_PSELECT6, SYS_READ, SYS_READV,
 };
 use super::threads::{SYS_TGKILL, SYS_TKILL, Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
@@ -233,6 +233,13 @@ pub(super) enum SvcAction {
     Forked(ForkSpec),
     /// `execve`/`execveat`: the runner replaces the current task's image.
     Exec(ExecSpec),
+    /// `kill`/`rt_sigqueueinfo` aimed at another guest process: the runner resolves the pid
+    /// against the task table and answers the caller from what it found.
+    Kill {
+        pid: u32,
+        sig: u64,
+        info: Option<[u8; 48]>,
+    },
     /// Every thread of this task is blocked: another task may run instead.
     Blocked {
         pc: u64,
@@ -244,12 +251,36 @@ pub(super) enum SvcAction {
 /// Reason a guest `svc` trap ended the run.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SvcStop {
-    Exited { code: i32, pc: u64 },
-    UnhandledSvc { pc: u64, id: u16 },
-    Unimplemented { pc: u64, nr: u64, why: String },
-    BadSigreturn { pc: u64 },
-    Budget { pc: u64, why: String },
-    Panic { nr: u64, why: String },
+    Exited {
+        code: i32,
+        pc: u64,
+    },
+    /// The task died of the default action of signal `sig`: the run ends with the shell status
+    /// `128 + sig`, and a forked child's parent reaps the signal's number as its wait status.
+    Signalled {
+        sig: u64,
+        pc: u64,
+    },
+    UnhandledSvc {
+        pc: u64,
+        id: u16,
+    },
+    Unimplemented {
+        pc: u64,
+        nr: u64,
+        why: String,
+    },
+    BadSigreturn {
+        pc: u64,
+    },
+    Budget {
+        pc: u64,
+        why: String,
+    },
+    Panic {
+        nr: u64,
+        why: String,
+    },
 }
 
 /// Handles one `svc` trap: non-zero immediate check, `rt_sigreturn`, thread `tkill`/`tgkill` remap,
@@ -353,6 +384,7 @@ pub(super) fn handle_svc(
             run_raised_handlers(pc, nr, cpu, mmu, proc, threads)
         }
         Outcome::Exit(code) => SvcAction::Stop(SvcStop::Exited { code, pc }),
+        Outcome::Signalled(sig) => SvcAction::Stop(SvcStop::Signalled { sig, pc }),
         // no exited child yet: back up onto the `svc`; a child's exit wakes the thread and the call retries
         Outcome::WaitForChild => {
             cpu.regs.pc = pc;
@@ -366,6 +398,8 @@ pub(super) fn handle_svc(
         // as on Linux, every other thread dies on exec and only the caller survives, as the leader;
         // `exec_task` drops the rest of the thread table once the new image has loaded
         Outcome::Exec(spec) => SvcAction::Exec(spec),
+        // a signal aimed at another guest process: the runner resolves the pid against the tasks
+        Outcome::Kill { pid, sig, info } => SvcAction::Kill { pid, sig, info },
         Outcome::BudgetExhausted(why) => SvcAction::Stop(SvcStop::Budget { pc, why }),
         Outcome::Unimplemented(why) => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
         Outcome::UnknownSyscall(why) if proc.strict_syscalls => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
@@ -388,6 +422,7 @@ fn run_raised_handlers(
     match proc.deliver_raised(cpu, mmu, threads.is_single()) {
         None => SvcAction::Continue,
         Some(Outcome::Exit(code)) => SvcAction::Stop(SvcStop::Exited { code, pc }),
+        Some(Outcome::Signalled(sig)) => SvcAction::Stop(SvcStop::Signalled { sig, pc }),
         Some(Outcome::Unimplemented(why)) => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
         Some(other) => SvcAction::Stop(SvcStop::Panic {
             nr,
@@ -434,7 +469,7 @@ fn svc_stop_failure(stop: &SvcStop, cpu: Option<&Cpu>) -> (i32, StopDetail, Stri
             format!("invalid rt_sigreturn frame at pc={pc:#x}"),
         ),
         SvcStop::Budget { pc, why } => (EXIT_BUDGET, detail_at("budget_exhausted", *pc, cpu), why.clone()),
-        SvcStop::Exited { .. } | SvcStop::Panic { .. } => {
+        SvcStop::Exited { .. } | SvcStop::Signalled { .. } | SvcStop::Panic { .. } => {
             unreachable!("svc_stop_failure only maps failing non-panic SvcStop variants")
         }
     }
@@ -451,6 +486,16 @@ fn svc_stop_report(
     match stop {
         SvcStop::Exited { code, pc } => Report {
             stop: Stop::Exited(code),
+            instructions,
+            syscalls,
+            engine,
+            detail: detail_at("clean_exit", pc, cpu),
+            insns_native: None,
+            insns_fallback: None,
+        },
+        // a signal death reports like any other end of the run: the shell status `128 + sig`
+        SvcStop::Signalled { sig, pc } => Report {
+            stop: Stop::Exited(128 + sig as i32),
             instructions,
             syscalls,
             engine,
@@ -808,29 +853,104 @@ impl TaskTable {
         false
     }
 
-    /// Records the current task's exit status in its parent, whose threads waiting in `wait4` wake,
-    /// and removes it from the table. The status stays in the parent's child list (a zombie without
-    /// the address space), so a fork/wait loop does not keep every dead child's memory.
-    /// A `CLONE_VFORK` parent sleeping on this child wakes too, exec or not, as on Linux.
-    /// Returns the exiting task's pid.
+    /// Records the current task's exit in its parent and removes it: a normal exit's raw Linux
+    /// wait status is `code << 8`.
     fn exit_current(&mut self, status: i32) -> u32 {
-        let task = &self.tasks[self.current];
+        self.remove_task(self.current, ExitKind::Normal(status))
+    }
+
+    /// The current task died of signal `sig`: the raw Linux wait status is the signal's number, so
+    /// the parent's `wait4` reports it as `WIFSIGNALED`/`WTERMSIG`, as on Linux.
+    fn exit_signalled(&mut self, sig: u64) -> u32 {
+        self.remove_task(self.current, ExitKind::Signal(sig))
+    }
+
+    /// Records the exit of the task at `index` in its parent — the raw Linux wait status — wakes
+    /// the parent's `wait4` and `CLONE_VFORK` waiters, and removes the task from the table. The
+    /// status stays in the parent's child list (a zombie without the address space), so a
+    /// fork/wait loop does not keep every dead child's memory. A `CLONE_VFORK` parent sleeping on
+    /// this child wakes too, exec or not, as on Linux. Returns the exiting task's pid.
+    fn remove_task(&mut self, index: usize, kind: ExitKind) -> u32 {
+        let task = &self.tasks[index];
         let (pid, ppid) = (task.proc.pid, task.proc.ppid);
         if let Some(parent) = self.tasks.iter_mut().find(|t| t.proc.pid == ppid) {
-            parent.proc.record_child_exit(pid, status);
+            // the raw wait status, and the `si_code`/`si_status` the parent's exit signal carries
+            let (raw_status, si_code, si_status) = match kind {
+                ExitKind::Normal(code) => ((code & 0xff) << 8, CLD_EXITED, code & 0xff),
+                ExitKind::Signal(sig) => (sig as i32, CLD_KILLED, sig as i32),
+            };
+            parent.proc.record_child_exit(pid, raw_status);
             // as on Linux, the parent is told: queue its clone exit signal (`SIGCHLD` for a
             // fork). It is delivered at the parent's next syscall boundary, after a retried
             // `wait4` returns; a parent with no task left gets nothing (orphan, gap #7).
             let exit_signal = parent.proc.child_exit_signal(pid).unwrap_or(SIGCHLD);
-            parent.proc.queue_child_exit_signal(exit_signal, pid, status);
+            parent
+                .proc
+                .queue_child_exit_signal(exit_signal, pid, si_status, si_code);
             parent.threads.wake_child_waiters();
             parent.threads.wake_vfork_waiters(pid);
         }
-        self.tasks.remove(self.current);
+        self.tasks.remove(index);
         if self.current >= self.tasks.len() {
             self.current = 0;
+        } else if self.current > index {
+            self.current -= 1;
         }
         pid
+    }
+
+    /// The index of the live task with this pid, if any.
+    fn task_index(&self, pid: u32) -> Option<usize> {
+        self.tasks.iter().position(|t| t.proc.pid == pid)
+    }
+
+    /// Resolves a `kill`/`rt_sigqueueinfo` aimed at another guest process: queues the signal on
+    /// the target task and acts on it as Linux does at the target's next syscall boundary, except
+    /// a default-terminate action (and `SIGKILL`, which no handler can take), which ends the
+    /// target now. The syscall layer cannot see other tasks, so this is where the pid resolves:
+    /// no live task and no zombie child of any task is `ESRCH`; a zombie's pid still exists, so
+    /// `kill` says 0 and the signal is dropped, as on Linux.
+    fn resolve_kill(&mut self, pid: u32, sig: u64, info: Option<[u8; 48]>) -> KillResolution {
+        let Some(index) = self.task_index(pid) else {
+            let zombie = self.tasks.iter().any(|t| t.proc.is_zombie_child(pid));
+            return KillResolution::Returned(if zombie { 0 } else { -ESRCH });
+        };
+        if sig == 0 {
+            // an existence check only
+            return KillResolution::Returned(0);
+        }
+        if !(1..=64).contains(&sig) {
+            return KillResolution::Returned(-EINVAL);
+        }
+        let target = &mut self.tasks[index];
+        let errno = target.proc.queue_foreign_signal(sig, info);
+        if errno != 0 {
+            // a full real-time queue refuses `sigqueue`
+            return KillResolution::Returned(errno);
+        }
+        match target.proc.deliver_pending() {
+            // a handler is installed, the signal is blocked, or it is ignored by default: it stays
+            // pending for the target's next syscall boundary
+            None => KillResolution::Returned(0),
+            Some(Outcome::Signalled(sig)) => {
+                if index == 0 {
+                    // the main process died of the signal: the run ends with the shell's status
+                    KillResolution::MainDied(128 + sig as i32)
+                } else {
+                    // a child died of the signal: its parent reaps the signalled wait status
+                    self.remove_task(index, ExitKind::Signal(sig));
+                    KillResolution::Returned(0)
+                }
+            }
+            Some(Outcome::Unimplemented(_)) => {
+                // stop signals (SIGSTOP and friends) aimed at another process: no job control, the
+                // run stops as the self path does, naming the cross-process case
+                KillResolution::Stop(format!(
+                    "default stop action of signal {sig} (kill of another guest process)"
+                ))
+            }
+            Some(other) => KillResolution::Panic(format!("unexpected signal outcome {other:?}")),
+        }
     }
 
     /// The current task cloned with `CLONE_VFORK`: its calling thread sleeps until `child` execs or exits.
@@ -845,6 +965,32 @@ impl TaskTable {
             parent.threads.wake_vfork_waiters(pid);
         }
     }
+}
+
+/// How a task's exit is recorded for its parent: the raw Linux wait status (`code << 8` for a
+/// normal exit, the signal's number for a signal death) and the parent's clone exit signal with
+/// `CLD_EXITED` or `CLD_KILLED`.
+enum ExitKind {
+    /// The task exited normally with this code.
+    Normal(i32),
+    /// The task died of the default action of this signal.
+    Signal(u64),
+}
+
+/// What the runner does after [`TaskTable::resolve_kill`] resolved a cross-task signal.
+#[derive(Debug, PartialEq, Eq)]
+enum KillResolution {
+    /// The signal is pending (or the call was an existence check): the caller's `x0` gets this
+    /// value and the run continues.
+    Returned(i64),
+    /// The target was the main process and died of the signal: the run ends with this shell
+    /// status (`128 + signal`).
+    MainDied(i32),
+    /// The target's default stop action: no job control, the run stops unimplemented with this
+    /// diagnosis.
+    Stop(String),
+    /// An outcome the signal layer should never produce.
+    Panic(String),
 }
 
 /// A program image loaded into a fresh address space with its initial stack, ready to run.
@@ -1098,6 +1244,7 @@ fn run_traced(
                     run_raised_handlers(cpu.regs.pc, 103, &mut cpu, &mut task.mmu, &mut task.proc, &task.threads)
                 }
                 Outcome::Exit(code) => SvcAction::Stop(SvcStop::Exited { code, pc: cpu.regs.pc }),
+                Outcome::Signalled(sig) => SvcAction::Stop(SvcStop::Signalled { sig, pc: cpu.regs.pc }),
                 other => SvcAction::Stop(SvcStop::Panic {
                     nr: 103,
                     why: format!("unexpected signal outcome {other:?}"),
@@ -1211,6 +1358,56 @@ fn run_traced(
                             syscalls,
                         );
                     }
+                    SvcAction::Kill { pid, sig, info } => {
+                        // a signal aimed at another guest process: the runner resolves the pid
+                        // against the task table (the syscall layer only sees its own task), as it
+                        // does for fork and exec. `cpu.regs.pc` still points past the `svc`.
+                        let svc_pc = cpu.regs.pc.wrapping_sub(4);
+                        match tasks.resolve_kill(pid, sig, info) {
+                            KillResolution::Returned(v) => {
+                                cpu.regs.write_x(0, v as u64);
+                                continue;
+                            }
+                            KillResolution::MainDied(status) => {
+                                // the main process died of the signal: the run ends with the
+                                // shell's status, as a fatal signal of the guest itself does
+                                break svc_stop_report(
+                                    SvcStop::Exited {
+                                        code: status,
+                                        pc: svc_pc,
+                                    },
+                                    Some(&cpu),
+                                    None,
+                                    engine_name,
+                                    insns,
+                                    syscalls,
+                                );
+                            }
+                            KillResolution::Stop(why) => {
+                                break fail(
+                                    why,
+                                    EXIT_UNIMPLEMENTED_SYSCALL,
+                                    StopDetail::at("unhandled_svc", &cpu, svc_pc),
+                                    engine_name,
+                                    insns,
+                                    syscalls,
+                                );
+                            }
+                            KillResolution::Panic(why) => {
+                                break svc_stop_report(
+                                    SvcStop::Panic {
+                                        nr: u64::from(pid),
+                                        why,
+                                    },
+                                    Some(&cpu),
+                                    None,
+                                    engine_name,
+                                    insns,
+                                    syscalls,
+                                );
+                            }
+                        }
+                    }
                     SvcAction::Stop(SvcStop::Exited { code, pc }) if !is_main => {
                         let pid = tasks.exit_current(code);
                         if tasks.enter_runnable(&mut cpu) {
@@ -1219,6 +1416,24 @@ fn run_traced(
                         break fail(
                             format!(
                                 "deadlock: child process {pid} exited with status {code} and no other task can run"
+                            ),
+                            EXIT_BUDGET,
+                            StopDetail::at("budget_exhausted", &cpu, pc),
+                            engine_name,
+                            insns,
+                            syscalls,
+                        );
+                    }
+                    SvcAction::Stop(SvcStop::Signalled { sig, pc }) if !is_main => {
+                        // a child that died of a signal: its parent reaps the signalled wait
+                        // status, and another task may run
+                        let pid = tasks.exit_signalled(sig);
+                        if tasks.enter_runnable(&mut cpu) {
+                            continue;
+                        }
+                        break fail(
+                            format!(
+                                "deadlock: child process {pid} was killed by signal {sig} and no other task can run"
                             ),
                             EXIT_BUDGET,
                             StopDetail::at("budget_exhausted", &cpu, pc),
@@ -1847,7 +2062,7 @@ mod fork_tests {
     #[test]
     fn forked_child_does_not_inherit_a_pending_sigchld() {
         let mut proc = Process::new(0x10_000);
-        proc.queue_child_exit_signal(SIGCHLD, 9, 3);
+        proc.queue_child_exit_signal(SIGCHLD, 9, 3, CLD_EXITED);
         assert_eq!(proc.pending_set(), 1 << 16);
         let child = proc.forked(2);
         assert_eq!(child.pending_set(), 0);
@@ -1867,5 +2082,157 @@ mod fork_tests {
                 "flags {flags:#x} queue the low byte"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod kill_tests {
+    use super::super::syscalls::{EINVAL, ESRCH, SYS_WAIT4};
+    use super::*;
+    use crate::mmu::Permission;
+
+    struct Sink;
+    impl Output for Sink {
+        fn write(&mut self, _fd: u64, _data: &[u8]) {}
+    }
+
+    /// A parent task (pid 1) and one forked child (pid 2), the CPU in the parent.
+    fn parent_and_child() -> (TaskTable, Cpu) {
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x2000, Permission::READ_WRITE);
+        let mut cpu = Cpu::new();
+        cpu.regs.pc = 0x4000;
+        let mut tasks = TaskTable::new(Task {
+            mmu,
+            proc: Process::new(0x10_000),
+            threads: Threads::new(1),
+        });
+        let spec = ForkSpec {
+            flags: 0x11,
+            stack: 0,
+            ptid: 0,
+            tls: 0,
+            ctid: 0,
+        };
+        assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(2));
+        (tasks, cpu)
+    }
+
+    /// The parent reaps one child's raw wait status through `wait4`.
+    fn reap(tasks: &mut TaskTable, pid: u64) -> u32 {
+        let parent = &mut tasks.tasks[0];
+        let mut sink = Sink;
+        assert_eq!(
+            parent
+                .proc
+                .dispatch(SYS_WAIT4, [pid, 0x10_000, 0, 0, 0, 0], &mut parent.mmu, &mut sink),
+            Outcome::Return(pid as i64)
+        );
+        parent.mmu.read_u32(0x10_000).unwrap()
+    }
+
+    /// A signal with the default disposition ends the target now: the task is gone and the parent
+    /// reaps Linux's signalled wait status — the signal's number, `WIFSIGNALED`/`WTERMSIG` 15 —
+    /// not an exit code.
+    #[test]
+    fn kill_signal_ends_the_target_and_the_parent_reaps_the_signalled_status() {
+        let (mut tasks, _cpu) = parent_and_child();
+        assert_eq!(tasks.resolve_kill(2, 15, None), KillResolution::Returned(0));
+        assert_eq!(tasks.tasks.len(), 1, "the killed child leaves no task behind");
+        assert_eq!(tasks.current, 0, "the caller keeps running");
+        assert_eq!(reap(&mut tasks, 2), 15);
+    }
+
+    /// A child killed by a signal also tells its parent: the clone exit signal (`SIGCHLD` for a
+    /// fork) is queued on the parent with `CLD_KILLED` and the signal as its status (the frame is
+    /// `signals.rs`'s; here the queueing is what matters).
+    #[test]
+    fn kill_of_a_child_queues_sigchld_on_the_parent() {
+        let (mut tasks, _cpu) = parent_and_child();
+        assert_eq!(tasks.resolve_kill(2, 15, None), KillResolution::Returned(0));
+        assert_eq!(
+            tasks.tasks[0].proc.pending_set(),
+            1 << 16,
+            "SIGCHLD is queued on the parent"
+        );
+    }
+
+    /// `ESRCH` only for a pid that neither lives nor lingers as a zombie; `sig 0` is an existence
+    /// check; an invalid signal number is checked after the pid, as the kernel's errno order shows.
+    #[test]
+    fn kill_resolution_answers_esrch_and_existence_checks() {
+        let (mut tasks, _cpu) = parent_and_child();
+        assert_eq!(tasks.resolve_kill(9999, 0, None), KillResolution::Returned(-ESRCH));
+        assert_eq!(tasks.resolve_kill(9999, 15, None), KillResolution::Returned(-ESRCH));
+        assert_eq!(tasks.resolve_kill(2, 0, None), KillResolution::Returned(0));
+        assert_eq!(tasks.resolve_kill(1, 0, None), KillResolution::Returned(0));
+        assert_eq!(tasks.resolve_kill(2, 65, None), KillResolution::Returned(-EINVAL));
+        assert_eq!(tasks.tasks.len(), 2, "no task was disturbed");
+    }
+
+    /// A handler signal stays pending on the target for its next syscall boundary; `SIGKILL`, which
+    /// no handler can take, ends the target anyway.
+    #[test]
+    fn kill_sigkill_beats_a_handler_and_sigusr1_stays_pending() {
+        let (mut tasks, _cpu) = parent_and_child();
+        // the child installed a SIGUSR1 handler (any address above 1)
+        tasks.tasks[1].proc.sigactions[10][0..8].copy_from_slice(&0x5000u64.to_le_bytes());
+        assert_eq!(tasks.resolve_kill(2, 10, None), KillResolution::Returned(0));
+        assert_eq!(tasks.tasks.len(), 2, "a handler signal does not end the target");
+        assert_eq!(tasks.tasks[1].proc.pending_set(), 1 << 9, "SIGUSR1 is pending");
+        assert_eq!(tasks.resolve_kill(2, 9, None), KillResolution::Returned(0));
+        assert_eq!(tasks.tasks.len(), 1, "SIGKILL ended it");
+        assert_eq!(reap(&mut tasks, 2), 9);
+    }
+
+    /// A zombie child's pid still exists: `kill` says 0 and drops the signal, until the parent
+    /// reaps it, after which the pid is `ESRCH` again.
+    #[test]
+    fn kill_of_a_zombie_child_says_zero_until_it_is_reaped() {
+        let (mut tasks, _cpu) = parent_and_child();
+        // the child exited normally but is not reaped: a zombie in the parent's child list
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(42)), 2);
+        assert_eq!(tasks.resolve_kill(2, 0, None), KillResolution::Returned(0));
+        assert_eq!(
+            tasks.resolve_kill(2, 15, None),
+            KillResolution::Returned(0),
+            "a signal to a zombie is dropped"
+        );
+        assert_eq!(reap(&mut tasks, 2), 42 << 8);
+        assert_eq!(tasks.resolve_kill(2, 0, None), KillResolution::Returned(-ESRCH));
+    }
+
+    /// A child that kills the main process ends the run with the shell status `128 + signal`.
+    #[test]
+    fn kill_of_the_main_process_ends_the_run_with_the_shell_status() {
+        let (mut tasks, mut cpu) = parent_and_child();
+        assert!(tasks.switch_to_runnable(&mut cpu), "the child runs");
+        assert_eq!(tasks.current, 1);
+        assert_eq!(tasks.resolve_kill(1, 15, None), KillResolution::MainDied(128 + 15));
+    }
+
+    /// A stop signal aimed at another process keeps the unimplemented stop-action answer, now
+    /// naming the cross-process case; no job control in this slice.
+    #[test]
+    fn kill_stop_signal_at_another_process_names_the_cross_process_case() {
+        let (mut tasks, _cpu) = parent_and_child();
+        let KillResolution::Stop(why) = tasks.resolve_kill(2, 19, None) else {
+            panic!("expected a stop resolution")
+        };
+        assert!(why.contains("kill of another guest process"), "{why}");
+        assert_eq!(tasks.tasks.len(), 2, "the run stops; nothing is reaped");
+    }
+
+    /// `rt_sigqueueinfo` at another process carries the guest's `siginfo` to the target.
+    #[test]
+    fn kill_sigqueueinfo_carries_the_guest_siginfo_to_the_target() {
+        let (mut tasks, _cpu) = parent_and_child();
+        tasks.tasks[1].proc.sigactions[10][0..8].copy_from_slice(&0x5000u64.to_le_bytes());
+        let mut info = [0u8; 48];
+        info[0..4].copy_from_slice(&10i32.to_le_bytes());
+        info[8..12].copy_from_slice(&(-1i32).to_le_bytes()); // SI_QUEUE
+        info[16..20].copy_from_slice(&1u32.to_le_bytes()); // si_pid: the caller
+        assert_eq!(tasks.resolve_kill(2, 10, Some(info)), KillResolution::Returned(0));
+        assert_eq!(tasks.tasks[1].proc.pending_set(), 1 << 9);
     }
 }

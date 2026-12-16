@@ -31,7 +31,9 @@ const SI_KERNEL: i32 = 128;
 pub(super) const SIGALRM: u64 = 14;
 pub(super) const SIGCHLD: u64 = 17;
 /// `si_code` for a child that exited normally (`CLD_EXITED`).
-const CLD_EXITED: i32 = 1;
+pub(super) const CLD_EXITED: i32 = 1;
+/// `si_code` for a child killed by a signal (`CLD_KILLED`).
+pub(super) const CLD_KILLED: i32 = 2;
 /// Most real-time signals held for delivery before `EAGAIN`, in place of `RLIMIT_SIGPENDING`.
 const SIGNAL_QUEUE_LIMIT: usize = 1024;
 
@@ -155,12 +157,30 @@ impl Process {
         self.send_signal(a[1], true, None)
     }
 
-    /// `kill(pid, sig)` in a guest that is the only process: its own pid and `0` (its process group) name it.
-    /// `-1` is every process but the caller, so it and every other pid are `ESRCH`.
+    /// `kill(pid, sig)`: its own pid and `0` (its process group) name it and take the self path.
+    /// A positive pid that is not its own is another guest process: the runner resolves it against
+    /// the task table ([`Outcome::Kill`]), because the syscall layer cannot see other tasks; the
+    /// sig's validity is checked there, after the pid, as the kernel's errno order shows. Process
+    /// groups are not modelled: `-1` (every process but the caller) and every other negative pid
+    /// stay `ESRCH`, as before.
     pub(super) fn sys_kill(&mut self, a: [u64; 6]) -> Outcome {
         let (pid, sig) = (a[0] as i32, a[1] as i32);
         if pid != 0 && pid != self.pid as i32 {
-            return Outcome::Return(-ESRCH);
+            if pid < 0 {
+                return Outcome::Return(-ESRCH);
+            }
+            // the sender's siginfo, as the kernel fills it for `kill`: `SI_USER`, the caller's
+            // pid and uid (the union starts at byte 16, after the 12-byte header and its padding)
+            let mut info = [0u8; 48];
+            info[0..4].copy_from_slice(&sig.to_le_bytes());
+            info[8..12].copy_from_slice(&SI_USER.to_le_bytes());
+            info[16..20].copy_from_slice(&self.pid.to_le_bytes());
+            info[20..24].copy_from_slice(&(UID as u32).to_le_bytes());
+            return Outcome::Kill {
+                pid: pid as u32,
+                sig: sig as u64,
+                info: Some(info),
+            };
         }
         if !(0..=64).contains(&sig) {
             return Outcome::Return(-EINVAL);
@@ -202,8 +222,17 @@ impl Process {
         if (code >= 0 || code == SI_TKILL) && pid != self.pid as i32 {
             return Outcome::Return(-EPERM);
         }
-        // unlike `kill`, `0` is not the caller's process group here
+        // unlike `kill`, `0` is not the caller's process group here; a positive pid that is not
+        // its own is another guest process, which the runner resolves against the task table
+        // ([`Outcome::Kill`]), the sig's validity checked there after the pid
         if pid != self.pid as i32 {
+            if pid > 0 {
+                return Outcome::Kill {
+                    pid: pid as u32,
+                    sig: sig as u64,
+                    info: Some(info),
+                };
+            }
             return Outcome::Return(-ESRCH);
         }
         if !(0..=64).contains(&sig) {
@@ -229,6 +258,31 @@ impl Process {
         self.deliver_pending().unwrap_or(Outcome::Return(0))
     }
 
+    /// Queues `sig` (1 to 64) on this process from another guest process — a cross-task `kill` or
+    /// `rt_sigqueueinfo` the runner resolved here — with the queue rules of [`Process::send_signal`]:
+    /// process-directed, a standard signal stays pending once, a real-time signal queues per send,
+    /// and a full real-time queue refuses `sigqueue` (`info`) but not `kill`. `info` is the sender's
+    /// `siginfo` (the first 48 bytes), delivered with the signal at this process's next syscall
+    /// boundary unless its disposition ends the process first. Returns the errno the sender gets
+    /// (`0` once the signal is pending); acting on it is the caller's job, so the disposition can
+    /// remove this task from the runner's table.
+    pub(super) fn queue_foreign_signal(&mut self, sig: u64, info: Option<[u8; 48]>) -> i64 {
+        let queued = self.signals.iter().any(|p| p.sig == sig && !p.thread);
+        let full = sig >= 32 && self.signals.iter().filter(|p| p.sig >= 32).count() >= SIGNAL_QUEUE_LIMIT;
+        if full && info.is_some() {
+            // over the limit Linux refuses `sigqueue`; a `kill` succeeds and the signal is pending once
+            return -EAGAIN;
+        }
+        if !queued || (sig >= 32 && !full) {
+            self.signals.push(PendingSignal {
+                sig,
+                thread: false,
+                info,
+            });
+        }
+        0
+    }
+
     /// Whether `sig` sent now would run a handler or take a default action that ends the process.
     pub(super) fn signal_would_act(&self, sig: u64) -> bool {
         let handler = u64::from_le_bytes(self.sigactions[sig as usize][0..8].try_into().unwrap());
@@ -244,15 +298,15 @@ impl Process {
     }
 
     /// Queues the exit signal of a child that just exited (`clone`'s low byte: what glibc's `fork`
-    /// passes as `SIGCHLD`), process-directed as Linux sends it, with `si_code` `CLD_EXITED`,
-    /// `si_pid` the child and `si_status` its exit code masked to a byte, as `wait4` reports it.
-    /// A byte of 0 (or past 64) queues nothing. The 48-byte siginfo is synthesised here and
-    /// reused through the `info` path in `deliver_raised`, which writes it over the frame it
-    /// pushes; a standard signal already pending stays pending once, as in Linux. The
-    /// disposition decides later, at the next syscall boundary: default and `SIG_IGN` drop it
-    /// in `deliver_pending`, a blocked signal stays pending, a handler is framed there. Only
-    /// normal exits queue here; a signal-killed child (`CLD_KILLED`) is not modelled yet.
-    pub(super) fn queue_child_exit_signal(&mut self, exit_signal: u64, child_pid: u32, status: i32) {
+    /// passes as `SIGCHLD`), process-directed as Linux sends it, with `si_pid` the child,
+    /// `si_status` `status` masked to a byte as `wait4` reports it (the exit code for `CLD_EXITED`,
+    /// the killing signal for `CLD_KILLED`), and the given `si_code`. A byte of 0 (or past 64)
+    /// queues nothing. The 48-byte siginfo is synthesised here and reused through the `info` path
+    /// in `deliver_raised`, which writes it over the frame it pushes; a standard signal already
+    /// pending stays pending once, as in Linux. The disposition decides later, at the next syscall
+    /// boundary: default and `SIG_IGN` drop it in `deliver_pending`, a blocked signal stays
+    /// pending, a handler is framed there.
+    pub(super) fn queue_child_exit_signal(&mut self, exit_signal: u64, child_pid: u32, status: i32, code: i32) {
         if !(1..=64).contains(&exit_signal) {
             return;
         }
@@ -261,7 +315,7 @@ impl Process {
         }
         let mut info = [0u8; 48];
         info[0..4].copy_from_slice(&(exit_signal as i32).to_le_bytes());
-        info[8..12].copy_from_slice(&CLD_EXITED.to_le_bytes());
+        info[8..12].copy_from_slice(&code.to_le_bytes());
         info[16..20].copy_from_slice(&child_pid.to_le_bytes());
         info[20..24].copy_from_slice(&(UID as u32).to_le_bytes());
         info[24..28].copy_from_slice(&(status & 0xff).to_le_bytes());
@@ -296,9 +350,10 @@ impl Process {
     }
 
     /// Delivers the lowest pending, unblocked signal that has an effect. A default action that terminates the
-    /// process ends the guest with status `128 + signal`, as a shell reports it. Returns `None` when nothing
-    /// ends or stops the run. A signal with a guest handler stays pending for [`Process::deliver_raised`], which
-    /// has the CPU to run it on. The stop actions are not implemented.
+    /// process is [`Outcome::Signalled`]: the runner ends the guest with status `128 + signal`, as a shell
+    /// reports it, and a forked child's parent reaps the signal's number as its wait status. Returns `None`
+    /// when nothing ends or stops the run. A signal with a guest handler stays pending for
+    /// [`Process::deliver_raised`], which has the CPU to run it on. The stop actions are not implemented.
     pub(super) fn deliver_pending(&mut self) -> Option<Outcome> {
         const UNBLOCKABLE: u64 = 1 << 8 | 1 << 18; // SIGKILL, SIGSTOP
         loop {
@@ -317,7 +372,7 @@ impl Process {
                             "default stop action of signal {sig} (tgkill)"
                         )));
                     }
-                    _ => return Some(Outcome::Exit(128 + sig as i32)),
+                    _ => return Some(Outcome::Signalled(sig)),
                 },
             }
         }
@@ -675,10 +730,10 @@ mod tests {
         // SA_SIGINFO handler for SIGCHLD
         set_sigaction(&mut proc, 17, 0x40_8000, 4, 0, 0);
 
-        proc.queue_child_exit_signal(SIGCHLD, 2, 42);
+        proc.queue_child_exit_signal(SIGCHLD, 2, 42, CLD_EXITED);
         assert_eq!(proc.pending_set(), 1 << 16, "SIGCHLD is pending");
         // a second child exit before delivery coalesces, as a standard signal does
-        proc.queue_child_exit_signal(SIGCHLD, 3, 7);
+        proc.queue_child_exit_signal(SIGCHLD, 3, 7, CLD_EXITED);
         assert_eq!(proc.signals.len(), 1);
 
         assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu, true), None);
@@ -695,12 +750,35 @@ mod tests {
         assert_eq!(proc.pending_set(), 0);
     }
 
+    /// A child killed by a signal (`CLD_KILLED`): the parent's exit signal carries the signal
+    /// number as `si_status`, the status `wait4` reports for the same death.
+    #[test]
+    fn child_kill_signal_carries_cld_killed_and_the_signal() {
+        let mut proc = Process::new(0x20_0000);
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_0000, 0x8000, Permission::READ_WRITE);
+        let mut cpu = Cpu::new();
+        cpu.regs.sp = 0x10_8000;
+        cpu.regs.pc = 0x40_2000;
+        set_sigaction(&mut proc, 17, 0x40_8000, 4, 0, 0);
+
+        proc.queue_child_exit_signal(SIGCHLD, 2, 15, CLD_KILLED);
+        assert_eq!(proc.pending_set(), 1 << 16, "SIGCHLD is pending");
+        assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu, true), None);
+        let sp = cpu.regs.sp;
+        assert_eq!(siginfo_u32(&mmu, sp, 0), 17, "si_signo");
+        assert_eq!(siginfo_u32(&mmu, sp, 8), CLD_KILLED as u32, "si_code");
+        assert_eq!(siginfo_u32(&mmu, sp, 16), 2, "si_pid is the child");
+        assert_eq!(siginfo_u32(&mmu, sp, 24), 15, "si_status is the signal");
+        assert_eq!(proc.pending_set(), 0);
+    }
+
     #[test]
     fn default_and_ignored_sigchld_are_dropped() {
         for handler in [0u64, 1] {
             let mut proc = Process::new(0x20_0000);
             set_sigaction(&mut proc, 17, handler, 0, 0, 0);
-            proc.queue_child_exit_signal(SIGCHLD, 2, 42);
+            proc.queue_child_exit_signal(SIGCHLD, 2, 42, CLD_EXITED);
             assert_eq!(proc.pending_set(), 1 << 16, "handler {handler}: queued");
             // the syscall boundary drops a default-ignore / SIG_IGN SIGCHLD, as Linux does
             assert_eq!(proc.deliver_pending(), None, "handler {handler}");
@@ -708,7 +786,7 @@ mod tests {
         }
         // a clone exit-signal byte of 0 queues nothing
         let mut proc = Process::new(0x20_0000);
-        proc.queue_child_exit_signal(0, 2, 42);
+        proc.queue_child_exit_signal(0, 2, 42, CLD_EXITED);
         assert_eq!(proc.pending_set(), 0);
     }
 
@@ -723,7 +801,7 @@ mod tests {
         set_sigaction(&mut proc, 17, 0x40_8000, 4, 0, 0);
         proc.signal_mask = 1 << 16;
 
-        proc.queue_child_exit_signal(SIGCHLD, 2, 42);
+        proc.queue_child_exit_signal(SIGCHLD, 2, 42, CLD_EXITED);
         assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu, true), None);
         assert_eq!(cpu.regs.pc, 0x40_2000, "blocked: the handler does not run");
         assert_eq!(proc.pending_set(), 1 << 16, "blocked: still pending");
@@ -732,6 +810,59 @@ mod tests {
         assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu, true), None);
         assert_eq!(cpu.regs.pc, 0x40_8000, "unblocked: the handler runs");
         assert_eq!(siginfo_u32(&mmu, cpu.regs.sp, 24), 42);
+    }
+
+    /// A signal queued from another process (a cross-task `kill`/`rt_sigqueueinfo`) follows the
+    /// queue rules of `send_signal` — a standard signal stays pending once — and its sender's
+    /// `siginfo` reaches the handler framed at the next syscall boundary.
+    #[test]
+    fn foreign_signals_queue_once_and_deliver_with_the_sender_siginfo() {
+        let mut proc = Process::new(0x20_0000);
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_0000, 0x8000, Permission::READ_WRITE);
+        let mut cpu = Cpu::new();
+        cpu.regs.sp = 0x10_8000;
+        cpu.regs.pc = 0x40_2000;
+        // a SA_SIGINFO handler for SIGUSR1
+        set_sigaction(&mut proc, 10, 0x40_8000, 4, 0, 0);
+
+        // the sender's siginfo: SI_QUEUE, sender pid 2
+        let mut info = [0u8; 48];
+        info[0..4].copy_from_slice(&10i32.to_le_bytes());
+        info[8..12].copy_from_slice(&(-1i32).to_le_bytes());
+        info[16..20].copy_from_slice(&2u32.to_le_bytes());
+        info[20..24].copy_from_slice(&(UID as u32).to_le_bytes());
+        assert_eq!(proc.queue_foreign_signal(10, Some(info)), 0);
+        // a second send of the same standard signal does not queue twice
+        assert_eq!(proc.queue_foreign_signal(10, None), 0);
+        assert_eq!(proc.signals.len(), 1);
+        assert_eq!(proc.pending_set(), 1 << 9);
+
+        assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu, true), None);
+        assert_eq!(cpu.regs.pc, 0x40_8000, "the handler runs");
+        let sp = cpu.regs.sp;
+        assert_eq!(siginfo_u32(&mmu, sp, 0), 10, "si_signo");
+        assert_eq!(siginfo_u32(&mmu, sp, 8), (-1i32) as u32, "si_code SI_QUEUE");
+        assert_eq!(siginfo_u32(&mmu, sp, 16), 2, "si_pid is the sender");
+        assert_eq!(siginfo_u32(&mmu, sp, 20), UID as u32, "si_uid");
+        assert_eq!(proc.pending_set(), 0);
+    }
+
+    /// Over the real-time queue limit a foreign `sigqueue` is refused with `EAGAIN`, while a
+    /// foreign `kill` still queues the signal once, exactly as `send_signal` answers.
+    #[test]
+    fn foreign_real_time_signals_respect_the_queue_limit() {
+        let mut proc = Process::new(0x20_0000);
+        for sig in 32..32 + SIGNAL_QUEUE_LIMIT as u64 {
+            assert_eq!(proc.queue_foreign_signal(sig, Some([0u8; 48])), 0, "sig {sig}");
+        }
+        let next = 32 + SIGNAL_QUEUE_LIMIT as u64;
+        assert_eq!(proc.queue_foreign_signal(next, Some([0u8; 48])), -EAGAIN);
+        assert_eq!(proc.queue_foreign_signal(next, None), 0);
+        assert_eq!(
+            proc.signals.iter().filter(|p| p.sig >= 32).count(),
+            SIGNAL_QUEUE_LIMIT + 1
+        );
     }
 
     #[test]
