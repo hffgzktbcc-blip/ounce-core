@@ -18,6 +18,7 @@ const MEMORY: &[u8] = include_bytes!("../../tests/linux-elf/bin/memory.elf");
 const BADSYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/badsyscall.elf");
 const ENVCWD: &[u8] = include_bytes!("../../tests/linux-elf/bin/envcwd.elf");
 const BASIC_MATH: &[u8] = include_bytes!("../../tests/linux-elf/bin/basic_math.elf");
+const FORKPIPE: &[u8] = include_bytes!("../../tests/linux-elf/bin/forkpipe.elf");
 
 #[derive(Default)]
 struct Capture {
@@ -1097,6 +1098,87 @@ fn fork_child_runs_as_a_second_task_and_wait4_reaps_it() {
         assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
         assert!(out.is_empty());
     }
+}
+
+/// The `forkpipe` guest: a pipe written by the child after fork is read by the parent to EOF (status
+/// `7 << 8` from `wait4`), a scratch file gets `AB` from the parent and `CD` from the child at the
+/// shared offset, and a write with every read end closed answers `EPIPE`.
+#[test]
+fn forkpipe_guest_shares_descriptions_across_fork() {
+    for tier in TIERS {
+        let (r, out) = go(FORKPIPE, &["forkpipe"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(out, "pipe hi\nstatus 1792\nfile ABCD\nepipe 32\n", "{tier:?}");
+    }
+}
+
+/// A forked child that execs another program replaces only its own `/proc/self/exe`: after `wait4`,
+/// the parent still reads its own image through the link. The parent dumps 256 bytes at offset
+/// `0x18` (the entry point and the code after it), which must be its own.
+#[test]
+fn a_child_exec_does_not_replace_the_parents_proc_self_exe() {
+    let dir = std::env::temp_dir().join(format!("ounce_exe_fork_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // the child's program says nothing on stdout, so the parent's dump is all the output
+    std::fs::write(dir.join("writer"), writer_guest("")).unwrap();
+    let mut g = GuestAsm::new();
+    let path = g.text("/writer");
+    let exe = g.text("/proc/self/exe");
+    let buf = g.scratch(256);
+    let status = g.scratch(4);
+    // clone(SIGCHLD): a second process
+    g.movz(0, 17);
+    for reg in 1..=4 {
+        g.zero(reg);
+    }
+    g.syscall(220); // clone
+    let to_child = g.branch_if_zero(0);
+    // parent: wait4(child, &status, 0, 0), then dump /proc/self/exe[0x18..0x118]
+    g.addr(1, status);
+    g.zero(2);
+    g.zero(3);
+    g.syscall(260); // wait4
+    g.word(0x9280_0C60); // movn x0, #99 (AT_FDCWD = -100)
+    g.addr(1, exe);
+    g.zero(2);
+    g.zero(3);
+    g.syscall(56); // openat
+    g.addr(1, buf);
+    g.movz(2, 256);
+    g.movz(3, 0x18);
+    g.syscall(67); // pread64
+    g.movz(0, 1);
+    g.addr(1, buf);
+    g.movz(2, 256);
+    g.syscall(64); // write
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    // child: exec the other program
+    g.addr(0, path);
+    g.zero(1);
+    g.zero(2);
+    g.syscall(221); // execve
+    g.movz(0, 1);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            root: Some(dir.clone()),
+            ..Options::default()
+        };
+        let r = run(&elf, &["exefork".to_string()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(
+            cap.out,
+            elf[0x18..0x118],
+            "{tier:?}: the parent's /proc/self/exe changed"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A tiny AArch64 guest builder for the vfork tests: `word` instructions plus `addr` placeholders for
@@ -7300,6 +7382,254 @@ fn pipe2_transfers_bytes_and_handles_close_flags_and_faults() {
         proc.dispatch(SYS_CLOSE, [wfd3, 0, 0, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(0)
     );
+}
+
+/// Fork shares open file descriptions: the child writes into the parent's pipe, the parent closing its
+/// write end does not close the child's, and EOF comes only when the last write end in any sharing
+/// process closes. Symmetrically, `EPIPE` comes only when the last read end closes.
+#[test]
+fn fork_shares_a_pipe_and_closes_it_together() {
+    use super::syscalls::{EAGAIN, EPIPE, Outcome, Process, SYS_CLOSE, SYS_PIPE2, SYS_READ, SYS_WRITE};
+    use crate::mmu::{Memory, Permission};
+
+    let mut parent = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    assert_eq!(
+        parent.dispatch(SYS_PIPE2, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let rfd = u64::from(mem.read_u32(0x1000).unwrap());
+    let wfd = u64::from(mem.read_u32(0x1004).unwrap());
+    let mut child = parent.forked(2);
+
+    mem.write_bytes(0x1100, b"hi\nyo").unwrap();
+    assert_eq!(
+        child.dispatch(SYS_WRITE, [wfd, 0x1100, 3, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(3)
+    );
+    // the parent's close of its write end leaves the child's description open
+    assert_eq!(
+        parent.dispatch(SYS_CLOSE, [wfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        child.dispatch(SYS_WRITE, [wfd, 0x1103, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_READ, [rfd, 0x2000, 16, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(5)
+    );
+    let mut got = [0u8; 5];
+    mem.read_bytes(0x2000, &mut got).unwrap();
+    assert_eq!(&got, b"hi\nyo");
+    // the child's write end is still open, so an empty read waits instead of reporting EOF
+    assert_eq!(
+        parent.dispatch(SYS_READ, [rfd, 0x2000, 16, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EAGAIN)
+    );
+    assert_eq!(
+        child.dispatch(SYS_CLOSE, [wfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_READ, [rfd, 0x2000, 16, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    // the same, mirrored: writes keep succeeding while any read end is open, then `EPIPE`
+    assert_eq!(
+        parent.dispatch(SYS_PIPE2, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let rfd = u64::from(mem.read_u32(0x1000).unwrap());
+    let wfd = u64::from(mem.read_u32(0x1004).unwrap());
+    let mut child = parent.forked(3);
+    assert_eq!(
+        child.dispatch(SYS_CLOSE, [rfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_WRITE, [wfd, 0x1100, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(1)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_CLOSE, [rfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_WRITE, [wfd, 0x1100, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EPIPE)
+    );
+}
+
+/// Fork shares file offsets and the scratch file system: the child sees the parent's offset and writes
+/// where it points, a close in one process leaves the other's descriptor usable, and a file the child
+/// creates is there for the parent to open.
+#[test]
+fn fork_shares_offsets_and_created_scratch_files() {
+    use super::syscalls::{Outcome, Process, SYS_CLOSE, SYS_LSEEK, SYS_OPENAT, SYS_READ, SYS_WRITE};
+    use crate::mmu::{Memory, Permission};
+
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let mut parent = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let open = |proc: &mut Process, mem: &mut Memory, out: &mut Capture, path: &[u8]| {
+        mem.write_bytes(0x1000, path).unwrap();
+        let Outcome::Return(fd) = proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1000, 0o102, 0, 0, 0], mem, out) else {
+            panic!("openat failed");
+        };
+        assert!(fd >= 0, "openat returned {fd}");
+        u64::try_from(fd).unwrap()
+    };
+    let fd = open(&mut parent, &mut mem, &mut out, b"/tmp/ofdtest\0");
+    mem.write_bytes(0x1100, b"ABCDE").unwrap();
+    assert_eq!(
+        parent.dispatch(SYS_WRITE, [fd, 0x1100, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    let mut child = parent.forked(2);
+    // `SEEK_CUR` is 1: the shared offset is already 2
+    assert_eq!(
+        child.dispatch(SYS_LSEEK, [fd, 0, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    assert_eq!(
+        child.dispatch(SYS_WRITE, [fd, 0x1102, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_LSEEK, [fd, 0, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(4)
+    );
+    // closing the child's descriptor does not close the parent's description of the same file
+    assert_eq!(
+        child.dispatch(SYS_CLOSE, [fd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_LSEEK, [fd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_READ, [fd, 0x2000, 4, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(4)
+    );
+    let mut got = [0u8; 4];
+    mem.read_bytes(0x2000, &mut got).unwrap();
+    assert_eq!(&got, b"ABCD");
+
+    let mut child = parent.forked(3);
+    let cfd = open(&mut child, &mut mem, &mut out, b"/tmp/ofdmade\0");
+    assert_eq!(
+        child.dispatch(SYS_WRITE, [cfd, 0x1100, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    let pfd = open(&mut parent, &mut mem, &mut out, b"/tmp/ofdmade\0");
+    assert_eq!(
+        parent.dispatch(SYS_READ, [pfd, 0x2000, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    mem.read_bytes(0x2000, &mut got[..2]).unwrap();
+    assert_eq!(&got[..2], b"AB");
+}
+
+/// `O_CLOEXEC` is per descriptor: the child's exec closes its cloexec pipe ends without freeing the
+/// descriptions the parent still holds, while a descriptor without the flag survives the child's exec.
+#[test]
+fn forked_child_exec_closes_only_its_own_cloexec_descriptors() {
+    use super::syscalls::{EBADF, EPIPE, Outcome, Process, SYS_CLOSE, SYS_OPENAT, SYS_PIPE2, SYS_READ, SYS_WRITE};
+    use crate::mmu::{Memory, Permission};
+
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const O_CLOEXEC: u64 = 0o2000000;
+    let mut parent = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    assert_eq!(
+        parent.dispatch(SYS_PIPE2, [0x1000, O_CLOEXEC, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let rfd = u64::from(mem.read_u32(0x1000).unwrap());
+    let wfd = u64::from(mem.read_u32(0x1004).unwrap());
+    mem.write_bytes(0x1000, b"/tmp/ofdcloexec\0").unwrap();
+    let Outcome::Return(ffd) = parent.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1000, 0o102, 0, 0, 0], &mut mem, &mut out)
+    else {
+        panic!("openat failed");
+    };
+    let ffd = u64::try_from(ffd).unwrap();
+
+    let mut child = parent.forked(2);
+    child.exec_reset(0x10_0000, "/prog", &[], Vec::new());
+    mem.write_bytes(0x1100, b"ok").unwrap();
+    assert_eq!(
+        child.dispatch(SYS_WRITE, [wfd, 0x1100, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+    // the parent's pipe description is untouched by the child's exec close
+    assert_eq!(
+        parent.dispatch(SYS_WRITE, [wfd, 0x1100, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_READ, [rfd, 0x2000, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    // and the non-cloexec file still works in the child, at the shared offset
+    assert_eq!(
+        child.dispatch(SYS_WRITE, [ffd, 0x1100, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(1)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_READ, [ffd, 0x2000, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_CLOSE, [rfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_WRITE, [wfd, 0x1100, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EPIPE)
+    );
+}
+
+/// A child's exec replaces only its own `/proc/self/exe`: the parent keeps the image it started
+/// with, and the child reads its new one.
+#[test]
+fn a_child_exec_does_not_replace_the_parents_proc_self_exe_image() {
+    use super::syscalls::{Outcome, Process, SYS_OPENAT, SYS_READ};
+    use crate::mmu::{Memory, Permission};
+
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let mut parent = Process::new(0x10_0000);
+    parent.set_exe("/parent");
+    parent.set_exe_image(b"parent-image");
+    let mut child = parent.forked(2);
+    child.exec_reset(0x10_0000, "/child", b"child-image", Vec::new());
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    mem.write_bytes(0x1000, b"/proc/self/exe\0").unwrap();
+    let mut out = Capture::default();
+    let read_exe = |proc: &mut Process, mem: &mut Memory, out: &mut Capture| -> Vec<u8> {
+        let Outcome::Return(fd) = proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1000, 0, 0, 0, 0], mem, out) else {
+            panic!("openat failed");
+        };
+        assert!(fd >= 0, "openat returned {fd}");
+        let Outcome::Return(n) = proc.dispatch(SYS_READ, [fd as u64, 0x1100, 32, 0, 0, 0], mem, out) else {
+            panic!("read failed");
+        };
+        let mut bytes = vec![0u8; n as usize];
+        mem.read_bytes(0x1100, &mut bytes).unwrap();
+        bytes
+    };
+    assert_eq!(read_exe(&mut child, &mut mem, &mut out), b"child-image");
+    assert_eq!(read_exe(&mut parent, &mut mem, &mut out), b"parent-image");
 }
 
 #[test]

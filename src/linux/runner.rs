@@ -871,6 +871,7 @@ impl TaskTable {
     /// fork/wait loop does not keep every dead child's memory. A `CLONE_VFORK` parent sleeping on
     /// this child wakes too, exec or not, as on Linux. Returns the exiting task's pid.
     fn remove_task(&mut self, index: usize, kind: ExitKind) -> u32 {
+        self.tasks[index].proc.close_all_fds();
         let task = &self.tasks[index];
         let (pid, ppid) = (task.proc.pid, task.proc.ppid);
         if let Some(parent) = self.tasks.iter_mut().find(|t| t.proc.pid == ppid) {
@@ -896,6 +897,9 @@ impl TaskTable {
         } else if self.current > index {
             self.current -= 1;
         }
+        // the exiting task's descriptors just closed, which may have brought a pipe or socket in
+        // another task to EOF (or its last reader away): let every blocked reader retry
+        self.wake_io_waiters();
         pid
     }
 
@@ -950,6 +954,14 @@ impl TaskTable {
                 ))
             }
             Some(other) => KillResolution::Panic(format!("unexpected signal outcome {other:?}")),
+        }
+    }
+
+    /// Every task's io-blocked threads may run again and retry their call. A blocked call that still
+    /// finds nothing re-blocks without waking anyone, so this cannot spin on its own.
+    fn wake_io_waiters(&mut self) {
+        for task in &mut self.tasks {
+            task.threads.io_changed();
         }
     }
 
@@ -1306,7 +1318,12 @@ fn run_traced(
                     &mut syscalls,
                     trace,
                 ) {
-                    SvcAction::Continue => continue,
+                    SvcAction::Continue => {
+                        // the call may have written to or closed a pipe or socket that a blocked
+                        // reader in another task waits on (its own task's waiters already woke inside)
+                        tasks.wake_io_waiters();
+                        continue;
+                    }
                     SvcAction::Forked(spec) => {
                         // a failed fork returns its errno to the parent, which keeps running
                         match tasks.fork_current(&mut cpu, spec) {
@@ -1336,6 +1353,9 @@ fn run_traced(
                             Ok(()) => {
                                 // a vfork child that execs releases its sleeping parent, as on Linux
                                 tasks.wake_vfork_parent();
+                                // the exec closed the task's cloexec descriptors, which may have
+                                // brought a pipe or socket in another task to EOF
+                                tasks.wake_io_waiters();
                                 continue;
                             }
                             Err(errno) => {
