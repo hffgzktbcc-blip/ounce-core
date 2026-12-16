@@ -232,8 +232,14 @@ fn drive_with_clock(
                             why: "execve under --cpu=native: the native address space is one host window".into(),
                         });
                     }
-                    // one task natively: every thread blocked is a deadlock
-                    SvcAction::Blocked { pc, why } => return Err(NativeError::Budget { pc, why }),
+                    // one task natively: timed waits expire, and only then is every thread blocked a deadlock
+                    SvcAction::Blocked { pc, why } => {
+                        if threads.expire_timed_waits() {
+                            threads.enter_first_runnable(cpu);
+                        } else {
+                            return Err(NativeError::Budget { pc, why });
+                        }
+                    }
                     // a signal aimed at another process: natively the guest is the only process,
                     // so no task answers to the pid, as on a Linux with just this guest
                     SvcAction::Kill { .. } => {
