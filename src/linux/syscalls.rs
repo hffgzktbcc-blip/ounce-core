@@ -2006,6 +2006,15 @@ impl Process {
     pub(super) fn child_exit_signal(&self, pid: u32) -> Option<u64> {
         self.children.iter().find(|c| c.pid == pid).map(|c| c.exit_signal)
     }
+    /// Moves every child record (a running child or an unreaped exit) to `new_parent`, as Linux
+    /// reparents a dying process's children to init. Returns whether an exited child was among
+    /// them, so a `wait4` blocked in the new parent can be woken.
+    pub(super) fn reparent_children_to(&mut self, new_parent: &mut Process) -> bool {
+        let adopted_zombie = self.children.iter().any(|c| c.status.is_some());
+        new_parent.children.append(&mut self.children);
+        adopted_zombie
+    }
+
     /// The child `pid` exited with `status`, the raw Linux wait status a normal exit's `code << 8`
     /// or a signal death's signal number: a later `wait4` reaps it unchanged.
     pub fn record_child_exit(&mut self, pid: u32, status: i32) {
