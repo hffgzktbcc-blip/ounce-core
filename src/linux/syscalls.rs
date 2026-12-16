@@ -259,6 +259,13 @@ impl std::fmt::Debug for ExecSpec {
 }
 
 impl ForkSpec {
+    /// Whether the child shares the parent's address space (`CLONE_VM`, what `vfork` and
+    /// `posix_spawn` pass) instead of getting a copy-on-write copy: on Linux both processes keep
+    /// one `mm`, so a store in either is seen by the other.
+    pub fn shares_mm(&self) -> bool {
+        self.flags & CLONE_VM != 0
+    }
+
     /// Whether the parent must sleep until the child execs or exits (`CLONE_VFORK`, what `vfork` and
     /// `posix_spawn` pass): Linux's `wait_for_vfork_done`.
     pub fn is_vfork(&self) -> bool {
