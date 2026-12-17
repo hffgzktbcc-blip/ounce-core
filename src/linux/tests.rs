@@ -19,6 +19,7 @@ const BADSYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/badsyscall.elf")
 const ENVCWD: &[u8] = include_bytes!("../../tests/linux-elf/bin/envcwd.elf");
 const BASIC_MATH: &[u8] = include_bytes!("../../tests/linux-elf/bin/basic_math.elf");
 const FORKPIPE: &[u8] = include_bytes!("../../tests/linux-elf/bin/forkpipe.elf");
+const PIPELINE: &[u8] = include_bytes!("../../tests/linux-elf/bin/pipeline.elf");
 
 #[derive(Default)]
 struct Capture {
@@ -1145,6 +1146,48 @@ fn forkpipe_guest_shares_descriptions_across_fork() {
         assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
         assert_eq!(out, "pipe hi\nstatus 1792\nfile ABCD\nepipe 32\n", "{tier:?}");
     }
+}
+
+/// End-to-end `fork + execve + pipe` (`a | b`): two forked children replace their images via
+/// `execve`, communicate through an `O_CLOEXEC` pipe wired with `dup3`, and have both exit codes
+/// reaped with `wait4`. Exercises both self-pipeline (`producer | upper`) and two distinct static
+/// binaries (`hello | pipeline upper`) across every emulated engine.
+#[test]
+fn fork_exec_pipe_pipeline_matches_linux_on_every_tier() {
+    let dir = std::env::temp_dir().join(format!("ounce_pipeline_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    write_exec(&dir, "pipeline", PIPELINE);
+    write_exec(&dir, "hello", HELLO);
+    let self_expected = normalize_newlines(include_str!("../../tests/linux-elf/pipeline.expected"));
+    let ext_expected = normalize_newlines(include_str!("../../tests/linux-elf/pipeline_ext.expected"));
+    for tier in TIERS {
+        let opts = Options {
+            tier,
+            root: Some(dir.clone()),
+            ..Options::default()
+        };
+        let mut cap = Capture::default();
+        let r = run(PIPELINE, &["/pipeline".to_string()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?} self: {r:?}");
+        assert_eq!(String::from_utf8_lossy(&cap.out), self_expected, "{tier:?} self");
+
+        let mut cap_ext = Capture::default();
+        let r_ext = run(
+            PIPELINE,
+            &[
+                "/pipeline".to_string(),
+                "ext".to_string(),
+                "/hello".to_string(),
+                "/pipeline".to_string(),
+            ],
+            &opts,
+            &mut cap_ext,
+            &mut |_| {},
+        );
+        assert_eq!(r_ext.stop, Stop::Exited(0), "{tier:?} ext: {r_ext:?}");
+        assert_eq!(String::from_utf8_lossy(&cap_ext.out), ext_expected, "{tier:?} ext");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A forked child that execs another program replaces only its own `/proc/self/exe`: after `wait4`,
