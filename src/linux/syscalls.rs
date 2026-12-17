@@ -2074,8 +2074,8 @@ impl Process {
         })
     }
 
-    /// `execve`/`execveat` of a plain path: reads the program's arguments and image and hands them to the
-    /// runner, which does the loading. `execveat` flags other than 0 (`AT_EMPTY_PATH`, `AT_SYMLINK_NOFOLLOW`)
+    /// `execve`/`execveat` of a plain path: reads the program's arguments and image (the interpreter's, for a
+    /// `#!` script) and hands them to the runner, which does the loading. `execveat` flags other than 0 (`AT_EMPTY_PATH`, `AT_SYMLINK_NOFOLLOW`)
     /// are not supported.
     fn sys_exec(
         &mut self,
@@ -2109,8 +2109,12 @@ impl Process {
             Ok(v) => v,
             Err(e) => return Outcome::Return(e),
         };
-        match self.read_executable(&norm) {
-            Ok(image) => Outcome::Exec(ExecSpec {
+        let image = match self.read_executable(&norm) {
+            Ok(image) => image,
+            Err(e) => return Outcome::Return(e),
+        };
+        match self.follow_shebangs(norm, &path, argv, image) {
+            Ok((norm, argv, image)) => Outcome::Exec(ExecSpec {
                 path: norm,
                 argv,
                 envp,
@@ -2118,6 +2122,37 @@ impl Process {
             }),
             Err(e) => Outcome::Return(e),
         }
+    }
+
+    /// Linux's `binfmt_script`: a file that starts with `#!` is not run itself, its interpreter is, with
+    /// `argv` rebuilt as `[interpreter, optional-argument, script path as given, argv[1..]]`. An interpreter
+    /// that is itself a script is followed in turn; the sixth nested script is `ELOOP`. A missing interpreter
+    /// is `ENOENT`, a first line that is empty or has no newline within 256 bytes is `ENOEXEC`.
+    fn follow_shebangs(
+        &self,
+        mut norm: String,
+        given: &str,
+        mut argv: Vec<String>,
+        mut image: Vec<u8>,
+    ) -> Result<(String, Vec<String>, Vec<u8>), i64> {
+        let mut script = given.to_string();
+        for _ in 0..=MAX_SCRIPT_DEPTH {
+            if !image.starts_with(b"#!") {
+                return Ok((norm, argv, image));
+            }
+            let (interp, arg) = parse_shebang(&image)?;
+            let mut rebuilt = vec![interp.clone()];
+            rebuilt.extend(arg);
+            rebuilt.push(script);
+            rebuilt.extend(argv.into_iter().skip(1));
+            argv = rebuilt;
+            norm = self
+                .resolve(AT_FDCWD, &interp)
+                .and_then(|n| self.resolve_scratch_links(&n, true))?;
+            image = self.read_executable(&norm)?;
+            script = interp;
+        }
+        Err(-ELOOP)
     }
 
     /// The bytes of the file `norm` names, as `exec` would read them: a scratch inode from memory, anything
@@ -7714,6 +7749,35 @@ fn read_path(ptr: u64, mmu: &Memory) -> Result<String, i64> {
 
 /// The NUL-terminated strings an `argv`/`envp` vector points at; a NULL vector is empty, as on Linux. Bounded
 /// like the kernel's argument space: a vector that never ends is `E2BIG`.
+/// The most `#!` scripts one `execve` follows (Linux's `binfmt` recursion limit): an interpreter that is
+/// itself a script counts, and the next one is `ELOOP`.
+const MAX_SCRIPT_DEPTH: usize = 5;
+
+/// Reads the first line of a `#!` file the way Linux's `binfmt_script` does: the first 256 bytes must hold
+/// the newline (a shorter file ends the line at its end), blanks around the line are dropped, the
+/// interpreter is the first word and everything after it is one optional argument. An empty interpreter,
+/// a line that does not fit and non-UTF-8 text are `ENOEXEC`.
+pub(super) fn parse_shebang(image: &[u8]) -> Result<(String, Option<String>), i64> {
+    const LINE_MAX: usize = 256;
+    let window = &image[..image.len().min(LINE_MAX)];
+    let end = match window.iter().position(|&b| b == b'\n') {
+        Some(i) => i,
+        None if image.len() > LINE_MAX => return Err(-ENOEXEC),
+        None => window.len(),
+    };
+    let line = std::str::from_utf8(&window[2..end]).map_err(|_| -ENOEXEC)?;
+    let blank = |c: char| c == ' ' || c == '\t';
+    let line = line.trim_matches(blank);
+    let (interp, rest) = match line.find(blank) {
+        Some(i) => (&line[..i], line[i..].trim_start_matches(blank)),
+        None => (line, ""),
+    };
+    if interp.is_empty() {
+        return Err(-ENOEXEC);
+    }
+    Ok((interp.to_string(), (!rest.is_empty()).then(|| rest.to_string())))
+}
+
 fn read_string_vec(ptr: u64, mmu: &Memory) -> Result<Vec<String>, i64> {
     const MAX_ARG_STRINGS: usize = 1 << 16;
     if ptr == 0 {
