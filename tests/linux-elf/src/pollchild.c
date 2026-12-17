@@ -3,7 +3,8 @@
  * spun until the instruction budget ran out and the child never got a turn. Here the parent polls three
  * ways, each bounded so a missed turn fails the test instead of hanging it: wait4(WNOHANG) until the
  * child exits, sched_yield until a byte arrives on a non-blocking pipe the child writes to, and
- * nanosleep until wait4(WNOHANG) reaps the next child. Runs unchanged on Linux AArch64 hardware.
+ * nanosleep until wait4(WNOHANG) reaps the next child; then waitid(WNOHANG) until the child exits and
+ * kill(pid, 0) liveness probes until a byte arrives on a non-blocking pipe. Runs unchanged on Linux AArch64 hardware.
  * Sources: man 2 wait4, man 2 sched_yield, man 2 nanosleep, man 2 pipe2. */
 #include "common.h"
 #define WNOHANG 1
@@ -73,6 +74,39 @@ void _start(void) {
     CHECK(r == child, 9);
     CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 9, 10);
     put("sleep ok\n");
+
+    /* 4. waitid(WNOHANG) in a loop: si_pid stays 0 until the child exits, then names the reaped child. */
+    child = fork_();
+    CHECK(child >= 0, 11);
+    if (child == 0) quit(11);
+    u64 info[16];
+    polls = 0;
+    for (;;) {
+        for (int i = 0; i < 16; i++) info[i] = 0;
+        r = sys6(95, 1 /* P_PID */, (u64)child, (u64)info, WNOHANG | 4 /* WEXITED */, 0, 0);
+        if (r != 0 || ((unsigned *)info)[4] != 0 || ++polls >= POLLS) break;
+    }
+    CHECK(r == 0, 12);
+    CHECK(((unsigned *)info)[4] == (unsigned)child, 13);
+    put("waitid ok\n");
+
+    /* 5. kill(pid, 0) probes of a live process let it run: the child writes a byte, then waits. */
+    CHECK(sys6(59, (u64)fds, O_NONBLOCK, 0, 0, 0, 0) == 0, 14);
+    child = fork_();
+    CHECK(child >= 0, 15);
+    if (child == 0) {
+        sys3(64, fds[1], "k", 1);
+        quit(0);
+    }
+    c = 0;
+    polls = 0;
+    while (polls < POLLS && (r = sys3(63, fds[0], &c, 1)) == -EAGAIN) {
+        CHECK(sys6(129, (u64)child, 0, 0, 0, 0, 0) == 0, 16); /* kill(child, 0): alive or zombie */
+        polls++;
+    }
+    CHECK(r == 1 && c == 'k', 17);
+    CHECK(wait4_(child, &st, 0) == child, 18);
+    put("kill0 ok\n");
 
     put("pollchild: ok\n");
     quit(0);

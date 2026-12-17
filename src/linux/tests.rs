@@ -358,7 +358,8 @@ fn kill_of_another_guest_process_reports_linux_wait_status_on_every_tier() {
 
 /// `pollchild.c`: a parent that polls for its forked child lets the child run. It loops on
 /// `wait4(WNOHANG)`, on `sched_yield` over a non-blocking pipe, and on a short sleep between
-/// `wait4(WNOHANG)` polls, each bounded at 100,000 polls. Before the scheduler yielded on a poll the
+/// `wait4(WNOHANG)` polls, on `waitid(WNOHANG)`, and on `kill(pid, 0)` probes over a non-blocking pipe,
+/// each bounded at 100,000 polls. Before the scheduler yielded on a poll the
 /// child never got a turn and the parent spun to the end of its bound (or the instruction budget). It
 /// also runs unchanged on Linux AArch64 hardware.
 #[test]
@@ -367,7 +368,10 @@ fn a_parent_polling_for_its_child_lets_the_child_run_on_every_tier() {
     for tier in TIERS {
         let (r, out) = go(elf, &["pollchild"], tier);
         assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-        assert_eq!(out, "wnohang ok\nyield ok\nsleep ok\npollchild: ok\n", "{tier:?}");
+        assert_eq!(
+            out, "wnohang ok\nyield ok\nsleep ok\nwaitid ok\nkill0 ok\npollchild: ok\n",
+            "{tier:?}"
+        );
     }
 }
 
