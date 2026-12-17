@@ -65,6 +65,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
+      - name: Require a public docs decision for user-visible changes
+        if: github.event_name == 'pull_request'
+        env:
+          DOCS_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DOCS_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 scripts/check_public_docs.py
       - name: Check local workflow and evidence tools
         run: |
           bash -n scripts/gate.sh scripts/check_legal_guardrails.sh scripts/check_unsafe_boundary.sh
