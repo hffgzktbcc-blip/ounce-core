@@ -4,6 +4,8 @@
 Runs: python3 -m unittest discover -s scripts -p 'test_evidence_bundle.py'
 The verify.sh cases take about a minute each (check.py plus the sweep).
 """
+import hashlib
+import re
 import shutil
 import subprocess
 import sys
@@ -31,6 +33,38 @@ def unzip_bundle(dest):
 def have_sector86_deps():
     probe = run([sys.executable, "-c", "import numpy, scipy.optimize"])
     return probe.returncode == 0
+
+
+README_MD = ROOT / "evidence-bundles" / "README.md"
+PUBLISHED_HASH = re.compile(r"\*\*SHA-256:\*\*\s*`([0-9a-f]{64})`")
+
+
+def published_hash(text):
+    """The zip hash an outsider is told to compare against, or None."""
+    found = PUBLISHED_HASH.findall(text)
+    return found[0] if len(found) == 1 else None
+
+
+class PublishedHashTests(unittest.TestCase):
+    """An outsider's first step is comparing the zip to the published hash."""
+
+    def test_readme_hash_is_the_committed_zip_hash(self):
+        actual = hashlib.sha256(ZIP_PATH.read_bytes()).hexdigest()
+        published = published_hash(README_MD.read_text(encoding="utf-8"))
+        self.assertIsNotNone(
+            published, "README.md must state exactly one **SHA-256:** line")
+        self.assertEqual(
+            published, actual,
+            "evidence-bundles/README.md publishes a stale zip hash")
+
+    def test_stale_hash_is_detected(self):
+        # Negative control: a README whose hash differs by one digit must
+        # not equal the zip's real hash.
+        actual = hashlib.sha256(ZIP_PATH.read_bytes()).hexdigest()
+        wrong = ("0" if actual[0] != "0" else "1") + actual[1:]
+        text = "**SHA-256:** `%s`\n" % wrong
+        self.assertNotEqual(published_hash(text), actual)
+        self.assertIsNone(published_hash("no hash here"))
 
 
 class BuildDeterminismTests(unittest.TestCase):

@@ -20,6 +20,6 @@ expected.txt:    1222 lines, sha256 001aa5a885b39ebd7ff9639177a43668eab639dd0721
 What passes: the script requires the oracle to equal expected.txt, every run to exit 0, and the six
 guest outputs to be byte-identical. In this run they were identical, and 962/1,222 lines were identical to the
 macOS-libm oracle on every engine and build (the same count as the 23 Nov page). The 260 other lines are
-the known host-libm gap (macOS libm vs musl libm; see the bigtech page and the 25 Nov external audit). This
-record does not classify them further. A same-libm native oracle needs a native AArch64 Linux host, which
-this Mac is not.
+not classified: a same-source libm swap (16 Dec 2026) reproduces 51 of them and leaves 209 unattributed
+(docs/verify/sgp4-bigtech/libm-swap-2026-12-16.log; see the bigtech page). A same-libm native oracle
+needs a native AArch64 Linux host, which this Mac is not.

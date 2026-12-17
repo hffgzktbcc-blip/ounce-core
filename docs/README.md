@@ -10,6 +10,7 @@ Ounce-Core runs 64-bit ARM Linux programs and lets you check the answer. This pa
 | See the science results | [science/ front door](../science/README.md), the [README table](../README.md#science-you-can-check); the receipts are in [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts) ([site map](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/SITEMAP.md)) |
 | Understand how results are verified | [verify/README.md](verify/README.md), the [published known-answer checks](verify/paper-checks/README.md), the [hardware fuzzer](verify/insn-fuzzer/README.md), and [what each headline number is compared with](DETAILS.md#where-each-headline-number-comes-from) |
 | Know what does not work | [LIMITS.md](LIMITS.md) |
+| Understand how guest processes and threads are modelled | [PROCESS_MODEL.md](PROCESS_MODEL.md) |
 | Rerun a published result | [REPRODUCE.md](REPRODUCE.md) |
 | See one real bug story | [Lua `sin(1)`: our own bug, caught by testing](community/LUA_FP_BUG_WALKTHROUGH.md) |
 | Use it in CI | [ACTION.md](ACTION.md) |

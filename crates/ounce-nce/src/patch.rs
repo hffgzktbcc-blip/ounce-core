@@ -349,6 +349,32 @@ fn uses_x18(w: u32) -> Option<Use> {
     u.fields.iter().any(|&fl| reg(w, fl) == 18).then_some(u)
 }
 
+/// Permanently undefined instruction, `udf #0`: the host raises SIGILL wherever it runs.
+const UDF: u32 = 0;
+
+/// One of the ten EL0 DC operations that require FEAT_MTE: DC GVA, GZVA, CGVAC, CGDVAC,
+/// CGVAP, CGDVAP, CGVADP, CGDVADP, CIGVAC and CIGDVAC (SYS op1=3, CRn=7). This CPU does not
+/// implement MTE, so the Arm ARM makes them UNDEFINED; the shared decoder traps them, and
+/// native code must not leave the decision to the host CPU, which may implement MTE.
+fn needs_mte(w: u32) -> bool {
+    if w & 0xFFFF_F000 != 0xD50B_7000 {
+        return false;
+    }
+    matches!(
+        ((w >> 8) & 0xF, (w >> 5) & 7),
+        (4, 3)   // DC GVA
+            | (4, 4)   // DC GZVA
+            | (10, 3)  // DC CGVAC
+            | (10, 5)  // DC CGDVAC
+            | (12, 3)  // DC CGVAP
+            | (12, 5)  // DC CGDVAP
+            | (13, 3)  // DC CGVADP
+            | (13, 5)  // DC CGDVADP
+            | (14, 3)  // DC CIGVAC
+            | (14, 5) // DC CIGDVAC
+    )
+}
+
 /// Two scratch registers from x0..x15 that the instruction does not name in any field.
 fn pick(w: u32, n: usize) -> Vec<u32> {
     let named: Vec<u32> = [0, 5, 10, 16].iter().map(|s| (w >> s) & 31).collect();
@@ -395,6 +421,8 @@ pub struct Patcher {
     sites: Vec<Site>,
     resume_by_pc: HashMap<u64, u64>,
     x18_faults: Vec<X18Fault>,
+    /// `(guest_pc, original word)` of every MTE DC operation replaced by [`UDF`].
+    mte_faults: Vec<(u64, u32)>,
 }
 
 impl Patcher {
@@ -409,6 +437,7 @@ impl Patcher {
             sites: Vec::new(),
             resume_by_pc: HashMap::new(),
             x18_faults: Vec::new(),
+            mte_faults: Vec::new(),
         };
         p.add_area(ctx + CONTEXT_AREA, capacity);
         p.emit_common_exit()?;
@@ -455,9 +484,14 @@ impl Patcher {
     pub fn x18_fault(&self, stub_pc: u64) -> Option<X18Fault> {
         self.x18_faults.iter().find(|f| f.stub_pc == stub_pc).copied()
     }
-    /// Original unrewritten instruction word at `guest_pc` if it was replaced by an `x18` stub.
+    /// Original unrewritten instruction word at `guest_pc` if it was replaced by an `x18` stub
+    /// or by the trap for an MTE DC operation.
     pub fn original_word(&self, guest_pc: u64) -> Option<u32> {
-        self.x18_faults.iter().find(|f| f.guest_pc == guest_pc).map(|f| f.word)
+        self.x18_faults
+            .iter()
+            .find(|f| f.guest_pc == guest_pc)
+            .map(|f| f.word)
+            .or_else(|| self.mte_faults.iter().find(|&&(pc, _)| pc == guest_pc).map(|&(_, w)| w))
     }
 
     /// `ldp x16, x17, [sp, #-16]; b target`, for the launch slot at `slot`.
@@ -771,6 +805,14 @@ impl Patcher {
             } else if w & 0xFFF0_0000 == 0xD510_0000 && ((w >> 5) & 0x7FFF) as u16 == SYSREG_TPIDR_EL0 {
                 stats.tpidr += 1;
                 Some(self.site_tpidr_write(at, w & 31)?)
+            } else if needs_mte(w) {
+                // The host CPU would decide this one otherwise: with MTE it runs (GZVA can zero
+                // memory), without it raises SIGILL. A UDF makes the result the same everywhere
+                // and keeps the fault at the original pc; check it before `uses_x18`, since Rt
+                // may be 18 and the trap must not become an x18 stub.
+                self.mte_faults.push((at, w));
+                *word = UDF;
+                None
             } else if let Some(u) = uses_x18(w) {
                 stats.x18 += 1;
                 Some(if u.branch_reg {
@@ -935,6 +977,54 @@ mod tests {
         p.rewrite(far, &mut w).unwrap();
         assert_eq!(p.areas()[1].code[2..4], [0xA93F47F0, 0xD2800000 | 2 << 5 | 16]);
         assert_eq!(p.areas()[1].code[4], 0x5800_0051);
+    }
+
+    #[test]
+    fn mte_dc_operations_trap_for_every_rt() {
+        // (CRm, op2) of the ten FEAT_MTE EL0 DC operations ...
+        const MTE: [(u32, u32); 10] = [
+            (4, 3),
+            (4, 4),
+            (10, 3),
+            (10, 5),
+            (12, 3),
+            (12, 5),
+            (13, 3),
+            (13, 5),
+            (14, 3),
+            (14, 5),
+        ];
+        // ... and of the seven allocated ones that stay as they are: DC ZVA plus the six NOPs.
+        const KEPT: [(u32, u32); 7] = [(4, 1), (5, 1), (10, 1), (11, 1), (12, 1), (13, 1), (14, 1)];
+        let word = |(crm, op2): (u32, u32), rt: u32| 0xD50B_7000 | crm << 8 | op2 << 5 | rt;
+        for rt in [0u32, 5, 18, 31] {
+            let mut p = Patcher::new(0x10_0000, 0x1_0000).unwrap();
+            let code = 0x20_0000;
+            let mte: Vec<u32> = MTE.iter().map(|&op| word(op, rt)).collect();
+            let kept: Vec<u32> = KEPT.iter().map(|&op| word(op, rt)).collect();
+            let mut words: Vec<u32> = mte.iter().chain(&kept).copied().collect();
+            let stubs_before = p.areas()[0].code.len();
+            p.rewrite(code, &mut words).unwrap();
+            for (i, &original) in mte.iter().enumerate() {
+                assert_eq!(words[i], 0, "Rt={rt} {:08x} not trapped", original);
+                assert_eq!(p.original_word(code + i as u64 * 4), Some(original));
+            }
+            for (i, &original) in kept.iter().enumerate() {
+                let at = code + (mte.len() + i) as u64 * 4;
+                if rt == 18 {
+                    // The pre-existing x18 rule still applies to the others, but never as a UDF.
+                    assert_ne!(words[mte.len() + i], 0, "{original:08x}");
+                    assert_eq!(words[mte.len() + i] & 0xFC00_0000, 0x1400_0000, "{original:08x}");
+                    assert_eq!(p.original_word(at), Some(original));
+                } else {
+                    assert_eq!(words[mte.len() + i], original);
+                    assert_eq!(p.original_word(at), None);
+                }
+            }
+            assert_eq!(p.mte_faults.len(), MTE.len());
+            assert_eq!(p.x18_faults.len(), if rt == 18 { KEPT.len() } else { 0 });
+            assert_eq!(p.areas()[0].code.len() == stubs_before, rt != 18);
+        }
     }
 
     #[test]

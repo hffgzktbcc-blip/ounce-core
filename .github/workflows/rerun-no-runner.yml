@@ -6,8 +6,10 @@ name: Rerun no-runner jobs
 # 2026-12-14 even though every job that actually ran passed. This workflow watches completed
 # runs and, when a cancelled job carries that annotation, reruns the failed jobs once.
 #
-# One time only: the job below runs only for run_attempt 1, so the rerun (attempt 2) is never
-# itself rerun by this workflow.
+# Cap: up to three attempts total, one rerun per attempt while a cancelled job carries the
+# no-runner annotation. The job below runs for run_attempt < 3 (not <= 3: the rerun below raises
+# the attempt number, so firing on attempt 3 would produce attempt 4). Attempt 1 can be rerun (to
+# attempt 2), attempt 2 can be rerun again (to attempt 3), and attempt 3 is the last.
 #
 # Scope: CI and Differential verification, the two workflows where this was observed. The
 # nightly fuzz has its own watchdog (nightly-fuzz-watchdog.yml) that re-dispatches it, so it is
@@ -21,11 +23,11 @@ permissions: {}
 
 jobs:
   rerun:
-    name: Rerun failed jobs once when no runner was acquired
+    name: Rerun failed jobs when no runner was acquired
     if: >-
       github.repository == 'hffgzktbcc-blip/ounce-core' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.run_attempt == 1
+      github.event.workflow_run.run_attempt < 3
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -38,6 +40,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
           set -euo pipefail
           cancelled_ids=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" --paginate \
@@ -61,5 +64,5 @@ jobs:
             echo "No cancelled job in run $RUN_ID carries the 'not acquired by Runner' annotation. Nothing to do."
             exit 0
           fi
-          echo "Rerunning the failed jobs of run $RUN_ID once."
+          echo "Rerunning the failed jobs of run $RUN_ID (attempt $RUN_ATTEMPT)."
           gh run rerun "$RUN_ID" --failed

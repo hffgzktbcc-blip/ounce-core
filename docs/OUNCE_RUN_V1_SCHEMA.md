@@ -17,7 +17,7 @@ Every field is a flat scalar or `null`, preserving compatibility with the publis
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `schema` | `string` | Always `"ounce.run.v1"` |
-| `engine` | `string` | `"ounce-core"` or `"ounce-runtime"` |
+| `engine` | `string` | `"ounce-core"` |
 | `engine_version` | `string` | Semver from `CARGO_PKG_VERSION` |
 | `tier` | `string` | `"interpreter"` \| `"tier3"` \| `"tier4"` \| `"nce"` |
 | `silent_fallback` | `bool` | `true` when the engine that ran is not the engine requested (e.g. Tier-4 on an unsupported host). It does not report per-instruction fallback; see `insns_native`/`insns_fallback`. (`run-elf --cpu=native` never falls back: it runs natively as tier `nce` or stops with `loader_error`.) |

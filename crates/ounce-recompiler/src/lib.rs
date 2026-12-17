@@ -16,8 +16,20 @@ pub mod ir;
 use exec::run_return_constant;
 pub use exec::{ExecError, LINK_MASK, LINK_SIZE, LinkEntry, TLB_MASK, TLB_SIZE, TlbEntry};
 
-/// A live, exclusively borrowed 4096-byte guest page. The borrow ends after each access;
-/// generated code never retains a host address across bus calls or mapping changes.
+/// A live, exclusively borrowed 4096-byte guest page for reading. The borrow ends after each
+/// access; generated code never retains a host address across bus calls or mapping changes.
+#[derive(Debug)]
+pub struct PageReadMapping<'a> {
+    pub data: &'a [u8; 4096],
+    pub read: bool,
+    pub write: bool,
+    pub holds_code: bool,
+}
+
+/// A live, exclusively borrowed 4096-byte guest page for writing. The bus may have to materialise
+/// copy-on-write bytes to hand it out, so a load must ask for [`PageReadMapping`] instead. The
+/// borrow ends after each access; generated code never retains a host address across bus calls or
+/// mapping changes.
 #[derive(Debug)]
 pub struct PageMapping<'a> {
     pub data: &'a mut [u8; 4096],
@@ -57,7 +69,12 @@ pub enum WriteEffect {
 pub trait MemoryBus {
     fn read(&mut self, va: u64, size: u8) -> Result<u64, MemFault>;
     fn write(&mut self, va: u64, size: u8, value: u64) -> Result<WriteEffect, MemFault>;
-    /// Optional borrowed fast path for a guest page (VA >> 12). Never cache this borrow.
+    /// Optional borrowed fast path for reading a guest page (VA >> 12). Never cache this borrow.
+    fn query_page_read(&mut self, _page_num: u64) -> Option<PageReadMapping<'_>> {
+        None
+    }
+    /// Optional borrowed fast path for writing a guest page (VA >> 12). May copy copy-on-write
+    /// bytes, so loads use [`Self::query_page_read`]. Never cache this borrow.
     fn query_page(&mut self, _page_num: u64) -> Option<PageMapping<'_>> {
         None
     }
@@ -322,6 +339,17 @@ mod tests {
             } else {
                 Err(MemFault)
             }
+        }
+        fn query_page_read(&mut self, page: u64) -> Option<PageReadMapping<'_>> {
+            if page != 1 {
+                return None;
+            }
+            Some(PageReadMapping {
+                data: self.page.as_deref()?,
+                read: true,
+                write: self.writable,
+                holds_code: self.holds_code,
+            })
         }
         fn query_page(&mut self, page: u64) -> Option<PageMapping<'_>> {
             if page != 1 {
