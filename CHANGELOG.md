@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: `execve`/`execveat` of a `#!` script now runs its interpreter with Linux's rebuilt `argv` (interpreter, optional argument, script path, original `argv[1..]`), following nested scripts up to five deep (`ELOOP` after that) instead of returning `ENOEXEC` (#1092). A script whose interpreter is missing now returns `ENOENT`, as on Linux. Limits: `docs/LIMITS.md`.
+
 - Accessibility: the site pages (index, results, contribute, status, press, maintainers and playground) now start with a "Skip to main content" link that points to `id="main"` on their `<main>` element, matching the existing pattern on the research page, so keyboard and screen-reader users can bypass the navigation bar.
 
 - CI: `rerun-no-runner.yml` now reruns a run cancelled by GitHub's "not acquired by Runner" capacity failure up to attempt 4 (previously attempt 3 was the last), so a longer runner outage can still heal automatically. On 2026-12-17 a macOS runner outage outlasted all three auto-reruns and main stayed red about 1h17m until a manual attempt 4 went green in about 60 s. No coverage change.

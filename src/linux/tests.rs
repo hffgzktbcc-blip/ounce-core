@@ -2243,17 +2243,18 @@ fn exec_keeps_the_process_identity() {
 }
 
 /// Every load failure returns its own errno and the old program keeps running (it exits with x0,
-/// which only the code after the `execve` reaches): a `#!` script is `ENOEXEC`, a dynamic program
-/// whose interpreter is not under `--root` is `ENOENT`, and a directory is `EACCES`.
+/// which only the code after the `execve` reaches): a `#!` script whose interpreter is not under `--root`
+/// is `ENOENT` (as on Linux; before scripts were followed it was `ENOEXEC`), a dynamic program whose
+/// interpreter is not under `--root` is `ENOENT`, and a directory is `EACCES`.
 #[test]
 fn exec_failures_return_their_errno_and_keep_the_old_image_running() {
-    use super::syscalls::{EACCES, ENOENT, ENOEXEC};
+    use super::syscalls::{EACCES, ENOENT};
     let dir = std::env::temp_dir().join(format!("ounce_execfail_{}", std::process::id()));
     std::fs::create_dir_all(dir.join("somedir")).unwrap();
     std::fs::write(dir.join("script"), b"#!/bin/sh\necho hi\n").unwrap();
     std::fs::write(dir.join("dynmain"), DYNMAIN).unwrap(); // needs /lib/fake-ld.so, absent here
     for (path, errno, status) in [
-        ("/script", ENOEXEC, 248),
+        ("/script", ENOENT, 254),
         ("/dynmain", ENOENT, 254),
         ("/somedir", EACCES, 243),
     ] {
@@ -2272,6 +2273,141 @@ fn exec_failures_return_their_errno_and_keep_the_old_image_running() {
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Runs `exec_guest(path, argv)` on every engine with `files` written under a fresh `--root`, and returns
+/// the guest's exit status and output (identical on every engine, or the test fails).
+fn run_exec_with_files(name: &str, files: &[(&str, &[u8])], path: &str, argv: &[&str]) -> (i32, String) {
+    let dir = std::env::temp_dir().join(format!("ounce_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, bytes) in files {
+        std::fs::write(dir.join(file), bytes).unwrap();
+    }
+    let elf = exec_guest(path, argv);
+    let mut seen: Option<(i32, String)> = None;
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            root: Some(dir.clone()),
+            ..Options::default()
+        };
+        let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+        let Stop::Exited(code) = r.stop else {
+            panic!("{tier:?}: {r:?}")
+        };
+        let got = (code, String::from_utf8_lossy(&cap.out).into_owned());
+        if let Some(first) = &seen {
+            assert_eq!(first, &got, "{tier:?} disagrees with the first engine");
+        }
+        seen = Some(got);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    seen.unwrap()
+}
+
+/// `execve` of a `#!` script runs its interpreter with Linux's argv: the interpreter, the line's single
+/// optional argument (spaces kept), the script path as the caller gave it, then the caller's argv[1..].
+/// `args.elf` is the interpreter and prints what it got; its exit status is its argc.
+#[test]
+fn execve_of_a_shebang_script_runs_the_interpreter_with_linux_argv() {
+    let files: &[(&str, &[u8])] = &[
+        ("args", ARGS),
+        ("with_arg", b"#!/args -x  y z \nbody ignored\n"),
+        ("no_arg", b"#!/args\n"),
+        ("blanks", b"#! \t/args \t-q\t\n"),
+    ];
+    let page = |lines: &[&str]| {
+        format!(
+            "argc={}\n{}pagesz=4096\n",
+            lines.len(),
+            lines.iter().map(|l| format!("argv: {l}\n")).collect::<String>()
+        )
+    };
+    let (stop, out) = run_exec_with_files("shebang1", files, "/with_arg", &["with_arg", "one"]);
+    assert_eq!(stop, 4);
+    assert_eq!(out, page(&["/args", "-x  y z", "/with_arg", "one"]));
+    let (stop, out) = run_exec_with_files("shebang2", files, "/no_arg", &["whatever"]);
+    assert_eq!(stop, 2);
+    assert_eq!(out, page(&["/args", "/no_arg"]));
+    let (stop, out) = run_exec_with_files("shebang3", files, "/blanks", &["blanks", "a", "b"]);
+    assert_eq!(stop, 5);
+    assert_eq!(out, page(&["/args", "-q", "/blanks", "a", "b"]));
+}
+
+/// An interpreter that is itself a script is followed: each level rebuilds argv. Five nested scripts run;
+/// the sixth is `ELOOP`, and a script whose interpreter is missing or not an ELF or script fails with
+/// the errno Linux gives (`ENOENT`, `ENOEXEC`) with the old program still running.
+#[test]
+fn execve_follows_nested_shebangs_up_to_linux_s_limit() {
+    use super::syscalls::{ELOOP, ENOENT, ENOEXEC};
+    let nested = |n: usize| -> Vec<(String, Vec<u8>)> {
+        let mut files = vec![("args".to_string(), ARGS.to_vec())];
+        for i in 0..n {
+            let next = if i + 1 == n {
+                "/args".to_string()
+            } else {
+                format!("/s{}", i + 1)
+            };
+            files.push((format!("s{i}"), format!("#!{next} -{i}\n").into_bytes()));
+        }
+        files
+    };
+    let run_chain = |name: &str, n: usize| {
+        let owned = nested(n);
+        let files: Vec<(&str, &[u8])> = owned.iter().map(|(a, b)| (a.as_str(), b.as_slice())).collect();
+        run_exec_with_files(name, &files, "/s0", &["s0", "end"])
+    };
+    // two levels: s1's interpreter line is applied to s0's rebuilt argv
+    let (stop, out) = run_chain("shebang_n2", 2);
+    assert_eq!(stop, 6);
+    assert_eq!(
+        out,
+        "argc=6\nargv: /args\nargv: -1\nargv: /s1\nargv: -0\nargv: /s0\nargv: end\npagesz=4096\n"
+    );
+    let (stop, _) = run_chain("shebang_n5", 5);
+    assert_eq!(stop, 2 + 2 * 5); // each level adds the interpreter and its argument
+    let (stop, out) = run_chain("shebang_n6", 6);
+    assert_eq!(stop, -(ELOOP as i32));
+    assert!(out.is_empty(), "{out:?}");
+    let files: &[(&str, &[u8])] = &[
+        ("gone", b"#!/nowhere\n"),
+        ("junk", b"not an elf\n"),
+        ("viajunk", b"#!/junk\n"),
+        ("empty", b"#!\n"),
+    ];
+    for (path, errno) in [("/gone", ENOENT), ("/viajunk", ENOEXEC), ("/empty", ENOEXEC)] {
+        let (stop, out) = run_exec_with_files("shebang_err", files, path, &[path]);
+        assert_eq!(stop, -(errno as i32), "{path}");
+        assert!(out.is_empty(), "{path}: {out:?}");
+    }
+}
+
+/// The first-line reader: the interpreter is the first word, the rest of the line is one argument, blanks
+/// around the line go, and a line that is empty, not UTF-8 or longer than 256 bytes without a newline is
+/// `ENOEXEC`.
+#[test]
+fn parse_shebang_reads_the_first_line_like_linux() {
+    use super::syscalls::{ENOEXEC, parse_shebang};
+    let ok = |text: &[u8]| parse_shebang(text);
+    assert_eq!(ok(b"#!/bin/sh\nrest"), Ok(("/bin/sh".to_string(), None)));
+    assert_eq!(ok(b"#!/bin/sh"), Ok(("/bin/sh".to_string(), None)));
+    assert_eq!(
+        ok(b"#!  /usr/bin/env python3 -u  \n"),
+        Ok(("/usr/bin/env".to_string(), Some("python3 -u".to_string())))
+    );
+    assert_eq!(
+        ok(b"#!\t/a\t\t-b\tc\n"),
+        Ok(("/a".to_string(), Some("-b\tc".to_string())))
+    );
+    assert_eq!(ok(b"#!\n"), Err(-ENOEXEC));
+    assert_eq!(ok(b"#! \t \n"), Err(-ENOEXEC));
+    assert_eq!(ok(b"#!/\xff\n"), Err(-ENOEXEC));
+    let mut long = b"#!/".to_vec();
+    long.extend(std::iter::repeat_n(b'a', 400));
+    assert_eq!(ok(&long), Err(-ENOEXEC));
+    long.insert(100, b'\n');
+    assert_eq!(ok(&long).map(|(i, _)| i.len()), Ok(98));
 }
 
 /// A path that escapes `--root` must not exec the host file behind it: neither `..` in the guest
