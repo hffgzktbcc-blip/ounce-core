@@ -1,6 +1,8 @@
 /* MIT: a forked child exiting raises SIGCHLD in the parent, with the child's pid and exit code in
  * siginfo (CLD_EXITED), as Linux does. A blocked SIGCHLD stays pending until unblocked; with the
- * default disposition or SIG_IGN it is dropped and wait4 still reaps the child. Each failed check
+ * default disposition it is dropped and wait4 still reaps the child; with SIG_IGN or SA_NOCLDWAIT
+ * the kernel reaps the child itself, so wait4 says ECHILD (SA_NOCLDWAIT with a handler still
+ * raises the signal; SIG_IGN sends none). Each failed check
  * exits with its own status. Syscalls: clone 220 (flags = SIGCHLD, as glibc fork passes),
  * rt_sigaction 134, rt_sigprocmask 135, rt_sigpending 136, wait4 260, exit_group 94. */
 #include "common.h"
@@ -8,6 +10,8 @@
 #define SIG_BLOCK 0
 #define SIG_UNBLOCK 1
 #define SA_SIGINFO 4UL
+#define SA_NOCLDWAIT 2UL
+#define ECHILD 10
 #define BIT(s) (1UL << ((s) - 1))
 #define CHECK(ok, status) do { if (!(ok)) quit(status); } while (0)
 
@@ -22,9 +26,24 @@ static void handler(u64 sig, u64 *info, unsigned char *uc) {
     seen = 1;
 }
 
-static void install(u64 handler_addr) {
-    u64 action[4] = {handler_addr, SA_SIGINFO, 0, 0};
+static void install_flags(u64 handler_addr, u64 flags) {
+    u64 action[4] = {handler_addr, flags, 0, 0};
     CHECK(sys6(134, 17, (u64)action, 0, 8, 0, 0) == 0, 1);
+}
+
+static void install(u64 handler_addr) { install_flags(handler_addr, SA_SIGINFO); }
+
+/* clone(SIGCHLD); the child exits with `code`; the parent's wait4 returns the errno (-ECHILD when
+ * the kernel auto-reaped the child). */
+static i64 fork_and_wait_errno(u64 code) {
+    i64 child = sys6(220, 17, 0, 0, 0, 0, 0);
+    if (child == 0) {
+        sys3(94, code, 0, 0); /* exit_group */
+        for (;;) {}
+    }
+    CHECK(child > 0, 4);
+    u64 status = 0;
+    return sys6(260, (u64)child, (u64)&status, 0, 0, 0, 0); /* wait4 */
 }
 
 /* clone(SIGCHLD); the child exits with `code`, the parent blocks in wait4 and reaps it. */
@@ -87,12 +106,17 @@ void _start(void) {
     CHECK(status == (9 << 8), 30);
     CHECK(seen == 0, 31);
 
-    /* 4: SIG_IGN drops SIGCHLD; wait4 still reaps */
+    /* 4: SIG_IGN: no signal, and the kernel reaps the child, so wait4 says ECHILD */
     install(1); /* SIG_IGN */
-    fork_and_reap(5, &status);
-    CHECK(status == (5 << 8), 40);
+    CHECK(fork_and_wait_errno(5) == -ECHILD, 40);
     CHECK(seen == 0, 41);
-    put("default and ignored SIGCHLD dropped, wait4 reaped\n");
+    put("default SIGCHLD dropped, wait4 reaped; ignored SIGCHLD auto-reaped, wait4 ECHILD\n");
+
+    /* 5: SA_NOCLDWAIT with a handler: the child is auto-reaped but the signal is still sent */
+    install_flags((u64)handler, SA_SIGINFO | SA_NOCLDWAIT);
+    CHECK(fork_and_wait_errno(6) == -ECHILD, 50);
+    CHECK(seen == 1, 51);
+    put("SA_NOCLDWAIT: ECHILD and handler ran\n");
 
     put("sigchld: ok\n");
     quit(0);

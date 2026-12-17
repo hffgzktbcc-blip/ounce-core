@@ -965,14 +965,23 @@ impl TaskTable {
                 ExitKind::Normal(code) => ((code & 0xff) << 8, CLD_EXITED, code & 0xff),
                 ExitKind::Signal(sig) => (sig as i32, CLD_KILLED, sig as i32),
             };
-            parent.proc.record_child_exit(pid, raw_status);
+            let exit_signal = parent.proc.child_exit_signal(pid).unwrap_or(SIGCHLD);
+            // `SIGCHLD` ignored or `SA_NOCLDWAIT`: the kernel reaps the child itself, so no zombie
+            // stays for `wait4` (which then says `ECHILD` once no child runs); `SIG_IGN` sends no signal
+            let (autoreap, send_signal) = parent.proc.child_autoreap(exit_signal);
+            if autoreap {
+                parent.proc.discard_child(pid);
+            } else {
+                parent.proc.record_child_exit(pid, raw_status);
+            }
             // as on Linux, the parent is told: queue its clone exit signal (`SIGCHLD` for a
             // fork). It is delivered at the parent's next syscall boundary, after a retried
             // `wait4` returns. Only the main process has no parent task (it is init).
-            let exit_signal = parent.proc.child_exit_signal(pid).unwrap_or(SIGCHLD);
-            parent
-                .proc
-                .queue_child_exit_signal(exit_signal, pid, si_status, si_code);
+            if send_signal {
+                parent
+                    .proc
+                    .queue_child_exit_signal(exit_signal, pid, si_status, si_code);
+            }
             parent.threads.wake_child_waiters();
             parent.threads.wake_vfork_waiters(pid);
         }
@@ -2081,6 +2090,7 @@ mod svc_stop_tests {
 
 #[cfg(test)]
 mod fork_tests {
+    use super::super::syscalls::{ECHILD, SYS_WAIT4};
     use super::*;
     use crate::mmu::Permission;
 
@@ -2400,31 +2410,6 @@ mod fork_tests {
         assert_eq!(parent.proc.pending_set(), 0);
     }
 
-    /// `SIGCHLD` set to `SIG_IGN` is dropped the same way, and `wait4` still reaps.
-    #[test]
-    fn ignored_sigchld_is_dropped_and_wait4_still_reaps() {
-        use super::super::syscalls::SYS_WAIT4;
-        let (mut tasks, mut cpu) = fork_table(0x11);
-        // SIG_IGN (handler == 1) for SIGCHLD in the parent, set before the child exits
-        tasks.tasks[0].proc.sigactions[17][0] = 1;
-        assert_eq!(tasks.exit_current(9), 2);
-        assert!(tasks.enter_runnable(&mut cpu));
-        let parent = &mut tasks.tasks[0];
-        let mut sink = Sink;
-        assert_eq!(
-            parent.proc.dispatch(
-                SYS_WAIT4,
-                [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
-                &mut parent.mmu.borrow_mut(),
-                &mut sink
-            ),
-            Outcome::Return(2)
-        );
-        assert_eq!(parent.mmu.borrow().read_u32(0x10_000).unwrap(), 9 << 8);
-        assert_eq!(parent.proc.deliver_pending(), None);
-        assert_eq!(parent.proc.pending_set(), 0, "the ignored SIGCHLD was dropped");
-    }
-
     /// A forked child inherits no pending signals, so a `SIGCHLD` queued on the
     /// parent is not delivered again in the child.
     #[test]
@@ -2720,6 +2705,108 @@ mod fork_tests {
             tasks.tasks[0].proc.pending_set(),
             1 << 16,
             "SIGCHLD for the adopted zombie"
+        );
+    }
+
+    /// `wait4(-1, ...)` from the parent, returning the raw outcome for the autoreap tests.
+    fn wait_any(tasks: &mut TaskTable, options: u64) -> Outcome {
+        let parent = &mut tasks.tasks[0];
+        let mut sink = Sink;
+        parent.proc.dispatch(
+            SYS_WAIT4,
+            [-1i64 as u64, 0x10_000, options, 0, 0, 0],
+            &mut parent.mmu.borrow_mut(),
+            &mut sink,
+        )
+    }
+
+    fn set_sigchld_action(tasks: &mut TaskTable, handler: u64, flags: u64) {
+        let entry = &mut tasks.tasks[0].proc.sigactions[17];
+        entry[0..8].copy_from_slice(&handler.to_le_bytes());
+        entry[8..16].copy_from_slice(&flags.to_le_bytes());
+    }
+
+    /// Linux `do_notify_parent`: with `SIGCHLD` set to `SIG_IGN` the child is reaped by the kernel,
+    /// so nothing stays for `wait4` (`ECHILD`) and no signal is queued.
+    #[test]
+    fn sigchld_ignored_autoreaps_the_exited_child_and_sends_no_signal() {
+        let (mut tasks, _cpu) = fork_table(0x11);
+        set_sigchld_action(&mut tasks, 1, 0);
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(42)), 2);
+        assert_eq!(wait_any(&mut tasks, 0), Outcome::Return(-ECHILD));
+        assert_eq!(tasks.tasks[0].proc.pending_set(), 0, "SIG_IGN sends no signal");
+        assert_eq!(
+            tasks.resolve_kill(2, 0, None),
+            KillResolution::Returned(-ESRCH),
+            "no zombie pid lingers"
+        );
+    }
+
+    /// `SA_NOCLDWAIT` auto-reaps the same way, but with a handler installed the signal is still sent.
+    #[test]
+    fn sa_nocldwait_autoreaps_but_still_queues_sigchld() {
+        let (mut tasks, _cpu) = fork_table(0x11);
+        set_sigchld_action(&mut tasks, 0x5000, 2);
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(42)), 2);
+        assert_eq!(wait_any(&mut tasks, 0), Outcome::Return(-ECHILD));
+        assert_eq!(tasks.tasks[0].proc.pending_set(), 1 << 16, "SIGCHLD is still pending");
+    }
+
+    /// While a child still runs, `wait4` blocks even under auto-reap; once it exits the retry says
+    /// `ECHILD`, as Linux blocks "until all children terminate".
+    #[test]
+    fn autoreap_wait4_blocks_while_a_child_runs_then_says_echild() {
+        let (mut tasks, _cpu) = fork_table(0x11);
+        set_sigchld_action(&mut tasks, 1, 0);
+        assert_eq!(wait_any(&mut tasks, 0), Outcome::WaitForChild);
+        assert_eq!(
+            wait_any(&mut tasks, 1),
+            Outcome::Return(0),
+            "WNOHANG: a child still runs"
+        );
+        assert_eq!(tasks.remove_task(1, ExitKind::Signal(9)), 2);
+        assert_eq!(wait_any(&mut tasks, 0), Outcome::Return(-ECHILD));
+    }
+
+    /// The default disposition and a handler without `SA_NOCLDWAIT` keep the zombie (regression).
+    #[test]
+    fn default_and_handler_sigchld_keep_the_zombie_for_wait4() {
+        for (handler, flags) in [(0u64, 0u64), (0x5000, 0)] {
+            let (mut tasks, _cpu) = fork_table(0x11);
+            set_sigchld_action(&mut tasks, handler, flags);
+            assert_eq!(tasks.remove_task(1, ExitKind::Normal(42)), 2);
+            assert_eq!(wait_any(&mut tasks, 0), Outcome::Return(2), "handler {handler:#x}");
+            assert_eq!(tasks.tasks[0].mmu.borrow().read_u32(0x10_000).unwrap(), 42 << 8);
+        }
+    }
+
+    /// Only `SIGCHLD` auto-reaps: a clone child with another exit signal stays a zombie even with
+    /// `SIGCHLD` ignored.
+    #[test]
+    fn sigchld_ignore_does_not_reap_a_child_with_another_exit_signal() {
+        let (mut tasks, _cpu) = fork_table(10);
+        set_sigchld_action(&mut tasks, 1, 0);
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(7)), 2);
+        assert_eq!(
+            wait_any(&mut tasks, 0x8000_0000),
+            Outcome::Return(2),
+            "__WCLONE still finds the zombie"
+        );
+    }
+
+    /// Init ignoring `SIGCHLD` reaps an adopted zombie at once (Linux `reparent_leader` notifies init).
+    #[test]
+    fn adopted_zombie_is_autoreaped_when_init_ignores_sigchld() {
+        let (mut tasks, mut cpu) = fork_table(0x11);
+        assert_eq!(tasks.fork_current(&mut cpu, plain_fork_spec()), Ok(3));
+        assert!(tasks.switch_to_runnable(&mut cpu));
+        assert_eq!(tasks.exit_current(55), 3);
+        set_sigchld_action(&mut tasks, 1, 0);
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(8)), 2);
+        assert_eq!(
+            wait_any(&mut tasks, 0),
+            Outcome::Return(-ECHILD),
+            "the zombie was reaped"
         );
     }
 

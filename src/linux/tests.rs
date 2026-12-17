@@ -319,8 +319,10 @@ fn raised_signals_and_brk_reach_guest_handlers_on_every_tier() {
 }
 
 /// `sigchld.c`: a forked child exiting raises `SIGCHLD` in the parent with the child's pid and
-/// exit code (`CLD_EXITED`); blocked it stays pending until unblocked; default and `SIG_IGN`
-/// drop it and `wait4` still reaps.
+/// exit code (`CLD_EXITED`); blocked it stays pending until unblocked; the default disposition drops
+/// it and `wait4` still reaps; `SIG_IGN` and `SA_NOCLDWAIT` auto-reap the child (`wait4` says
+/// `ECHILD`, as Linux's `do_notify_parent`), `SIG_IGN` sending no signal and `SA_NOCLDWAIT` with a
+/// handler still sending it.
 #[test]
 fn sigchld_is_raised_on_child_exit_on_every_tier() {
     let elf = include_bytes!("../../tests/linux-elf/bin/sigchld.elf");
@@ -331,7 +333,8 @@ fn sigchld_is_raised_on_child_exit_on_every_tier() {
             out,
             "handler pid=2 status=42 code=1\n\
              blocked then unblocked: pid=3 status=7\n\
-             default and ignored SIGCHLD dropped, wait4 reaped\n\
+             default SIGCHLD dropped, wait4 reaped; ignored SIGCHLD auto-reaped, wait4 ECHILD\n\
+             SA_NOCLDWAIT: ECHILD and handler ran\n\
              sigchld: ok\n",
             "{tier:?}"
         );
