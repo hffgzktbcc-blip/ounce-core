@@ -2236,3 +2236,4 @@ mod kill_tests {
         assert_eq!(tasks.tasks[1].proc.pending_set(), 1 << 9);
     }
 }
+
