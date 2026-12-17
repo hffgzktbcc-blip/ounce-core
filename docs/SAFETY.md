@@ -1,6 +1,6 @@
 # Is this safe to run? Check it yourself
 
-You should not have to take our word for it. This section says what Ounce-Core touches on your machine, what is scanned on every push, and how you can run the same checks, or run the tool with no network at all.
+You should not have to take our word for it. This section says what Ounce-Core touches on your machine, what is scanned automatically, and how you can run the same checks, or run the tool with no network at all.
 
 ## What it touches
 
@@ -13,14 +13,22 @@ You should not have to take our word for it. This section says what Ounce-Core t
 | `--cpu=native` | Off unless built with the optional `nce` feature. Runs guest code on a real ARM CPU. Not in the release archives. |
 | `cargo test` | Writes to a temp directory, binds `127.0.0.1` for the workbench tests, and may call `node`, and `cc` on ARM64 hosts. |
 
-The main crate is built with `#![forbid(unsafe_code)]`. The only `unsafe` code is in two optional crates, `crates/ounce-nce` and `crates/ounce-recompiler`, which the release archives do not include. The Linux x86-64 release binary (v1.1.1, checked 17 Dec 2026) does not import the calls needed to connect out (`connect`, `sendto`); the only addresses inside it are GitHub links and `127.0.0.1`.
+The main crate is built with `#![forbid(unsafe_code)]`. The only `unsafe` code is in two optional crates, `crates/ounce-nce` and `crates/ounce-recompiler`. The release archives do include `ounce-recompiler`, because release builds turn on the `native-jit` feature: its `unsafe` code is confined to the `exec` module (executable memory and calls into generated code), and it runs only when you ask for the Tier-4 engine (`--cpu=tier4`; the default is Tier-3). `crates/ounce-nce` (`--cpu=native`) is not in the release archives.
+
+The Linux x86-64 release binary (v1.1.1, checked 17 Dec 2026) imports `socket`, `bind`, `recvmsg` and `sendmsg`, but not `connect` or `sendto`, and the only IPv4 address in it is `127.0.0.1`. Rerun that on any release archive with:
+
+```bash
+tar -xzf ounce-core-linux-x86_64.tar.gz
+nm --undefined-only ounce-core | grep -E ' (connect|sendto)$'          # prints nothing
+strings -a ounce-core | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | sort -u  # prints 127.0.0.1
+```
 
 ## What is checked automatically
 
 | Check | Looks for | When | Workflow |
 |---|---|---|---|
-| gitleaks, full history | Passwords, keys and tokens committed by mistake | Every push, pull request and weekly | [`trust-scan.yml`](../.github/workflows/trust-scan.yml) |
-| ClamAV | Known malware signatures in every file | Every push, pull request and weekly | [`trust-scan.yml`](../.github/workflows/trust-scan.yml) |
+| gitleaks, full history | Passwords, keys and tokens committed by mistake | Every push to main, every pull request and weekly | [`trust-scan.yml`](../.github/workflows/trust-scan.yml) |
+| ClamAV | Known malware signatures in every file | Every push to main, every pull request and weekly | [`trust-scan.yml`](../.github/workflows/trust-scan.yml) |
 | cargo-deny | Known security advisories, yanked or untrusted crates, licences | Rust or Cargo changes, and weekly | [`rust-security.yml`](../.github/workflows/rust-security.yml) |
 | CodeQL | Unsafe patterns in the Rust code | Rust or Cargo changes, and weekly | [`rust-security.yml`](../.github/workflows/rust-security.yml) |
 | Dependency review | New dependencies with known problems, on pull requests | Dependency or workflow changes | [`dependency-review.yml`](../.github/workflows/dependency-review.yml) |

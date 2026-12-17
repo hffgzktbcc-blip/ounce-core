@@ -38,7 +38,7 @@ curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-core/main/tests
 It prints `hello from aarch64 linux`, a `[run-elf] engine=Tier-3 instructions=17 syscalls=2` line, the system calls it made, and writes the JSON report. For Linux use `ounce-core-linux-x86_64.tar.gz` or `ounce-core-linux-arm64.tar.gz`; for Windows use `ounce-core-windows-x86_64.zip`. Each release ships `.sha256` files, `SHA256SUMS`, SBOMs and build attestations ([verify your download](docs/QUICKSTART.md#verify-your-download)). Also available: `cargo install ounce-core` and a [container](docs/QUICKSTART.md#install-from-cratesio-container-or-source).
 
 ## Is this safe to run? Check it yourself
-Guest programs cannot open network sockets, keep `/tmp` in memory, and see your files only through a read-only `--root`; `diverge` on a Linux ARM64 host also runs the program natively, outside the sandbox. Every push is scanned for committed secrets (gitleaks) and known malware (ClamAV). [SAFETY.md](docs/SAFETY.md) lists what each command touches, the commands to rerun every scan, how to build and run with no network, and how to check a download.
+Guest programs cannot open network sockets, keep `/tmp` in memory, and see your files only through a read-only `--root`; `diverge` on a Linux ARM64 host also runs the program natively, outside the sandbox. Every push to main and every pull request is scanned for committed secrets (gitleaks) and known malware (ClamAV). [SAFETY.md](docs/SAFETY.md) lists what each command touches, the commands to rerun every scan, how to build and run with no network, and how to check a download.
 
 ## Reproduce our results in one command
 `git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core && cd ounce-core && bash scripts/reproduce.sh paper`
