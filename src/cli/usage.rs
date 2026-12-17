@@ -318,3 +318,47 @@ pub(crate) fn run_jit_selftest() {
         std::process::exit(1);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_counts_one_column_per_character() {
+        assert_eq!(visible_width(""), 0);
+        assert_eq!(visible_width("hello"), 5);
+    }
+
+    #[test]
+    fn colour_sequences_add_no_width() {
+        assert_eq!(visible_width("\x1b[1mhi\x1b[0m"), 2);
+        assert_eq!(visible_width("\x1b[36mhi\x1b[0m"), 2);
+        assert_eq!(visible_width("\x1b[1m\x1b[36mhi\x1b[0m"), 2);
+    }
+
+    #[test]
+    fn wide_emoji_count_two_columns() {
+        for emoji in ['🎮', '🚀', '🖥', '🎨', '🧠', '🔊', '💾', '🌐', '🛡'] {
+            assert_eq!(visible_width(&emoji.to_string()), 2, "emoji {emoji:?}");
+        }
+    }
+
+    #[test]
+    fn variation_selector_adds_no_width() {
+        assert_eq!(visible_width("\u{fe0f}"), 0);
+        assert_eq!(visible_width("🛡\u{fe0f}"), 2);
+    }
+
+    #[test]
+    fn box_drawing_characters_count_one_column() {
+        assert_eq!(visible_width("─"), 1);
+        assert_eq!(visible_width("│"), 1);
+        assert_eq!(visible_width("┌──┐"), 4);
+    }
+
+    #[test]
+    fn mixed_text_adds_up() {
+        assert_eq!(visible_width("\x1b[36mLabel: \x1b[0m🎮 game"), 7 + 2 + 1 + 4);
+        assert_eq!(visible_width("\x1b[1mSecurity\x1b[0m 🛡\u{fe0f} ok"), 8 + 1 + 2 + 1 + 2);
+    }
+}
