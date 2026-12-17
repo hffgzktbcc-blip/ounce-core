@@ -2150,8 +2150,10 @@ impl Process {
     }
 
     /// The file descriptor `fd` as an exec target: its guest path (the scratch dentry that names the
-    /// inode, else `/dev/fd/N`), its bytes, and whether it closes on exec. Only a regular file or the
-    /// running program's own image can be run; anything else (a pipe, a directory, `AT_FDCWD`) is `EACCES`.
+    /// inode, else `/dev/fd/N`), its bytes, and whether it closes on exec. Only a regular file with
+    /// execute permission or the running program's own image can be run; anything else (a pipe, a
+    /// directory, `AT_FDCWD`, a file without the caller's execute bit) is `EACCES`, as `do_open_execat`
+    /// checks `MAY_EXEC` for `AT_EMPTY_PATH` too.
     fn exec_image_of_fd(&self, fd: i64) -> Result<(String, Vec<u8>, bool), i64> {
         if fd == AT_FDCWD {
             return Err(-EACCES);
@@ -2167,8 +2169,12 @@ impl Process {
             }
             FileKind::Inode(ino) => {
                 let inodes = self.inodes();
-                match inodes.get(&ino).map(|i| &i.kind) {
-                    Some(InodeKind::Regular(data) | InodeKind::HostFile(data)) => {
+                match inodes.get(&ino) {
+                    Some(Inode {
+                        kind: InodeKind::Regular(data) | InodeKind::HostFile(data),
+                        mode,
+                        ..
+                    }) if mode & 0o100 != 0 => {
                         let name = self
                             .dentries()
                             .iter()
@@ -2215,7 +2221,10 @@ impl Process {
     }
 
     /// The bytes of the file `norm` names, as `exec` would read them: a scratch inode from memory, anything
-    /// else from under `--root`. A directory is `EACCES`, as on Linux.
+    /// else from under `--root`. A directory is `EACCES`, as on Linux, and so is a regular file without the
+    /// caller's execute permission: Linux's `do_open_execat` checks `MAY_EXEC` before it reads the image. The
+    /// guest is the owner of every file it sees (`stat` reports uid 1000, the caller's), so the owner's
+    /// execute bit decides, as in `inode_permission`.
     fn read_executable(&self, norm: &str) -> Result<Vec<u8>, i64> {
         if self.is_allowed_path(norm) {
             if norm == "/tmp" || norm == "/var/tmp" {
@@ -2224,8 +2233,13 @@ impl Process {
             let Some(&ino) = self.dentries().get(norm) else {
                 return Err(-ENOENT);
             };
-            return match self.inodes().get(&ino).map(|i| &i.kind) {
-                Some(InodeKind::Regular(data)) => Ok(data.clone()),
+            let inodes = self.inodes();
+            return match inodes.get(&ino) {
+                Some(Inode {
+                    kind: InodeKind::Regular(data),
+                    mode,
+                    ..
+                }) if mode & 0o100 != 0 => Ok(data.clone()),
                 _ => Err(-EACCES),
             };
         }
@@ -2235,6 +2249,14 @@ impl Process {
         };
         if !meta.is_file() {
             return Err(-EACCES);
+        }
+        // A host without POSIX permission bits (Windows) has no execute permission to check;
+        // `host_perm`'s fallback has no execute bit, so only Unix can enforce it.
+        #[cfg(unix)]
+        {
+            if host_perm(&meta, 0o444) & 0o100 == 0 {
+                return Err(-EACCES);
+            }
         }
         if meta.len() > MAX_HOST_FILE {
             return Err(-EFBIG);
