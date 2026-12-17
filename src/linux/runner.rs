@@ -5,8 +5,8 @@ use super::layout::Layout;
 use super::signals::{CLD_EXITED, CLD_KILLED, SIGCHLD, SyncFault};
 use super::syscalls::{
     E2BIG, EAGAIN, EFAULT, EINVAL, ENOENT, ENOEXEC, ESRCH, ExecSpec, ForkSpec, LOCK_NB, MSG_DONTWAIT, Outcome, Output,
-    Process, RWF_NOWAIT, SYS_CLOCK_NANOSLEEP, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_NANOSLEEP, SYS_PREADV2, SYS_PSELECT6,
-    SYS_READ, SYS_READV, SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID, WNOHANG,
+    PIDFD_NONBLOCK, Process, RWF_NOWAIT, SYS_CLOCK_NANOSLEEP, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_NANOSLEEP, SYS_PREADV2,
+    SYS_PSELECT6, SYS_READ, SYS_READV, SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID, WNOHANG,
 };
 use super::threads::{SYS_TGKILL, SYS_TKILL, Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
@@ -1062,22 +1062,18 @@ impl TaskTable {
         }
     }
 
-    /// `pidfd_open`: validate the PID exists in the task table (or is a zombie child of the caller)
-    /// and allocate a pidfd in the calling process's descriptor table.
+    /// `pidfd_open`: validate the pid and flags as Linux does, then allocate a pidfd in the
+    /// calling process's descriptor table. Only `PIDFD_NONBLOCK` is a known flag and `pid` must be
+    /// positive; the target must exist, as a live task or a zombie in any process's child list.
     fn resolve_pidfd_open(&mut self, pid: u32, flags: u32) -> Result<u32, i64> {
-        // Check if the PID exists in the task table
-        let exists = self.task_index(pid).is_some();
-        // Also check if it's a zombie child of the caller
-        let caller = &self.tasks[self.current];
-        let is_zombie_child = caller.proc.is_zombie_child(pid);
-        if !exists && !is_zombie_child {
+        if flags & !PIDFD_NONBLOCK != 0 || pid == 0 || pid > i32::MAX as u32 {
+            return Err(-EINVAL);
+        }
+        let exists = self.task_index(pid).is_some() || self.tasks.iter().any(|t| t.proc.is_zombie_child(pid));
+        if !exists {
             return Err(-ESRCH);
         }
-        // Linux allows flags: PIDFD_NONBLOCK (since 5.10). We ignore flags for now.
-        let _ = flags;
-        // Allocate a pidfd in the caller's descriptor table
-        let caller = &mut self.tasks[self.current];
-        caller.proc.alloc_pidfd(pid)
+        self.tasks[self.current].proc.alloc_pidfd(pid, flags)
     }
 
     /// Every task's io-blocked threads may run again and retry their call. A blocked call that still
@@ -3088,5 +3084,120 @@ mod kill_tests {
         info[16..20].copy_from_slice(&1u32.to_le_bytes()); // si_pid: the caller
         assert_eq!(tasks.resolve_kill(2, 10, Some(info)), KillResolution::Returned(0));
         assert_eq!(tasks.tasks[1].proc.pending_set(), 1 << 9);
+    }
+}
+
+#[cfg(test)]
+mod pidfd_tests {
+    use super::super::syscalls::{EINVAL, ESRCH, SYS_FCNTL, SYS_WAIT4};
+    use super::*;
+    use crate::mmu::Permission;
+
+    struct Sink;
+    impl Output for Sink {
+        fn write(&mut self, _fd: u64, _data: &[u8]) {}
+    }
+
+    /// A parent task (pid 1) and one forked child (pid 2), the CPU in the parent.
+    fn parent_and_child() -> TaskTable {
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x2000, Permission::READ_WRITE);
+        let mut cpu = Cpu::new();
+        cpu.regs.pc = 0x4000;
+        let mut tasks = TaskTable::new(Task {
+            mmu: MmuHandle::new(mmu),
+            proc: Process::new(0x10_000),
+            threads: Threads::new(1),
+        });
+        let spec = ForkSpec {
+            flags: 0x11,
+            stack: 0,
+            ptid: 0,
+            tls: 0,
+            ctid: 0,
+        };
+        assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(2));
+        tasks
+    }
+
+    /// `fcntl(fd, cmd)` as the parent sees it.
+    fn fcntl(tasks: &mut TaskTable, fd: u32, cmd: u64) -> i64 {
+        let parent = &mut tasks.tasks[0];
+        let mut sink = Sink;
+        match parent.proc.dispatch(
+            SYS_FCNTL,
+            [fd.into(), cmd, 0, 0, 0, 0],
+            &mut parent.mmu.borrow_mut(),
+            &mut sink,
+        ) {
+            Outcome::Return(v) => v,
+            other => panic!("fcntl({fd}, {cmd}): {other:?}"),
+        }
+    }
+
+    /// The parent reaps one child's raw wait status through `wait4`.
+    fn reap(tasks: &mut TaskTable, pid: u64) -> u32 {
+        let parent = &mut tasks.tasks[0];
+        let mut sink = Sink;
+        assert_eq!(
+            parent.proc.dispatch(
+                SYS_WAIT4,
+                [pid, 0x10_000, 0, 0, 0, 0],
+                &mut parent.mmu.borrow_mut(),
+                &mut sink
+            ),
+            Outcome::Return(pid as i64)
+        );
+        parent.mmu.borrow().read_u32(0x10_000).unwrap()
+    }
+
+    const F_GETFL: u64 = 3;
+
+    /// The resolver: only `PIDFD_NONBLOCK` is a known flag, `pid` must be positive, a missing pid is
+    /// `ESRCH`, and a zombie still has a pid. The fd is `O_RDWR`, non-blocking on request, and
+    /// close-on-exec, as Linux opens it.
+    #[test]
+    fn pidfd_open_resolves_pids_and_flags_like_linux() {
+        let mut tasks = parent_and_child();
+        assert_eq!(tasks.resolve_pidfd_open(0, 0), Err(-EINVAL));
+        assert_eq!(tasks.resolve_pidfd_open(u32::MAX, 0), Err(-EINVAL), "-1 as a pid_t");
+        assert_eq!(tasks.resolve_pidfd_open(2, 0xdead_beef), Err(-EINVAL), "unknown flags");
+        assert_eq!(tasks.resolve_pidfd_open(9999, 0), Err(-ESRCH));
+        assert_eq!(tasks.resolve_pidfd_open(1, 0).map(|_| ()), Ok(()), "the caller itself");
+        let fd = tasks.resolve_pidfd_open(2, 0).unwrap();
+        let fd_nb = tasks.resolve_pidfd_open(2, PIDFD_NONBLOCK).unwrap();
+        assert_eq!(fcntl(&mut tasks, fd, F_GETFL), 0x2, "O_RDWR");
+        assert_eq!(fcntl(&mut tasks, fd_nb, F_GETFL), 0x802, "O_RDWR | O_NONBLOCK");
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(0)), 2);
+        assert!(tasks.resolve_pidfd_open(2, 0).is_ok(), "a zombie still has a pid");
+    }
+
+    /// Readiness follows the target through the real task table: not ready while it runs, ready
+    /// while its zombie lingers, and still ready after `wait4` reaps it.
+    #[test]
+    fn pidfd_stays_ready_after_the_child_is_reaped() {
+        let mut tasks = parent_and_child();
+        let fd = tasks.resolve_pidfd_open(2, 0).unwrap();
+        assert!(!tasks.tasks[0].proc.is_fd_readable(fd.into()));
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(0)), 2);
+        assert!(tasks.tasks[0].proc.is_fd_readable(fd.into()), "a zombie is readable");
+        assert_eq!(reap(&mut tasks, 2), 0);
+        assert!(
+            tasks.tasks[0].proc.is_fd_readable(fd.into()),
+            "a reaped target stays readable"
+        );
+    }
+
+    /// A `SIGCHLD`-ignoring parent auto-reaps the child (#1524); the pidfd is ready all the same.
+    #[test]
+    fn pidfd_is_ready_after_an_auto_reap() {
+        let mut tasks = parent_and_child();
+        let fd = tasks.resolve_pidfd_open(2, 0).unwrap();
+        tasks.tasks[0].proc.sigactions[17][0..8].copy_from_slice(&1u64.to_le_bytes()); // SIGCHLD -> SIG_IGN
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(0)), 2);
+        assert!(
+            tasks.tasks[0].proc.is_fd_readable(fd.into()),
+            "an auto-reaped target is readable"
+        );
     }
 }

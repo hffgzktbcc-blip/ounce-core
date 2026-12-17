@@ -194,6 +194,8 @@ pub const SYS_MPROTECT: u64 = 226;
 pub const SYS_MINCORE: u64 = 232;
 pub const SYS_CLONE3: u64 = 435;
 pub const SYS_PIDFD_OPEN: u64 = 434;
+/// `pidfd_open`'s only flag (Linux 5.10): the pidfd is opened non-blocking, as `O_NONBLOCK`.
+pub(super) const PIDFD_NONBLOCK: u32 = O_NONBLOCK;
 pub const SYS_WAIT4: u64 = 260;
 pub const SYS_WAITID: u64 = 95;
 pub const CLONE_THREAD: u64 = 0x0001_0000;
@@ -1305,18 +1307,15 @@ impl Process {
         fd
     }
 
-    /// Allocates a pidfd for the given target PID. The pidfd is a file descriptor that refers
-    /// to the process and can be used with poll/epoll to wait for process exit.
-    pub(super) fn alloc_pidfd(&mut self, pid: u32) -> Result<u32, i64> {
-        // PIDFD_NONBLOCK flag (O_NONBLOCK equivalent) could be passed via flags, but we ignore it for now.
+    /// Allocates a pidfd for the given target PID: `O_RDWR`, `O_NONBLOCK` when `PIDFD_NONBLOCK`
+    /// was asked for, and always close-on-exec, as Linux opens it.
+    pub(super) fn alloc_pidfd(&mut self, pid: u32, flags: u32) -> Result<u32, i64> {
         let file = OpenFile {
             kind: FileKind::PidFd(pid),
             offset: 0,
-            flags: 0,
+            flags: O_RDWR | (flags & PIDFD_NONBLOCK),
             dir: None,
         };
-        // pidfds are typically opened with O_CLOEXEC by default in Linux, but we follow the flags.
-        // For now, use cloexec=false; the caller can set it via fcntl if needed.
         self.alloc_fd(file, false, 0)
     }
 
@@ -2528,7 +2527,7 @@ impl Process {
             return Outcome::Return(-EINVAL);
         }
         if idtype == P_PIDFD {
-            // no pidfd is ever open here, so a non-negative descriptor is never a pidfd: EBADF
+            // pidfds exist (see `pidfd_open`), but `waitid(P_PIDFD)` is not supported: EBADF
             return Outcome::Return(-EBADF);
         }
         let mypid = i64::from(self.pid);

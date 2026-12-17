@@ -1138,6 +1138,36 @@ fn pidfd_open_returns_pidfdopen_outcome_for_nonexistent_pid() {
     );
 }
 
+/// `pidfd_open`'s descriptor is `O_RDWR`, non-blocking only with `PIDFD_NONBLOCK`, and
+/// close-on-exec, as Linux opens it; `write` is `EINVAL`, not `EBADF`.
+#[test]
+fn pidfd_descriptor_is_rdwr_nonblocking_on_request_and_cloexec() {
+    use super::syscalls::{Outcome, PIDFD_NONBLOCK, Process, SYS_FCNTL, SYS_WRITE};
+    use crate::mmu::Memory;
+    const F_GETFL: u64 = 3;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, crate::mmu::Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let fd = proc.alloc_pidfd(77, 0).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_FCNTL, [fd.into(), F_GETFL, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0x2),
+        "O_RDWR"
+    );
+    assert_eq!(
+        proc.dispatch(SYS_WRITE, [fd.into(), 0x1000, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-22),
+        "write on a pidfd is EINVAL"
+    );
+    let fd = proc.alloc_pidfd(77, PIDFD_NONBLOCK).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_FCNTL, [fd.into(), F_GETFL, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0x802),
+        "O_RDWR | O_NONBLOCK"
+    );
+}
+
 /// A pidfd's poll bits belong to its target, not to the holder's child list: a target that was
 /// never the poller's child still reports its exit, and the readiness Linux keeps after a reap
 /// (`POLLIN`, then `POLLIN|POLLHUP`) survives in the shared file state.
@@ -1156,7 +1186,7 @@ fn pidfd_poll_reports_a_non_child_target_and_survives_its_reaping() {
     let mut mem = Memory::new();
     mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
     let mut out = Capture::default();
-    let fd = proc.alloc_pidfd(77).unwrap();
+    let fd = proc.alloc_pidfd(77, 0).unwrap();
     mem.write_bytes(0x1000, &(fd as i32).to_le_bytes()).unwrap();
     mem.write_bytes(0x1004, &1i16.to_le_bytes()).unwrap(); // POLLIN
     assert_eq!(
@@ -1192,7 +1222,7 @@ fn pidfd_epoll_reports_exit_and_hangup() {
         Outcome::Return(fd) => fd,
         other => panic!("epoll_create1: {other:?}"),
     };
-    let pidfd = proc.alloc_pidfd(77).unwrap();
+    let pidfd = proc.alloc_pidfd(77, 0).unwrap();
     mem.write_u64(0x1000, 1).unwrap(); // EPOLLIN
     assert_eq!(
         proc.dispatch(
