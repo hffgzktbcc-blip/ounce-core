@@ -611,29 +611,20 @@ struct OrbitsAssets {
     arm_ref: Option<PathBuf>,
 }
 
-fn env_or_fallback(var: &str, candidates: &[PathBuf]) -> Option<PathBuf> {
-    if let Some(v) = std::env::var_os(var) {
-        let p = PathBuf::from(v);
-        return p.is_file().then_some(p);
-    }
-    candidates.iter().find(|p| p.is_file()).cloned()
+/// A demo file comes only from its environment variable; the workbench never guesses at a home
+/// directory. `OUNCE_ORBITS_PROGRAM` is the `sgp4_O2` program, `OUNCE_ORBITS_DATA` the Space-Track
+/// TLE file and `OUNCE_ORBITS_ARM_REF` the recorded ARM hardware output (`scripts/reproduce.sh`
+/// fetches the public data).
+fn env_file(var: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os(var)?);
+    path.is_file().then_some(path)
 }
 
 fn resolve_orbits_assets() -> OrbitsAssets {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut prog_cands = Vec::new();
-    let mut data_cands = Vec::new();
-    let mut arm_cands = Vec::new();
-    if let Some(h) = home {
-        prog_cands.push(h.join("agent-bus/demo/work/sgp4_O2"));
-        data_cands.push(h.join("agent-bus/demo/work/spacetrack-tles.tle"));
-        data_cands.push(h.join("Projects/ounce-artifacts/spacetrack-sgp4/2026-12-02/spacetrack-tles.tle"));
-        arm_cands.push(h.join("Projects/ounce-artifacts/spacetrack-sgp4/2026-12-02/guest_output.txt"));
-    }
     OrbitsAssets {
-        program: env_or_fallback("OUNCE_ORBITS_PROGRAM", &prog_cands),
-        data: env_or_fallback("OUNCE_ORBITS_DATA", &data_cands),
-        arm_ref: env_or_fallback("OUNCE_ORBITS_ARM_REF", &arm_cands),
+        program: env_file("OUNCE_ORBITS_PROGRAM"),
+        data: env_file("OUNCE_ORBITS_DATA"),
+        arm_ref: env_file("OUNCE_ORBITS_ARM_REF"),
     }
 }
 
@@ -1016,7 +1007,7 @@ impl Lab {
                 "0".repeat(64),
                 0,
                 budget,
-                "Could not check: the stored satellite orbit program (sgp4_O2) was not found on this computer.",
+                "Could not check: the satellite orbit program (sgp4_O2) was not found. Set OUNCE_ORBITS_PROGRAM to its path.",
                 cmd_desc,
             );
         };
@@ -1052,7 +1043,7 @@ impl Lab {
                     prog_sha,
                     prog_len,
                     budget,
-                    "Could not check: stored Space-Track orbit records (spacetrack-tles.tle) were not found on this computer.",
+                    "Could not check: Space-Track orbit records (spacetrack-tles.tle) were not found. Set OUNCE_ORBITS_DATA to the file's path.",
                     cmd_desc,
                 );
             };
