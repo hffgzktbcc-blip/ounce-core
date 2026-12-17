@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- CI: `rerun-no-runner.yml` now reruns a run cancelled by GitHub's "not acquired by Runner" capacity failure up to attempt 4 (previously attempt 3 was the last), so a longer runner outage can still heal automatically. On 2026-12-17 a macOS runner outage outlasted all three auto-reruns and main stayed red about 1h17m until a manual attempt 4 went green in about 60 s. No coverage change.
+
 - Added: `scripts/verify/external_scoreboards.sh yarpgen` (and a `yarpgen` choice in the `Conformance scoreboards` workflow) builds YARPGen from a pinned commit, generates programs for seeds 1 to 100, compiles each at -O1, -O2 and -O3 and compares every engine run with the native AArch64 run of the same ELF. First run on a Neoverse-N2 runner ([49897454068](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/49897454068)): 222 of 300 builds compared, 0 mismatches on the interpreter, Tier-3 and Tier-4; 15 builds (5 seeds) have more than 1 GiB of static data, which the loader refuses (exit status 72), and 63 builds (21 seeds) did not link. Test and CI tooling only; no emulator change.
 
 - Fixed: native execution (`--cpu=native`, the optional `nce` feature) now raises SIGILL for the ten EL0 DC operations that require FEAT_MTE - DC GVA, GZVA, CGVAC, CGDVAC, CGVAP, CGDVAP, CGVADP, CGDVADP, CIGVAC and CIGDVAC - instead of leaving the result to the host CPU: a host with MTE ran them (DC GZVA also zeroed memory) and one without raised SIGILL. The NCE patcher replaces each word in place with `UDF #0` and keeps the original word for fault reporting, so the guest gets signal 4 at the original pc on every host. DC ZVA and the six non-MTE EL0 cache operations are unchanged.
