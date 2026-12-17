@@ -83,6 +83,7 @@ elif [ "$have_gh" -eq 1 ] && [ -n "$tag" ]; then
   fi
 fi
 
+hash_state=unknown
 if [ -z "$actual" ]; then
   : # already reported above
 elif [ -z "$sums" ]; then
@@ -92,10 +93,12 @@ else
   if [ -z "$expected" ]; then
     echo "could-not-check sha256: $name is not listed in ${sums##*/} (local sha256 $actual)"
   elif [ "$expected" = "$actual" ]; then
+    hash_state=ok
     echo "OK sha256: $name matches ${sums##*/}"
   else
-    echo "MISMATCH sha256: ${sums##*/} says $expected, archive is $actual"
+    hash_state=mismatch
     mismatch=1
+    echo "MISMATCH sha256: ${sums##*/} says $expected, archive is $actual"
   fi
 fi
 
@@ -105,7 +108,17 @@ elif gh attestation verify "$archive" --repo "$REPO" >/dev/null 2>"$tmp/att.err"
   echo "OK attestation: $name was built by $REPO's release workflow"
 else
   reason=$(sed -n 's/^[[:space:]]*//; /./{p;q;}' "$tmp/att.err" | cut -c1-200)
-  echo "could-not-check attestation: ${reason:-gh attestation verify failed}"
+  case "$reason" in
+    *404*|*"Not Found"*|*"no attestations"*)
+      # The digest has no attestation. Say whether that is expected.
+      case "$hash_state" in
+        mismatch) echo "could-not-check attestation: no attestation for this file, which already mismatches SHA256SUMS; gh: $reason" ;;
+        ok) echo "could-not-check attestation: this release has no attestation for the archive; gh: $reason" ;;
+        *) echo "could-not-check attestation: no attestation found for this file; gh: $reason" ;;
+      esac
+      ;;
+    *) echo "could-not-check attestation: ${reason:-gh attestation verify failed}" ;;
+  esac
 fi
 
 exit "$mismatch"
