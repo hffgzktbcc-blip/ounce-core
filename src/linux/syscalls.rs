@@ -1953,6 +1953,7 @@ impl Process {
         child.pid = pid;
         child.children.clear();
         child.signals.clear();
+        child.itimer = None;
         let inherited: Vec<u64> = child.files.values().map(|f| f.desc).collect();
         for desc in inherited {
             child.ref_desc(desc);
@@ -1990,6 +1991,7 @@ impl Process {
             }
         }
         self.signals.clear();
+        self.itimer = None;
         self.alt_stack = [0, 2, 0];
         self.cur_sp = 0;
         self.wait_timed = false;

@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Fixed: interval timers (`alarm`, `setitimer` with `ITIMER_REAL`) are now cleared at `fork` and `execve`, as Linux does. Before, an armed timer in the parent would also fire in the child after `fork`, and survive an `execve`; now the child starts with no timer and `execve` resets it. Limits are in [LIMITS.md](docs/LIMITS.md) ([#1092](https://github.com/hffgzktbcc-blip/ounce-core/issues/1092)).
+
 - Added: `execve`/`execveat` of a `#!` script now runs its interpreter with Linux's rebuilt `argv` (interpreter, optional argument, script path, original `argv[1..]`), following nested scripts up to five deep (`ELOOP` after that) instead of returning `ENOEXEC` (#1092). A script whose interpreter is missing now returns `ENOENT`, as on Linux. Limits: `docs/LIMITS.md`.
 
 - Accessibility: the site pages (index, results, contribute, status, press, maintainers and playground) now start with a "Skip to main content" link that points to `id="main"` on their `<main>` element, matching the existing pattern on the research page, so keyboard and screen-reader users can bypass the navigation bar.
