@@ -2147,6 +2147,52 @@ fn exec_closes_o_cloexec_descriptors_and_keeps_the_rest() {
     assert!(!proc.is_fd_open(closed), "O_CLOEXEC closes it");
 }
 
+/// An armed `alarm`/`setitimer` timer stays with the parent at `fork` and is not inherited by the child, while
+/// `execve` keeps it, as `setitimer(2)` says ("A child created via fork does not inherit its parent's interval
+/// timers. Interval timers are preserved across execve").
+#[test]
+fn fork_clears_the_interval_timer_and_exec_keeps_it() {
+    use super::syscalls::{Outcome, Process, SYS_GETITIMER, SYS_SETITIMER};
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    // struct itimerval { interval: {0 s, 0 us}, value: {100 s, 0 us} }
+    for (i, word) in [0u64, 0, 100, 0].into_iter().enumerate() {
+        mem.write_u64(0x1000 + i as u64 * 8, word).unwrap();
+    }
+    assert_eq!(
+        proc.dispatch(SYS_SETITIMER, [0, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // seconds left on ITIMER_REAL, read back through getitimer
+    let secs_left = |p: &mut Process, mem: &mut Memory, out: &mut Capture| {
+        assert_eq!(
+            p.dispatch(SYS_GETITIMER, [0, 0x1100, 0, 0, 0, 0], mem, out),
+            Outcome::Return(0)
+        );
+        mem.read_u64(0x1100 + 16).unwrap()
+    };
+    assert!(
+        secs_left(&mut proc, &mut mem, &mut out) >= 99,
+        "the parent's timer is armed"
+    );
+
+    let mut child = proc.forked(2);
+    assert_eq!(
+        secs_left(&mut child, &mut mem, &mut out),
+        0,
+        "the forked child has no timer"
+    );
+    assert!(
+        secs_left(&mut proc, &mut mem, &mut out) >= 99,
+        "fork leaves the parent's timer armed"
+    );
+
+    proc.exec_reset(0x2000, "/args", &[], Vec::new());
+    assert!(secs_left(&mut proc, &mut mem, &mut out) >= 99, "execve keeps the timer");
+}
+
 /// `execveat` with a plain path and `flags = 0` replaces the image exactly like `execve`.
 #[test]
 fn execveat_with_a_plain_path_replaces_the_image() {

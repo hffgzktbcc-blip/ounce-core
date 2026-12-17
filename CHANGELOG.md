@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Fixed: a forked child no longer inherits the parent's `alarm`/`setitimer` timer, as on Linux (`setitimer(2)`: a child created via `fork` does not inherit its parent's interval timers; they are preserved across `execve`, which stays unchanged). Before, an `alarm` armed before `fork` also fired in the child. The fix is in `Process::forked`; [LIMITS.md](docs/LIMITS.md) updated ([#1092](https://github.com/hffgzktbcc-blip/ounce-core/issues/1092)).
+
 - Added: `execveat` with `AT_EMPTY_PATH` (the call behind `fexecve`) now runs the file a descriptor refers to (a scratch or `--root` regular file, or the open `/proc/self/exe`); a directory, pipe or `AT_FDCWD` is `EACCES`, a bad descriptor `EBADF`, and a `#!` script reached through a close-on-exec descriptor `ENOENT`. Unknown `execveat` flag bits are now `EINVAL` (Linux's errno) instead of `EOPNOTSUPP`; `AT_SYMLINK_NOFOLLOW` stays `EOPNOTSUPP`. Part of #1092.
 
 - Added: `execve`/`execveat` of a `#!` script now runs its interpreter with Linux's rebuilt `argv` (interpreter, optional argument, script path, original `argv[1..]`), following nested scripts up to five deep (`ELOOP` after that) instead of returning `ENOEXEC` (#1092). A script whose interpreter is missing now returns `ENOENT`, as on Linux. Limits: `docs/LIMITS.md`.
