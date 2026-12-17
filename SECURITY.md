@@ -22,8 +22,8 @@ The current static-analysis alert review is recorded in
 
 ## If you are asked to test Ounce-Core
 
-You do not need to trust this repository to try it. The README section
-[Is this safe to run? Check it yourself](README.md#is-this-safe-to-run-check-it-yourself) lists what
+You do not need to trust this repository to try it. The guide
+[Is this safe to run? Check it yourself](docs/SAFETY.md) lists what
 the tool touches on your machine, and gives the commands to:
 
 - rerun the secret, malware and dependency scans that run on GitHub,
@@ -35,7 +35,7 @@ Two things to know before you run anything:
 - `ounce-core diverge` on a Linux ARM64 host also runs the program natively, outside the
   sandbox, to compare results. Use it only on programs you would run directly.
 - `ounce-core ui` serves a page on `127.0.0.1` only and saves your checks in a local folder
-  (see the README for the path on each system).
+  (see [docs/SAFETY.md](docs/SAFETY.md) for the path on each system).
 
 ## What the automated scans cover, and what they do not
 
@@ -45,6 +45,6 @@ its dependencies whenever either changes, and weekly. OpenSSF Scorecard rates th
 security practices.
 
 These scans find known problems. They cannot show that code has no bugs or no new kind of
-malicious behaviour, so the README also explains how to run the tool with no network and with
+malicious behaviour, so [docs/SAFETY.md](docs/SAFETY.md) also explains how to run the tool with no network and with
 nothing of yours mounted. If anything looks wrong to you, please report it privately as described
 above, even if you are not sure it is a real problem.

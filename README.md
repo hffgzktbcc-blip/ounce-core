@@ -5,13 +5,7 @@
 **Run 64-bit ARM Linux programs on your laptop - then check the answer.**
 Three engines execute the same program, and the result is compared against a named outside reference - real ARM silicon first, QEMU second. Written in safe Rust, one download, no Docker or VM. Not a QEMU replacement.
 
-[![CI](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml)
-[![Differential](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml)
-[![Release](https://img.shields.io/github/v/release/hffgzktbcc-blip/ounce-core?style=flat-square&color=84b89e)](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest) [![Downloads](https://img.shields.io/github/downloads/hffgzktbcc-blip/ounce-core/total)](https://github.com/hffgzktbcc-blip/ounce-core/releases)
-[![MIT](https://img.shields.io/badge/License-MIT-84b89e?style=flat-square)](LICENSE)
-[![Safety scans](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/trust-scan.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/trust-scan.yml)
-[![CodeQL and cargo-deny](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/rust-security.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/rust-security.yml)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/hffgzktbcc-blip/ounce-core/badge)](https://scorecard.dev/viewer/?uri=github.com/hffgzktbcc-blip/ounce-core)
+[![CI](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml) [![Differential](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml) [![Release](https://img.shields.io/github/v/release/hffgzktbcc-blip/ounce-core?style=flat-square&color=84b89e)](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest) [![Downloads](https://img.shields.io/github/downloads/hffgzktbcc-blip/ounce-core/total)](https://github.com/hffgzktbcc-blip/ounce-core/releases) [![MIT](https://img.shields.io/badge/License-MIT-84b89e?style=flat-square)](LICENSE) [![Safety scans](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/trust-scan.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/trust-scan.yml) [![CodeQL and cargo-deny](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/rust-security.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/rust-security.yml) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/hffgzktbcc-blip/ounce-core/badge)](https://scorecard.dev/viewer/?uri=github.com/hffgzktbcc-blip/ounce-core)
 
 **[Try it in your browser](https://hffgzktbcc-blip.github.io/ounce-core/playground/)** · **[Latest release](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest)** · **[Website](https://hffgzktbcc-blip.github.io/ounce-core/)**
 
@@ -44,80 +38,7 @@ curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-core/main/tests
 It prints `hello from aarch64 linux`, a `[run-elf] engine=Tier-3 instructions=17 syscalls=2` line, the system calls it made, and writes the JSON report. For Linux use `ounce-core-linux-x86_64.tar.gz` or `ounce-core-linux-arm64.tar.gz`; for Windows use `ounce-core-windows-x86_64.zip`. Each release ships `.sha256` files, `SHA256SUMS`, SBOMs and build attestations ([verify your download](docs/QUICKSTART.md#verify-your-download)). Also available: `cargo install ounce-core` and a [container](docs/QUICKSTART.md#install-from-cratesio-container-or-source).
 
 ## Is this safe to run? Check it yourself
-
-You should not have to take our word for it. This section says what Ounce-Core touches on your machine, what is scanned on every push, and how you can run the same checks, or run the tool with no network at all.
-
-### What it touches
-
-| When you run | What it does on your machine |
-|---|---|
-| `ounce-core run-elf prog` | Runs the ARM64 program inside the emulator. The guest cannot open network sockets (it gets `EAFNOSUPPORT`). Its `/tmp`, `/var/tmp` and `/dev/shm` are in memory and vanish when it exits. Without `--root`, nothing the guest does reaches your file system. |
-| `ounce-core run-elf --root=DIR prog` | Same, and the guest can read (never write) files under `DIR`. Paths cannot climb out of `DIR`. |
-| `ounce-core diverge` on a Linux ARM64 host | Also runs the program **natively, outside the sandbox**, to compare results. Only point it at programs you would run anyway. On other hosts nothing runs natively. |
-| `ounce-core ui` | Starts a local web page on `127.0.0.1` only, protected by a random token, and opens your browser. Saved checks go to `~/.ounce-core/checks` (Linux), `~/Library/Application Support/Ounce Core/Checks` (macOS), `%LOCALAPPDATA%\Ounce Core\Checks` (Windows), or `OUNCE_LAB_DIR`. |
-| `--cpu=native` | Off unless built with the optional `nce` feature. Runs guest code on a real ARM CPU. Not in the release archives. |
-| `cargo test` | Writes to a temp directory, binds `127.0.0.1` for the workbench tests, and may call `node`, and `cc` on ARM64 hosts. |
-
-The main crate is built with `#![forbid(unsafe_code)]`. The only `unsafe` code is in two optional crates, `crates/ounce-nce` and `crates/ounce-recompiler`, which the release archives do not include. The Linux x86-64 release binary (v1.1.1, checked 17 Dec 2026) does not import the calls needed to connect out (`connect`, `sendto`); the only addresses inside it are GitHub links and `127.0.0.1`.
-
-### What is checked automatically
-
-| Check | Looks for | When | Workflow |
-|---|---|---|---|
-| gitleaks, full history | Passwords, keys and tokens committed by mistake | Every push, pull request and weekly | [`trust-scan.yml`](.github/workflows/trust-scan.yml) |
-| ClamAV | Known malware signatures in every file | Every push, pull request and weekly | [`trust-scan.yml`](.github/workflows/trust-scan.yml) |
-| cargo-deny | Known security advisories, yanked or untrusted crates, licences | Rust or Cargo changes, and weekly | [`rust-security.yml`](.github/workflows/rust-security.yml) |
-| CodeQL | Unsafe patterns in the Rust code | Rust or Cargo changes, and weekly | [`rust-security.yml`](.github/workflows/rust-security.yml) |
-| Dependency review | New dependencies with known problems, on pull requests | Dependency or workflow changes | [`dependency-review.yml`](.github/workflows/dependency-review.yml) |
-| OpenSSF Scorecard | Repository practices: pinned actions, branch protection, signed releases | Every push to main and weekly | [`scorecard.yml`](.github/workflows/scorecard.yml) |
-
-A green badge means these tools found nothing on the last commit they checked. It does not mean the code has no bugs, and no scan can promise that. It means anyone can rerun the same checks and get the same answer.
-
-### Run the same checks yourself
-
-```bash
-git clone https://github.com/hffgzktbcc-blip/ounce-core && cd ounce-core
-
-# Secrets in the whole history (a few published test vectors are listed in .gitleaks.toml)
-gitleaks git -v .
-
-# Known malware signatures
-freshclam && clamscan -r --infected .
-
-# Security advisories, yanked crates, licences and sources
-cargo install cargo-deny --locked && cargo deny --all-features --locked check
-cargo install cargo-audit --locked && cargo audit
-```
-
-The test programs under `tests/` are small ARM64 binaries. Every one has its source next to it except `text-store-segv.elf`, a deliberately broken copy of a test program used to check crash handling.
-
-### Run it with no network
-
-```bash
-# Build and test inside Docker with networking switched off.
-# Step 1 downloads the pinned crates (the only step that needs the network).
-docker run --rm -v "$PWD":/src -w /src -e CARGO_HOME=/src/.docker-cargo rust:1.99 cargo fetch --locked
-# Step 2 builds and tests with no network at all.
-docker run --rm --network none -v "$PWD":/src -w /src -e CARGO_HOME=/src/.docker-cargo \
-  rust:1.99 cargo test --release --locked --offline
-
-# Or run a release binary with no network and only the current folder visible, read-only.
-docker run --rm --network none --read-only -v "$PWD":/work:ro -w /work debian:trixie-slim \
-  ./ounce-core run-elf ./your-program
-```
-
-A virtual machine with networking turned off works just as well.
-
-### Check a download is the one we published
-
-Every release ships `SHA256SUMS`, a `.sha256` per archive, an SPDX software bill of materials, and a GitHub build attestation that ties the archive to the workflow run that built it.
-
-```bash
-sha256sum --ignore-missing -c SHA256SUMS
-gh attestation verify ounce-core-*.tar.gz --repo hffgzktbcc-blip/ounce-core
-```
-
-More detail is in [Verify your download](docs/QUICKSTART.md#verify-your-download). To report a security problem privately, see [SECURITY.md](SECURITY.md).
+Guest programs cannot open network sockets, keep `/tmp` in memory, and see your files only through a read-only `--root`; `diverge` on a Linux ARM64 host also runs the program natively, outside the sandbox. Every push is scanned for committed secrets (gitleaks) and known malware (ClamAV). [SAFETY.md](docs/SAFETY.md) lists what each command touches, the commands to rerun every scan, how to build and run with no network, and how to check a download.
 
 ## Reproduce our results in one command
 `git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core && cd ounce-core && bash scripts/reproduce.sh paper`
