@@ -1945,14 +1945,15 @@ impl Process {
     /// The process state of a child made by fork: its own descriptor table (with its own close-on-exec
     /// flags) over the same open file descriptions, working directory and signal handlers under a new
     /// `pid`, whose parent is this process. The child starts with no children of its own (the parent's
-    /// list would otherwise make it wait for its siblings) and, as on Linux, no pending signals (the
-    /// parent's queued `SIGCHLD` must not be delivered again in the child).
+    /// list would otherwise make it wait for its siblings) and, as on Linux, no pending signals and no
+    /// armed interval timer (the parent's `ITIMER_REAL` must not fire in the child).
     pub fn forked(&self, pid: u32) -> Self {
         let mut child = self.clone();
         child.ppid = self.pid;
         child.pid = pid;
         child.children.clear();
         child.signals.clear();
+        child.itimer = None;
         let inherited: Vec<u64> = child.files.values().map(|f| f.desc).collect();
         for desc in inherited {
             child.ref_desc(desc);

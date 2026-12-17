@@ -1419,6 +1419,49 @@ fn fork_isolates_writes_in_both_directions() {
     }
 }
 
+/// A forked child does not inherit the parent's armed `ITIMER_REAL`: the parent sets an alarm
+/// for 10 ms, forks, and then the child runs long enough that the parent's alarm would have
+/// fired if it were inherited. The child must not receive `SIGALRM` (it exits 0); the parent's
+/// alarm is verified separately in `interval_timer_answers_like_linux`.
+#[test]
+fn forked_child_does_not_inherit_itimer() {
+    let mut g = GuestAsm::new();
+    let status = g.scratch(4);
+    // parent: alarm(10ms) then fork
+    g.movz(0, 10); // alarm(10)
+    g.syscall(27); // alarm
+    // clone(SIGCHLD)
+    g.movz(0, 0x11);
+    for reg in 1..=4 {
+        g.zero(reg);
+    }
+    g.syscall(220); // clone
+    let to_child = g.branch_if_zero(0);
+    // parent: wait for child, then exit 0
+    g.addr(10, status);
+    g.mov(1, 10);
+    g.zero(2);
+    g.zero(3);
+    g.syscall(260); // wait4
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    // child: do some work (20 getpid syscalls ~20ms in deterministic mode) and exit 0;
+    // must NOT get SIGALRM from parent's alarm
+    for _ in 0..20 {
+        g.syscall(172); // getpid
+    }
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["fork_alarm"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert!(out.is_empty(), "{tier:?}");
+    }
+}
+
 /// `CLONE_VM` (the flag `vfork` passes) keeps one address space: the parent's store is seen by the
 /// child and the child's store is seen by the parent, unlike `fork`'s copy-on-write. The main
 /// process exits 0 only when both directions hold (1: the child's store did not come back,
