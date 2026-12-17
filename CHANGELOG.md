@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: `execveat` with `AT_EMPTY_PATH` (the call behind `fexecve`) now runs the file a descriptor refers to (a scratch or `--root` regular file, or the open `/proc/self/exe`); a directory, pipe or `AT_FDCWD` is `EACCES`, a bad descriptor `EBADF`, and a `#!` script reached through a close-on-exec descriptor `ENOENT`. Unknown `execveat` flag bits are now `EINVAL` (Linux's errno) instead of `EOPNOTSUPP`; `AT_SYMLINK_NOFOLLOW` stays `EOPNOTSUPP`. Part of #1092.
+
 - Added: `execve`/`execveat` of a `#!` script now runs its interpreter with Linux's rebuilt `argv` (interpreter, optional argument, script path, original `argv[1..]`), following nested scripts up to five deep (`ELOOP` after that) instead of returning `ENOEXEC` (#1092). A script whose interpreter is missing now returns `ENOENT`, as on Linux. Limits: `docs/LIMITS.md`.
 
 - Accessibility: the site pages (index, results, contribute, status, press, maintainers and playground) now start with a "Skip to main content" link that points to `id="main"` on their `<main>` element, matching the existing pattern on the research page, so keyboard and screen-reader users can bypass the navigation bar.

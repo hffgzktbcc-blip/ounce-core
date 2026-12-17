@@ -1964,6 +1964,12 @@ fn exec_call_guest(nr: u16, dirfd: i64, path: &str, argv: &[&str], envp: &[&str]
 /// A guest that writes `image` to `/tmp/prog` in the scratch area and execs it, exiting with x0 (the
 /// errno) if the exec returns. This is the one way to exec a scratch program without `--root`.
 fn scratch_writer_guest(image: &[u8]) -> Vec<u8> {
+    scratch_writer_guest_with(image, false)
+}
+
+/// [`scratch_writer_guest`], optionally running the written file by its descriptor instead:
+/// `execveat(fd, "", NULL, NULL, AT_EMPTY_PATH)`, the call behind `fexecve`.
+fn scratch_writer_guest_with(image: &[u8], fexec: bool) -> Vec<u8> {
     const BASE: u64 = 0x40_0000;
     const CODE_OFF: u64 = 120;
     let mut data: Vec<u8> = Vec::new();
@@ -1985,10 +1991,19 @@ fn scratch_writer_guest(image: &[u8]) -> Vec<u8> {
         code.extend(load_imm(2, image.len() as u64));
         code.push(0xD280_0000 | 64 << 5 | 8); // mov x8, #64 (write)
         code.push(0xD400_0001); // svc #0
-        code.push(0xAA0A_03E0); // mov x0, x10
-        code.push(0xAA1F_03E1); // mov x1, xzr (argv = NULL)
-        code.push(0xAA1F_03E2); // mov x2, xzr (envp = NULL)
-        code.push(0xD280_0000 | 221 << 5 | 8); // mov x8, #221 (execve)
+        if fexec {
+            code.push(0xAA09_03E0); // mov x0, x9 (the fd)
+            code.extend(load_imm(1, path_addr + 9)); // the NUL ending "/tmp/prog": an empty path
+            code.push(0xAA1F_03E2); // mov x2, xzr (argv = NULL)
+            code.push(0xAA1F_03E3); // mov x3, xzr (envp = NULL)
+            code.extend(load_imm(4, 0x1000)); // AT_EMPTY_PATH
+            code.push(0xD280_0000 | 281 << 5 | 8); // mov x8, #281 (execveat)
+        } else {
+            code.push(0xAA0A_03E0); // mov x0, x10
+            code.push(0xAA1F_03E1); // mov x1, xzr (argv = NULL)
+            code.push(0xAA1F_03E2); // mov x2, xzr (envp = NULL)
+            code.push(0xD280_0000 | 221 << 5 | 8); // mov x8, #221 (execve)
+        }
         code.push(0xD400_0001); // svc #0
         code.push(0xD280_0BA8); // mov x8, #93 (exit)
         code.push(0xD400_0001); // svc #0
@@ -2157,15 +2172,15 @@ fn execveat_with_a_plain_path_replaces_the_image() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// `execveat` flags other than 0 are `EOPNOTSUPP` (#1437): `AT_EMPTY_PATH` (0x1000) and
-/// `AT_SYMLINK_NOFOLLOW` (0x100) must not silently exec, and the old image keeps running.
+/// `AT_SYMLINK_NOFOLLOW` (0x100) is still `EOPNOTSUPP` (#1437): it must not silently exec, and the old
+/// image keeps running. `AT_EMPTY_PATH` is supported (see the fexecve tests); an unknown flag bit is `EINVAL`.
 #[test]
-fn execveat_with_flags_is_eopnotsupp_and_the_old_image_runs() {
-    use super::syscalls::EOPNOTSUPP;
+fn execveat_with_unsupported_flags_fails_and_the_old_image_runs() {
+    use super::syscalls::{EINVAL, EOPNOTSUPP};
     let dir = std::env::temp_dir().join(format!("ounce_execflags_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("args"), ARGS).unwrap();
-    for flags in [0x1000u64, 0x100] {
+    for (flags, errno) in [(0x100u64, EOPNOTSUPP), (0x2000, EINVAL)] {
         let elf = exec_call_guest(281, -100, "/args", &["args"], &[], flags);
         for tier in TIERS {
             let mut cap = Capture::default();
@@ -2178,10 +2193,9 @@ fn execveat_with_flags_is_eopnotsupp_and_the_old_image_runs() {
             // the guest exits with x0, the errno execveat returned; ARGS would exit 1 and print
             assert_eq!(
                 r.stop,
-                Stop::Exited(-(EOPNOTSUPP as i32)),
+                Stop::Exited(-(errno as i32)),
                 "flags={flags:#x} {tier:?}: {r:?}"
             );
-            assert_eq!(r.exit_status(), 161, "flags={flags:#x} {tier:?}");
             assert!(cap.out.is_empty(), "flags={flags:#x} {tier:?}");
         }
     }
@@ -2556,6 +2570,18 @@ fn execve_runs_a_program_written_to_the_scratch_area() {
     }
 }
 
+/// `fexecve`: `execveat(fd, "", ..., AT_EMPTY_PATH)` runs the file the descriptor refers to, on every
+/// engine (#1092). The guest writes a program to `/tmp/prog`, keeps the descriptor open, and runs it by fd.
+#[test]
+fn execveat_with_at_empty_path_runs_the_file_behind_a_descriptor() {
+    let elf = scratch_writer_guest_with(&writer_guest("from fd\n"), true);
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["exec"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(out, "from fd\n", "{tier:?}");
+    }
+}
+
 /// `--cpu=native` has one fixed host window for its address space, so an exec there stops the run
 /// as unimplemented instead of replacing the image (#1437). Only a Linux AArch64 build with the
 /// `nce` feature can run the native tier at all; the scratch guest above is the control.
@@ -2854,7 +2880,7 @@ fn exec_closes_a_descriptor_opened_with_o_cloexec_and_keeps_scratch_files() {
     );
 }
 
-/// The `execveat` edges at the dispatch level: any nonzero flags are `EOPNOTSUPP` (before the path
+/// The `execveat` edges at the dispatch level: `AT_SYMLINK_NOFOLLOW` is `EOPNOTSUPP` (before the path
 /// is even read), an empty path is `ENOENT`, and an over-long path or argv string is
 /// `ENAMETOOLONG`. None of them reaches the runner, so the old image is untouched.
 #[test]
@@ -2871,13 +2897,11 @@ fn execveat_flags_empty_path_and_overlong_strings_are_rejected() {
         Outcome::Return(fd) if fd >= 3
     ));
 
-    for flags in [0x1000u64, 0x100] {
-        assert_eq!(
-            proc.dispatch(SYS_EXECVEAT, [AT_FDCWD, 0x1000, 0, 0, flags, 0], &mut mem, &mut out),
-            Outcome::Return(-EOPNOTSUPP),
-            "execveat flags {flags:#x}"
-        );
-    }
+    assert_eq!(
+        proc.dispatch(SYS_EXECVEAT, [AT_FDCWD, 0x1000, 0, 0, 0x100, 0], &mut mem, &mut out),
+        Outcome::Return(-EOPNOTSUPP),
+        "execveat AT_SYMLINK_NOFOLLOW"
+    );
     // an empty path is ENOENT (already covered for a missing file by execve_of_a_missing_path_is_enoent)
     mem.write_bytes(0x1100, b"\0").unwrap();
     assert_eq!(
@@ -2959,6 +2983,155 @@ fn execveat_resolves_a_relative_path_against_its_dirfd() {
     assert_eq!(spec.argv, ["prog", "x"]);
     assert_eq!(spec.envp, ["A=1"]);
     assert_eq!(spec.image, image, "the runner gets the file's bytes");
+}
+
+/// `execveat(fd, "", ..., AT_EMPTY_PATH)` at the dispatch level: the descriptor's file reaches the runner
+/// under its scratch path; a bad descriptor, `AT_FDCWD`, a directory and a pipe are refused with Linux's
+/// errnos; an unknown flag bit is `EINVAL`; a `#!` script gets `/dev/fd/N` as its script argument, and is
+/// `ENOENT` when the descriptor closes on exec (the interpreter could not reopen it).
+#[test]
+fn execveat_at_empty_path_dispatch_edges() {
+    use super::syscalls::{
+        EACCES, EBADF, EINVAL, ENOENT, Outcome, Process, SYS_EXECVEAT, SYS_OPENAT, SYS_PIPE2, SYS_WRITE,
+    };
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const AT_EMPTY_PATH: u64 = 0x1000;
+    const O_CLOEXEC: u64 = 0o2000000;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x10000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    mem.write_bytes(0x1000, b"/tmp/prog\0").unwrap();
+    mem.write_bytes(0x1100, b"\0").unwrap(); // the empty path
+    mem.write_bytes(0x1200, b"prog\0").unwrap();
+    mem.write_u64(0x1280, 0x1200).unwrap(); // argv = {"prog", NULL}
+    mem.write_u64(0x1288, 0).unwrap();
+    let image = writer_guest("hi\n");
+    mem.write_bytes(0x4000, &image).unwrap();
+    let open_and_fill = |proc: &mut Process, mem: &mut Memory, flags: u64, bytes: &[u8], at: u64| -> u64 {
+        mem.write_bytes(at, bytes).unwrap();
+        let fd = match proc.dispatch(
+            SYS_OPENAT,
+            [AT_FDCWD, 0x1000, 0o102 | flags, 0o755, 0, 0],
+            mem,
+            &mut Capture::default(),
+        ) {
+            Outcome::Return(fd) if fd >= 3 => fd as u64,
+            other => panic!("open failed: {other:?}"),
+        };
+        assert_eq!(
+            proc.dispatch(
+                SYS_WRITE,
+                [fd, at, bytes.len() as u64, 0, 0, 0],
+                mem,
+                &mut Capture::default()
+            ),
+            Outcome::Return(bytes.len() as i64)
+        );
+        fd
+    };
+
+    let fd = open_and_fill(&mut proc, &mut mem, 0, &image, 0x4000);
+    let r = proc.dispatch(
+        SYS_EXECVEAT,
+        [fd, 0x1100, 0x1280, 0, AT_EMPTY_PATH, 0],
+        &mut mem,
+        &mut out,
+    );
+    let Outcome::Exec(spec) = r else {
+        panic!("fexecve of a scratch file must reach the runner: {r:?}");
+    };
+    assert_eq!(spec.path, "/tmp/prog", "named by the scratch path that holds the inode");
+    assert_eq!(spec.argv, ["prog"]);
+    assert_eq!(spec.image, image);
+
+    // an empty path without AT_EMPTY_PATH stays ENOENT
+    assert_eq!(
+        proc.dispatch(SYS_EXECVEAT, [fd, 0x1100, 0x1280, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+    // a non-empty path with AT_EMPTY_PATH is a plain path lookup; dirfd is not used as the file
+    assert!(matches!(
+        proc.dispatch(
+            SYS_EXECVEAT,
+            [AT_FDCWD, 0x1000, 0x1280, 0, AT_EMPTY_PATH, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Exec(_)
+    ));
+    let call = |proc: &mut Process, mem: &mut Memory, fd: u64, flags: u64| {
+        proc.dispatch(
+            SYS_EXECVEAT,
+            [fd, 0x1100, 0x1280, 0, flags, 0],
+            mem,
+            &mut Capture::default(),
+        )
+    };
+    assert_eq!(
+        call(&mut proc, &mut mem, 99, AT_EMPTY_PATH),
+        Outcome::Return(-EBADF),
+        "unopened fd"
+    );
+    assert_eq!(
+        call(&mut proc, &mut mem, AT_FDCWD, AT_EMPTY_PATH),
+        Outcome::Return(-EACCES),
+        "the cwd"
+    );
+    assert_eq!(
+        call(&mut proc, &mut mem, fd, AT_EMPTY_PATH | 0x2000),
+        Outcome::Return(-EINVAL),
+        "unknown bit"
+    );
+    mem.write_bytes(0x1300, b"/tmp\0").unwrap();
+    let dirfd = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1300, 0o200000, 0, 0, 0], &mut mem, &mut out) {
+        Outcome::Return(fd) if fd >= 3 => fd as u64,
+        other => panic!("open of the directory failed: {other:?}"),
+    };
+    assert_eq!(
+        call(&mut proc, &mut mem, dirfd, AT_EMPTY_PATH),
+        Outcome::Return(-EACCES),
+        "a directory"
+    );
+    assert_eq!(
+        proc.dispatch(SYS_PIPE2, [0x1400, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let pipe_rd = u64::from(mem.read_u32(0x1400).unwrap());
+    assert_eq!(
+        call(&mut proc, &mut mem, pipe_rd, AT_EMPTY_PATH),
+        Outcome::Return(-EACCES),
+        "a pipe"
+    );
+
+    // a script: the interpreter's script argument is /dev/fd/N, and a close-on-exec fd cannot be one
+    mem.write_bytes(0x1500, b"/tmp/interp\0").unwrap();
+    let interp = proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1500, 0o102, 0o755, 0, 0], &mut mem, &mut out);
+    let Outcome::Return(ifd) = interp else {
+        panic!("{interp:?}")
+    };
+    mem.write_bytes(0x4800, &image).unwrap();
+    proc.dispatch(
+        SYS_WRITE,
+        [ifd as u64, 0x4800, image.len() as u64, 0, 0, 0],
+        &mut mem,
+        &mut out,
+    );
+    let script = b"#!/tmp/interp\n";
+    let sfd = open_and_fill(&mut proc, &mut mem, 0, script, 0x4900);
+    match call(&mut proc, &mut mem, sfd, AT_EMPTY_PATH) {
+        Outcome::Exec(spec) => {
+            assert_eq!(spec.path, "/tmp/interp");
+            assert_eq!(spec.argv, ["/tmp/interp".to_string(), format!("/dev/fd/{sfd}")]);
+        }
+        other => panic!("a script by fd must run its interpreter: {other:?}"),
+    }
+    let cfd = open_and_fill(&mut proc, &mut mem, O_CLOEXEC, script, 0x4900);
+    assert_eq!(
+        call(&mut proc, &mut mem, cfd, AT_EMPTY_PATH),
+        Outcome::Return(-ENOENT),
+        "cloexec script"
+    );
 }
 
 /// Exec reaches the runner from a process with more than one live thread as from the only thread:

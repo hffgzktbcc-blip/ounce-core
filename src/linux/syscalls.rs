@@ -2075,8 +2075,9 @@ impl Process {
     }
 
     /// `execve`/`execveat` of a plain path: reads the program's arguments and image (the interpreter's, for a
-    /// `#!` script) and hands them to the runner, which does the loading. `execveat` flags other than 0 (`AT_EMPTY_PATH`, `AT_SYMLINK_NOFOLLOW`)
-    /// are not supported.
+    /// `#!` script) and hands them to the runner, which does the loading. `execveat` accepts `AT_EMPTY_PATH`
+    /// (an empty path runs the file `dirfd` refers to, as `fexecve` does); `AT_SYMLINK_NOFOLLOW` is not
+    /// supported (`EOPNOTSUPP`) and any other flag bit is `EINVAL`.
     fn sys_exec(
         &mut self,
         path_ptr: u64,
@@ -2086,20 +2087,38 @@ impl Process {
         flags: u64,
         mmu: &Memory,
     ) -> Outcome {
-        if flags != 0 {
+        if flags & !(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW as u64) != 0 {
+            return Outcome::Return(-EINVAL);
+        }
+        if flags & AT_SYMLINK_NOFOLLOW as u64 != 0 {
             return Outcome::Return(-EOPNOTSUPP);
         }
         let path = match read_path(path_ptr, mmu) {
-            Ok(p) if p.is_empty() => return Outcome::Return(-ENOENT),
+            Ok(p) if p.is_empty() && flags & AT_EMPTY_PATH == 0 => return Outcome::Return(-ENOENT),
             Ok(p) => p,
             Err(e) => return Outcome::Return(e),
         };
-        let norm = match self
-            .resolve(dirfd, &path)
-            .and_then(|n| self.resolve_scratch_links(&n, true))
-        {
-            Ok(n) => n,
-            Err(e) => return Outcome::Return(e),
+        // `fexecve`: an empty path with AT_EMPTY_PATH runs the file `dirfd` refers to. Linux names it
+        // `/dev/fd/N`; a script reached that way cannot be re-opened by its interpreter once the
+        // descriptor closes on exec, so it is ENOENT.
+        let (norm, path, image) = if path.is_empty() {
+            let (norm, image, cloexec) = match self.exec_image_of_fd(dirfd) {
+                Ok(v) => v,
+                Err(e) => return Outcome::Return(e),
+            };
+            if cloexec && image.starts_with(b"#!") {
+                return Outcome::Return(-ENOENT);
+            }
+            (norm, format!("/dev/fd/{dirfd}"), Some(image))
+        } else {
+            let norm = match self
+                .resolve(dirfd, &path)
+                .and_then(|n| self.resolve_scratch_links(&n, true))
+            {
+                Ok(n) => n,
+                Err(e) => return Outcome::Return(e),
+            };
+            (norm, path, None)
         };
         let argv = match read_string_vec(argv_ptr, mmu) {
             Ok(v) => v,
@@ -2109,9 +2128,12 @@ impl Process {
             Ok(v) => v,
             Err(e) => return Outcome::Return(e),
         };
-        let image = match self.read_executable(&norm) {
-            Ok(image) => image,
-            Err(e) => return Outcome::Return(e),
+        let image = match image {
+            Some(image) => image,
+            None => match self.read_executable(&norm) {
+                Ok(image) => image,
+                Err(e) => return Outcome::Return(e),
+            },
         };
         match self.follow_shebangs(norm, &path, argv, image) {
             Ok((norm, argv, image)) => Outcome::Exec(ExecSpec {
@@ -2121,6 +2143,40 @@ impl Process {
                 image,
             }),
             Err(e) => Outcome::Return(e),
+        }
+    }
+
+    /// The file descriptor `fd` as an exec target: its guest path (the scratch dentry that names the
+    /// inode, else `/dev/fd/N`), its bytes, and whether it closes on exec. Only a regular file or the
+    /// running program's own image can be run; anything else (a pipe, a directory, `AT_FDCWD`) is `EACCES`.
+    fn exec_image_of_fd(&self, fd: i64) -> Result<(String, Vec<u8>, bool), i64> {
+        if fd == AT_FDCWD {
+            return Err(-EACCES);
+        }
+        let fd = u32::try_from(fd).map_err(|_| -EBADF)?;
+        let cloexec = self.files.get(&fd).map(|f| f.cloexec).ok_or(-EBADF)?;
+        let file = self.file_of(fd).ok_or(-EBADF)?;
+        let fallback = format!("/dev/fd/{fd}");
+        match file.kind {
+            FileKind::Exe => {
+                let image = self.exe_image.as_ref().ok_or(-ENOENT)?;
+                Ok((fallback, image.to_vec(), cloexec))
+            }
+            FileKind::Inode(ino) => {
+                let inodes = self.inodes();
+                match inodes.get(&ino).map(|i| &i.kind) {
+                    Some(InodeKind::Regular(data) | InodeKind::HostFile(data)) => {
+                        let name = self
+                            .dentries()
+                            .iter()
+                            .find(|(_, i)| **i == ino)
+                            .map_or(fallback, |(n, _)| n.clone());
+                        Ok((name, data.clone(), cloexec))
+                    }
+                    _ => Err(-EACCES),
+                }
+            }
+            _ => Err(-EACCES),
         }
     }
 
