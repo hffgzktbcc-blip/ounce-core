@@ -846,7 +846,7 @@ impl TaskTable {
             let i = (start + k) % n;
             if self.tasks[i].threads.has_runnable() {
                 self.current = i;
-                self.tasks[i].threads.resume_running(cpu);
+                self.tasks[i].threads.enter_first_runnable(cpu);
                 return true;
             }
         }
