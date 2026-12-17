@@ -1946,13 +1946,15 @@ impl Process {
     /// flags) over the same open file descriptions, working directory and signal handlers under a new
     /// `pid`, whose parent is this process. The child starts with no children of its own (the parent's
     /// list would otherwise make it wait for its siblings) and, as on Linux, no pending signals (the
-    /// parent's queued `SIGCHLD` must not be delivered again in the child).
+    /// parent's queued `SIGCHLD` must not be delivered again in the child) and no interval timer (an
+    /// `alarm`/`setitimer` the parent armed fires in the parent only; `execve` keeps it, see `exec_reset`).
     pub fn forked(&self, pid: u32) -> Self {
         let mut child = self.clone();
         child.ppid = self.pid;
         child.pid = pid;
         child.children.clear();
         child.signals.clear();
+        child.itimer = None;
         let inherited: Vec<u64> = child.files.values().map(|f| f.desc).collect();
         for desc in inherited {
             child.ref_desc(desc);
@@ -1963,7 +1965,8 @@ impl Process {
     /// The process state after a successful `execve`: the address-space bookkeeping starts over at
     /// `brk_start`, descriptors with `O_CLOEXEC` close, caught signal handlers go back to default and
     /// pending signals are dropped. The pid, ppid, children, working directory, `--root`, signal mask,
-    /// remaining files and the scratch file system stay, as on Linux.
+    /// remaining files, the scratch file system and an armed interval timer (`alarm`/`setitimer`) stay,
+    /// as on Linux.
     pub(super) fn exec_reset(&mut self, brk_start: u64, execfn: &str, image: &[u8], auxv: Vec<u8>) {
         let cloexec: Vec<u32> = self
             .files
