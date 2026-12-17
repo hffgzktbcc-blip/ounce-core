@@ -11827,3 +11827,119 @@ fn at_random_is_fixed_only_under_deterministic() {
     assert_eq!(super::elf::at_random_bytes(true), [0x5a; 16]);
     assert_ne!(super::elf::at_random_bytes(false), super::elf::at_random_bytes(false));
 }
+
+/// Process groups and sessions as data (#1092): the first process leads its own session and group; a forked
+/// child joins its parent's, so `setsid` and `setpgid(0, 0)` work in it (what `subprocess` with
+/// `start_new_session` or `process_group=0` calls) and a program that already leads a group is refused.
+#[test]
+fn setsid_and_setpgid_move_the_caller_between_sessions_and_groups() {
+    use super::syscalls::{EINVAL, EPERM, ESRCH, Outcome, Process, SYS_GETPGID, SYS_SETPGID, SYS_SETSID};
+    use crate::mmu::Memory;
+
+    const SYS_GETSID: u64 = 156;
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    let mut call = |p: &mut Process, nr: u64, a: [u64; 6]| match p.dispatch(nr, a, &mut mem, &mut out) {
+        Outcome::Return(v) => v,
+        other => panic!("syscall {nr}: {other:?}"),
+    };
+
+    // the first process (pid 1) leads its own group and session, so it may not start another
+    let mut parent = Process::new(0x10000);
+    assert_eq!(call(&mut parent, SYS_GETPGID, [0; 6]), 1);
+    assert_eq!(call(&mut parent, SYS_GETSID, [0; 6]), 1);
+    assert_eq!(
+        call(&mut parent, SYS_SETSID, [0; 6]),
+        -EPERM,
+        "a group leader cannot setsid"
+    );
+    assert_eq!(
+        call(&mut parent, SYS_SETPGID, [0, 0, 0, 0, 0, 0]),
+        -EPERM,
+        "a session leader cannot setpgid"
+    );
+
+    // a forked child starts in its parent's group and session
+    let mut child = parent.forked(2);
+    assert_eq!(
+        call(&mut child, SYS_GETPGID, [0; 6]),
+        1,
+        "the child is in the parent's group"
+    );
+    assert_eq!(
+        call(&mut child, SYS_GETSID, [0; 6]),
+        1,
+        "the child is in the parent's session"
+    );
+    assert_eq!(
+        call(&mut child, SYS_GETPGID, [2, 0, 0, 0, 0, 0]),
+        1,
+        "by its own pid too"
+    );
+    assert_eq!(call(&mut child, SYS_GETPGID, [7, 0, 0, 0, 0, 0]), -ESRCH);
+
+    // setpgid(0, 0) in the child: a group of its own, same session; argument errors first
+    let mut group = parent.forked(3);
+    assert_eq!(
+        call(&mut group, SYS_SETPGID, [0, u64::MAX, 0, 0, 0, 0]),
+        -EINVAL,
+        "negative pgid"
+    );
+    assert_eq!(
+        call(&mut group, SYS_SETPGID, [9, 0, 0, 0, 0, 0]),
+        -ESRCH,
+        "not itself nor a child"
+    );
+    assert_eq!(call(&mut group, SYS_SETPGID, [0, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(call(&mut group, SYS_GETPGID, [0; 6]), 3);
+    assert_eq!(call(&mut group, SYS_GETSID, [0; 6]), 1, "setpgid keeps the session");
+    assert_eq!(call(&mut group, SYS_SETSID, [0; 6]), -EPERM, "it now leads a group");
+    assert_eq!(
+        call(&mut group, SYS_SETPGID, [3, 3, 0, 0, 0, 0]),
+        0,
+        "naming its own pid and group is fine"
+    );
+    assert_eq!(
+        call(&mut parent, SYS_GETPGID, [0; 6]),
+        1,
+        "the parent's group did not move"
+    );
+
+    // setsid in a child that is not a group leader: new session and group, named by its pid
+    let mut leader = parent.forked(4);
+    assert_eq!(call(&mut leader, SYS_SETSID, [0; 6]), 4);
+    assert_eq!(call(&mut leader, SYS_GETSID, [0; 6]), 4);
+    assert_eq!(call(&mut leader, SYS_GETSID, [4, 0, 0, 0, 0, 0]), 4);
+    assert_eq!(call(&mut leader, SYS_GETPGID, [0; 6]), 4);
+    assert_eq!(
+        call(&mut leader, SYS_SETSID, [0; 6]),
+        -EPERM,
+        "a second setsid is refused"
+    );
+    // and a child of the new session leader inherits both
+    let mut grandchild = leader.forked(5);
+    assert_eq!(call(&mut grandchild, SYS_GETSID, [0; 6]), 4);
+    assert_eq!(call(&mut grandchild, SYS_GETPGID, [0; 6]), 4);
+}
+
+/// `setpgid` aimed at a child, or into another group, needs the task table: it stops the run as
+/// unimplemented and says so, rather than answering success it did not do.
+#[test]
+fn setpgid_of_a_child_or_into_another_group_stops_unimplemented() {
+    use super::syscalls::{Outcome, Process, SYS_SETPGID};
+    use crate::mmu::Memory;
+
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    let mut parent = Process::new(0x10000);
+    parent.add_child(2, 17);
+    let mut child = parent.forked(2);
+    let Outcome::Unimplemented(why) = parent.dispatch(SYS_SETPGID, [2, 2, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("setpgid of a child must stop unimplemented");
+    };
+    assert!(why.contains("child process (pid 2)"), "{why}");
+    let Outcome::Unimplemented(why) = child.dispatch(SYS_SETPGID, [0, 77, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("joining another group must stop unimplemented");
+    };
+    assert!(why.contains("process group 77"), "{why}");
+}

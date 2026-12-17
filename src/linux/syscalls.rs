@@ -155,7 +155,9 @@ pub const SYS_SCHED_YIELD: u64 = 124;
 pub const SYS_RT_SIGACTION: u64 = 134;
 pub const SYS_RT_SIGPROCMASK: u64 = 135;
 pub const SYS_RT_SIGPENDING: u64 = 136;
+pub const SYS_SETPGID: u64 = 154;
 pub const SYS_GETPGID: u64 = 155;
+pub const SYS_SETSID: u64 = 157;
 pub const SYS_UNAME: u64 = 160;
 pub const SYS_UMASK: u64 = 166;
 pub const SYS_EPOLL_CREATE1: u64 = 20;
@@ -782,6 +784,10 @@ pub struct Process {
     /// `prctl(PR_SET_CHILD_SUBREAPER)`: this process adopts the orphans of its descendants instead of
     /// init. Per process; a forked child starts with it off, `execve` keeps it, as on Linux.
     pub child_subreaper: bool,
+    /// The process group id (`getpgid`): the process's own pid at first; a forked child starts in its parent's group.
+    pgid: u32,
+    /// The session id (`getsid`): the process's own pid at first; a forked child starts in its parent's session.
+    sid: u32,
     /// Children made with fork: `wait4` reports an exited one and forgets it. The child's own copy is empty.
     children: Vec<Child>,
     pub brk_start: u64,
@@ -1037,6 +1043,8 @@ impl Process {
             pid: PID as u32,
             ppid: 0,
             child_subreaper: false,
+            pgid: PID as u32,
+            sid: PID as u32,
             children: Vec::new(),
             brk_start,
             brk_cur: brk_start,
@@ -1949,6 +1957,51 @@ impl Process {
         }
     }
 
+    /// `setsid()`: the caller becomes the leader of a new session and of a new process group, both named by its
+    /// pid, which is the result. A process that already leads a group (`pgid == pid`) gets `EPERM`, as on Linux.
+    fn sys_setsid(&mut self) -> i64 {
+        if self.pgid == self.pid {
+            return -EPERM;
+        }
+        self.pgid = self.pid;
+        self.sid = self.pid;
+        i64::from(self.pid)
+    }
+
+    /// `setpgid(pid, pgid)` for the caller (`pid` 0 or its own pid); `pgid` 0 means the caller's pid. A session
+    /// leader gets `EPERM`, a negative `pgid` `EINVAL`. Joining a group is only modelled for the caller's own
+    /// group and its own pid (a new group): another group needs the task table, and so does a child as the
+    /// target (what a shell does after `fork`); those stop the run as unimplemented. A pid that is neither the
+    /// caller nor its child is `ESRCH`.
+    fn sys_setpgid(&mut self, pid: u64, pgid: u64) -> Outcome {
+        let (pid, pgid) = (pid as i32, pgid as i32);
+        if pgid < 0 {
+            return Outcome::Return(-EINVAL);
+        }
+        if pid < 0 {
+            return Outcome::Return(-ESRCH);
+        }
+        if pid != 0 && pid != self.pid as i32 {
+            if self.children.iter().any(|c| c.pid as i32 == pid) {
+                return Outcome::Unimplemented(format!(
+                    "setpgid of a child process (pid {pid}): another process's group is not modelled"
+                ));
+            }
+            return Outcome::Return(-ESRCH);
+        }
+        let target = if pgid == 0 { self.pid } else { pgid as u32 };
+        if self.sid == self.pid {
+            return Outcome::Return(-EPERM);
+        }
+        if target == self.pid || target == self.pgid {
+            self.pgid = target;
+            return Outcome::Return(0);
+        }
+        Outcome::Unimplemented(format!(
+            "setpgid into process group {target}: joining another process's group is not modelled"
+        ))
+    }
+
     /// The process state of a child made by fork: its own descriptor table (with its own close-on-exec
     /// flags) over the same open file descriptions, working directory and signal handlers under a new
     /// `pid`, whose parent is this process. The child starts with no children of its own (the parent's
@@ -2725,12 +2778,15 @@ impl Process {
                 self.sys_prctl_subreaper(a[0], a[1], mmu)
             }
             SYS_GETPGID => {
-                if a[0] == 0 || a[0] == u64::from(self.pid) {
-                    i64::from(self.pid)
+                // another guest process's group needs the task table, which this layer cannot see: ESRCH
+                if a[0] as i32 == 0 || a[0] as i32 == self.pid as i32 {
+                    i64::from(self.pgid)
                 } else {
                     -ESRCH
                 }
             }
+            SYS_SETPGID => return self.sys_setpgid(a[0], a[1]),
+            SYS_SETSID => self.sys_setsid(),
             SYS_SYSINFO => self.sys_sysinfo(a[0], mmu),
             // scheduler, priority and identity queries; pid arguments are `pid_t` (the low 32 bits, signed)
             120 => match sched_target(a[0]) {
@@ -2765,8 +2821,8 @@ impl Process {
             }
             153 => self.sys_times(a[0], mmu),
             156 => match a[0] as i32 {
-                0 => i64::from(self.pid),
-                p if i64::from(p) == i64::from(self.pid) => i64::from(self.pid),
+                0 => i64::from(self.sid),
+                p if i64::from(p) == i64::from(self.pid) => i64::from(self.sid),
                 _ => -ESRCH,
             },
             SYS_GETUID | SYS_GETEUID => UID as i64,
@@ -7772,7 +7828,10 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         148 => "getresuid",
         149 => "setresgid",
         150 => "getresgid",
+        154 => "setpgid",
         155 => "getpgid",
+        156 => "getsid",
+        157 => "setsid",
         158 => "getgroups",
         160 => "uname",
         163 => "getrlimit",
