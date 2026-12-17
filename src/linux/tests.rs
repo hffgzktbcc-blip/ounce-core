@@ -1434,6 +1434,54 @@ fn fork_isolates_writes_in_both_directions() {
     }
 }
 
+/// A fork bomb stops at `MAX_LIVE_TASKS` live processes with `EAGAIN`, instead of exhausting host memory.
+#[test]
+fn fork_bomb_stops_at_max_live_tasks_with_eagain_on_every_tier() {
+    use super::runner::MAX_LIVE_TASKS;
+    let mut g = GuestAsm::new();
+    g.movz(19, 0); // x19 = forked child count
+    let loop_pc = g.code.len();
+    // clone(SIGCHLD, 0, 0, 0, 0)
+    g.movz(0, 0x11);
+    for reg in 1..=4 {
+        g.zero(reg);
+    }
+    g.syscall(220); // SYS_clone
+    let to_child = g.branch_if_zero(0);
+    // parent: stop when clone returns -EAGAIN (-11)
+    g.word(0x9100_2C01); // add x1, x0, #11
+    let to_done = g.branch_if_zero(1);
+    g.word(0x9100_0673); // add x19, x19, #1
+    // guard against spinning forever if clone stops failing cleanly
+    let bound = u32::try_from(MAX_LIVE_TASKS + 5).unwrap();
+    g.word(0xD100_0000 | (bound << 10) | (19 << 5) | 2); // sub x2, x19, #(MAX_LIVE_TASKS + 5)
+    let hit_bound = g.branch_if_zero(2);
+    let b_loop = g.code.len();
+    let off = (loop_pc as isize) - (b_loop as isize);
+    g.word(0x1400_0000 | ((off as u32) & 0x03FF_FFFF)); // b loop_pc
+    let bound_at = g.code.len();
+    g.patch_branch(hit_bound, bound_at);
+    g.movz(0, 99);
+    g.syscall(93); // exit(99)
+    let done = g.code.len();
+    g.patch_branch(to_done, done);
+    g.movz(2, u16::try_from(MAX_LIVE_TASKS - 1).unwrap());
+    g.eor_w(19, 2);
+    g.expect_zero(19, 42);
+    g.movz(0, 0);
+    g.syscall(94); // exit_group(0)
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    g.movz(0, 0);
+    g.syscall(93); // exit(0)
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["forkbomb"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert!(out.is_empty(), "{tier:?}");
+    }
+}
+
 /// `CLONE_VM` (the flag `vfork` passes) keeps one address space: the parent's store is seen by the
 /// child and the child's store is seen by the parent, unlike `fork`'s copy-on-write. The main
 /// process exits 0 only when both directions hold (1: the child's store did not come back,
