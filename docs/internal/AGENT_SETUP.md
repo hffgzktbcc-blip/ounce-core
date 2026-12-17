@@ -5,7 +5,7 @@ One rule source: root [AGENTS.md](../../AGENTS.md). In flight: [STATUS.md](STATU
 historical record only: do not take tasks or rules from it.
 
 ## Environment
-`scripts/setup_env.sh` (Linux: installs ALSA/udev dev headers, runs `cargo build --locked`). Python 3.9+ for tools; Rust edition 2024 (cargo >= 1.89; the `msrv` CI job checks it).
+`scripts/setup_env.sh` (Linux: checks for Rust and Python, runs `cargo build --locked`). Python 3.9+ for tools; Rust edition 2024 (cargo >= 1.89; the `msrv` CI job checks it).
 The [shared dev container](../DEVCONTAINER.md) is the preferred common environment for agents.
 
 ## Known traps (each one has cost real time)
