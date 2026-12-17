@@ -37,6 +37,37 @@ curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-core/main/tests
 
 It prints `hello from aarch64 linux`, a `[run-elf] engine=Tier-3 instructions=17 syscalls=2` line, the system calls it made, and writes the JSON report. For Linux use `ounce-core-linux-x86_64.tar.gz` or `ounce-core-linux-arm64.tar.gz`; for Windows use `ounce-core-windows-x86_64.zip`. Each release ships `.sha256` files, `SHA256SUMS`, SBOMs and build attestations ([verify your download](docs/QUICKSTART.md#verify-your-download)). Also available: `cargo install ounce-core` and a [container](docs/QUICKSTART.md#install-from-cratesio-container-or-source).
 
+### Verify before you run
+
+The archive is a prebuilt binary, so check what you downloaded first:
+
+```sh
+tag=v1.1.1                                        # the release you downloaded
+archive=ounce-core-macos-arm64.tar.gz              # or your platform's archive
+base=https://github.com/hffgzktbcc-blip/ounce-core/releases/download/$tag
+curl -O "$base/$archive" -O "$base/SHA256SUMS"
+
+shasum -a 256 -c SHA256SUMS --ignore-missing       # macOS
+sha256sum -c SHA256SUMS --ignore-missing           # Linux
+```
+
+Release archives are also attested as built by this repository's release workflow, which `gh attestation verify` checks:
+
+```sh
+gh attestation verify "$archive" --repo hffgzktbcc-blip/ounce-core
+```
+
+`scripts/verify-release.sh "$archive"` runs both checks and prints OK or could-not-check for each. Only the archives are attested; SHA256SUMS catches a truncated or corrupted download, not a deliberate swap.
+
+Prefer to build it yourself? Same tag, compiler pinned by `rust-toolchain.toml`:
+
+```sh
+git clone https://github.com/hffgzktbcc-blip/ounce-core
+cd ounce-core
+git checkout v1.1.1
+cargo build --release --locked                     # ./target/release/ounce-core
+```
+
 ## Is this safe to run? Check it yourself
 Guest programs cannot open network sockets, keep `/tmp` in memory, and see your files only through a read-only `--root`; `diverge` on a Linux ARM64 host also runs the program natively, outside the sandbox. Every push to main and every pull request is scanned for committed secrets (gitleaks) and known malware (ClamAV). [SAFETY.md](docs/SAFETY.md) lists what each command touches, the commands to rerun every scan, how to build and run with no network, and how to check a download.
 
