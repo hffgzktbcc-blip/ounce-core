@@ -762,6 +762,11 @@ struct Task {
     threads: Threads,
 }
 
+/// Maximum live guest processes (including the main process) allowed at once. A fork past this
+/// cap fails with `EAGAIN`, matching Linux `RLIMIT_NPROC` and keeping a fork bomb from exhausting
+/// host memory (in the spirit of `MAX_LIVE_THREADS`).
+pub(super) const MAX_LIVE_TASKS: usize = 1024;
+
 /// The guest's tasks (one per process) and which one the CPU is running. The first task is the main
 /// process: when it exits the run ends. A forked child is a second task with a copy of the address
 /// space, or with the parent's under `CLONE_VM` (a `vfork`).
@@ -806,6 +811,9 @@ impl TaskTable {
     /// space instead of copying it, as Linux shares the `mm`; every other flag gets a copy-on-write
     /// copy. Returns the child's pid, or the errno the parent gets.
     fn fork_current(&mut self, cpu: &mut Cpu, spec: ForkSpec) -> Result<u32, i64> {
+        if self.tasks.len() >= MAX_LIVE_TASKS {
+            return Err(-EAGAIN);
+        }
         let pid = self.allocate_pid()?;
         let parent = &mut self.tasks[self.current];
         // as on Linux, a bad tid pointer fails the clone (the pid stays spent)
@@ -2414,6 +2422,39 @@ mod fork_tests {
                 "flags {flags:#x} queue the low byte"
             );
         }
+    }
+
+    /// Live guest processes stop at `MAX_LIVE_TASKS` (the main process included) with `EAGAIN`,
+    /// without spending a pid or recording a child, and exiting a child frees its slot.
+    #[test]
+    fn fork_stops_at_max_live_tasks_with_eagain() {
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+        let mut cpu = Cpu::new();
+        cpu.regs.pc = 0x4000;
+        let mut tasks = TaskTable::new(Task {
+            mmu: MmuHandle::new(mmu),
+            proc: Process::new(0x10_000),
+            threads: Threads::new(1),
+        });
+        for expected_pid in 2..=u32::try_from(MAX_LIVE_TASKS).unwrap() {
+            assert_eq!(tasks.fork_current(&mut cpu, plain_fork_spec()), Ok(expected_pid));
+        }
+        assert_eq!(tasks.tasks.len(), MAX_LIVE_TASKS);
+        let next_pid = tasks.next_pid;
+        assert_eq!(
+            tasks.fork_current(&mut cpu, plain_fork_spec()),
+            Err(-EAGAIN),
+            "fork beyond MAX_LIVE_TASKS must return EAGAIN"
+        );
+        assert_eq!(tasks.tasks.len(), MAX_LIVE_TASKS);
+        assert_eq!(tasks.next_pid, next_pid, "a capped fork must not spend a pid");
+        assert_eq!(tasks.tasks[0].proc.child_exit_signal(next_pid), None);
+
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(0)), 2);
+        assert_eq!(tasks.tasks.len(), MAX_LIVE_TASKS - 1);
+        assert_eq!(tasks.fork_current(&mut cpu, plain_fork_spec()), Ok(next_pid));
+        assert_eq!(tasks.tasks.len(), MAX_LIVE_TASKS);
     }
 
     fn plain_fork_spec() -> ForkSpec {

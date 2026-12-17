@@ -13,7 +13,9 @@ How the Linux runner models processes and threads, as the code implements them, 
   (`src/linux/runner.rs`): the address space belongs to the task, the descriptor and signal state to its
   `Process`, and the per-thread registers and waits to its `Threads`.
 - The **task table** is `TaskTable { tasks, current, next_pid }`. Pids are handed out from 2 upward and are
-  never reused (the counter only advances); the main process is 1.
+  never reused (the counter only advances); the main process is 1. At most 1,024 live tasks (`MAX_LIVE_TASKS`,
+  main process included) can exist at once; a fork past that cap fails with `EAGAIN`, and exited tasks free
+  their slot.
 - A **thread** (`src/linux/threads.rs`) is its tid, saved registers, `clear_child_tid`, an optional futex
   wait, an I/O-blocked flag, a child-wait flag, a vfork-wait child and `comm`. Memory, descriptors, cwd,
   signal mask and handlers are the process's, shared by all its threads. Tids start at `pid + 1` per task
