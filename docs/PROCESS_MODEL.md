@@ -93,8 +93,9 @@ How the Linux runner models processes and threads, as the code implements them, 
   `rt_sigreturn`). A call blocked in `read`, `futex` or `ppoll` is not interrupted by a signal queued from
   another process; it waits until the call returns.
 - The limits: delivery to a handler in a multi-threaded process stops the run as unimplemented; there is
-  one signal mask per process, not per thread, and no way to choose the thread; `SA_NOCLDWAIT` and
-  `SIG_IGN` do not auto-reap; there are no stopped/continued events; `rusage` is zeroed.
+  one signal mask per process, not per thread, and no way to choose the thread; for `SIGCHLD`, `SIG_IGN`
+  auto-reaps an exiting child silently, while `SA_NOCLDWAIT` auto-reaps it and still queues `SIGCHLD`;
+  there are no stopped/continued events; `rusage` is zeroed.
 
 ## Orphans
 
@@ -105,7 +106,10 @@ that is a child subreaper (`find_reaper`), else to init:
   `exit_signal` reset to `SIGCHLD`, whatever the clone asked for, as Linux's `reparent_leader` does
   (so an orphan cannot kill the reaper with a clone signal).
 - Every task whose `ppid` was the dead process now reports the reaper's pid (1 for init), so `getppid` follows.
-- An adopted zombie queues `SIGCHLD` on the reaper and wakes its child waiters, so it can `wait4` it.
+- An adopted zombie follows the reaper's `SIGCHLD` disposition, as Linux's `reparent_leader` calls
+  `do_notify_parent` for it: with the default or a handler it queues `SIGCHLD` on the reaper (and wakes
+  its child waiters, so it can `wait4` it), `SA_NOCLDWAIT` still queues it but the zombie is reaped, and
+  `SIG_IGN` reaps it with no signal.
 - `prctl(PR_SET_CHILD_SUBREAPER, flag)` sets `Process::child_subreaper`; `PR_GET_CHILD_SUBREAPER` writes it
   to an `int`. `find_reaper` walks up from the dead process's parent, as Linux's `find_new_reaper`, and takes
   the first live subreaper, else init. The flag is per process: a forked child starts with it off, `execve`
@@ -148,8 +152,8 @@ that is a child subreaper (`find_reaper`), else to init:
 
 The short list: process groups and sessions, job control (stop/continue), ptrace, per-thread signal masks
 or choosing a thread for delivery, pid namespaces, pidfd, descriptor-table sharing
-(`CLONE_FILES` is accepted but ignored), `CLONE_FS`/`CLONE_SIGHAND` sharing, auto-reaping
-(`SA_NOCLDWAIT`, `SIG_IGN`), stopped/continued wait events, fork under `--cpu=native`, and pid reuse. The
+(`CLONE_FILES` is accepted but ignored), `CLONE_FS`/`CLONE_SIGHAND` sharing, stopped/continued wait
+events, fork under `--cpu=native`, and pid reuse. The
 detail - errnos, edge cases and what each limit means - is in [LIMITS.md](LIMITS.md), under "Forked
 processes are copies, scheduled one at a time", "execve/execveat replace the process image" and "Threads
 are scheduled, not parallel".
