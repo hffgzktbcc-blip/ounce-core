@@ -1,22 +1,165 @@
 # What this does not prove
 
-Each result in this project is evidence for a narrow statement. This page says, per claim, what the
-evidence does **not** show. Numbers come from [docs/verify](verify/README.md) and [the vision](VISION.md); if a number here disagrees with the
-per-harness README, the README wins. Terms: **"0 real mismatches"** is quoted from the CHANGELOG; no document in the repo defines "real" or lists any excluded case, and the classification is not saved in the repo; a **published known-answer check** is a small program written for this repo and compared with specification/reference vectors or a paper's numeric results; the umbrella count is not a count of paper reproductions ([checks](verify/paper-checks/README.md)); **bounded-verified** is defined in [the maturity table](#maturity-labels-and-where-each-claim-sits).
+Each result in this project is evidence for a narrow statement. This page says, per claim, what the evidence
+does **not** show.
 
-| Claim | What it does NOT prove |
-|---|---|
-| Tier-3 and Tier-4 are byte-identical to the host reference on a harness | Agreement on the listed inputs only. It says nothing about inputs not in the harness, and nothing about instructions the harness never executes. Many vector, floating-point and system instructions are undecoded or untested. The engines share one decoder and Tier-3 and Tier-4 fall back to the interpreter, so their agreement with each other is a regression check, not independent evidence; the independent part is the reference. |
-| QC-flag harnesses match the host (`qc-flag/saturating-shifts`: 5700 lines, 5684 with qc=1) | Most cases saturate (5684 of 5700), so the "QC clear" path and boundary cases just below saturation are barely exercised. A model that always set QC would pass almost all of them. See [the detail below](#detail-for-three-long-table-rows). |
-| Results were compared against real ARM64 hardware | Only some were. The reference differs per suite: an Apple M3 (the single-instruction fuzzer, the 199-op FP workload, `#558`, the Big Tech native oracles), `qemu-aarch64` (the large TestFloat, Csmith, YARPGen, torture, MicroPython and PolyBench sweeps), the host CPU of a GitHub Linux AArch64 runner and an Apple M1 VM (TestFloat level-1 vectors, 2 Dec 2026; and a step-by-step register comparison of `basic_math` in full and 131,072 of the 7.8 million instructions of `crypto_kat`, 6 Dec 2026, [stepcheck](verify/stepcheck/README.md): memory and syscall results were not compared), a native host build (the published known-answer checks on x86-64 locally or `aarch64` in weekly CI, and PolyBench), or the suite's own expected values (s2n-bignum, secp256k1, libmpdec). See [the detail below](#detail-for-three-long-table-rows). |
-| CI passes on pull requests, pushes and weekly full runs | On pull requests, `changes` (`scripts/ci_scope.py`) skips the Rust, Tier-4 and native-execution jobs when only docs or release metadata change; PR matrices run smoke slices (`ubuntu-latest` for unit tests and packaging, or `ubuntu-24.04-arm` for Tier-4 and native execution; Windows and macOS do not run on pull requests, and the macOS unit tests run on pushes to `main`, a nightly 01:30 UTC schedule, the weekly run and manual runs); `differential.yml` runs 3 of 63 Linux ARM64 programs (`lz4`, `xxhash`, `lua`); and published known-answer checks do not run. See [the detail below](#detail-for-three-long-table-rows). |
-| Harness inputs are random plus edge values | Inputs are a finite fixed set (for example 300 or 400 operand sets per form). They are not exhaustive and not a proof of instruction-level correctness. The [single-instruction fuzzer](verify/insn-fuzzer/README.md) exists, with seeded biased inputs; it does not cover all instructions, FPCR modes or multi-instruction interactions. |
-| Scalar FMAX/FMIN/FMAXNM/FMINNM NaN handling matches ([fmaxnm-nan](verify/fmaxnm-nan/README.md)) | Covers 15 single and 14 double edge values through the scalar forms, compared as output only. FMAX/FMIN already matched before the FMAXNM/FMINNM fix, but the scalar signalling-NaN ordering of FMAX/FMIN is not checked beyond those pairs, and the vector forms are a separate harness. Treat scalar SNaN ordering as unchecked outside the listed edge values. |
-| LZ4, xxHash, SQLite, Lua, FP instruction test run correctly | The programs produced the same output as the host on the test cases in the harness. This is not a statement that the program or the emulator is correct everywhere. Additional merged harnesses are listed in [the manifest](verify/differential.json); each retains its own scope and evidence. |
-| Heavyweight workloads match native AArch64 Linux ([heavy](verify/heavy/README.md): zstd 256 MiB, SQLite 500k rows, 1024² linear algebra, 256 MiB sort) | One GitHub `ubuntu-24.04-arm` run of four single-threaded drivers. Only Tier-4 ran the full sizes; the interpreter and Tier-3 ran 1/16 sizes. Correctness only, no speed claim. Each workload fits under `run-elf`'s memory limits (1 GiB `mmap` in total, 512 MiB per `mmap` call, 512 MiB `brk` growth); a program needing more fails with `ENOMEM`. `mremap` with `MREMAP_MAYMOVE` can move `brk` pages, as on Linux, and the moved block then counts toward the 1 GiB `mmap` total. |
-| Hashes and evidence are retained | A matching hash shows the bytes match the declared digest, not independent provenance or a reproducible build. |
-| Loader fuzz run found no panics | 300 inputs. A small run, not a security audit. |
-| Speed | None claimed. One measured data point, on an Apple M3 under heavy load (load average 11 to 16, so a quiet machine is faster): the v0.12.0 release binary ran the `lucas-lehmer` [known-answer check](verify/paper-checks/README.md) program (470,102,283 guest instructions, built with the flags in [`docs/verify/paper-checks/common/lib.sh`](verify/paper-checks/common/lib.sh)) with `ounce-core run-elf lucas-lehmer.elf --cpu=<engine>`. The interpreter took 44.8 s and 47.6 s of CPU time in two runs (about 10 million instructions per second); Tier-3 took 26.9 s in one run (about 17 million per second). Tier-4 was not measured there. A later run on a quieter M3 with the v1.0.1 release build is in [long-run-speed](verify/long-run-speed/README.md): the same program took about 2.9 s on Tier-4, 4 s on Tier-3 and 9 s on the interpreter, against about 0.04 s on the chip itself. |
+## Contents
+
+- [Terms and sources](#terms-and-sources)
+- [Claims and what they do not prove](#claims-and-what-they-do-not-prove)
+  - [Tier-3 and Tier-4 are byte-identical to the host reference on a harness](#tier-3-and-tier-4-are-byte-identical-to-the-host-reference-on-a-harness)
+  - [QC-flag harnesses match the host (qc-flag/saturating-shifts: 5700 lines, 5684 with qc=1)](#qc-flag-harnesses-match-the-host-qc-flagsaturating-shifts-5700-lines-5684-with-qc1)
+  - [Results were compared against real ARM64 hardware](#results-were-compared-against-real-arm64-hardware)
+  - [CI passes on pull requests, pushes and weekly full runs](#ci-passes-on-pull-requests-pushes-and-weekly-full-runs)
+  - [Harness inputs are random plus edge values](#harness-inputs-are-random-plus-edge-values)
+  - [Scalar FMAX/FMIN/FMAXNM/FMINNM NaN handling matches (fmaxnm-nan)](#scalar-fmaxfminfmaxnmfminnm-nan-handling-matches-fmaxnm-nan)
+  - [LZ4, xxHash, SQLite, Lua, FP instruction test run correctly](#lz4-xxhash-sqlite-lua-fp-instruction-test-run-correctly)
+  - [Heavyweight workloads match native AArch64 Linux (heavy: zstd 256 MiB, SQLite 500k rows, 1024² linear algebra, 256 MiB sort)](#heavyweight-workloads-match-native-aarch64-linux-heavy-zstd-256-mib-sqlite-500k-rows-1024-linear-algebra-256-mib-sort)
+  - [Hashes and evidence are retained](#hashes-and-evidence-are-retained)
+  - [Loader fuzz run found no panics](#loader-fuzz-run-found-no-panics)
+  - [Speed](#speed)
+- [Tier-4 instruction counts are not deterministic](#tier-4-instruction-counts-are-not-deterministic)
+- [Detail for three long table rows](#detail-for-three-long-table-rows)
+  - [QC-flag harnesses (continued):](#qc-flag-harnesses-continued)
+  - [Compared against real ARM64 hardware (continued):](#compared-against-real-arm64-hardware-continued)
+  - [CI passes (continued):](#ci-passes-continued)
+- [Known gaps in what the Linux ELF runner and CPU models execute](#known-gaps-in-what-the-linux-elf-runner-and-cpu-models-execute)
+  - [AT_HWCAP is 0x8ae5ffb](#at_hwcap-is-0x8ae5ffb)
+  - [Linux system-register ABI:](#linux-system-register-abi)
+  - [Segment permissions:](#segment-permissions)
+  - [Guest faults become Linux signals:](#guest-faults-become-linux-signals)
+  - [Exclusive monitor:](#exclusive-monitor)
+  - [Linux clocks:](#linux-clocks)
+  - [Threads are scheduled, not parallel.](#threads-are-scheduled-not-parallel)
+  - [Forked processes are copies, scheduled one at a time.](#forked-processes-are-copies-scheduled-one-at-a-time)
+  - [execve/execveat replace the process image.](#execveexecveat-replace-the-process-image)
+  - [Host memory for translated code is capped, per tier.](#host-memory-for-translated-code-is-capped-per-tier)
+  - [Files are a bounded in-memory scratch area:](#files-are-a-bounded-in-memory-scratch-area)
+  - [File locks:](#file-locks)
+  - [Standard input is empty](#standard-input-is-empty)
+  - [select/pselect (pselect6)](#selectpselect-pselect6)
+  - [Scheduler, priority and identity queries](#scheduler-priority-and-identity-queries)
+  - [madvise zeroes private anonymous pages on MADV_DONTNEED.](#madvise-zeroes-private-anonymous-pages-on-madv_dontneed)
+  - [Static, PIE and dynamically linked executables.](#static-pie-and-dynamically-linked-executables)
+  - [Partial SVE; not implemented: full SVE, SVE2, SME and MTE.](#partial-sve-not-implemented-full-sve-sve2-sme-and-mte)
+- [Unknown Linux syscalls](#unknown-linux-syscalls)
+- [Native execution (--cpu=native)](#native-execution---cpunative)
+  - [Static executables only.](#static-executables-only)
+  - [No instruction count.](#no-instruction-count)
+  - [kill and socket pairs are partial.](#kill-and-socket-pairs-are-partial)
+  - [rt_sigqueueinfo (sigqueue) is partial.](#rt_sigqueueinfo-sigqueue-is-partial)
+  - [Raised signals need a single thread.](#raised-signals-need-a-single-thread)
+  - [sigaltstack is one stack per process.](#sigaltstack-is-one-stack-per-process)
+  - [A 5 second stall bound is the only limit.](#a-5-second-stall-bound-is-the-only-limit)
+  - [Threads are tested on one program.](#threads-are-tested-on-one-program)
+  - [Evidence is thin.](#evidence-is-thin)
+- [Maturity labels and where each claim sits](#maturity-labels-and-where-each-claim-sits)
+
+## Terms and sources
+
+- Numbers come from [docs/verify](verify/README.md) and [the vision](VISION.md); if a number here disagrees with the
+  per-harness README, the README wins.
+- Terms: **"0 real mismatches"** is quoted from the CHANGELOG;
+- no document in the repo defines "real" or lists any excluded case, and the classification is not saved in the repo;
+- a **published known-answer check** is a small program written for this repo and compared with specification/reference
+  vectors or a paper's numeric results;
+- the umbrella count is not a count of paper reproductions ([checks](verify/paper-checks/README.md));
+- **bounded-verified** is defined in [the maturity table](#maturity-labels-and-where-each-claim-sits).
+
+## Claims and what they do not prove
+
+### Tier-3 and Tier-4 are byte-identical to the host reference on a harness
+
+- Agreement on the listed inputs only.
+- It says nothing about inputs not in the harness, and nothing about instructions the harness never executes.
+- Many vector, floating-point and system instructions are undecoded or untested.
+- The engines share one decoder and Tier-3 and Tier-4 fall back to the interpreter, so their agreement with each other
+  is a regression check, not independent evidence; the independent part is the reference.
+
+### QC-flag harnesses match the host (`qc-flag/saturating-shifts`: 5700 lines, 5684 with qc=1)
+
+- Most cases saturate (5684 of 5700), so the "QC clear" path and boundary cases just below saturation are barely
+  exercised.
+- A model that always set QC would pass almost all of them.
+- See [the detail below](#detail-for-three-long-table-rows).
+
+### Results were compared against real ARM64 hardware
+
+- Only some were.
+- The reference differs per suite: an Apple M3 (the single-instruction fuzzer, the 199-op FP workload, `#558`, the Big
+  Tech native oracles), `qemu-aarch64` (the large TestFloat, Csmith, YARPGen, torture, MicroPython and PolyBench sweeps),
+  the host CPU of a GitHub Linux AArch64 runner and an Apple M1 VM (TestFloat level-1 vectors, 2 Dec 2026; and a
+  step-by-step register comparison of `basic_math` in full and 131,072 of the 7.8 million instructions of `crypto_kat`, 6
+  Dec 2026, [stepcheck](verify/stepcheck/README.md): memory and syscall results were not compared), a native host build
+  (the published known-answer checks on x86-64 locally or `aarch64` in weekly CI, and PolyBench), or the suite's own
+  expected values (s2n-bignum, secp256k1, libmpdec).
+- See [the detail below](#detail-for-three-long-table-rows).
+
+### CI passes on pull requests, pushes and weekly full runs
+
+- On pull requests, `changes` (`scripts/ci_scope.py`) skips the Rust, Tier-4 and native-execution jobs when only docs or
+  release metadata change;
+- PR matrices run smoke slices (`ubuntu-latest` for unit tests and packaging, or `ubuntu-24.04-arm` for Tier-4 and
+  native execution; Windows and macOS do not run on pull requests, and the macOS unit tests run on pushes to `main`, a
+  nightly 01:30 UTC schedule, the weekly run and manual runs);
+- `differential.yml` runs 3 of 63 Linux ARM64 programs (`lz4`, `xxhash`, `lua`);
+- and published known-answer checks do not run.
+- See [the detail below](#detail-for-three-long-table-rows).
+
+### Harness inputs are random plus edge values
+
+- Inputs are a finite fixed set (for example 300 or 400 operand sets per form).
+- They are not exhaustive and not a proof of instruction-level correctness.
+- The [single-instruction fuzzer](verify/insn-fuzzer/README.md) exists, with seeded biased inputs; it does not cover all
+  instructions, FPCR modes or multi-instruction interactions.
+
+### Scalar FMAX/FMIN/FMAXNM/FMINNM NaN handling matches ([fmaxnm-nan](verify/fmaxnm-nan/README.md))
+
+- Covers 15 single and 14 double edge values through the scalar forms, compared as output only.
+- FMAX/FMIN already matched before the FMAXNM/FMINNM fix, but the scalar signalling-NaN ordering of FMAX/FMIN is not
+  checked beyond those pairs, and the vector forms are a separate harness.
+- Treat scalar SNaN ordering as unchecked outside the listed edge values.
+
+### LZ4, xxHash, SQLite, Lua, FP instruction test run correctly
+
+- The programs produced the same output as the host on the test cases in the harness.
+- This is not a statement that the program or the emulator is correct everywhere.
+- Additional merged harnesses are listed in [the manifest](verify/differential.json); each retains its own scope and
+  evidence.
+
+### Heavyweight workloads match native AArch64 Linux ([heavy](verify/heavy/README.md): zstd 256 MiB, SQLite 500k rows, 1024² linear algebra, 256 MiB sort)
+
+- One GitHub `ubuntu-24.04-arm` run of four single-threaded drivers.
+- Only Tier-4 ran the full sizes; the interpreter and Tier-3 ran 1/16 sizes.
+- Correctness only, no speed claim.
+- Each workload fits under `run-elf`'s memory limits (1 GiB `mmap` in total, 512 MiB per `mmap` call, 512 MiB `brk`
+  growth); a program needing more fails with `ENOMEM`.
+- `mremap` with `MREMAP_MAYMOVE` can move `brk` pages, as on Linux, and the moved block then counts toward the 1 GiB
+  `mmap` total.
+
+### Hashes and evidence are retained
+
+- A matching hash shows the bytes match the declared digest, not independent provenance or a reproducible build.
+
+### Loader fuzz run found no panics
+
+- 300 inputs.
+- A small run, not a security audit.
+
+### Speed
+
+- None claimed.
+- One measured data point, on an Apple M3 under heavy load (load average 11 to 16, so a quiet machine is faster): the
+  v0.12.0 release binary ran the `lucas-lehmer` [known-answer check](verify/paper-checks/README.md) program (470,102,283
+  guest instructions, built with the flags in
+  [`docs/verify/paper-checks/common/lib.sh`](verify/paper-checks/common/lib.sh)) with
+  `ounce-core run-elf lucas-lehmer.elf --cpu=<engine>`.
+- The interpreter took 44.8 s and 47.6 s of CPU time in two runs (about 10 million instructions per second); Tier-3
+  took 26.9 s in one run (about 17 million per second).
+- Tier-4 was not measured there.
+- A later run on a quieter M3 with the v1.0.1 release build is in [long-run-speed](verify/long-run-speed/README.md): the
+  same program took about 2.9 s on Tier-4, 4 s on Tier-3 and 9 s on the interpreter, against about 0.04 s on the chip
+  itself.
 
 ## Tier-4 instruction counts are not deterministic
 
@@ -24,9 +167,15 @@ Tier-4 counts guest instructions differently from the interpreter and Tier-3:
 
 - The interpreter counts every guest instruction exactly (one step = one instruction).
 - Tier-3 counts every super-block instruction exactly (matches the interpreter).
-- Tier-4 runs most instructions natively through its JIT recompiler and runs cold/untranslatable code through Tier-3 fallback. A block is compiled to native only after it has been hit `HOT_THRESHOLD` (default 64) times; before that it runs on Tier-3. When `MAX_TRANSLATIONS` (131,072) is reached, `flush_translations()` frees every compiled block and clears the hot counters, forcing recompilation on a later pass.
+- Tier-4 runs most instructions natively through its JIT recompiler and runs cold/untranslatable code through Tier-3
+  fallback.
+- A block is compiled to native only after it has been hit `HOT_THRESHOLD` (default 64) times; before that it runs on
+  Tier-3.
+- When `MAX_TRANSLATIONS` (131,072) is reached, `flush_translations()` frees every compiled block and clears the hot
+  counters, forcing recompilation on a later pass.
 
-Because block compilation timing depends on JIT warm-up and hash-map iteration order, two runs of the same binary on Tier-4 can produce different `insns_executed` counts:
+Because block compilation timing depends on JIT warm-up and hash-map iteration order, two runs of the same binary on
+Tier-4 can produce different `insns_executed` counts:
 
 | Run | Engine | insns_executed | Diff vs interpreter | Native | Fallback |
 |-----|--------|---------------|---------------------|--------|----------|
@@ -35,79 +184,672 @@ Because block compilation timing depends on JIT warm-up and hash-map iteration o
 | 1 | Tier-4 | 617,633,394,272 | +74 | ~100% | ~0% |
 | 2 | Tier-4 | 617,632,753,130 | −641,068 | 391,077,836,201 (63.3%) | 226,554,916,929 (36.7%) |
 
-Both runs printed byte-identical output. The variation is in instruction **counting**, not correctness: Tier-4's JIT compiles blocks to host code that executes the same guest instructions, but the interpreter counts each step while Tier-4's `run_linked` counts instructions per compiled block exit, and block boundaries shift between runs.
+Both runs printed byte-identical output. The variation is in instruction **counting**, not correctness: Tier-4's JIT
+compiles blocks to host code that executes the same guest instructions, but the interpreter counts each step while
+Tier-4's `run_linked` counts instructions per compiled block exit, and block boundaries shift between runs.
 
 This means:
+
 - Tier-4 instruction counts are **not comparable across runs** — do not use them for regression detection or budgets.
-- `scripts/insn_budgets.py` requires all tiers to count identically; Tier-4 can violate that. Exclude Tier-4 from cross-tier exact-count checks, or add a tolerance.
+- `scripts/insn_budgets.py` requires all tiers to count identically; Tier-4 can violate that.
+- Exclude Tier-4 from cross-tier exact-count checks, or add a tolerance.
 - Output equality (stdout hash, exit code, syscalls) is the correct regression signal for Tier-4, not instruction count.
 
-This is a known trade-off: making Tier-4 deterministic would require counting every instruction on Tier-3 or interpreter, which forfeits the speed benefit that Tier-4 exists to deliver.
+This is a known trade-off: making Tier-4 deterministic would require counting every instruction on Tier-3 or
+interpreter, which forfeits the speed benefit that Tier-4 exists to deliver.
 
-### Detail for three long table rows
+## Detail for three long table rows
 
 Each bullet moves text unchanged from the row named in bold.
 
-- **QC-flag harnesses** (continued):
-  - The cumulative exception flags (IOC, DZC, OFC, UFC, IXC, IDC) are modelled in `FPSR` by the interpreter and Tier-3 (unit test `fpsr_exception_flags_accumulate_and_clear` in `src/cpu/interpreter.rs`), and Tier-4 hands FP to the interpreter once a program touches `FPSR`; trap enables are stored but never trap.
-  - FPCR rounding mode, flush-to-zero and default-NaN are modelled for FP arithmetic, FMA, sqrt, FRINT*, single/double FCVT, int conversions and compares, and scalar half precision (#553, #554, #558), and match a qemu-user AArch64 reference on the fp-edge corpus at all nine FPCR values; real-hardware agreement was checked by the `fp-edge` CI job until `#548` (23 Nov 2026) removed that workflow; no CI job checks it today.
-  - The compiled Tier-4 form defers to the interpreter while any of those FPCR fields is set.
-- **Compared against real ARM64 hardware** (continued):
-  - The [evidence table](DETAILS.md#where-each-headline-number-comes-from) lists each one.
-  - Committed hardware references were recorded on Apple Silicon macOS arm64.
-  - The differential workflow also runs on Linux ARM64; [documented host differences](verify/README.md#hardware-differences) are retained rather than treated as agreement.
-  - This does not cover every ARM64 core or compiler.
-  - No outside machine has reproduced it yet ([REPRODUCE.md](REPRODUCE.md)).
-- **CI passes** (continued):
-  - The weekly `ci.yml` schedule (Monday 03:00 UTC) and manual `workflow_dispatch` runs force all jobs regardless of changed files across Linux x86-64 (`ubuntu-latest`), Linux ARM64 (`ubuntu-24.04-arm`: `native-jit`, `nce`, `paper-checks`), macOS ARM64 (`macos-latest`) and Windows (`windows-latest`), run all 108 published known-answer checks on `ubuntu-24.04-arm` (`differential.yml` runs all 63 Linux ARM64 programs on its own weekly schedule), and keep full GitHub job logs, `$GITHUB_STEP_SUMMARY` counts and 30-day workflow artifacts (`paper-checks-logs`; `linux-arm64-elf-matrix-report` in `differential.yml`) on [`ci.yml`](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml).
-  - Even a green weekly run checks only the committed suites and Tier-3 for published known-answer checks (not Tier-4 on published known-answer checks, not uncommitted `a218bc4` sweeps, not the removed `fp-edge` workflow, and not an independent outside reproduction).
-  - Since #1419, `rerun-no-runner.yml` reruns the failed jobs when a CI or Differential verification job was cancelled because GitHub never assigned a runner ("not acquired by Runner"), up to four attempts in total (attempts 1-3 are rerun automatically); that capacity rerun adds no coverage and does not change the scope limits above.
+### QC-flag harnesses (continued):
+
+- The cumulative exception flags (IOC, DZC, OFC, UFC, IXC, IDC) are modelled in `FPSR` by the interpreter and Tier-3
+  (unit test `fpsr_exception_flags_accumulate_and_clear` in `src/cpu/interpreter.rs`), and Tier-4 hands FP to the
+  interpreter once a program touches `FPSR`; trap enables are stored but never trap.
+- FPCR rounding mode, flush-to-zero and default-NaN are modelled for FP arithmetic, FMA, sqrt, FRINT*, single/double
+  FCVT, int conversions and compares, and scalar half precision (#553, #554, #558), and match a qemu-user AArch64
+  reference on the fp-edge corpus at all nine FPCR values;
+- real-hardware agreement was checked by the `fp-edge` CI job until `#548` (23 Nov 2026) removed that workflow;
+- no CI job checks it today.
+- The compiled Tier-4 form defers to the interpreter while any of those FPCR fields is set.
+
+### Compared against real ARM64 hardware (continued):
+
+- The [evidence table](DETAILS.md#where-each-headline-number-comes-from) lists each one.
+- Committed hardware references were recorded on Apple Silicon macOS arm64.
+- The differential workflow also runs on Linux ARM64; [documented host
+  differences](verify/README.md#hardware-differences) are retained rather than treated as agreement.
+- This does not cover every ARM64 core or compiler.
+- No outside machine has reproduced it yet ([REPRODUCE.md](REPRODUCE.md)).
+
+### CI passes (continued):
+
+- The weekly `ci.yml` schedule (Monday 03:00 UTC) and manual `workflow_dispatch` runs force all jobs regardless of
+  changed files across Linux x86-64 (`ubuntu-latest`), Linux ARM64 (`ubuntu-24.04-arm`: `native-jit`, `nce`,
+  `paper-checks`), macOS ARM64 (`macos-latest`) and Windows (`windows-latest`), run all 108 published known-answer checks
+  on `ubuntu-24.04-arm` (`differential.yml` runs all 63 Linux ARM64 programs on its own weekly schedule), and keep full
+  GitHub job logs, `$GITHUB_STEP_SUMMARY` counts and 30-day workflow artifacts (`paper-checks-logs`;
+  `linux-arm64-elf-matrix-report` in `differential.yml`) on
+  [`ci.yml`](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml).
+- Even a green weekly run checks only the committed suites and Tier-3 for published known-answer checks (not Tier-4 on
+  published known-answer checks, not uncommitted `a218bc4` sweeps, not the removed `fp-edge` workflow, and not an
+  independent outside reproduction).
+- Since #1419, `rerun-no-runner.yml` reruns the failed jobs when a CI or Differential verification job was cancelled
+  because GitHub never assigned a runner ("not acquired by Runner"), up to four attempts in total (attempts 1-3 are rerun
+  automatically); that capacity rerun adds no coverage and does not change the scope limits above.
 
 ## Known gaps in what the Linux ELF runner and CPU models execute
 
-These were last fully checked against the source at `main` (`6085cad`, 17 Dec 2026, v1.1.1; later changes are in the [changelog](../CHANGELOG.md)) and the [Big Tech run](verify/bigtech-2026-11-23.md):
+These were last fully checked against the source at `main` (`6085cad`, 17 Dec 2026, v1.1.1; later changes are in the
+[changelog](../CHANGELOG.md)) and the [Big Tech run](verify/bigtech-2026-11-23.md):
 
-- **`AT_HWCAP` is `0x8ae5ffb`** (FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32, ATOMICS, FPHP, ASIMDHP, CPUID, ASIMDRDM, FCMA, SHA3, SM3, SM4, SHA512, ASIMDFHM, FLAGM). FPHP and ASIMDHP mean every scalar and vector FEAT_FP16 form decodes; ASIMDRDM means every `SQRDMLAH`/`SQRDMLSH` form (vector, scalar and by element) does; FCMA means `FCMLA` (vector and by element) and `FCADD` on half, single and double lanes do; **`AT_HWCAP2` is `0x6080`** (FLAGM2, I8MM, BF16): every AdvSIMD FEAT_I8MM and FEAT_BF16 form decodes, with `BFDOT`/`BFMMLA` using Arm's `BFDotAdd` rounding (round to odd, flush to zero, default NaN, no FPSR flags) as without FEAT_EBF16; `asimdfhm` means every `FMLAL`/`FMLSL`/`FMLAL2`/`FMLSL2` form (vector and by element) decodes, and the `FPCR.FZ16` flush of half-precision inputs matches an Apple M3 (`fuzz_host --fpcr-mix`, 100,000 words each for the vector and by-element masks, 0 mismatches, [#736](https://github.com/hffgzktbcc-blip/ounce-core/issues/736)). `FEAT_AES`, `FEAT_SHA1`, `FEAT_SHA2` and `FEAT_SHA512` execute on every engine and match an Apple M3 bit for bit on the inputs listed in the [changelog](../CHANGELOG.md); the `FEAT_SM3` instructions (`SM3SS1`, `SM3TT1A/B`, `SM3TT2A/B`, `SM3PARTW1/2`) execute on every engine and give the GB/T 32905-2016 sample digests and `SM4E` and `SM4EKEY` execute on every engine and give both GB/T 32907-2016 example ciphertexts (one and 1,000,000 encryptions). The M3 has neither extension; all 21 SM3 and SM4 forms match a Neoverse-N2 chip bit for bit on 256 chained inputs each ([`sm3-sm4-kat`](verify/sm3-sm4-kat/sm3_sm4_kat.c), [run 48511539359](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/48511539359)), so `HWCAP_SM3` and `HWCAP_SM4` are advertised.
-- **Linux system-register ABI:** `HWCAP_CPUID` is advertised, and EL0 `MRS` of `MIDR_EL1`, `MPIDR_EL1`, `REVIDR_EL1` and every register with op0=3, op1=0, CRn=0, CRm=4–7 (the `ID_AA64*` group) returns a fixed value on every engine, as Linux's ID-register emulation does ([ARM64 CPU Feature Registers](https://docs.kernel.org/arch/arm64/cpu-feature-registers.html)). The values match `AT_HWCAP`/`AT_HWCAP2` and name no commercial CPU: `MIDR_EL1` `0x000f0000` (implementer 0, reserved for software), `MPIDR_EL1` `0x80000000`, `REVIDR_EL1` 0, `ID_AA64PFR0_EL1` `0x00110011`, `ID_AA64ISAR0_EL1` `0x0020011110212120`, `ID_AA64ISAR1_EL1` `0x0010100000010000`, `ID_AA64MMFR0_EL1` `0x00000111ff000000`; every other register in that space reads 0. Other CRm=0, the AArch32 CRm=1–3, and reserved CRm=8–15 registers raise `SIGILL`, as on Linux. `CTR_EL0` reports 64-byte instruction and data cache lines. Linux `CNTFRQ_EL0` is 1 GHz and `CNTVCT_EL0` uses host monotonic nanoseconds normally or the retired-instruction counter under `--deterministic`; inaccessible or unknown system registers raise guest `SIGILL` (see the next item).
-- **Segment permissions:** `PT_LOAD` pages take read, write and execute from `p_flags` (writable pages are also readable, and `PF_X` alone is execute-only, as on an arm64 Linux whose CPU supports it); where segments share a 4 KiB page, the later program header wins. A write to code or read-only data without `mprotect` is a memory fault (status 71 when unhandled, where a shell on Linux shows 139 for `SIGSEGV`). With `--cpu=native`, host protection still seals only executable pages, so read-only data is not write-protected there, and an execute-only page can be read there.
-- **Guest faults become Linux signals:** UDF and the rest of the reserved encoding class, `LDXP`/`LDAXP` with `Rt == Rt2`, `MSR` to an EL1 register, and any other EL0 system-register access Linux does not expose raise `SIGILL` (`ILL_ILLOPC`, `si_addr` = the PC); an unaligned PC fetch, or an `LDXR`/`LDAXR`/`STXR`/`STLXR`/`LDXP`/`LDAXP`/`STXP`/`STLXP`, `LDAR`/`STLR`, `LDAPR` or `LDAPUR`/`STLUR` that crosses a 16-byte block, raises `SIGBUS` (`BUS_ADRALN`, `si_addr` = the address or unaligned PC). A misaligned one inside a block runs, as on the Apple M3 (FEAT_LSE2 behaviour, although `HWCAP_USCAT` is not advertised; a core without it would fault), and a faulting `STXR` neither stores nor writes its status register. These follow `arch/arm64/kernel/traps.c` and `arch/arm64/mm/fault.c`; a guest handler runs on the same frame as `SIGSEGV` and with no handler, or with the signal ignored or blocked, the run ends with status 132 (`SIGILL`) or 135 (`SIGBUS`) and a diagnosis. A `BRK` raises `SIGTRAP` (`TRAP_BRKPT`, `si_addr` = the PC) for a guest handler on the interpreter, Tier-3 and Tier-4; with no handler, or with `SIGTRAP` ignored or blocked, it stays a breakpoint stop with status 71, where Linux reports 133. Valid encodings ounce-core has not implemented stay a stop with the unimplemented-instruction diagnosis (`ounce.run.v1` exit 10), because that is an emulator gap, not a guest fault. Ounce-core does not advertise `HWCAP_USCAT` (FEAT_LSE2), so these accesses must be aligned to their size; the Apple M3 and other LSE2 cores fault only when the access crosses a 16-byte boundary ([evidence](verify/sigill-sigbus/README.md)). The `SIGBUS` frame carries Linux's `esr_context` (`ESR_MAGIC`, EC `0x24`, IL, DFSC `0x21`, WnR for stores: `0x92000021`/`0x92000061`); `SIGILL` has none, as in the kernel. `SIGSEGV` frames still have no `esr_context` (Linux adds one; the access direction and fault level are not tracked). The frame record `{fp, lr}` and `x29` follow `setup_return`, and `x1`/`x2` are set only with `SA_SIGINFO`. LSE atomics (`LDADD` and the other `LD<op>`/`ST<op>`, `SWP`, `CAS`, `CASP`) may be misaligned and fault with `SIGBUS` only when their bytes cross a 16-byte boundary, as on the Apple M3 and Neoverse-N2 (`verify/insn-fuzzer`, `--family atomic`). UNDEFINED detection is partial: the reserved class, the encodings named in the decoder's tests and five unallocated groups (unused data-processing 3-source slots, the Advanced SIMD structure space with bit 31 set, branch-space bits 30:25 = `111011`, bits 29:24 = `001001` with bit 21 set, and unallocated SYS op1=3 CRn=7 combinations) raise `SIGILL`; other unallocated words that the decoder does not know still report as unimplemented.
-- **Exclusive monitor:** one local monitor per CPU that tags the address and size of the last load-exclusive. `STXR` succeeds only for the same address and size; `CLREX`, any store-exclusive and a thread switch clear it. A store-exclusive that fails still faults on a page the guest cannot write (measured on an Apple M3 and a Neoverse-N2; the architecture leaves it to the chip). Differing size or address is CONSTRAINED UNPREDICTABLE in the architecture (the Apple M3 lets the store succeed; ounce-core fails it, the conservative result for a retry loop). An *ordinary* store between `LDXR` and `STXR` does not clear the monitor: whether it does is IMPLEMENTATION DEFINED and the M3 clears it for the same 16-byte granule, but Tier-4 stores run natively and cannot be observed, so no engine clears it, and not clearing cannot turn a correct retry loop into a livelock. Code that depends on such a store clearing the monitor is not portable.
-- **Linux clocks:** `--deterministic` starts `CLOCK_REALTIME` at `1700000000.000000000` and the monotonic-family clocks at `0.001000000` on their first successful read; each later successful wall/monotonic read advances 1 ms. `CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_THREAD_CPUTIME_ID` are available as Linux specifies in [`clock_gettime(2)`](https://man7.org/linux/man-pages/man2/clock_gettime.2.html); this runner reports retired-instruction-derived CPU time in deterministic mode, at one nanosecond per instruction. Guest threads still share that one accounting clock.
-- **Threads are scheduled, not parallel.** Guest threads run on one host thread, one at a time: `clone` with `pthread_create`'s flags, `futex` (`WAIT`, `WAKE`, the `BITSET` forms, `REQUEUE`, `CMP_REQUEUE`), `CLONE_CHILD_CLEARTID` joins, per-thread `TPIDR_EL0`, `gettid` and `prctl(PR_SET_NAME)`. A thread runs until it blocks, yields, sleeps while another can run, exits, or has run 20,000 instructions, so the schedule is the same on every run. The engines agree on the output of any program without data races, but they switch threads at different instructions, so instruction counts differ. Futex waiters are matched by address alone (private and shared futexes are one key space, which Linux keeps apart). When no guest task can run (every thread of every forked process waits), timed waits expire at once; with none timed the run stops as a deadlock (`budget_exhausted`, status 73, diagnosis `deadlock: ...`). `nanosleep`/`clock_nanosleep` move the clock without waiting under `--deterministic` and sleep the host otherwise, up to one hour of real sleep in total per run; a sleep that would pass that stops the run at once as `budget_exhausted` (status 73, diagnosis `real sleep limit: ...`) instead of waiting. At most 4,096 threads, the main thread included, are alive at once; `clone` beyond that fails with `EAGAIN`, as at a Linux thread limit. Thread ids are never reused, so once they run out at `u32::MAX` a further `clone` also fails with `EAGAIN`. Not supported: `clone3` (ENOSYS; glibc falls back to `clone`), `FUTEX_WAKE_OP`, PI futexes, robust-futex recovery (`set_robust_list` returns 0, or EINVAL for a size other than 24, but the list is never walked at thread exit, so no mutex is marked `FUTEX_OWNER_DIED`), restartable sequences (`rseq` returns ENOSYS, as on a kernel built without `CONFIG_RSEQ`; no registration is kept and no `cpu_id` is written), and per-thread signal masks or signal delivery to a chosen thread. NUMA memory policy syscalls (`mbind`, `get_mempolicy`, `set_mempolicy`, `set_mempolicy_home_node`) return `ENOSYS`, as on a kernel built without `CONFIG_NUMA`. `epoll` (`epoll_create1`, `epoll_ctl`, `epoll_pwait`) watches pipes, sockets, eventfds, timerfds and the standard streams, level-triggered and one-shot only: `EPOLLET` and an epoll instance inside another are `EINVAL` with one note on stderr, so an event loop that needs edge triggering (Go, Rust's `mio`) cannot use it. Ready entries are listed in the order they were added and one that has reported goes to the back, where Linux lists them in the order they became ready; the signal mask of `epoll_pwait` is checked but not applied; `epoll_pwait2` is not implemented. `membarrier` accepts `GLOBAL`, `GLOBAL_EXPEDITED`, `PRIVATE_EXPEDITED` and their registrations and does nothing, since no two guest threads run at once; `PRIVATE_EXPEDITED` without registration is `EPERM`, and the `SYNC_CORE` and `RSEQ` commands are `EINVAL`.
-- **Forked processes are copies, scheduled one at a time.** `clone` without `CLONE_THREAD` (what `fork`, `vfork` and `posix_spawn` call) creates a second guest process: a copy-on-write copy of the address space (the parent's own, shared, under `CLONE_VM`) and a copy of the process state (files, working directory, signal handlers), with a new pid (from 2 up, never reused) whose parent is the caller. The parent gets the pid in `x0` and the child 0; `CLONE_CHILD_SETTID`, `CLONE_CHILD_CLEARTID`, `CLONE_PARENT_SETTID`, `CLONE_SETTLS` and a child stack argument are honoured. `wait4` reaps an exited child with Linux's raw wait status: a normal exit's `exit_code << 8`, or a child ended by a signal (killed by the parent or by a signal it raised itself) the signal's number, so `WIFSIGNALED`/`WTERMSIG` report it; `rusage` is zeroed. It blocks the calling thread while a child still runs, returns 0 with `WNOHANG` when nothing has exited yet, and `ECHILD` with no matching child; a child cloned with an exit signal other than `SIGCHLD` (0 included) is a Linux "clone child" that plain `wait4`/`waitid` skip, `__WCLONE` (`0x80000000`) waits for clone children only and `__WALL` (`0x40000000`) for both, as Linux's `eligible_child`, while `__WNOTHREAD` is not accepted (`EINVAL`); `waitid` takes `P_ALL`, `P_PID` and `P_PGID` (`P_PIDFD` is `EBADF`: pidfd support is limited to `pidfd_open`, not `waitid`), requires one of `WEXITED`/`WSTOPPED`/`WCONTINUED` (`EINVAL` otherwise, and for a `P_PID` id of 0 or less or a negative `P_PGID`/`P_PIDFD` id, checked before any child lookup), fills Linux's 128-byte `siginfo` (`SIGCHLD`, `CLD_EXITED` with the exit code or `CLD_KILLED`/`CLD_DUMPED` with the signal, decoded from the same raw status, the child's pid, uid 1000 and `si_status`) and honours `WNOWAIT` (the child stays waitable) and `WNOHANG` (0 and a zeroed `siginfo` when nothing has exited); only exits are events, so `WSTOPPED`/`WCONTINUED` are accepted but never report. Tasks take turns: when every thread of a task blocks, or a child exits, the next runnable task runs; the main process is init (pid 1) - when any other process exits, its children (running tasks and unreaped exits alike) are reparented to the nearest ancestor that called `prctl(PR_SET_CHILD_SUBREAPER, 1)` (`PR_GET_CHILD_SUBREAPER` reads the flag; it is per process, off in a forked child, kept by `execve`), else to it, as Linux reparents orphans to init, so `getppid` answers the adopter's pid (1 for init) and it reaps their exits - and the main process's exit ends the run, as when pid 1 exits a PID namespace, while a child's exit only records its status for its parent. Limits: fork shares the parent's page bytes copy-on-write (a store copies only the page it writes), so a live child costs page-table metadata only (the slots, index and maps, tens of bytes per mapped page), not the guest's memory again; `CLONE_VM` (what `vfork` and `posix_spawn` pass) instead shares the parent's address space, as Linux shares one `mm`: the child is a second handle to it, so a store or mapping change in either process is seen by the other in both directions, while `CLONE_VFORK` does block the parent thread until the child execs or exits (a failed exec does not release it), as on Linux; the child's exec detaches it into a fresh address space (the parent keeps the shared one, with the child's stores before the exec) and its exit drops only its handle, so the parent's memory outlives it; open file descriptions are shared: pipes, sockets, eventfds, timerfds, epolls, scratch files and host files (opened under `--root`) share their offset, status flags and buffer/counter state across all processes that inherited them; each process keeps its own descriptor table and `O_CLOEXEC` flags, so an exec'd child closing its cloexec descriptors does not affect the parent, and `/proc/self/exe` stays per process (a child's exec does not change the parent's image); `pipe_has_writers`/`pipe_has_readers` and socket/EPOLL readiness scan the shared state globally; an `alarm`/`setitimer` timer the parent armed is not inherited by a forked child, as on Linux (the parent keeps it, and `execve` keeps it too), and pending signals are cleared in the child likewise; a child's exit queues the clone exit signal on the parent (`SIGCHLD` for a fork: the low byte of the clone flags, nothing for a 0 byte, that signal otherwise) with `si_code` `CLD_EXITED`, `si_pid` the child and `si_status` its exit code for a normal exit — or `CLD_KILLED` with the killing signal as `si_status` and the raw signalled wait status for a child ended by a signal — standard-signal coalescing as on Linux. It is delivered at the parent's next system-call boundary — after a blocking `wait4` returns, so a handler runs then; the default disposition and `SIG_IGN` drop it (a blocked one stays pending until unblocked, then follows the disposition then in force); `SIG_IGN` or `SA_NOCLDWAIT` also makes the kernel auto-reap the exiting child, so `wait4` blocks while a child still runs and then reports `ECHILD` (a zombie the parent already had stays waitable). Limits: delivery to a handler in a multi-threaded parent stops the run as unimplemented, as for other raised signals; a parent blocked in `read`, `futex`, `ppoll`/`pause` or a similar wait is not woken by it, as for `SIGALRM`; tasks switch when one blocks or exits, and also when a guest polls for another process - a `wait4` or `waitid` with `WNOHANG` that found nothing to reap, a `kill(pid, 0)` that found another guest process, `sched_yield`, or a completed `nanosleep`/`clock_nanosleep` hands the CPU to the next runnable task - so a poll loop lets its child run, but a parent that spins on plain instructions never does; a `SIGCHLD` disposition of `SIG_IGN`, or `SA_NOCLDWAIT`, makes the kernel reap an exiting child itself, as Linux's `do_notify_parent` does (a child cloned with another exit signal is not affected): no zombie stays, so a later `wait4`/`waitid` blocks while a child still runs and then says `ECHILD`, and `kill(pid, 0)` on the gone child is `ESRCH`; `SIG_IGN` also sends no signal, while `SA_NOCLDWAIT` with a handler still queues `SIGCHLD`; a zombie the parent already had when the disposition was set stays waitable, and a reaper (init or a subreaper) ignoring `SIGCHLD` reaps an adopted zombie the same way. `kill` and `rt_sigqueueinfo` (`sigqueue`) aimed at another guest process resolve against the task table: a live target gets the signal, a default-terminate action (`SIGKILL` included, which no handler can take) ends it at once — its parent reaps the signalled wait status and gets the `CLD_KILLED` exit signal above — while a handler or a blocked signal waits for the target's next syscall boundary and a blocked `read`/`futex`/`ppoll` is not interrupted (the `SIGALRM` limit). A pid that neither lives nor lingers as an unreaped child is `ESRCH`; a zombie's pid answers 0 and drops the signal, as on Linux. Process groups and sessions are only data for the caller: the first process leads group and session 1, a forked child starts in its parent's, `getpgid`/`getsid` answer for the caller (any other pid is `ESRCH`), `setsid` makes a group and session of the caller's pid (`EPERM` for a group leader) and `setpgid(0, 0)` or `setpgid(self, pgid)` works for the caller (`EPERM` for a session leader, `EINVAL` for a negative group, `ESRCH` for a pid that is neither the caller nor its child); `setpgid` of a child or into another process's group stops the run as unimplemented. Signals do not follow groups: `kill(0)` signals only the caller's own process, every negative pid (`-1` included) is `ESRCH`, and `waitid` with `P_PGID` still treats every child as in the caller's group. A stop signal (19–22) aimed at another process stops the run as unimplemented; there is no job control. `tgkill`/`tkill` still reach only the caller's own threads. Pids and thread ids come from separate counters, so in a multi-thread process a forked child's pid can equal one of its thread ids, and `kill`/`tkill` aimed at that pid reach the process instead of the child. Pids are never reused. At most 1,024 live guest processes (the main process included) can exist at once; a fork beyond that fails with `EAGAIN`, as at a Linux process limit. `--cpu=native` cannot fork: its address space is one host window that cannot be copied, so `clone` there fails as unsupported (a `kill` aimed at another pid there is `ESRCH`, the guest being the only process). `pidfd_open(pid, flags)` is implemented: `pid` must be positive and exist (a live process, or a zombie of any process; else `EINVAL`/`ESRCH`), the only flag is `PIDFD_NONBLOCK` (anything else is `EINVAL`), and the descriptor is `O_RDWR`, non-blocking with that flag and always close-on-exec. `poll`/`epoll` report `POLLIN` once the target exits and `POLLIN|POLLHUP` once it is reaped, whichever process holds the fd; the fd is not readable or writable. `waitid(P_PIDFD)` (`P_PIDFD` is `EBADF`), `pidfd_send_signal` and passing a pidfd over a socket (`SCM_RIGHTS`) are not supported.
-- **`execve`/`execveat` replace the process image.** `execve(path, argv, envp)` and `execveat(dirfd, path, argv, envp, 0)` load a new ELF (static, PIE, or dynamically linked with its interpreter under `--root`) into a fresh address space with the new `argv`/`envp`, and start it at its entry: the pid, ppid, working directory, `--root`, children, signal mask and descriptors without `O_CLOEXEC` stay; `O_CLOEXEC` descriptors close; caught signal handlers go back to default (ignored ones stay ignored) and pending signals are dropped. A load failure returns its errno (`ENOEXEC` for a file that is not a runnable ELF, `ENOENT` for a missing file or interpreter) and the old program keeps running. `execveat` supports `AT_EMPTY_PATH` (an empty path runs the file the descriptor refers to, as `fexecve` does: a scratch or `--root` regular file, or the open `/proc/self/exe`; a directory, pipe or other descriptor is `EACCES`, a bad one `EBADF`, a script reached through a close-on-exec descriptor is `ENOENT`, and the program is named `/dev/fd/N` for a script's argument or its scratch path otherwise), but not `AT_SYMLINK_NOFOLLOW` (`EOPNOTSUPP`; any other flag bit is `EINVAL`), the path is limited to the same 4095-byte strings and 65,535-entry vectors as other calls, `argv`/`envp` strings are limited to 4095 bytes each, and executing a `#!` script runs its interpreter, as Linux's `binfmt_script`: the new `argv` is the interpreter, the line's one optional argument (everything after the interpreter word, blanks trimmed), the script path as the caller gave it, then the caller's `argv[1..]`; an interpreter that is itself a script is followed, the sixth nested script is `ELOOP`, a missing interpreter is `ENOENT`, and an empty or over-256-byte first line is `ENOEXEC`. The interpreter is resolved like any exec path (under `--root`), so `AT_EXECFN` and `/proc/self/exe` name the interpreter, not the script. Exec from a process with more than one live thread runs as on Linux: the calling thread survives as the process leader (`gettid` is the pid again) and every other thread is terminated, however it was blocked (futex, I/O, a child wait or a vfork wait), taking its tid with it; a failed exec leaves every thread running. The terminated threads' `clear_child_tid` words are not zeroed (on Linux that write lands in the old address space exec discards, so it is unobservable in the new image) and robust-futex lists are not walked for them, as they are not walked at thread exit either (see the threads bullet: no mutex is marked `FUTEX_OWNER_DIED`). `--cpu=native` still cannot exec because its address space is one host window. The execute permission bits are checked, as Linux's `do_open_execat` checks `MAY_EXEC` before it reads the image: a file, or a `#!` interpreter, without the caller's execute permission is `EACCES`. The guest is the owner of every file it sees (`stat` reports uid 1000), so the owner's execute bit decides, as in `inode_permission`; a host without POSIX permission bits (Windows) has none to check.
-- **Host memory for translated code is capped, per tier.** Tier-3 (the default) keeps at most 262,144 super-blocks, 4,194,304 cached instructions and 1,048,576 hot counters; Tier-3, Tier-4 and the interpreter share a decode cache of about 1,048,576 instructions; Tier-4 keeps at most 131,072 compiled regions and 1,048,576 hot counters. Each is freed whole at its cap, so a program with more hot code than a cap runs slower, not differently. These are caps on counts, not a memory limit on the whole process: guest memory comes on top. Measured on one Apple M3 (peak memory footprint, programs of 1,000,000 and 4,000,000 basic blocks run 6 times, [script](../scripts/verify/tier3_memory.sh)): Tier-3 292 MB and 280 MB, Tier-4 357 MB and 348 MB. With hot code (run 70 times) Tier-4's compiled regions cost much more: about 2.3 GB at 500,000 blocks.
-- **Files are a bounded in-memory scratch area**: `/tmp`, `/var/tmp` and `/dev/shm` (up to 256 scratch files, pipes, and subdirectories and 1024 open descriptors, 64 MiB per file, 256 MiB in total (raised from 64 files, 64 descriptors, 16 MiB and 64 MiB; all of it is host memory, used only as files are filled); `mkdirat` creates subdirectories inside them and returns `EEXIST`, `ENOENT`, `ENOTDIR` or `EROFS` under `--root`), plus `open(dir, O_TMPFILE | O_RDWR)` on `/tmp`, `/var/tmp` or a scratch directory, which gives a nameless scratch file (not `/dev`, not a `--root` directory, and it cannot be given a name later), plus `/dev/null`, `/dev/urandom` and `/dev/random` (the same stream as `getrandom`; a `--root` tree with its own `dev/urandom` or `dev/random` is used instead), `/proc/self/auxv`, `/proc/self/stat` (read-only, one Linux-shaped line of 52 fields whose numbers are fixed zeros, not a live reading; no other file under `/proc/self` besides these) and `/proc/self/exe` (also `/proc/1/exe`: it opens the program image, but its inode number is not that of the program's path, and `O_PATH|O_NOFOLLOW` on it fails with `ELOOP`). Other paths fail with `ENOENT` unless `run-elf --root=DIR` is given: then they name files under `DIR`, read-only (writes and creates are `EROFS`; `stat` reports the host permission bits, `0444` for files and `0555` for directories on a host without them, while `access(X_OK)` on a file is still `EACCES`), resolved as in a chroot: ounce-core walks each path one component at a time, reads symlinks itself and resolves an absolute target from `DIR` and a relative one from the link's directory, and `..` stops at `DIR`, so no path or link reaches the host outside it (at most 40 links per lookup, then `ELOOP`). `newfstatat` with `AT_SYMLINK_NOFOLLOW` reports a link itself, `readlinkat` returns its text and `O_NOFOLLOW` on a link is `ELOOP`. `getdents64` also lists `/tmp`, `/var/tmp` and `/dev` (`.`, `..`, `null`, `random`, `urandom`; `/dev` is a read-only directory, and its entries show `d_type` `DT_REG` as in the reference's Docker `/dev`). `lseek` `SEEK_DATA`/`SEEK_HOLE` treat every file as non-sparse: all of `[0, length)` is data and the only hole starts at the length, so a file grown by `ftruncate` (or a seek past the end and a write) reports no holes, where Linux reports them at page granularity (the reference returns `SEEK_HOLE` = 4096 for an 18-byte file extended to 65536 bytes). Host files are read in full when opened (at most 256 MiB each, else `EFBIG`; at most 1 GiB over all open host files, else `ENOMEM`, given back when the last descriptor closes; non-regular host entries such as character/block devices including `/dev/urandom` and `/dev/zero`, FIFOs, and sockets return `ENODEV`; a program interpreter over 256 MiB is refused before it is read); `getdents64`, `newfstatat` and `faccessat` work on them. `statfs`/`fstatfs` report the scratch area as a tmpfs with the limits above and its free space, and `--root` as a read-only file system of unknown type (`f_type` 0) with no free space, so the guest does not see the host's file system type or sizes. No file has extended attributes: `listxattr` returns an empty list, `getxattr` `ENODATA`, and `setxattr` fails (`EROFS` under `--root`, `EOPNOTSUPP` in the scratch area). `dup`, `dup3` and `fcntl(F_DUPFD)` give a new descriptor for the same open file, sharing its offset and status flags, with its own close-on-exec flag, as on Linux; descriptors above 1023 are refused. `pipe2` creates an in-memory 64 KiB pipe sharing the 256-file / 1024-descriptor scratch limits (`O_CLOEXEC` and `O_NONBLOCK` are accepted; `read`/`readv` of an empty pipe while a write end is still open blocks the calling guest thread, or returns `EAGAIN` with `O_NONBLOCK` (set by `pipe2` or `fcntl(F_SETFL)`; `ioctl(FIONBIO)` is `ENOTTY`); a run in which every guest thread is blocked stops as a deadlock, closing the last write end yields EOF, and closing the last read end yields `EPIPE` on write). `socketpair` creates connected `AF_UNIX` stream or datagram ends only, each pair taking two of the 1024 descriptors; a stream buffers 64 KiB each way. `AF_INET` and `AF_INET6` answer as Linux does for families that cannot pair (`EOPNOTSUPP`), other families `EAFNOSUPPORT`, and `SOCK_SEQPACKET` `ESOCKTNOSUPPORT`. `read`, `write`, `send`, `recv`, `ppoll`, `dup` and `close` work on them; `sendmsg`/`recvmsg`, `shutdown` and the socket options are not implemented. `read`/`readv` block as on pipes; a `write` with no room, on either, returns `EAGAIN` even without `O_NONBLOCK`, `ppoll` does not wait, `EPIPE` comes without `SIGPIPE`, and `fstatfs` reports the tmpfs. `eventfd2` (`EFD_CLOEXEC`, `EFD_NONBLOCK`, `EFD_SEMAPHORE`) takes one of the same descriptors; a `read` of a zero counter blocks the calling guest thread like an empty pipe, but a `write` that would overflow returns `EAGAIN` even without `EFD_NONBLOCK`, and `writev` adds only the first 8 bytes. `timerfd_create` (`CLOCK_REALTIME`, `CLOCK_MONOTONIC`, `CLOCK_BOOTTIME`; `TFD_CLOEXEC`, `TFD_NONBLOCK`), `timerfd_settime` (relative or `TFD_TIMER_ABSTIME`; `TFD_TIMER_CANCEL_ON_SET` is accepted and does nothing, since the guest never sets the clock) and `timerfd_gettime` follow Linux's argument checks and errnos, `read` returns the 8-byte expiration count (`EINVAL` under 8 bytes, `EAGAIN` with `TFD_NONBLOCK` and nothing expired) and `ppoll` reports `POLLIN` only; each timerfd takes one of the 1024 descriptors. Expirations are counted when the timer is next looked at, not by a background clock. A blocking `read` of an armed timer waits for it (a host sleep counted in the one-hour real-sleep total, or the virtual clock moving under `--deterministic`), `ppoll` never waits, and a blocking `read` of a timer that is not armed parks the thread like an empty pipe (a deadlock stop if no other thread can run). The alarm clocks (`CLOCK_REALTIME_ALARM`, `CLOCK_BOOTTIME_ALARM`) fail with `EPERM`, as without `CAP_WAKE_ALARM`; `fchmod` of a timerfd is accepted and changes nothing. `preadv` and `pwritev` work on seekable files. `preadv2` and `pwritev2` add the offset `-1` (use and move the file offset) and the `RWF_*` flags as Linux 7.0 answers them: `HIPRI`, `DSYNC`, `SYNC` and `NOSIGNAL` are accepted and do nothing, `APPEND` and `NOAPPEND` act as `O_APPEND` for that call, `NOWAIT` is `EOPNOTSUPP` on files (as on tmpfs) and keeps a pipe or socket read from waiting, and any other bit is `EOPNOTSUPP`. Instruction fetch needs `PROT_EXEC`: a call into a page without it raises `SIGSEGV` (`SEGV_ACCERR`), `PROT_EXEC` alone is execute-only (a load there raises the same, and a system call that has to read it returns `EFAULT`), the stack is executable only when `PT_GNU_STACK` asks for it, and the signal frame of a `SIGSEGV` has no `esr_context`. `readlink` of `/proc/self/exe` returns the program path as given on the command line, made absolute from `/`; opening or `stat`ing it reaches the program image. `getrlimit` and `prlimit64` report that cap as `RLIMIT_NOFILE` (soft and hard 1024) and the guest stack size as `RLIMIT_STACK`; another resource, or a `prlimit64` that passes a new limit, returns `EINVAL`. The working directory starts at `/`: `chdir` (to `/tmp`, `/var/tmp` or a directory under `--root`), `fchdir` and `getcwd` work, and relative paths in `openat`, `newfstatat`, `faccessat`, `unlinkat`, `mkdirat`, `symlinkat`, `linkat`, and `renameat`/`renameat2` resolve against it or against `dirfd` (and in `statfs`, against it). Paths are normalized by their text, so `..` after a symlink goes up from the link, not from its target. Without `--root` nothing reaches the host file system. Guest `getrandom`, `/dev/urandom` and `/dev/random` give a stream seeded from host entropy (not cryptographic), and `AT_RANDOM` too, so they vary between runs; `--deterministic` fixes the seed so a run replays byte for byte. `fchown` and `fchownat` accept only the guest's own ids (1000) or -1, otherwise `EPERM`: files never change owner. `truncate`, `fallocate` (extend, `KEEP_SIZE` and punch-hole only; other modes answer `EOPNOTSUPP`; `KEEP_SIZE` reserves nothing), `sync`, `syncfs` and `close_range` (`CLOSE_RANGE_UNSHARE` has no effect: threads keep one descriptor table) work. `alarm`, `setitimer` and `getitimer` work for `ITIMER_REAL`: `SIGALRM` is noticed at system calls and at least every 200,000 instructions, and it cuts short `nanosleep`, `clock_nanosleep` and `pause` with `EINTR`. It does not interrupt a blocked `read` or `futex` wait, a sleep while another thread can run, or `ppoll` with descriptors or a timeout. With `--deterministic` the timer counts one nanosecond per instruction on top of the virtual clock, so in a loop with no system call the engines can run the handler at different instructions. Arming `ITIMER_VIRTUAL` or `ITIMER_PROF` stops the run, and with more than one thread a `SIGALRM` handler stops the run as other signal handlers do.
-- **File locks**: `flock` works between a program's own open files and threads; nothing outside the run can hold a lock. If every thread is waiting for a lock the run stops as a deadlock, where real Linux would hang. `fcntl` record locks (`F_SETLK`) always succeed and are not enforced between threads' opens.
+### `AT_HWCAP` is `0x8ae5ffb`
 
-- **Standard input is empty** unless you pass `--stdin` or `--stdin=<path>` (64 MiB limit).
-- **`select`/`pselect` (`pselect6`)** answer for the descriptors above as Linux 7.0 does (`tests/linux-elf/src/select_kat.c`) and, unlike `ppoll`, wait: for another guest thread, a timerfd in the read set or the timeout. The limits: a timeout runs out only once no other guest thread can run (as for timed futex waits), so a program with a thread that never blocks can wait past it; the time left in the timeout is not reduced by time spent waiting for another thread; the signal mask is checked but not applied, so a pending signal that `pselect` would unblock does not interrupt it; and the descriptor table that bounds `nfds` does not stay large after a high descriptor is closed.
-- **Scheduler, priority and identity queries** (`times`, `getpriority`, `setpriority`, `sched_getscheduler`, `sched_getparam`, `sched_get_priority_max`/`min`, `getsid`, `getresuid`, `getresgid`) answer as Linux 7.0 does for an unprivileged process (`tests/linux-elf/src/procinfo_kat.c`). The limits: a pid argument names only the guest process (0 or 1), so another guest thread's id gets `ESRCH`; there is one nice value for the whole guest and it changes no scheduling; `times` reports all CPU time as user time and no children.
-- **`madvise` zeroes private anonymous pages on `MADV_DONTNEED`.** Calling `madvise` with `MADV_DONTNEED` (`4`) zeroes mapped pages in `MAP_PRIVATE | MAP_ANONYMOUS` mappings and the `brk` heap, while leaving file-backed and `MAP_SHARED` mappings intact. Other advice values remain no-ops (returning 0, or `EINVAL` for an unaligned address or overflowing length).
-- **Static, PIE and dynamically linked executables.** A position-independent executable (`ET_DYN`) loads at `0x5555550000`. A dynamically linked one needs its program interpreter (`PT_INTERP`, e.g. `/lib/ld-musl-aarch64.so.1`) under `--root=DIR`: ounce-core loads it at `0x3f0000000000`, passes `AT_BASE`, `AT_ENTRY` and `AT_PHDR`, and starts it, and it relocates the program and itself. The interpreter loads the program's shared libraries from `--root` with `mmap` of a file descriptor. A file mapping is a copy of the file made by `mmap` (`MAP_PRIVATE`; a read-only `MAP_SHARED` mapping is the same copy, so it does not see later writes to the file); a page wholly past the end of the file raises `SIGBUS` (`BUS_ADRERR`) and the rest of the last file page reads as zeros, as on Linux, but the end of the file is the one at the time of `mmap` (growing the file later leaves those pages raising `SIGBUS`, where Linux would read them), and `mremap` of a mapping with such pages returns `EFAULT`; a `MAP_SHARED` mapping of a descriptor open for reading and writing is also a copy, merged with the file before and after every system call, so stores reach `read`/`pread` and `write`/`pwrite` reaches the mapping (`msync` has nothing left to do and returns its argument errors). Where one copy per mapping cannot be coherent the run stops as unsupported: a second mapping of that file while such a mapping is or has been writable (in either order, even of other pages, and including a later `mprotect` to `PROT_WRITE`), a change of the file's size (`ftruncate`, an appending `write`, `O_TRUNC`), and `mremap` of the mapping. The merge reads every such mapped page at every system call, so a large mapping makes system calls slow. Alpine 3.20's `apk --version`, which loads `libapk`, `libssl`, `libcrypto` and `libz`, runs on all three engines. Ubuntu 24.04's dynamically linked `aarch64-linux-gnu` `/bin/echo`, `/bin/cat`, `/usr/bin/tr`, `/usr/bin/wc`, `/usr/bin/base64`, `/usr/bin/sha256sum`, `/bin/grep`, `/bin/sed`, `/usr/bin/sort`, `/usr/bin/awk`, `/bin/gzip`, `/usr/bin/diff`, `/bin/tar --version`, `/usr/bin/git --version`, and `/usr/bin/python3 -S` (including `json`, `hashlib`, `math` stdlib imports) — plus `/usr/bin/file`, `/usr/bin/jq`, and `/usr/bin/sqlite3` when installed on the runner — (via `/lib/ld-linux-aarch64.so.1` and `libc.so.6` under `--root=/`) run on all three emulated engines in `ubuntu-24.04-arm` CI. Separately, `real-workloads-arm.yml` (#1415) compares a pinned, sha256-checked NumPy 2.5.5 wheel (cp312, imported with `python3 -S`; one 64×64 `numpy.dot`) and the unpinned distribution NumPy package with a native `ubuntu-24.04-arm` run under Tier-4 only. Broader glibc workloads (NSS, complex dynamic binaries) remain lightly exercised. Fault symbols of a PIE are not adjusted for its load base. The guest is user 1000 with no supplementary groups: `setuid`/`setgid`/`setresuid`/`setresgid` succeed only for its own ids. There is no networking: `socket` fails with `EAFNOSUPPORT`; `sendfile` between two files copies (matching the Apple M3 on 15 of 16 probe calls, [verify/sendfile](verify/sendfile/README.md)), but `sendfile` into a pipe or the terminal still fails with `EINVAL`.
-- **Partial SVE; not implemented: full SVE, SVE2, SME and MTE.** Fixed 128-bit VL unpredicated and predicated SVE auto-vectorisation subsets (`P0..P15`, `RDVL`, `CNTB`/`CNTH`/`CNTW`/`CNTD`, `CNTP`, `INCB`/`INCH`/`INCW`/`INCD`, `DECB`/`DECH`/`DECW`/`DECD`, `ADDVL`/`ADDPL`, `PTRUE`/`PTRUES`, `PFALSE`, `PTEST`, `BRKA`/`BRKB`/`BRKAS`/`BRKBS`, predicate `AND`/`BIC`/`EOR`/`ORR`/`NAND`/`NOR`/`ORN` (`S`), `WHILELT`/`WHILELO`/`WHILELE`/`WHILELS`, `INDEX`, `SEL`, `COMPACT`, vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, `REV` (vector and predicate), predicated `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU`/`FCVT` (half, single, double), `MOVPRFX`, `DUP` element/GPR/imm, `CPY` imm, `LDR`/`STR Zt`, `LDR`/`STR Pt`, `LD1{B,H,W,D}`/`ST1{B,H,W,D}` including widening `LD1`/`LD1S{B,H,W}` and narrowing `ST1{B,H,W}`, unpredicated and predicated `ADD`/`SUB`/`MUL`/`MLA`/`MLS`/`MAD`/`MSB`, `ABS`/`NEG`/`SMAX`/`UMAX`/`SMIN`/`UMIN`, `AND`/`ORR`/`EOR`/`BIC`, `LSL`/`LSR`/`ASR` `#imm`, `CMP{EQ,NE,GT,GE,HI,HS}` (vector or immediate), `CMP{LT,LE,LO,LS}` (immediate), `FCM{EQ,NE,GT,GE}`, `UADDV`/`SADDV`, `SMAXV`/`UMAXV`/`SMINV`/`UMINV`, `FADDV`/`FMAXNMV`/`FMINNMV`/`FMAXV`/`FMINV`, and unpredicated/predicated `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`) are implemented on the interpreter, Tier-3 and Tier-4 (via Tier-3 fallback). The SVE2 bitwise ternary instructions `EOR3`, `BCAX`, `BSL`, `BSL1N`, `BSL2N` and `NBSL`, the absolute-difference-and-accumulate pair `SABA`/`UABA`, and the predicated halving adds and subtracts `SHADD`/`UHADD`/`SHSUB`/`UHSUB`/`SRHADD`/`URHADD`/`SHSUBR`/`UHSUBR`, and the predicated saturating adds and subtracts `SQADD`/`UQADD`/`SQSUB`/`UQSUB`/`SUQADD`/`USQADD`/`SQSUBR`/`UQSUBR`, and the predicated saturating absolute value and negate `SQABS`/`SQNEG`, and the predicated saturating and rounding shifts by a register `SRSHL`/`URSHL`/`SQSHL`/`UQSHL`/`SQRSHL`/`UQRSHL` with their reversed `..R` forms (all four element sizes), and the predicated saturating and rounding shifts by a fixed amount `SQSHL`/`UQSHL`/`SQSHLU`/`SRSHR`/`URSHR`, and the predicated pairwise `ADDP`/`SMAXP`/`UMAXP`/`SMINP`/`UMINP`, and the unpredicated saturating doubling multiply high `SQDMULH`/`SQRDMULH` (all four element sizes), and the unpredicated widening adds and subtracts `SADDLB`/`SADDLT`/`UADDLB`/`UADDLT`/`SSUBLB`/`SSUBLT`/`USUBLB`/`USUBLT`, and the add and subtract wide forms `SADDWB`/`SADDWT`/`UADDWB`/`UADDWT`/`SSUBWB`/`SSUBWT`/`USUBWB`/`USUBWT`, and the unpredicated widening multiplies `SMULLB`/`SMULLT`/`UMULLB`/`UMULLT` and widening absolute differences `SABDLB`/`SABDLT`/`UABDLB`/`UABDLT` and their accumulating forms `SABALB`/`SABALT`/`UABALB`/`UABALT`, and the widening multiply-accumulates and multiply-subtracts `SMLALB`/`SMLALT`/`UMLALB`/`UMLALT`/`SMLSLB`/`SMLSLT`/`UMLSLB`/`UMLSLT`, and the unpredicated saturating doubling widening multiplies `SQDMULLB`/`SQDMULLT` (the three wide element sizes) and their accumulating forms `SQDMLALB`/`SQDMLALT`/`SQDMLSLB`/`SQDMLSLT`, and the saturating extract narrow `SQXTNB`/`SQXTNT`/`UQXTNB`/`UQXTNT`/`SQXTUNB`/`SQXTUNT` (all three source sizes), and the shift right narrow `SHRNB`/`SHRNT`/`RSHRNB`/`RSHRNT`/`SQSHRNB`/`SQSHRNT`/`SQRSHRNB`/`SQRSHRNT`/`UQSHRNB`/`UQSHRNT`/`UQRSHRNB`/`UQRSHRNT`/`SQSHRUNB`/`SQSHRUNT`/`SQRSHRUNB`/`SQRSHRUNT` (all three source sizes and every shift amount), and the narrowing adds and subtracts `ADDHNB`/`ADDHNT`/`RADDHNB`/`RADDHNT`/`SUBHNB`/`SUBHNT`/`RSUBHNB`/`RSUBHNT` (all three source sizes), and the shift left long `SSHLLB`/`SSHLLT`/`USHLLB`/`USHLLT` (all three source sizes and every shift amount), and the shift right and accumulate `SSRA`/`USRA`/`SRSRA`/`URSRA` and shift and insert `SRI`/`SLI` (all four element sizes and every shift amount), and the polynomial multiply long `PMULLB`/`PMULLT` (H from B and D from S), also run (the first SVE2 pieces; the rest of SVE2 is not built). Remaining SVE encodings, the rest of SVE2, SME and MTE remain unimplemented, and none of these is advertised in `AT_HWCAP` or `AT_HWCAP2` yet. Tried unimplemented encodings (e.g. `SADDV .D`, SME `ZERO`, MTE `STG` and `IRG`) stop the run as `unimplemented_insn` (`exit_code` 10, status 71). The EL0 DC operations that require MTE - DC GVA, GZVA, CGVAC, CGDVAC, CGVAP, CGDVAP, CGVADP, CGDVADP, CIGVAC and CIGDVAC - are UNDEFINED instead and raise `SIGILL`; DC ZVA still zeroes and the other EL0 cache-maintenance operations are NOPs. Native execution (`--cpu=native`) raises `SIGILL` for these ten words too, except on code pages that share a host page with writable data: native mode runs the interpreter there, and an undefined instruction stops the run with a fault instead of reaching a guest `SIGILL` handler. Builds targeting up to `armv8.6-a`, including the default, do not emit SVE/SVE2 and run. Builds targeting `armv9-a` (SVE2 is on by default) may hit rejected instructions. Feature-gated SVE paths in glibc and the Rust standard library are unused, because the feature is not advertised. Implementation is tracked in [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648). The SVE subset is checked against values derived from the Arm specification, not against SVE hardware, with exceptions: the permutes (vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` with all 256 immediates, one-register `TBL`, `REV`) and the conversions (`SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU`/`FCVT`, every size pair, under all 64 combinations of `FPCR` `RMode`/`FZ`/`FZ16`/`AHP`/`DN`, with the `FPSR` flags compared) were also compared with an `ubuntu-24.04-arm` runner at a 128-bit vector length, where the interpreter, Tier-3 and Tier-4 printed the same output as the native build in all 392,752 cases of the `sve-kat` harness, 205,040 of them conversions (dispatch run 47540521129; the permutes alone were 187,712 cases in run 47533095411); that is one program, one core type and one vector length, with random plus crafted inputs, and other SVE instructions were compared with the runner later (LD1/ST1, integer compares, WHILELT/LE/LO/LS and several SVE2 forms; see the [changelog](../CHANGELOG.md)). `FEAT_FlagM` (`CFINV`, `SETF8`, `SETF16`, `RMIF`) and `FEAT_FlagM2` (`AXFLAG`, `XAFLAG`) execute on all three emulated engines, verified against Apple Silicon hardware vectors, and `HWCAP_FLAGM` / `HWCAP2_FLAGM2` (`ID_AA64ISAR0_EL1.TS = 2`) are advertised. **Memory ordering:** guest threads never run in parallel (see above), so the weak-memory reorderings real ARM64 cores allow are not reproduced; a data race that needs true parallelism can pass here and fail on hardware. MTE has no real-chip check available here: on 10 December 2026 GitHub's ARM runner (a Neoverse-V3) offered SVE2 to programs but not MTE ([run 48504838299](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/48504838299), one machine), and the Apple M3 does not have it.
+- (FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32, ATOMICS, FPHP, ASIMDHP, CPUID, ASIMDRDM, FCMA, SHA3, SM3, SM4, SHA512,
+  ASIMDFHM, FLAGM).
+- FPHP and ASIMDHP mean every scalar and vector FEAT_FP16 form decodes;
+- ASIMDRDM means every `SQRDMLAH`/`SQRDMLSH` form (vector, scalar and by element) does;
+- FCMA means `FCMLA` (vector and by element) and `FCADD` on half, single and double lanes do;
+- **`AT_HWCAP2` is `0x6080`** (FLAGM2, I8MM, BF16): every AdvSIMD FEAT_I8MM and FEAT_BF16 form decodes, with
+  `BFDOT`/`BFMMLA` using Arm's `BFDotAdd` rounding (round to odd, flush to zero, default NaN, no FPSR flags) as without
+  FEAT_EBF16;
+- `asimdfhm` means every `FMLAL`/`FMLSL`/`FMLAL2`/`FMLSL2` form (vector and by element) decodes, and the `FPCR.FZ16`
+  flush of half-precision inputs matches an Apple M3 (`fuzz_host --fpcr-mix`, 100,000 words each for the vector and
+  by-element masks, 0 mismatches, [#736](https://github.com/hffgzktbcc-blip/ounce-core/issues/736)).
+- `FEAT_AES`, `FEAT_SHA1`, `FEAT_SHA2` and `FEAT_SHA512` execute on every engine and match an Apple M3 bit for bit on
+  the inputs listed in the [changelog](../CHANGELOG.md);
+- the `FEAT_SM3` instructions (`SM3SS1`, `SM3TT1A/B`, `SM3TT2A/B`, `SM3PARTW1/2`) execute on every engine and give the
+  GB/T 32905-2016 sample digests and `SM4E` and `SM4EKEY` execute on every engine and give both GB/T 32907-2016 example
+  ciphertexts (one and 1,000,000 encryptions).
+- The M3 has neither extension; all 21 SM3 and SM4 forms match a Neoverse-N2 chip bit for bit on 256 chained inputs each
+  ([`sm3-sm4-kat`](verify/sm3-sm4-kat/sm3_sm4_kat.c), [run
+  48511539359](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/48511539359)), so `HWCAP_SM3` and `HWCAP_SM4`
+  are advertised.
+
+### Linux system-register ABI:
+
+- `HWCAP_CPUID` is advertised, and EL0 `MRS` of `MIDR_EL1`, `MPIDR_EL1`, `REVIDR_EL1` and every register with op0=3,
+  op1=0, CRn=0, CRm=4–7 (the `ID_AA64*` group) returns a fixed value on every engine, as Linux's ID-register emulation
+  does ([ARM64 CPU Feature Registers](https://docs.kernel.org/arch/arm64/cpu-feature-registers.html)).
+- The values match `AT_HWCAP`/`AT_HWCAP2` and name no commercial CPU: `MIDR_EL1` `0x000f0000` (implementer 0, reserved
+  for software), `MPIDR_EL1` `0x80000000`, `REVIDR_EL1` 0, `ID_AA64PFR0_EL1` `0x00110011`, `ID_AA64ISAR0_EL1`
+  `0x0020011110212120`, `ID_AA64ISAR1_EL1` `0x0010100000010000`, `ID_AA64MMFR0_EL1` `0x00000111ff000000`; every other
+  register in that space reads 0.
+- Other CRm=0, the AArch32 CRm=1–3, and reserved CRm=8–15 registers raise `SIGILL`, as on Linux.
+- `CTR_EL0` reports 64-byte instruction and data cache lines.
+- Linux `CNTFRQ_EL0` is 1 GHz and `CNTVCT_EL0` uses host monotonic nanoseconds normally or the retired-instruction
+  counter under `--deterministic`; inaccessible or unknown system registers raise guest `SIGILL` (see the next item).
+
+### Segment permissions:
+
+- `PT_LOAD` pages take read, write and execute from `p_flags` (writable pages are also readable, and `PF_X` alone is
+  execute-only, as on an arm64 Linux whose CPU supports it); where segments share a 4 KiB page, the later program header
+  wins.
+- A write to code or read-only data without `mprotect` is a memory fault (status 71 when unhandled, where a shell on
+  Linux shows 139 for `SIGSEGV`).
+- With `--cpu=native`, host protection still seals only executable pages, so read-only data is not write-protected
+  there, and an execute-only page can be read there.
+
+### Guest faults become Linux signals:
+
+- UDF and the rest of the reserved encoding class, `LDXP`/`LDAXP` with `Rt == Rt2`, `MSR` to an EL1 register, and any
+  other EL0 system-register access Linux does not expose raise `SIGILL` (`ILL_ILLOPC`, `si_addr` = the PC);
+- an unaligned PC fetch, or an `LDXR`/`LDAXR`/`STXR`/`STLXR`/`LDXP`/`LDAXP`/`STXP`/`STLXP`, `LDAR`/`STLR`, `LDAPR` or
+  `LDAPUR`/`STLUR` that crosses a 16-byte block, raises `SIGBUS` (`BUS_ADRALN`, `si_addr` = the address or unaligned PC).
+- A misaligned one inside a block runs, as on the Apple M3 (FEAT_LSE2 behaviour, although `HWCAP_USCAT` is not
+  advertised; a core without it would fault), and a faulting `STXR` neither stores nor writes its status register.
+- These follow `arch/arm64/kernel/traps.c` and `arch/arm64/mm/fault.c`; a guest handler runs on the same frame as
+  `SIGSEGV` and with no handler, or with the signal ignored or blocked, the run ends with status 132 (`SIGILL`) or 135
+  (`SIGBUS`) and a diagnosis.
+- A `BRK` raises `SIGTRAP` (`TRAP_BRKPT`, `si_addr` = the PC) for a guest handler on the interpreter, Tier-3 and Tier-4;
+  with no handler, or with `SIGTRAP` ignored or blocked, it stays a breakpoint stop with status 71, where Linux
+  reports 133.
+- Valid encodings ounce-core has not implemented stay a stop with the unimplemented-instruction diagnosis
+  (`ounce.run.v1` exit 10), because that is an emulator gap, not a guest fault.
+- Ounce-core does not advertise `HWCAP_USCAT` (FEAT_LSE2), so these accesses must be aligned to their size; the Apple M3
+  and other LSE2 cores fault only when the access crosses a 16-byte boundary ([evidence](verify/sigill-sigbus/README.md)).
+- The `SIGBUS` frame carries Linux's `esr_context` (`ESR_MAGIC`, EC `0x24`, IL, DFSC `0x21`, WnR for stores:
+  `0x92000021`/`0x92000061`); `SIGILL` has none, as in the kernel.
+- `SIGSEGV` frames still have no `esr_context` (Linux adds one; the access direction and fault level are not tracked).
+- The frame record `{fp, lr}` and `x29` follow `setup_return`, and `x1`/`x2` are set only with `SA_SIGINFO`.
+- LSE atomics (`LDADD` and the other `LD<op>`/`ST<op>`, `SWP`, `CAS`, `CASP`) may be misaligned and fault with `SIGBUS`
+  only when their bytes cross a 16-byte boundary, as on the Apple M3 and Neoverse-N2 (`verify/insn-fuzzer`,
+  `--family atomic`).
+- UNDEFINED detection is partial: the reserved class, the encodings named in the decoder's tests and five unallocated
+  groups (unused data-processing 3-source slots, the Advanced SIMD structure space with bit 31 set, branch-space bits
+  30:25 = `111011`, bits 29:24 = `001001` with bit 21 set, and unallocated SYS op1=3 CRn=7 combinations) raise `SIGILL`;
+- other unallocated words that the decoder does not know still report as unimplemented.
+
+### Exclusive monitor:
+
+- one local monitor per CPU that tags the address and size of the last load-exclusive.
+- `STXR` succeeds only for the same address and size; `CLREX`, any store-exclusive and a thread switch clear it.
+- A store-exclusive that fails still faults on a page the guest cannot write (measured on an Apple M3 and a Neoverse-N2;
+  the architecture leaves it to the chip).
+- Differing size or address is CONSTRAINED UNPREDICTABLE in the architecture (the Apple M3 lets the store succeed;
+  ounce-core fails it, the conservative result for a retry loop).
+- An *ordinary* store between `LDXR` and `STXR` does not clear the monitor: whether it does is IMPLEMENTATION DEFINED
+  and the M3 clears it for the same 16-byte granule, but Tier-4 stores run natively and cannot be observed, so no engine
+  clears it, and not clearing cannot turn a correct retry loop into a livelock.
+- Code that depends on such a store clearing the monitor is not portable.
+
+### Linux clocks:
+
+- `--deterministic` starts `CLOCK_REALTIME` at `1700000000.000000000` and the monotonic-family clocks at `0.001000000`
+  on their first successful read; each later successful wall/monotonic read advances 1 ms.
+- `CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_THREAD_CPUTIME_ID` are available as Linux specifies in
+  [`clock_gettime(2)`](https://man7.org/linux/man-pages/man2/clock_gettime.2.html); this runner reports
+  retired-instruction-derived CPU time in deterministic mode, at one nanosecond per instruction.
+- Guest threads still share that one accounting clock.
+
+### Threads are scheduled, not parallel.
+
+- Guest threads run on one host thread, one at a time: `clone` with `pthread_create`'s flags, `futex` (`WAIT`, `WAKE`,
+  the `BITSET` forms, `REQUEUE`, `CMP_REQUEUE`), `CLONE_CHILD_CLEARTID` joins, per-thread `TPIDR_EL0`, `gettid` and
+  `prctl(PR_SET_NAME)`.
+- A thread runs until it blocks, yields, sleeps while another can run, exits, or has run 20,000 instructions, so the
+  schedule is the same on every run.
+- The engines agree on the output of any program without data races, but they switch threads at different instructions,
+  so instruction counts differ.
+- Futex waiters are matched by address alone (private and shared futexes are one key space, which Linux keeps apart).
+- When no guest task can run (every thread of every forked process waits), timed waits expire at once; with none timed
+  the run stops as a deadlock (`budget_exhausted`, status 73, diagnosis `deadlock: ...`).
+- `nanosleep`/`clock_nanosleep` move the clock without waiting under `--deterministic` and sleep the host otherwise, up
+  to one hour of real sleep in total per run; a sleep that would pass that stops the run at once as `budget_exhausted`
+  (status 73, diagnosis `real sleep limit: ...`) instead of waiting.
+- At most 4,096 threads, the main thread included, are alive at once; `clone` beyond that fails with `EAGAIN`, as at a
+  Linux thread limit.
+- Thread ids are never reused, so once they run out at `u32::MAX` a further `clone` also fails with `EAGAIN`.
+- Not supported: `clone3` (ENOSYS; glibc falls back to `clone`), `FUTEX_WAKE_OP`, PI futexes, robust-futex recovery
+  (`set_robust_list` returns 0, or EINVAL for a size other than 24, but the list is never walked at thread exit, so no
+  mutex is marked `FUTEX_OWNER_DIED`), restartable sequences (`rseq` returns ENOSYS, as on a kernel built without
+  `CONFIG_RSEQ`; no registration is kept and no `cpu_id` is written), and per-thread signal masks or signal delivery to a
+  chosen thread.
+- NUMA memory policy syscalls (`mbind`, `get_mempolicy`, `set_mempolicy`, `set_mempolicy_home_node`) return `ENOSYS`, as
+  on a kernel built without `CONFIG_NUMA`.
+- `epoll` (`epoll_create1`, `epoll_ctl`, `epoll_pwait`) watches pipes, sockets, eventfds, timerfds and the standard
+  streams, level-triggered and one-shot only: `EPOLLET` and an epoll instance inside another are `EINVAL` with one note on
+  stderr, so an event loop that needs edge triggering (Go, Rust's `mio`) cannot use it.
+- Ready entries are listed in the order they were added and one that has reported goes to the back, where Linux lists
+  them in the order they became ready; the signal mask of `epoll_pwait` is checked but not applied; `epoll_pwait2` is not
+  implemented.
+- `membarrier` accepts `GLOBAL`, `GLOBAL_EXPEDITED`, `PRIVATE_EXPEDITED` and their registrations and does nothing, since
+  no two guest threads run at once; `PRIVATE_EXPEDITED` without registration is `EPERM`, and the `SYNC_CORE` and `RSEQ`
+  commands are `EINVAL`.
+
+### Forked processes are copies, scheduled one at a time.
+
+- `clone` without `CLONE_THREAD` (what `fork`, `vfork` and `posix_spawn` call) creates a second guest process: a
+  copy-on-write copy of the address space (the parent's own, shared, under `CLONE_VM`) and a copy of the process state
+  (files, working directory, signal handlers), with a new pid (from 2 up, never reused) whose parent is the caller.
+- The parent gets the pid in `x0` and the child 0; `CLONE_CHILD_SETTID`, `CLONE_CHILD_CLEARTID`, `CLONE_PARENT_SETTID`,
+  `CLONE_SETTLS` and a child stack argument are honoured.
+- `wait4` reaps an exited child with Linux's raw wait status: a normal exit's `exit_code << 8`, or a child ended by a
+  signal (killed by the parent or by a signal it raised itself) the signal's number, so `WIFSIGNALED`/`WTERMSIG` report
+  it; `rusage` is zeroed.
+- It blocks the calling thread while a child still runs, returns 0 with `WNOHANG` when nothing has exited yet, and
+  `ECHILD` with no matching child;
+- a child cloned with an exit signal other than `SIGCHLD` (0 included) is a Linux "clone child" that plain
+  `wait4`/`waitid` skip, `__WCLONE` (`0x80000000`) waits for clone children only and `__WALL` (`0x40000000`) for both, as
+  Linux's `eligible_child`, while `__WNOTHREAD` is not accepted (`EINVAL`);
+- `waitid` takes `P_ALL`, `P_PID` and `P_PGID` (`P_PIDFD` is `EBADF`: pidfd support is limited to `pidfd_open`, not
+  `waitid`), requires one of
+  `WEXITED`/`WSTOPPED`/`WCONTINUED` (`EINVAL` otherwise, and for a `P_PID` id of 0 or less or a negative
+  `P_PGID`/`P_PIDFD` id, checked before any child lookup), fills Linux's 128-byte `siginfo` (`SIGCHLD`, `CLD_EXITED` with
+  the exit code or `CLD_KILLED`/`CLD_DUMPED` with the signal, decoded from the same raw status, the child's pid, uid 1000
+  and `si_status`) and honours `WNOWAIT` (the child stays waitable) and `WNOHANG` (0 and a zeroed `siginfo` when nothing
+  has exited);
+- only exits are events, so `WSTOPPED`/`WCONTINUED` are accepted but never report.
+- Tasks take turns: when every thread of a task blocks, or a child exits, the next runnable task runs;
+- the main process is init (pid 1) - when any other process exits, its children (running tasks and unreaped exits alike)
+  are reparented to the nearest ancestor that called `prctl(PR_SET_CHILD_SUBREAPER, 1)` (`PR_GET_CHILD_SUBREAPER` reads
+  the flag; it is per process, off in a forked child, kept by `execve`), else to it, as Linux reparents orphans to init,
+  so `getppid` answers the adopter's pid (1 for init) and it reaps their exits - and the main process's exit ends the run,
+  as when pid 1 exits a PID namespace, while a child's exit only records its status for its parent.
+- Limits: fork shares the parent's page bytes copy-on-write (a store copies only the page it writes), so a live child
+  costs page-table metadata only (the slots, index and maps, tens of bytes per mapped page), not the guest's memory again;
+- `CLONE_VM` (what `vfork` and `posix_spawn` pass) instead shares the parent's address space, as Linux shares one `mm`:
+  the child is a second handle to it, so a store or mapping change in either process is seen by the other in both
+  directions, while `CLONE_VFORK` does block the parent thread until the child execs or exits (a failed exec does not
+  release it), as on Linux;
+- the child's exec detaches it into a fresh address space (the parent keeps the shared one, with the child's stores
+  before the exec) and its exit drops only its handle, so the parent's memory outlives it;
+- open file descriptions are shared: pipes, sockets, eventfds, timerfds, epolls, scratch files and host files (opened
+  under `--root`) share their offset, status flags and buffer/counter state across all processes that inherited them;
+- each process keeps its own descriptor table and `O_CLOEXEC` flags, so an exec'd child closing its cloexec descriptors
+  does not affect the parent, and `/proc/self/exe` stays per process (a child's exec does not change the parent's image);
+- `pipe_has_writers`/`pipe_has_readers` and socket/EPOLL readiness scan the shared state globally;
+- an `alarm`/`setitimer` timer the parent armed is not inherited by a forked child, as on Linux (the parent keeps it,
+  and `execve` keeps it too), and pending signals are cleared in the child likewise;
+- a child's exit queues the clone exit signal on the parent (`SIGCHLD` for a fork: the low byte of the clone flags,
+  nothing for a 0 byte, that signal otherwise) with `si_code` `CLD_EXITED`, `si_pid` the child and `si_status` its exit
+  code for a normal exit — or `CLD_KILLED` with the killing signal as `si_status` and the raw signalled wait status for a
+  child ended by a signal — standard-signal coalescing as on Linux.
+- It is delivered at the parent's next system-call boundary — after a blocking `wait4` returns, so a handler runs then;
+- the default disposition and `SIG_IGN` drop it (a blocked one stays pending until unblocked, then follows the
+  disposition then in force);
+- `SIG_IGN` or `SA_NOCLDWAIT` also makes the kernel auto-reap the exiting child, so `wait4` blocks while a child still
+  runs and then reports `ECHILD` (a zombie the parent already had stays waitable).
+- Limits: delivery to a handler in a multi-threaded parent stops the run as unimplemented, as for other raised signals;
+- a parent blocked in `read`, `futex`, `ppoll`/`pause` or a similar wait is not woken by it, as for `SIGALRM`;
+- tasks switch when one blocks or exits, and also when a guest polls for another process - a `wait4` or `waitid` with
+  `WNOHANG` that found nothing to reap, a `kill(pid, 0)` that found another guest process, `sched_yield`, or a completed
+  `nanosleep`/`clock_nanosleep` hands the CPU to the next runnable task - so a poll loop lets its child run, but a parent
+  that spins on plain instructions never does;
+- a `SIGCHLD` disposition of `SIG_IGN`, or `SA_NOCLDWAIT`, makes the kernel reap an exiting child itself, as Linux's
+  `do_notify_parent` does (a child cloned with another exit signal is not affected): no zombie stays, so a later
+  `wait4`/`waitid` blocks while a child still runs and then says `ECHILD`, and `kill(pid, 0)` on the gone child is
+  `ESRCH`;
+- `SIG_IGN` also sends no signal, while `SA_NOCLDWAIT` with a handler still queues `SIGCHLD`;
+- a zombie the parent already had when the disposition was set stays waitable, and a reaper (init or a subreaper)
+  ignoring `SIGCHLD` reaps an adopted zombie the same way.
+- `kill` and `rt_sigqueueinfo` (`sigqueue`) aimed at another guest process resolve against the task table: a live target
+  gets the signal, a default-terminate action (`SIGKILL` included, which no handler can take) ends it at once — its parent
+  reaps the signalled wait status and gets the `CLD_KILLED` exit signal above — while a handler or a blocked signal waits
+  for the target's next syscall boundary and a blocked `read`/`futex`/`ppoll` is not interrupted (the `SIGALRM` limit).
+- A pid that neither lives nor lingers as an unreaped child is `ESRCH`; a zombie's pid answers 0 and drops the signal,
+  as on Linux.
+- Process groups and sessions are only data for the caller: the first process leads group and session 1, a forked child
+  starts in its parent's, `getpgid`/`getsid` answer for the caller (any other pid is `ESRCH`), `setsid` makes a group and
+  session of the caller's pid (`EPERM` for a group leader) and `setpgid(0, 0)` or `setpgid(self, pgid)` works for the
+  caller (`EPERM` for a session leader, `EINVAL` for a negative group, `ESRCH` for a pid that is neither the caller nor
+  its child);
+- `setpgid` of a child or into another process's group stops the run as unimplemented.
+- Signals do not follow groups: `kill(0)` signals only the caller's own process, every negative pid (`-1` included) is
+  `ESRCH`, and `waitid` with `P_PGID` still treats every child as in the caller's group.
+- A stop signal (19–22) aimed at another process stops the run as unimplemented; there is no job control.
+- `tgkill`/`tkill` still reach only the caller's own threads.
+- Pids and thread ids come from separate counters, so in a multi-thread process a forked child's pid can equal one of
+  its thread ids, and `kill`/`tkill` aimed at that pid reach the process instead of the child.
+- Pids are never reused.
+- At most 1,024 live guest processes (the main process included) can exist at once; a fork beyond that fails with
+  `EAGAIN`, as at a Linux process limit.
+- `--cpu=native` cannot fork: its address space is one host window that cannot be copied, so `clone` there fails as
+  unsupported (a `kill` aimed at another pid there is `ESRCH`, the guest being the only process).
+- `pidfd_open(pid, flags)` is implemented: `pid` must be positive and exist (a live process, or a zombie of any process;
+  else `EINVAL`/`ESRCH`), the only flag is `PIDFD_NONBLOCK` (anything else is `EINVAL`), and the descriptor is `O_RDWR`,
+  non-blocking with that flag and always close-on-exec. `poll`/`epoll` report `POLLIN` once the target exits and
+  `POLLIN|POLLHUP` once it is reaped, whichever process holds the fd; the fd is not readable or writable.
+  `waitid(P_PIDFD)` (`P_PIDFD` is `EBADF`), `pidfd_send_signal` and passing a pidfd over a socket (`SCM_RIGHTS`) are not
+  supported.
+
+### `execve`/`execveat` replace the process image.
+
+- `execve(path, argv, envp)` and `execveat(dirfd, path, argv, envp, 0)` load a new ELF (static, PIE, or dynamically
+  linked with its interpreter under `--root`) into a fresh address space with the new `argv`/`envp`, and start it at its
+  entry: the pid, ppid, working directory, `--root`, children, signal mask and descriptors without `O_CLOEXEC` stay;
+- `O_CLOEXEC` descriptors close;
+- caught signal handlers go back to default (ignored ones stay ignored) and pending signals are dropped.
+- A load failure returns its errno (`ENOEXEC` for a file that is not a runnable ELF, `ENOENT` for a missing file or
+  interpreter) and the old program keeps running.
+- `execveat` supports `AT_EMPTY_PATH` (an empty path runs the file the descriptor refers to, as `fexecve` does: a
+  scratch or `--root` regular file, or the open `/proc/self/exe`; a directory, pipe or other descriptor is `EACCES`, a bad
+  one `EBADF`, a script reached through a close-on-exec descriptor is `ENOENT`, and the program is named `/dev/fd/N` for a
+  script's argument or its scratch path otherwise), but not `AT_SYMLINK_NOFOLLOW` (`EOPNOTSUPP`; any other flag bit is
+  `EINVAL`), the path is limited to the same 4095-byte strings and 65,535-entry vectors as other calls, `argv`/`envp`
+  strings are limited to 4095 bytes each, and executing a `#!` script runs its interpreter, as Linux's `binfmt_script`:
+  the new `argv` is the interpreter, the line's one optional argument (everything after the interpreter word, blanks
+  trimmed), the script path as the caller gave it, then the caller's `argv[1..]`;
+- an interpreter that is itself a script is followed, the sixth nested script is `ELOOP`, a missing interpreter is
+  `ENOENT`, and an empty or over-256-byte first line is `ENOEXEC`.
+- The interpreter is resolved like any exec path (under `--root`), so `AT_EXECFN` and `/proc/self/exe` name the
+  interpreter, not the script.
+- Exec from a process with more than one live thread runs as on Linux: the calling thread survives as the process leader
+  (`gettid` is the pid again) and every other thread is terminated, however it was blocked (futex, I/O, a child wait or a
+  vfork wait), taking its tid with it; a failed exec leaves every thread running.
+- The terminated threads' `clear_child_tid` words are not zeroed (on Linux that write lands in the old address space
+  exec discards, so it is unobservable in the new image) and robust-futex lists are not walked for them, as they are not
+  walked at thread exit either (see the threads bullet: no mutex is marked `FUTEX_OWNER_DIED`).
+- `--cpu=native` still cannot exec because its address space is one host window.
+- The execute permission bits are checked, as Linux's `do_open_execat` checks `MAY_EXEC` before it reads the image: a
+  file, or a `#!` interpreter, without the caller's execute permission is `EACCES`.
+- The guest is the owner of every file it sees (`stat` reports uid 1000), so the owner's execute bit decides, as in
+  `inode_permission`; a host without POSIX permission bits (Windows) has none to check.
+
+### Host memory for translated code is capped, per tier.
+
+- Tier-3 (the default) keeps at most 262,144 super-blocks, 4,194,304 cached instructions and 1,048,576 hot counters;
+  Tier-3, Tier-4 and the interpreter share a decode cache of about 1,048,576 instructions; Tier-4 keeps at most 131,072
+  compiled regions and 1,048,576 hot counters.
+- Each is freed whole at its cap, so a program with more hot code than a cap runs slower, not differently.
+- These are caps on counts, not a memory limit on the whole process: guest memory comes on top.
+- Measured on one Apple M3 (peak memory footprint, programs of 1,000,000 and 4,000,000 basic blocks run 6 times,
+  [script](../scripts/verify/tier3_memory.sh)): Tier-3 292 MB and 280 MB, Tier-4 357 MB and 348 MB.
+- With hot code (run 70 times) Tier-4's compiled regions cost much more: about 2.3 GB at 500,000 blocks.
+
+### Files are a bounded in-memory scratch area:
+
+- `/tmp`, `/var/tmp` and `/dev/shm` (up to 256 scratch files, pipes, and subdirectories and 1024 open descriptors, 64
+  MiB per file, 256 MiB in total (raised from 64 files, 64 descriptors, 16 MiB and 64 MiB; all of it is host memory, used
+  only as files are filled); `mkdirat` creates subdirectories inside them and returns `EEXIST`, `ENOENT`, `ENOTDIR` or
+  `EROFS` under `--root`), plus `open(dir, O_TMPFILE | O_RDWR)` on `/tmp`, `/var/tmp` or a scratch directory, which gives
+  a nameless scratch file (not `/dev`, not a `--root` directory, and it cannot be given a name later), plus `/dev/null`,
+  `/dev/urandom` and `/dev/random` (the same stream as `getrandom`; a `--root` tree with its own `dev/urandom` or
+  `dev/random` is used instead), `/proc/self/auxv`, `/proc/self/stat` (read-only, one Linux-shaped line of 52 fields whose
+  numbers are fixed zeros, not a live reading; no other file under `/proc/self` besides these) and `/proc/self/exe` (also
+  `/proc/1/exe`: it opens the program image, but its inode number is not that of the program's path, and
+  `O_PATH|O_NOFOLLOW` on it fails with `ELOOP`).
+- Other paths fail with `ENOENT` unless `run-elf --root=DIR` is given: then they name files under `DIR`, read-only
+  (writes and creates are `EROFS`; `stat` reports the host permission bits, `0444` for files and `0555` for directories on
+  a host without them, while `access(X_OK)` on a file is still `EACCES`), resolved as in a chroot: ounce-core walks each
+  path one component at a time, reads symlinks itself and resolves an absolute target from `DIR` and a relative one from
+  the link's directory, and `..` stops at `DIR`, so no path or link reaches the host outside it (at most 40 links per
+  lookup, then `ELOOP`).
+- `newfstatat` with `AT_SYMLINK_NOFOLLOW` reports a link itself, `readlinkat` returns its text and `O_NOFOLLOW` on a
+  link is `ELOOP`.
+- `getdents64` also lists `/tmp`, `/var/tmp` and `/dev` (`.`, `..`, `null`, `random`, `urandom`; `/dev` is a read-only
+  directory, and its entries show `d_type` `DT_REG` as in the reference's Docker `/dev`).
+- `lseek` `SEEK_DATA`/`SEEK_HOLE` treat every file as non-sparse: all of `[0, length)` is data and the only hole starts
+  at the length, so a file grown by `ftruncate` (or a seek past the end and a write) reports no holes, where Linux reports
+  them at page granularity (the reference returns `SEEK_HOLE` = 4096 for an 18-byte file extended to 65536 bytes).
+- Host files are read in full when opened (at most 256 MiB each, else `EFBIG`; at most 1 GiB over all open host files,
+  else `ENOMEM`, given back when the last descriptor closes; non-regular host entries such as character/block devices
+  including `/dev/urandom` and `/dev/zero`, FIFOs, and sockets return `ENODEV`; a program interpreter over 256 MiB is
+  refused before it is read);
+- `getdents64`, `newfstatat` and `faccessat` work on them.
+- `statfs`/`fstatfs` report the scratch area as a tmpfs with the limits above and its free space, and `--root` as a
+  read-only file system of unknown type (`f_type` 0) with no free space, so the guest does not see the host's file system
+  type or sizes.
+- No file has extended attributes: `listxattr` returns an empty list, `getxattr` `ENODATA`, and `setxattr` fails
+  (`EROFS` under `--root`, `EOPNOTSUPP` in the scratch area).
+- `dup`, `dup3` and `fcntl(F_DUPFD)` give a new descriptor for the same open file, sharing its offset and status flags,
+  with its own close-on-exec flag, as on Linux; descriptors above 1023 are refused.
+- `pipe2` creates an in-memory 64 KiB pipe sharing the 256-file / 1024-descriptor scratch limits (`O_CLOEXEC` and
+  `O_NONBLOCK` are accepted; `read`/`readv` of an empty pipe while a write end is still open blocks the calling guest
+  thread, or returns `EAGAIN` with `O_NONBLOCK` (set by `pipe2` or `fcntl(F_SETFL)`; `ioctl(FIONBIO)` is `ENOTTY`); a run
+  in which every guest thread is blocked stops as a deadlock, closing the last write end yields EOF, and closing the last
+  read end yields `EPIPE` on write).
+- `socketpair` creates connected `AF_UNIX` stream or datagram ends only, each pair taking two of the 1024 descriptors; a
+  stream buffers 64 KiB each way.
+- `AF_INET` and `AF_INET6` answer as Linux does for families that cannot pair (`EOPNOTSUPP`), other families
+  `EAFNOSUPPORT`, and `SOCK_SEQPACKET` `ESOCKTNOSUPPORT`.
+- `read`, `write`, `send`, `recv`, `ppoll`, `dup` and `close` work on them; `sendmsg`/`recvmsg`, `shutdown` and the
+  socket options are not implemented.
+- `read`/`readv` block as on pipes; a `write` with no room, on either, returns `EAGAIN` even without `O_NONBLOCK`,
+  `ppoll` does not wait, `EPIPE` comes without `SIGPIPE`, and `fstatfs` reports the tmpfs.
+- `eventfd2` (`EFD_CLOEXEC`, `EFD_NONBLOCK`, `EFD_SEMAPHORE`) takes one of the same descriptors; a `read` of a zero
+  counter blocks the calling guest thread like an empty pipe, but a `write` that would overflow returns `EAGAIN` even
+  without `EFD_NONBLOCK`, and `writev` adds only the first 8 bytes.
+- `timerfd_create` (`CLOCK_REALTIME`, `CLOCK_MONOTONIC`, `CLOCK_BOOTTIME`; `TFD_CLOEXEC`, `TFD_NONBLOCK`),
+  `timerfd_settime` (relative or `TFD_TIMER_ABSTIME`; `TFD_TIMER_CANCEL_ON_SET` is accepted and does nothing, since the
+  guest never sets the clock) and `timerfd_gettime` follow Linux's argument checks and errnos, `read` returns the 8-byte
+  expiration count (`EINVAL` under 8 bytes, `EAGAIN` with `TFD_NONBLOCK` and nothing expired) and `ppoll` reports `POLLIN`
+  only;
+- each timerfd takes one of the 1024 descriptors.
+- Expirations are counted when the timer is next looked at, not by a background clock.
+- A blocking `read` of an armed timer waits for it (a host sleep counted in the one-hour real-sleep total, or the
+  virtual clock moving under `--deterministic`), `ppoll` never waits, and a blocking `read` of a timer that is not armed
+  parks the thread like an empty pipe (a deadlock stop if no other thread can run).
+- The alarm clocks (`CLOCK_REALTIME_ALARM`, `CLOCK_BOOTTIME_ALARM`) fail with `EPERM`, as without `CAP_WAKE_ALARM`;
+  `fchmod` of a timerfd is accepted and changes nothing.
+- `preadv` and `pwritev` work on seekable files.
+- `preadv2` and `pwritev2` add the offset `-1` (use and move the file offset) and the `RWF_*` flags as Linux 7.0 answers
+  them: `HIPRI`, `DSYNC`, `SYNC` and `NOSIGNAL` are accepted and do nothing, `APPEND` and `NOAPPEND` act as `O_APPEND` for
+  that call, `NOWAIT` is `EOPNOTSUPP` on files (as on tmpfs) and keeps a pipe or socket read from waiting, and any other
+  bit is `EOPNOTSUPP`.
+- Instruction fetch needs `PROT_EXEC`: a call into a page without it raises `SIGSEGV` (`SEGV_ACCERR`), `PROT_EXEC` alone
+  is execute-only (a load there raises the same, and a system call that has to read it returns `EFAULT`), the stack is
+  executable only when `PT_GNU_STACK` asks for it, and the signal frame of a `SIGSEGV` has no `esr_context`.
+- `readlink` of `/proc/self/exe` returns the program path as given on the command line, made absolute from `/`; opening
+  or `stat`ing it reaches the program image.
+- `getrlimit` and `prlimit64` report that cap as `RLIMIT_NOFILE` (soft and hard 1024) and the guest stack size as
+  `RLIMIT_STACK`; another resource, or a `prlimit64` that passes a new limit, returns `EINVAL`.
+- The working directory starts at `/`: `chdir` (to `/tmp`, `/var/tmp` or a directory under `--root`), `fchdir` and
+  `getcwd` work, and relative paths in `openat`, `newfstatat`, `faccessat`, `unlinkat`, `mkdirat`, `symlinkat`, `linkat`,
+  and `renameat`/`renameat2` resolve against it or against `dirfd` (and in `statfs`, against it).
+- Paths are normalized by their text, so `..` after a symlink goes up from the link, not from its target.
+- Without `--root` nothing reaches the host file system.
+- Guest `getrandom`, `/dev/urandom` and `/dev/random` give a stream seeded from host entropy (not cryptographic), and
+  `AT_RANDOM` too, so they vary between runs; `--deterministic` fixes the seed so a run replays byte for byte.
+- `fchown` and `fchownat` accept only the guest's own ids (1000) or -1, otherwise `EPERM`: files never change owner.
+- `truncate`, `fallocate` (extend, `KEEP_SIZE` and punch-hole only; other modes answer `EOPNOTSUPP`; `KEEP_SIZE`
+  reserves nothing), `sync`, `syncfs` and `close_range` (`CLOSE_RANGE_UNSHARE` has no effect: threads keep one descriptor
+  table) work.
+- `alarm`, `setitimer` and `getitimer` work for `ITIMER_REAL`: `SIGALRM` is noticed at system calls and at least every
+  200,000 instructions, and it cuts short `nanosleep`, `clock_nanosleep` and `pause` with `EINTR`.
+- It does not interrupt a blocked `read` or `futex` wait, a sleep while another thread can run, or `ppoll` with
+  descriptors or a timeout.
+- With `--deterministic` the timer counts one nanosecond per instruction on top of the virtual clock, so in a loop with
+  no system call the engines can run the handler at different instructions.
+- Arming `ITIMER_VIRTUAL` or `ITIMER_PROF` stops the run, and with more than one thread a `SIGALRM` handler stops the
+  run as other signal handlers do.
+
+### File locks:
+
+- `flock` works between a program's own open files and threads; nothing outside the run can hold a lock.
+- If every thread is waiting for a lock the run stops as a deadlock, where real Linux would hang.
+- `fcntl` record locks (`F_SETLK`) always succeed and are not enforced between threads' opens.
+
+### Standard input is empty
+
+- unless you pass `--stdin` or `--stdin=<path>` (64 MiB limit).
+
+### `select`/`pselect` (`pselect6`)
+
+- answer for the descriptors above as Linux 7.0 does (`tests/linux-elf/src/select_kat.c`) and, unlike `ppoll`, wait: for
+  another guest thread, a timerfd in the read set or the timeout.
+- The limits: a timeout runs out only once no other guest thread can run (as for timed futex waits), so a program with a
+  thread that never blocks can wait past it;
+- the time left in the timeout is not reduced by time spent waiting for another thread;
+- the signal mask is checked but not applied, so a pending signal that `pselect` would unblock does not interrupt it;
+- and the descriptor table that bounds `nfds` does not stay large after a high descriptor is closed.
+
+### Scheduler, priority and identity queries
+
+- (`times`, `getpriority`, `setpriority`, `sched_getscheduler`, `sched_getparam`, `sched_get_priority_max`/`min`,
+  `getsid`, `getresuid`, `getresgid`) answer as Linux 7.0 does for an unprivileged process
+  (`tests/linux-elf/src/procinfo_kat.c`).
+- The limits: a pid argument names only the guest process (0 or 1), so another guest thread's id gets `ESRCH`; there is
+  one nice value for the whole guest and it changes no scheduling; `times` reports all CPU time as user time and no
+  children.
+
+### `madvise` zeroes private anonymous pages on `MADV_DONTNEED`.
+
+- Calling `madvise` with `MADV_DONTNEED` (`4`) zeroes mapped pages in `MAP_PRIVATE | MAP_ANONYMOUS` mappings and the
+  `brk` heap, while leaving file-backed and `MAP_SHARED` mappings intact.
+- Other advice values remain no-ops (returning 0, or `EINVAL` for an unaligned address or overflowing length).
+
+### Static, PIE and dynamically linked executables.
+
+- A position-independent executable (`ET_DYN`) loads at `0x5555550000`.
+- A dynamically linked one needs its program interpreter (`PT_INTERP`, e.g. `/lib/ld-musl-aarch64.so.1`) under
+  `--root=DIR`: ounce-core loads it at `0x3f0000000000`, passes `AT_BASE`, `AT_ENTRY` and `AT_PHDR`, and starts it, and it
+  relocates the program and itself.
+- The interpreter loads the program's shared libraries from `--root` with `mmap` of a file descriptor.
+- A file mapping is a copy of the file made by `mmap` (`MAP_PRIVATE`; a read-only `MAP_SHARED` mapping is the same copy,
+  so it does not see later writes to the file);
+- a page wholly past the end of the file raises `SIGBUS` (`BUS_ADRERR`) and the rest of the last file page reads as
+  zeros, as on Linux, but the end of the file is the one at the time of `mmap` (growing the file later leaves those pages
+  raising `SIGBUS`, where Linux would read them), and `mremap` of a mapping with such pages returns `EFAULT`;
+- a `MAP_SHARED` mapping of a descriptor open for reading and writing is also a copy, merged with the file before and
+  after every system call, so stores reach `read`/`pread` and `write`/`pwrite` reaches the mapping (`msync` has nothing
+  left to do and returns its argument errors).
+- Where one copy per mapping cannot be coherent the run stops as unsupported: a second mapping of that file while such a
+  mapping is or has been writable (in either order, even of other pages, and including a later `mprotect` to
+  `PROT_WRITE`), a change of the file's size (`ftruncate`, an appending `write`, `O_TRUNC`), and `mremap` of the mapping.
+- The merge reads every such mapped page at every system call, so a large mapping makes system calls slow.
+- Alpine 3.20's `apk --version`, which loads `libapk`, `libssl`, `libcrypto` and `libz`, runs on all three engines.
+- Ubuntu 24.04's dynamically linked `aarch64-linux-gnu` `/bin/echo`, `/bin/cat`, `/usr/bin/tr`, `/usr/bin/wc`,
+  `/usr/bin/base64`, `/usr/bin/sha256sum`, `/bin/grep`, `/bin/sed`, `/usr/bin/sort`, `/usr/bin/awk`, `/bin/gzip`,
+  `/usr/bin/diff`, `/bin/tar --version`, `/usr/bin/git --version`, and `/usr/bin/python3 -S` (including `json`, `hashlib`,
+  `math` stdlib imports) — plus `/usr/bin/file`, `/usr/bin/jq`, and `/usr/bin/sqlite3` when installed on the runner — (via
+  `/lib/ld-linux-aarch64.so.1` and `libc.so.6` under `--root=/`) run on all three emulated engines in `ubuntu-24.04-arm`
+  CI.
+- Separately, `real-workloads-arm.yml` (#1415) compares a pinned, sha256-checked NumPy 2.5.5 wheel (cp312, imported with
+  `python3 -S`; one 64×64 `numpy.dot`) and the unpinned distribution NumPy package with a native `ubuntu-24.04-arm` run
+  under Tier-4 only.
+- Broader glibc workloads (NSS, complex dynamic binaries) remain lightly exercised.
+- Fault symbols of a PIE are not adjusted for its load base.
+- The guest is user 1000 with no supplementary groups: `setuid`/`setgid`/`setresuid`/`setresgid` succeed only for its
+  own ids.
+- There is no networking: `socket` fails with `EAFNOSUPPORT`; `sendfile` between two files copies (matching the Apple M3
+  on 15 of 16 probe calls, [verify/sendfile](verify/sendfile/README.md)), but `sendfile` into a pipe or the terminal still
+  fails with `EINVAL`.
+
+### Partial SVE; not implemented: full SVE, SVE2, SME and MTE.
+
+- Fixed 128-bit VL unpredicated and predicated SVE auto-vectorisation subsets (`P0..P15`, `RDVL`,
+  `CNTB`/`CNTH`/`CNTW`/`CNTD`, `CNTP`, `INCB`/`INCH`/`INCW`/`INCD`, `DECB`/`DECH`/`DECW`/`DECD`, `ADDVL`/`ADDPL`,
+  `PTRUE`/`PTRUES`, `PFALSE`, `PTEST`, `BRKA`/`BRKB`/`BRKAS`/`BRKBS`, predicate `AND`/`BIC`/`EOR`/`ORR`/`NAND`/`NOR`/`ORN`
+  (`S`), `WHILELT`/`WHILELO`/`WHILELE`/`WHILELS`, `INDEX`, `SEL`, `COMPACT`, vector and predicate
+  `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, `REV` (vector and predicate),
+  predicated `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU`/`FCVT` (half, single, double), `MOVPRFX`, `DUP` element/GPR/imm, `CPY` imm,
+  `LDR`/`STR Zt`, `LDR`/`STR Pt`, `LD1{B,H,W,D}`/`ST1{B,H,W,D}` including widening `LD1`/`LD1S{B,H,W}` and narrowing
+  `ST1{B,H,W}`, unpredicated and predicated `ADD`/`SUB`/`MUL`/`MLA`/`MLS`/`MAD`/`MSB`,
+  `ABS`/`NEG`/`SMAX`/`UMAX`/`SMIN`/`UMIN`, `AND`/`ORR`/`EOR`/`BIC`, `LSL`/`LSR`/`ASR` `#imm`, `CMP{EQ,NE,GT,GE,HI,HS}`
+  (vector or immediate), `CMP{LT,LE,LO,LS}` (immediate), `FCM{EQ,NE,GT,GE}`, `UADDV`/`SADDV`,
+  `SMAXV`/`UMAXV`/`SMINV`/`UMINV`, `FADDV`/`FMAXNMV`/`FMINNMV`/`FMAXV`/`FMINV`, and unpredicated/predicated
+  `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`,
+  `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`) are implemented on the interpreter, Tier-3 and
+  Tier-4 (via Tier-3 fallback).
+- The SVE2 bitwise ternary instructions `EOR3`, `BCAX`, `BSL`, `BSL1N`, `BSL2N` and `NBSL`, the
+  absolute-difference-and-accumulate pair `SABA`/`UABA`, and the predicated halving adds and subtracts
+  `SHADD`/`UHADD`/`SHSUB`/`UHSUB`/`SRHADD`/`URHADD`/`SHSUBR`/`UHSUBR`, and the predicated saturating adds and subtracts
+  `SQADD`/`UQADD`/`SQSUB`/`UQSUB`/`SUQADD`/`USQADD`/`SQSUBR`/`UQSUBR`, and the predicated saturating absolute value and
+  negate `SQABS`/`SQNEG`, and the predicated saturating and rounding shifts by a register
+  `SRSHL`/`URSHL`/`SQSHL`/`UQSHL`/`SQRSHL`/`UQRSHL` with their reversed `..R` forms (all four element sizes), and the
+  predicated saturating and rounding shifts by a fixed amount `SQSHL`/`UQSHL`/`SQSHLU`/`SRSHR`/`URSHR`, and the predicated
+  pairwise `ADDP`/`SMAXP`/`UMAXP`/`SMINP`/`UMINP`, and the unpredicated saturating doubling multiply high
+  `SQDMULH`/`SQRDMULH` (all four element sizes), and the unpredicated widening adds and subtracts
+  `SADDLB`/`SADDLT`/`UADDLB`/`UADDLT`/`SSUBLB`/`SSUBLT`/`USUBLB`/`USUBLT`, and the add and subtract wide forms
+  `SADDWB`/`SADDWT`/`UADDWB`/`UADDWT`/`SSUBWB`/`SSUBWT`/`USUBWB`/`USUBWT`, and the unpredicated widening multiplies
+  `SMULLB`/`SMULLT`/`UMULLB`/`UMULLT` and widening absolute differences `SABDLB`/`SABDLT`/`UABDLB`/`UABDLT` and their
+  accumulating forms `SABALB`/`SABALT`/`UABALB`/`UABALT`, and the widening multiply-accumulates and multiply-subtracts
+  `SMLALB`/`SMLALT`/`UMLALB`/`UMLALT`/`SMLSLB`/`SMLSLT`/`UMLSLB`/`UMLSLT`, and the unpredicated saturating doubling
+  widening multiplies `SQDMULLB`/`SQDMULLT` (the three wide element sizes) and their accumulating forms
+  `SQDMLALB`/`SQDMLALT`/`SQDMLSLB`/`SQDMLSLT`, and the saturating extract narrow
+  `SQXTNB`/`SQXTNT`/`UQXTNB`/`UQXTNT`/`SQXTUNB`/`SQXTUNT` (all three source sizes), and the shift right narrow
+  `SHRNB`/`SHRNT`/`RSHRNB`/`RSHRNT`/`SQSHRNB`/`SQSHRNT`/`SQRSHRNB`/`SQRSHRNT`/`UQSHRNB`/`UQSHRNT`/`UQRSHRNB`/`UQRSHRNT`/`SQSHRUNB`/`SQSHRUNT`/`SQRSHRUNB`/`SQRSHRUNT` (all three source sizes and every shift amount), and the narrowing adds and subtracts `ADDHNB`/`ADDHNT`/`RADDHNB`/`RADDHNT`/`SUBHNB`/`SUBHNT`/`RSUBHNB`/`RSUBHNT` (all three source sizes), and the shift left long `SSHLLB`/`SSHLLT`/`USHLLB`/`USHLLT` (all three source sizes and every shift amount), and the shift right and accumulate `SSRA`/`USRA`/`SRSRA`/`URSRA` and shift and insert `SRI`/`SLI` (all four element sizes and every shift amount), and the polynomial multiply long `PMULLB`/`PMULLT` (H from B and D from S), also run (the first SVE2 pieces; the rest of SVE2 is not built).
+- Remaining SVE encodings, the rest of SVE2, SME and MTE remain unimplemented, and none of these is advertised in
+  `AT_HWCAP` or `AT_HWCAP2` yet.
+- Tried unimplemented encodings (e.g. `SADDV .D`, SME `ZERO`, MTE `STG` and `IRG`) stop the run as `unimplemented_insn`
+  (`exit_code` 10, status 71).
+- The EL0 DC operations that require MTE - DC GVA, GZVA, CGVAC, CGDVAC, CGVAP, CGDVAP, CGVADP, CGDVADP, CIGVAC and
+  CIGDVAC - are UNDEFINED instead and raise `SIGILL`; DC ZVA still zeroes and the other EL0 cache-maintenance operations
+  are NOPs.
+- Native execution (`--cpu=native`) raises `SIGILL` for these ten words too, except on code pages that share a host page
+  with writable data: native mode runs the interpreter there, and an undefined instruction stops the run with a fault
+  instead of reaching a guest `SIGILL` handler.
+- Builds targeting up to `armv8.6-a`, including the default, do not emit SVE/SVE2 and run.
+- Builds targeting `armv9-a` (SVE2 is on by default) may hit rejected instructions.
+- Feature-gated SVE paths in glibc and the Rust standard library are unused, because the feature is not advertised.
+- Implementation is tracked in [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648).
+- The SVE subset is checked against values derived from the Arm specification, not against SVE hardware, with
+  exceptions: the permutes (vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` with all 256 immediates,
+  one-register `TBL`, `REV`) and the conversions (`SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU`/`FCVT`, every size pair, under all 64
+  combinations of `FPCR` `RMode`/`FZ`/`FZ16`/`AHP`/`DN`, with the `FPSR` flags compared) were also compared with an
+  `ubuntu-24.04-arm` runner at a 128-bit vector length, where the interpreter, Tier-3 and Tier-4 printed the same output
+  as the native build in all 392,752 cases of the `sve-kat` harness, 205,040 of them conversions (dispatch run
+  47540521129; the permutes alone were 187,712 cases in run 47533095411);
+- that is one program, one core type and one vector length, with random plus crafted inputs, and other SVE instructions
+  were compared with the runner later (LD1/ST1, integer compares, WHILELT/LE/LO/LS and several SVE2 forms; see the
+  [changelog](../CHANGELOG.md)).
+- `FEAT_FlagM` (`CFINV`, `SETF8`, `SETF16`, `RMIF`) and `FEAT_FlagM2` (`AXFLAG`, `XAFLAG`) execute on all three emulated
+  engines, verified against Apple Silicon hardware vectors, and `HWCAP_FLAGM` / `HWCAP2_FLAGM2`
+  (`ID_AA64ISAR0_EL1.TS = 2`) are advertised.
+- **Memory ordering:** guest threads never run in parallel (see above), so the weak-memory reorderings real ARM64 cores
+  allow are not reproduced; a data race that needs true parallelism can pass here and fail on hardware.
+- MTE has no real-chip check available here: on 10 December 2026 GitHub's ARM runner (a Neoverse-V3) offered SVE2 to
+  programs but not MTE ([run 48504838299](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/48504838299), one
+  machine), and the Apple M3 does not have it.
 
 Not established at all: running arbitrary ARM64 or Linux applications, and automatic root-cause finding.
 
 ## Unknown Linux syscalls
 
-`run-elf` answers a syscall number it does not implement with `-ENOSYS` and one stderr line (`[run-elf] unimplemented Linux syscall 280 (bpf): returning -ENOSYS`), printed once per number, and the guest carries on. The run can then exit 0 although the guest asked for something it did not get, so read stderr, or pass `--strict-syscalls` to stop at the first such call with exit status 70 (`unhandled_svc`). The report has no field for these calls. A real kernel may implement the call, so a guest that takes its fallback path can behave differently from the same program on Linux.
+`run-elf` answers a syscall number it does not implement with `-ENOSYS` and one stderr line
+(`[run-elf] unimplemented Linux syscall 280 (bpf): returning -ENOSYS`), printed once per number, and the guest carries
+on. The run can then exit 0 although the guest asked for something it did not get, so read stderr, or pass
+`--strict-syscalls` to stop at the first such call with exit status 70 (`unhandled_svc`). The report has no field for
+these calls. A real kernel may implement the call, so a guest that takes its fallback path can behave differently from
+the same program on Linux.
 
-`--strict-syscalls` covers unknown numbers only. An unimplemented mode of a known syscall, delivery of a raised signal to a guest handler in a multi-threaded program and a non-zero `SVC #imm` stop with status 70 with or without it. The library `run_elf` is always strict. `diverge`, `ui` and `cargo-test` do not pass the flag.
+`--strict-syscalls` covers unknown numbers only. An unimplemented mode of a known syscall, delivery of a raised signal
+to a guest handler in a multi-threaded program and a non-zero `SVC #imm` stop with status 70 with or without it. The
+library `run_elf` is always strict. `diverge`, `ui` and `cargo-test` do not pass the flag.
 
 ## Native execution (`--cpu=native`)
 
-`run-elf --cpu=native` runs the program's own instructions on the host CPU. It needs a build with `--features nce` on an AArch64 Linux or AArch64 macOS host; anything else stops with exit status 72 and never runs the program on another engine. On macOS, `__PAGEZERO` reserves `0x0..0x100000000`, so static-PIE (`ET_DYN`, `-static-pie`) or `ET_EXEC` linked above 4 GiB run natively, while low-address non-PIE `ET_EXEC` binaries (e.g. `0x400000`) stop with exit status 72. What it does not do or show:
+`run-elf --cpu=native` runs the program's own instructions on the host CPU. It needs a build with `--features nce` on an
+AArch64 Linux or AArch64 macOS host; anything else stops with exit status 72 and never runs the program on another
+engine. On macOS, `__PAGEZERO` reserves `0x0..0x100000000`, so static-PIE (`ET_DYN`, `-static-pie`) or `ET_EXEC` linked
+above 4 GiB run natively, while low-address non-PIE `ET_EXEC` binaries (e.g. `0x400000`) stop with exit status 72. What
+it does not do or show:
 
-- **Static executables only.** A dynamically linked program (one with `PT_INTERP`), which needs `--root`, is refused with a load error (`a_dynamically_linked_program_is_a_load_error`). `--root`, `--deterministic`, `--max-insns`, `--trace-syscalls`, `--dump-regs` and `OUNCE_TRACE_SUMMARY` are refused with exit status 2.
-- **No instruction count.** `instructions=n/a` on stderr, and `insns_counted` is `false` in the report with `insns_executed` `0`.
-- **`kill` and socket pairs are partial.** The guest is the only process, so `kill` reaches it by its pid or `0`. `socketpair` makes `AF_UNIX` stream and datagram pairs, not `SOCK_SEQPACKET`; `send`/`recv` take no destination address and few flags, and other uses stop the run. A write to a full pipe or socket returns `EAGAIN` even without `O_NONBLOCK`, and one datagram end queues at most 256 datagrams or 212960 bytes.
-- **`rt_sigqueueinfo` (`sigqueue`) is partial.** It reaches only the guest itself, and needs a single thread to enter a handler. It differs from Linux here: at most 1024 real-time signals are held (then `tkill` and `sigqueue` give `EAGAIN`), whatever `RLIMIT_SIGPENDING` says; and a positive `si_code` with data past byte 48 of `siginfo` stops the run.
-- **Raised signals need a single thread.** A signal raised with `tgkill` or `tkill` (as `raise` does) enters its guest handler while the process has one thread, including after `rt_sigprocmask` unblocks it (`raised_signals_and_brk_reach_guest_handlers_on_every_tier`). With more than one thread the run ends with an `Unimplemented` diagnosis (exit status 70, `a_raised_signal_with_a_handler_and_two_threads_is_unimplemented`), because the signal mask is shared by all guest threads. `--cpu=native` delivers raised signals the same way but not a `BRK`'s `SIGTRAP` (`raised_signals_reach_guest_handlers_natively_but_brk_does_not`). Synchronous `SIGILL`, `SIGBUS`, and guarded `SIGSEGV` faults reach guest handlers natively (`sigill_and_sigbus_handlers_match_the_interpreter`, `sigsegv_with_a_guest_handler_matches_the_interpreter`), matching the interpreter; `SIGSEGV` faults inside engine areas or the stack guard gap stay `NativeError::Fault` (exit status 71). `SIG_IGN` and a default action that terminates work: `tgkill(SIGABRT)` exits 134 like the interpreter (`sigabrt_without_a_handler_exits_134_like_the_interpreter`, `an_ignored_signal_is_dropped_like_the_interpreter`).
-- **`sigaltstack` is one stack per process.** It follows Linux's `do_sigaltstack` (the Apple M3 under Linux is the reference, [break test](https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/skeptic/2026-12-09)): `SS_ONSTACK` enables like `0`, `SS_AUTODISARM` disarms the stack on delivery and `rt_sigreturn` re-arms it, changing the stack while on it is `EPERM`, a stack under 5120 bytes (arm64 `MINSIGSTKSZ`) is `ENOMEM` unless disabled, and `old_ss` reports `SS_ONSTACK` or `SS_DISABLE`. The guest has one alternate stack, where Linux keeps one per thread, so a second guest thread shares it. The "on the stack" test uses the `sp` at the system call, so it is checked on 64 KiB stacks and the edges, not on every layout.
-- **A 5 second stall bound is the only limit.** A program that makes no system call for 5 seconds is stopped with exit status 73. There is no instruction budget and no deterministic clock.
-- **Threads are tested on one program.** `clone(CLONE_THREAD)` threads are green threads preempted on a 1 ms tick, as in the interpreter. `threads.elf` (two threads, futex hand-off, 200,000 racing LDXR/STXR increments, a join) gives the same output and exit status as the interpreter (`threads_match_the_interpreter`). Nothing else exercises them natively, and the program shares one host thread, so it says nothing about parallel speed-up.
-- **Evidence is thin.** In CI the reference is the interpreter, on two small programs (`hello.elf`, `exitcode.elf`), an argument check, a standard input check and the thread and signal tests, run by the `Native execution (ubuntu-24.04-arm)` job. Separately, the `Differential verification` dispatch with `engines="interpreter native"` compared exit code and standard output with a host build of the same source on an `ubuntu-24.04-arm` runner for four programs (lz4, xxhash, cjson, zlib; one run each, 2 Dec 2026, ounce-core runs 46870289263, 46870294129, 46870298584, 46870303040), all identical. Nothing here says native is faster or deterministic, and four programs are not a general result.
+### Static executables only.
+
+- A dynamically linked program (one with `PT_INTERP`), which needs `--root`, is refused with a load error
+  (`a_dynamically_linked_program_is_a_load_error`).
+- `--root`, `--deterministic`, `--max-insns`, `--trace-syscalls`, `--dump-regs` and `OUNCE_TRACE_SUMMARY` are refused
+  with exit status 2.
+
+### No instruction count.
+
+- `instructions=n/a` on stderr, and `insns_counted` is `false` in the report with `insns_executed` `0`.
+
+### `kill` and socket pairs are partial.
+
+- The guest is the only process, so `kill` reaches it by its pid or `0`.
+- `socketpair` makes `AF_UNIX` stream and datagram pairs, not `SOCK_SEQPACKET`; `send`/`recv` take no destination
+  address and few flags, and other uses stop the run.
+- A write to a full pipe or socket returns `EAGAIN` even without `O_NONBLOCK`, and one datagram end queues at most 256
+  datagrams or 212960 bytes.
+
+### `rt_sigqueueinfo` (`sigqueue`) is partial.
+
+- It reaches only the guest itself, and needs a single thread to enter a handler.
+- It differs from Linux here: at most 1024 real-time signals are held (then `tkill` and `sigqueue` give `EAGAIN`),
+  whatever `RLIMIT_SIGPENDING` says; and a positive `si_code` with data past byte 48 of `siginfo` stops the run.
+
+### Raised signals need a single thread.
+
+- A signal raised with `tgkill` or `tkill` (as `raise` does) enters its guest handler while the process has one thread,
+  including after `rt_sigprocmask` unblocks it (`raised_signals_and_brk_reach_guest_handlers_on_every_tier`).
+- With more than one thread the run ends with an `Unimplemented` diagnosis (exit status 70,
+  `a_raised_signal_with_a_handler_and_two_threads_is_unimplemented`), because the signal mask is shared by all guest
+  threads.
+- `--cpu=native` delivers raised signals the same way but not a `BRK`'s `SIGTRAP`
+  (`raised_signals_reach_guest_handlers_natively_but_brk_does_not`).
+- Synchronous `SIGILL`, `SIGBUS`, and guarded `SIGSEGV` faults reach guest handlers natively
+  (`sigill_and_sigbus_handlers_match_the_interpreter`, `sigsegv_with_a_guest_handler_matches_the_interpreter`), matching
+  the interpreter; `SIGSEGV` faults inside engine areas or the stack guard gap stay `NativeError::Fault` (exit status 71).
+- `SIG_IGN` and a default action that terminates work: `tgkill(SIGABRT)` exits 134 like the interpreter
+  (`sigabrt_without_a_handler_exits_134_like_the_interpreter`, `an_ignored_signal_is_dropped_like_the_interpreter`).
+
+### `sigaltstack` is one stack per process.
+
+- It follows Linux's `do_sigaltstack` (the Apple M3 under Linux is the reference, [break
+  test](https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/skeptic/2026-12-09)): `SS_ONSTACK` enables like `0`,
+  `SS_AUTODISARM` disarms the stack on delivery and `rt_sigreturn` re-arms it, changing the stack while on it is `EPERM`,
+  a stack under 5120 bytes (arm64 `MINSIGSTKSZ`) is `ENOMEM` unless disabled, and `old_ss` reports `SS_ONSTACK` or
+  `SS_DISABLE`.
+- The guest has one alternate stack, where Linux keeps one per thread, so a second guest thread shares it.
+- The "on the stack" test uses the `sp` at the system call, so it is checked on 64 KiB stacks and the edges, not on
+  every layout.
+
+### A 5 second stall bound is the only limit.
+
+- A program that makes no system call for 5 seconds is stopped with exit status 73.
+- There is no instruction budget and no deterministic clock.
+
+### Threads are tested on one program.
+
+- `clone(CLONE_THREAD)` threads are green threads preempted on a 1 ms tick, as in the interpreter.
+- `threads.elf` (two threads, futex hand-off, 200,000 racing LDXR/STXR increments, a join) gives the same output and
+  exit status as the interpreter (`threads_match_the_interpreter`).
+- Nothing else exercises them natively, and the program shares one host thread, so it says nothing about parallel
+  speed-up.
+
+### Evidence is thin.
+
+- In CI the reference is the interpreter, on two small programs (`hello.elf`, `exitcode.elf`), an argument check, a
+  standard input check and the thread and signal tests, run by the `Native execution (ubuntu-24.04-arm)` job.
+- Separately, the `Differential verification` dispatch with `engines="interpreter native"` compared exit code and
+  standard output with a host build of the same source on an `ubuntu-24.04-arm` runner for four programs (lz4, xxhash,
+  cjson, zlib; one run each, 2 Dec 2026, ounce-core runs 46870289263, 46870294129, 46870298584, 46870303040), all
+  identical.
+- Nothing here says native is faster or deterministic, and four programs are not a general result.
 
 ## Maturity labels and where each claim sits
 

@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Docs: [LIMITS.md](docs/LIMITS.md) refreshed against `main` at `6085cad` (17 Dec 2026, v1.1.1) and restructured for reading: a table of contents, one section per limit with a short heading, and the long paragraphs split into bullets. No limit was removed and no text was rewritten; the existing headings (and their anchors) are unchanged.
+
 - Docs: [docs/QUICKSTART.md](docs/QUICKSTART.md) (linked from the README) and the new `scripts/verify-release.sh` show a stranger how to check a downloaded release archive before running it: the SHA-256 against the release's `SHA256SUMS`, the GitHub build provenance attestation with `gh attestation verify`, or building the same tag from source with the pinned `rust-toolchain.toml`.
 
 - Docs: new [docs/SAFETY.md](docs/SAFETY.md), "Is this safe to run? Check it yourself", with a short README section and security badges: what the tool touches on your machine, how to rerun the secret, malware and dependency scans, how to build and test in Docker with no network, and how to check a release download. SECURITY.md adds a section for people asked to test. New workflows run gitleaks over the whole history and ClamAV over every file on every push to main, every pull request and weekly (`trust-scan.yml`), and OpenSSF Scorecard (`scorecard.yml`); `.gitleaks.toml` lists the published test vectors and fake key shapes that the scan skips.
