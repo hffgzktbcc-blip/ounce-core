@@ -1140,7 +1140,7 @@ fn a_child_exec_does_not_replace_the_parents_proc_self_exe() {
     let dir = std::env::temp_dir().join(format!("ounce_exe_fork_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     // the child's program says nothing on stdout, so the parent's dump is all the output
-    std::fs::write(dir.join("writer"), writer_guest("")).unwrap();
+    write_exec(&dir, "writer", &writer_guest(""));
     let mut g = GuestAsm::new();
     let path = g.text("/writer");
     let exe = g.text("/proc/self/exe");
@@ -1479,7 +1479,7 @@ fn clone_vm_shares_writes_between_parent_and_child() {
 fn a_vfork_parent_resumes_after_the_child_execs() {
     let dir = std::env::temp_dir().join(format!("ounce_vfork_exec_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("writer"), writer_guest("exec ok\n")).unwrap();
+    write_exec(&dir, "writer", &writer_guest("exec ok\n"));
     let mut g = GuestAsm::new();
     let path = g.text("/writer");
     let parent_text = g.text("parent\n");
@@ -1961,15 +1961,16 @@ fn exec_call_guest(nr: u16, dirfd: i64, path: &str, argv: &[&str], envp: &[&str]
     tiny_elf(&code)
 }
 
-/// A guest that writes `image` to `/tmp/prog` in the scratch area and execs it, exiting with x0 (the
-/// errno) if the exec returns. This is the one way to exec a scratch program without `--root`.
-fn scratch_writer_guest(image: &[u8]) -> Vec<u8> {
-    scratch_writer_guest_with(image, false)
+/// A guest that writes `image` to `/tmp/prog` in the scratch area (with `mode`) and execs it, exiting
+/// with x0 (the errno) if the exec returns. This is the one way to exec a scratch program without
+/// `--root`.
+fn scratch_writer_guest(image: &[u8], mode: u64) -> Vec<u8> {
+    scratch_writer_guest_with(image, mode, false)
 }
 
 /// [`scratch_writer_guest`], optionally running the written file by its descriptor instead:
 /// `execveat(fd, "", NULL, NULL, AT_EMPTY_PATH)`, the call behind `fexecve`.
-fn scratch_writer_guest_with(image: &[u8], fexec: bool) -> Vec<u8> {
+fn scratch_writer_guest_with(image: &[u8], mode: u64, fexec: bool) -> Vec<u8> {
     const BASE: u64 = 0x40_0000;
     const CODE_OFF: u64 = 120;
     let mut data: Vec<u8> = Vec::new();
@@ -1982,7 +1983,7 @@ fn scratch_writer_guest_with(image: &[u8], fexec: bool) -> Vec<u8> {
         code.extend(load_imm(10, path_addr));
         code.push(0xAA0A_03E1); // mov x1, x10
         code.extend(load_imm(2, 0o101)); // O_CREAT | O_WRONLY
-        code.extend(load_imm(3, 0o644));
+        code.extend(load_imm(3, mode));
         code.push(0xD280_0000 | 56 << 5 | 8); // mov x8, #56 (openat)
         code.push(0xD400_0001); // svc #0
         code.push(0xAA00_03E9); // mov x9, x0 (the fd)
@@ -2026,7 +2027,7 @@ fn scratch_writer_guest_with(image: &[u8], fexec: bool) -> Vec<u8> {
 fn execve_replaces_the_image_and_runs_it_with_new_args() {
     let dir = std::env::temp_dir().join(format!("ounce_exec_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("args"), ARGS).unwrap();
+    write_exec(&dir, "args", ARGS);
     let elf = exec_guest("/args", &["args", "one", "two words"]);
     for tier in TIERS {
         let mut cap = Capture::default();
@@ -2052,7 +2053,7 @@ fn execve_of_a_non_elf_returns_enoexec_and_the_old_image_runs() {
     use super::syscalls::ENOEXEC;
     let dir = std::env::temp_dir().join(format!("ounce_exec_bad_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("bad"), b"not an elf\n").unwrap();
+    write_exec(&dir, "bad", b"not an elf\n");
     let elf = exec_guest("/bad", &["bad"]);
     let mut cap = Capture::default();
     let opts = Options {
@@ -2076,7 +2077,7 @@ fn execve_of_a_non_elf_returns_enoexec_and_the_old_image_runs() {
 fn execve_from_a_multi_thread_process_kills_the_other_threads() {
     let dir = std::env::temp_dir().join(format!("ounce_mtexec_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("mtexec"), MTEXEC).unwrap();
+    write_exec(&dir, "mtexec", MTEXEC);
     for tier in TIERS {
         let opts = Options {
             tier,
@@ -2198,7 +2199,7 @@ fn fork_clears_the_interval_timer_and_exec_keeps_it() {
 fn execveat_with_a_plain_path_replaces_the_image() {
     let dir = std::env::temp_dir().join(format!("ounce_execat_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("args"), ARGS).unwrap();
+    write_exec(&dir, "args", ARGS);
     let elf = exec_call_guest(281, -100, "/args", &["args", "one", "two words"], &[], 0);
     for tier in TIERS {
         let mut cap = Capture::default();
@@ -2225,7 +2226,7 @@ fn execveat_with_unsupported_flags_fails_and_the_old_image_runs() {
     use super::syscalls::{EINVAL, EOPNOTSUPP};
     let dir = std::env::temp_dir().join(format!("ounce_execflags_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("args"), ARGS).unwrap();
+    write_exec(&dir, "args", ARGS);
     for (flags, errno) in [(0x100u64, EOPNOTSUPP), (0x2000, EINVAL)] {
         let elf = exec_call_guest(281, -100, "/args", &["args"], &[], flags);
         for tier in TIERS {
@@ -2254,7 +2255,7 @@ fn execveat_with_unsupported_flags_fails_and_the_old_image_runs() {
 fn execve_passes_the_new_environment_and_keeps_the_working_directory() {
     let dir = std::env::temp_dir().join(format!("ounce_execenv_{}", std::process::id()));
     std::fs::create_dir_all(dir.join("work/sub")).unwrap();
-    std::fs::write(dir.join("envcwd"), ENVCWD).unwrap();
+    write_exec(&dir, "envcwd", ENVCWD);
     let elf = exec_call_guest(221, 0, "/envcwd", &["envcwd"], &["NEW=2", "B=3"], 0);
     for tier in TIERS {
         let mut cap = Capture::default();
@@ -2286,7 +2287,7 @@ fn exec_keeps_the_process_identity() {
         let mut g = GuestAsm::new();
         g.syscall(nr); // getpid / getppid: the result stays in x0
         g.syscall(93); // exit(x0)
-        std::fs::write(dir.join(file), g.elf()).unwrap();
+        write_exec(&dir, file, &g.elf());
         let elf = exec_guest(&format!("/{file}"), &[file]);
         for tier in TIERS {
             let mut cap = Capture::default();
@@ -2311,8 +2312,8 @@ fn exec_failures_return_their_errno_and_keep_the_old_image_running() {
     use super::syscalls::{EACCES, ENOENT};
     let dir = std::env::temp_dir().join(format!("ounce_execfail_{}", std::process::id()));
     std::fs::create_dir_all(dir.join("somedir")).unwrap();
-    std::fs::write(dir.join("script"), b"#!/bin/sh\necho hi\n").unwrap();
-    std::fs::write(dir.join("dynmain"), DYNMAIN).unwrap(); // needs /lib/fake-ld.so, absent here
+    write_exec(&dir, "script", b"#!/bin/sh\necho hi\n");
+    write_exec(&dir, "dynmain", DYNMAIN); // needs /lib/fake-ld.so, absent here
     for (path, errno, status) in [
         ("/script", ENOENT, 254),
         ("/dynmain", ENOENT, 254),
@@ -2335,13 +2336,26 @@ fn exec_failures_return_their_errno_and_keep_the_old_image_running() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Writes an executable fixture under `dir`. A file from `fs::write` is 0644, which Linux refuses to
+/// exec (`EACCES`), so give it execute bits where the host has them (a host without POSIX modes has no
+/// execute permission to grant or check).
+fn write_exec(dir: &std::path::Path, name: &str, bytes: &[u8]) {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 /// Runs `exec_guest(path, argv)` on every engine with `files` written under a fresh `--root`, and returns
 /// the guest's exit status and output (identical on every engine, or the test fails).
 fn run_exec_with_files(name: &str, files: &[(&str, &[u8])], path: &str, argv: &[&str]) -> (i32, String) {
     let dir = std::env::temp_dir().join(format!("ounce_{name}_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for (file, bytes) in files {
-        std::fs::write(dir.join(file), bytes).unwrap();
+        write_exec(&dir, file, bytes);
     }
     let elf = exec_guest(path, argv);
     let mut seen: Option<(i32, String)> = None;
@@ -2506,7 +2520,7 @@ fn exec_cannot_escape_the_root() {
 fn a_failed_exec_does_not_close_a_cloexec_descriptor() {
     let dir = std::env::temp_dir().join(format!("ounce_execfd_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("bad"), b"not an elf\n").unwrap();
+    write_exec(&dir, "bad", b"not an elf\n");
     let mut g = GuestAsm::new();
     let file = g.text("/tmp/data");
     let bad = g.text("/bad");
@@ -2563,7 +2577,7 @@ fn exec_keeps_a_plain_descriptor_open_with_its_contents() {
     reader.syscall(64); // write(1, buf, n)
     reader.movz(0, 0);
     reader.syscall(93); // exit(0)
-    std::fs::write(dir.join("reader"), reader.elf()).unwrap();
+    write_exec(&dir, "reader", &reader.elf());
 
     let mut g = GuestAsm::new();
     let file = g.text("/tmp/data");
@@ -2608,7 +2622,7 @@ fn exec_keeps_a_plain_descriptor_open_with_its_contents() {
 /// to `/tmp/prog` and execs it.
 #[test]
 fn execve_runs_a_program_written_to_the_scratch_area() {
-    let elf = scratch_writer_guest(&writer_guest("from scratch\n"));
+    let elf = scratch_writer_guest(&writer_guest("from scratch\n"), 0o755);
     for tier in TIERS {
         let (r, out) = go(&elf, &["exec"], tier);
         assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
@@ -2620,12 +2634,71 @@ fn execve_runs_a_program_written_to_the_scratch_area() {
 /// engine (#1092). The guest writes a program to `/tmp/prog`, keeps the descriptor open, and runs it by fd.
 #[test]
 fn execveat_with_at_empty_path_runs_the_file_behind_a_descriptor() {
-    let elf = scratch_writer_guest_with(&writer_guest("from fd\n"), true);
+    let elf = scratch_writer_guest_with(&writer_guest("from fd\n"), 0o755, true);
     for tier in TIERS {
         let (r, out) = go(&elf, &["exec"], tier);
         assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
         assert_eq!(out, "from fd\n", "{tier:?}");
     }
+}
+
+/// `fexecve` checks the file behind the descriptor too: a scratch program without execute
+/// permission is `EACCES`, as for a path.
+#[test]
+fn execveat_with_at_empty_path_of_a_non_executable_file_is_eacces() {
+    use super::syscalls::EACCES;
+    let elf = scratch_writer_guest_with(&writer_guest("must not run\n"), 0o644, true);
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["exec"], tier);
+        assert_eq!(r.stop, Stop::Exited(-(EACCES as i32)), "{tier:?}: {r:?}");
+        assert_eq!(out, "", "{tier:?}");
+    }
+}
+
+/// A scratch program without execute permission is not run: Linux's `do_open_execat` checks
+/// `MAY_EXEC` before reading the image, so the guest's `execve` returns `EACCES` and the old image
+/// exits with it, printing nothing.
+#[test]
+fn execve_of_a_scratch_program_without_execute_permission_is_eacces() {
+    use super::syscalls::EACCES;
+    let elf = scratch_writer_guest(&writer_guest("must not run\n"), 0o644);
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["exec"], tier);
+        assert_eq!(r.stop, Stop::Exited(-(EACCES as i32)), "{tier:?}: {r:?}");
+        assert_eq!(out, "", "{tier:?}");
+    }
+}
+
+/// The same for a host file under `--root`: 0644 is `EACCES`, and 0755 runs it (`ARGS` exits with
+/// its argc, 1). The mode comes from the host entry, as `stat` reports it.
+#[cfg(unix)]
+#[test]
+fn execve_of_a_host_file_without_execute_permission_is_eacces() {
+    use super::syscalls::EACCES;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("ounce_execperm_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("args");
+    std::fs::write(&file, ARGS).unwrap();
+    let elf = exec_guest("/args", &["args"]);
+    for (mode, want, out) in [
+        (0o644, -(EACCES as i32), ""),
+        (0o755, 1, "argc=1\nargv: args\npagesz=4096\n"),
+    ] {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        for tier in TIERS {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                root: Some(dir.clone()),
+                ..Options::default()
+            };
+            let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+            assert_eq!(r.stop, Stop::Exited(want), "{mode:o} {tier:?}: {r:?}");
+            assert_eq!(String::from_utf8_lossy(&cap.out), out, "{mode:o} {tier:?}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `--cpu=native` has one fixed host window for its address space, so an exec there stops the run
@@ -2635,7 +2708,7 @@ fn execveat_with_at_empty_path_runs_the_file_behind_a_descriptor() {
 #[test]
 fn execve_under_the_native_tier_is_unimplemented() {
     use super::runner::EXIT_UNIMPLEMENTED_SYSCALL;
-    let elf = scratch_writer_guest(&writer_guest("from scratch\n"));
+    let elf = scratch_writer_guest(&writer_guest("from scratch\n"), 0o755);
     let mut cap = Capture::default();
     let opts = Options {
         tier: CpuTier::Native,
@@ -2997,7 +3070,7 @@ fn execveat_resolves_a_relative_path_against_its_dirfd() {
     );
     let image = writer_guest("hi\n");
     mem.write_bytes(0x4000, &image).unwrap();
-    let file = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1010, 0o102, 0o644, 0, 0], &mut mem, &mut out) {
+    let file = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1010, 0o102, 0o755, 0, 0], &mut mem, &mut out) {
         Outcome::Return(fd) if fd >= 3 => fd as u64,
         other => panic!("open failed: {other:?}"),
     };
@@ -3197,7 +3270,7 @@ fn execve_with_more_than_one_thread_reaches_the_runner() {
     let image = writer_guest("hi\n");
     mem.write_bytes(0x4000, &image).unwrap();
     let mut out = Capture::default();
-    let fd = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) {
+    let fd = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1000, 0o102, 0o755, 0, 0], &mut mem, &mut out) {
         Outcome::Return(fd) if fd >= 3 => fd as u64,
         other => panic!("open failed: {other:?}"),
     };
