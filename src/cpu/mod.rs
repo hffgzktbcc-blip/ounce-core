@@ -27,6 +27,8 @@ pub use registers::{CpuRegisters, Pstate};
 pub use tier2_jit::{BlockExit, Tier2Block, Tier2JitEngine};
 pub use tier3_jit::{SuperBlock, Tier3JitEngine};
 #[cfg(test)]
+mod addsub_flags_tests;
+#[cfg(test)]
 mod audit_tests;
 #[cfg(test)]
 mod blindspot_neighbor_tests;
