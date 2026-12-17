@@ -18,6 +18,7 @@ const MEMORY: &[u8] = include_bytes!("../../tests/linux-elf/bin/memory.elf");
 const BADSYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/badsyscall.elf");
 const ENVCWD: &[u8] = include_bytes!("../../tests/linux-elf/bin/envcwd.elf");
 const BASIC_MATH: &[u8] = include_bytes!("../../tests/linux-elf/bin/basic_math.elf");
+const FORKPIPE: &[u8] = include_bytes!("../../tests/linux-elf/bin/forkpipe.elf");
 
 #[derive(Default)]
 struct Capture {
@@ -349,6 +350,26 @@ fn kill_of_another_guest_process_reports_linux_wait_status_on_every_tier() {
         assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
         assert_eq!(
             out, "signalled 15\nsigkill 9\nhandler ok\nblocked then delivered 15\nkillother: ok\n",
+            "{tier:?}"
+        );
+    }
+}
+
+/// `orphan.c`: a process exiting reparents its children to the main process (init, pid 1), as
+/// Linux reparents orphans to init: a living grandchild sees `getppid() == 1`, an already-exited
+/// grandchild (a zombie) moves to init and is reaped with its status, the exit signal a grandchild
+/// was cloned with becomes `SIGCHLD`, and init is sent one for the adopted zombie.
+#[test]
+fn orphans_are_reparented_to_the_main_process_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/orphan.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["orphan"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(
+            out,
+            "living grandchild reparented: 10752\nadopted zombie reaped: 2048 14080\n\
+             non-SIGCHLD grandchild: pending 65536\nadopted zombie queued SIGCHLD: pending 65536 status 14080\n\
+             orphan: ok\n",
             "{tier:?}"
         );
     }
@@ -1099,6 +1120,87 @@ fn fork_child_runs_as_a_second_task_and_wait4_reaps_it() {
     }
 }
 
+/// The `forkpipe` guest: a pipe written by the child after fork is read by the parent to EOF (status
+/// `7 << 8` from `wait4`), a scratch file gets `AB` from the parent and `CD` from the child at the
+/// shared offset, and a write with every read end closed answers `EPIPE`.
+#[test]
+fn forkpipe_guest_shares_descriptions_across_fork() {
+    for tier in TIERS {
+        let (r, out) = go(FORKPIPE, &["forkpipe"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(out, "pipe hi\nstatus 1792\nfile ABCD\nepipe 32\n", "{tier:?}");
+    }
+}
+
+/// A forked child that execs another program replaces only its own `/proc/self/exe`: after `wait4`,
+/// the parent still reads its own image through the link. The parent dumps 256 bytes at offset
+/// `0x18` (the entry point and the code after it), which must be its own.
+#[test]
+fn a_child_exec_does_not_replace_the_parents_proc_self_exe() {
+    let dir = std::env::temp_dir().join(format!("ounce_exe_fork_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // the child's program says nothing on stdout, so the parent's dump is all the output
+    std::fs::write(dir.join("writer"), writer_guest("")).unwrap();
+    let mut g = GuestAsm::new();
+    let path = g.text("/writer");
+    let exe = g.text("/proc/self/exe");
+    let buf = g.scratch(256);
+    let status = g.scratch(4);
+    // clone(SIGCHLD): a second process
+    g.movz(0, 17);
+    for reg in 1..=4 {
+        g.zero(reg);
+    }
+    g.syscall(220); // clone
+    let to_child = g.branch_if_zero(0);
+    // parent: wait4(child, &status, 0, 0), then dump /proc/self/exe[0x18..0x118]
+    g.addr(1, status);
+    g.zero(2);
+    g.zero(3);
+    g.syscall(260); // wait4
+    g.word(0x9280_0C60); // movn x0, #99 (AT_FDCWD = -100)
+    g.addr(1, exe);
+    g.zero(2);
+    g.zero(3);
+    g.syscall(56); // openat
+    g.addr(1, buf);
+    g.movz(2, 256);
+    g.movz(3, 0x18);
+    g.syscall(67); // pread64
+    g.movz(0, 1);
+    g.addr(1, buf);
+    g.movz(2, 256);
+    g.syscall(64); // write
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    // child: exec the other program
+    g.addr(0, path);
+    g.zero(1);
+    g.zero(2);
+    g.syscall(221); // execve
+    g.movz(0, 1);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            root: Some(dir.clone()),
+            ..Options::default()
+        };
+        let r = run(&elf, &["exefork".to_string()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(
+            cap.out,
+            elf[0x18..0x118],
+            "{tier:?}: the parent's /proc/self/exe changed"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A tiny AArch64 guest builder for the vfork tests: `word` instructions plus `addr` placeholders for
 /// string/scratch labels in the same RWX segment, resolved when `elf` is called (the data follows the code).
 #[derive(Default)]
@@ -1133,6 +1235,30 @@ impl GuestAsm {
     /// `mov x{dst}, x{src}`.
     fn mov(&mut self, dst: u32, src: u32) {
         self.word(0xAA0003E0 | src << 16 | dst);
+    }
+
+    /// `ldr w{dst}, [x{base}]`.
+    fn ldr_w(&mut self, dst: u32, base: u32) {
+        self.word(0xB940_0000 | base << 5 | dst);
+    }
+
+    /// `str w{src}, [x{base}]`.
+    fn str_w(&mut self, src: u32, base: u32) {
+        self.word(0xB900_0000 | base << 5 | src);
+    }
+
+    /// `eor w{dst}, w{dst}, w{other}`: zero exactly when the two words are equal.
+    fn eor_w(&mut self, dst: u32, other: u32) {
+        self.word(0x4A00_0000 | other << 16 | dst << 5 | dst);
+    }
+
+    /// `exit(code)` unless `x{reg}` is zero.
+    fn expect_zero(&mut self, reg: u32, code: u16) {
+        let skip = self.branch_if_zero(reg);
+        self.movz(0, code);
+        self.syscall(93); // exit
+        let here = self.code.len();
+        self.patch_branch(skip, here);
     }
 
     /// `x{reg}` = the address of a data label (filled in by `elf`).
@@ -1226,6 +1352,125 @@ fn wait4_and_exit_status(g: &mut GuestAsm, status: u64) {
     g.word(0xB940_0000 | 10 << 5); // ldr w0, [x10]
     g.word(0x5308_7C00); // lsr w0, w0, #8
     g.syscall(93); // exit
+}
+
+/// `fork` is copy-on-write end to end: the child's store is not seen by the parent and the parent's
+/// store after the fork is not seen by the child, while each process sees its own write. The main
+/// process exits 0 only when all of that holds (1: the child's store leaked, 2: the parent's own
+/// store was lost, 3: the child's own checks failed).
+#[test]
+fn fork_isolates_writes_in_both_directions() {
+    let mut g = GuestAsm::new();
+    let parent_word = g.scratch(4);
+    let child_word = g.scratch(4);
+    let status = g.scratch(4);
+    // fork: clone(SIGCHLD)
+    g.movz(0, 0x11);
+    for reg in 1..=4 {
+        g.zero(reg);
+    }
+    g.syscall(220); // clone
+    let to_child = g.branch_if_zero(0);
+    // parent: store, wait for the child, then check both words
+    g.addr(11, parent_word);
+    g.movz(9, 0x2222);
+    g.str_w(9, 11);
+    g.addr(10, status);
+    g.mov(1, 10);
+    g.zero(2);
+    g.zero(3);
+    g.syscall(260); // wait4(pid, &status, 0, 0)
+    // its own store is there...
+    g.addr(11, parent_word);
+    g.ldr_w(9, 11);
+    g.movz(10, 0x2222);
+    g.eor_w(9, 10);
+    g.expect_zero(9, 2);
+    // ...the child's is not...
+    g.addr(11, child_word);
+    g.ldr_w(9, 11);
+    g.expect_zero(9, 1);
+    // ...and the child saw none of the parent's (its exit status is 0).
+    g.addr(11, status);
+    g.ldr_w(10, 11);
+    g.expect_zero(10, 3);
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    // child: store, see it, and see none of the parent's
+    g.addr(11, child_word);
+    g.movz(9, 0x1111);
+    g.str_w(9, 11);
+    g.ldr_w(9, 11);
+    g.movz(10, 0x1111);
+    g.eor_w(9, 10);
+    g.expect_zero(9, 0x11);
+    g.addr(11, parent_word);
+    g.ldr_w(9, 11);
+    g.expect_zero(9, 0x22);
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["forkcow"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert!(out.is_empty(), "{tier:?}");
+    }
+}
+
+/// `CLONE_VM` (the flag `vfork` passes) keeps one address space: the parent's store is seen by the
+/// child and the child's store is seen by the parent, unlike `fork`'s copy-on-write. The main
+/// process exits 0 only when both directions hold (1: the child's store did not come back,
+/// 0x22: the parent's store did not reach the child).
+#[test]
+fn clone_vm_shares_writes_between_parent_and_child() {
+    let mut g = GuestAsm::new();
+    let parent_word = g.scratch(4);
+    let child_word = g.scratch(4);
+    let status = g.scratch(4);
+    // clone(CLONE_VM | SIGCHLD)
+    g.movz(0, 0x111);
+    for reg in 1..=4 {
+        g.zero(reg);
+    }
+    g.syscall(220); // clone
+    let to_child = g.branch_if_zero(0);
+    // parent: store, wait for the child, then read the child's store
+    g.addr(11, parent_word);
+    g.movz(9, 0x2222);
+    g.str_w(9, 11);
+    g.addr(10, status);
+    g.mov(1, 10);
+    g.zero(2);
+    g.zero(3);
+    g.syscall(260); // wait4(pid, &status, 0, 0)
+    g.addr(11, child_word);
+    g.ldr_w(9, 11);
+    g.movz(10, 0x1111);
+    g.eor_w(9, 10);
+    g.expect_zero(9, 1);
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    // child: the parent's store is visible, and its own store is shared back
+    g.addr(11, parent_word);
+    g.ldr_w(9, 11);
+    g.movz(10, 0x2222);
+    g.eor_w(9, 10);
+    g.expect_zero(9, 0x22);
+    g.addr(11, child_word);
+    g.movz(9, 0x1111);
+    g.str_w(9, 11);
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["clonevm"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert!(out.is_empty(), "{tier:?}");
+    }
 }
 
 /// A vfork child runs the exec'd image while the parent waits: the parent's write only comes after the
@@ -1373,6 +1618,49 @@ fn a_vfork_child_killed_by_a_signal_wakes_the_parent() {
     }
 }
 
+/// A signalled child can leave its parent as the only task, still blocked in a timed futex. With no
+/// runnable task left, the timed wait expires and the parent finishes instead of stopping as a deadlock.
+#[test]
+fn a_signalled_child_expires_a_timed_parent_wait_when_nothing_can_run() {
+    let mut g = GuestAsm::new();
+    let after = g.text("after\n");
+    let word = g.scratch(4);
+    let timeout = g.scratch(8);
+    // fork: clone(SIGCHLD), branch on x0 (the child gets 0)
+    g.movz(0, 0x11);
+    for reg in 1..=4 {
+        g.zero(reg);
+    }
+    g.syscall(220); // clone
+    let to_child = g.branch_if_zero(0);
+    // parent: FUTEX_WAIT (timed), then prove that it resumed and finished
+    g.addr(0, word);
+    g.zero(1);
+    g.zero(2);
+    g.addr(3, timeout);
+    g.syscall(98); // futex
+    g.movz(0, 1);
+    g.addr(1, after);
+    g.movz(2, 6);
+    g.syscall(64); // write
+    g.zero(0);
+    g.syscall(93); // exit
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    // child: kill(getpid(), SIGKILL), leaving no runnable task until the parent's wait expires
+    g.syscall(172); // getpid, the pid stays in x0
+    g.movz(1, 9); // SIGKILL
+    g.syscall(129); // kill
+    g.movz(0, 1);
+    g.syscall(93); // exit, if the kill did not end it
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["signalled-child-timed-parent"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(out, "after\n", "{tier:?}");
+    }
+}
+
 /// A child that kills the main process ends the run with the shell status `128 + signal`, as on
 /// Linux: the main process is blocked in `wait4`, the child signals it, and the run ends with the
 /// signal's shell status (137 for `SIGKILL`) instead of the child's own exit.
@@ -1436,6 +1724,112 @@ fn a_vfork_child_that_fails_to_exec_then_exits_still_wakes_the_parent() {
         let (r, out) = go(&elf, &["vfork"], tier);
         assert_eq!(r.stop, Stop::Exited(7), "{tier:?}: {r:?}");
         assert_eq!(out, "", "{tier:?}");
+    }
+}
+
+/// The shared head of the thread-plus-vfork guests below: clone a thread (its entry is the caller's to
+/// append, reached by the returned branch), then vfork. The parent writes `parent\n` and exits 0; the
+/// vfork child (the other returned branch) is the caller's to append. The raw thread code touches no
+/// stack, so the clone passes `stack = 0`. Returns the builder, the two branch ids, the thread text's
+/// label, and labels for a zero futex word and a timeout word.
+fn thread_vfork_head(thread_text: &str) -> (GuestAsm, usize, usize, u64, u64, u64) {
+    let mut g = GuestAsm::new();
+    let parent_text = g.text("parent\n");
+    let thread_msg = g.text(thread_text);
+    let word = g.scratch(4);
+    let timeout = g.scratch(8);
+    // clone(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM, 0, 0, 0, 0)
+    for w in load_imm(0, 0x5_0f00) {
+        g.word(w);
+    }
+    g.zero(1);
+    g.zero(2);
+    g.zero(3);
+    g.zero(4);
+    g.syscall(220); // clone
+    let to_thread = g.branch_if_zero(0);
+    let to_child = vfork_head(&mut g);
+    // parent: runs only once the child has exited (the vfork block)
+    g.movz(0, 1);
+    g.addr(1, parent_text);
+    g.movz(2, 7);
+    g.syscall(64); // write
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    (g, to_thread, to_child, thread_msg, word, timeout)
+}
+
+/// Appends a thread entry that writes `thread_text` and exits the way glibc's thread exit does: the
+/// `exit` svc inside a branch back to itself, so registers resumed there re-run the exit (the shape
+/// that turned a clobbered parent into a silent process exit 0 in #1445).
+fn thread_exit_tail(g: &mut GuestAsm, msg: u64, len: u16) {
+    g.movz(0, 1);
+    g.addr(1, msg);
+    g.movz(2, len);
+    g.syscall(64); // write
+    g.movz(8, 93);
+    let svc_at = g.code.len();
+    g.word(0xD400_0001); // svc #0 (SYS_exit)
+    let at = g.code.len();
+    g.word(0x1400_0000 | ((svc_at as i64 - at as i64) as u32 & 0x03ff_ffff)); // b back to the svc
+}
+
+/// A thread that runs and exits while the main thread is blocked on a vfork child must not disturb
+/// the parent: the child writes and exits 7, the parent then writes and exits 0. Before the fix the
+/// exiting thread's registers overwrote the parent's saved state when the runner switched tasks, so
+/// the parent resumed in the thread's exit loop and the process exited 0 with `parent` never written.
+#[test]
+fn a_thread_exiting_during_a_vfork_leaves_the_parent_intact() {
+    let (mut g, to_thread, to_child, thread_msg, _, _) = thread_vfork_head("worker\n");
+    let child_text = g.text("child\n");
+    let thread_at = g.code.len();
+    g.patch_branch(to_thread, thread_at);
+    thread_exit_tail(&mut g, thread_msg, 7);
+    let child_at = g.code.len();
+    g.patch_branch(to_child, child_at);
+    g.movz(0, 1);
+    g.addr(1, child_text);
+    g.movz(2, 6);
+    g.syscall(64); // write
+    g.movz(0, 7);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["thread-vfork"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(out, "worker\nchild\nparent\n", "{tier:?}");
+    }
+}
+
+/// A thread blocked in a timed futex wait must not expire while the main thread waits on a vfork
+/// child that can still run and wake it: the child and parent go first, and the timed wait expires
+/// only once no task can run (here, after the parent exits and the thread is all that is left).
+#[test]
+fn a_timed_futex_wait_does_not_expire_while_a_vfork_child_can_run() {
+    let (mut g, to_thread, to_child, thread_msg, word, timeout) = thread_vfork_head("timer\n");
+    let child_text = g.text("child\n");
+    let thread_at = g.code.len();
+    g.patch_branch(to_thread, thread_at);
+    // thread: FUTEX_WAIT (timed) on the zero word, then write and exit
+    g.addr(0, word);
+    g.zero(1);
+    g.zero(2);
+    g.addr(3, timeout);
+    g.syscall(98); // futex
+    thread_exit_tail(&mut g, thread_msg, 6);
+    let child_at = g.code.len();
+    g.patch_branch(to_child, child_at);
+    g.movz(0, 1);
+    g.addr(1, child_text);
+    g.movz(2, 6);
+    g.syscall(64); // write
+    g.movz(0, 7);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["thread-vfork-timed"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(out, "child\nparent\ntimer\n", "{tier:?}");
     }
 }
 
@@ -4404,6 +4798,286 @@ fn wait4_reaps_an_exited_child_and_blocks_while_it_runs() {
     assert_eq!(wait(&mut proc, any, 0, &mut mem), Outcome::Return(-ECHILD));
 }
 
+/// `waitid` shares the child table with `wait4`: it fills a real 128-byte `siginfo`, `WNOWAIT` leaves the
+/// child for a later `wait4`, `WNOHANG` returns 0 (and zeroes the siginfo) while the child runs, and a bad
+/// `infop` is `EFAULT` after the reap, as on Linux.
+#[test]
+fn waitid_reports_a_child_with_a_siginfo_and_wnohang_does_not_block() {
+    use super::syscalls::{ECHILD, EFAULT, EINVAL, Outcome, Process, SYS_WAIT4, SYS_WAITID, WEXITED, WNOHANG, WNOWAIT};
+    use crate::mmu::{Memory, Permission};
+    const P_ALL: u64 = 0;
+    const P_PID: u64 = 1;
+    const P_PGID: u64 = 2;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    // one page for wait4's status, one for the siginfo; 0x9000 stays unmapped
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut out4 = Capture::default();
+    let info = 0x2000u64;
+    let mut waitid = |proc: &mut Process, idtype: u64, id: u64, infop: u64, options: u32, mem: &mut Memory| {
+        proc.dispatch(SYS_WAITID, [idtype, id, infop, u64::from(options), 0, 0], mem, &mut out)
+    };
+    let mut wait4 = |proc: &mut Process, pid: u64, mem: &mut Memory| {
+        proc.dispatch(SYS_WAIT4, [pid, 0x1000, 0, 0, 0, 0], mem, &mut out4)
+    };
+
+    // no children: ECHILD
+    assert_eq!(
+        waitid(&mut proc, P_ALL, 0, info, WEXITED, &mut mem),
+        Outcome::Return(-ECHILD)
+    );
+    // at least one event to wait for is required, and unknown option bits or id types are EINVAL
+    assert_eq!(waitid(&mut proc, P_ALL, 0, info, 0, &mut mem), Outcome::Return(-EINVAL));
+    assert_eq!(
+        waitid(&mut proc, P_ALL, 0, info, WEXITED | 0x10, &mut mem),
+        Outcome::Return(-EINVAL)
+    );
+    assert_eq!(
+        waitid(&mut proc, 9, 0, info, WEXITED, &mut mem),
+        Outcome::Return(-EINVAL)
+    );
+    // Linux checks id before children: P_PID needs a positive id and P_PGID/P_PIDFD a non-negative
+    // one, so a bad id is EINVAL even with no children at all (not ECHILD)
+    for (idtype, id) in [
+        (P_PID, 0),
+        (P_PID, u64::from(u32::MAX)),
+        (P_PGID, u64::from(u32::MAX)),
+        (3, u64::from(u32::MAX)),
+    ] {
+        assert_eq!(
+            waitid(&mut proc, idtype, id, info, WEXITED, &mut mem),
+            Outcome::Return(-EINVAL)
+        );
+    }
+
+    proc.add_child(7, 17);
+    // a child that still runs: WNOHANG returns 0 at once and zeroes the siginfo
+    mem.write_u32(info, 0xffff_ffff).unwrap();
+    assert_eq!(
+        waitid(&mut proc, P_PID, 7, info, WEXITED | WNOHANG, &mut mem),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u32(info).unwrap(), 0);
+    // without WNOHANG the thread must wait; a pid that is not a child is ECHILD
+    assert_eq!(
+        waitid(&mut proc, P_PID, 7, info, WEXITED, &mut mem),
+        Outcome::WaitForChild
+    );
+    assert_eq!(
+        waitid(&mut proc, P_PID, 8, info, WEXITED | WNOHANG, &mut mem),
+        Outcome::Return(-ECHILD)
+    );
+
+    // the raw wait status of a normal exit (code << 8): CLD_EXITED with the exit code
+    proc.record_child_exit(7, 42 << 8);
+    // no stopped/continued state is modelled: a WSTOPPED-only (2) wait never reports the zombie
+    assert_eq!(
+        waitid(&mut proc, P_PID, 7, info, 2 | WNOHANG, &mut mem),
+        Outcome::Return(0)
+    );
+    // WNOWAIT reports the child but leaves it waitable
+    assert_eq!(
+        waitid(&mut proc, P_PID, 7, info, WEXITED | WNOWAIT, &mut mem),
+        Outcome::Return(0)
+    );
+    // a real siginfo: SIGCHLD, CLD_EXITED, the child's pid, uid 1000, status 42
+    assert_eq!(mem.read_u32(info).unwrap(), 17);
+    assert_eq!(mem.read_u32(info + 8).unwrap(), 1);
+    assert_eq!(mem.read_u32(info + 16).unwrap(), 7);
+    assert_eq!(mem.read_u32(info + 20).unwrap(), 1000);
+    assert_eq!(mem.read_u32(info + 24).unwrap(), 42);
+    // still there: wait4 reaps it
+    assert_eq!(wait4(&mut proc, 7, &mut mem), Outcome::Return(7));
+    assert_eq!(mem.read_u32(0x1000).unwrap(), 42 << 8);
+    assert_eq!(
+        waitid(&mut proc, P_ALL, 0, info, WEXITED, &mut mem),
+        Outcome::Return(-ECHILD)
+    );
+
+    // a second child, ended by SIGKILL (raw status 9): WNOHANG with a zombie still reports and reaps
+    // it, as CLD_KILLED with the signal as si_status
+    proc.add_child(9, 17);
+    proc.record_child_exit(9, 9);
+    assert_eq!(
+        waitid(&mut proc, P_PGID, 0, info, WEXITED | WNOHANG, &mut mem),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u32(info + 8).unwrap(), 2);
+    assert_eq!(mem.read_u32(info + 16).unwrap(), 9);
+    assert_eq!(mem.read_u32(info + 24).unwrap(), 9);
+    assert_eq!(
+        waitid(&mut proc, P_ALL, 0, info, WEXITED, &mut mem),
+        Outcome::Return(-ECHILD)
+    );
+
+    // an unwritable infop is EFAULT, and the child was reaped before the copyout
+    proc.add_child(11, 17);
+    proc.record_child_exit(11, 3);
+    assert_eq!(
+        waitid(&mut proc, P_PID, 11, 0x9000, WEXITED, &mut mem),
+        Outcome::Return(-EFAULT)
+    );
+    assert_eq!(
+        waitid(&mut proc, P_PID, 11, info, WEXITED | WNOHANG, &mut mem),
+        Outcome::Return(-ECHILD)
+    );
+}
+
+/// Linux's `eligible_child` clone filter for plain `wait4`: a child cloned with an exit signal other
+/// than `SIGCHLD` (0 included) is a "clone child" and is never reported without `__WCLONE`, even by
+/// pid; its existence does not turn `ECHILD` into a block or a `WNOHANG` 0.
+#[test]
+fn wait4_without_clone_options_skips_clone_children() {
+    use super::syscalls::{ECHILD, Outcome, Process, SYS_WAIT4, WNOHANG};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut wait = |proc: &mut Process, pid: u64, options: u32, mem: &mut Memory| {
+        proc.dispatch(SYS_WAIT4, [pid, 0x1000, u64::from(options), 0, 0, 0], mem, &mut out)
+    };
+    let any = -1i64 as u64;
+
+    // a clone child (exit signal SIGUSR1) that still runs is not a child plain wait4 can see: ECHILD,
+    // not a block, and WNOHANG is ECHILD too, not 0
+    proc.add_child(8, 10);
+    assert_eq!(wait(&mut proc, any, 0, &mut mem), Outcome::Return(-ECHILD));
+    assert_eq!(wait(&mut proc, any, WNOHANG, &mut mem), Outcome::Return(-ECHILD));
+    // nor by its pid
+    assert_eq!(wait(&mut proc, 8, 0, &mut mem), Outcome::Return(-ECHILD));
+    // a still-running normal child is eligible, so plain wait4 blocks (a clone zombie is ignored)
+    proc.add_child(7, 17);
+    proc.record_child_exit(8, 42 << 8);
+    assert_eq!(wait(&mut proc, any, 0, &mut mem), Outcome::WaitForChild);
+    // the normal child exits: plain wait4 reaps it, the clone zombie stays
+    proc.record_child_exit(7, 7 << 8);
+    assert_eq!(wait(&mut proc, any, 0, &mut mem), Outcome::Return(7));
+    assert_eq!(wait(&mut proc, any, WNOHANG, &mut mem), Outcome::Return(-ECHILD));
+}
+
+/// `__WCLONE` inverts the filter: only clone children (exit signal not `SIGCHLD`) are reported, and a
+/// normal child is `ECHILD` to it. `__WALL` overrides it and reports both.
+#[test]
+fn wait4_wclone_reports_only_clone_children() {
+    use super::syscalls::{ECHILD, Outcome, Process, SYS_WAIT4, WALL, WCLONE, WNOHANG};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut wait = |proc: &mut Process, options: u32, mem: &mut Memory| {
+        proc.dispatch(
+            SYS_WAIT4,
+            [-1i64 as u64, 0x1000, u64::from(options), 0, 0, 0],
+            mem,
+            &mut out,
+        )
+    };
+
+    // a normal child is invisible to __WCLONE, running or exited
+    proc.add_child(7, 17);
+    assert_eq!(wait(&mut proc, WCLONE, &mut mem), Outcome::Return(-ECHILD));
+    proc.record_child_exit(7, 7 << 8);
+    assert_eq!(wait(&mut proc, WCLONE | WNOHANG, &mut mem), Outcome::Return(-ECHILD));
+    // __WALL beats __WCLONE: the normal child is reported
+    assert_eq!(wait(&mut proc, WCLONE | WALL, &mut mem), Outcome::Return(7));
+
+    // a clone child (exit signal 0) is __WCLONE's, and plain wait4 cannot see it
+    proc.add_child(8, 0);
+    proc.record_child_exit(8, 3 << 8);
+    assert_eq!(wait(&mut proc, 0, &mut mem), Outcome::Return(-ECHILD));
+    assert_eq!(wait(&mut proc, WCLONE, &mut mem), Outcome::Return(8));
+    assert_eq!(mem.read_u32(0x1000).unwrap(), 3 << 8);
+    assert_eq!(wait(&mut proc, WCLONE, &mut mem), Outcome::Return(-ECHILD));
+}
+
+/// `__WALL` reports every child, clone or not, in child-list order; it is also the only way one call
+/// reaps both kinds.
+#[test]
+fn wait4_wall_reports_clone_and_normal_children() {
+    use super::syscalls::{ECHILD, Outcome, Process, SYS_WAIT4, WALL};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut wait = |proc: &mut Process, mem: &mut Memory| {
+        proc.dispatch(
+            SYS_WAIT4,
+            [-1i64 as u64, 0x1000, u64::from(WALL), 0, 0, 0],
+            mem,
+            &mut out,
+        )
+    };
+
+    proc.add_child(7, 17);
+    proc.add_child(8, 10);
+    proc.record_child_exit(7, 1 << 8);
+    proc.record_child_exit(8, 2 << 8);
+    assert_eq!(wait(&mut proc, &mut mem), Outcome::Return(7));
+    assert_eq!(mem.read_u32(0x1000).unwrap(), 1 << 8);
+    assert_eq!(wait(&mut proc, &mut mem), Outcome::Return(8));
+    assert_eq!(mem.read_u32(0x1000).unwrap(), 2 << 8);
+    assert_eq!(wait(&mut proc, &mut mem), Outcome::Return(-ECHILD));
+}
+
+/// `waitid` shares `eligible_child`, so the clone filter applies to it too: `P_ALL` ignores the id but
+/// does not report a clone child without `__WCLONE`, and an explicit `P_PID` naming it is `ECHILD` as
+/// well. `__WCLONE` reports it (with its siginfo), leaving the normal child for a plain call.
+#[test]
+fn waitid_applies_the_clone_filter_even_for_p_all() {
+    use super::syscalls::{ECHILD, Outcome, Process, SYS_WAITID, WALL, WCLONE, WEXITED};
+    use crate::mmu::{Memory, Permission};
+    const P_ALL: u64 = 0;
+    const P_PID: u64 = 1;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let info = 0x1000u64;
+    let mut waitid = |proc: &mut Process, idtype: u64, id: u64, options: u32, mem: &mut Memory| {
+        proc.dispatch(SYS_WAITID, [idtype, id, info, u64::from(options), 0, 0], mem, &mut out)
+    };
+
+    // both children exited: a normal one and a clone one
+    proc.add_child(7, 17);
+    proc.add_child(8, 10);
+    proc.record_child_exit(7, 7 << 8);
+    proc.record_child_exit(8, 8 << 8);
+
+    // P_ALL without __WCLONE only sees the normal child; the clone child is not even a child to block
+    // on, so naming it explicitly is ECHILD too
+    assert_eq!(waitid(&mut proc, P_ALL, 0, WEXITED, &mut mem), Outcome::Return(0));
+    assert_eq!(mem.read_u32(info + 16).unwrap(), 7);
+    assert_eq!(waitid(&mut proc, P_PID, 8, WEXITED, &mut mem), Outcome::Return(-ECHILD));
+    // __WCLONE now reports the clone child, P_ALL or P_PID alike; __WALL would also see it
+    assert_eq!(
+        waitid(&mut proc, P_ALL, 0, WEXITED | WCLONE, &mut mem),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u32(info + 16).unwrap(), 8);
+    assert_eq!(mem.read_u32(info + 24).unwrap(), 8);
+    assert_eq!(waitid(&mut proc, P_ALL, 0, WEXITED, &mut mem), Outcome::Return(-ECHILD));
+
+    // __WALL sees both kinds: a fresh pair, clone child first in the child list
+    proc.add_child(9, 0);
+    proc.add_child(10, 17);
+    proc.record_child_exit(9, 9 << 8);
+    proc.record_child_exit(10, 10 << 8);
+    assert_eq!(
+        waitid(&mut proc, P_ALL, 0, WEXITED | WALL, &mut mem),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u32(info + 16).unwrap(), 9);
+    assert_eq!(
+        waitid(&mut proc, P_ALL, 0, WEXITED | WALL, &mut mem),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u32(info + 16).unwrap(), 10);
+}
+
 /// Two guest threads from a raw `clone` (musl's pthread flags plus CLONE_CHILD_SETTID): futex hand-off, 200,000
 /// racing LDXR/STXR increments, TLS and gettid per thread, and a join through CLONE_CHILD_CLEARTID. The expected
 /// output is what the same ELF prints under `qemu-aarch64` on Linux.
@@ -7302,6 +7976,254 @@ fn pipe2_transfers_bytes_and_handles_close_flags_and_faults() {
     );
 }
 
+/// Fork shares open file descriptions: the child writes into the parent's pipe, the parent closing its
+/// write end does not close the child's, and EOF comes only when the last write end in any sharing
+/// process closes. Symmetrically, `EPIPE` comes only when the last read end closes.
+#[test]
+fn fork_shares_a_pipe_and_closes_it_together() {
+    use super::syscalls::{EAGAIN, EPIPE, Outcome, Process, SYS_CLOSE, SYS_PIPE2, SYS_READ, SYS_WRITE};
+    use crate::mmu::{Memory, Permission};
+
+    let mut parent = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    assert_eq!(
+        parent.dispatch(SYS_PIPE2, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let rfd = u64::from(mem.read_u32(0x1000).unwrap());
+    let wfd = u64::from(mem.read_u32(0x1004).unwrap());
+    let mut child = parent.forked(2);
+
+    mem.write_bytes(0x1100, b"hi\nyo").unwrap();
+    assert_eq!(
+        child.dispatch(SYS_WRITE, [wfd, 0x1100, 3, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(3)
+    );
+    // the parent's close of its write end leaves the child's description open
+    assert_eq!(
+        parent.dispatch(SYS_CLOSE, [wfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        child.dispatch(SYS_WRITE, [wfd, 0x1103, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_READ, [rfd, 0x2000, 16, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(5)
+    );
+    let mut got = [0u8; 5];
+    mem.read_bytes(0x2000, &mut got).unwrap();
+    assert_eq!(&got, b"hi\nyo");
+    // the child's write end is still open, so an empty read waits instead of reporting EOF
+    assert_eq!(
+        parent.dispatch(SYS_READ, [rfd, 0x2000, 16, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EAGAIN)
+    );
+    assert_eq!(
+        child.dispatch(SYS_CLOSE, [wfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_READ, [rfd, 0x2000, 16, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    // the same, mirrored: writes keep succeeding while any read end is open, then `EPIPE`
+    assert_eq!(
+        parent.dispatch(SYS_PIPE2, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let rfd = u64::from(mem.read_u32(0x1000).unwrap());
+    let wfd = u64::from(mem.read_u32(0x1004).unwrap());
+    let mut child = parent.forked(3);
+    assert_eq!(
+        child.dispatch(SYS_CLOSE, [rfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_WRITE, [wfd, 0x1100, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(1)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_CLOSE, [rfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_WRITE, [wfd, 0x1100, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EPIPE)
+    );
+}
+
+/// Fork shares file offsets and the scratch file system: the child sees the parent's offset and writes
+/// where it points, a close in one process leaves the other's descriptor usable, and a file the child
+/// creates is there for the parent to open.
+#[test]
+fn fork_shares_offsets_and_created_scratch_files() {
+    use super::syscalls::{Outcome, Process, SYS_CLOSE, SYS_LSEEK, SYS_OPENAT, SYS_READ, SYS_WRITE};
+    use crate::mmu::{Memory, Permission};
+
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let mut parent = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let open = |proc: &mut Process, mem: &mut Memory, out: &mut Capture, path: &[u8]| {
+        mem.write_bytes(0x1000, path).unwrap();
+        let Outcome::Return(fd) = proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1000, 0o102, 0, 0, 0], mem, out) else {
+            panic!("openat failed");
+        };
+        assert!(fd >= 0, "openat returned {fd}");
+        u64::try_from(fd).unwrap()
+    };
+    let fd = open(&mut parent, &mut mem, &mut out, b"/tmp/ofdtest\0");
+    mem.write_bytes(0x1100, b"ABCDE").unwrap();
+    assert_eq!(
+        parent.dispatch(SYS_WRITE, [fd, 0x1100, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    let mut child = parent.forked(2);
+    // `SEEK_CUR` is 1: the shared offset is already 2
+    assert_eq!(
+        child.dispatch(SYS_LSEEK, [fd, 0, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    assert_eq!(
+        child.dispatch(SYS_WRITE, [fd, 0x1102, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_LSEEK, [fd, 0, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(4)
+    );
+    // closing the child's descriptor does not close the parent's description of the same file
+    assert_eq!(
+        child.dispatch(SYS_CLOSE, [fd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_LSEEK, [fd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_READ, [fd, 0x2000, 4, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(4)
+    );
+    let mut got = [0u8; 4];
+    mem.read_bytes(0x2000, &mut got).unwrap();
+    assert_eq!(&got, b"ABCD");
+
+    let mut child = parent.forked(3);
+    let cfd = open(&mut child, &mut mem, &mut out, b"/tmp/ofdmade\0");
+    assert_eq!(
+        child.dispatch(SYS_WRITE, [cfd, 0x1100, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    let pfd = open(&mut parent, &mut mem, &mut out, b"/tmp/ofdmade\0");
+    assert_eq!(
+        parent.dispatch(SYS_READ, [pfd, 0x2000, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    mem.read_bytes(0x2000, &mut got[..2]).unwrap();
+    assert_eq!(&got[..2], b"AB");
+}
+
+/// `O_CLOEXEC` is per descriptor: the child's exec closes its cloexec pipe ends without freeing the
+/// descriptions the parent still holds, while a descriptor without the flag survives the child's exec.
+#[test]
+fn forked_child_exec_closes_only_its_own_cloexec_descriptors() {
+    use super::syscalls::{EBADF, EPIPE, Outcome, Process, SYS_CLOSE, SYS_OPENAT, SYS_PIPE2, SYS_READ, SYS_WRITE};
+    use crate::mmu::{Memory, Permission};
+
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const O_CLOEXEC: u64 = 0o2000000;
+    let mut parent = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    assert_eq!(
+        parent.dispatch(SYS_PIPE2, [0x1000, O_CLOEXEC, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let rfd = u64::from(mem.read_u32(0x1000).unwrap());
+    let wfd = u64::from(mem.read_u32(0x1004).unwrap());
+    mem.write_bytes(0x1000, b"/tmp/ofdcloexec\0").unwrap();
+    let Outcome::Return(ffd) = parent.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1000, 0o102, 0, 0, 0], &mut mem, &mut out)
+    else {
+        panic!("openat failed");
+    };
+    let ffd = u64::try_from(ffd).unwrap();
+
+    let mut child = parent.forked(2);
+    child.exec_reset(0x10_0000, "/prog", &[], Vec::new());
+    mem.write_bytes(0x1100, b"ok").unwrap();
+    assert_eq!(
+        child.dispatch(SYS_WRITE, [wfd, 0x1100, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EBADF)
+    );
+    // the parent's pipe description is untouched by the child's exec close
+    assert_eq!(
+        parent.dispatch(SYS_WRITE, [wfd, 0x1100, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_READ, [rfd, 0x2000, 2, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(2)
+    );
+    // and the non-cloexec file still works in the child, at the shared offset
+    assert_eq!(
+        child.dispatch(SYS_WRITE, [ffd, 0x1100, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(1)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_READ, [ffd, 0x2000, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_CLOSE, [rfd, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        parent.dispatch(SYS_WRITE, [wfd, 0x1100, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EPIPE)
+    );
+}
+
+/// A child's exec replaces only its own `/proc/self/exe`: the parent keeps the image it started
+/// with, and the child reads its new one.
+#[test]
+fn a_child_exec_does_not_replace_the_parents_proc_self_exe_image() {
+    use super::syscalls::{Outcome, Process, SYS_OPENAT, SYS_READ};
+    use crate::mmu::{Memory, Permission};
+
+    const AT_FDCWD: u64 = -100i64 as u64;
+    let mut parent = Process::new(0x10_0000);
+    parent.set_exe("/parent");
+    parent.set_exe_image(b"parent-image");
+    let mut child = parent.forked(2);
+    child.exec_reset(0x10_0000, "/child", b"child-image", Vec::new());
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    mem.write_bytes(0x1000, b"/proc/self/exe\0").unwrap();
+    let mut out = Capture::default();
+    let read_exe = |proc: &mut Process, mem: &mut Memory, out: &mut Capture| -> Vec<u8> {
+        let Outcome::Return(fd) = proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1000, 0, 0, 0, 0], mem, out) else {
+            panic!("openat failed");
+        };
+        assert!(fd >= 0, "openat returned {fd}");
+        let Outcome::Return(n) = proc.dispatch(SYS_READ, [fd as u64, 0x1100, 32, 0, 0, 0], mem, out) else {
+            panic!("read failed");
+        };
+        let mut bytes = vec![0u8; n as usize];
+        mem.read_bytes(0x1100, &mut bytes).unwrap();
+        bytes
+    };
+    assert_eq!(read_exe(&mut child, &mut mem, &mut out), b"child-image");
+    assert_eq!(read_exe(&mut parent, &mut mem, &mut out), b"parent-image");
+}
+
 #[test]
 fn fadvise64_validates_fd_pipe_and_advice() {
     use super::syscalls::{EBADF, EINVAL, ESPIPE, Outcome, Process, SYS_CLOSE, SYS_FADVISE64, SYS_PIPE2};
@@ -9360,10 +10282,18 @@ fn dev_is_a_virtual_directory_listing_null_random_and_urandom() {
     names.sort();
     // d_type: DT_DIR 4 for the dots. The device nodes are DT_REG 8 on the reference: Docker's `/dev` is a tmpfs with
     // the devices bind-mounted over placeholder files, so `readdir` sees files while `stat` sees character devices.
-    let want: Vec<(String, u8)> = [(".", 4), ("..", 4), ("null", 8), ("random", 8), ("urandom", 8)]
-        .iter()
-        .map(|&(n, t)| (n.to_string(), t))
-        .collect();
+    // /dev/shm is now a writable scratch directory under /dev (sorted alphabetically)
+    let want: Vec<(String, u8)> = [
+        (".", 4),
+        ("..", 4),
+        ("null", 8),
+        ("random", 8),
+        ("shm", 4),
+        ("urandom", 8),
+    ]
+    .iter()
+    .map(|&(n, t)| (n.to_string(), t))
+    .collect();
     assert_eq!(names, want);
     assert_eq!(
         call(SYS_GETDENTS64, [dfd, 0x10800, 1024, 0, 0, 0], &mut mem),
@@ -10289,6 +11219,67 @@ fn process_and_scheduler_queries_match_linux_on_every_tier() {
     }
 }
 
+/// Creates a file in /dev/shm, writes data to it, and reads it back.
+/// Verifies that /dev/shm is a writable scratch area (like /tmp).
+#[test]
+fn dev_shm_read_write_test() {
+    use super::syscalls::{Outcome, Process, SYS_CLOSE, SYS_LSEEK, SYS_OPENAT, SYS_READ, SYS_WRITE};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+
+    fn call(proc: &mut Process, mem: &mut Memory, out: &mut Capture, nr: u64, a: [u64; 6]) -> i64 {
+        match proc.dispatch(nr, a, mem, out) {
+            Outcome::Return(v) => v,
+            other => panic!("syscall {nr}: {other:?}"),
+        }
+    }
+
+    let mut proc = Process::new(0x10000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    // Create /dev/shm/testfile
+    mem.write_bytes(0x1000, b"/dev/shm/testfile\0").unwrap();
+    let fd = call(
+        &mut proc,
+        &mut mem,
+        &mut out,
+        SYS_OPENAT,
+        [AT_FDCWD, 0x1000, 2 | 0o100, 0o644, 0, 0],
+    );
+    assert!(fd >= 3, "open /dev/shm/testfile");
+
+    // Write data from a mapped guest buffer.
+    let data = b"hello from /dev/shm";
+    mem.write_bytes(0x2000, data).unwrap();
+    let write_result = call(
+        &mut proc,
+        &mut mem,
+        &mut out,
+        SYS_WRITE,
+        [fd as u64, 0x2000, data.len() as u64, 0, 0, 0],
+    );
+    assert_eq!(write_result, data.len() as i64, "write to /dev/shm/testfile");
+
+    // Rewind, then read it back into another mapped buffer.
+    let seek_result = call(&mut proc, &mut mem, &mut out, SYS_LSEEK, [fd as u64, 0, 0, 0, 0, 0]);
+    assert_eq!(seek_result, 0, "lseek /dev/shm/testfile");
+    let read_result = call(
+        &mut proc,
+        &mut mem,
+        &mut out,
+        SYS_READ,
+        [fd as u64, 0x1000, 32, 0, 0, 0],
+    );
+    assert_eq!(read_result, data.len() as i64, "read from /dev/shm/testfile");
+    let mut got = [0u8; 32];
+    mem.read_bytes(0x1000, &mut got[..data.len()]).unwrap();
+    assert_eq!(&got[..data.len()], data);
+
+    // Close the file
+    call(&mut proc, &mut mem, &mut out, SYS_CLOSE, [fd as u64, 0, 0, 0, 0, 0]);
+}
 /// `AT_RANDOM` is fixed only under `--deterministic` (runs replay); otherwise it varies per run.
 #[test]
 fn at_random_is_fixed_only_under_deterministic() {

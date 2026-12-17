@@ -49,7 +49,7 @@ fn unimplemented_pstate_immediates_are_not_nops() {
     // Standard HINT / barrier / cache ops remain NOPs.
     assert_eq!(decode(0xD503_201F), Instruction::Nop); // NOP
     assert_eq!(decode(0xD503_3F9F), Instruction::Nop); // DSB SY
-    assert_eq!(decode(0xD50B_7520), Instruction::Nop); // DC CVAU, X0
+    assert_eq!(decode(0xD50B_7520), Instruction::Nop); // IC IVAU, X0
 }
 
 #[test]

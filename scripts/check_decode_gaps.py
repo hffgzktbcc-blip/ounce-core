@@ -5,8 +5,8 @@ Takes two decode-oracle reports: the sweep with the baseline's fixed seed, and a
 seed. In both, ounce-core accepting a word the oracle rejects, a panic or an operand mismatch fails.
 In the baseline sweep, so does a mnemonic whose count of valid-but-unimplemented words is above
 tools/decode-oracle/known_gaps.json, or that is not listed there. The rolling sweep samples other
-words, so its per-mnemonic counts are checked against the same recorded counts with a sampling
-tolerance (see _rolling_limit) instead of exactly. When a report carries the gap words themselves
+words, so its per-mnemonic counts are compared with the recorded counts by an exact two-sample
+test (see _exceed_p) instead of exactly. When a report carries the gap words themselves
 (`oracle_ok_ounce_undef_words`) and the baseline records them (`words` in known_gaps.json), any new
 gap word in the baseline sweep fails even when the mnemonic's count does not grow.
 
@@ -15,10 +15,15 @@ Usage: check_decode_gaps.py BASELINE_REPORT ROLLING_REPORT
 """
 
 import json
+import math
 import sys
 from pathlib import Path
 
 BASELINE = Path(__file__).resolve().parent.parent / 'tools' / 'decode-oracle' / 'known_gaps.json'
+
+# Total false-alarm probability of one run. Every run compares hundreds of mnemonics, so a
+# per-mnemonic 5% test would fire on noise almost daily; this is split over the mnemonics compared.
+FAMILY_ALPHA = 0.001
 
 
 def load_baseline(path):
@@ -40,11 +45,36 @@ def gap_words(report):
     return out
 
 
-def _rolling_limit(was):
-    # The rolling seed draws different words, so counts vary by sampling alone. Allow up to double
-    # the recorded count, at least +10: a decoder that newly rejects a common instruction exceeds
-    # that by far, while ordinary seed-to-seed noise does not.
-    return was + max(10, was)
+def _exceed_p(was, now):
+    """P(X >= now | W = was) for two Poisson counts of the same unknown rate.
+
+    Under the null the rolling count X and the recorded baseline count W are independent
+    Poisson samples of one rate, so conditional on T = W + X the baseline count is
+    Binomial(T, 1/2) whatever that rate is. X >= now is then W <= was.
+    """
+    total = was + now
+    # pmf(was) in log space, then down by the recurrence pmf(k-1) = pmf(k) * k / (T-k+1).
+    log_pmf = math.lgamma(total + 1) - math.lgamma(was + 1) - math.lgamma(now + 1) - total * math.log(2)
+    term = math.exp(log_pmf)
+    tail = 0.0
+    for k in range(was, -1, -1):
+        tail += term
+        if k:
+            term *= k / (total - k + 1)
+    return tail
+
+
+def _rolling_limit(was, alpha):
+    """Largest rolling count that is still consistent with a baseline count of `was` at `alpha`.
+
+    The rolling seed draws different words, so its counts vary by sampling alone; the recorded
+    count is itself one sample. Unlike a fixed multiple of `was`, this bounds the false-alarm
+    probability: a count above the limit is evidence, not just a big multiple.
+    """
+    now = was
+    while _exceed_p(was, now + 1) > alpha:
+        now += 1
+    return now
 
 
 def check(baseline, rolling, known):
@@ -73,17 +103,26 @@ def check(baseline, rolling, known):
         if counts.get(m, 0) < was:
             notes.append(f'{m}: {counts.get(m, 0)} < {was}, lower it in {BASELINE.name}')
     # Rolling sweep: unimplemented words count here too, against the recorded counts with the
-    # sampling tolerance above (its words differ from the baseline seed's, so an exact cap would
-    # fail on noise alone).
+    # exact two-sample bound above (its words differ from the baseline seed's, so an exact cap
+    # would fail on noise alone).
     rolling_counts = gap_counts(rolling)
+    if rolling['count'] != baseline['count']:
+        errors.append(f'rolling: sweep count is {rolling["count"]}, not {baseline["count"]}: '
+                      'its counts cannot be compared with the recorded ones')
+        return errors, notes
     rolling_total = rolling['random']['tier_a'].get('ORACLE_OK_OUNCE_UNDEF', 0)
     if sum(rolling_counts.values()) != rolling_total:
         errors.append(f'rolling: the mnemonic counts add up to {sum(rolling_counts.values())}, not {rolling_total}')
+    # Split the family-wise false-alarm probability over every mnemonic this run compares.
+    alpha = FAMILY_ALPHA / max(1, len(set(recorded) | set(rolling_counts)))
     for m, n in sorted(rolling_counts.items()):
         was = recorded.get(m, 0)
-        if n > _rolling_limit(was):
-            errors.append(f'rolling: valid instructions ounce-core rejects grew for {m}: {n} > {_rolling_limit(was)} '
-                          f'(recorded {was}, sampling tolerance included; decode one with `decode-oracle --word <hex>`)')
+        if n > was:
+            p = _exceed_p(was, n)
+            if p <= alpha:
+                limit = _rolling_limit(was, alpha)
+                errors.append(f'rolling: valid instructions ounce-core rejects grew for {m}: {n} > {limit} '
+                              f'(baseline {was}, p={p:.1e} <= {alpha:.1e}; decode one with `decode-oracle --word <hex>`)')
     # Baseline gap words, when both sides carry them: a new word fails even if a fix for the same
     # mnemonic kept the count flat (counts alone cannot see that swap).
     words, known_words = gap_words(baseline), known.get('words')

@@ -165,7 +165,8 @@ run; those temporary directories are not required to read the committed results.
 
 The final optimized test executable passed **50/50 registered first-frame programs
 (100 interpreter/Tier-3 runs)** using unchanged expectations and the existing
-`run_corpus_oracles.py` runner (`--seconds 300 --shards 2`).
+corpus oracle runner (`--seconds 300 --shards 2`; the Switch homebrew corpus
+and its driver `run_corpus_oracles.py` were removed in #621).
 `corpus-oracles.json` retains the per-program NRO hashes, all captured frame
 hashes/probes, exact instruction counts, stop reasons and verdicts. The program
 binaries came from the existing local registered corpus build root; they were

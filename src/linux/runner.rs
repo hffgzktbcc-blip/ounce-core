@@ -10,7 +10,7 @@ use super::syscalls::{
 use super::threads::{SYS_TGKILL, SYS_TKILL, Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
 use crate::cpu::{Cpu, CpuEngine, CpuError, CpuRegisters, CpuTier, StepResult};
-use crate::mmu::Memory;
+use crate::mmu::{Memory, MmuHandle};
 use crate::run_report::{self, RunReport};
 
 /// Exit status when the guest hit a syscall the layer does not implement.
@@ -756,13 +756,14 @@ fn native_failure(e: &super::native::NativeError) -> (i32, StopDetail) {
 
 /// One guest task: its address space, its process state (files, signals, cwd) and its threads.
 struct Task {
-    mmu: Memory,
+    mmu: MmuHandle,
     proc: Process,
     threads: Threads,
 }
 
 /// The guest's tasks (one per process) and which one the CPU is running. The first task is the main
-/// process: when it exits the run ends. A forked child is a second task with a copy of the address space.
+/// process: when it exits the run ends. A forked child is a second task with a copy of the address
+/// space, or with the parent's under `CLONE_VM` (a `vfork`).
 struct TaskTable {
     tasks: Vec<Task>,
     current: usize,
@@ -792,19 +793,25 @@ impl TaskTable {
     }
 
     /// `clone` without `CLONE_THREAD`: copies the current task into a new one and leaves the parent
-    /// running with the child's pid in `x0`. Returns the child's pid, or the errno the parent gets.
+    /// running with the child's pid in `x0`. `CLONE_VM` (a `vfork`) shares the parent's address
+    /// space instead of copying it, as Linux shares the `mm`; every other flag gets a copy-on-write
+    /// copy. Returns the child's pid, or the errno the parent gets.
     fn fork_current(&mut self, cpu: &mut Cpu, spec: ForkSpec) -> Result<u32, i64> {
         let pid = self.allocate_pid()?;
         let parent = &mut self.tasks[self.current];
         // as on Linux, a bad tid pointer fails the clone (the pid stays spent)
         if let Some(ptid) = spec.parent_settid()
-            && parent.mmu.write_u32(ptid, pid).is_err()
+            && parent.mmu.borrow_mut().write_u32(ptid, pid).is_err()
         {
             return Err(-EFAULT);
         }
-        let mut child_mmu = parent.mmu.clone();
+        let child_mmu = if spec.shares_mm() {
+            parent.mmu.clone_vm()
+        } else {
+            parent.mmu.cow_copy()
+        };
         if let Some(ctid) = spec.child_settid()
-            && child_mmu.write_u32(ctid, pid).is_err()
+            && child_mmu.borrow_mut().write_u32(ctid, pid).is_err()
         {
             return Err(-EFAULT);
         }
@@ -840,13 +847,28 @@ impl TaskTable {
         self.enter_runnable_from(self.current, cpu)
     }
 
+    /// No task can run: expire the timed waits of the first task (from `current`, wrapping) that has any
+    /// and enter its first expired thread. False when no task has a timed wait left.
+    fn expire_and_enter(&mut self, cpu: &mut Cpu) -> bool {
+        let n = self.tasks.len();
+        for k in 0..n {
+            let i = (self.current + k) % n;
+            if self.tasks[i].threads.expire_timed_waits() {
+                self.current = i;
+                self.tasks[i].threads.enter_first_runnable(cpu);
+                return true;
+            }
+        }
+        false
+    }
+
     fn enter_runnable_from(&mut self, start: usize, cpu: &mut Cpu) -> bool {
         let n = self.tasks.len();
         for k in 0..n {
             let i = (start + k) % n;
             if self.tasks[i].threads.has_runnable() {
                 self.current = i;
-                self.tasks[i].threads.resume_running(cpu);
+                self.tasks[i].threads.enter_first_runnable(cpu);
                 return true;
             }
         }
@@ -871,8 +893,25 @@ impl TaskTable {
     /// fork/wait loop does not keep every dead child's memory. A `CLONE_VFORK` parent sleeping on
     /// this child wakes too, exec or not, as on Linux. Returns the exiting task's pid.
     fn remove_task(&mut self, index: usize, kind: ExitKind) -> u32 {
+        self.tasks[index].proc.close_all_fds();
         let task = &self.tasks[index];
         let (pid, ppid) = (task.proc.pid, task.proc.ppid);
+        // The main process is init (pid 1): when another process exits, its children are
+        // reparented to it, as Linux reparents orphans to init (no subreaper is modelled), so
+        // they keep a live parent to report to and `getppid` answers 1.
+        if index != 0 {
+            let (before, after) = self.tasks.split_at_mut(index);
+            debug_assert_eq!(before[0].proc.pid, 1, "the main process (init) is task 0");
+            let init = &mut before[0];
+            if after[0].proc.reparent_children_to(&mut init.proc) {
+                init.threads.wake_child_waiters();
+            }
+            for task in &mut self.tasks {
+                if task.proc.ppid == pid {
+                    task.proc.ppid = 1;
+                }
+            }
+        }
         if let Some(parent) = self.tasks.iter_mut().find(|t| t.proc.pid == ppid) {
             // the raw wait status, and the `si_code`/`si_status` the parent's exit signal carries
             let (raw_status, si_code, si_status) = match kind {
@@ -882,7 +921,7 @@ impl TaskTable {
             parent.proc.record_child_exit(pid, raw_status);
             // as on Linux, the parent is told: queue its clone exit signal (`SIGCHLD` for a
             // fork). It is delivered at the parent's next syscall boundary, after a retried
-            // `wait4` returns; a parent with no task left gets nothing (orphan, gap #7).
+            // `wait4` returns. Only the main process has no parent task (it is init).
             let exit_signal = parent.proc.child_exit_signal(pid).unwrap_or(SIGCHLD);
             parent
                 .proc
@@ -896,6 +935,9 @@ impl TaskTable {
         } else if self.current > index {
             self.current -= 1;
         }
+        // the exiting task's descriptors just closed, which may have brought a pipe or socket in
+        // another task to EOF (or its last reader away): let every blocked reader retry
+        self.wake_io_waiters();
         pid
     }
 
@@ -950,6 +992,14 @@ impl TaskTable {
                 ))
             }
             Some(other) => KillResolution::Panic(format!("unexpected signal outcome {other:?}")),
+        }
+    }
+
+    /// Every task's io-blocked threads may run again and retry their call. A blocked call that still
+    /// finds nothing re-blocks without waking anyone, so this cannot spin on its own.
+    fn wake_io_waiters(&mut self) {
+        for task in &mut self.tasks {
+            task.threads.io_changed();
         }
     }
 
@@ -1119,7 +1169,7 @@ fn exec_task(
     )
     .map_err(|e| exec_errno(&e))?;
     let brk_start = loaded.image.brk_start;
-    task.mmu = loaded.mmu;
+    task.mmu = MmuHandle::new(loaded.mmu);
     task.proc.exec_reset(brk_start, &spec.path, &spec.image, loaded.auxv);
     task.threads.exec_reset();
     cpu.regs = CpuRegisters::new();
@@ -1196,7 +1246,7 @@ fn run_traced(
     let (mut insns, mut syscalls) = (0u64, 0u64);
     let pid = proc.pid;
     let mut tasks = TaskTable::new(Task {
-        mmu,
+        mmu: MmuHandle::new(mmu),
         proc,
         threads: super::threads::Threads::new(pid),
     });
@@ -1240,9 +1290,14 @@ fn run_traced(
             // as on Linux, an interrupted exclusive sequence has to start again
             cpu.exclusive = None;
             let action = match outcome {
-                Outcome::Return(0) => {
-                    run_raised_handlers(cpu.regs.pc, 103, &mut cpu, &mut task.mmu, &mut task.proc, &task.threads)
-                }
+                Outcome::Return(0) => run_raised_handlers(
+                    cpu.regs.pc,
+                    103,
+                    &mut cpu,
+                    &mut task.mmu.borrow_mut(),
+                    &mut task.proc,
+                    &task.threads,
+                ),
                 Outcome::Exit(code) => SvcAction::Stop(SvcStop::Exited { code, pc: cpu.regs.pc }),
                 Outcome::Signalled(sig) => SvcAction::Stop(SvcStop::Signalled { sig, pc: cpu.regs.pc }),
                 other => SvcAction::Stop(SvcStop::Panic {
@@ -1251,7 +1306,14 @@ fn run_traced(
                 }),
             };
             if let SvcAction::Stop(stop) = action {
-                break svc_stop_report(stop, Some(&cpu), Some(&task.mmu), engine_name, insns, syscalls);
+                break svc_stop_report(
+                    stop,
+                    Some(&cpu),
+                    Some(&*task.mmu.borrow()),
+                    engine_name,
+                    insns,
+                    syscalls,
+                );
             }
         }
         let slice = task.threads.slice(opts.max_instructions - insns);
@@ -1261,10 +1323,12 @@ fn run_traced(
         };
         let tracing = recorder.as_ref().is_some_and(|r| r.recording());
         let (n, exit) = if let Some(rec) = recorder.as_deref_mut().filter(|_| tracing) {
-            let pending = rec.pre(&cpu, &task.mmu);
-            let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut task.mmu, 1)) {
+            let pending = rec.pre(&cpu, &task.mmu.borrow());
+            let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut task.mmu.borrow_mut(), 1)) {
                 Ok(r) => r,
-                Err(why) => break internal_error(&why, "engine", &cpu, &task.mmu, engine_name, insns, syscalls),
+                Err(why) => {
+                    break internal_error(&why, "engine", &cpu, &task.mmu.borrow(), engine_name, insns, syscalls);
+                }
             };
             match n {
                 1 => rec.post(&cpu, pending),
@@ -1281,9 +1345,11 @@ fn run_traced(
             }
             (n, exit)
         } else {
-            let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut task.mmu, slice)) {
+            let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut task.mmu.borrow_mut(), slice)) {
                 Ok(r) => r,
-                Err(why) => break internal_error(&why, "engine", &cpu, &task.mmu, engine_name, insns, syscalls),
+                Err(why) => {
+                    break internal_error(&why, "engine", &cpu, &task.mmu.borrow(), engine_name, insns, syscalls);
+                }
             };
             if let Some(rec) = recorder.as_deref_mut() {
                 rec.count_unrecorded(n as u64);
@@ -1296,17 +1362,25 @@ fn run_traced(
             BlockExit::Svc { svc_id } => {
                 task.proc.set_retired_instructions(insns);
                 let trace: Option<&mut dyn FnMut(&str)> = if opts.trace_syscalls { Some(log) } else { None };
-                match handle_svc(
+                // Bound first, not matched on directly: the address-space borrow must end before an
+                // arm forks, execs or exits (a CLONE_VM child borrows the same address space).
+                let action = handle_svc(
                     svc_id,
                     &mut cpu,
-                    &mut task.mmu,
+                    &mut task.mmu.borrow_mut(),
                     &mut task.proc,
                     &mut task.threads,
                     out,
                     &mut syscalls,
                     trace,
-                ) {
-                    SvcAction::Continue => continue,
+                );
+                match action {
+                    SvcAction::Continue => {
+                        // the call may have written to or closed a pipe or socket that a blocked
+                        // reader in another task waits on (its own task's waiters already woke inside)
+                        tasks.wake_io_waiters();
+                        continue;
+                    }
                     SvcAction::Forked(spec) => {
                         // a failed fork returns its errno to the parent, which keeps running
                         match tasks.fork_current(&mut cpu, spec) {
@@ -1314,7 +1388,10 @@ fn run_traced(
                             // CLONE_VFORK (vfork, posix_spawn): the parent sleeps until the child execs or exits
                             Ok(pid) if spec.is_vfork() => {
                                 let step = tasks.block_on_vfork(pid, &mut cpu);
-                                if matches!(step, Step::Deadlock(_)) && !tasks.switch_to_runnable(&mut cpu) {
+                                if matches!(step, Step::Deadlock(_))
+                                    && !tasks.switch_to_runnable(&mut cpu)
+                                    && !tasks.expire_and_enter(&mut cpu)
+                                {
                                     // the new child is runnable, so this cannot happen; never spin silently
                                     break fail(
                                         "deadlock: the vfork parent is blocked and no task can run".into(),
@@ -1336,6 +1413,9 @@ fn run_traced(
                             Ok(()) => {
                                 // a vfork child that execs releases its sleeping parent, as on Linux
                                 tasks.wake_vfork_parent();
+                                // the exec closed the task's cloexec descriptors, which may have
+                                // brought a pipe or socket in another task to EOF
+                                tasks.wake_io_waiters();
                                 continue;
                             }
                             Err(errno) => {
@@ -1346,6 +1426,10 @@ fn run_traced(
                     }
                     SvcAction::Blocked { pc, why } => {
                         if tasks.switch_to_runnable(&mut cpu) {
+                            continue;
+                        }
+                        // no task can run: timed waits expire before the run is called deadlocked
+                        if tasks.expire_and_enter(&mut cpu) {
                             continue;
                         }
                         // nothing else can run: same deadlock stop as before fork existed
@@ -1410,7 +1494,7 @@ fn run_traced(
                     }
                     SvcAction::Stop(SvcStop::Exited { code, pc }) if !is_main => {
                         let pid = tasks.exit_current(code);
-                        if tasks.enter_runnable(&mut cpu) {
+                        if tasks.enter_runnable(&mut cpu) || tasks.expire_and_enter(&mut cpu) {
                             continue;
                         }
                         break fail(
@@ -1428,7 +1512,7 @@ fn run_traced(
                         // a child that died of a signal: its parent reaps the signalled wait
                         // status, and another task may run
                         let pid = tasks.exit_signalled(sig);
-                        if tasks.enter_runnable(&mut cpu) {
+                        if tasks.enter_runnable(&mut cpu) || tasks.expire_and_enter(&mut cpu) {
                             continue;
                         }
                         break fail(
@@ -1443,16 +1527,23 @@ fn run_traced(
                         );
                     }
                     SvcAction::Stop(stop) => {
-                        break svc_stop_report(stop, Some(&cpu), Some(&task.mmu), engine_name, insns, syscalls);
+                        break svc_stop_report(
+                            stop,
+                            Some(&cpu),
+                            Some(&*task.mmu.borrow()),
+                            engine_name,
+                            insns,
+                            syscalls,
+                        );
                     }
                 }
             }
             BlockExit::Fault { pc } => {
-                let delivery = task.proc.deliver_fault(&mut cpu, &mut task.mmu, pc);
+                let delivery = task.proc.deliver_fault(&mut cpu, &mut task.mmu.borrow_mut(), pc);
                 if matches!(delivery, SyncFault::Delivered) {
                     continue;
                 }
-                let (diagnosis, detail) = diagnose_fault(&mut cpu, &mut task.mmu, pc, &image.symbols);
+                let (diagnosis, detail) = diagnose_fault(&mut cpu, &mut task.mmu.borrow_mut(), pc, &image.symbols);
                 if let SyncFault::Fatal(sig) = delivery {
                     // Default action of a forced SIGILL/SIGBUS: the process dies of the signal, which a shell
                     // reports as 128 + signal. The diagnosis still names the instruction or register.
@@ -1921,7 +2012,7 @@ mod fork_tests {
         let mut cpu = Cpu::new();
         cpu.regs.pc = 0x4000;
         let mut tasks = TaskTable::new(Task {
-            mmu,
+            mmu: MmuHandle::new(mmu),
             proc: Process::new(0x10_000),
             threads: Threads::new(1),
         });
@@ -1942,10 +2033,10 @@ mod fork_tests {
         assert_eq!(tasks.current, 1);
         assert_eq!(cpu.regs.read_x(0), 0);
         assert_eq!(cpu.regs.pc, 0x4000);
-        tasks.tasks[1].mmu.write_u64(0x10_000, 0xffff).unwrap();
-        assert_eq!(tasks.tasks[1].mmu.read_u64(0x10_000).unwrap(), 0xffff);
+        tasks.tasks[1].mmu.borrow_mut().write_u64(0x10_000, 0xffff).unwrap();
+        assert_eq!(tasks.tasks[1].mmu.borrow().read_u64(0x10_000).unwrap(), 0xffff);
         assert_eq!(
-            tasks.tasks[0].mmu.read_u64(0x10_000).unwrap(),
+            tasks.tasks[0].mmu.borrow().read_u64(0x10_000).unwrap(),
             0x1234,
             "a child store must not reach the parent"
         );
@@ -1957,7 +2048,7 @@ mod fork_tests {
             parent.proc.dispatch(
                 SYS_WAIT4,
                 [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
-                &mut parent.mmu,
+                &mut parent.mmu.borrow_mut(),
                 &mut sink
             ),
             Outcome::WaitForChild
@@ -1971,12 +2062,223 @@ mod fork_tests {
             parent.proc.dispatch(
                 SYS_WAIT4,
                 [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
-                &mut parent.mmu,
+                &mut parent.mmu.borrow_mut(),
                 &mut sink
             ),
             Outcome::Return(2)
         );
-        assert_eq!(parent.mmu.read_u32(0x10_000).unwrap(), 42 << 8);
+        assert_eq!(parent.mmu.borrow().read_u32(0x10_000).unwrap(), 42 << 8);
+    }
+
+    /// A forked child shares page bytes with its parent (copy-on-write), and a write in either is
+    /// private: the child's store is not seen by the parent, and a parent store after the fork is
+    /// not seen by the child. Page metadata (here permissions) is per process too.
+    #[test]
+    fn fork_shares_pages_and_isolates_writes_in_both_directions() {
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x2000, Permission::READ_WRITE);
+        mmu.write_u64(0x10_000, 0xaaaa).unwrap();
+        mmu.write_u64(0x11_000, 0xbbbb).unwrap();
+        let mut cpu = Cpu::new();
+        cpu.regs.pc = 0x4000;
+        let mut tasks = TaskTable::new(Task {
+            mmu: MmuHandle::new(mmu),
+            proc: Process::new(0x10_000),
+            threads: Threads::new(1),
+        });
+        let spec = ForkSpec {
+            flags: 0x11,
+            stack: 0,
+            ptid: 0,
+            tls: 0,
+            ctid: 0,
+        };
+        assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(2));
+        let page = 0x10;
+        assert!(
+            tasks.tasks[0]
+                .mmu
+                .borrow()
+                .get_page(page)
+                .unwrap()
+                .shares_data_with(tasks.tasks[1].mmu.borrow().get_page(page).unwrap()),
+            "the fork shares page bytes instead of copying them"
+        );
+
+        // A child store is private.
+        tasks.tasks[1].mmu.borrow_mut().write_u64(0x10_000, 0x1111).unwrap();
+        assert_eq!(
+            tasks.tasks[0].mmu.borrow().read_u64(0x10_000).unwrap(),
+            0xaaaa,
+            "a child store must not reach the parent"
+        );
+        // A parent store after the fork is private too.
+        tasks.tasks[0].mmu.borrow_mut().write_u64(0x11_000, 0x2222).unwrap();
+        assert_eq!(
+            tasks.tasks[1].mmu.borrow().read_u64(0x11_000).unwrap(),
+            0xbbbb,
+            "a parent store after the fork must not reach the child"
+        );
+
+        // A permission change in the child stays in the child.
+        tasks.tasks[1]
+            .mmu
+            .borrow_mut()
+            .protect_range(0x10_000, 0x1000, Permission::READ_ONLY);
+        assert_eq!(
+            tasks.tasks[0].mmu.borrow().get_page(page).unwrap().perm,
+            Permission::READ_WRITE
+        );
+        assert_eq!(
+            tasks.tasks[1].mmu.borrow().get_page(page).unwrap().perm,
+            Permission::READ_ONLY
+        );
+    }
+
+    /// `CLONE_VM` (what `vfork` passes) keeps one address space: a store or a mapping change in
+    /// either process is seen by the other, unlike `fork`'s copy-on-write copy.
+    #[test]
+    fn clone_vm_shares_the_address_space_in_both_directions() {
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x2000, Permission::READ_WRITE);
+        mmu.write_u64(0x10_000, 0xaaaa).unwrap();
+        let mut cpu = Cpu::new();
+        cpu.regs.pc = 0x4000;
+        let mut tasks = TaskTable::new(Task {
+            mmu: MmuHandle::new(mmu),
+            proc: Process::new(0x10_000),
+            threads: Threads::new(1),
+        });
+        // vfork: CLONE_VM | CLONE_VFORK | SIGCHLD
+        let spec = ForkSpec {
+            flags: 0x4111,
+            stack: 0,
+            ptid: 0,
+            tls: 0,
+            ctid: 0,
+        };
+        assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(2));
+        assert!(
+            tasks.tasks[0].mmu.shares_with(&tasks.tasks[1].mmu),
+            "CLONE_VM keeps one address space"
+        );
+
+        // A child store is seen by the parent...
+        tasks.tasks[1].mmu.borrow_mut().write_u64(0x10_000, 0x1111).unwrap();
+        assert_eq!(
+            tasks.tasks[0].mmu.borrow().read_u64(0x10_000).unwrap(),
+            0x1111,
+            "a CLONE_VM child's store is visible in the parent"
+        );
+        // ...and a parent store by the child.
+        tasks.tasks[0].mmu.borrow_mut().write_u64(0x11_000, 0x2222).unwrap();
+        assert_eq!(
+            tasks.tasks[1].mmu.borrow().read_u64(0x11_000).unwrap(),
+            0x2222,
+            "a parent store after CLONE_VM is visible in the child"
+        );
+        // The mapping itself is shared: a page the child maps is mapped in the parent.
+        tasks.tasks[1]
+            .mmu
+            .borrow_mut()
+            .map_range(0x20_000, 0x1000, Permission::READ_WRITE);
+        assert!(tasks.tasks[0].mmu.borrow().get_page(0x20).is_some());
+    }
+
+    /// A `CLONE_VM` child that execs gets a fresh address space of its own: the parent's memory,
+    /// including what the child wrote before the exec, is untouched by the new image.
+    #[test]
+    fn clone_vm_child_exec_detaches_from_the_shared_address_space() {
+        const EXITCODE: &[u8] = include_bytes!("../../tests/linux-elf/bin/exitcode.elf");
+
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+        mmu.write_u64(0x10_000, 0xaaaa).unwrap();
+        let mut cpu = Cpu::new();
+        cpu.regs.pc = 0x4000;
+        let mut tasks = TaskTable::new(Task {
+            mmu: MmuHandle::new(mmu),
+            proc: Process::new(0x10_000),
+            threads: Threads::new(1),
+        });
+        let spec = ForkSpec {
+            flags: 0x4111,
+            stack: 0,
+            ptid: 0,
+            tls: 0,
+            ctid: 0,
+        };
+        assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(2));
+        // the child writes through the shared address space before it execs
+        tasks.tasks[1].mmu.borrow_mut().write_u64(0x10_000, 0xbbbb).unwrap();
+
+        let mut engine = CpuEngine::new(CpuTier::Interpreter);
+        let mut image = elf::load(EXITCODE, &mut Memory::new(), &Layout::emulated()).unwrap();
+        let exec = ExecSpec {
+            path: "/exitcode".to_string(),
+            argv: vec!["exitcode".to_string()],
+            envp: Vec::new(),
+            image: EXITCODE.to_vec(),
+        };
+        exec_task(
+            &mut tasks.tasks[1],
+            &mut cpu,
+            &mut engine,
+            exec,
+            &Options::default(),
+            &mut image,
+        )
+        .expect("the child execs");
+
+        assert!(
+            !tasks.tasks[1].mmu.shares_with(&tasks.tasks[0].mmu),
+            "exec gives the child its own address space"
+        );
+        assert_eq!(
+            tasks.tasks[0].mmu.borrow().read_u64(0x10_000).unwrap(),
+            0xbbbb,
+            "the parent keeps the shared address space with the child's last store"
+        );
+        assert!(
+            tasks.tasks[1].mmu.borrow().read_u64(0x10_000).is_err(),
+            "the exec'd image does not map the old address"
+        );
+    }
+
+    /// A `CLONE_VM` child's exit drops only its handle: the parent's address space, with the
+    /// child's stores in it, stays alive and writable.
+    #[test]
+    fn clone_vm_child_exit_leaves_the_parent_memory_alive() {
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+        let mut cpu = Cpu::new();
+        cpu.regs.pc = 0x4000;
+        let mut tasks = TaskTable::new(Task {
+            mmu: MmuHandle::new(mmu),
+            proc: Process::new(0x10_000),
+            threads: Threads::new(1),
+        });
+        let spec = ForkSpec {
+            flags: 0x4111,
+            stack: 0,
+            ptid: 0,
+            tls: 0,
+            ctid: 0,
+        };
+        assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(2));
+        assert!(tasks.switch_to_runnable(&mut cpu), "the child runs");
+        assert_eq!(tasks.current, 1);
+        tasks.tasks[1].mmu.borrow_mut().write_u64(0x10_000, 0x7777).unwrap();
+        assert_eq!(tasks.exit_current(0), 2);
+        assert_eq!(tasks.tasks.len(), 1, "the exited child leaves no task behind");
+        assert!(tasks.enter_runnable(&mut cpu));
+        assert_eq!(
+            tasks.tasks[0].mmu.borrow().read_u64(0x10_000).unwrap(),
+            0x7777,
+            "the shared page outlives the child"
+        );
+        tasks.tasks[0].mmu.borrow_mut().write_u64(0x10_000, 0x8888).unwrap();
+        assert_eq!(tasks.tasks[0].mmu.borrow().read_u64(0x10_000).unwrap(), 0x8888);
     }
 
     fn fork_table(flags: u64) -> (TaskTable, Cpu) {
@@ -1985,7 +2287,7 @@ mod fork_tests {
         let mut cpu = Cpu::new();
         cpu.regs.pc = 0x4000;
         let mut tasks = TaskTable::new(Task {
-            mmu,
+            mmu: MmuHandle::new(mmu),
             proc: Process::new(0x10_000),
             threads: Threads::new(1),
         });
@@ -2021,12 +2323,12 @@ mod fork_tests {
             parent.proc.dispatch(
                 SYS_WAIT4,
                 [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
-                &mut parent.mmu,
+                &mut parent.mmu.borrow_mut(),
                 &mut sink
             ),
             Outcome::Return(2)
         );
-        assert_eq!(parent.mmu.read_u32(0x10_000).unwrap(), 42 << 8);
+        assert_eq!(parent.mmu.borrow().read_u32(0x10_000).unwrap(), 42 << 8);
         // the raised-handler boundary drops the default-ignore SIGCHLD
         assert_eq!(parent.proc.deliver_pending(), None);
         assert_eq!(parent.proc.pending_set(), 0);
@@ -2047,12 +2349,12 @@ mod fork_tests {
             parent.proc.dispatch(
                 SYS_WAIT4,
                 [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
-                &mut parent.mmu,
+                &mut parent.mmu.borrow_mut(),
                 &mut sink
             ),
             Outcome::Return(2)
         );
-        assert_eq!(parent.mmu.read_u32(0x10_000).unwrap(), 9 << 8);
+        assert_eq!(parent.mmu.borrow().read_u32(0x10_000).unwrap(), 9 << 8);
         assert_eq!(parent.proc.deliver_pending(), None);
         assert_eq!(parent.proc.pending_set(), 0, "the ignored SIGCHLD was dropped");
     }
@@ -2083,6 +2385,149 @@ mod fork_tests {
             );
         }
     }
+
+    fn plain_fork_spec() -> ForkSpec {
+        ForkSpec {
+            flags: 0x11,
+            stack: 0,
+            ptid: 0,
+            tls: 0,
+            ctid: 0,
+        }
+    }
+
+    /// A child's children are reparented to the main process (init, pid 1) when it exits, as
+    /// Linux reparents orphans to init: the grandchild's `getppid` reports 1 and its exit is
+    /// recorded on and reaped by init.
+    #[test]
+    fn living_grandchild_is_reparented_to_init_on_parent_exit() {
+        use super::super::syscalls::{SYS_GETPPID, SYS_WAIT4};
+        let (mut tasks, mut cpu) = fork_table(0x11);
+        // the child (current, pid 2) forks a grandchild (pid 3)
+        assert_eq!(tasks.fork_current(&mut cpu, plain_fork_spec()), Ok(3));
+        assert_eq!((tasks.tasks[2].proc.pid, tasks.tasks[2].proc.ppid), (3, 2));
+        // the child exits: the living grandchild moves to init
+        assert_eq!(tasks.exit_current(7), 2);
+        assert_eq!(tasks.tasks.len(), 2);
+        let index = tasks.tasks.iter().position(|t| t.proc.pid == 3).unwrap();
+        assert_eq!(tasks.tasks[index].proc.ppid, 1, "reparented to init");
+        let mut sink = Sink;
+        let grandchild = &mut tasks.tasks[index];
+        assert_eq!(
+            grandchild
+                .proc
+                .dispatch(SYS_GETPPID, [0; 6], &mut grandchild.mmu.borrow_mut(), &mut sink),
+            Outcome::Return(1),
+            "getppid in the reparented grandchild"
+        );
+        // the grandchild exits: init records the status and reaps both children
+        assert_eq!(tasks.exit_current(42), 3);
+        let parent = &mut tasks.tasks[0];
+        assert_eq!(
+            parent.proc.dispatch(
+                SYS_WAIT4,
+                [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
+                &mut parent.mmu.borrow_mut(),
+                &mut sink
+            ),
+            Outcome::Return(2)
+        );
+        assert_eq!(parent.mmu.borrow().read_u32(0x10_000).unwrap(), 7 << 8);
+        assert_eq!(
+            parent.proc.dispatch(
+                SYS_WAIT4,
+                [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
+                &mut parent.mmu.borrow_mut(),
+                &mut sink
+            ),
+            Outcome::Return(3)
+        );
+        assert_eq!(parent.mmu.borrow().read_u32(0x10_000).unwrap(), 42 << 8);
+    }
+
+    /// Linux `reparent_leader` resets `exit_signal` to `SIGCHLD` ("We don't want people slaying
+    /// init"): a grandchild cloned with another exit signal must not send that signal to init.
+    #[test]
+    fn reparented_child_reports_to_init_with_sigchld_not_its_clone_signal() {
+        for exit_signal in [10u64, 0] {
+            let (mut tasks, mut cpu) = fork_table(0x11);
+            let spec = ForkSpec {
+                flags: exit_signal,
+                ..plain_fork_spec()
+            };
+            assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(3));
+            assert_eq!(tasks.exit_current(7), 2);
+            // init takes the middle process's own SIGCHLD (dropped by default)
+            assert_eq!(tasks.tasks[0].proc.deliver_pending(), None);
+            assert_eq!(tasks.tasks[0].proc.pending_set(), 0);
+            tasks.current = tasks.tasks.iter().position(|t| t.proc.pid == 3).unwrap();
+            assert_eq!(tasks.exit_current(42), 3);
+            let init = &mut tasks.tasks[0].proc;
+            let pending = init.pending_set();
+            let outcome = init.deliver_pending();
+            assert_eq!(
+                (pending, outcome),
+                (1 << 16, None),
+                "clone signal {exit_signal}: init gets SIGCHLD and lives"
+            );
+        }
+    }
+
+    /// Linux `reparent_leader` calls `do_notify_parent` for an adopted zombie: init gets a
+    /// `SIGCHLD` for it. The middle process has exit signal 0, so it queues nothing itself.
+    #[test]
+    fn adopted_zombie_queues_sigchld_on_init() {
+        let (mut tasks, mut cpu) = fork_table(0);
+        assert_eq!(tasks.fork_current(&mut cpu, plain_fork_spec()), Ok(3));
+        assert!(tasks.switch_to_runnable(&mut cpu));
+        assert_eq!(tasks.exit_current(55), 3);
+        assert_eq!(tasks.tasks[0].proc.pending_set(), 0);
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(8)), 2);
+        assert_eq!(
+            tasks.tasks[0].proc.pending_set(),
+            1 << 16,
+            "SIGCHLD for the adopted zombie"
+        );
+    }
+
+    /// An already-exited grandchild (a zombie in its parent's child list) moves to init when the
+    /// parent exits, so its status is not lost: init reaps both.
+    #[test]
+    fn zombie_grandchild_is_reparented_to_init_on_parent_exit() {
+        use super::super::syscalls::SYS_WAIT4;
+        let (mut tasks, mut cpu) = fork_table(0x11);
+        assert_eq!(tasks.fork_current(&mut cpu, plain_fork_spec()), Ok(3));
+        // the grandchild runs and exits first: a zombie recorded in the child's list
+        assert!(tasks.switch_to_runnable(&mut cpu));
+        assert_eq!(tasks.current, 2);
+        assert_eq!(tasks.exit_current(55), 3);
+        // the child exits too, and init inherits the zombie
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(8)), 2);
+        assert_eq!(tasks.tasks.len(), 1);
+        let parent = &mut tasks.tasks[0];
+        let mut sink = Sink;
+        assert_eq!(
+            parent.proc.dispatch(
+                SYS_WAIT4,
+                [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
+                &mut parent.mmu.borrow_mut(),
+                &mut sink
+            ),
+            Outcome::Return(2)
+        );
+        assert_eq!(parent.mmu.borrow().read_u32(0x10_000).unwrap(), 8 << 8);
+        assert_eq!(
+            parent.proc.dispatch(
+                SYS_WAIT4,
+                [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
+                &mut parent.mmu.borrow_mut(),
+                &mut sink
+            ),
+            Outcome::Return(3),
+            "the adopted zombie is still reapable"
+        );
+        assert_eq!(parent.mmu.borrow().read_u32(0x10_000).unwrap(), 55 << 8);
+    }
 }
 
 #[cfg(test)]
@@ -2103,7 +2548,7 @@ mod kill_tests {
         let mut cpu = Cpu::new();
         cpu.regs.pc = 0x4000;
         let mut tasks = TaskTable::new(Task {
-            mmu,
+            mmu: MmuHandle::new(mmu),
             proc: Process::new(0x10_000),
             threads: Threads::new(1),
         });
@@ -2123,12 +2568,15 @@ mod kill_tests {
         let parent = &mut tasks.tasks[0];
         let mut sink = Sink;
         assert_eq!(
-            parent
-                .proc
-                .dispatch(SYS_WAIT4, [pid, 0x10_000, 0, 0, 0, 0], &mut parent.mmu, &mut sink),
+            parent.proc.dispatch(
+                SYS_WAIT4,
+                [pid, 0x10_000, 0, 0, 0, 0],
+                &mut parent.mmu.borrow_mut(),
+                &mut sink
+            ),
             Outcome::Return(pid as i64)
         );
-        parent.mmu.read_u32(0x10_000).unwrap()
+        parent.mmu.borrow().read_u32(0x10_000).unwrap()
     }
 
     /// A signal with the default disposition ends the target now: the task is gone and the parent

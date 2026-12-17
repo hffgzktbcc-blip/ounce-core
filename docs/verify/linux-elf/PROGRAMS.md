@@ -6,7 +6,8 @@ Result of widening the Linux ELF differential check (2026-11-10). Each program i
 its pinned upstream source, with its test cases unchanged between builds: once for the host and
 once as a static AArch64 Linux ELF (Zig 0.17.1, `aarch64-linux-musl`, `-O1`). The ELF is then run on
 `run-elf --cpu=tier3` and `--cpu=tier4` and its stdout compared byte for byte with the reference.
-The same ELF also runs under `qemu-aarch64` (qemu-user 8.2.2) as an independent AArch64 reference.
+The same ELF also runs under `qemu-aarch64` (qemu-user 8.2.2 on Ubuntu 24.04; the version record is
+[qemu-user-versions.txt](../qemu-user-versions.txt)) as an independent AArch64 reference.
 Machine-readable detail (hashes, instruction counts): [more-programs-2026-11-10.json](more-programs-2026-11-10.json).
 Method and flags: [README.md](README.md).
 

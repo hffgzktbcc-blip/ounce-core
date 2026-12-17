@@ -1130,7 +1130,7 @@ mod tests {
     #[test]
     fn first_register_divergence_is_reported_with_values_and_window() {
         let expected = base("ounce-core", 10);
-        let mut actual = base("ounce-runtime", 10);
+        let mut actual = base("ounce-core", 10);
         actual.steps[6].regs[0].1 = 0xbad;
         actual.steps[8].regs[0].1 = 0xbad2; // a later difference must not win
         let c = compare(&expected, &actual, 3);
@@ -1308,7 +1308,7 @@ mod tests {
         assert_eq!(keys(&tv["steps"][0]), doc_fields("Step"));
         assert_eq!(keys(&tv["steps"][0]["mem"][0]), doc_fields("Memory write"));
 
-        let mut a = base("ounce-runtime", 3);
+        let mut a = base("ounce-core", 3);
         a.steps[2].regs[0].1 = 0;
         let dv = compare(&t, &a, 4).to_json();
         assert_eq!(keys(&dv), doc_fields("Divergence summary"));

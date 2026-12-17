@@ -203,6 +203,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-user
+          python3 scripts/qemu_user_version.py check
           python3 scripts/verify_linux_elf.py --harness fp-nan-kat --engines interpreter tier3 tier4 --qemu qemu-aarch64 --work "$EVIDENCE_ROOT/linux-more/fp-nan-kat" --host-cc 'python3 -m ziglang cc' --elf-cc 'python3 -m ziglang cc -target aarch64-linux-musl'
           for h in blake3 crypto-algorithms fastlz tinf jsmn sha3 picohttpparser inih coremark kissfft qoi tiny-aes heatshrink stb-image monocypher lua wasm3; do
             python3 scripts/verify_linux_elf.py --harness "$h" --qemu qemu-aarch64 --budget 4000000000 --work "$EVIDENCE_ROOT/linux-more/$h" --host-cc 'python3 -m ziglang cc' --elf-cc 'python3 -m ziglang cc -target aarch64-linux-musl'
@@ -302,6 +303,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc qemu-user
+          python3 scripts/qemu_user_version.py check
       - name: Install portable C compiler
         run: python3 -m pip install ziglang==0.17.1
       - name: Build ounce-core
@@ -413,6 +415,7 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -q
             sudo apt-get install -y -q clang qemu-user
+            python3 scripts/qemu_user_version.py check
           fi
       - name: Build ounce-core with Tier-4 (and the native engine when requested)
         if: env.UNSUPPORTED == ''

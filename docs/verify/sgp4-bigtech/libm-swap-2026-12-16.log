@@ -1,0 +1,50 @@
+# SGP4 Big Tech oracle gap: is it libm? A direct libm-swap check (16 Dec 2026)
+# Host: Apple M3 MacBook, macOS 26.6.2, zig 0.17.1, ounce-core v1.1.1 release
+#       (interpreter and Tier-3; that binary has no native-jit, so Tier-4 was not rerun).
+# Workload: dnwrnr/sgp4 b915de601a4af0a9c1c61c54efaafb168ba3defb,
+#       SGP4-VER.TLE sha256 42566494ca3b11313570dbf2c493a2dd13a93f86aa8f03d57a54e46d9db72c01,
+#       driver docs/verify/bigtech/sgp4_drv.cpp (1,222 lines: 1,075 numeric rows, 146 EXC lines).
+# Oracle: docs/verify/sgp4-bigtech/expected.txt (native macOS-libm build, not edited).
+# Guest:  sgp4_O2, zig c++ -target aarch64-linux-musl -static -no-pie -O2 -std=c++17.
+
+## Reproduced first
+- Native oracle rebuilt on this M3 with Apple clang 21.0.0 (-O2) and with zig c++ (clang 22):
+  both byte-identical to expected.txt (`cmp`).
+- Guest under run-elf, interpreter and Tier-3: md5 f0657198f0bde3ff1f6147343b7cc3d5, the md5 in
+  ulp-2026-12-02.log. scripts/verify/sgp4_ulp.py against expected.txt prints exactly the recorded
+  numbers: 260 of 1,075 numeric rows differ, 831 differing components, median 2 ulp, p95 17,
+  max 765293, largest position 3.840e-06 m, largest velocity 4.471e-08 mm/s.
+
+## The libm swap (same machine, compiler, flags and inputs; one variable changed)
+- musl v1.2.5 math sources (clone of the v1.2.5 tag, GitHub mirror kraj/musl) compiled with
+  `zig cc -target aarch64-macos -O2` (and again with -ffp-contract=off; same result) and linked
+  into the native driver instead of macOS libm: 218 functions, with sin, cos, pow, atan, atan2,
+  fmod, cbrt and the rest resolving to the musl objects (checked with nm).
+- Result: 52 of 1,222 rows differ from expected.txt (median 1 ulp, p95 5, max 1093; largest
+  position 2.447e-08 m, largest velocity 2.062e-09 mm/s). 51 of those 52 rows are among the
+  guest's 260. The other 209 rows are NOT reproduced by swapping the libm.
+
+## Micro-checks of the functions (20,000 varied inputs each, bit for bit)
+- Guest musl vs the same musl source built for macOS: only sin (858/20,000) and cos (875) differ;
+  atan, atan2, cbrt, pow, fmod, sqrt and floor agree.
+- Guest sin/cos equal musl built for aarch64-linux with -ffp-contract=off (0/20,000): the guest's
+  libm is musl, but a macOS build of the same source lands on macOS's sin/cos results.
+- Swapping only sin/cos in the guest changes 38 rows; the count against expected.txt stays 260
+  (19 rows flip out, 19 in).
+
+## Ruled out as the separator
+- FMA contraction: guest -ffp-contract=off differs from expected.txt on 1,052 rows, but with
+  -ffp-contract=off on both sides the guest-vs-native difference is still 264 rows (default 260).
+- Optimisation level and flags: guest -O0, -O3 -mcpu=apple_m1 and -fno-math-errno are
+  byte-identical to guest -O2.
+- TLE parsing: every orbital-element bit pattern parsed by the Tle class is identical guest vs native.
+- Global constants: kXKE and kQOMS2T bits identical in the guest, macOS and macOS-musl builds.
+- The emulator: all engines are byte-identical, and on a real AArch64 Linux host the native musl
+  ELF equals all six engine runs (CHANGELOG #675, run 46293039631).
+
+## What this supports
+The 260-row difference is a last-bit numerical difference (median 2 ulp; at most 3.8e-6 m and
+4.5e-8 mm/s in absolute terms). The macOS-vs-musl libm difference is a verified contributor for
+51 of the rows. The other 209 are not explained by the libm swap, nor by the factors above; they
+track the target build (aarch64-linux-musl vs aarch64-macos) and stay unattributed. This is
+evidence, not proof, of any single cause.

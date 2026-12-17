@@ -4,7 +4,7 @@ Runs one A64 instruction at a time on the host CPU and in Ounce-Core's Tier-3 in
 register inputs, then compares every X register, V register, NZCV and FPSR. Two optional families add the memory a load/store
 writes (the host data window) and the SVE predicate registers P0-P15 (see "Memory and SVE predicate families"). Hosts: Apple Silicon (macOS) and Linux AArch64 (the `ubuntu-24.04-arm` runner: a Neoverse-N2 or a Neoverse-V3, see "Which Arm chip" below); pick one with the workflow's `runner` input.
 
-**Which Arm chip.** GitHub's `ubuntu-24.04-arm` runner is not always the same chip. A run's log names it in its `cpu:` line (`CPU part` `0xd49` is Neoverse-N2, `0xd84` is Neoverse-V3). Older runs have no such line, so which chip they used is not known. Where this page says "Neoverse-N2" about the runner without a run that recorded it, read it as "GitHub's Arm runner".
+**Which Arm chip.** GitHub's `ubuntu-24.04-arm` runner is not always the same chip. Every run from 16 December 2026 on prints one `cpu:` line with its counts (`fuzz_host.c`): `uname -m`, and on Linux the MIDR fields from `/proc/cpuinfo` (`CPU implementer`, `CPU architecture`, `CPU variant`, `CPU part`) plus the model name when the kernel has one - for example `cpu: arch=aarch64 implementer=0x41 architecture=8 variant=0x1 part=0xd49` (`part` `0xd49` is Neoverse-N2, `0xd84` is Neoverse-V3). Older runs have no such line, so which chip they used is not known. Where this page says "Neoverse-N2" about the runner without a run that recorded it, read it as "GitHub's Arm runner".
 
 ## Method
 - `fuzz_host.c` (this directory). A seeded xoshiro256** PRNG picks a word, then random inputs for X0-X30, NZCV and

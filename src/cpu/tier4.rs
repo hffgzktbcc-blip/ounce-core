@@ -25,7 +25,9 @@ use crate::mmu::Memory;
 use ounce_recompiler::ir::{
     BinOp, BlockBuilder, ExitTo, FaultSite, FpBinOp, FpWidth, Op, Reg, Terminator, Value, Width,
 };
-use ounce_recompiler::{BlockId, ExitKind, GuestState, MemFault, MemoryBus, PageMapping, Recompiler, WriteEffect};
+use ounce_recompiler::{
+    BlockId, ExitKind, GuestState, MemFault, MemoryBus, PageMapping, PageReadMapping, Recompiler, WriteEffect,
+};
 use std::collections::{HashMap, HashSet};
 
 /// Most guest instructions in one translated block.
@@ -75,13 +77,24 @@ impl MemoryBus for MmuBus<'_> {
         })
     }
 
-    fn query_page(&mut self, page_num: u64) -> Option<PageMapping<'_>> {
-        let page = self.mmu.direct_page(page_num)?;
-        Some(PageMapping {
-            data: page.data.as_mut(),
+    fn query_page_read(&mut self, page_num: u64) -> Option<PageReadMapping<'_>> {
+        let page = self.mmu.get_page(page_num)?;
+        Some(PageReadMapping {
+            data: page.data(),
             read: page.perm.read,
             write: page.perm.write,
             holds_code: page.holds_code,
+        })
+    }
+
+    fn query_page(&mut self, page_num: u64) -> Option<PageMapping<'_>> {
+        let page = self.mmu.direct_page(page_num)?;
+        let (read, write, holds_code) = (page.perm.read, page.perm.write, page.holds_code);
+        Some(PageMapping {
+            data: page.data_mut(),
+            read,
+            write,
+            holds_code,
         })
     }
 }
@@ -3617,5 +3630,52 @@ mod tests {
         let out = run_engine(|c, m, n| e.run_slice(c, m, n), cpu, mmu, 100);
         assert_eq!(out, reference);
         assert_eq!(e.fallback_insns, 0, "expected 0 fallback insns");
+    }
+
+    /// A load through the Tier-4 bus must not copy a forked page; a store copies only the page it
+    /// writes. This is the read-path half of fork's copy-on-write: `query_page` materialises, so
+    /// loads must go through `query_page_read`.
+    #[test]
+    fn tier4_loads_do_not_materialise_a_forked_page_but_stores_do() {
+        let mut parent = Memory::new();
+        parent.map_range(DATA, 0x2000, Permission::READ_WRITE);
+        parent.write_u32(DATA, 0x1122_3344).unwrap();
+        let mut child = parent.clone();
+        let page = DATA >> 12;
+        assert!(
+            parent
+                .get_page(page)
+                .unwrap()
+                .shares_data_with(child.get_page(page).unwrap()),
+            "a forked address space shares page bytes"
+        );
+
+        {
+            let mut bus = MmuBus { mmu: &mut child };
+            let mapping = bus.query_page_read(page).expect("the page is mapped");
+            assert_eq!(&mapping.data[..4], &[0x44, 0x33, 0x22, 0x11]);
+        }
+        assert!(
+            parent
+                .get_page(page)
+                .unwrap()
+                .shares_data_with(child.get_page(page).unwrap()),
+            "a load must not copy the page"
+        );
+
+        {
+            let mut bus = MmuBus { mmu: &mut child };
+            let mapping = bus.query_page(page).expect("the page is mapped");
+            mapping.data[0] = 0xAA;
+        }
+        assert!(
+            !parent
+                .get_page(page)
+                .unwrap()
+                .shares_data_with(child.get_page(page).unwrap()),
+            "a store copies the page it writes"
+        );
+        assert_eq!(parent.read_u8(DATA).unwrap(), 0x44);
+        assert_eq!(child.read_u8(DATA).unwrap(), 0xAA);
     }
 }

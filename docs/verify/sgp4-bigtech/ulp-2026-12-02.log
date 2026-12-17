@@ -28,3 +28,7 @@ largest velocity difference: 4.471e-08 mm/s (sat 14 t=0 min)
 # (run 46293039631: on real AArch64 hardware the native musl ELF equals all six engine runs). This
 # rerun did not repeat that native comparison (x86-64 host). SGP4 model error against real
 # orbits is a separate question this log does not address.
+# Update 2026-12-16: the Cause reading above is not verified. A same-source libm swap
+# (musl 1.2.5 math functions linked into the native build, same compiler and flags)
+# reproduces 51 of the 260 differing rows and leaves 209; see libm-swap-2026-12-16.log.
+# The differences are within tolerance but their cause is unattributed.
