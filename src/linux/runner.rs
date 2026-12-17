@@ -5,7 +5,8 @@ use super::layout::Layout;
 use super::signals::{CLD_EXITED, CLD_KILLED, SIGCHLD, SyncFault};
 use super::syscalls::{
     E2BIG, EAGAIN, EFAULT, EINVAL, ENOENT, ENOEXEC, ESRCH, ExecSpec, ForkSpec, LOCK_NB, MSG_DONTWAIT, Outcome, Output,
-    Process, RWF_NOWAIT, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_PREADV2, SYS_PSELECT6, SYS_READ, SYS_READV,
+    Process, RWF_NOWAIT, SYS_CLOCK_NANOSLEEP, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_NANOSLEEP, SYS_PREADV2, SYS_PSELECT6,
+    SYS_READ, SYS_READV, SYS_SCHED_YIELD, SYS_WAIT4, WNOHANG,
 };
 use super::threads::{SYS_TGKILL, SYS_TKILL, Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
@@ -780,6 +781,14 @@ impl TaskTable {
         }
     }
 
+    /// Whether a task other than the running one has a thread that could run now.
+    fn other_task_runnable(&self) -> bool {
+        self.tasks
+            .iter()
+            .enumerate()
+            .any(|(i, t)| i != self.current && t.threads.has_runnable())
+    }
+
     /// The task the CPU runs.
     fn current(&mut self) -> &mut Task {
         &mut self.tasks[self.current]
@@ -1361,6 +1370,9 @@ fn run_traced(
         match exit {
             BlockExit::Svc { svc_id } => {
                 task.proc.set_retired_instructions(insns);
+                // the call's number and options, read before the result overwrites `x0`
+                let (nr, options) = (cpu.regs.read_x(8), cpu.regs.read_x(2));
+                let tid_before = task.threads.current_tid();
                 let trace: Option<&mut dyn FnMut(&str)> = if opts.trace_syscalls { Some(log) } else { None };
                 // Bound first, not matched on directly: the address-space borrow must end before an
                 // arm forks, execs or exits (a CLONE_VM child borrows the same address space).
@@ -1376,6 +1388,13 @@ fn run_traced(
                 );
                 match action {
                     SvcAction::Continue => {
+                        // a guest that polls for another process (`wait4` with `WNOHANG`, `sched_yield`,
+                        // a sleep) lets it run: tasks otherwise switch only when one blocks or exits, so
+                        // a poll loop would spin until the budget ran out with the child never running
+                        let polled = is_poll_for_other_task(nr, options, cpu.regs.read_x(0));
+                        if polled && task.threads.current_tid() == tid_before && tasks.other_task_runnable() {
+                            tasks.switch_to_runnable(&mut cpu);
+                        }
                         // the call may have written to or closed a pipe or socket that a blocked
                         // reader in another task waits on (its own task's waiters already woke inside)
                         tasks.wake_io_waiters();
@@ -1572,6 +1591,17 @@ fn run_traced(
         report.insns_fallback = Some(fallback);
     }
     report
+}
+
+/// Whether a finished system call is a poll the guest may repeat while it waits for another process: a
+/// `wait4` with `WNOHANG` that found nothing to reap (returned 0), `sched_yield`, or a sleep that
+/// completed. Linux gives the CPU to a runnable process on each of these.
+fn is_poll_for_other_task(nr: u64, options: u64, result: u64) -> bool {
+    match nr {
+        SYS_WAIT4 => options & u64::from(WNOHANG) != 0 && result == 0,
+        SYS_SCHED_YIELD | SYS_NANOSLEEP | SYS_CLOCK_NANOSLEEP => result == 0,
+        _ => false,
+    }
 }
 
 /// Re-steps the faulting instruction on the interpreter to learn why it failed. Registers are captured

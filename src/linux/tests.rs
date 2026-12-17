@@ -355,6 +355,21 @@ fn kill_of_another_guest_process_reports_linux_wait_status_on_every_tier() {
     }
 }
 
+/// `pollchild.c`: a parent that polls for its forked child lets the child run. It loops on
+/// `wait4(WNOHANG)`, on `sched_yield` over a non-blocking pipe, and on a short sleep between
+/// `wait4(WNOHANG)` polls, each bounded at 100,000 polls. Before the scheduler yielded on a poll the
+/// child never got a turn and the parent spun to the end of its bound (or the instruction budget). It
+/// also runs unchanged on Linux AArch64 hardware.
+#[test]
+fn a_parent_polling_for_its_child_lets_the_child_run_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/pollchild.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["pollchild"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(out, "wnohang ok\nyield ok\nsleep ok\npollchild: ok\n", "{tier:?}");
+    }
+}
+
 /// `orphan.c`: a process exiting reparents its children to the main process (init, pid 1), as
 /// Linux reparents orphans to init: a living grandchild sees `getppid() == 1`, an already-exited
 /// grandchild (a zombie) moves to init and is reaped with its status, the exit signal a grandchild
