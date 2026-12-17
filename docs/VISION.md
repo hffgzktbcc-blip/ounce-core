@@ -15,14 +15,17 @@ data, figures, receipts - so this repo stays small. Assay runs on ordinary
 tools; ounce-core adds the hardware-anchored Machine Check (engine against
 reference) only when a receipt needs execution evidence from real ARM.
 
-## The three things it is for
+## What you get
 
-- **Verify** - run a program on every engine and against a recorded reference,
-  and say plainly whether the results agree. The most mature part.
-- **Debug** - one bounded workflow: where did it diverge, and why? A
-  first-divergence report, not a pile of raw traces.
-- **Learn** - a playground for people who are new to ARM64, with evidence
-  collected locally and in the browser.
+- **A straight answer about behaviour** - run a program on every engine and
+  against a recorded real-ARM reference, and hear plainly whether the results
+  agree, with the evidence for each. The most mature part.
+- **The first place it breaks** - when something diverges, one bounded report
+  tells you the instruction, the registers before and after, and why. Not a
+  pile of raw traces.
+- **A way in, if ARM64 is new to you** - a playground where you run small
+  programs, watch them go instruction by instruction, and collect the evidence
+  locally or in the browser.
 
 ## Who it is for
 
