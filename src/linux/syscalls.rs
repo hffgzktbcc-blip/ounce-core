@@ -191,6 +191,7 @@ pub const SYS_FADVISE64: u64 = 223;
 pub const SYS_MPROTECT: u64 = 226;
 pub const SYS_MINCORE: u64 = 232;
 pub const SYS_CLONE3: u64 = 435;
+pub const SYS_PIDFD_OPEN: u64 = 434;
 pub const SYS_WAIT4: u64 = 260;
 pub const SYS_WAITID: u64 = 95;
 pub const CLONE_THREAD: u64 = 0x0001_0000;
@@ -527,6 +528,9 @@ enum FileKind {
     TimerFd(u64),
     /// `epoll_create1`: the key of its watch list in `Process::epolls`
     Epoll(u64),
+    /// `pidfd_open` or `CLONE_PIDFD`: a file descriptor referring to a process (by PID).
+    /// Not readable/writable; pollable for process exit.
+    PidFd(u32),
 }
 
 /// The most descriptors all epoll instances may watch together; beyond it `epoll_ctl` is `ENOSPC`, as at
@@ -692,6 +696,12 @@ pub enum Outcome {
         pid: u32,
         sig: u64,
         info: Option<[u8; 48]>,
+    },
+    /// `pidfd_open` for a target PID: the runner validates the PID exists and allocates a pidfd
+    /// in the calling process's descriptor table.
+    PidFdOpen {
+        pid: u32,
+        flags: u32,
     },
     /// `wait4` found no exited child while its children still run: block the calling thread until one exits.
     WaitForChild,
@@ -1187,6 +1197,11 @@ impl Process {
             FileKind::TimerFd(id) => self.timerfd_readable(id),
             // an epoll instance is never watched by another, so this cannot recurse
             FileKind::Epoll(id) => !self.epoll_scan(id, 1).is_empty(),
+            FileKind::PidFd(pid) => {
+                // A pidfd is readable (POLLIN) when the target process has exited.
+                // Check if it's a child of this process that has exited.
+                self.children.iter().any(|c| c.pid == pid && c.status.is_some())
+            }
             FileKind::Inode(ino) => {
                 if let Some(inode) = self.inodes().get(&ino) {
                     match &inode.kind {
@@ -1220,6 +1235,7 @@ impl Process {
             FileKind::Stdout | FileKind::Stderr => true,
             FileKind::Exe => false,
             FileKind::TimerFd(_) | FileKind::Epoll(_) => false,
+            FileKind::PidFd(_) => false,
             FileKind::Inode(ino) => {
                 if let Some(inode) = self.inodes().get(&ino) {
                     match &inode.kind {
@@ -1277,6 +1293,21 @@ impl Process {
             self.descs_mut().remove(&desc);
         }
         fd
+    }
+
+    /// Allocates a pidfd for the given target PID. The pidfd is a file descriptor that refers
+    /// to the process and can be used with poll/epoll to wait for process exit.
+    pub(super) fn alloc_pidfd(&mut self, pid: u32) -> Result<u32, i64> {
+        // PIDFD_NONBLOCK flag (O_NONBLOCK equivalent) could be passed via flags, but we ignore it for now.
+        let file = OpenFile {
+            kind: FileKind::PidFd(pid),
+            offset: 0,
+            flags: 0,
+            dir: None,
+        };
+        // pidfds are typically opened with O_CLOEXEC by default in Linux, but we follow the flags.
+        // For now, use cloexec=false; the caller can set it via fcntl if needed.
+        self.alloc_fd(file, false, 0)
     }
 
     /// The lowest free descriptor from `min_fd`, made to refer to open file description `desc`.
@@ -2807,6 +2838,12 @@ impl Process {
             SYS_SCHED_SETAFFINITY => sys_sched_setaffinity(a[0], a[1], a[2], mmu),
             SYS_SCHED_GETAFFINITY => sys_sched_getaffinity(a[0], a[1], a[2], mmu),
             SYS_GETCPU => sys_getcpu(a[0], a[1], a[2], mmu),
+            SYS_PIDFD_OPEN => {
+                return Outcome::PidFdOpen {
+                    pid: a[0] as u32,
+                    flags: a[1] as u32,
+                };
+            }
             // Thread clones are taken by the runner's `threads` module before dispatch; a fork-style one
             // becomes a second task. `clone3` stays ENOSYS so glibc falls back to `clone`.
             SYS_CLONE => match self.fork_spec(a) {
@@ -3999,6 +4036,7 @@ impl Process {
             }
             FileKind::Stdout | FileKind::Stderr => -EBADF,
             FileKind::Epoll(_) => -EINVAL,
+            FileKind::PidFd(_) => -EINVAL,
             FileKind::TimerFd(id) => self.timerfd_read(id, count as u64).map_or_else(
                 |e| e,
                 |ticks| {
@@ -4168,7 +4206,9 @@ impl Process {
                 }
                 avail as i64
             }
-            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => -ESPIPE,
+            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) | FileKind::PidFd(_) => {
+                -ESPIPE
+            }
             FileKind::Exe => {
                 let Some(image) = &self.exe_image else {
                     return -EBADF;
@@ -4324,6 +4364,7 @@ impl Process {
                 count as i64
             }
             FileKind::TimerFd(_) | FileKind::Epoll(_) => -EINVAL,
+            FileKind::PidFd(_) => -EINVAL,
             FileKind::Inode(ino) => {
                 let is_append = file.flags & O_APPEND != 0;
                 let cur_offset = file.offset;
@@ -4466,7 +4507,9 @@ impl Process {
         }
         match file.kind {
             FileKind::Stdin => -EBADF,
-            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => -ESPIPE,
+            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) | FileKind::PidFd(_) => {
+                -ESPIPE
+            }
             FileKind::Exe => -EBADF,
             FileKind::Inode(ino) => {
                 let total_scratch = self.total_scratch_bytes();
@@ -4558,7 +4601,8 @@ impl Process {
             | FileKind::Stderr
             | FileKind::Exe
             | FileKind::TimerFd(_)
-            | FileKind::Epoll(_) => {
+            | FileKind::Epoll(_)
+            | FileKind::PidFd(_) => {
                 return -EINVAL;
             }
         };
@@ -4575,7 +4619,8 @@ impl Process {
             | FileKind::Stderr
             | FileKind::Exe
             | FileKind::TimerFd(_)
-            | FileKind::Epoll(_) => {
+            | FileKind::Epoll(_)
+            | FileKind::PidFd(_) => {
                 return -EINVAL;
             }
         };
@@ -4742,6 +4787,7 @@ impl Process {
             FileKind::Stdin => self.stdin_data.len() as i64,
             FileKind::Stdout | FileKind::Stderr => return -ESPIPE,
             FileKind::TimerFd(_) | FileKind::Epoll(_) => return 0,
+            FileKind::PidFd(_) => return -ESPIPE,
             FileKind::Exe => self.exe_image.as_ref().map_or(0, |i| i.len()) as i64,
             FileKind::Inode(ino) => {
                 let inodes = self.inodes();
@@ -5275,6 +5321,7 @@ impl Process {
                 self.inodes().get(&ino).map(|i| &i.kind),
                 Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
             ),
+            FileKind::PidFd(_) => true,
             _ => true,
         }
     }
@@ -5658,6 +5705,7 @@ impl Process {
             FileKind::Stdin => GuestFs::Scratch,
             FileKind::Stdout | FileKind::Stderr => GuestFs::Terminal,
             FileKind::TimerFd(_) | FileKind::Epoll(_) => GuestFs::Scratch,
+            FileKind::PidFd(_) => GuestFs::Scratch,
             FileKind::Exe => GuestFs::Root,
             FileKind::Inode(ino) => match self.inodes().get(&ino)?.kind {
                 InodeKind::ProcAuxv | InodeKind::ProcStat => GuestFs::Proc,
@@ -5745,6 +5793,7 @@ impl Process {
             FileKind::Stdout => Ok(StatMeta::new(2, 1, 0o20620, 1, 0x0501, 0)),
             FileKind::Stderr => Ok(StatMeta::new(2, 2, 0o20620, 1, 0x0501, 0)),
             FileKind::TimerFd(id) | FileKind::Epoll(id) => Ok(StatMeta::new(7, id, 0o600, 1, 0, 0)),
+            FileKind::PidFd(_) => Ok(StatMeta::new(7, 0, 0o600, 1, 0, 0)),
             FileKind::Exe => Ok(StatMeta::new(
                 11,
                 EXE_INO,
@@ -5951,7 +6000,12 @@ impl Process {
             return -EBADF;
         };
         match kind {
-            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => 0,
+            FileKind::Stdin
+            | FileKind::Stdout
+            | FileKind::Stderr
+            | FileKind::TimerFd(_)
+            | FileKind::Epoll(_)
+            | FileKind::PidFd(_) => 0,
             FileKind::Exe => -EROFS,
             FileKind::Inode(ino) => {
                 let mut inodes = self.inodes_mut();
@@ -5985,7 +6039,12 @@ impl Process {
             return -EBADF;
         };
         match kind {
-            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => {
+            FileKind::Stdin
+            | FileKind::Stdout
+            | FileKind::Stderr
+            | FileKind::TimerFd(_)
+            | FileKind::Epoll(_)
+            | FileKind::PidFd(_) => {
                 if keeps_owner(uid, gid) {
                     0
                 } else {
@@ -6204,6 +6263,7 @@ impl Process {
         let unseekable = match file.kind {
             FileKind::Stdin => false,
             FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => true,
+            FileKind::PidFd(_) => true,
             FileKind::Exe => false,
             FileKind::Inode(ino) => matches!(
                 self.inodes().get(&ino).map(|i| &i.kind),
