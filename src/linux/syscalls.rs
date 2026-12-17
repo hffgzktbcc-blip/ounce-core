@@ -707,8 +707,8 @@ const ITIMER_REAL: u64 = 0;
 /// An armed `ITIMER_REAL`, in nanoseconds on [`Process::itimer_now`]'s clock.
 #[derive(Clone)]
 pub(super) struct ITimer {
-    deadline: u128,
-    interval: u128,
+    pub deadline: u128,
+    pub interval: u128,
 }
 
 /// Total real host time `nanosleep`/`clock_nanosleep` may wait in one run without `--deterministic`. A guest
@@ -1946,13 +1946,15 @@ impl Process {
     /// flags) over the same open file descriptions, working directory and signal handlers under a new
     /// `pid`, whose parent is this process. The child starts with no children of its own (the parent's
     /// list would otherwise make it wait for its siblings) and, as on Linux, no pending signals (the
-    /// parent's queued `SIGCHLD` must not be delivered again in the child).
+    /// parent's queued `SIGCHLD` must not be delivered again in the child) and no interval timers
+    /// (the parent's `alarm`/`setitimer` must not fire in the child).
     pub fn forked(&self, pid: u32) -> Self {
         let mut child = self.clone();
         child.ppid = self.pid;
         child.pid = pid;
         child.children.clear();
         child.signals.clear();
+        child.itimer = None;
         let inherited: Vec<u64> = child.files.values().map(|f| f.desc).collect();
         for desc in inherited {
             child.ref_desc(desc);

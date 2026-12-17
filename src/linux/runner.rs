@@ -1992,6 +1992,7 @@ mod svc_stop_tests {
 
 #[cfg(test)]
 mod fork_tests {
+    use super::super::syscalls::ITimer;
     use super::*;
     use crate::mmu::Permission;
 
@@ -2369,6 +2370,22 @@ mod fork_tests {
         let child = proc.forked(2);
         assert_eq!(child.pending_set(), 0);
         assert_eq!(proc.pending_set(), 1 << 16, "the parent keeps its pending signal");
+    }
+
+    /// A forked child inherits no interval timers, so the parent's `alarm`/`setitimer`
+    /// does not fire in the child.
+    #[test]
+    fn forked_child_does_not_inherit_itimer() {
+        let mut proc = Process::new(0x10_000);
+        // Arm an ITIMER_REAL with 1 second deadline and 500ms interval
+        proc.itimer = Some(ITimer {
+            deadline: 1_000_000_000,
+            interval: 500_000_000,
+        });
+        assert!(proc.itimer.is_some(), "parent has itimer armed");
+        let child = proc.forked(2);
+        assert!(child.itimer.is_none(), "child does not inherit itimer");
+        assert!(proc.itimer.is_some(), "parent keeps its itimer");
     }
 
     /// The clone low byte chooses the queued signal: glibc fork's `SIGCHLD`, another
