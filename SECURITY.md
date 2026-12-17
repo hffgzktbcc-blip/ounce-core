@@ -39,8 +39,8 @@ Two things to know before you run anything:
 
 ## What the automated scans cover, and what they do not
 
-On every push and pull request, gitleaks scans the whole git history for committed secrets and
-ClamAV scans every file for known malware signatures. CodeQL and cargo-deny check the Rust code and
+On every push to main and every pull request, gitleaks scans the whole git history for committed
+secrets and ClamAV scans every file for known malware signatures. CodeQL and cargo-deny check the Rust code and
 its dependencies whenever either changes, and weekly. OpenSSF Scorecard rates the repository's
 security practices.
 
