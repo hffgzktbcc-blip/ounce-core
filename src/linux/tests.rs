@@ -11286,3 +11286,41 @@ fn at_random_is_fixed_only_under_deterministic() {
     assert_eq!(super::elf::at_random_bytes(true), [0x5a; 16]);
     assert_ne!(super::elf::at_random_bytes(false), super::elf::at_random_bytes(false));
 }
+
+/// A forked child does not inherit the parent's interval timer (alarm/setitimer).
+#[test]
+fn forked_child_does_not_inherit_itimer() {
+    use super::syscalls::{ITimer, Process};
+    let mut proc = Process::new(0x1000);
+
+    // Arm the parent's ITIMER_REAL
+    proc.itimer = Some(ITimer {
+        deadline: 1000,
+        interval: 0,
+    });
+    assert!(proc.itimer.is_some(), "parent itimer armed");
+
+    // The child is created via Outcome::Fork in the runner, but we can test
+    // the Process::forked() logic directly
+    let child = proc.forked(2);
+    assert!(child.itimer.is_none(), "forked child itimer must be None");
+    assert!(proc.itimer.is_some(), "parent itimer must remain armed");
+}
+
+/// exec_reset clears the interval timer.
+#[test]
+fn exec_reset_clears_itimer() {
+    use super::syscalls::{ITimer, Process};
+    let mut proc = Process::new(0x1000);
+
+    // Arm the itimer
+    proc.itimer = Some(ITimer {
+        deadline: 1000,
+        interval: 500,
+    });
+    assert!(proc.itimer.is_some(), "itimer armed before exec");
+
+    // exec_reset should clear it
+    proc.exec_reset(0x1000, "test", &[], vec![]);
+    assert!(proc.itimer.is_none(), "exec_reset must clear itimer");
+}

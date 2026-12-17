@@ -586,7 +586,7 @@ struct Fd {
 /// The open file description behind descriptor `fd`. Free functions, so a caller can borrow other `Process`
 /// fields at the same time.
 /// A `struct itimerspec` (interval, then value; each seconds and nanoseconds as `i64`) for the given times.
-fn itimerspec_bytes(value_ns: u128, interval_ns: u128) -> [u8; 32] {
+pub(super) fn itimerspec_bytes(value_ns: u128, interval_ns: u128) -> [u8; 32] {
     let split = |ns: u128| {
         let sec = i64::try_from(ns / 1_000_000_000).unwrap_or(i64::MAX);
         (sec, (ns % 1_000_000_000) as i64)
@@ -707,8 +707,8 @@ const ITIMER_REAL: u64 = 0;
 /// An armed `ITIMER_REAL`, in nanoseconds on [`Process::itimer_now`]'s clock.
 #[derive(Clone)]
 pub(super) struct ITimer {
-    deadline: u128,
-    interval: u128,
+    pub(super) deadline: u128,
+    pub(super) interval: u128,
 }
 
 /// Total real host time `nanosleep`/`clock_nanosleep` may wait in one run without `--deterministic`. A guest
@@ -1945,14 +1945,16 @@ impl Process {
     /// The process state of a child made by fork: its own descriptor table (with its own close-on-exec
     /// flags) over the same open file descriptions, working directory and signal handlers under a new
     /// `pid`, whose parent is this process. The child starts with no children of its own (the parent's
-    /// list would otherwise make it wait for its siblings) and, as on Linux, no pending signals (the
-    /// parent's queued `SIGCHLD` must not be delivered again in the child).
+    /// list would otherwise make it wait for its siblings) and, as on Linux, no pending signals and no
+    /// interval timers (the parent's queued `SIGCHLD` and armed `alarm`/`setitimer` must not be delivered
+    /// in the child).
     pub fn forked(&self, pid: u32) -> Self {
         let mut child = self.clone();
         child.ppid = self.pid;
         child.pid = pid;
         child.children.clear();
         child.signals.clear();
+        child.itimer = None;
         let inherited: Vec<u64> = child.files.values().map(|f| f.desc).collect();
         for desc in inherited {
             child.ref_desc(desc);
@@ -1990,6 +1992,7 @@ impl Process {
             }
         }
         self.signals.clear();
+        self.itimer = None;
         self.alt_stack = [0, 2, 0];
         self.cur_sp = 0;
         self.wait_timed = false;

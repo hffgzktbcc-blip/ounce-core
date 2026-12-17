@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Fixed: `fork` and `execve` now clear the child's interval timer (`alarm`/`setitimer`), as Linux does: a forked child no longer inherits the parent's armed timer, and `execve` drops it. Before, an `alarm` armed before `fork` fired in the child too, and `exec` kept it. The fix is in `Process::forked` and `Process::exec_reset`. [LIMITS.md](docs/LIMITS.md) updated ([#1092](https://github.com/hffgzktbcc-blip/ounce-core/issues/1092)).
+
 - Accessibility: the site pages (index, results, contribute, status, press, maintainers and playground) now start with a "Skip to main content" link that points to `id="main"` on their `<main>` element, matching the existing pattern on the research page, so keyboard and screen-reader users can bypass the navigation bar.
 
 - CI: `rerun-no-runner.yml` now reruns a run cancelled by GitHub's "not acquired by Runner" capacity failure up to attempt 4 (previously attempt 3 was the last), so a longer runner outage can still heal automatically. On 2026-12-17 a macOS runner outage outlasted all three auto-reruns and main stayed red about 1h17m until a manual attempt 4 went green in about 60 s. No coverage change.
