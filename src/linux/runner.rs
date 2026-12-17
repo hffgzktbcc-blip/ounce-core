@@ -840,6 +840,21 @@ impl TaskTable {
         self.enter_runnable_from(self.current, cpu)
     }
 
+    /// No task can run: expire the timed waits of the first task (from `current`, wrapping) that has any
+    /// and enter its first expired thread. False when no task has a timed wait left.
+    fn expire_and_enter(&mut self, cpu: &mut Cpu) -> bool {
+        let n = self.tasks.len();
+        for k in 0..n {
+            let i = (self.current + k) % n;
+            if self.tasks[i].threads.expire_timed_waits() {
+                self.current = i;
+                self.tasks[i].threads.enter_first_runnable(cpu);
+                return true;
+            }
+        }
+        false
+    }
+
     fn enter_runnable_from(&mut self, start: usize, cpu: &mut Cpu) -> bool {
         let n = self.tasks.len();
         for k in 0..n {
@@ -871,6 +886,10 @@ impl TaskTable {
     /// fork/wait loop does not keep every dead child's memory. A `CLONE_VFORK` parent sleeping on
     /// this child wakes too, exec or not, as on Linux. Returns the exiting task's pid.
     fn remove_task(&mut self, index: usize, kind: ExitKind) -> u32 {
+        // Close the exiting task's file descriptors first, which may bring pipes/sockets to EOF
+        // in other tasks.
+        self.tasks[index].proc.close_all_fds();
+
         let task = &self.tasks[index];
         let (pid, ppid) = (task.proc.pid, task.proc.ppid);
         if let Some(parent) = self.tasks.iter_mut().find(|t| t.proc.pid == ppid) {
@@ -882,7 +901,7 @@ impl TaskTable {
             parent.proc.record_child_exit(pid, raw_status);
             // as on Linux, the parent is told: queue its clone exit signal (`SIGCHLD` for a
             // fork). It is delivered at the parent's next syscall boundary, after a retried
-            // `wait4` returns; a parent with no task left gets nothing (orphan, gap #7).
+            // `wait4` returns. Only the main process has no parent task (it is init).
             let exit_signal = parent.proc.child_exit_signal(pid).unwrap_or(SIGCHLD);
             parent
                 .proc
@@ -890,12 +909,31 @@ impl TaskTable {
             parent.threads.wake_child_waiters();
             parent.threads.wake_vfork_waiters(pid);
         }
+        // The main process is init (pid 1): when another process exits, its children are
+        // reparented to it, as Linux reparents orphans to init (no subreaper is modelled), so
+        // they keep a live parent to report to and `getppid` answers 1.
+        if index != 0 {
+            let (before, after) = self.tasks.split_at_mut(index);
+            debug_assert_eq!(before[0].proc.pid, 1, "the main process (init) is task 0");
+            let init = &mut before[0];
+            if after[0].proc.reparent_children_to(&mut init.proc) {
+                init.threads.wake_child_waiters();
+            }
+            for task in &mut self.tasks {
+                if task.proc.ppid == pid {
+                    task.proc.ppid = 1;
+                }
+            }
+        }
         self.tasks.remove(index);
         if self.current >= self.tasks.len() {
             self.current = 0;
         } else if self.current > index {
             self.current -= 1;
         }
+        // The exiting task's descriptors just closed, which may have brought a pipe or socket in
+        // another task to EOF (or its last reader away): let every blocked reader retry.
+        self.wake_io_waiters();
         pid
     }
 
@@ -963,6 +1001,14 @@ impl TaskTable {
         let (pid, ppid) = (self.tasks[self.current].proc.pid, self.tasks[self.current].proc.ppid);
         if let Some(parent) = self.tasks.iter_mut().find(|t| t.proc.pid == ppid) {
             parent.threads.wake_vfork_waiters(pid);
+        }
+    }
+
+    /// Every task's io-blocked threads may run again and retry their call. A blocked call that still
+    /// finds nothing re-blocks without waking anyone, so this cannot spin on its own.
+    fn wake_io_waiters(&mut self) {
+        for task in &mut self.tasks {
+            task.threads.io_changed();
         }
     }
 }
@@ -1314,7 +1360,10 @@ fn run_traced(
                             // CLONE_VFORK (vfork, posix_spawn): the parent sleeps until the child execs or exits
                             Ok(pid) if spec.is_vfork() => {
                                 let step = tasks.block_on_vfork(pid, &mut cpu);
-                                if matches!(step, Step::Deadlock(_)) && !tasks.switch_to_runnable(&mut cpu) {
+                                if matches!(step, Step::Deadlock(_))
+                                    && !tasks.switch_to_runnable(&mut cpu)
+                                    && !tasks.expire_and_enter(&mut cpu)
+                                {
                                     // the new child is runnable, so this cannot happen; never spin silently
                                     break fail(
                                         "deadlock: the vfork parent is blocked and no task can run".into(),
@@ -1346,6 +1395,10 @@ fn run_traced(
                     }
                     SvcAction::Blocked { pc, why } => {
                         if tasks.switch_to_runnable(&mut cpu) {
+                            continue;
+                        }
+                        // no task can run: timed waits expire before the run is called deadlocked
+                        if tasks.expire_and_enter(&mut cpu) {
                             continue;
                         }
                         // nothing else can run: same deadlock stop as before fork existed
@@ -1410,7 +1463,7 @@ fn run_traced(
                     }
                     SvcAction::Stop(SvcStop::Exited { code, pc }) if !is_main => {
                         let pid = tasks.exit_current(code);
-                        if tasks.enter_runnable(&mut cpu) {
+                        if tasks.enter_runnable(&mut cpu) || tasks.expire_and_enter(&mut cpu) {
                             continue;
                         }
                         break fail(
@@ -1428,7 +1481,7 @@ fn run_traced(
                         // a child that died of a signal: its parent reaps the signalled wait
                         // status, and another task may run
                         let pid = tasks.exit_signalled(sig);
-                        if tasks.enter_runnable(&mut cpu) {
+                        if tasks.enter_runnable(&mut cpu) || tasks.expire_and_enter(&mut cpu) {
                             continue;
                         }
                         break fail(
@@ -2236,4 +2289,3 @@ mod kill_tests {
         assert_eq!(tasks.tasks[1].proc.pending_set(), 1 << 9);
     }
 }
-

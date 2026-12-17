@@ -1900,6 +1900,37 @@ impl Process {
         self.children.iter().any(|c| c.pid == pid && c.status.is_some())
     }
 
+    /// Closes every descriptor of this process, as exiting does; descriptions other processes still refer
+    /// to stay alive for them.
+    pub(super) fn close_all_fds(&mut self) {
+        let fds: Vec<u32> = self.files.keys().copied().collect();
+        for fd in fds {
+            self.close_fd(fd);
+        }
+    }
+
+    /// Moves every child record (a running child or an unreaped exit) to `init`, as Linux's
+    /// `reparent_leader` does when a process dies: the exit signal becomes `SIGCHLD` whatever the
+    /// `clone` asked for, so an orphan cannot kill init with it, and init is sent one for a child
+    /// that has already exited. Returns whether an exited child was among them, so a `wait4`
+    /// blocked in init can be woken.
+    pub(super) fn reparent_children_to(&mut self, init: &mut Process) -> bool {
+        let mut adopted_zombie = false;
+        for mut child in self.children.drain(..) {
+            child.exit_signal = super::signals::SIGCHLD;
+            if let Some(raw) = child.status {
+                adopted_zombie = true;
+                let (code, status) = match raw & 0x7f {
+                    0 => (CLD_EXITED, raw >> 8),
+                    sig => (CLD_KILLED, sig),
+                };
+                init.queue_child_exit_signal(child.exit_signal, child.pid, status, code);
+            }
+            init.children.push(child);
+        }
+        adopted_zombie
+    }
+
     /// The `clone` arguments for a fork-style child, or the errno the call returns.
     fn fork_spec(&self, a: [u64; 6]) -> Result<ForkSpec, i64> {
         let flags = a[0];
@@ -7472,3 +7503,14 @@ fn random_bytes(rng: &mut u64, n: usize) -> Vec<u8> {
     data.truncate(n);
     data
 }
+
+/// `si_signo` of a child state change.
+#[allow(dead_code)]
+const SIGCHLD: i32 = 17;
+/// `si_code` of a `SIGCHLD` siginfo for a child that exited normally.
+const CLD_EXITED: i32 = 1;
+/// `si_code` of a `SIGCHLD` siginfo for a child killed by a signal.
+const CLD_KILLED: i32 = 2;
+/// `si_code` of a `SIGCHLD` siginfo for a child killed by a signal that dumped core.
+#[allow(dead_code)]
+const CLD_DUMPED: i32 = 3;
