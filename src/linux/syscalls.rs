@@ -2046,7 +2046,16 @@ impl Process {
                     0 => (CLD_EXITED, raw >> 8),
                     sig => (CLD_KILLED, sig),
                 };
-                reaper.queue_child_exit_signal(child.exit_signal, child.pid, status, code);
+                // Linux's `reparent_leader` calls `do_notify_parent` too: the new parent (init
+                // or the nearest subreaper) ignoring `SIGCHLD` (or with `SA_NOCLDWAIT`) reaps
+                // the adopted zombie on the spot
+                let (autoreap, send_signal) = reaper.child_autoreap(child.exit_signal);
+                if send_signal {
+                    reaper.queue_child_exit_signal(child.exit_signal, child.pid, status, code);
+                }
+                if autoreap {
+                    continue;
+                }
             }
             reaper.children.push(child);
         }
@@ -2068,6 +2077,28 @@ impl Process {
             },
             _ => -EINVAL,
         }
+    }
+
+    /// Whether a child that exits with clone exit signal `exit_signal` is reaped by the kernel at once,
+    /// and whether its exit signal is dropped. Linux's `do_notify_parent`: for `SIGCHLD`, a `SIG_IGN`
+    /// disposition or `SA_NOCLDWAIT` auto-reaps the child (no zombie, `wait4` later reports `ECHILD`),
+    /// and `SIG_IGN` also sends no signal; `SA_NOCLDWAIT` alone still sends it. Returns
+    /// `(autoreap, send_signal)`.
+    pub(super) fn child_autoreap(&self, exit_signal: u64) -> (bool, bool) {
+        const SA_NOCLDWAIT: u64 = 2;
+        if exit_signal != super::signals::SIGCHLD {
+            return (false, true);
+        }
+        let action = &self.sigactions[exit_signal as usize];
+        let handler = u64::from_le_bytes(action[0..8].try_into().unwrap());
+        let flags = u64::from_le_bytes(action[8..16].try_into().unwrap());
+        let ignored = handler == 1;
+        (ignored || flags & SA_NOCLDWAIT != 0, !ignored)
+    }
+
+    /// Forgets the child `pid` without a status to report: an auto-reaped exit (see `child_autoreap`).
+    pub(super) fn discard_child(&mut self, pid: u32) {
+        self.children.retain(|c| c.pid != pid);
     }
 
     /// The child `pid` exited with `status`, the raw Linux wait status a normal exit's `code << 8`
