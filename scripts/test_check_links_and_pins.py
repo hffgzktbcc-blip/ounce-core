@@ -35,6 +35,32 @@ class LinkCheckTest(unittest.TestCase):
         self.assertEqual(sorted(found), ['README.md:1: broken link -> docs/missing.md',
                                          'docs/a.md:1: broken link -> gone.png'])
 
+    def test_checks_target_of_image_link(self):
+        tmp, root = make_repo({
+            'README.md': '[![CI](https://x.invalid/badge.svg)](docs/DOES_NOT_EXIST.md)\n'
+                         '[![ok](badge.png)](docs/a.md)\n',
+            'badge.png': 'png\n',
+            'docs/a.md': 'ok\n',
+        })
+        with tmp:
+            found = check_links.broken_links(root)
+        self.assertEqual(found, ['README.md:1: broken link -> docs/DOES_NOT_EXIST.md'])
+
+    def test_parenthesized_path_is_checked(self):
+        tmp, root = make_repo({
+            'README.md': '[text](docs/a(b).md) [bad](docs/a(b).md#x)\n',
+            'docs/a(b).md': 'ok\n',
+        })
+        with tmp:
+            found = check_links.broken_links(root)
+        self.assertEqual(found, [])
+        tmp, root = make_repo({
+            'README.md': '[bad](docs/a(b).md)\n',
+        })
+        with tmp:
+            found = check_links.broken_links(root)
+        self.assertEqual(found, ['README.md:1: broken link -> docs/a(b).md'])
+
     def test_repository_has_no_broken_links(self):
         self.assertEqual(check_links.broken_links(ROOT), [])
 
