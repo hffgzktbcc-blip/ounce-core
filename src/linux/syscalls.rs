@@ -783,6 +783,9 @@ struct SharedFiles {
     next_ino: Cell<u64>,
     /// Interest lists by epoll instance
     epolls: RefCell<BTreeMap<u64, Vec<EpollWatch>>>,
+    /// Pids that have exited, for open pidfds: `false` while a zombie lingers, `true` once reaped.
+    /// Pids are never reused, so an entry stays for the run and readiness outlives the reaping.
+    pid_exits: RefCell<BTreeMap<u32, bool>>,
 }
 
 #[derive(Clone)]
@@ -1094,6 +1097,7 @@ impl Process {
                 flocks: RefCell::new(BTreeMap::new()),
                 timerfds: RefCell::new(BTreeMap::new()),
                 next_timerfd: Cell::new(1),
+                pid_exits: RefCell::new(BTreeMap::new()),
                 inodes: RefCell::new(inodes),
                 dentries: RefCell::new(dentries),
                 next_desc: Cell::new(3),
@@ -1205,11 +1209,9 @@ impl Process {
             FileKind::TimerFd(id) => self.timerfd_readable(id),
             // an epoll instance is never watched by another, so this cannot recurse
             FileKind::Epoll(id) => !self.epoll_scan(id, 1).is_empty(),
-            FileKind::PidFd(pid) => {
-                // A pidfd is readable (POLLIN) when the target process has exited.
-                // Check if it's a child of this process that has exited.
-                self.children.iter().any(|c| c.pid == pid && c.status.is_some())
-            }
+            // A pidfd is readable (POLLIN) once its target has exited, whoever holds the fd and
+            // whether or not the target was ever this process's child (see `pidfd_state`).
+            FileKind::PidFd(pid) => self.pidfd_state(pid).is_some(),
             FileKind::Inode(ino) => {
                 if let Some(inode) = self.inodes().get(&ino) {
                     match &inode.kind {
@@ -2183,6 +2185,41 @@ impl Process {
     /// Forgets the child `pid` without a status to report: an auto-reaped exit (see `child_autoreap`).
     pub(super) fn discard_child(&mut self, pid: u32) {
         self.children.retain(|c| c.pid != pid);
+        self.note_pid_exit(pid, true);
+    }
+
+    /// Records `pid`'s exit for open pidfds (shared by every process that inherited the fd table):
+    /// `reaped` is false when the task exited and left a zombie, true when it was reaped. Linux's
+    /// pidfd stays ready for good after the exit (POLLIN, plus POLLHUP once reaped), so this state
+    /// deliberately outlives the child's entry in its parent.
+    pub(super) fn note_pid_exit(&self, pid: u32, reaped: bool) {
+        self.shared_files.pid_exits.borrow_mut().insert(pid, reaped);
+    }
+
+    /// A pidfd target's state: `None` while it runs, `Some(false)` once it exited (a zombie or an
+    /// auto-reaped exit), `Some(true)` once it was reaped.
+    fn pidfd_state(&self, pid: u32) -> Option<bool> {
+        self.shared_files.pid_exits.borrow().get(&pid).copied()
+    }
+
+    /// The pidfd target behind `fd`, if `fd` is a pidfd.
+    fn pidfd_target(&self, fd: u64) -> Option<u32> {
+        let fd = u32::try_from(fd).ok()?;
+        match self.file_of(fd)?.kind {
+            FileKind::PidFd(pid) => Some(pid),
+            _ => None,
+        }
+    }
+
+    /// A pidfd's `poll` bits: `POLLIN` once its target exited, `POLLHUP` once it was reaped; never
+    /// `POLLOUT` or `POLLRDNORM`. `None` for any other descriptor.
+    fn pidfd_poll(&self, fd: u64) -> Option<i16> {
+        let pid = self.pidfd_target(fd)?;
+        Some(match self.pidfd_state(pid) {
+            None => 0,
+            Some(false) => 0x001,
+            Some(true) => 0x001 | 0x010,
+        })
     }
 
     /// The child `pid` exited with `status`, the raw Linux wait status a normal exit's `code << 8`
@@ -2414,6 +2451,7 @@ impl Process {
             return Some((child.pid, child.status.unwrap_or(0)));
         }
         let child = self.children.remove(index);
+        self.note_pid_exit(child.pid, true);
         Some((child.pid, child.status.unwrap_or(0)))
     }
 
@@ -5487,6 +5525,17 @@ impl Process {
     /// What `epoll` finds true of `fd`: `ppoll`'s answer, plus the hang-up and error bits of pipes and sockets.
     fn epoll_state(&self, fd: u32) -> u32 {
         let fd64 = u64::from(fd);
+        if let Some(pidfd) = self.pidfd_poll(fd64) {
+            // a pidfd: EPOLLIN once the target exited, EPOLLHUP once reaped, never EPOLLOUT
+            let mut r = 0;
+            if pidfd & 0x001 != 0 {
+                r |= EPOLLIN;
+            }
+            if pidfd & 0x010 != 0 {
+                r |= EPOLLHUP;
+            }
+            return r;
+        }
         let mut r = 0;
         if self.is_fd_readable(fd64) {
             r |= EPOLLIN;
@@ -5676,17 +5725,23 @@ impl Process {
                 0x0020
             } else {
                 let mut r = 0i16;
-                if self.is_fd_readable(fd as u64) {
-                    // a timerfd's poll reports POLLIN alone, where other readable files also say POLLRDNORM
-                    let mask = if self.is_timerfd(fd as u64) {
-                        0x0001
-                    } else {
-                        0x0001 | 0x0040
-                    };
-                    r |= events & mask;
-                }
-                if self.is_fd_writable(fd as u64) {
-                    r |= events & (0x0004 | 0x0100);
+                if let Some(pidfd) = self.pidfd_poll(fd as u64) {
+                    // a pidfd reports POLLIN once its target exited and POLLHUP once reaped,
+                    // the hang-up whatever was asked for
+                    r |= pidfd & (events | 0x010);
+                } else {
+                    if self.is_fd_readable(fd as u64) {
+                        // a timerfd's poll reports POLLIN alone, where other readable files also say POLLRDNORM
+                        let mask = if self.is_timerfd(fd as u64) {
+                            0x0001
+                        } else {
+                            0x0001 | 0x0040
+                        };
+                        r |= events & mask;
+                    }
+                    if self.is_fd_writable(fd as u64) {
+                        r |= events & (0x0004 | 0x0100);
+                    }
                 }
                 r | self.socket_poll_flags(fd as u64)
             };

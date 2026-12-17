@@ -938,6 +938,9 @@ impl TaskTable {
         self.tasks[index].proc.close_all_fds();
         let task = &self.tasks[index];
         let (pid, ppid) = (task.proc.pid, task.proc.ppid);
+        // Open pidfds stay ready for good once their target exits (POLLIN, plus POLLHUP when a
+        // later reap marks it), so record the exit before the task leaves the table.
+        task.proc.note_pid_exit(pid, false);
         // The main process is init (pid 1): when another process exits, its children are
         // reparented to the nearest ancestor that is a child subreaper
         // (`prctl(PR_SET_CHILD_SUBREAPER)`), else to init, as Linux's `find_new_reaper` does, so
