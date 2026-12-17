@@ -19,3 +19,32 @@ security-backport branches. See [versioning and releases](CONTRIBUTING.md#versio
 
 The current static-analysis alert review is recorded in
 [docs/security/CODEQL_ALERT_REVIEW_2026-11-21.md](docs/security/CODEQL_ALERT_REVIEW_2026-11-21.md).
+
+## If you are asked to test Ounce-Core
+
+You do not need to trust this repository to try it. The guide
+[Is this safe to run? Check it yourself](docs/SAFETY.md) lists what
+the tool touches on your machine, and gives the commands to:
+
+- rerun the secret, malware and dependency scans that run on GitHub,
+- build and test inside Docker with the network switched off,
+- check that a release archive matches `SHA256SUMS` and its GitHub build attestation.
+
+Two things to know before you run anything:
+
+- `ounce-core diverge` on a Linux ARM64 host also runs the program natively, outside the
+  sandbox, to compare results. Use it only on programs you would run directly.
+- `ounce-core ui` serves a page on `127.0.0.1` only and saves your checks in a local folder
+  (see [docs/SAFETY.md](docs/SAFETY.md) for the path on each system).
+
+## What the automated scans cover, and what they do not
+
+On every push and pull request, gitleaks scans the whole git history for committed secrets and
+ClamAV scans every file for known malware signatures. CodeQL and cargo-deny check the Rust code and
+its dependencies whenever either changes, and weekly. OpenSSF Scorecard rates the repository's
+security practices.
+
+These scans find known problems. They cannot show that code has no bugs or no new kind of
+malicious behaviour, so [docs/SAFETY.md](docs/SAFETY.md) also explains how to run the tool with no network and with
+nothing of yours mounted. If anything looks wrong to you, please report it privately as described
+above, even if you are not sure it is a real problem.
