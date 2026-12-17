@@ -31,6 +31,26 @@ same on ARM as on x86?"), then emulator and JIT authors, educators and
 researchers. The real test is an ordinary developer solving a problem with it,
 not an internal count.
 
+## How we will know it works
+
+These are the acceptance goals, kept from the original plan and worded honestly:
+
+- One outside developer can use it: a library maintainer outside the project
+  runs a harness and reports a result in a new issue.
+- Static Linux ARM64 programs run as plain `aarch64-linux` binaries on Linux,
+  macOS and Windows, with no console SDK (ELF loader plus the Linux system
+  calls they need, deterministic mode).
+- Instruction-level differential fuzzing runs in CI on a real ARM64 runner:
+  every decoder change is fuzzed against hardware.
+- A failing run points at one instruction, with registers before and after
+  (first divergence).
+- A recorded failure replays identically on another machine.
+- A visitor steps through a program in the browser playground with no install.
+  The conformance seed has passed each engine locally and in hosted Chromium
+  (PRs #270 and #269); no outside project has reported a result yet.
+- At least one outside emulator project runs the published conformance suite
+  and reports results.
+
 ## What this project never claims
 
 - Never "proof", "proves" or "proven" for a result. Say "checked against
