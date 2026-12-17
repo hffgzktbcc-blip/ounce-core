@@ -1,0 +1,78 @@
+# Safety scans that anyone can rerun locally: secrets in the whole history (gitleaks) and
+# known malware signatures in every file (ClamAV). See "Is this safe to run?" in README.md.
+name: Safety scans
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # New malware signatures arrive without a code change.
+    - cron: '41 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trust-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gitleaks:
+    name: Secrets (gitleaks, full history)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      # sha256 of gitleaks_8.30.1_linux_x64.tar.gz from the release's gitleaks_8.30.1_checksums.txt
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks (checksum pinned)
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
+      - name: Scan every commit
+        run: |
+          "$RUNNER_TEMP/gitleaks" git --redact --verbose --exit-code 1 \
+            --config .gitleaks.toml --report-path "$RUNNER_TEMP/gitleaks.json" .
+      - name: Scan the checked-out files
+        run: |
+          "$RUNNER_TEMP/gitleaks" dir --redact --verbose --exit-code 1 --config .gitleaks.toml .
+
+  clamav:
+    name: Malware signatures (ClamAV)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install ClamAV and fetch today's signatures
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q clamav
+          sudo systemctl stop clamav-freshclam || true
+          # The signature mirror can rate-limit shared runners; retry before failing.
+          for attempt in 1 2 3; do
+            if sudo freshclam --stdout; then break; fi
+            [ "$attempt" = 3 ] && { echo "::error::Could not download ClamAV signatures"; exit 1; }
+            sleep $((attempt * 60))
+          done
+      - name: Scan every file
+        run: |
+          set -euo pipefail
+          clamscan --version
+          # Exit code 1 means something matched a known signature.
+          clamscan --recursive --infected --scan-archive=yes --max-filesize=200M --max-scansize=400M \
+            --exclude-dir='^\./\.git$' .
