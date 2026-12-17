@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Accessibility: the site pages (index, results, contribute, status, press, maintainers and playground) now start with a "Skip to main content" link that points to `id="main"` on their `<main>` element, matching the existing pattern on the research page, so keyboard and screen-reader users can bypass the navigation bar.
+
 - CI: `rerun-no-runner.yml` now reruns a run cancelled by GitHub's "not acquired by Runner" capacity failure up to attempt 4 (previously attempt 3 was the last), so a longer runner outage can still heal automatically. On 2026-12-17 a macOS runner outage outlasted all three auto-reruns and main stayed red about 1h17m until a manual attempt 4 went green in about 60 s. No coverage change.
 
 - Added: `scripts/verify/external_scoreboards.sh yarpgen` (and a `yarpgen` choice in the `Conformance scoreboards` workflow) builds YARPGen from a pinned commit, generates programs for seeds 1 to 100, compiles each at -O1, -O2 and -O3 and compares every engine run with the native AArch64 run of the same ELF. First run on a Neoverse-N2 runner ([49897454068](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/49897454068)): 222 of 300 builds compared, 0 mismatches on the interpreter, Tier-3 and Tier-4; 15 builds (5 seeds) have more than 1 GiB of static data, which the loader refuses (exit status 72), and 63 builds (21 seeds) did not link. Test and CI tooling only; no emulator change.
