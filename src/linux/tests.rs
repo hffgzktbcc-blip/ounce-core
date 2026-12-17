@@ -1123,6 +1123,21 @@ fn fork_style_clone_asks_the_runner_for_a_child_and_clone3_stays_enosys() {
     );
 }
 
+#[test]
+fn pidfd_open_returns_pidfdopen_outcome_for_nonexistent_pid() {
+    use super::syscalls::{Outcome, Process, SYS_PIDFD_OPEN};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    // PID 999 doesn't exist - the Process layer returns PidFdOpen, runner resolves to ESRCH
+    assert_eq!(
+        proc.dispatch(SYS_PIDFD_OPEN, [999, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::PidFdOpen { pid: 999, flags: 0 }
+    );
+}
+
 /// A forked child runs as a second task: the parent's `wait4` blocks until the child exits, the child's
 /// store stays in its own address space, and its exit status comes back as 42 << 8.
 #[test]

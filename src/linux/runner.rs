@@ -241,6 +241,12 @@ pub(super) enum SvcAction {
         sig: u64,
         info: Option<[u8; 48]>,
     },
+    /// `pidfd_open` for a target PID: the runner validates the PID exists and allocates a pidfd
+    /// in the calling process's descriptor table.
+    PidFdOpen {
+        pid: u32,
+        flags: u32,
+    },
     /// Every thread of this task is blocked: another task may run instead.
     Blocked {
         pc: u64,
@@ -401,6 +407,8 @@ pub(super) fn handle_svc(
         Outcome::Exec(spec) => SvcAction::Exec(spec),
         // a signal aimed at another guest process: the runner resolves the pid against the tasks
         Outcome::Kill { pid, sig, info } => SvcAction::Kill { pid, sig, info },
+        // pidfd_open: the runner validates the PID exists and allocates a pidfd in the caller's fd table
+        Outcome::PidFdOpen { pid, flags } => SvcAction::PidFdOpen { pid, flags },
         Outcome::BudgetExhausted(why) => SvcAction::Stop(SvcStop::Budget { pc, why }),
         Outcome::Unimplemented(why) => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
         Outcome::UnknownSyscall(why) if proc.strict_syscalls => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
@@ -1051,6 +1059,24 @@ impl TaskTable {
         }
     }
 
+    /// `pidfd_open`: validate the PID exists in the task table (or is a zombie child of the caller)
+    /// and allocate a pidfd in the calling process's descriptor table.
+    fn resolve_pidfd_open(&mut self, pid: u32, flags: u32) -> Result<u32, i64> {
+        // Check if the PID exists in the task table
+        let exists = self.task_index(pid).is_some();
+        // Also check if it's a zombie child of the caller
+        let caller = &self.tasks[self.current];
+        let is_zombie_child = caller.proc.is_zombie_child(pid);
+        if !exists && !is_zombie_child {
+            return Err(-ESRCH);
+        }
+        // Linux allows flags: PIDFD_NONBLOCK (since 5.10). We ignore flags for now.
+        let _ = flags;
+        // Allocate a pidfd in the caller's descriptor table
+        let caller = &mut self.tasks[self.current];
+        caller.proc.alloc_pidfd(pid)
+    }
+
     /// Every task's io-blocked threads may run again and retry their call. A blocked call that still
     /// finds nothing re-blocks without waking anyone, so this cannot spin on its own.
     fn wake_io_waiters(&mut self) {
@@ -1568,6 +1594,14 @@ fn run_traced(
                                 );
                             }
                         }
+                    }
+                    SvcAction::PidFdOpen { pid, flags } => {
+                        // pidfd_open: validate the PID exists in the task table and allocate a pidfd
+                        match tasks.resolve_pidfd_open(pid, flags) {
+                            Ok(fd) => cpu.regs.write_x(0, fd as u64),
+                            Err(e) => cpu.regs.write_x(0, e as u64),
+                        }
+                        continue;
                     }
                     SvcAction::Stop(SvcStop::Exited { code, pc }) if !is_main => {
                         let pid = tasks.exit_current(code);
