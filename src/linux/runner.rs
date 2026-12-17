@@ -2710,18 +2710,27 @@ mod fork_tests {
 
     /// `wait4(-1, ...)` from the parent, returning the raw outcome for the autoreap tests.
     fn wait_any(tasks: &mut TaskTable, options: u64) -> Outcome {
-        let parent = &mut tasks.tasks[0];
+        wait_in(tasks, 0, -1, options)
+    }
+
+    /// `wait4(pid, ...)` from the task at `index`, returning the raw outcome.
+    fn wait_in(tasks: &mut TaskTable, index: usize, pid: i64, options: u64) -> Outcome {
+        let parent = &mut tasks.tasks[index];
         let mut sink = Sink;
         parent.proc.dispatch(
             SYS_WAIT4,
-            [-1i64 as u64, 0x10_000, options, 0, 0, 0],
+            [pid as u64, 0x10_000, options, 0, 0, 0],
             &mut parent.mmu.borrow_mut(),
             &mut sink,
         )
     }
 
     fn set_sigchld_action(tasks: &mut TaskTable, handler: u64, flags: u64) {
-        let entry = &mut tasks.tasks[0].proc.sigactions[17];
+        set_sigchld_action_at(tasks, 0, handler, flags);
+    }
+
+    fn set_sigchld_action_at(tasks: &mut TaskTable, index: usize, handler: u64, flags: u64) {
+        let entry = &mut tasks.tasks[index].proc.sigactions[17];
         entry[0..8].copy_from_slice(&handler.to_le_bytes());
         entry[8..16].copy_from_slice(&flags.to_le_bytes());
     }
@@ -2808,6 +2817,46 @@ mod fork_tests {
             Outcome::Return(-ECHILD),
             "the zombie was reaped"
         );
+    }
+
+    /// The new parent's disposition decides: a subreaper that ignores `SIGCHLD` reaps an adopted
+    /// zombie at once, just as init does (Linux `reparent_leader` calls `do_notify_parent`).
+    #[test]
+    fn adopted_zombie_is_autoreaped_when_the_subreaper_ignores_sigchld() {
+        let (mut tasks, _cpu) = subreaper_chain(true);
+        // the leaf (4) exits first: a zombie in the middle process's (3) child list
+        tasks.current = tasks.tasks.iter().position(|t| t.proc.pid == 4).unwrap();
+        assert_eq!(tasks.exit_current(7), 4);
+        let sub = tasks.tasks.iter().position(|t| t.proc.pid == 2).unwrap();
+        set_sigchld_action_at(&mut tasks, sub, 1, 0);
+        // the middle process exits: its zombie moves to the subreaper, which reaps it
+        tasks.current = tasks.tasks.iter().position(|t| t.proc.pid == 3).unwrap();
+        assert_eq!(tasks.exit_current(0), 3);
+        assert!(
+            !tasks.tasks[sub].proc.is_zombie_child(3) && !tasks.tasks[sub].proc.is_zombie_child(4),
+            "the subreaper's SIG_IGN reaped its child and the adopted zombie"
+        );
+        assert_eq!(tasks.tasks[sub].proc.pending_set(), 0, "SIG_IGN sends no signal");
+        assert_eq!(
+            tasks.resolve_kill(4, 0, None),
+            KillResolution::Returned(-ESRCH),
+            "no zombie pid lingers"
+        );
+    }
+
+    /// Init ignoring `SIGCHLD` does not reap a zombie adopted by a subreaper that keeps the
+    /// default disposition: the new parent's disposition decides, not init's.
+    #[test]
+    fn adopted_zombie_stays_with_the_subreaper_when_init_ignores_sigchld() {
+        let (mut tasks, _cpu) = subreaper_chain(true);
+        set_sigchld_action(&mut tasks, 1, 0); // init ignores SIGCHLD
+        tasks.current = tasks.tasks.iter().position(|t| t.proc.pid == 4).unwrap();
+        assert_eq!(tasks.exit_current(7), 4);
+        tasks.current = tasks.tasks.iter().position(|t| t.proc.pid == 3).unwrap();
+        assert_eq!(tasks.exit_current(0), 3);
+        let sub = tasks.tasks.iter().position(|t| t.proc.pid == 2).unwrap();
+        assert_eq!(wait_in(&mut tasks, sub, 4, 0), Outcome::Return(4));
+        assert_eq!(tasks.tasks[sub].mmu.borrow().read_u32(0x10_000).unwrap(), 7 << 8);
     }
 
     /// An already-exited grandchild (a zombie in its parent's child list) moves to init when the
