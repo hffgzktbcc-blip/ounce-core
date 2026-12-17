@@ -98,14 +98,18 @@ How the Linux runner models processes and threads, as the code implements them, 
 
 ## Orphans
 
-When a process other than the main one exits, `remove_task` reparents its children to init:
+When a process other than the main one exits, `remove_task` reparents its children to the nearest ancestor
+that is a child subreaper (`find_reaper`), else to init:
 
-- Every child record still in its list - running children and zombies alike - moves to init's list with
+- Every child record still in its list - running children and zombies alike - moves to the reaper's list with
   `exit_signal` reset to `SIGCHLD`, whatever the clone asked for, as Linux's `reparent_leader` does
-  (so an orphan cannot kill init with a clone signal).
-- Every task whose `ppid` was the dead process now reports 1, so `getppid` answers 1.
-- An adopted zombie queues `SIGCHLD` on init and wakes its child waiters, so init can `wait4` it.
-- No subreaper is modelled: Linux would reparent to the nearest subreaper first.
+  (so an orphan cannot kill the reaper with a clone signal).
+- Every task whose `ppid` was the dead process now reports the reaper's pid (1 for init), so `getppid` follows.
+- An adopted zombie queues `SIGCHLD` on the reaper and wakes its child waiters, so it can `wait4` it.
+- `prctl(PR_SET_CHILD_SUBREAPER, flag)` sets `Process::child_subreaper`; `PR_GET_CHILD_SUBREAPER` writes it
+  to an `int`. `find_reaper` walks up from the dead process's parent, as Linux's `find_new_reaper`, and takes
+  the first live subreaper, else init. The flag is per process: a forked child starts with it off, `execve`
+  keeps it. Pid namespaces and `PR_SET_PDEATHSIG` are not modelled.
 
 ## exec
 
@@ -143,7 +147,7 @@ When a process other than the main one exits, `remove_task` reparents its childr
 ## Not modelled
 
 The short list: process groups and sessions, job control (stop/continue), ptrace, per-thread signal masks
-or choosing a thread for delivery, subreapers, pid namespaces, pidfd, descriptor-table sharing
+or choosing a thread for delivery, pid namespaces, pidfd, descriptor-table sharing
 (`CLONE_FILES` is accepted but ignored), `CLONE_FS`/`CLONE_SIGHAND` sharing, auto-reaping
 (`SA_NOCLDWAIT`, `SIG_IGN`), stopped/continued wait events, fork under `--cpu=native`, and pid reuse. The
 detail - errnos, edge cases and what each limit means - is in [LIMITS.md](LIMITS.md), under "Forked

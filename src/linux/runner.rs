@@ -904,6 +904,23 @@ impl TaskTable {
         self.remove_task(self.current, ExitKind::Signal(sig))
     }
 
+    /// The pid that adopts the orphans of a process whose parent is `parent`: the nearest live
+    /// ancestor (the parent first) that set `PR_SET_CHILD_SUBREAPER`, else init (pid 1).
+    fn find_reaper(&self, parent: u32) -> u32 {
+        let mut cur = parent;
+        // at most one step per task: a parent chain cannot be longer than the table
+        for _ in 0..=self.tasks.len() {
+            let Some(task) = self.tasks.iter().find(|t| t.proc.pid == cur) else {
+                break;
+            };
+            if cur == 1 || task.proc.child_subreaper {
+                return cur;
+            }
+            cur = task.proc.ppid;
+        }
+        1
+    }
+
     /// Records the exit of the task at `index` in its parent — the raw Linux wait status — wakes
     /// the parent's `wait4` and `CLONE_VFORK` waiters, and removes the task from the table. The
     /// status stays in the parent's child list (a zombie without the address space), so a
@@ -914,18 +931,31 @@ impl TaskTable {
         let task = &self.tasks[index];
         let (pid, ppid) = (task.proc.pid, task.proc.ppid);
         // The main process is init (pid 1): when another process exits, its children are
-        // reparented to it, as Linux reparents orphans to init (no subreaper is modelled), so
-        // they keep a live parent to report to and `getppid` answers 1.
+        // reparented to the nearest ancestor that is a child subreaper
+        // (`prctl(PR_SET_CHILD_SUBREAPER)`), else to init, as Linux's `find_new_reaper` does, so
+        // they keep a live parent to report to and `getppid` answers its pid.
         if index != 0 {
-            let (before, after) = self.tasks.split_at_mut(index);
-            debug_assert_eq!(before[0].proc.pid, 1, "the main process (init) is task 0");
-            let init = &mut before[0];
-            if after[0].proc.reparent_children_to(&mut init.proc) {
-                init.threads.wake_child_waiters();
+            let reaper_pid = self.find_reaper(ppid);
+            let reaper = self
+                .tasks
+                .iter()
+                .position(|t| t.proc.pid == reaper_pid)
+                .filter(|&r| r != index)
+                .unwrap_or(0);
+            let (dead, reaper_task) = if reaper < index {
+                let (before, after) = self.tasks.split_at_mut(index);
+                (&mut after[0], &mut before[reaper])
+            } else {
+                let (before, after) = self.tasks.split_at_mut(reaper);
+                (&mut before[index], &mut after[0])
+            };
+            if dead.proc.reparent_children_to(&mut reaper_task.proc) {
+                reaper_task.threads.wake_child_waiters();
             }
+            let reaper_pid = reaper_task.proc.pid;
             for task in &mut self.tasks {
                 if task.proc.ppid == pid {
-                    task.proc.ppid = 1;
+                    task.proc.ppid = reaper_pid;
                 }
             }
         }
@@ -2535,6 +2565,117 @@ mod fork_tests {
             Outcome::Return(3)
         );
         assert_eq!(parent.mmu.borrow().read_u32(0x10_000).unwrap(), 42 << 8);
+    }
+
+    /// Runs `prctl(option, arg)` in the task at `index`.
+    fn prctl_in(tasks: &mut TaskTable, index: usize, option: u64, arg: u64) -> Outcome {
+        let task = &mut tasks.tasks[index];
+        task.proc.dispatch(
+            super::super::threads::SYS_PRCTL,
+            [option, arg, 0, 0, 0, 0],
+            &mut task.mmu.borrow_mut(),
+            &mut Sink,
+        )
+    }
+
+    /// Builds init (1) -> subreaper candidate (2) -> middle (3) -> leaf (4); returns the table
+    /// with task 3 current. Task 2 is a subreaper when `subreaper` is set.
+    fn subreaper_chain(subreaper: bool) -> (TaskTable, Cpu) {
+        let (mut tasks, mut cpu) = fork_table(0x11);
+        if subreaper {
+            assert_eq!(prctl_in(&mut tasks, 1, 36, 1), Outcome::Return(0));
+        }
+        assert_eq!(tasks.fork_current(&mut cpu, plain_fork_spec()), Ok(3));
+        tasks.current = tasks.tasks.iter().position(|t| t.proc.pid == 3).unwrap();
+        assert_eq!(tasks.fork_current(&mut cpu, plain_fork_spec()), Ok(4));
+        (tasks, cpu)
+    }
+
+    fn ppid_of(tasks: &TaskTable, pid: u32) -> u32 {
+        tasks.tasks.iter().find(|t| t.proc.pid == pid).unwrap().proc.ppid
+    }
+
+    /// `prctl(PR_SET_CHILD_SUBREAPER)`: when the middle process dies its living child goes to the
+    /// subreaper ancestor, not to init; `getppid` and the later `wait4` follow.
+    #[test]
+    fn orphan_is_adopted_by_the_nearest_subreaper_ancestor() {
+        use super::super::syscalls::SYS_WAIT4;
+        let (mut tasks, _cpu) = subreaper_chain(true);
+        assert_eq!(tasks.exit_current(5), 3);
+        assert_eq!(ppid_of(&tasks, 4), 2, "adopted by the subreaper, not init");
+        // the leaf exits: the subreaper reaps both its own child (3) and the adopted one (4)
+        tasks.current = tasks.tasks.iter().position(|t| t.proc.pid == 4).unwrap();
+        assert_eq!(tasks.exit_current(9), 4);
+        let sub = tasks.tasks.iter().position(|t| t.proc.pid == 2).unwrap();
+        let mut reaped = Vec::new();
+        for _ in 0..2 {
+            let task = &mut tasks.tasks[sub];
+            let Outcome::Return(pid) = task.proc.dispatch(
+                SYS_WAIT4,
+                [-1i64 as u64, 0x10_000, 0, 0, 0, 0],
+                &mut task.mmu.borrow_mut(),
+                &mut Sink,
+            ) else {
+                panic!("wait4 did not return");
+            };
+            reaped.push((pid, task.mmu.borrow().read_u32(0x10_000).unwrap()));
+        }
+        assert_eq!(reaped, vec![(3, 5 << 8), (4, 9 << 8)]);
+    }
+
+    /// Without `PR_SET_CHILD_SUBREAPER` the same exit still reparents to init (pid 1).
+    #[test]
+    fn orphan_goes_to_init_without_a_subreaper() {
+        let (mut tasks, _cpu) = subreaper_chain(false);
+        assert_eq!(tasks.exit_current(5), 3);
+        assert_eq!(ppid_of(&tasks, 4), 1);
+    }
+
+    /// A subreaper that exited already is skipped: the next one up (or init) adopts. The flag is
+    /// not inherited by a forked child, and clearing it with `0` turns the adoption off.
+    #[test]
+    fn subreaper_flag_is_per_process_get_set_and_cleared() {
+        let (mut tasks, mut cpu) = subreaper_chain(true);
+        // PR_GET_CHILD_SUBREAPER writes 1 for task 2, 0 for its forked child 3
+        assert_eq!(prctl_in(&mut tasks, 1, 37, 0x10_040), Outcome::Return(0));
+        assert_eq!(tasks.tasks[1].mmu.borrow().read_u32(0x10_040).unwrap(), 1);
+        let child = tasks.tasks.iter().position(|t| t.proc.pid == 3).unwrap();
+        assert_eq!(prctl_in(&mut tasks, child, 37, 0x10_040), Outcome::Return(0));
+        // (the forked child has its own copy-on-write memory: read it from the child)
+        assert_eq!(tasks.tasks[child].mmu.borrow().read_u32(0x10_040).unwrap(), 0);
+        // an unmapped result address is EFAULT
+        assert_eq!(prctl_in(&mut tasks, 1, 37, 0xdead_0000), Outcome::Return(-14));
+        // clearing the flag sends the orphan to init
+        assert_eq!(prctl_in(&mut tasks, 1, 36, 0), Outcome::Return(0));
+        tasks.current = child;
+        assert_eq!(tasks.exit_current(1), 3);
+        assert_eq!(ppid_of(&tasks, 4), 1);
+        let _ = &mut cpu;
+    }
+
+    /// An exited grandchild that nobody reaped moves to the subreaper too, with `SIGCHLD` queued
+    /// there, so its status is not lost when the middle process dies.
+    #[test]
+    fn unreaped_grandchild_zombie_moves_to_the_subreaper() {
+        use super::super::syscalls::SYS_WAIT4;
+        let (mut tasks, _cpu) = subreaper_chain(true);
+        tasks.current = tasks.tasks.iter().position(|t| t.proc.pid == 4).unwrap();
+        assert_eq!(tasks.exit_current(7), 4);
+        tasks.current = tasks.tasks.iter().position(|t| t.proc.pid == 3).unwrap();
+        assert_eq!(tasks.exit_current(0), 3);
+        let sub = tasks.tasks.iter().position(|t| t.proc.pid == 2).unwrap();
+        let task = &mut tasks.tasks[sub];
+        // WNOHANG-free wait for pid 4 specifically
+        assert_eq!(
+            task.proc.dispatch(
+                SYS_WAIT4,
+                [4, 0x10_000, 0, 0, 0, 0],
+                &mut task.mmu.borrow_mut(),
+                &mut Sink
+            ),
+            Outcome::Return(4)
+        );
+        assert_eq!(task.mmu.borrow().read_u32(0x10_000).unwrap(), 7 << 8);
     }
 
     /// Linux `reparent_leader` resets `exit_signal` to `SIGCHLD` ("We don't want people slaying

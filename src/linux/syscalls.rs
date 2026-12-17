@@ -171,6 +171,9 @@ pub const SYS_SETITIMER: u64 = 103;
 pub const SYS_CLOCK_NANOSLEEP: u64 = 115;
 pub const SYS_GETPID: u64 = 172;
 pub const SYS_GETPPID: u64 = 173;
+/// `prctl` options that act on the process (the thread table keeps the per-thread ones).
+pub const PR_SET_CHILD_SUBREAPER: u64 = 36;
+pub const PR_GET_CHILD_SUBREAPER: u64 = 37;
 pub const SYS_GETUID: u64 = 174;
 pub const SYS_GETEUID: u64 = 175;
 pub const SYS_GETGID: u64 = 176;
@@ -776,6 +779,9 @@ pub struct Process {
     pub pid: u32,
     /// The parent process's id (`getppid`); 0 for the first process, as on Linux.
     pub ppid: u32,
+    /// `prctl(PR_SET_CHILD_SUBREAPER)`: this process adopts the orphans of its descendants instead of
+    /// init. Per process; a forked child starts with it off, `execve` keeps it, as on Linux.
+    pub child_subreaper: bool,
     /// Children made with fork: `wait4` reports an exited one and forgets it. The child's own copy is empty.
     children: Vec<Child>,
     pub brk_start: u64,
@@ -1030,6 +1036,7 @@ impl Process {
         Self {
             pid: PID as u32,
             ppid: 0,
+            child_subreaper: false,
             children: Vec::new(),
             brk_start,
             brk_cur: brk_start,
@@ -1952,6 +1959,7 @@ impl Process {
         let mut child = self.clone();
         child.ppid = self.pid;
         child.pid = pid;
+        child.child_subreaper = false;
         child.children.clear();
         child.signals.clear();
         child.itimer = None;
@@ -2022,12 +2030,13 @@ impl Process {
         self.children.iter().find(|c| c.pid == pid).map(|c| c.exit_signal)
     }
 
-    /// Moves every child record (a running child or an unreaped exit) to `init`, as Linux's
-    /// `reparent_leader` does when a process dies: the exit signal becomes `SIGCHLD` whatever the
-    /// `clone` asked for, so an orphan cannot kill init with it, and init is sent one for a child
-    /// that has already exited. Returns whether an exited child was among them, so a `wait4`
-    /// blocked in init can be woken.
-    pub(super) fn reparent_children_to(&mut self, init: &mut Process) -> bool {
+    /// Moves every child record (a running child or an unreaped exit) to `reaper` (init, or the
+    /// nearest ancestor that is a child subreaper), as Linux's `reparent_leader` does when a
+    /// process dies: the exit signal becomes `SIGCHLD` whatever the `clone` asked for, so an orphan
+    /// cannot kill the reaper with it, and the reaper is sent one for a child that has already
+    /// exited. Returns whether an exited child was among them, so a `wait4` blocked in the reaper
+    /// can be woken.
+    pub(super) fn reparent_children_to(&mut self, reaper: &mut Process) -> bool {
         let mut adopted_zombie = false;
         for mut child in self.children.drain(..) {
             child.exit_signal = super::signals::SIGCHLD;
@@ -2037,11 +2046,28 @@ impl Process {
                     0 => (CLD_EXITED, raw >> 8),
                     sig => (CLD_KILLED, sig),
                 };
-                init.queue_child_exit_signal(child.exit_signal, child.pid, status, code);
+                reaper.queue_child_exit_signal(child.exit_signal, child.pid, status, code);
             }
-            init.children.push(child);
+            reaper.children.push(child);
         }
         adopted_zombie
+    }
+
+    /// `prctl(PR_SET_CHILD_SUBREAPER, flag)` and `prctl(PR_GET_CHILD_SUBREAPER, &int)`: a
+    /// subreaper adopts the orphans of its descendants (see `TaskTable::remove_task`) instead of
+    /// init. Any other `prctl` option is the thread table's.
+    fn sys_prctl_subreaper(&mut self, option: u64, arg: u64, mmu: &mut Memory) -> i64 {
+        match option {
+            PR_SET_CHILD_SUBREAPER => {
+                self.child_subreaper = arg != 0;
+                0
+            }
+            PR_GET_CHILD_SUBREAPER => match mmu.write_u32(arg, u32::from(self.child_subreaper)) {
+                Ok(()) => 0,
+                Err(_) => -EFAULT,
+            },
+            _ => -EINVAL,
+        }
     }
 
     /// The child `pid` exited with `status`, the raw Linux wait status a normal exit's `code << 8`
@@ -2664,6 +2690,9 @@ impl Process {
             SYS_SETITIMER => return self.sys_setitimer(a[0], a[1], a[2], mmu),
             SYS_GETPID | SYS_GETTID => i64::from(self.pid),
             SYS_GETPPID => i64::from(self.ppid),
+            super::threads::SYS_PRCTL if matches!(a[0], PR_SET_CHILD_SUBREAPER | PR_GET_CHILD_SUBREAPER) => {
+                self.sys_prctl_subreaper(a[0], a[1], mmu)
+            }
             SYS_GETPGID => {
                 if a[0] == 0 || a[0] == u64::from(self.pid) {
                     i64::from(self.pid)

@@ -8,6 +8,7 @@
 //! which is the same thing in a single process (Linux keeps them apart, so a program that waits with
 //! `FUTEX_PRIVATE_FLAG` for the shared `CLONE_CHILD_CLEARTID` wake hangs there; here it is woken).
 
+use super::syscalls::{PR_GET_CHILD_SUBREAPER, PR_SET_CHILD_SUBREAPER};
 use crate::cpu::interpreter::Cpu;
 use crate::cpu::registers::CpuRegisters;
 use crate::mmu::memory::Memory;
@@ -307,6 +308,8 @@ impl Threads {
                 self.switch_from_current(cpu)
             }
             SYS_EXIT => self.exit_thread(a[0] as i32, cpu, mmu),
+            // the subreaper options are the process's, not a thread's
+            SYS_PRCTL if matches!(a[0], PR_SET_CHILD_SUBREAPER | PR_GET_CHILD_SUBREAPER) => Step::NotMine,
             SYS_PRCTL => self.prctl(a, mmu),
             _ => Step::NotMine,
         }
