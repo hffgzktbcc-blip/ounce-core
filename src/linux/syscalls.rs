@@ -7747,8 +7747,6 @@ fn read_path(ptr: u64, mmu: &Memory) -> Result<String, i64> {
     Err(-ENAMETOOLONG)
 }
 
-/// The NUL-terminated strings an `argv`/`envp` vector points at; a NULL vector is empty, as on Linux. Bounded
-/// like the kernel's argument space: a vector that never ends is `E2BIG`.
 /// The most `#!` scripts one `execve` follows (Linux's `binfmt` recursion limit): an interpreter that is
 /// itself a script counts, and the next one is `ELOOP`.
 const MAX_SCRIPT_DEPTH: usize = 5;
@@ -7778,6 +7776,8 @@ pub(super) fn parse_shebang(image: &[u8]) -> Result<(String, Option<String>), i6
     Ok((interp.to_string(), (!rest.is_empty()).then(|| rest.to_string())))
 }
 
+/// The NUL-terminated strings an `argv`/`envp` vector points at; a NULL vector is empty, as on Linux. Bounded
+/// like the kernel's argument space: a vector that never ends is `E2BIG`.
 fn read_string_vec(ptr: u64, mmu: &Memory) -> Result<Vec<String>, i64> {
     const MAX_ARG_STRINGS: usize = 1 << 16;
     if ptr == 0 {
