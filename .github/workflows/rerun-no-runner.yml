@@ -6,10 +6,17 @@ name: Rerun no-runner jobs
 # 2026-12-14 even though every job that actually ran passed. This workflow watches completed
 # runs and, when a cancelled job carries that annotation, reruns the failed jobs once.
 #
-# Cap: up to three attempts total, one rerun per attempt while a cancelled job carries the
-# no-runner annotation. The job below runs for run_attempt < 3 (not <= 3: the rerun below raises
-# the attempt number, so firing on attempt 3 would produce attempt 4). Attempt 1 can be rerun (to
-# attempt 2), attempt 2 can be rerun again (to attempt 3), and attempt 3 is the last.
+# Cap: up to five attempts total, one rerun per attempt while a cancelled job carries the
+# no-runner annotation. The job below runs for run_attempt < 5 (not <= 5: the rerun below raises
+# the attempt number, so firing on attempt 5 would produce attempt 6). Attempt 1 can be rerun
+# (to attempt 2), each later attempt up to 4 can be rerun again, and attempt 5 is the last.
+#
+# Why five, not three: on 2026-12-17 the CI run 49910320284 lost its macOS arm64 runner on three
+# consecutive attempts, the previous < 3 cap stopped healing, and main stayed red about 1h17m
+# until a lead reran the failed jobs by hand (attempt 4 went green in about a minute). Two more
+# bounded reruns are cheaper than a red main waiting for a person. A code failure never reaches
+# this workflow: only cancelled jobs carrying the "not acquired by Runner" annotation cause a
+# rerun, and a rerun that fails for any other reason stays red.
 #
 # Scope: CI and Differential verification, the two workflows where this was observed. The
 # nightly fuzz has its own watchdog (nightly-fuzz-watchdog.yml) that re-dispatches it, so it is
@@ -27,7 +34,7 @@ jobs:
     if: >-
       github.repository == 'hffgzktbcc-blip/ounce-core' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.run_attempt < 3
+      github.event.workflow_run.run_attempt < 5
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
