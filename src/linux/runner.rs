@@ -3089,7 +3089,7 @@ mod kill_tests {
 
 #[cfg(test)]
 mod pidfd_tests {
-    use super::super::syscalls::{EINVAL, ESRCH, SYS_FCNTL, SYS_WAIT4};
+    use super::super::syscalls::{EINVAL, ESRCH, SYS_FCNTL, SYS_PPOLL, SYS_WAIT4};
     use super::*;
     use crate::mmu::Permission;
 
@@ -3151,6 +3151,25 @@ mod pidfd_tests {
         parent.mmu.borrow().read_u32(0x10_000).unwrap()
     }
 
+    /// The `revents` `ppoll` reports for one descriptor, asking for `POLLIN` with a zero timeout.
+    fn poll_revents(tasks: &mut TaskTable, fd: u32) -> i16 {
+        let parent = &mut tasks.tasks[0];
+        let mut mmu = parent.mmu.borrow_mut();
+        mmu.write_bytes(0x11_000, &(fd as i32).to_le_bytes()).unwrap();
+        mmu.write_bytes(0x11_004, &1i16.to_le_bytes()).unwrap(); // POLLIN
+        let mut sink = Sink;
+        assert_eq!(
+            parent
+                .proc
+                .dispatch(SYS_PPOLL, [0x11_000, 1, 0, 0, 0, 0], &mut mmu, &mut sink),
+            Outcome::Return(1),
+            "the pidfd is ready"
+        );
+        let mut rev = [0u8; 2];
+        mmu.read_bytes(0x11_006, &mut rev).unwrap();
+        i16::from_le_bytes(rev)
+    }
+
     const F_GETFD: u64 = 1;
     const F_GETFL: u64 = 3;
 
@@ -3201,5 +3220,39 @@ mod pidfd_tests {
             tasks.tasks[0].proc.is_fd_readable(fd.into()),
             "an auto-reaped target is readable"
         );
+    }
+
+    /// The poll bits after a real `wait4`, not a synthetic mark: a zombie says `POLLIN`, and a
+    /// reaped child keeps `POLLIN` and adds `POLLHUP`, as Linux's pidfd does.
+    #[test]
+    fn pidfd_reports_hangup_after_a_real_wait4() {
+        let mut tasks = parent_and_child();
+        let fd = tasks.resolve_pidfd_open(2, 0).unwrap();
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(0)), 2);
+        assert_eq!(poll_revents(&mut tasks, fd), 0x0001, "a zombie is POLLIN");
+        assert_eq!(reap(&mut tasks, 2), 0);
+        assert_eq!(poll_revents(&mut tasks, fd), 0x0011, "a reaped child is POLLIN|POLLHUP");
+    }
+
+    /// The zombie lookup is the whole run's, not just the caller's children: a grandchild that
+    /// exited under the caller's child still has a pid to open a pidfd on.
+    #[test]
+    fn pidfd_opens_a_zombie_that_is_not_the_callers_child() {
+        let mut tasks = parent_and_child();
+        let mut cpu = Cpu::new();
+        // the child forks a grandchild, which exits and stays its zombie
+        tasks.current = 1;
+        let spec = ForkSpec {
+            flags: 0x11,
+            stack: 0,
+            ptid: 0,
+            tls: 0,
+            ctid: 0,
+        };
+        assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(3));
+        assert_eq!(tasks.remove_task(2, ExitKind::Normal(0)), 3);
+        tasks.current = 0;
+        let fd = tasks.resolve_pidfd_open(3, 0).unwrap();
+        assert_eq!(poll_revents(&mut tasks, fd), 0x0001, "the foreign zombie is POLLIN");
     }
 }
