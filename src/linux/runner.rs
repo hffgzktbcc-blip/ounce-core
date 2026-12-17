@@ -2281,29 +2281,6 @@ mod fork_tests {
         assert_eq!(tasks.tasks[0].mmu.borrow().read_u64(0x10_000).unwrap(), 0x8888);
     }
 
-    fn fork_table(flags: u64) -> (TaskTable, Cpu) {
-        let mut mmu = Memory::new();
-        mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
-        let mut cpu = Cpu::new();
-        cpu.regs.pc = 0x4000;
-        let mut tasks = TaskTable::new(Task {
-            mmu: MmuHandle::new(mmu),
-            proc: Process::new(0x10_000),
-            threads: Threads::new(1),
-        });
-        let spec = ForkSpec {
-            flags,
-            stack: 0,
-            ptid: 0,
-            tls: 0,
-            // mapped, for the CLONE_CHILD_SETTID|CLONE_CHILD_CLEARTID glibc fork flags
-            ctid: 0x10_800,
-        };
-        assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(2));
-        assert!(tasks.switch_to_runnable(&mut cpu), "the child runs");
-        (tasks, cpu)
-    }
-
     /// A child's exit queues the clone exit signal on the parent; with the default
     /// disposition it is dropped at the next boundary and `wait4` still reaps the child.
     #[test]
@@ -2369,6 +2346,29 @@ mod fork_tests {
         let child = proc.forked(2);
         assert_eq!(child.pending_set(), 0);
         assert_eq!(proc.pending_set(), 1 << 16, "the parent keeps its pending signal");
+    }
+
+    fn fork_table(flags: u64) -> (TaskTable, Cpu) {
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+        let mut cpu = Cpu::new();
+        cpu.regs.pc = 0x4000;
+        let mut tasks = TaskTable::new(Task {
+            mmu: MmuHandle::new(mmu),
+            proc: Process::new(0x10_000),
+            threads: Threads::new(1),
+        });
+        let spec = ForkSpec {
+            flags,
+            stack: 0,
+            ptid: 0,
+            tls: 0,
+            // mapped, for the CLONE_CHILD_SETTID|CLONE_CHILD_CLEARTID glibc fork flags
+            ctid: 0x10_800,
+        };
+        assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(2));
+        assert!(tasks.switch_to_runnable(&mut cpu), "the child runs");
+        (tasks, cpu)
     }
 
     /// The clone low byte chooses the queued signal: glibc fork's `SIGCHLD`, another
