@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "release_scope": "Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64 release binaries built with the native-jit feature (Tier-4). Other optional features excluded.",
-  "cargo_lock_sha256": "f993349dab38227e3040426b7a19f7dcca4eaafe7ebf2d35f7b3a1d2f0071da5",
+  "cargo_lock_sha256": "88db53eb6297f4563f62cefa954f312a8e1df5e7d16cdf9f161a188266322795",
   "notices_sha256": "a2f4b6324beec94615add414d7c3d7a7760e2450bed64bbc98e9200bd046c3d3",
   "status": "REVIEWED",
   "reviewer": "Project owner \u2014 chat direction dated 2026-11-09; distribution choice delegated; native-jit licences accepted 2026-11-25",
