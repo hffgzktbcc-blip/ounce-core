@@ -1144,6 +1144,7 @@ fn pidfd_open_returns_pidfdopen_outcome_for_nonexistent_pid() {
 fn pidfd_descriptor_is_rdwr_nonblocking_on_request_and_cloexec() {
     use super::syscalls::{Outcome, PIDFD_NONBLOCK, Process, SYS_FCNTL, SYS_WRITE};
     use crate::mmu::Memory;
+    const F_GETFD: u64 = 1;
     const F_GETFL: u64 = 3;
     let mut proc = Process::new(0x1000);
     let mut mem = Memory::new();
@@ -1154,6 +1155,11 @@ fn pidfd_descriptor_is_rdwr_nonblocking_on_request_and_cloexec() {
         proc.dispatch(SYS_FCNTL, [fd.into(), F_GETFL, 0, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(0x2),
         "O_RDWR"
+    );
+    assert_eq!(
+        proc.dispatch(SYS_FCNTL, [fd.into(), F_GETFD, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(1),
+        "FD_CLOEXEC"
     );
     assert_eq!(
         proc.dispatch(SYS_WRITE, [fd.into(), 0x1000, 1, 0, 0, 0], &mut mem, &mut out),

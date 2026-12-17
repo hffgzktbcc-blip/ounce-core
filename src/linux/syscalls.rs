@@ -1316,7 +1316,7 @@ impl Process {
             flags: O_RDWR | (flags & PIDFD_NONBLOCK),
             dir: None,
         };
-        self.alloc_fd(file, false, 0)
+        self.alloc_fd(file, true, 0)
     }
 
     /// The lowest free descriptor from `min_fd`, made to refer to open file description `desc`.

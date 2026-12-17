@@ -3151,6 +3151,7 @@ mod pidfd_tests {
         parent.mmu.borrow().read_u32(0x10_000).unwrap()
     }
 
+    const F_GETFD: u64 = 1;
     const F_GETFL: u64 = 3;
 
     /// The resolver: only `PIDFD_NONBLOCK` is a known flag, `pid` must be positive, a missing pid is
@@ -3166,6 +3167,7 @@ mod pidfd_tests {
         assert_eq!(tasks.resolve_pidfd_open(1, 0).map(|_| ()), Ok(()), "the caller itself");
         let fd = tasks.resolve_pidfd_open(2, 0).unwrap();
         let fd_nb = tasks.resolve_pidfd_open(2, PIDFD_NONBLOCK).unwrap();
+        assert_eq!(fcntl(&mut tasks, fd, F_GETFD), 1, "FD_CLOEXEC");
         assert_eq!(fcntl(&mut tasks, fd, F_GETFL), 0x2, "O_RDWR");
         assert_eq!(fcntl(&mut tasks, fd_nb, F_GETFL), 0x802, "O_RDWR | O_NONBLOCK");
         assert_eq!(tasks.remove_task(1, ExitKind::Normal(0)), 2);
