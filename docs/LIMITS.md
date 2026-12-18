@@ -350,6 +350,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `prctl(PR_SET_NAME)`.
 - A thread runs until it blocks, yields, sleeps while another can run, exits, or has run 20,000 instructions, so the
   schedule is the same on every run.
+- `run-elf --seed=N` replaces that fixed creation-order choice with a seeded one among the runnable threads: the same
+  seed replays the same interleaving and a different seed explores a different one (reproducible race exploration),
+  while the quantum, blocking and wake rules are unchanged; without the flag the schedule is exactly the old one.
 - The engines agree on the output of any program without data races, but they switch threads at different instructions,
   so instruction counts differ.
 - Futex waiters are matched by address alone (private and shared futexes are one key space, which Linux keeps apart).
