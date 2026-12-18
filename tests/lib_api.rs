@@ -134,6 +134,47 @@ fn library_run_elf_captured_caps_each_stream_and_flags_truncation() {
 }
 
 #[test]
+fn library_run_elf_captured_caps_stderr_too() {
+    const CAP: usize = 16 * 1024 * 1024;
+    let bytes = std::fs::read(fixture("tests/linux-elf/bin/io_streams.elf")).unwrap();
+    let opts = RunOptions {
+        engine: EngineKind::Interpreter,
+        deterministic: true,
+        guest_args: vec!["bigerr".to_string()],
+        ..RunOptions::default()
+    };
+    let out = run_elf_captured(&bytes, &opts);
+    assert_eq!(out.report.stop_class(), StopClass::CleanExit);
+    assert_eq!(out.report.guest_exit_status, Some(7));
+    assert_eq!(out.stdout, b"stdout line\n");
+    assert!(!out.stdout_truncated);
+    // 257 blocks of 64 KiB past the line: stderr stops exactly at the cap.
+    assert_eq!(out.stderr.len(), CAP);
+    assert!(out.stderr_truncated);
+    assert!(out.stderr.starts_with(b"stderr line\n"));
+}
+
+#[test]
+fn library_run_elf_captured_does_not_flag_a_stream_that_exactly_fills_the_cap() {
+    const CAP: usize = 16 * 1024 * 1024;
+    let bytes = std::fs::read(fixture("tests/linux-elf/bin/io_streams.elf")).unwrap();
+    let opts = RunOptions {
+        engine: EngineKind::Interpreter,
+        deterministic: true,
+        guest_args: vec!["exact".to_string()],
+        ..RunOptions::default()
+    };
+    let out = run_elf_captured(&bytes, &opts);
+    assert_eq!(out.report.stop_class(), StopClass::CleanExit);
+    assert_eq!(out.stdout.len(), CAP);
+    assert_eq!(out.stderr.len(), CAP);
+    // 256 x 64 KiB is exactly the cap, so the last write drops nothing and must not set the
+    // flag (a `>=` comparison would).
+    assert!(!out.stdout_truncated);
+    assert!(!out.stderr_truncated);
+}
+
+#[test]
 fn library_run_elf_behaviour_is_unchanged_by_capture() {
     let bytes = std::fs::read(fixture("tests/linux-elf/bin/io_streams.elf")).unwrap();
     let opts = RunOptions {
