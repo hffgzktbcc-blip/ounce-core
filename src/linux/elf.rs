@@ -643,20 +643,6 @@ pub fn at_random_bytes(deterministic: bool) -> [u8; 16] {
     b
 }
 
-/// Maps the stack and builds argc/argv/envp/auxv. Returns the initial `sp` (16-byte aligned).
-#[allow(dead_code)]
-pub fn build_stack(
-    mmu: &mut Memory,
-    layout: &Layout,
-    image: &Image,
-    argv: &[String],
-    envp: &[String],
-    execfn: &str,
-    at_random: [u8; 16],
-) -> Result<u64, ElfError> {
-    build_stack_with_auxv(mmu, layout, image, argv, envp, execfn, at_random).map(|(sp, _)| sp)
-}
-
 /// Whether the program asks for an executable stack: a `PT_GNU_STACK` header with `PF_X`.
 pub(super) fn executable_stack(bytes: &[u8]) -> bool {
     let field = |at: usize, len: usize| -> Option<u64> {
