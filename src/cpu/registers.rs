@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 /// ARMv8.2-A AArch64 Processor Registers.
 ///
 /// Models the 31 general-purpose registers (X0..X30), the Stack Pointer (SP),
