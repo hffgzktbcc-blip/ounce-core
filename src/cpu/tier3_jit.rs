@@ -276,6 +276,36 @@ impl Tier3JitEngine {
     }
 }
 
+/// Test helper: runs a two-instruction program (`start` builds a fresh CPU and memory holding `word; svc #0`) on ONE
+/// Tier-3 engine until the block has been compiled and run as a super-block, calling `check` after every run.
+///
+/// A fresh engine only interprets a pc until it has been entered [`Tier3JitEngine::HOT_THRESHOLD`] times, so a
+/// single `run_slice` on `Tier3JitEngine::new()` checks the interpreter, not the compiled code. Panics if no
+/// compiled block ever ran.
+#[cfg(test)]
+pub(super) fn check_tier3_compiled(start: &dyn Fn() -> (Cpu, Memory), check: &dyn Fn(&Cpu, &str), what: &str) {
+    let mut engine = Tier3JitEngine::new();
+    for round in 0..=Tier3JitEngine::HOT_THRESHOLD {
+        let (mut cpu, mut mem) = start();
+        let before = engine.total_super_block_executions;
+        let exit = engine.run_slice(&mut cpu, &mut mem, 16).1;
+        assert!(matches!(exit, BlockExit::Svc { .. }), "Tier-3 {what}: {exit:?}");
+        let compiled = engine.total_super_block_executions > before;
+        check(
+            &cpu,
+            if compiled {
+                "Tier-3 (compiled)"
+            } else {
+                "Tier-3 (interpreting until hot)"
+            },
+        );
+        assert!(
+            compiled || round < Tier3JitEngine::HOT_THRESHOLD,
+            "Tier-3 never compiled the block for {what}"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
