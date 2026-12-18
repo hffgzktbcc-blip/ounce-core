@@ -6,10 +6,12 @@ name: Rerun no-runner jobs
 # 2026-12-14 even though every job that actually ran passed. This workflow watches completed
 # runs and, when a cancelled job carries that annotation, reruns the failed jobs once.
 #
-# Cap: up to three attempts total, one rerun per attempt while a cancelled job carries the
-# no-runner annotation. The job below runs for run_attempt < 3 (not <= 3: the rerun below raises
-# the attempt number, so firing on attempt 3 would produce attempt 4). Attempt 1 can be rerun (to
-# attempt 2), attempt 2 can be rerun again (to attempt 3), and attempt 3 is the last.
+# Cap: up to four attempts total, one rerun per attempt while a cancelled job carries the
+# no-runner annotation. The job below runs for run_attempt < 4 (not <= 4: the rerun below raises
+# the attempt number, so firing on attempt 4 would produce attempt 5). Attempt 1 can be rerun (to
+# attempt 2), attempt 2 to attempt 3, attempt 3 to attempt 4, and attempt 4 is the last.
+# (Three attempts was not enough on 2026-12-17: a macOS runner-capacity outage outlasted all three
+# auto-reruns and main stayed red ~1h17m until a manual attempt 4 went green in ~60s.)
 #
 # Scope: CI and Differential verification, the two workflows where this was observed. The
 # nightly fuzz has its own watchdog (nightly-fuzz-watchdog.yml) that re-dispatches it, so it is
@@ -27,7 +29,7 @@ jobs:
     if: >-
       github.repository == 'hffgzktbcc-blip/ounce-core' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.run_attempt < 3
+      github.event.workflow_run.run_attempt < 4
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

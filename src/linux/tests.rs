@@ -19,6 +19,7 @@ const BADSYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/badsyscall.elf")
 const ENVCWD: &[u8] = include_bytes!("../../tests/linux-elf/bin/envcwd.elf");
 const BASIC_MATH: &[u8] = include_bytes!("../../tests/linux-elf/bin/basic_math.elf");
 const FORKPIPE: &[u8] = include_bytes!("../../tests/linux-elf/bin/forkpipe.elf");
+const PIPELINE: &[u8] = include_bytes!("../../tests/linux-elf/bin/pipeline.elf");
 
 #[derive(Default)]
 struct Capture {
@@ -318,8 +319,10 @@ fn raised_signals_and_brk_reach_guest_handlers_on_every_tier() {
 }
 
 /// `sigchld.c`: a forked child exiting raises `SIGCHLD` in the parent with the child's pid and
-/// exit code (`CLD_EXITED`); blocked it stays pending until unblocked; default and `SIG_IGN`
-/// drop it and `wait4` still reaps.
+/// exit code (`CLD_EXITED`); blocked it stays pending until unblocked; the default disposition drops
+/// it and `wait4` still reaps; `SIG_IGN` and `SA_NOCLDWAIT` auto-reap the child (`wait4` says
+/// `ECHILD`, as Linux's `do_notify_parent`), `SIG_IGN` sending no signal and `SA_NOCLDWAIT` with a
+/// handler still sending it.
 #[test]
 fn sigchld_is_raised_on_child_exit_on_every_tier() {
     let elf = include_bytes!("../../tests/linux-elf/bin/sigchld.elf");
@@ -330,7 +333,8 @@ fn sigchld_is_raised_on_child_exit_on_every_tier() {
             out,
             "handler pid=2 status=42 code=1\n\
              blocked then unblocked: pid=3 status=7\n\
-             default and ignored SIGCHLD dropped, wait4 reaped\n\
+             default SIGCHLD dropped, wait4 reaped; ignored SIGCHLD auto-reaped, wait4 ECHILD\n\
+             SA_NOCLDWAIT: ECHILD and handler ran\n\
              sigchld: ok\n",
             "{tier:?}"
         );
@@ -350,6 +354,25 @@ fn kill_of_another_guest_process_reports_linux_wait_status_on_every_tier() {
         assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
         assert_eq!(
             out, "signalled 15\nsigkill 9\nhandler ok\nblocked then delivered 15\nkillother: ok\n",
+            "{tier:?}"
+        );
+    }
+}
+
+/// `pollchild.c`: a parent that polls for its forked child lets the child run. It loops on
+/// `wait4(WNOHANG)`, on `sched_yield` over a non-blocking pipe, and on a short sleep between
+/// `wait4(WNOHANG)` polls, on `waitid(WNOHANG)`, and on `kill(pid, 0)` probes over a non-blocking pipe,
+/// each bounded at 100,000 polls. Before the scheduler yielded on a poll the
+/// child never got a turn and the parent spun to the end of its bound (or the instruction budget). It
+/// also runs unchanged on Linux AArch64 hardware.
+#[test]
+fn a_parent_polling_for_its_child_lets_the_child_run_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/pollchild.elf");
+    for tier in TIERS {
+        let (r, out) = go(elf, &["pollchild"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(
+            out, "wnohang ok\nyield ok\nsleep ok\nwaitid ok\nkill0 ok\npollchild: ok\n",
             "{tier:?}"
         );
     }
@@ -1100,6 +1123,231 @@ fn fork_style_clone_asks_the_runner_for_a_child_and_clone3_stays_enosys() {
     );
 }
 
+#[test]
+fn pidfd_open_returns_pidfdopen_outcome_for_nonexistent_pid() {
+    use super::syscalls::{Outcome, Process, SYS_PIDFD_OPEN};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    // PID 999 doesn't exist - the Process layer returns PidFdOpen, runner resolves to ESRCH
+    assert_eq!(
+        proc.dispatch(SYS_PIDFD_OPEN, [999, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::PidFdOpen { pid: 999, flags: 0 }
+    );
+}
+
+/// `pidfd_open`'s descriptor is `O_RDWR`, non-blocking only with `PIDFD_NONBLOCK`, and
+/// close-on-exec, as Linux opens it; `write` is `EINVAL`, not `EBADF`.
+#[test]
+fn pidfd_descriptor_is_rdwr_nonblocking_on_request_and_cloexec() {
+    use super::syscalls::{Outcome, PIDFD_NONBLOCK, Process, SYS_FCNTL, SYS_WRITE};
+    use crate::mmu::Memory;
+    const F_GETFD: u64 = 1;
+    const F_GETFL: u64 = 3;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, crate::mmu::Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let fd = proc.alloc_pidfd(77, 0).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_FCNTL, [fd.into(), F_GETFL, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0x2),
+        "O_RDWR"
+    );
+    assert_eq!(
+        proc.dispatch(SYS_FCNTL, [fd.into(), F_GETFD, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(1),
+        "FD_CLOEXEC"
+    );
+    assert_eq!(
+        proc.dispatch(SYS_WRITE, [fd.into(), 0x1000, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-22),
+        "write on a pidfd is EINVAL"
+    );
+    let fd = proc.alloc_pidfd(77, PIDFD_NONBLOCK).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_FCNTL, [fd.into(), F_GETFL, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0x802),
+        "O_RDWR | O_NONBLOCK"
+    );
+}
+
+/// A pidfd's poll bits belong to its target, not to the holder's child list: a target that was
+/// never the poller's child still reports its exit, and the readiness Linux keeps after a reap
+/// (`POLLIN`, then `POLLIN|POLLHUP`) survives in the shared file state.
+#[test]
+fn pidfd_poll_reports_a_non_child_target_and_survives_its_reaping() {
+    use super::syscalls::{Outcome, Process, SYS_PPOLL};
+    use crate::mmu::{Memory, Permission};
+    fn poll_once(proc: &mut Process, mem: &mut Memory, out: &mut Capture) -> (i64, i16) {
+        let r = proc.dispatch(SYS_PPOLL, [0x1000, 1, 0, 0, 0, 0], mem, out);
+        let Outcome::Return(n) = r else { panic!("ppoll: {r:?}") };
+        let mut rev = [0u8; 2];
+        mem.read_bytes(0x1006, &mut rev).unwrap();
+        (n, i16::from_le_bytes(rev))
+    }
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let fd = proc.alloc_pidfd(77, 0).unwrap();
+    mem.write_bytes(0x1000, &(fd as i32).to_le_bytes()).unwrap();
+    mem.write_bytes(0x1004, &1i16.to_le_bytes()).unwrap(); // POLLIN
+    assert_eq!(
+        poll_once(&mut proc, &mut mem, &mut out),
+        (0, 0),
+        "a live target is not ready"
+    );
+    proc.note_pid_exit(77, false);
+    assert_eq!(
+        poll_once(&mut proc, &mut mem, &mut out),
+        (1, 0x0001),
+        "an exited target is POLLIN"
+    );
+    proc.note_pid_exit(77, true);
+    assert_eq!(
+        poll_once(&mut proc, &mut mem, &mut out),
+        (1, 0x0011),
+        "a reaped target keeps POLLIN and adds POLLHUP"
+    );
+}
+
+/// `epoll` follows the same pidfd state: nothing while the target runs, `EPOLLIN` once it exits
+/// and `EPOLLIN|EPOLLHUP` once it is reaped.
+#[test]
+fn pidfd_epoll_reports_exit_and_hangup() {
+    use super::syscalls::{Outcome, Process, SYS_EPOLL_CREATE1, SYS_EPOLL_CTL, SYS_EPOLL_PWAIT};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let epfd = match proc.dispatch(SYS_EPOLL_CREATE1, [0; 6], &mut mem, &mut out) {
+        Outcome::Return(fd) => fd,
+        other => panic!("epoll_create1: {other:?}"),
+    };
+    let pidfd = proc.alloc_pidfd(77, 0).unwrap();
+    mem.write_u64(0x1000, 1).unwrap(); // EPOLLIN
+    assert_eq!(
+        proc.dispatch(
+            SYS_EPOLL_CTL,
+            [epfd as u64, 1, pidfd.into(), 0x1000, 0, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(0)
+    );
+    let mut wait = |proc: &mut Process, mem: &mut Memory| {
+        let r = proc.dispatch(SYS_EPOLL_PWAIT, [epfd as u64, 0x1100, 1, 0, 0, 0], mem, &mut out);
+        let Outcome::Return(n) = r else {
+            panic!("epoll_pwait: {r:?}")
+        };
+        (n, if n > 0 { mem.read_u32(0x1100).unwrap() } else { 0 })
+    };
+    assert_eq!(wait(&mut proc, &mut mem), (0, 0), "a live target is not ready");
+    proc.note_pid_exit(77, false);
+    assert_eq!(wait(&mut proc, &mut mem), (1, 1), "EPOLLIN after exit");
+    proc.note_pid_exit(77, true);
+    assert_eq!(wait(&mut proc, &mut mem), (1, 0x11), "EPOLLIN|EPOLLHUP after reap");
+}
+
+/// Real Linux `pidfd_poll` sets both `POLLIN` (0x001) and `POLLRDNORM` (0x040) on exit, and adds
+/// `POLLHUP` (0x010) once reaped; `ppoll` masks `POLLIN | POLLRDNORM` by `events` while always
+/// reporting `POLLHUP`.
+#[test]
+fn pidfd_poll_reports_pollrdnorm_and_masks_by_requested_events() {
+    use super::syscalls::{Outcome, Process, SYS_PPOLL};
+    use crate::mmu::{Memory, Permission};
+    fn poll_with(proc: &mut Process, mem: &mut Memory, out: &mut Capture, fd: u32, events: i16) -> (i64, i16) {
+        mem.write_bytes(0x1000, &(fd as i32).to_le_bytes()).unwrap();
+        mem.write_bytes(0x1004, &events.to_le_bytes()).unwrap();
+        let r = proc.dispatch(SYS_PPOLL, [0x1000, 1, 0, 0, 0, 0], mem, out);
+        let Outcome::Return(n) = r else { panic!("ppoll: {r:?}") };
+        let mut rev = [0u8; 2];
+        mem.read_bytes(0x1006, &mut rev).unwrap();
+        (n, i16::from_le_bytes(rev))
+    }
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let fd = proc.alloc_pidfd(77, 0).unwrap();
+
+    proc.note_pid_exit(77, false);
+    for &(ev, want) in &[
+        (0x001, (1, 0x001)),
+        (0x040, (1, 0x040)),
+        (0x041, (1, 0x041)),
+        (0x000, (0, 0x000)),
+    ] {
+        assert_eq!(
+            poll_with(&mut proc, &mut mem, &mut out, fd, ev),
+            want,
+            "zombie ev={ev:#x}"
+        );
+    }
+
+    proc.note_pid_exit(77, true);
+    for &(ev, want) in &[
+        (0x001, (1, 0x011)),
+        (0x040, (1, 0x050)),
+        (0x041, (1, 0x051)),
+        (0x000, (1, 0x010)),
+    ] {
+        assert_eq!(
+            poll_with(&mut proc, &mut mem, &mut out, fd, ev),
+            want,
+            "reaped ev={ev:#x}"
+        );
+    }
+}
+
+/// Real Linux `epoll` reports `EPOLLRDNORM` (0x40) on an exited/reaped pidfd when requested.
+#[test]
+fn pidfd_epoll_reports_epollrdnorm_when_requested() {
+    use super::syscalls::{Outcome, Process, SYS_EPOLL_CREATE1, SYS_EPOLL_CTL, SYS_EPOLL_PWAIT};
+    use crate::mmu::{Memory, Permission};
+    fn check_mask(proc: &mut Process, mem: &mut Memory, out: &mut Capture, pidfd: u32, mask: u64) -> (i64, u32) {
+        let Outcome::Return(epfd) = proc.dispatch(SYS_EPOLL_CREATE1, [0; 6], mem, out) else {
+            panic!("epoll_create1 failed");
+        };
+        mem.write_u64(0x1000, mask).unwrap();
+        assert_eq!(
+            proc.dispatch(SYS_EPOLL_CTL, [epfd as u64, 1, pidfd.into(), 0x1000, 0, 0], mem, out),
+            Outcome::Return(0)
+        );
+        let Outcome::Return(n) = proc.dispatch(SYS_EPOLL_PWAIT, [epfd as u64, 0x1100, 1, 0, 0, 0], mem, out) else {
+            panic!("epoll_pwait failed");
+        };
+        (n, if n > 0 { mem.read_u32(0x1100).unwrap() } else { 0 })
+    }
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let pidfd = proc.alloc_pidfd(77, 0).unwrap();
+
+    proc.note_pid_exit(77, false);
+    for &(mask, want) in &[(0x01, (1, 0x01)), (0x40, (1, 0x40)), (0x41, (1, 0x41))] {
+        assert_eq!(
+            check_mask(&mut proc, &mut mem, &mut out, pidfd, mask),
+            want,
+            "zombie mask={mask:#x}"
+        );
+    }
+
+    proc.note_pid_exit(77, true);
+    for &(mask, want) in &[(0x01, (1, 0x11)), (0x40, (1, 0x50)), (0x41, (1, 0x51))] {
+        assert_eq!(
+            check_mask(&mut proc, &mut mem, &mut out, pidfd, mask),
+            want,
+            "reaped mask={mask:#x}"
+        );
+    }
+}
+
 /// A forked child runs as a second task: the parent's `wait4` blocks until the child exits, the child's
 /// store stays in its own address space, and its exit status comes back as 42 << 8.
 #[test]
@@ -1132,6 +1380,48 @@ fn forkpipe_guest_shares_descriptions_across_fork() {
     }
 }
 
+/// End-to-end `fork + execve + pipe` (`a | b`): two forked children replace their images via
+/// `execve`, communicate through an `O_CLOEXEC` pipe wired with `dup3`, and have both exit codes
+/// reaped with `wait4`. Exercises both self-pipeline (`producer | upper`) and two distinct static
+/// binaries (`hello | pipeline upper`) across every emulated engine.
+#[test]
+fn fork_exec_pipe_pipeline_matches_linux_on_every_tier() {
+    let dir = std::env::temp_dir().join(format!("ounce_pipeline_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    write_exec(&dir, "pipeline", PIPELINE);
+    write_exec(&dir, "hello", HELLO);
+    let self_expected = normalize_newlines(include_str!("../../tests/linux-elf/pipeline.expected"));
+    let ext_expected = normalize_newlines(include_str!("../../tests/linux-elf/pipeline_ext.expected"));
+    for tier in TIERS {
+        let opts = Options {
+            tier,
+            root: Some(dir.clone()),
+            ..Options::default()
+        };
+        let mut cap = Capture::default();
+        let r = run(PIPELINE, &["/pipeline".to_string()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?} self: {r:?}");
+        assert_eq!(String::from_utf8_lossy(&cap.out), self_expected, "{tier:?} self");
+
+        let mut cap_ext = Capture::default();
+        let r_ext = run(
+            PIPELINE,
+            &[
+                "/pipeline".to_string(),
+                "ext".to_string(),
+                "/hello".to_string(),
+                "/pipeline".to_string(),
+            ],
+            &opts,
+            &mut cap_ext,
+            &mut |_| {},
+        );
+        assert_eq!(r_ext.stop, Stop::Exited(0), "{tier:?} ext: {r_ext:?}");
+        assert_eq!(String::from_utf8_lossy(&cap_ext.out), ext_expected, "{tier:?} ext");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A forked child that execs another program replaces only its own `/proc/self/exe`: after `wait4`,
 /// the parent still reads its own image through the link. The parent dumps 256 bytes at offset
 /// `0x18` (the entry point and the code after it), which must be its own.
@@ -1140,7 +1430,7 @@ fn a_child_exec_does_not_replace_the_parents_proc_self_exe() {
     let dir = std::env::temp_dir().join(format!("ounce_exe_fork_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     // the child's program says nothing on stdout, so the parent's dump is all the output
-    std::fs::write(dir.join("writer"), writer_guest("")).unwrap();
+    write_exec(&dir, "writer", &writer_guest(""));
     let mut g = GuestAsm::new();
     let path = g.text("/writer");
     let exe = g.text("/proc/self/exe");
@@ -1419,6 +1709,54 @@ fn fork_isolates_writes_in_both_directions() {
     }
 }
 
+/// A fork bomb stops at `MAX_LIVE_TASKS` live processes with `EAGAIN`, instead of exhausting host memory.
+#[test]
+fn fork_bomb_stops_at_max_live_tasks_with_eagain_on_every_tier() {
+    use super::runner::MAX_LIVE_TASKS;
+    let mut g = GuestAsm::new();
+    g.movz(19, 0); // x19 = forked child count
+    let loop_pc = g.code.len();
+    // clone(SIGCHLD, 0, 0, 0, 0)
+    g.movz(0, 0x11);
+    for reg in 1..=4 {
+        g.zero(reg);
+    }
+    g.syscall(220); // SYS_clone
+    let to_child = g.branch_if_zero(0);
+    // parent: stop when clone returns -EAGAIN (-11)
+    g.word(0x9100_2C01); // add x1, x0, #11
+    let to_done = g.branch_if_zero(1);
+    g.word(0x9100_0673); // add x19, x19, #1
+    // guard against spinning forever if clone stops failing cleanly
+    let bound = u32::try_from(MAX_LIVE_TASKS + 5).unwrap();
+    g.word(0xD100_0000 | (bound << 10) | (19 << 5) | 2); // sub x2, x19, #(MAX_LIVE_TASKS + 5)
+    let hit_bound = g.branch_if_zero(2);
+    let b_loop = g.code.len();
+    let off = (loop_pc as isize) - (b_loop as isize);
+    g.word(0x1400_0000 | ((off as u32) & 0x03FF_FFFF)); // b loop_pc
+    let bound_at = g.code.len();
+    g.patch_branch(hit_bound, bound_at);
+    g.movz(0, 99);
+    g.syscall(93); // exit(99)
+    let done = g.code.len();
+    g.patch_branch(to_done, done);
+    g.movz(2, u16::try_from(MAX_LIVE_TASKS - 1).unwrap());
+    g.eor_w(19, 2);
+    g.expect_zero(19, 42);
+    g.movz(0, 0);
+    g.syscall(94); // exit_group(0)
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    g.movz(0, 0);
+    g.syscall(93); // exit(0)
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["forkbomb"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert!(out.is_empty(), "{tier:?}");
+    }
+}
+
 /// `CLONE_VM` (the flag `vfork` passes) keeps one address space: the parent's store is seen by the
 /// child and the child's store is seen by the parent, unlike `fork`'s copy-on-write. The main
 /// process exits 0 only when both directions hold (1: the child's store did not come back,
@@ -1479,7 +1817,7 @@ fn clone_vm_shares_writes_between_parent_and_child() {
 fn a_vfork_parent_resumes_after_the_child_execs() {
     let dir = std::env::temp_dir().join(format!("ounce_vfork_exec_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("writer"), writer_guest("exec ok\n")).unwrap();
+    write_exec(&dir, "writer", &writer_guest("exec ok\n"));
     let mut g = GuestAsm::new();
     let path = g.text("/writer");
     let parent_text = g.text("parent\n");
@@ -1961,9 +2299,16 @@ fn exec_call_guest(nr: u16, dirfd: i64, path: &str, argv: &[&str], envp: &[&str]
     tiny_elf(&code)
 }
 
-/// A guest that writes `image` to `/tmp/prog` in the scratch area and execs it, exiting with x0 (the
-/// errno) if the exec returns. This is the one way to exec a scratch program without `--root`.
-fn scratch_writer_guest(image: &[u8]) -> Vec<u8> {
+/// A guest that writes `image` to `/tmp/prog` in the scratch area (with `mode`) and execs it, exiting
+/// with x0 (the errno) if the exec returns. This is the one way to exec a scratch program without
+/// `--root`.
+fn scratch_writer_guest(image: &[u8], mode: u64) -> Vec<u8> {
+    scratch_writer_guest_with(image, mode, false)
+}
+
+/// [`scratch_writer_guest`], optionally running the written file by its descriptor instead:
+/// `execveat(fd, "", NULL, NULL, AT_EMPTY_PATH)`, the call behind `fexecve`.
+fn scratch_writer_guest_with(image: &[u8], mode: u64, fexec: bool) -> Vec<u8> {
     const BASE: u64 = 0x40_0000;
     const CODE_OFF: u64 = 120;
     let mut data: Vec<u8> = Vec::new();
@@ -1976,7 +2321,7 @@ fn scratch_writer_guest(image: &[u8]) -> Vec<u8> {
         code.extend(load_imm(10, path_addr));
         code.push(0xAA0A_03E1); // mov x1, x10
         code.extend(load_imm(2, 0o101)); // O_CREAT | O_WRONLY
-        code.extend(load_imm(3, 0o644));
+        code.extend(load_imm(3, mode));
         code.push(0xD280_0000 | 56 << 5 | 8); // mov x8, #56 (openat)
         code.push(0xD400_0001); // svc #0
         code.push(0xAA00_03E9); // mov x9, x0 (the fd)
@@ -1985,10 +2330,19 @@ fn scratch_writer_guest(image: &[u8]) -> Vec<u8> {
         code.extend(load_imm(2, image.len() as u64));
         code.push(0xD280_0000 | 64 << 5 | 8); // mov x8, #64 (write)
         code.push(0xD400_0001); // svc #0
-        code.push(0xAA0A_03E0); // mov x0, x10
-        code.push(0xAA1F_03E1); // mov x1, xzr (argv = NULL)
-        code.push(0xAA1F_03E2); // mov x2, xzr (envp = NULL)
-        code.push(0xD280_0000 | 221 << 5 | 8); // mov x8, #221 (execve)
+        if fexec {
+            code.push(0xAA09_03E0); // mov x0, x9 (the fd)
+            code.extend(load_imm(1, path_addr + 9)); // the NUL ending "/tmp/prog": an empty path
+            code.push(0xAA1F_03E2); // mov x2, xzr (argv = NULL)
+            code.push(0xAA1F_03E3); // mov x3, xzr (envp = NULL)
+            code.extend(load_imm(4, 0x1000)); // AT_EMPTY_PATH
+            code.push(0xD280_0000 | 281 << 5 | 8); // mov x8, #281 (execveat)
+        } else {
+            code.push(0xAA0A_03E0); // mov x0, x10
+            code.push(0xAA1F_03E1); // mov x1, xzr (argv = NULL)
+            code.push(0xAA1F_03E2); // mov x2, xzr (envp = NULL)
+            code.push(0xD280_0000 | 221 << 5 | 8); // mov x8, #221 (execve)
+        }
         code.push(0xD400_0001); // svc #0
         code.push(0xD280_0BA8); // mov x8, #93 (exit)
         code.push(0xD400_0001); // svc #0
@@ -2011,7 +2365,7 @@ fn scratch_writer_guest(image: &[u8]) -> Vec<u8> {
 fn execve_replaces_the_image_and_runs_it_with_new_args() {
     let dir = std::env::temp_dir().join(format!("ounce_exec_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("args"), ARGS).unwrap();
+    write_exec(&dir, "args", ARGS);
     let elf = exec_guest("/args", &["args", "one", "two words"]);
     for tier in TIERS {
         let mut cap = Capture::default();
@@ -2037,7 +2391,7 @@ fn execve_of_a_non_elf_returns_enoexec_and_the_old_image_runs() {
     use super::syscalls::ENOEXEC;
     let dir = std::env::temp_dir().join(format!("ounce_exec_bad_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("bad"), b"not an elf\n").unwrap();
+    write_exec(&dir, "bad", b"not an elf\n");
     let elf = exec_guest("/bad", &["bad"]);
     let mut cap = Capture::default();
     let opts = Options {
@@ -2061,7 +2415,7 @@ fn execve_of_a_non_elf_returns_enoexec_and_the_old_image_runs() {
 fn execve_from_a_multi_thread_process_kills_the_other_threads() {
     let dir = std::env::temp_dir().join(format!("ounce_mtexec_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("mtexec"), MTEXEC).unwrap();
+    write_exec(&dir, "mtexec", MTEXEC);
     for tier in TIERS {
         let opts = Options {
             tier,
@@ -2132,12 +2486,58 @@ fn exec_closes_o_cloexec_descriptors_and_keeps_the_rest() {
     assert!(!proc.is_fd_open(closed), "O_CLOEXEC closes it");
 }
 
+/// An armed `alarm`/`setitimer` timer stays with the parent at `fork` and is not inherited by the child, while
+/// `execve` keeps it, as `setitimer(2)` says ("A child created via fork does not inherit its parent's interval
+/// timers. Interval timers are preserved across execve").
+#[test]
+fn fork_clears_the_interval_timer_and_exec_keeps_it() {
+    use super::syscalls::{Outcome, Process, SYS_GETITIMER, SYS_SETITIMER};
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    // struct itimerval { interval: {0 s, 0 us}, value: {100 s, 0 us} }
+    for (i, word) in [0u64, 0, 100, 0].into_iter().enumerate() {
+        mem.write_u64(0x1000 + i as u64 * 8, word).unwrap();
+    }
+    assert_eq!(
+        proc.dispatch(SYS_SETITIMER, [0, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    // seconds left on ITIMER_REAL, read back through getitimer
+    let secs_left = |p: &mut Process, mem: &mut Memory, out: &mut Capture| {
+        assert_eq!(
+            p.dispatch(SYS_GETITIMER, [0, 0x1100, 0, 0, 0, 0], mem, out),
+            Outcome::Return(0)
+        );
+        mem.read_u64(0x1100 + 16).unwrap()
+    };
+    assert!(
+        secs_left(&mut proc, &mut mem, &mut out) >= 99,
+        "the parent's timer is armed"
+    );
+
+    let mut child = proc.forked(2);
+    assert_eq!(
+        secs_left(&mut child, &mut mem, &mut out),
+        0,
+        "the forked child has no timer"
+    );
+    assert!(
+        secs_left(&mut proc, &mut mem, &mut out) >= 99,
+        "fork leaves the parent's timer armed"
+    );
+
+    proc.exec_reset(0x2000, "/args", &[], Vec::new());
+    assert!(secs_left(&mut proc, &mut mem, &mut out) >= 99, "execve keeps the timer");
+}
+
 /// `execveat` with a plain path and `flags = 0` replaces the image exactly like `execve`.
 #[test]
 fn execveat_with_a_plain_path_replaces_the_image() {
     let dir = std::env::temp_dir().join(format!("ounce_execat_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("args"), ARGS).unwrap();
+    write_exec(&dir, "args", ARGS);
     let elf = exec_call_guest(281, -100, "/args", &["args", "one", "two words"], &[], 0);
     for tier in TIERS {
         let mut cap = Capture::default();
@@ -2157,15 +2557,15 @@ fn execveat_with_a_plain_path_replaces_the_image() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// `execveat` flags other than 0 are `EOPNOTSUPP` (#1437): `AT_EMPTY_PATH` (0x1000) and
-/// `AT_SYMLINK_NOFOLLOW` (0x100) must not silently exec, and the old image keeps running.
+/// `AT_SYMLINK_NOFOLLOW` (0x100) is still `EOPNOTSUPP` (#1437): it must not silently exec, and the old
+/// image keeps running. `AT_EMPTY_PATH` is supported (see the fexecve tests); an unknown flag bit is `EINVAL`.
 #[test]
-fn execveat_with_flags_is_eopnotsupp_and_the_old_image_runs() {
-    use super::syscalls::EOPNOTSUPP;
+fn execveat_with_unsupported_flags_fails_and_the_old_image_runs() {
+    use super::syscalls::{EINVAL, EOPNOTSUPP};
     let dir = std::env::temp_dir().join(format!("ounce_execflags_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("args"), ARGS).unwrap();
-    for flags in [0x1000u64, 0x100] {
+    write_exec(&dir, "args", ARGS);
+    for (flags, errno) in [(0x100u64, EOPNOTSUPP), (0x2000, EINVAL)] {
         let elf = exec_call_guest(281, -100, "/args", &["args"], &[], flags);
         for tier in TIERS {
             let mut cap = Capture::default();
@@ -2178,10 +2578,9 @@ fn execveat_with_flags_is_eopnotsupp_and_the_old_image_runs() {
             // the guest exits with x0, the errno execveat returned; ARGS would exit 1 and print
             assert_eq!(
                 r.stop,
-                Stop::Exited(-(EOPNOTSUPP as i32)),
+                Stop::Exited(-(errno as i32)),
                 "flags={flags:#x} {tier:?}: {r:?}"
             );
-            assert_eq!(r.exit_status(), 161, "flags={flags:#x} {tier:?}");
             assert!(cap.out.is_empty(), "flags={flags:#x} {tier:?}");
         }
     }
@@ -2194,7 +2593,7 @@ fn execveat_with_flags_is_eopnotsupp_and_the_old_image_runs() {
 fn execve_passes_the_new_environment_and_keeps_the_working_directory() {
     let dir = std::env::temp_dir().join(format!("ounce_execenv_{}", std::process::id()));
     std::fs::create_dir_all(dir.join("work/sub")).unwrap();
-    std::fs::write(dir.join("envcwd"), ENVCWD).unwrap();
+    write_exec(&dir, "envcwd", ENVCWD);
     let elf = exec_call_guest(221, 0, "/envcwd", &["envcwd"], &["NEW=2", "B=3"], 0);
     for tier in TIERS {
         let mut cap = Capture::default();
@@ -2226,7 +2625,7 @@ fn exec_keeps_the_process_identity() {
         let mut g = GuestAsm::new();
         g.syscall(nr); // getpid / getppid: the result stays in x0
         g.syscall(93); // exit(x0)
-        std::fs::write(dir.join(file), g.elf()).unwrap();
+        write_exec(&dir, file, &g.elf());
         let elf = exec_guest(&format!("/{file}"), &[file]);
         for tier in TIERS {
             let mut cap = Capture::default();
@@ -2243,17 +2642,18 @@ fn exec_keeps_the_process_identity() {
 }
 
 /// Every load failure returns its own errno and the old program keeps running (it exits with x0,
-/// which only the code after the `execve` reaches): a `#!` script is `ENOEXEC`, a dynamic program
-/// whose interpreter is not under `--root` is `ENOENT`, and a directory is `EACCES`.
+/// which only the code after the `execve` reaches): a `#!` script whose interpreter is not under `--root`
+/// is `ENOENT` (as on Linux; before scripts were followed it was `ENOEXEC`), a dynamic program whose
+/// interpreter is not under `--root` is `ENOENT`, and a directory is `EACCES`.
 #[test]
 fn exec_failures_return_their_errno_and_keep_the_old_image_running() {
-    use super::syscalls::{EACCES, ENOENT, ENOEXEC};
+    use super::syscalls::{EACCES, ENOENT};
     let dir = std::env::temp_dir().join(format!("ounce_execfail_{}", std::process::id()));
     std::fs::create_dir_all(dir.join("somedir")).unwrap();
-    std::fs::write(dir.join("script"), b"#!/bin/sh\necho hi\n").unwrap();
-    std::fs::write(dir.join("dynmain"), DYNMAIN).unwrap(); // needs /lib/fake-ld.so, absent here
+    write_exec(&dir, "script", b"#!/bin/sh\necho hi\n");
+    write_exec(&dir, "dynmain", DYNMAIN); // needs /lib/fake-ld.so, absent here
     for (path, errno, status) in [
-        ("/script", ENOEXEC, 248),
+        ("/script", ENOENT, 254),
         ("/dynmain", ENOENT, 254),
         ("/somedir", EACCES, 243),
     ] {
@@ -2272,6 +2672,154 @@ fn exec_failures_return_their_errno_and_keep_the_old_image_running() {
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Writes an executable fixture under `dir`. A file from `fs::write` is 0644, which Linux refuses to
+/// exec (`EACCES`), so give it execute bits where the host has them (a host without POSIX modes has no
+/// execute permission to grant or check).
+fn write_exec(dir: &std::path::Path, name: &str, bytes: &[u8]) {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// Runs `exec_guest(path, argv)` on every engine with `files` written under a fresh `--root`, and returns
+/// the guest's exit status and output (identical on every engine, or the test fails).
+fn run_exec_with_files(name: &str, files: &[(&str, &[u8])], path: &str, argv: &[&str]) -> (i32, String) {
+    let dir = std::env::temp_dir().join(format!("ounce_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, bytes) in files {
+        write_exec(&dir, file, bytes);
+    }
+    let elf = exec_guest(path, argv);
+    let mut seen: Option<(i32, String)> = None;
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            root: Some(dir.clone()),
+            ..Options::default()
+        };
+        let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+        let Stop::Exited(code) = r.stop else {
+            panic!("{tier:?}: {r:?}")
+        };
+        let got = (code, String::from_utf8_lossy(&cap.out).into_owned());
+        if let Some(first) = &seen {
+            assert_eq!(first, &got, "{tier:?} disagrees with the first engine");
+        }
+        seen = Some(got);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    seen.unwrap()
+}
+
+/// `execve` of a `#!` script runs its interpreter with Linux's argv: the interpreter, the line's single
+/// optional argument (spaces kept), the script path as the caller gave it, then the caller's argv[1..].
+/// `args.elf` is the interpreter and prints what it got; its exit status is its argc.
+#[test]
+fn execve_of_a_shebang_script_runs_the_interpreter_with_linux_argv() {
+    let files: &[(&str, &[u8])] = &[
+        ("args", ARGS),
+        ("with_arg", b"#!/args -x  y z \nbody ignored\n"),
+        ("no_arg", b"#!/args\n"),
+        ("blanks", b"#! \t/args \t-q\t\n"),
+    ];
+    let page = |lines: &[&str]| {
+        format!(
+            "argc={}\n{}pagesz=4096\n",
+            lines.len(),
+            lines.iter().map(|l| format!("argv: {l}\n")).collect::<String>()
+        )
+    };
+    let (stop, out) = run_exec_with_files("shebang1", files, "/with_arg", &["with_arg", "one"]);
+    assert_eq!(stop, 4);
+    assert_eq!(out, page(&["/args", "-x  y z", "/with_arg", "one"]));
+    let (stop, out) = run_exec_with_files("shebang2", files, "/no_arg", &["whatever"]);
+    assert_eq!(stop, 2);
+    assert_eq!(out, page(&["/args", "/no_arg"]));
+    let (stop, out) = run_exec_with_files("shebang3", files, "/blanks", &["blanks", "a", "b"]);
+    assert_eq!(stop, 5);
+    assert_eq!(out, page(&["/args", "-q", "/blanks", "a", "b"]));
+}
+
+/// An interpreter that is itself a script is followed: each level rebuilds argv. Five nested scripts run;
+/// the sixth is `ELOOP`, and a script whose interpreter is missing or not an ELF or script fails with
+/// the errno Linux gives (`ENOENT`, `ENOEXEC`) with the old program still running.
+#[test]
+fn execve_follows_nested_shebangs_up_to_linux_s_limit() {
+    use super::syscalls::{ELOOP, ENOENT, ENOEXEC};
+    let nested = |n: usize| -> Vec<(String, Vec<u8>)> {
+        let mut files = vec![("args".to_string(), ARGS.to_vec())];
+        for i in 0..n {
+            let next = if i + 1 == n {
+                "/args".to_string()
+            } else {
+                format!("/s{}", i + 1)
+            };
+            files.push((format!("s{i}"), format!("#!{next} -{i}\n").into_bytes()));
+        }
+        files
+    };
+    let run_chain = |name: &str, n: usize| {
+        let owned = nested(n);
+        let files: Vec<(&str, &[u8])> = owned.iter().map(|(a, b)| (a.as_str(), b.as_slice())).collect();
+        run_exec_with_files(name, &files, "/s0", &["s0", "end"])
+    };
+    // two levels: s1's interpreter line is applied to s0's rebuilt argv
+    let (stop, out) = run_chain("shebang_n2", 2);
+    assert_eq!(stop, 6);
+    assert_eq!(
+        out,
+        "argc=6\nargv: /args\nargv: -1\nargv: /s1\nargv: -0\nargv: /s0\nargv: end\npagesz=4096\n"
+    );
+    let (stop, _) = run_chain("shebang_n5", 5);
+    assert_eq!(stop, 2 + 2 * 5); // each level adds the interpreter and its argument
+    let (stop, out) = run_chain("shebang_n6", 6);
+    assert_eq!(stop, -(ELOOP as i32));
+    assert!(out.is_empty(), "{out:?}");
+    let files: &[(&str, &[u8])] = &[
+        ("gone", b"#!/nowhere\n"),
+        ("junk", b"not an elf\n"),
+        ("viajunk", b"#!/junk\n"),
+        ("empty", b"#!\n"),
+    ];
+    for (path, errno) in [("/gone", ENOENT), ("/viajunk", ENOEXEC), ("/empty", ENOEXEC)] {
+        let (stop, out) = run_exec_with_files("shebang_err", files, path, &[path]);
+        assert_eq!(stop, -(errno as i32), "{path}");
+        assert!(out.is_empty(), "{path}: {out:?}");
+    }
+}
+
+/// The first-line reader: the interpreter is the first word, the rest of the line is one argument, blanks
+/// around the line go, and a line that is empty, not UTF-8 or longer than 256 bytes without a newline is
+/// `ENOEXEC`.
+#[test]
+fn parse_shebang_reads_the_first_line_like_linux() {
+    use super::syscalls::{ENOEXEC, parse_shebang};
+    let ok = |text: &[u8]| parse_shebang(text);
+    assert_eq!(ok(b"#!/bin/sh\nrest"), Ok(("/bin/sh".to_string(), None)));
+    assert_eq!(ok(b"#!/bin/sh"), Ok(("/bin/sh".to_string(), None)));
+    assert_eq!(
+        ok(b"#!  /usr/bin/env python3 -u  \n"),
+        Ok(("/usr/bin/env".to_string(), Some("python3 -u".to_string())))
+    );
+    assert_eq!(
+        ok(b"#!\t/a\t\t-b\tc\n"),
+        Ok(("/a".to_string(), Some("-b\tc".to_string())))
+    );
+    assert_eq!(ok(b"#!\n"), Err(-ENOEXEC));
+    assert_eq!(ok(b"#! \t \n"), Err(-ENOEXEC));
+    assert_eq!(ok(b"#!/\xff\n"), Err(-ENOEXEC));
+    let mut long = b"#!/".to_vec();
+    long.extend(std::iter::repeat_n(b'a', 400));
+    assert_eq!(ok(&long), Err(-ENOEXEC));
+    long.insert(100, b'\n');
+    assert_eq!(ok(&long).map(|(i, _)| i.len()), Ok(98));
 }
 
 /// A path that escapes `--root` must not exec the host file behind it: neither `..` in the guest
@@ -2310,7 +2858,7 @@ fn exec_cannot_escape_the_root() {
 fn a_failed_exec_does_not_close_a_cloexec_descriptor() {
     let dir = std::env::temp_dir().join(format!("ounce_execfd_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("bad"), b"not an elf\n").unwrap();
+    write_exec(&dir, "bad", b"not an elf\n");
     let mut g = GuestAsm::new();
     let file = g.text("/tmp/data");
     let bad = g.text("/bad");
@@ -2367,7 +2915,7 @@ fn exec_keeps_a_plain_descriptor_open_with_its_contents() {
     reader.syscall(64); // write(1, buf, n)
     reader.movz(0, 0);
     reader.syscall(93); // exit(0)
-    std::fs::write(dir.join("reader"), reader.elf()).unwrap();
+    write_exec(&dir, "reader", &reader.elf());
 
     let mut g = GuestAsm::new();
     let file = g.text("/tmp/data");
@@ -2412,12 +2960,83 @@ fn exec_keeps_a_plain_descriptor_open_with_its_contents() {
 /// to `/tmp/prog` and execs it.
 #[test]
 fn execve_runs_a_program_written_to_the_scratch_area() {
-    let elf = scratch_writer_guest(&writer_guest("from scratch\n"));
+    let elf = scratch_writer_guest(&writer_guest("from scratch\n"), 0o755);
     for tier in TIERS {
         let (r, out) = go(&elf, &["exec"], tier);
         assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
         assert_eq!(out, "from scratch\n", "{tier:?}");
     }
+}
+
+/// `fexecve`: `execveat(fd, "", ..., AT_EMPTY_PATH)` runs the file the descriptor refers to, on every
+/// engine (#1092). The guest writes a program to `/tmp/prog`, keeps the descriptor open, and runs it by fd.
+#[test]
+fn execveat_with_at_empty_path_runs_the_file_behind_a_descriptor() {
+    let elf = scratch_writer_guest_with(&writer_guest("from fd\n"), 0o755, true);
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["exec"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(out, "from fd\n", "{tier:?}");
+    }
+}
+
+/// `fexecve` checks the file behind the descriptor too: a scratch program without execute
+/// permission is `EACCES`, as for a path.
+#[test]
+fn execveat_with_at_empty_path_of_a_non_executable_file_is_eacces() {
+    use super::syscalls::EACCES;
+    let elf = scratch_writer_guest_with(&writer_guest("must not run\n"), 0o644, true);
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["exec"], tier);
+        assert_eq!(r.stop, Stop::Exited(-(EACCES as i32)), "{tier:?}: {r:?}");
+        assert_eq!(out, "", "{tier:?}");
+    }
+}
+
+/// A scratch program without execute permission is not run: Linux's `do_open_execat` checks
+/// `MAY_EXEC` before reading the image, so the guest's `execve` returns `EACCES` and the old image
+/// exits with it, printing nothing.
+#[test]
+fn execve_of_a_scratch_program_without_execute_permission_is_eacces() {
+    use super::syscalls::EACCES;
+    let elf = scratch_writer_guest(&writer_guest("must not run\n"), 0o644);
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["exec"], tier);
+        assert_eq!(r.stop, Stop::Exited(-(EACCES as i32)), "{tier:?}: {r:?}");
+        assert_eq!(out, "", "{tier:?}");
+    }
+}
+
+/// The same for a host file under `--root`: 0644 is `EACCES`, and 0755 runs it (`ARGS` exits with
+/// its argc, 1). The mode comes from the host entry, as `stat` reports it.
+#[cfg(unix)]
+#[test]
+fn execve_of_a_host_file_without_execute_permission_is_eacces() {
+    use super::syscalls::EACCES;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("ounce_execperm_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("args");
+    std::fs::write(&file, ARGS).unwrap();
+    let elf = exec_guest("/args", &["args"]);
+    for (mode, want, out) in [
+        (0o644, -(EACCES as i32), ""),
+        (0o755, 1, "argc=1\nargv: args\npagesz=4096\n"),
+    ] {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        for tier in TIERS {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                root: Some(dir.clone()),
+                ..Options::default()
+            };
+            let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+            assert_eq!(r.stop, Stop::Exited(want), "{mode:o} {tier:?}: {r:?}");
+            assert_eq!(String::from_utf8_lossy(&cap.out), out, "{mode:o} {tier:?}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `--cpu=native` has one fixed host window for its address space, so an exec there stops the run
@@ -2427,7 +3046,7 @@ fn execve_runs_a_program_written_to_the_scratch_area() {
 #[test]
 fn execve_under_the_native_tier_is_unimplemented() {
     use super::runner::EXIT_UNIMPLEMENTED_SYSCALL;
-    let elf = scratch_writer_guest(&writer_guest("from scratch\n"));
+    let elf = scratch_writer_guest(&writer_guest("from scratch\n"), 0o755);
     let mut cap = Capture::default();
     let opts = Options {
         tier: CpuTier::Native,
@@ -2718,7 +3337,7 @@ fn exec_closes_a_descriptor_opened_with_o_cloexec_and_keeps_scratch_files() {
     );
 }
 
-/// The `execveat` edges at the dispatch level: any nonzero flags are `EOPNOTSUPP` (before the path
+/// The `execveat` edges at the dispatch level: `AT_SYMLINK_NOFOLLOW` is `EOPNOTSUPP` (before the path
 /// is even read), an empty path is `ENOENT`, and an over-long path or argv string is
 /// `ENAMETOOLONG`. None of them reaches the runner, so the old image is untouched.
 #[test]
@@ -2735,13 +3354,11 @@ fn execveat_flags_empty_path_and_overlong_strings_are_rejected() {
         Outcome::Return(fd) if fd >= 3
     ));
 
-    for flags in [0x1000u64, 0x100] {
-        assert_eq!(
-            proc.dispatch(SYS_EXECVEAT, [AT_FDCWD, 0x1000, 0, 0, flags, 0], &mut mem, &mut out),
-            Outcome::Return(-EOPNOTSUPP),
-            "execveat flags {flags:#x}"
-        );
-    }
+    assert_eq!(
+        proc.dispatch(SYS_EXECVEAT, [AT_FDCWD, 0x1000, 0, 0, 0x100, 0], &mut mem, &mut out),
+        Outcome::Return(-EOPNOTSUPP),
+        "execveat AT_SYMLINK_NOFOLLOW"
+    );
     // an empty path is ENOENT (already covered for a missing file by execve_of_a_missing_path_is_enoent)
     mem.write_bytes(0x1100, b"\0").unwrap();
     assert_eq!(
@@ -2791,7 +3408,7 @@ fn execveat_resolves_a_relative_path_against_its_dirfd() {
     );
     let image = writer_guest("hi\n");
     mem.write_bytes(0x4000, &image).unwrap();
-    let file = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1010, 0o102, 0o644, 0, 0], &mut mem, &mut out) {
+    let file = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1010, 0o102, 0o755, 0, 0], &mut mem, &mut out) {
         Outcome::Return(fd) if fd >= 3 => fd as u64,
         other => panic!("open failed: {other:?}"),
     };
@@ -2825,6 +3442,155 @@ fn execveat_resolves_a_relative_path_against_its_dirfd() {
     assert_eq!(spec.image, image, "the runner gets the file's bytes");
 }
 
+/// `execveat(fd, "", ..., AT_EMPTY_PATH)` at the dispatch level: the descriptor's file reaches the runner
+/// under its scratch path; a bad descriptor, `AT_FDCWD`, a directory and a pipe are refused with Linux's
+/// errnos; an unknown flag bit is `EINVAL`; a `#!` script gets `/dev/fd/N` as its script argument, and is
+/// `ENOENT` when the descriptor closes on exec (the interpreter could not reopen it).
+#[test]
+fn execveat_at_empty_path_dispatch_edges() {
+    use super::syscalls::{
+        EACCES, EBADF, EINVAL, ENOENT, Outcome, Process, SYS_EXECVEAT, SYS_OPENAT, SYS_PIPE2, SYS_WRITE,
+    };
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const AT_EMPTY_PATH: u64 = 0x1000;
+    const O_CLOEXEC: u64 = 0o2000000;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x10000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    mem.write_bytes(0x1000, b"/tmp/prog\0").unwrap();
+    mem.write_bytes(0x1100, b"\0").unwrap(); // the empty path
+    mem.write_bytes(0x1200, b"prog\0").unwrap();
+    mem.write_u64(0x1280, 0x1200).unwrap(); // argv = {"prog", NULL}
+    mem.write_u64(0x1288, 0).unwrap();
+    let image = writer_guest("hi\n");
+    mem.write_bytes(0x4000, &image).unwrap();
+    let open_and_fill = |proc: &mut Process, mem: &mut Memory, flags: u64, bytes: &[u8], at: u64| -> u64 {
+        mem.write_bytes(at, bytes).unwrap();
+        let fd = match proc.dispatch(
+            SYS_OPENAT,
+            [AT_FDCWD, 0x1000, 0o102 | flags, 0o755, 0, 0],
+            mem,
+            &mut Capture::default(),
+        ) {
+            Outcome::Return(fd) if fd >= 3 => fd as u64,
+            other => panic!("open failed: {other:?}"),
+        };
+        assert_eq!(
+            proc.dispatch(
+                SYS_WRITE,
+                [fd, at, bytes.len() as u64, 0, 0, 0],
+                mem,
+                &mut Capture::default()
+            ),
+            Outcome::Return(bytes.len() as i64)
+        );
+        fd
+    };
+
+    let fd = open_and_fill(&mut proc, &mut mem, 0, &image, 0x4000);
+    let r = proc.dispatch(
+        SYS_EXECVEAT,
+        [fd, 0x1100, 0x1280, 0, AT_EMPTY_PATH, 0],
+        &mut mem,
+        &mut out,
+    );
+    let Outcome::Exec(spec) = r else {
+        panic!("fexecve of a scratch file must reach the runner: {r:?}");
+    };
+    assert_eq!(spec.path, "/tmp/prog", "named by the scratch path that holds the inode");
+    assert_eq!(spec.argv, ["prog"]);
+    assert_eq!(spec.image, image);
+
+    // an empty path without AT_EMPTY_PATH stays ENOENT
+    assert_eq!(
+        proc.dispatch(SYS_EXECVEAT, [fd, 0x1100, 0x1280, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-ENOENT)
+    );
+    // a non-empty path with AT_EMPTY_PATH is a plain path lookup; dirfd is not used as the file
+    assert!(matches!(
+        proc.dispatch(
+            SYS_EXECVEAT,
+            [AT_FDCWD, 0x1000, 0x1280, 0, AT_EMPTY_PATH, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Exec(_)
+    ));
+    let call = |proc: &mut Process, mem: &mut Memory, fd: u64, flags: u64| {
+        proc.dispatch(
+            SYS_EXECVEAT,
+            [fd, 0x1100, 0x1280, 0, flags, 0],
+            mem,
+            &mut Capture::default(),
+        )
+    };
+    assert_eq!(
+        call(&mut proc, &mut mem, 99, AT_EMPTY_PATH),
+        Outcome::Return(-EBADF),
+        "unopened fd"
+    );
+    assert_eq!(
+        call(&mut proc, &mut mem, AT_FDCWD, AT_EMPTY_PATH),
+        Outcome::Return(-EACCES),
+        "the cwd"
+    );
+    assert_eq!(
+        call(&mut proc, &mut mem, fd, AT_EMPTY_PATH | 0x2000),
+        Outcome::Return(-EINVAL),
+        "unknown bit"
+    );
+    mem.write_bytes(0x1300, b"/tmp\0").unwrap();
+    let dirfd = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1300, 0o200000, 0, 0, 0], &mut mem, &mut out) {
+        Outcome::Return(fd) if fd >= 3 => fd as u64,
+        other => panic!("open of the directory failed: {other:?}"),
+    };
+    assert_eq!(
+        call(&mut proc, &mut mem, dirfd, AT_EMPTY_PATH),
+        Outcome::Return(-EACCES),
+        "a directory"
+    );
+    assert_eq!(
+        proc.dispatch(SYS_PIPE2, [0x1400, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let pipe_rd = u64::from(mem.read_u32(0x1400).unwrap());
+    assert_eq!(
+        call(&mut proc, &mut mem, pipe_rd, AT_EMPTY_PATH),
+        Outcome::Return(-EACCES),
+        "a pipe"
+    );
+
+    // a script: the interpreter's script argument is /dev/fd/N, and a close-on-exec fd cannot be one
+    mem.write_bytes(0x1500, b"/tmp/interp\0").unwrap();
+    let interp = proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1500, 0o102, 0o755, 0, 0], &mut mem, &mut out);
+    let Outcome::Return(ifd) = interp else {
+        panic!("{interp:?}")
+    };
+    mem.write_bytes(0x4800, &image).unwrap();
+    proc.dispatch(
+        SYS_WRITE,
+        [ifd as u64, 0x4800, image.len() as u64, 0, 0, 0],
+        &mut mem,
+        &mut out,
+    );
+    let script = b"#!/tmp/interp\n";
+    let sfd = open_and_fill(&mut proc, &mut mem, 0, script, 0x4900);
+    match call(&mut proc, &mut mem, sfd, AT_EMPTY_PATH) {
+        Outcome::Exec(spec) => {
+            assert_eq!(spec.path, "/tmp/interp");
+            assert_eq!(spec.argv, ["/tmp/interp".to_string(), format!("/dev/fd/{sfd}")]);
+        }
+        other => panic!("a script by fd must run its interpreter: {other:?}"),
+    }
+    let cfd = open_and_fill(&mut proc, &mut mem, O_CLOEXEC, script, 0x4900);
+    assert_eq!(
+        call(&mut proc, &mut mem, cfd, AT_EMPTY_PATH),
+        Outcome::Return(-ENOENT),
+        "cloexec script"
+    );
+}
+
 /// Exec reaches the runner from a process with more than one live thread as from the only thread:
 /// the runner kills the other threads and the caller runs the new image as the leader (#1092;
 /// this pinned #1437's multi-thread stop until that slice landed). Exercised through `handle_svc`.
@@ -2842,7 +3608,7 @@ fn execve_with_more_than_one_thread_reaches_the_runner() {
     let image = writer_guest("hi\n");
     mem.write_bytes(0x4000, &image).unwrap();
     let mut out = Capture::default();
-    let fd = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) {
+    let fd = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1000, 0o102, 0o755, 0, 0], &mut mem, &mut out) {
         Outcome::Return(fd) if fd >= 3 => fd as u64,
         other => panic!("open failed: {other:?}"),
     };
@@ -11318,4 +12084,120 @@ fn dev_shm_read_write_test() {
 fn at_random_is_fixed_only_under_deterministic() {
     assert_eq!(super::elf::at_random_bytes(true), [0x5a; 16]);
     assert_ne!(super::elf::at_random_bytes(false), super::elf::at_random_bytes(false));
+}
+
+/// Process groups and sessions as data (#1092): the first process leads its own session and group; a forked
+/// child joins its parent's, so `setsid` and `setpgid(0, 0)` work in it (what `subprocess` with
+/// `start_new_session` or `process_group=0` calls) and a program that already leads a group is refused.
+#[test]
+fn setsid_and_setpgid_move_the_caller_between_sessions_and_groups() {
+    use super::syscalls::{EINVAL, EPERM, ESRCH, Outcome, Process, SYS_GETPGID, SYS_SETPGID, SYS_SETSID};
+    use crate::mmu::Memory;
+
+    const SYS_GETSID: u64 = 156;
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    let mut call = |p: &mut Process, nr: u64, a: [u64; 6]| match p.dispatch(nr, a, &mut mem, &mut out) {
+        Outcome::Return(v) => v,
+        other => panic!("syscall {nr}: {other:?}"),
+    };
+
+    // the first process (pid 1) leads its own group and session, so it may not start another
+    let mut parent = Process::new(0x10000);
+    assert_eq!(call(&mut parent, SYS_GETPGID, [0; 6]), 1);
+    assert_eq!(call(&mut parent, SYS_GETSID, [0; 6]), 1);
+    assert_eq!(
+        call(&mut parent, SYS_SETSID, [0; 6]),
+        -EPERM,
+        "a group leader cannot setsid"
+    );
+    assert_eq!(
+        call(&mut parent, SYS_SETPGID, [0, 0, 0, 0, 0, 0]),
+        -EPERM,
+        "a session leader cannot setpgid"
+    );
+
+    // a forked child starts in its parent's group and session
+    let mut child = parent.forked(2);
+    assert_eq!(
+        call(&mut child, SYS_GETPGID, [0; 6]),
+        1,
+        "the child is in the parent's group"
+    );
+    assert_eq!(
+        call(&mut child, SYS_GETSID, [0; 6]),
+        1,
+        "the child is in the parent's session"
+    );
+    assert_eq!(
+        call(&mut child, SYS_GETPGID, [2, 0, 0, 0, 0, 0]),
+        1,
+        "by its own pid too"
+    );
+    assert_eq!(call(&mut child, SYS_GETPGID, [7, 0, 0, 0, 0, 0]), -ESRCH);
+
+    // setpgid(0, 0) in the child: a group of its own, same session; argument errors first
+    let mut group = parent.forked(3);
+    assert_eq!(
+        call(&mut group, SYS_SETPGID, [0, u64::MAX, 0, 0, 0, 0]),
+        -EINVAL,
+        "negative pgid"
+    );
+    assert_eq!(
+        call(&mut group, SYS_SETPGID, [9, 0, 0, 0, 0, 0]),
+        -ESRCH,
+        "not itself nor a child"
+    );
+    assert_eq!(call(&mut group, SYS_SETPGID, [0, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(call(&mut group, SYS_GETPGID, [0; 6]), 3);
+    assert_eq!(call(&mut group, SYS_GETSID, [0; 6]), 1, "setpgid keeps the session");
+    assert_eq!(call(&mut group, SYS_SETSID, [0; 6]), -EPERM, "it now leads a group");
+    assert_eq!(
+        call(&mut group, SYS_SETPGID, [3, 3, 0, 0, 0, 0]),
+        0,
+        "naming its own pid and group is fine"
+    );
+    assert_eq!(
+        call(&mut parent, SYS_GETPGID, [0; 6]),
+        1,
+        "the parent's group did not move"
+    );
+
+    // setsid in a child that is not a group leader: new session and group, named by its pid
+    let mut leader = parent.forked(4);
+    assert_eq!(call(&mut leader, SYS_SETSID, [0; 6]), 4);
+    assert_eq!(call(&mut leader, SYS_GETSID, [0; 6]), 4);
+    assert_eq!(call(&mut leader, SYS_GETSID, [4, 0, 0, 0, 0, 0]), 4);
+    assert_eq!(call(&mut leader, SYS_GETPGID, [0; 6]), 4);
+    assert_eq!(
+        call(&mut leader, SYS_SETSID, [0; 6]),
+        -EPERM,
+        "a second setsid is refused"
+    );
+    // and a child of the new session leader inherits both
+    let mut grandchild = leader.forked(5);
+    assert_eq!(call(&mut grandchild, SYS_GETSID, [0; 6]), 4);
+    assert_eq!(call(&mut grandchild, SYS_GETPGID, [0; 6]), 4);
+}
+
+/// `setpgid` aimed at a child, or into another group, needs the task table: it stops the run as
+/// unimplemented and says so, rather than answering success it did not do.
+#[test]
+fn setpgid_of_a_child_or_into_another_group_stops_unimplemented() {
+    use super::syscalls::{Outcome, Process, SYS_SETPGID};
+    use crate::mmu::Memory;
+
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    let mut parent = Process::new(0x10000);
+    parent.add_child(2, 17);
+    let mut child = parent.forked(2);
+    let Outcome::Unimplemented(why) = parent.dispatch(SYS_SETPGID, [2, 2, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("setpgid of a child must stop unimplemented");
+    };
+    assert!(why.contains("child process (pid 2)"), "{why}");
+    let Outcome::Unimplemented(why) = child.dispatch(SYS_SETPGID, [0, 77, 0, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("joining another group must stop unimplemented");
+    };
+    assert!(why.contains("process group 77"), "{why}");
 }

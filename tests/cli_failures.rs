@@ -248,6 +248,38 @@ fn run_cli(args: &[&str]) -> std::process::Output {
 }
 
 #[test]
+fn run_elf_missing_elf_names_the_path_and_is_a_load_error() {
+    let output = run_cli(&["run-elf", "/nonexistent/x.elf"]);
+    assert_eq!(output.status.code(), Some(72));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot read /nonexistent/x.elf"), "{stderr}");
+}
+
+#[test]
+fn run_elf_extra_argument_names_it_and_points_at_the_separator() {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/exitcode.elf");
+    let output = run_cli(&["run-elf", fixture, "extra"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unexpected argument 'extra' (guest arguments go after `--`)"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn run_elf_unreadable_stdin_file_names_the_path() {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/exitcode.elf");
+    let output = run_cli(&["run-elf", fixture, "--stdin=/nonexistent/in.txt"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("failed to open stdin file '/nonexistent/in.txt'"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn bare_command_prints_a_start_screen_and_runs_nothing() {
     let output = run_cli(&[]);
     let stdout = String::from_utf8_lossy(&output.stdout);

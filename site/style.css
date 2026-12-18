@@ -51,6 +51,7 @@ table{width:100%;border-collapse:collapse;font-size:.92rem}
 th,td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--edge)}
 th{background:var(--code)}
 .tbl table,.table-scroll table{min-width:640px}
+.tbl caption{caption-side:top;text-align:left;padding:0 0 8px;color:var(--muted);font-size:.9rem}
 
 footer{margin-top:40px;padding-top:20px;padding-bottom:40px;border-top:1px solid var(--edge);color:var(--muted);font-size:.9rem}
 footer p{margin:0 0 6px}

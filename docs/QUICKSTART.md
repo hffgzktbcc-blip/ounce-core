@@ -33,6 +33,23 @@ To cryptographically verify that a release archive was built by GitHub Actions f
 gh attestation verify ounce-core-linux-arm64.tar.gz --repo hffgzktbcc-blip/ounce-core
 ```
 
+Only the archives are attested. `SHA256SUMS` and the `.sha256` files are not, so a checksum match catches a truncated or corrupted download; the attestation is the check that binds the archive to this repository's release workflow.
+
+From a checkout of this repository, one script runs both checks and prints `OK`, `MISMATCH` or `could-not-check` for each (exit 1 only on a checksum mismatch):
+
+```sh
+scripts/verify-release.sh ounce-core-linux-arm64.tar.gz   # optional second argument: the tag
+```
+
+Prefer to build it yourself? Check out the same tag and build it; `rust-toolchain.toml` pins the compiler:
+
+```sh
+git clone https://github.com/hffgzktbcc-blip/ounce-core
+cd ounce-core
+git checkout v1.1.1
+cargo build --release --locked                            # ./target/release/ounce-core
+```
+
 Every release also ships per-target SPDX 2.3 SBOMs (`ounce-core-<target>.spdx.json`) listing the exact Rust dependency graph.
 
 ## Install from crates.io, container, or source

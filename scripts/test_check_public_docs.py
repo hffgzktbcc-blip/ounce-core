@@ -43,5 +43,29 @@ class DocChangeTest(unittest.TestCase):
         )
 
 
+class DocsNoneExemptionTest(unittest.TestCase):
+    def test_accepts_documented_separators_with_concrete_reason(self):
+        for body in (
+            'Docs: none, test-only change.',
+            'Summary line\n\nDocs: none — internal refactor; users see no changes',
+            'docs:   none - helper cleanup without CLI impact',
+            'DOCS: NONE: internal formatting change only',
+            'Docs: none – covers existing paths with unit tests',
+        ):
+            with self.subTest(body=body):
+                self.assertIsNotNone(check_public_docs.exemption_reason(body))
+
+    def test_rejects_missing_separator_or_trivial_reason(self):
+        for body in (
+            '',
+            'Docs: none',
+            'Docs: none test-only change.',
+            'Docs: none, ok',
+            'Docs: none — 1234567',
+        ):
+            with self.subTest(body=body):
+                self.assertIsNone(check_public_docs.exemption_reason(body))
+
+
 if __name__ == '__main__':
     unittest.main()

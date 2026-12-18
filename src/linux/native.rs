@@ -21,7 +21,7 @@
 use super::elf;
 use super::runner::{SvcAction, SvcStop, handle_svc};
 use super::signals::SyncFault;
-use super::syscalls::{ESRCH, Output, Process};
+use super::syscalls::{EINVAL, ESRCH, Output, PIDFD_NONBLOCK, Process};
 use super::threads::Threads;
 use crate::cpu::Cpu;
 use crate::cpu::nce::{NceEngine, NceExit};
@@ -244,6 +244,21 @@ fn drive_with_clock(
                     // so no task answers to the pid, as on a Linux with just this guest
                     SvcAction::Kill { .. } => {
                         cpu.regs.write_x(0, -ESRCH as u64);
+                    }
+                    // pidfd_open: natively the guest is the only process, so only its own pid
+                    // exists; a pidfd on it is valid but never signals while it runs
+                    SvcAction::PidFdOpen { pid, flags } => {
+                        let ret = if pid == 0 || pid > i32::MAX as u32 || flags & !PIDFD_NONBLOCK != 0 {
+                            -EINVAL
+                        } else if pid != proc.pid {
+                            -ESRCH
+                        } else {
+                            match proc.alloc_pidfd(pid, flags) {
+                                Ok(fd) => i64::from(fd),
+                                Err(e) => e,
+                            }
+                        };
+                        cpu.regs.write_x(0, ret as u64);
                     }
                     SvcAction::Stop(SvcStop::Exited { code, .. }) => {
                         return Ok(NativeRun {

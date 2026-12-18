@@ -5,10 +5,7 @@
 **Run 64-bit ARM Linux programs on your laptop - then check the answer.**
 Three engines execute the same program, and the result is compared against a named outside reference - real ARM silicon first, QEMU second. Written in safe Rust, one download, no Docker or VM. Not a QEMU replacement.
 
-[![CI](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml)
-[![Differential](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml)
-[![Release](https://img.shields.io/github/v/release/hffgzktbcc-blip/ounce-core?style=flat-square&color=84b89e)](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest) [![Downloads](https://img.shields.io/github/downloads/hffgzktbcc-blip/ounce-core/total)](https://github.com/hffgzktbcc-blip/ounce-core/releases)
-[![MIT](https://img.shields.io/badge/License-MIT-84b89e?style=flat-square)](LICENSE)
+[![CI](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml) [![Differential](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/differential.yml) [![Release](https://img.shields.io/github/v/release/hffgzktbcc-blip/ounce-core?style=flat-square&color=84b89e)](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest) [![Downloads](https://img.shields.io/github/downloads/hffgzktbcc-blip/ounce-core/total)](https://github.com/hffgzktbcc-blip/ounce-core/releases) [![MIT](https://img.shields.io/badge/License-MIT-84b89e?style=flat-square)](LICENSE) [![Safety scans](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/trust-scan.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/trust-scan.yml) [![CodeQL and cargo-deny](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/rust-security.yml/badge.svg)](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/rust-security.yml) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/hffgzktbcc-blip/ounce-core/badge)](https://scorecard.dev/viewer/?uri=github.com/hffgzktbcc-blip/ounce-core)
 
 **[Try it in your browser](https://hffgzktbcc-blip.github.io/ounce-core/playground/)** · **[Latest release](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest)** · **[Website](https://hffgzktbcc-blip.github.io/ounce-core/)**
 
@@ -38,7 +35,10 @@ curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-core/main/tests
 ./ounce-core run-elf hello.elf --trace-syscalls --report-json=report.json
 ```
 
-It prints `hello from aarch64 linux`, a `[run-elf] engine=Tier-3 instructions=17 syscalls=2` line, the system calls it made, and writes the JSON report. For Linux use `ounce-core-linux-x86_64.tar.gz` or `ounce-core-linux-arm64.tar.gz`; for Windows use `ounce-core-windows-x86_64.zip`. Each release ships `.sha256` files, `SHA256SUMS`, SBOMs and build attestations ([verify your download](docs/QUICKSTART.md#verify-your-download)). Also available: `cargo install ounce-core` and a [container](docs/QUICKSTART.md#install-from-cratesio-container-or-source).
+It prints `hello from aarch64 linux`, a `[run-elf] engine=Tier-3 instructions=17 syscalls=2` line, the system calls it made, and writes the JSON report. For Linux use `ounce-core-linux-x86_64.tar.gz` or `ounce-core-linux-arm64.tar.gz`; for Windows use `ounce-core-windows-x86_64.zip`. Each release ships `.sha256` files, `SHA256SUMS`, SBOMs and build attestations ([verify your download](docs/QUICKSTART.md#verify-your-download) with `sha256sum -c`, `gh attestation verify`, `scripts/verify-release.sh <archive>`, or by building the same tag from source). Also available: `cargo install ounce-core` and a [container](docs/QUICKSTART.md#install-from-cratesio-container-or-source).
+
+## Is this safe to run? Check it yourself
+Guest programs cannot open network sockets, keep `/tmp` in memory, and see your files only through a read-only `--root`; `diverge` on a Linux ARM64 host also runs the program natively, outside the sandbox. Every push to main and every pull request is scanned for committed secrets (gitleaks) and known malware (ClamAV). [SAFETY.md](docs/SAFETY.md) lists what each command touches, the commands to rerun every scan, how to build and run with no network, and how to check a download.
 
 ## Reproduce our results in one command
 `git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core && cd ounce-core && bash scripts/reproduce.sh paper`

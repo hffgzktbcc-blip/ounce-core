@@ -1,0 +1,22 @@
+# Secrets scan settings for gitleaks (https://github.com/gitleaks/gitleaks).
+# Uses every default rule. The only exceptions are files that hold published test data, not secrets,
+# each checked by hand on 17 Dec 2026. Every other file, and every commit, is still scanned.
+title = "ounce-core gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Published test vectors, file hashes and deliberately fake key shapes"
+paths = [
+  # Cryptography known-answer tests from the papers: lines like "key: 8fc3..." are the published vectors.
+  # Includes the RFC 8439 (ChaCha20/Poly1305) and RFC 4231 (HMAC) vectors in the C harnesses.
+  '''^docs/verify/(papers|paper-checks)/(camellia|cast128|hmac|kasumi|poly1305-aes|rc6)/''',
+  '''^docs/verify/monocypher-harness/''',
+  # SHA-256 hashes of Lua source files (lapi.c, lapi.h) that look like API keys.
+  '''^docs/verify/linux-elf/more-programs-2026-11-10\.json$''',
+  # Fabricated key shapes (ghp_AAAA..., an empty OpenSSH key block) used to test that the merge check rejects keys.
+  '''^scripts/test_merge_policy\.py$''',
+  # A made-up 127.0.0.1 workbench session key in a test that was later deleted (history only).
+  '''^tests/macos/workbench-logic/main\.swift$''',
+]

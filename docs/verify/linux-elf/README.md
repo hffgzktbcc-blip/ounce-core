@@ -31,6 +31,7 @@ Maturity: the runner implements static, PIE and dynamically linked musl AArch64 
 - Test programs: `tests/linux-elf/src/*.c`, built by `tests/linux-elf/src/build.sh` (clang plus LLD,
   or rustup's `rust-lld`) into `tests/linux-elf/bin/` (each ELF is about 1-2 KB). Tests run each
   program on `tier3` and `tier4` (without `--features native-jit` a Tier-4 request exits 2 with a message (the engine-comparison tooling then has nothing to check)).
+- `tests/linux-elf/bin/text-store-segv.elf` is the exception: a prebuilt, debug-stripped Zig/musl `primes` binary with one mutated store instruction and no source in the repo, so it is not rebuilt by `build.sh` (the test that uses it records the mutation).
 
 ## Honest limits
 

@@ -1,6 +1,6 @@
 # Status (live)
 
-Last updated: 16 Dec 2026 (Africa/Johannesburg).
+Last updated: 18 Dec 2026 (Africa/Johannesburg).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](../../AGENTS.md). [docs/PLAN.md](../PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Shipped work is recorded by merged PRs, the [CHANGELOG](../../CHANGELOG.md) and releases; run `scripts/done.sh <keyword>` before starting anything so you do not redo it.
 
@@ -28,7 +28,7 @@ Take the user's task, or else the top item. Remove it when its PR merges. Items 
 
 ## In flight
 
-- **Feature freeze (owner decision, 16 Dec 2026):** no new features merge until #1092 closes | bug fixes, tests for existing behaviour, docs and CI fixes only. <!-- done-if: none a freeze is a rule, not a file; remove this row when the multi-process issue closes -->
+None.
 
 ## Decisions waiting on the owner
 

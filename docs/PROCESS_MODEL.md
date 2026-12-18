@@ -13,22 +13,25 @@ How the Linux runner models processes and threads, as the code implements them, 
   (`src/linux/runner.rs`): the address space belongs to the task, the descriptor and signal state to its
   `Process`, and the per-thread registers and waits to its `Threads`.
 - The **task table** is `TaskTable { tasks, current, next_pid }`. Pids are handed out from 2 upward and are
-  never reused (the counter only advances); the main process is 1.
+  never reused (the counter only advances); the main process is 1. At most 1,024 live tasks (`MAX_LIVE_TASKS`,
+  main process included) can exist at once; a fork past that cap fails with `EAGAIN`, and exited tasks free
+  their slot.
 - A **thread** (`src/linux/threads.rs`) is its tid, saved registers, `clear_child_tid`, an optional futex
   wait, an I/O-blocked flag, a child-wait flag, a vfork-wait child and `comm`. Memory, descriptors, cwd,
   signal mask and handlers are the process's, shared by all its threads. Tids start at `pid + 1` per task
   and are never reused; pids and tids come from separate counters, so a child's pid can equal a thread id.
 - **Scheduling**: one host thread runs every guest thread, one at a time. Tasks take turns, round-robin
-  from the current one, and the CPU moves to another task only when the running task has no runnable
-  thread (all blocked) or exits. A task that only spins (`wait4` with `WNOHANG`, `sched_yield`) never
-  gives another task a turn. Within a task a thread runs until it blocks, yields, sleeps while another
+  from the current one, and the CPU moves to another task when the running task has no runnable
+  thread (all blocked), exits, or finishes a poll for another process while one is runnable: `wait4`
+  or `waitid` with `WNOHANG` that found nothing, `sched_yield`, a completed sleep, or a `kill(pid, 0)`
+  that found the process. Within a task a thread runs until it blocks, yields, sleeps while another
   thread can run, exits, or has run 20,000 instructions (`QUANTUM`) when the task has more than one thread.
 - `exit` ends one thread; `exit_group` ends the whole process. When the leader has exited but other
   threads live, the process keeps running and the leader's status is reported when the last thread exits.
 - When no task can run, timed waits expire; if none is timed the run stops as a deadlock
   (`budget_exhausted`, status 73, diagnosis starting `deadlock:`).
-- The main process's exit ends the run, as pid 1's exit ends a PID namespace. A child's exit only records
-  its status for its parent and lets another task run.
+- The main process's exit ends the run, as pid 1's exit ends a PID namespace. A child's exit records its
+  status for its parent (unless the parent auto-reaps it) and lets another task run.
 
 ## fork
 
@@ -39,8 +42,8 @@ How the Linux runner models processes and threads, as the code implements them, 
   are `Arc`-shared until either side writes (a write copies that page first), while the page table, its
   index, the mapping metadata and each page's flags are copied. A store in either process stays private.
 - **Process state**: `Process::forked` (`src/linux/syscalls.rs`) clones the whole `Process` under the new
-  pid with `ppid` set to the parent, clears the child's children list and pending signals, and bumps the
-  reference count of every inherited open file description.
+  pid with `ppid` set to the parent, clears the child's children list, pending signals and interval
+  timer, and bumps the reference count of every inherited open file description.
 - **Open file descriptions are shared**: `SharedFiles` (`Rc`) holds each description once - offset,
   status flags, pipe/socket buffers, epoll interests, timer state - so offsets move together and pipe data
   written in one process is read in the other. The last close anywhere releases the description.
@@ -76,12 +79,13 @@ How the Linux runner models processes and threads, as the code implements them, 
   `CLD_KILLED`/`CLD_DUMPED` with the signal). A zombie is only a status in its parent's child list - its
   task is gone - so a fork/wait loop keeps no dead child's memory.
 - **`wait4`** (`sys_wait4`, `src/linux/syscalls.rs`): `pid > 0` matches that child and `pid <= 0` any
-  child (there are no process groups to tell 0 from -1); `WNOHANG` returns 0 when nothing has exited, no
-  matching child is `ECHILD`, and otherwise the calling thread blocks until a child exits. `rusage` is
-  zeroed; `WUNTRACED`/`WCONTINUED` are accepted but never report, since only exits are events.
-- **`waitid`**: `P_ALL`, `P_PID` and `P_PGID` (id 0 or the caller's pid matches every child, since a child
-  inherits the caller's group); `P_PIDFD` is `EBADF`. One of `WEXITED`/`WSTOPPED`/`WCONTINUED` is required,
-  `WNOWAIT` leaves the child waitable, and `WNOHANG` returns 0 with a zeroed `siginfo`.
+  child (the pid is not read as a process group, so 0 and -1 act alike); `WNOHANG` returns 0 when nothing
+  has exited, no matching child is `ECHILD`, and otherwise the calling thread blocks until a child exits.
+  `rusage` is zeroed; `WUNTRACED`/`WCONTINUED` are accepted but never report, since only exits are events.
+- **`waitid`**: `P_ALL`, `P_PID` and `P_PGID` (for `P_PGID`, id 0 or the caller's pid matches every
+  child: the caller's real group id is not compared); `P_PIDFD` is `EBADF`. One of
+  `WEXITED`/`WSTOPPED`/`WCONTINUED` is required, `WNOWAIT` leaves the child waitable, and `WNOHANG`
+  returns 0 with a zeroed `siginfo`.
 - **The exit signal**: when the child exits, the parent's clone exit signal is queued process-directed
   with `si_pid`, `si_status` and `CLD_EXITED`/`CLD_KILLED`; a standard signal coalesces as on Linux. It is
   delivered at the parent's **next system-call boundary** - after a blocking `wait4` returns and reaps, so
@@ -91,19 +95,27 @@ How the Linux runner models processes and threads, as the code implements them, 
   `rt_sigreturn`). A call blocked in `read`, `futex` or `ppoll` is not interrupted by a signal queued from
   another process; it waits until the call returns.
 - The limits: delivery to a handler in a multi-threaded process stops the run as unimplemented; there is
-  one signal mask per process, not per thread, and no way to choose the thread; `SA_NOCLDWAIT` and
-  `SIG_IGN` do not auto-reap; there are no stopped/continued events; `rusage` is zeroed.
+  one signal mask per process, not per thread, and no way to choose the thread; for `SIGCHLD`, `SIG_IGN`
+  auto-reaps an exiting child silently, while `SA_NOCLDWAIT` auto-reaps it and still queues `SIGCHLD`;
+  there are no stopped/continued events; `rusage` is zeroed.
 
 ## Orphans
 
-When a process other than the main one exits, `remove_task` reparents its children to init:
+When a process other than the main one exits, `remove_task` reparents its children to the nearest ancestor
+that is a child subreaper (`find_reaper`), else to init:
 
-- Every child record still in its list - running children and zombies alike - moves to init's list with
+- Every child record still in its list - running children and zombies alike - moves to the reaper's list with
   `exit_signal` reset to `SIGCHLD`, whatever the clone asked for, as Linux's `reparent_leader` does
-  (so an orphan cannot kill init with a clone signal).
-- Every task whose `ppid` was the dead process now reports 1, so `getppid` answers 1.
-- An adopted zombie queues `SIGCHLD` on init and wakes its child waiters, so init can `wait4` it.
-- No subreaper is modelled: Linux would reparent to the nearest subreaper first.
+  (so an orphan cannot kill the reaper with a clone signal).
+- Every task whose `ppid` was the dead process now reports the reaper's pid (1 for init), so `getppid` follows.
+- An adopted zombie follows the reaper's `SIGCHLD` disposition, as Linux's `reparent_leader` calls
+  `do_notify_parent` for it: with the default or a handler it queues `SIGCHLD` on the reaper (and wakes
+  its child waiters, so it can `wait4` it), `SA_NOCLDWAIT` still queues it but the zombie is reaped, and
+  `SIG_IGN` reaps it with no signal.
+- `prctl(PR_SET_CHILD_SUBREAPER, flag)` sets `Process::child_subreaper`; `PR_GET_CHILD_SUBREAPER` writes it
+  to an `int`. `find_reaper` walks up from the dead process's parent, as Linux's `find_new_reaper`, and takes
+  the first live subreaper, else init. The flag is per process: a forked child starts with it off, `execve`
+  keeps it. Pid namespaces and `PR_SET_PDEATHSIG` are not modelled.
 
 ## exec
 
@@ -130,9 +142,15 @@ When a process other than the main one exits, `remove_task` reparents its childr
   the main process, the run ends with `128 + signal`. A handler or a blocked signal waits for the
   target's next syscall boundary.
 - `rt_sigqueueinfo` takes the same route and delivers the sender's `siginfo`.
-- `kill(0, sig)` signals only the caller's own process. Process groups are not modelled: every negative
-  pid (including -1) is `ESRCH`. `getpgid` and `getsid` answer with the caller's own pid for 0/self and
-  `ESRCH` otherwise.
+- `kill(0, sig)` signals only the caller's own process. Process groups are not modelled for signal
+  delivery: every negative pid (including -1) is `ESRCH`. `getpgid` and `getsid` answer the caller's
+  group and session for 0 or its own pid (its pid at first, its parent's after a fork, moved by
+  `setpgid`/`setsid`) and `ESRCH` for another pid.
+- `setsid` and `setpgid` act on the caller only. `setsid` makes it a session and group leader (`EPERM`
+  if it already leads a group); `setpgid` joins its own group or starts one named by its pid (`EPERM`
+  for a session leader, `EINVAL` for a negative pgid, `ESRCH` for a pid that is neither itself nor its
+  child). Aimed at a child, or at another group, `setpgid` stops the run as unimplemented: the syscall
+  layer cannot see the task table. A forked child starts in its parent's group and session.
 - `tgkill`/`tkill` reach only the caller's own threads; a `kill`/`tkill`/`rt_sigqueueinfo` whose pid
   argument is a live thread id of the caller's process, and `tgkill`'s tid argument, are remapped to the
   process, since signals here are process-wide.
@@ -140,10 +158,10 @@ When a process other than the main one exits, `remove_task` reparents its childr
 
 ## Not modelled
 
-The short list: process groups and sessions, job control (stop/continue), ptrace, per-thread signal masks
-or choosing a thread for delivery, subreapers, pid namespaces, pidfd, descriptor-table sharing
-(`CLONE_FILES` is accepted but ignored), `CLONE_FS`/`CLONE_SIGHAND` sharing, auto-reaping
-(`SA_NOCLDWAIT`, `SIG_IGN`), stopped/continued wait events, fork under `--cpu=native`, and pid reuse. The
-detail - errnos, edge cases and what each limit means - is in [LIMITS.md](LIMITS.md), under "Forked
-processes are copies, scheduled one at a time", "execve/execveat replace the process image" and "Threads
-are scheduled, not parallel".
+The short list: process groups and sessions beyond the caller's own process (`kill` by group,
+`setpgid` of a child), job control (stop/continue), ptrace, per-thread signal masks or choosing a
+thread for delivery, pid namespaces, pidfd, descriptor-table sharing (`CLONE_FILES` is accepted but
+ignored), `CLONE_FS`/`CLONE_SIGHAND` sharing, stopped/continued wait events, fork under `--cpu=native`,
+and pid reuse. The detail - errnos, edge cases and what each limit means - is in [LIMITS.md](LIMITS.md),
+under "Forked processes are copies, scheduled one at a time", "execve/execveat replace the process
+image" and "Threads are scheduled, not parallel".

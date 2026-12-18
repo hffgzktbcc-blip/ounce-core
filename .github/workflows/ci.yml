@@ -65,6 +65,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
+      - name: Require a public docs decision for user-visible changes
+        if: github.event_name == 'pull_request'
+        env:
+          DOCS_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DOCS_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 scripts/check_public_docs.py
       - name: Check local workflow and evidence tools
         run: |
           bash -n scripts/gate.sh scripts/check_legal_guardrails.sh scripts/check_unsafe_boundary.sh
@@ -338,6 +345,14 @@ jobs:
         # Real AArch64 Linux is the reference the emulator's reparenting is checked against; the
         # emulator tiers run the same fixture in the Rust suite above.
         run: sudo unshare -pf --mount-proc ./tests/linux-elf/bin/orphan.elf
+
+      - name: Run the pipeline fixture on the host kernel (fork + execve + pipe)
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        # tests/linux-elf/src/pipeline.c runs `a | b` across two forked+exec'd processes via pipe2 +
+        # dup3 + wait4. Real AArch64 Linux is the reference the emulator tiers match in tests.rs.
+        run: |
+          ./tests/linux-elf/bin/pipeline.elf | diff -u tests/linux-elf/pipeline.expected -
+          ./tests/linux-elf/bin/pipeline.elf ext ./tests/linux-elf/bin/hello.elf ./tests/linux-elf/bin/pipeline.elf | diff -u tests/linux-elf/pipeline_ext.expected -
 
   # Workspace builds take the helper crates from crates/, so they cannot see that a published helper version is older
   # than that source. AArch64 Linux, where both optional features compile their native code.

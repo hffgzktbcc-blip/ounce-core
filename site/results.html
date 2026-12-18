@@ -16,11 +16,13 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<a class="skip" href="#main">Skip to main content</a>
 <header><nav aria-label="Primary navigation"><a class="brand" href="index.html">Ounce-Core</a><a href="results.html" aria-current="page">Science</a><a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/REPRODUCE.md">Reproduce</a><a href="playground/playground/">Playground</a><a href="https://github.com/hffgzktbcc-blip/ounce-core">GitHub</a></nav></header>
-<main class="wide">
-<h1>Science you can check</h1>
+<main id="main" class="wide">
+<h1 id="science-heading">Science you can check</h1>
 <p>Each row is a published result rebuilt as a small program. Every receipt says what was and was not checked. A match means the numbers come out of the method; it does not mean the paper's wider claims are right.</p>
-<div class="tbl" tabindex="0"><table>
+<div class="tbl" tabindex="0" role="region" aria-labelledby="science-heading"><table>
+<caption>Published results rebuilt and checked</caption>
 <thead><tr><th scope="col">Result</th><th scope="col">What it is, in plain words</th><th scope="col">Outcome</th><th scope="col">Receipt</th></tr></thead>
 <tbody>
 <tr><td><strong>SGP4 satellite orbits</strong></td><td>The standard model for predicting satellite positions, run on 407 real <a href="https://www.space-track.org">Space-Track</a> element sets for 6 satellites (Hubble, ISS, Aqua, NOAA-19, Landsat 8, GOES-16).</td><td>All six emulator runs print the same 15,059 propagated points, byte for byte, as the same program running natively on a real ARM server chip (GitHub <code>ubuntu-24.04-arm</code> run 46833157538). This checks the emulator, not how accurate SGP4 is.</td><td><a href="https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/spacetrack-sgp4/2026-12-02/RESULTS.md">RESULTS.md</a></td></tr>
@@ -33,9 +35,10 @@
 </table></div>
 <p>All the science in one place: <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/science/README.md">science/</a>. More dated receipts: <a href="https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/SITEMAP.md">ounce-artifacts site map</a>. No outside developer has independently reproduced these results yet (<a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/REPRODUCE.md">how to rerun one</a>; <a href="https://github.com/hffgzktbcc-blip/ounce-core/issues/896">paste your receipt in #896</a>).</p>
 
-<h2>Tested against real ARM chips</h2>
+<h2 id="arm-chips-heading">Tested against real ARM chips</h2>
 <p>The <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/verify/insn-fuzzer/README.md">instruction fuzzer</a> generates random instruction words, runs them on a real chip and in the emulator, and compares registers, flags and memory. Results from the committed logs and PRs:</p>
-<div class="tbl" tabindex="0"><table>
+<div class="tbl" tabindex="0" role="region" aria-labelledby="arm-chips-heading"><table>
+<caption>Instruction fuzzer results on real ARM chips</caption>
 <thead><tr><th scope="col">Family</th><th scope="col">Chips</th><th scope="col">Result</th></tr></thead>
 <tbody>
 <tr><td>Integer scalar (<a href="https://github.com/hffgzktbcc-blip/ounce-core/pull/1014">#1014</a>)</td><td>Apple M3 and GitHub's Arm server, 68,929 words each</td><td>0 mismatches. Found one gap: <code>SMULH</code>/<code>UMULH</code> with <code>Ra</code> not 31 did not run here; fixed in <a href="https://github.com/hffgzktbcc-blip/ounce-core/pull/1018">#1018</a>.</td></tr>

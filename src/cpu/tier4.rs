@@ -1893,6 +1893,9 @@ impl Tier4JitEngine {
         r.pc = state.pc;
         r.pstate.set_bits(state.nzcv as u32);
         r.v = state.v;
+        if cpu.counter_hz == 1_000_000_000 && cpu.counter_started.is_none() {
+            cpu.counter_ticks = cpu.counter_ticks.wrapping_add(executed as u64);
+        }
         Some((executed, outcome.0, outcome.1))
     }
 
@@ -2814,23 +2817,22 @@ mod tests {
         assert_eq!(e.blocks_compiled, 1);
     }
 
-    /// Tier-4 instruction counts are non-deterministic across runs: JIT block compilation timing
-    /// depends on warm-up, and `flush_translations()` resets hot counters at `MAX_TRANSLATIONS`.
-    /// Two runs of the same program on Tier-4 can produce different `insns_executed` counts while
-    /// producing byte-identical output. This test documents the counts on each run; it asserts
-    /// output equality (correctness) but not count equality (that would be flaky).
-    /// See docs/LIMITS.md "Tier-4 instruction counts are not deterministic".
+    /// Fixed-instruction single-threaded countdown loop: Tier-4 compiles blocks after
+    /// `HOT_THRESHOLD` (64), runs the rest natively, and retires the exact 2,002 guest
+    /// instructions across runs while producing identical state. Cross-tier / multi-threaded
+    /// non-determinism notes live in `docs/LIMITS.md` ("Tier-4 instruction counts are not
+    /// deterministic").
     #[test]
     fn tier4_counts_can_vary_between_runs() {
         // A tight loop: counter = 1000; loop: counter--; if counter != 0 goto loop; svc #0
         let words: &[u32] = &[
-            0xD28003E8, // movz x0, #1000
-            0xCB000020, // sub x0, x0, #1
-            0xB4000001, // cbnz x0, CODE+4  (loop back)
-            0xD4000001, // svc #0
+            0xD280_7D00, // movz x0, #1000
+            0xD100_0400, // sub x0, x0, #1
+            0xB5FF_FFE0, // cbnz x0, CODE+4  (loop back)
+            0xD400_0001, // svc #0
         ];
 
-        // Run 1 with default threshold (64) so compilation timing can vary
+        // Run 1 with default threshold (64)
         let (cpu1, mmu1) = setup(words);
         let mut e1 = Tier4JitEngine::new();
         let outcome1 = run_engine(|c, m, n| e1.run_slice(c, m, n), cpu1, mmu1, 100_000);
@@ -2840,12 +2842,16 @@ mod tests {
         let mut e2 = Tier4JitEngine::new();
         let outcome2 = run_engine(|c, m, n| e2.run_slice(c, m, n), cpu2, mmu2, 100_000);
 
-        // Output must be identical even if counts differ
+        // State and exact retired count match on this deterministic countdown loop.
         assert_eq!(outcome1, outcome2, "Tier-4 output differs between runs");
+        assert_eq!(outcome1.x[0], 0);
+        assert_eq!(outcome1.exit, BlockExit::Svc { svc_id: 0 });
+        assert!(e1.native_insns > 0, "expected native execution after warmup");
 
-        // Log both counts for documentation (counts may or may not differ; the point is they *can*)
         let total1 = e1.native_insns + e1.fallback_insns;
         let total2 = e2.native_insns + e2.fallback_insns;
+        assert_eq!(total1, 2002);
+        assert_eq!(total2, 2002);
         eprintln!(
             "Tier-4 count run 1: {} (native={}, fallback={})",
             total1, e1.native_insns, e1.fallback_insns
@@ -2854,6 +2860,104 @@ mod tests {
             "Tier-4 count run 2: {} (native={}, fallback={})",
             total2, e2.native_insns, e2.fallback_insns
         );
+    }
+
+    #[test]
+    fn tier4_single_thread_count_matches_interpreter_across_flush() {
+        // Two alternating blocks: `sub; cbnz -> b` forces translation flushes when max_translations = 1
+        // and regions = false, while retiring 1 + 1000*2 + 999*1 + 1 = 3001 instructions.
+        let words: &[u32] = &[
+            0xD280_7D00, // movz x0, #1000
+            0xD100_0400, // sub x0, x0, #1
+            0xB500_0040, // cbnz x0, CODE+16
+            0xD400_0001, // svc #0
+            0x17FF_FFFD, // b CODE+4
+        ];
+
+        let (mut cpu_i, mut mmu_i) = setup(words);
+        let mut count_i = 0usize;
+        let out_i = loop {
+            let pc = cpu_i.regs.pc;
+            match cpu_i.step(&mut mmu_i) {
+                Ok(StepResult::Continue) => count_i += 1,
+                Ok(StepResult::Svc(imm)) => {
+                    count_i += 1;
+                    break outcome(&cpu_i, &mmu_i, BlockExit::Svc { svc_id: imm });
+                }
+                _ => break outcome(&cpu_i, &mmu_i, BlockExit::Fault { pc }),
+            }
+        };
+        assert_eq!(out_i.x[0], 0);
+        assert_eq!(out_i.exit, BlockExit::Svc { svc_id: 0 });
+        assert_eq!(count_i, 3001);
+
+        let (cpu3, mmu3) = setup(words);
+        let mut e3 = Tier3JitEngine::new();
+        let mut count3 = 0usize;
+        let out3 = run_engine(
+            |c, m, n| {
+                let r = e3.run_slice(c, m, n);
+                count3 += r.0;
+                r
+            },
+            cpu3,
+            mmu3,
+            100_000,
+        );
+        assert_eq!(out3, out_i);
+        assert_eq!(count3, 3001);
+
+        let (cpu4, mmu4) = setup(words);
+        let mut e4 = Tier4JitEngine::new();
+        let out4 = run_engine(|c, m, n| e4.run_slice(c, m, n), cpu4, mmu4, 100_000);
+        assert_eq!(out4, out_i);
+        assert_eq!(e4.native_insns + e4.fallback_insns, 3001);
+        assert!(e4.native_insns > 0);
+
+        let (cpu_f, mmu_f) = setup(words);
+        let mut ef = Tier4JitEngine::with_threshold(1);
+        ef.regions = false;
+        ef.max_translations = 1;
+        let out_f = run_engine(|c, m, n| ef.run_slice(c, m, n), cpu_f, mmu_f, 100_000);
+        assert_eq!(out_f, out_i);
+        assert_eq!(ef.native_insns + ef.fallback_insns, 3001);
+        assert!(ef.flushes > 0, "expected max_translations=1 to trigger flushes");
+    }
+
+    #[test]
+    fn tier4_deterministic_cntvct_matches_interpreter_after_native_loop() {
+        // Run past HOT_THRESHOLD=64 so Tier-4 executes natively before falling back for MRS CNTVCT_EL0.
+        let words: &[u32] = &[
+            0xD280_0C80, // movz x0, #100
+            0xD100_0400, // sub x0, x0, #1
+            0xB5FF_FFE0, // cbnz x0, CODE+4
+            0xD53B_E041, // mrs x1, CNTVCT_EL0
+            0xD400_0001, // svc #0
+        ];
+
+        let (mut cpu_i, mmu_i) = setup(words);
+        cpu_i.set_linux_counter(true);
+        let out_i = run_interp(cpu_i, mmu_i, 100_000);
+        assert_eq!(out_i.x[0], 0);
+        assert_eq!(out_i.x[1], 202);
+        assert_eq!(out_i.exit, BlockExit::Svc { svc_id: 0 });
+
+        let (mut cpu3, mut mmu3) = setup(words);
+        cpu3.set_linux_counter(true);
+        let mut e3 = Tier3JitEngine::new();
+        let (n3, exit3) = e3.run_slice(&mut cpu3, &mut mmu3, 100_000);
+        let out3 = outcome(&cpu3, &mmu3, exit3);
+        assert_eq!(n3, 203);
+        assert_eq!(out3, out_i);
+
+        let (mut cpu4, mut mmu4) = setup(words);
+        cpu4.set_linux_counter(true);
+        let mut e4 = Tier4JitEngine::new();
+        let (n4, exit4) = e4.run_slice(&mut cpu4, &mut mmu4, 100_000);
+        let out4 = outcome(&cpu4, &mmu4, exit4);
+        assert_eq!(n4, 203);
+        assert_eq!(out4, out_i);
+        assert!(e4.native_insns > 0, "expected Tier-4 to run loop natively before MRS");
     }
 
     /// Small seeded generator (xorshift64*), so every failure reproduces from its seed.
