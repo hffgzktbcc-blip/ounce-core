@@ -137,11 +137,69 @@ impl StopReport {
 /// memory and returns its `ounce.run.v1` [`StopReport`]. Dynamically linked programs (`PT_INTERP`)
 /// are not supported by this helper because no `--root` directory is attached.
 pub fn run_elf(bytes: &[u8], options: &RunOptions) -> StopReport {
-    struct NullOutput;
-    impl linux::syscalls::Output for NullOutput {
-        fn write(&mut self, _fd: u64, _data: &[u8]) {}
-    }
+    run_elf_with(bytes, options, &mut NullOutput)
+}
 
+/// Per-stream cap for [`run_elf_captured`]: at most 16 MiB of stdout and 16 MiB of stderr are kept.
+const CAPTURED_STREAM_CAP: usize = 16 * 1024 * 1024;
+
+/// What [`run_elf_captured`] returns: the [`StopReport`] of the run, and what the run wrote to the
+/// guest's standard output and error.
+///
+/// Each stream is capped at 16 MiB; when more was written, the rest is dropped and the matching
+/// `*_truncated` flag is set. Everything the run sends to fd 2 is collected, which includes guest
+/// stderr and the engine's own diagnostics (such as an unimplemented-syscall note).
+#[derive(Debug, Clone)]
+pub struct RunOutput {
+    pub report: StopReport,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+}
+
+struct NullOutput;
+
+impl linux::syscalls::Output for NullOutput {
+    fn write(&mut self, _fd: u64, _data: &[u8]) {}
+}
+
+#[derive(Default)]
+struct CapturingOutput {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    stdout_truncated: bool,
+    stderr_truncated: bool,
+}
+
+impl CapturingOutput {
+    fn stream(&mut self, fd: u64) -> Option<(&mut Vec<u8>, &mut bool)> {
+        match fd {
+            1 => Some((&mut self.stdout, &mut self.stdout_truncated)),
+            2 => Some((&mut self.stderr, &mut self.stderr_truncated)),
+            _ => None,
+        }
+    }
+}
+
+impl linux::syscalls::Output for CapturingOutput {
+    fn write(&mut self, fd: u64, data: &[u8]) {
+        let Some((stream, truncated)) = self.stream(fd) else {
+            return;
+        };
+        let room = CAPTURED_STREAM_CAP.saturating_sub(stream.len());
+        if data.len() > room {
+            stream.extend_from_slice(&data[..room]);
+            *truncated = true;
+        } else {
+            stream.extend_from_slice(data);
+        }
+    }
+}
+
+/// The shared body of [`run_elf`] and [`run_elf_captured`]: same options and contract, different
+/// sink for what the guest writes to fd 1 and 2.
+fn run_elf_with(bytes: &[u8], options: &RunOptions, sink: &mut dyn linux::syscalls::Output) -> StopReport {
     let tier: cpu::CpuTier = options.engine.into();
     let mut argv = vec!["ounce-core".to_string()];
     argv.extend(options.guest_args.iter().cloned());
@@ -156,9 +214,22 @@ pub fn run_elf(bytes: &[u8], options: &RunOptions) -> StopReport {
         // The v1.0.0 library contract: an unknown syscall is `StopClass::UnhandledSvc`.
         strict_syscalls: true,
     };
-    let mut sink = NullOutput;
-    let report = linux::runner::run(bytes, &argv, &linux_opts, &mut sink, &mut |_| {});
+    let report = linux::runner::run(bytes, &argv, &linux_opts, sink, &mut |_| {});
     report.to_run_report(tier)
+}
+
+/// Like [`run_elf`], but also returns what the run wrote to the guest's standard output and
+/// standard error in a [`RunOutput`], each stream capped at 16 MiB.
+pub fn run_elf_captured(bytes: &[u8], options: &RunOptions) -> RunOutput {
+    let mut sink = CapturingOutput::default();
+    let report = run_elf_with(bytes, options, &mut sink);
+    RunOutput {
+        report,
+        stdout: sink.stdout,
+        stderr: sink.stderr,
+        stdout_truncated: sink.stdout_truncated,
+        stderr_truncated: sink.stderr_truncated,
+    }
 }
 
 /// CLI entrypoint used by `src/main.rs`.

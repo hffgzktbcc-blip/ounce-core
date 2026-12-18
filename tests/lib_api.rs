@@ -1,4 +1,4 @@
-use ounce_core::{EngineKind, RunOptions, StopClass, run_elf};
+use ounce_core::{EngineKind, RunOptions, RunOutput, StopClass, run_elf, run_elf_captured};
 use std::path::PathBuf;
 
 fn fixture(rel: &str) -> PathBuf {
@@ -93,4 +93,59 @@ fn library_run_elf_stop_classes_and_json_keys_match_contract_v1() {
     );
     assert_eq!(r_budget.stop_class(), StopClass::BudgetExhausted);
     assert_eq!(r_budget.exit_code, 16);
+}
+
+#[test]
+fn library_run_elf_captured_keeps_stdout_and_stderr() {
+    let bytes = std::fs::read(fixture("tests/linux-elf/bin/io_streams.elf")).unwrap();
+    let opts = RunOptions {
+        engine: EngineKind::Interpreter,
+        deterministic: true,
+        ..RunOptions::default()
+    };
+    let out: RunOutput = run_elf_captured(&bytes, &opts);
+    assert_eq!(out.report.stop_class(), StopClass::CleanExit);
+    assert_eq!(out.report.guest_exit_status, Some(7));
+    assert_eq!(out.stdout, b"stdout line\n");
+    assert_eq!(out.stderr, b"stderr line\n");
+    assert!(!out.stdout_truncated);
+    assert!(!out.stderr_truncated);
+}
+
+#[test]
+fn library_run_elf_captured_caps_each_stream_and_flags_truncation() {
+    const CAP: usize = 16 * 1024 * 1024;
+    let bytes = std::fs::read(fixture("tests/linux-elf/bin/io_streams.elf")).unwrap();
+    let opts = RunOptions {
+        engine: EngineKind::Interpreter,
+        deterministic: true,
+        guest_args: vec!["big".to_string()],
+        ..RunOptions::default()
+    };
+    let out = run_elf_captured(&bytes, &opts);
+    assert_eq!(out.report.stop_class(), StopClass::CleanExit);
+    assert_eq!(out.report.guest_exit_status, Some(7));
+    // 257 blocks of 64 KiB is 16 MiB + 64 KiB: the stream stops exactly at the cap.
+    assert_eq!(out.stdout.len(), CAP);
+    assert!(out.stdout_truncated);
+    assert!(out.stdout.starts_with(b"stdout line\n"));
+    assert_eq!(out.stderr, b"stderr line\n");
+    assert!(!out.stderr_truncated);
+}
+
+#[test]
+fn library_run_elf_behaviour_is_unchanged_by_capture() {
+    let bytes = std::fs::read(fixture("tests/linux-elf/bin/io_streams.elf")).unwrap();
+    let opts = RunOptions {
+        engine: EngineKind::Interpreter,
+        deterministic: true,
+        ..RunOptions::default()
+    };
+    let plain = run_elf(&bytes, &opts);
+    let captured = run_elf_captured(&bytes, &opts);
+    assert_eq!(plain.stop_class(), StopClass::CleanExit);
+    assert_eq!(plain.guest_exit_status, Some(7));
+    assert_eq!(plain.to_json(), captured.report.to_json());
+    assert_eq!(captured.stdout, b"stdout line\n");
+    assert_eq!(captured.stderr, b"stderr line\n");
 }
