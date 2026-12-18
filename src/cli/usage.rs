@@ -16,16 +16,13 @@ pub(crate) fn print_banner() {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) struct Styler {
     bold: &'static str,
     cyan: &'static str,
     green: &'static str,
     yellow: &'static str,
-    magenta: &'static str,
     blue: &'static str,
     dim: &'static str,
-    red: &'static str,
     reset: &'static str,
 }
 
@@ -39,10 +36,8 @@ impl Styler {
                 cyan: "\x1b[36m",
                 green: "\x1b[32m",
                 yellow: "\x1b[33m",
-                magenta: "\x1b[35m",
                 blue: "\x1b[34m",
                 dim: "\x1b[90m",
-                red: "\x1b[31m",
                 reset: "\x1b[0m",
             }
         } else {
@@ -51,10 +46,8 @@ impl Styler {
                 cyan: "",
                 green: "",
                 yellow: "",
-                magenta: "",
                 blue: "",
                 dim: "",
-                red: "",
                 reset: "",
             }
         }
