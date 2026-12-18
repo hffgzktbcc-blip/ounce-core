@@ -1123,6 +1123,136 @@ fn fork_style_clone_asks_the_runner_for_a_child_and_clone3_stays_enosys() {
     );
 }
 
+#[test]
+fn pidfd_open_returns_pidfdopen_outcome_for_nonexistent_pid() {
+    use super::syscalls::{Outcome, Process, SYS_PIDFD_OPEN};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    // PID 999 doesn't exist - the Process layer returns PidFdOpen, runner resolves to ESRCH
+    assert_eq!(
+        proc.dispatch(SYS_PIDFD_OPEN, [999, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::PidFdOpen { pid: 999, flags: 0 }
+    );
+}
+
+/// `pidfd_open`'s descriptor is `O_RDWR`, non-blocking only with `PIDFD_NONBLOCK`, and
+/// close-on-exec, as Linux opens it; `write` is `EINVAL`, not `EBADF`.
+#[test]
+fn pidfd_descriptor_is_rdwr_nonblocking_on_request_and_cloexec() {
+    use super::syscalls::{Outcome, PIDFD_NONBLOCK, Process, SYS_FCNTL, SYS_WRITE};
+    use crate::mmu::Memory;
+    const F_GETFD: u64 = 1;
+    const F_GETFL: u64 = 3;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, crate::mmu::Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let fd = proc.alloc_pidfd(77, 0).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_FCNTL, [fd.into(), F_GETFL, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0x2),
+        "O_RDWR"
+    );
+    assert_eq!(
+        proc.dispatch(SYS_FCNTL, [fd.into(), F_GETFD, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(1),
+        "FD_CLOEXEC"
+    );
+    assert_eq!(
+        proc.dispatch(SYS_WRITE, [fd.into(), 0x1000, 1, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-22),
+        "write on a pidfd is EINVAL"
+    );
+    let fd = proc.alloc_pidfd(77, PIDFD_NONBLOCK).unwrap();
+    assert_eq!(
+        proc.dispatch(SYS_FCNTL, [fd.into(), F_GETFL, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0x802),
+        "O_RDWR | O_NONBLOCK"
+    );
+}
+
+/// A pidfd's poll bits belong to its target, not to the holder's child list: a target that was
+/// never the poller's child still reports its exit, and the readiness Linux keeps after a reap
+/// (`POLLIN`, then `POLLIN|POLLHUP`) survives in the shared file state.
+#[test]
+fn pidfd_poll_reports_a_non_child_target_and_survives_its_reaping() {
+    use super::syscalls::{Outcome, Process, SYS_PPOLL};
+    use crate::mmu::{Memory, Permission};
+    fn poll_once(proc: &mut Process, mem: &mut Memory, out: &mut Capture) -> (i64, i16) {
+        let r = proc.dispatch(SYS_PPOLL, [0x1000, 1, 0, 0, 0, 0], mem, out);
+        let Outcome::Return(n) = r else { panic!("ppoll: {r:?}") };
+        let mut rev = [0u8; 2];
+        mem.read_bytes(0x1006, &mut rev).unwrap();
+        (n, i16::from_le_bytes(rev))
+    }
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let fd = proc.alloc_pidfd(77, 0).unwrap();
+    mem.write_bytes(0x1000, &(fd as i32).to_le_bytes()).unwrap();
+    mem.write_bytes(0x1004, &1i16.to_le_bytes()).unwrap(); // POLLIN
+    assert_eq!(
+        poll_once(&mut proc, &mut mem, &mut out),
+        (0, 0),
+        "a live target is not ready"
+    );
+    proc.note_pid_exit(77, false);
+    assert_eq!(
+        poll_once(&mut proc, &mut mem, &mut out),
+        (1, 0x0001),
+        "an exited target is POLLIN"
+    );
+    proc.note_pid_exit(77, true);
+    assert_eq!(
+        poll_once(&mut proc, &mut mem, &mut out),
+        (1, 0x0011),
+        "a reaped target keeps POLLIN and adds POLLHUP"
+    );
+}
+
+/// `epoll` follows the same pidfd state: nothing while the target runs, `EPOLLIN` once it exits
+/// and `EPOLLIN|EPOLLHUP` once it is reaped.
+#[test]
+fn pidfd_epoll_reports_exit_and_hangup() {
+    use super::syscalls::{Outcome, Process, SYS_EPOLL_CREATE1, SYS_EPOLL_CTL, SYS_EPOLL_PWAIT};
+    use crate::mmu::{Memory, Permission};
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let epfd = match proc.dispatch(SYS_EPOLL_CREATE1, [0; 6], &mut mem, &mut out) {
+        Outcome::Return(fd) => fd,
+        other => panic!("epoll_create1: {other:?}"),
+    };
+    let pidfd = proc.alloc_pidfd(77, 0).unwrap();
+    mem.write_u64(0x1000, 1).unwrap(); // EPOLLIN
+    assert_eq!(
+        proc.dispatch(
+            SYS_EPOLL_CTL,
+            [epfd as u64, 1, pidfd.into(), 0x1000, 0, 0],
+            &mut mem,
+            &mut out
+        ),
+        Outcome::Return(0)
+    );
+    let mut wait = |proc: &mut Process, mem: &mut Memory| {
+        let r = proc.dispatch(SYS_EPOLL_PWAIT, [epfd as u64, 0x1100, 1, 0, 0, 0], mem, &mut out);
+        let Outcome::Return(n) = r else {
+            panic!("epoll_pwait: {r:?}")
+        };
+        (n, if n > 0 { mem.read_u32(0x1100).unwrap() } else { 0 })
+    };
+    assert_eq!(wait(&mut proc, &mut mem), (0, 0), "a live target is not ready");
+    proc.note_pid_exit(77, false);
+    assert_eq!(wait(&mut proc, &mut mem), (1, 1), "EPOLLIN after exit");
+    proc.note_pid_exit(77, true);
+    assert_eq!(wait(&mut proc, &mut mem), (1, 0x11), "EPOLLIN|EPOLLHUP after reap");
+}
+
 /// A forked child runs as a second task: the parent's `wait4` blocks until the child exits, the child's
 /// store stays in its own address space, and its exit status comes back as 42 << 8.
 #[test]

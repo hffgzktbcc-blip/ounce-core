@@ -5,8 +5,8 @@ use super::layout::Layout;
 use super::signals::{CLD_EXITED, CLD_KILLED, SIGCHLD, SyncFault};
 use super::syscalls::{
     E2BIG, EAGAIN, EFAULT, EINVAL, ENOENT, ENOEXEC, ESRCH, ExecSpec, ForkSpec, LOCK_NB, MSG_DONTWAIT, Outcome, Output,
-    Process, RWF_NOWAIT, SYS_CLOCK_NANOSLEEP, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_NANOSLEEP, SYS_PREADV2, SYS_PSELECT6,
-    SYS_READ, SYS_READV, SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID, WNOHANG,
+    PIDFD_NONBLOCK, Process, RWF_NOWAIT, SYS_CLOCK_NANOSLEEP, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_NANOSLEEP, SYS_PREADV2,
+    SYS_PSELECT6, SYS_READ, SYS_READV, SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID, WNOHANG,
 };
 use super::threads::{SYS_TGKILL, SYS_TKILL, Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
@@ -241,6 +241,12 @@ pub(super) enum SvcAction {
         sig: u64,
         info: Option<[u8; 48]>,
     },
+    /// `pidfd_open` for a target PID: the runner validates the PID exists and allocates a pidfd
+    /// in the calling process's descriptor table.
+    PidFdOpen {
+        pid: u32,
+        flags: u32,
+    },
     /// Every thread of this task is blocked: another task may run instead.
     Blocked {
         pc: u64,
@@ -401,6 +407,8 @@ pub(super) fn handle_svc(
         Outcome::Exec(spec) => SvcAction::Exec(spec),
         // a signal aimed at another guest process: the runner resolves the pid against the tasks
         Outcome::Kill { pid, sig, info } => SvcAction::Kill { pid, sig, info },
+        // pidfd_open: the runner validates the PID exists and allocates a pidfd in the caller's fd table
+        Outcome::PidFdOpen { pid, flags } => SvcAction::PidFdOpen { pid, flags },
         Outcome::BudgetExhausted(why) => SvcAction::Stop(SvcStop::Budget { pc, why }),
         Outcome::Unimplemented(why) => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
         Outcome::UnknownSyscall(why) if proc.strict_syscalls => SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why }),
@@ -930,6 +938,9 @@ impl TaskTable {
         self.tasks[index].proc.close_all_fds();
         let task = &self.tasks[index];
         let (pid, ppid) = (task.proc.pid, task.proc.ppid);
+        // Open pidfds stay ready for good once their target exits (POLLIN, plus POLLHUP when a
+        // later reap marks it), so record the exit before the task leaves the table.
+        task.proc.note_pid_exit(pid, false);
         // The main process is init (pid 1): when another process exits, its children are
         // reparented to the nearest ancestor that is a child subreaper
         // (`prctl(PR_SET_CHILD_SUBREAPER)`), else to init, as Linux's `find_new_reaper` does, so
@@ -1049,6 +1060,20 @@ impl TaskTable {
             }
             Some(other) => KillResolution::Panic(format!("unexpected signal outcome {other:?}")),
         }
+    }
+
+    /// `pidfd_open`: validate the pid and flags as Linux does, then allocate a pidfd in the
+    /// calling process's descriptor table. Only `PIDFD_NONBLOCK` is a known flag and `pid` must be
+    /// positive; the target must exist, as a live task or a zombie in any process's child list.
+    fn resolve_pidfd_open(&mut self, pid: u32, flags: u32) -> Result<u32, i64> {
+        if flags & !PIDFD_NONBLOCK != 0 || pid == 0 || pid > i32::MAX as u32 {
+            return Err(-EINVAL);
+        }
+        let exists = self.task_index(pid).is_some() || self.tasks.iter().any(|t| t.proc.is_zombie_child(pid));
+        if !exists {
+            return Err(-ESRCH);
+        }
+        self.tasks[self.current].proc.alloc_pidfd(pid, flags)
     }
 
     /// Every task's io-blocked threads may run again and retry their call. A blocked call that still
@@ -1568,6 +1593,14 @@ fn run_traced(
                                 );
                             }
                         }
+                    }
+                    SvcAction::PidFdOpen { pid, flags } => {
+                        // pidfd_open: validate the PID exists in the task table and allocate a pidfd
+                        match tasks.resolve_pidfd_open(pid, flags) {
+                            Ok(fd) => cpu.regs.write_x(0, fd as u64),
+                            Err(e) => cpu.regs.write_x(0, e as u64),
+                        }
+                        continue;
                     }
                     SvcAction::Stop(SvcStop::Exited { code, pc }) if !is_main => {
                         let pid = tasks.exit_current(code);
@@ -3051,5 +3084,175 @@ mod kill_tests {
         info[16..20].copy_from_slice(&1u32.to_le_bytes()); // si_pid: the caller
         assert_eq!(tasks.resolve_kill(2, 10, Some(info)), KillResolution::Returned(0));
         assert_eq!(tasks.tasks[1].proc.pending_set(), 1 << 9);
+    }
+}
+
+#[cfg(test)]
+mod pidfd_tests {
+    use super::super::syscalls::{EINVAL, ESRCH, SYS_FCNTL, SYS_PPOLL, SYS_WAIT4};
+    use super::*;
+    use crate::mmu::Permission;
+
+    struct Sink;
+    impl Output for Sink {
+        fn write(&mut self, _fd: u64, _data: &[u8]) {}
+    }
+
+    /// A parent task (pid 1) and one forked child (pid 2), the CPU in the parent.
+    fn parent_and_child() -> TaskTable {
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x2000, Permission::READ_WRITE);
+        let mut cpu = Cpu::new();
+        cpu.regs.pc = 0x4000;
+        let mut tasks = TaskTable::new(Task {
+            mmu: MmuHandle::new(mmu),
+            proc: Process::new(0x10_000),
+            threads: Threads::new(1),
+        });
+        let spec = ForkSpec {
+            flags: 0x11,
+            stack: 0,
+            ptid: 0,
+            tls: 0,
+            ctid: 0,
+        };
+        assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(2));
+        tasks
+    }
+
+    /// `fcntl(fd, cmd)` as the parent sees it.
+    fn fcntl(tasks: &mut TaskTable, fd: u32, cmd: u64) -> i64 {
+        let parent = &mut tasks.tasks[0];
+        let mut sink = Sink;
+        match parent.proc.dispatch(
+            SYS_FCNTL,
+            [fd.into(), cmd, 0, 0, 0, 0],
+            &mut parent.mmu.borrow_mut(),
+            &mut sink,
+        ) {
+            Outcome::Return(v) => v,
+            other => panic!("fcntl({fd}, {cmd}): {other:?}"),
+        }
+    }
+
+    /// The parent reaps one child's raw wait status through `wait4`.
+    fn reap(tasks: &mut TaskTable, pid: u64) -> u32 {
+        let parent = &mut tasks.tasks[0];
+        let mut sink = Sink;
+        assert_eq!(
+            parent.proc.dispatch(
+                SYS_WAIT4,
+                [pid, 0x10_000, 0, 0, 0, 0],
+                &mut parent.mmu.borrow_mut(),
+                &mut sink
+            ),
+            Outcome::Return(pid as i64)
+        );
+        parent.mmu.borrow().read_u32(0x10_000).unwrap()
+    }
+
+    /// The `revents` `ppoll` reports for one descriptor, asking for `POLLIN` with a zero timeout.
+    fn poll_revents(tasks: &mut TaskTable, fd: u32) -> i16 {
+        let parent = &mut tasks.tasks[0];
+        let mut mmu = parent.mmu.borrow_mut();
+        mmu.write_bytes(0x11_000, &(fd as i32).to_le_bytes()).unwrap();
+        mmu.write_bytes(0x11_004, &1i16.to_le_bytes()).unwrap(); // POLLIN
+        let mut sink = Sink;
+        assert_eq!(
+            parent
+                .proc
+                .dispatch(SYS_PPOLL, [0x11_000, 1, 0, 0, 0, 0], &mut mmu, &mut sink),
+            Outcome::Return(1),
+            "the pidfd is ready"
+        );
+        let mut rev = [0u8; 2];
+        mmu.read_bytes(0x11_006, &mut rev).unwrap();
+        i16::from_le_bytes(rev)
+    }
+
+    const F_GETFD: u64 = 1;
+    const F_GETFL: u64 = 3;
+
+    /// The resolver: only `PIDFD_NONBLOCK` is a known flag, `pid` must be positive, a missing pid is
+    /// `ESRCH`, and a zombie still has a pid. The fd is `O_RDWR`, non-blocking on request, and
+    /// close-on-exec, as Linux opens it.
+    #[test]
+    fn pidfd_open_resolves_pids_and_flags_like_linux() {
+        let mut tasks = parent_and_child();
+        assert_eq!(tasks.resolve_pidfd_open(0, 0), Err(-EINVAL));
+        assert_eq!(tasks.resolve_pidfd_open(u32::MAX, 0), Err(-EINVAL), "-1 as a pid_t");
+        assert_eq!(tasks.resolve_pidfd_open(2, 0xdead_beef), Err(-EINVAL), "unknown flags");
+        assert_eq!(tasks.resolve_pidfd_open(9999, 0), Err(-ESRCH));
+        assert_eq!(tasks.resolve_pidfd_open(1, 0).map(|_| ()), Ok(()), "the caller itself");
+        let fd = tasks.resolve_pidfd_open(2, 0).unwrap();
+        let fd_nb = tasks.resolve_pidfd_open(2, PIDFD_NONBLOCK).unwrap();
+        assert_eq!(fcntl(&mut tasks, fd, F_GETFD), 1, "FD_CLOEXEC");
+        assert_eq!(fcntl(&mut tasks, fd, F_GETFL), 0x2, "O_RDWR");
+        assert_eq!(fcntl(&mut tasks, fd_nb, F_GETFL), 0x802, "O_RDWR | O_NONBLOCK");
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(0)), 2);
+        assert!(tasks.resolve_pidfd_open(2, 0).is_ok(), "a zombie still has a pid");
+    }
+
+    /// Readiness follows the target through the real task table: not ready while it runs, ready
+    /// while its zombie lingers, and still ready after `wait4` reaps it.
+    #[test]
+    fn pidfd_stays_ready_after_the_child_is_reaped() {
+        let mut tasks = parent_and_child();
+        let fd = tasks.resolve_pidfd_open(2, 0).unwrap();
+        assert!(!tasks.tasks[0].proc.is_fd_readable(fd.into()));
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(0)), 2);
+        assert!(tasks.tasks[0].proc.is_fd_readable(fd.into()), "a zombie is readable");
+        assert_eq!(reap(&mut tasks, 2), 0);
+        assert!(
+            tasks.tasks[0].proc.is_fd_readable(fd.into()),
+            "a reaped target stays readable"
+        );
+    }
+
+    /// A `SIGCHLD`-ignoring parent auto-reaps the child (#1524); the pidfd is ready all the same.
+    #[test]
+    fn pidfd_is_ready_after_an_auto_reap() {
+        let mut tasks = parent_and_child();
+        let fd = tasks.resolve_pidfd_open(2, 0).unwrap();
+        tasks.tasks[0].proc.sigactions[17][0..8].copy_from_slice(&1u64.to_le_bytes()); // SIGCHLD -> SIG_IGN
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(0)), 2);
+        assert!(
+            tasks.tasks[0].proc.is_fd_readable(fd.into()),
+            "an auto-reaped target is readable"
+        );
+    }
+
+    /// The poll bits after a real `wait4`, not a synthetic mark: a zombie says `POLLIN`, and a
+    /// reaped child keeps `POLLIN` and adds `POLLHUP`, as Linux's pidfd does.
+    #[test]
+    fn pidfd_reports_hangup_after_a_real_wait4() {
+        let mut tasks = parent_and_child();
+        let fd = tasks.resolve_pidfd_open(2, 0).unwrap();
+        assert_eq!(tasks.remove_task(1, ExitKind::Normal(0)), 2);
+        assert_eq!(poll_revents(&mut tasks, fd), 0x0001, "a zombie is POLLIN");
+        assert_eq!(reap(&mut tasks, 2), 0);
+        assert_eq!(poll_revents(&mut tasks, fd), 0x0011, "a reaped child is POLLIN|POLLHUP");
+    }
+
+    /// The zombie lookup is the whole run's, not just the caller's children: a grandchild that
+    /// exited under the caller's child still has a pid to open a pidfd on.
+    #[test]
+    fn pidfd_opens_a_zombie_that_is_not_the_callers_child() {
+        let mut tasks = parent_and_child();
+        let mut cpu = Cpu::new();
+        // the child forks a grandchild, which exits and stays its zombie
+        tasks.current = 1;
+        let spec = ForkSpec {
+            flags: 0x11,
+            stack: 0,
+            ptid: 0,
+            tls: 0,
+            ctid: 0,
+        };
+        assert_eq!(tasks.fork_current(&mut cpu, spec), Ok(3));
+        assert_eq!(tasks.remove_task(2, ExitKind::Normal(0)), 3);
+        tasks.current = 0;
+        let fd = tasks.resolve_pidfd_open(3, 0).unwrap();
+        assert_eq!(poll_revents(&mut tasks, fd), 0x0001, "the foreign zombie is POLLIN");
     }
 }
