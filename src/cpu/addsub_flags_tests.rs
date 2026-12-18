@@ -18,7 +18,7 @@
 
 use super::interpreter::{Cpu, StepResult};
 use super::tier2_jit::BlockExit;
-use super::tier3_jit::Tier3JitEngine;
+use super::tier3_jit::check_tier3_compiled;
 #[cfg(feature = "native-jit")]
 use super::tier4::Tier4JitEngine;
 use crate::mmu::{Memory, Permission};
@@ -230,10 +230,7 @@ fn run_row(word: u32, x1: u64, x2: u64, flags_in: u8, want_x0: u64, want_flags: 
     check(&cpu, "interpreter");
 
     if all_engines {
-        let (mut cpu, mut mem) = start();
-        let exit = Tier3JitEngine::new().run_slice(&mut cpu, &mut mem, 16).1;
-        assert!(matches!(exit, BlockExit::Svc { .. }), "Tier-3 {word:#010x}: {exit:?}");
-        check(&cpu, "Tier-3");
+        check_tier3_compiled(&start, &check, &format!("{word:#010x} x1={x1:#x} x2={x2:#x}"));
 
         #[cfg(feature = "native-jit")]
         {

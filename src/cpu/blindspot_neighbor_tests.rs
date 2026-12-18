@@ -8,7 +8,7 @@
 
 use super::interpreter::{Cpu, StepResult};
 use super::tier2_jit::BlockExit;
-use super::tier3_jit::Tier3JitEngine;
+use super::tier3_jit::check_tier3_compiled;
 #[cfg(feature = "native-jit")]
 use super::tier4::Tier4JitEngine;
 use crate::mmu::{Memory, Permission};
@@ -33,10 +33,7 @@ fn on_every_engine(word: u32, init: impl Fn(&mut Cpu), check: impl Fn(&Cpu, &str
     assert!(matches!(cpu.step(&mut mem), Ok(StepResult::Continue)), "{word:#010x}");
     check(&cpu, "interpreter");
 
-    let (mut cpu, mut mem) = start();
-    let exit = Tier3JitEngine::new().run_slice(&mut cpu, &mut mem, 16).1;
-    assert!(matches!(exit, BlockExit::Svc { .. }), "Tier-3 {word:#010x}: {exit:?}");
-    check(&cpu, "Tier-3");
+    check_tier3_compiled(&start, &check, &format!("{word:#010x}"));
 
     #[cfg(feature = "native-jit")]
     {
