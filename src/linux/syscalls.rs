@@ -2210,14 +2210,15 @@ impl Process {
         }
     }
 
-    /// A pidfd's `poll` bits: `POLLIN` once its target exited, `POLLHUP` once it was reaped; never
-    /// `POLLOUT` or `POLLRDNORM`. `None` for any other descriptor.
+    /// A pidfd's `poll` bits: `POLLIN | POLLRDNORM` once its target exited and `POLLHUP` once it
+    /// was reaped (matching Linux's `kernel/fork.c:pidfd_poll`); never `POLLOUT`. `None` for any
+    /// other descriptor.
     fn pidfd_poll(&self, fd: u64) -> Option<i16> {
         let pid = self.pidfd_target(fd)?;
         Some(match self.pidfd_state(pid) {
             None => 0,
-            Some(false) => 0x001,
-            Some(true) => 0x001 | 0x010,
+            Some(false) => 0x001 | 0x040,
+            Some(true) => 0x001 | 0x040 | 0x010,
         })
     }
 
@@ -5525,10 +5526,13 @@ impl Process {
     fn epoll_state(&self, fd: u32) -> u32 {
         let fd64 = u64::from(fd);
         if let Some(pidfd) = self.pidfd_poll(fd64) {
-            // a pidfd: EPOLLIN once the target exited, EPOLLHUP once reaped, never EPOLLOUT
+            // a pidfd: EPOLLIN|EPOLLRDNORM once the target exited, EPOLLHUP once reaped, never EPOLLOUT
             let mut r = 0;
             if pidfd & 0x001 != 0 {
                 r |= EPOLLIN;
+            }
+            if pidfd & 0x040 != 0 {
+                r |= EPOLLRDNORM;
             }
             if pidfd & 0x010 != 0 {
                 r |= EPOLLHUP;
@@ -5725,8 +5729,8 @@ impl Process {
             } else {
                 let mut r = 0i16;
                 if let Some(pidfd) = self.pidfd_poll(fd as u64) {
-                    // a pidfd reports POLLIN once its target exited and POLLHUP once reaped,
-                    // the hang-up whatever was asked for
+                    // a pidfd reports POLLIN|POLLRDNORM once its target exited and POLLHUP once
+                    // reaped, the hang-up whatever was asked for
                     r |= pidfd & (events | 0x010);
                 } else {
                     if self.is_fd_readable(fd as u64) {

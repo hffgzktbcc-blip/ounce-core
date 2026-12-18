@@ -469,8 +469,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   unsupported (a `kill` aimed at another pid there is `ESRCH`, the guest being the only process).
 - `pidfd_open(pid, flags)` is implemented: `pid` must be positive and exist (a live process, or a zombie of any process;
   else `EINVAL`/`ESRCH`), the only flag is `PIDFD_NONBLOCK` (anything else is `EINVAL`), and the descriptor is `O_RDWR`,
-  non-blocking with that flag and always close-on-exec. `poll`/`epoll` report `POLLIN` once the target exits and
-  `POLLIN|POLLHUP` once it is reaped, whichever process holds the fd; the fd is not readable or writable.
+  non-blocking with that flag and always close-on-exec. `poll`/`epoll` report `POLLIN|POLLRDNORM` once the target exits and
+  `POLLIN|POLLRDNORM|POLLHUP` once it is reaped, whichever process holds the fd; the fd is not readable or writable.
   `waitid(P_PIDFD)` (`P_PIDFD` is `EBADF`), `pidfd_send_signal` and passing a pidfd over a socket (`SCM_RIGHTS`) are not
   supported.
 
