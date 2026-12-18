@@ -3283,6 +3283,46 @@ fn exec_reset_keeps_pid_ppid_cwd_root_and_children() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Exec keeps the limits the guest set, as Linux does: `execve` does not reset rlimits, so after
+/// `exec_reset` the same soft and hard values are still reported.
+#[test]
+fn exec_reset_keeps_guest_set_rlimits() {
+    use super::syscalls::{Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    const GETRLIMIT: u64 = 163;
+    const SETRLIMIT: u64 = 164;
+    const RLIMIT_NOFILE: u64 = 7;
+    const BUF: u64 = 0x2000;
+
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(
+        BUF,
+        0x1000,
+        Permission {
+            read: true,
+            write: true,
+            execute: false,
+        },
+    );
+    let mut out = Capture::default();
+    mem.write_u64(BUF, 64).unwrap();
+    mem.write_u64(BUF + 8, 128).unwrap();
+    assert_eq!(
+        proc.dispatch(SETRLIMIT, [RLIMIT_NOFILE, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+
+    proc.exec_reset(0x2000, "/args", &[], Vec::new());
+
+    assert_eq!(
+        proc.dispatch(GETRLIMIT, [RLIMIT_NOFILE, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(mem.read_u64(BUF).unwrap(), 64);
+    assert_eq!(mem.read_u64(BUF + 8).unwrap(), 128);
+}
+
 /// A descriptor opened with `O_CLOEXEC` in its open flags (not only via `F_SETFD` afterwards, as
 /// `exec_closes_o_cloexec_descriptors_and_keeps_the_rest` covers) closes on exec, while a plain
 /// descriptor and the scratch file behind it keep working.
@@ -4307,6 +4347,18 @@ fn getrlimit_and_prlimit64_report_and_change_limits() {
     assert_eq!(
         proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, BUF, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EPERM)
+    );
+    // the exact boundary: cur == max is accepted, cur == max + 1 is EINVAL
+    set_pair(&mut mem, 20, 20);
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, BUF, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_NOFILE), (20, 20));
+    set_pair(&mut mem, 21, 20);
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, BUF, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
     );
 
     // setrlimit takes the same writes, rejects the same cases and the unsupported resources
@@ -8442,7 +8494,7 @@ fn assert_guest_syscall_lines(report: &Report, out: &str, err: &str, checks: usi
 fn guest_syscall_suite_checks_results_and_errors() {
     for tier in TIERS {
         let (report, out, err) = run_guest(&["syscalls"], tier, None);
-        assert_guest_syscall_lines(&report, &out, &err, 174);
+        assert_guest_syscall_lines(&report, &out, &err, 176);
     }
 }
 
@@ -8456,7 +8508,7 @@ fn guest_syscall_suite_covers_root_symlink_and_read_only_errors() {
         std::fs::write(dir.join("motd"), b"hi\n").unwrap();
         std::os::unix::fs::symlink("inside", dir.join("link")).unwrap();
         let (report, out, err) = run_guest(&["syscalls", "root"], tier, Some(dir.clone()));
-        assert_guest_syscall_lines(&report, &out, &err, 180);
+        assert_guest_syscall_lines(&report, &out, &err, 182);
         assert!(out.contains("\nreadlinkat: ok\n"), "{out}");
         assert!(out.contains("\nsetxattr EROFS: ok\n"), "{out}");
         assert!(out.contains("\nfaccessat EROFS: ok\n"), "{out}");
