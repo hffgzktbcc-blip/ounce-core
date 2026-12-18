@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use super::decoder::decode;
 use super::instructions::Instruction;
 use crate::mmu::Memory;
@@ -16,6 +14,8 @@ const L1_SIZE: usize = 4096;
 #[derive(Debug, Clone, Copy)]
 struct L1Slot {
     pc: u64,
+    // Only the test-only `fetch_or_compile` reads this; `fetch_or_compile_pc` writes it.
+    #[cfg_attr(not(test), allow(dead_code))]
     raw: u32,
     decoded: Instruction,
 }
@@ -133,6 +133,7 @@ impl JitBlockCache {
 
     /// Looks up the pre-decoded instruction at `pc` (verifying `raw_word` for SMC safety).
     /// On a cache miss, compiles the entire basic block starting at `pc`.
+    #[cfg(test)]
     #[inline]
     pub fn fetch_or_compile(&mut self, pc: u64, raw_word: u32, mmu: &Memory) -> Instruction {
         let idx = Self::l1_index(pc);
