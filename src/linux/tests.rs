@@ -1253,6 +1253,101 @@ fn pidfd_epoll_reports_exit_and_hangup() {
     assert_eq!(wait(&mut proc, &mut mem), (1, 0x11), "EPOLLIN|EPOLLHUP after reap");
 }
 
+/// Real Linux `pidfd_poll` sets both `POLLIN` (0x001) and `POLLRDNORM` (0x040) on exit, and adds
+/// `POLLHUP` (0x010) once reaped; `ppoll` masks `POLLIN | POLLRDNORM` by `events` while always
+/// reporting `POLLHUP`.
+#[test]
+fn pidfd_poll_reports_pollrdnorm_and_masks_by_requested_events() {
+    use super::syscalls::{Outcome, Process, SYS_PPOLL};
+    use crate::mmu::{Memory, Permission};
+    fn poll_with(proc: &mut Process, mem: &mut Memory, out: &mut Capture, fd: u32, events: i16) -> (i64, i16) {
+        mem.write_bytes(0x1000, &(fd as i32).to_le_bytes()).unwrap();
+        mem.write_bytes(0x1004, &events.to_le_bytes()).unwrap();
+        let r = proc.dispatch(SYS_PPOLL, [0x1000, 1, 0, 0, 0, 0], mem, out);
+        let Outcome::Return(n) = r else { panic!("ppoll: {r:?}") };
+        let mut rev = [0u8; 2];
+        mem.read_bytes(0x1006, &mut rev).unwrap();
+        (n, i16::from_le_bytes(rev))
+    }
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let fd = proc.alloc_pidfd(77, 0).unwrap();
+
+    proc.note_pid_exit(77, false);
+    for &(ev, want) in &[
+        (0x001, (1, 0x001)),
+        (0x040, (1, 0x040)),
+        (0x041, (1, 0x041)),
+        (0x000, (0, 0x000)),
+    ] {
+        assert_eq!(
+            poll_with(&mut proc, &mut mem, &mut out, fd, ev),
+            want,
+            "zombie ev={ev:#x}"
+        );
+    }
+
+    proc.note_pid_exit(77, true);
+    for &(ev, want) in &[
+        (0x001, (1, 0x011)),
+        (0x040, (1, 0x050)),
+        (0x041, (1, 0x051)),
+        (0x000, (1, 0x010)),
+    ] {
+        assert_eq!(
+            poll_with(&mut proc, &mut mem, &mut out, fd, ev),
+            want,
+            "reaped ev={ev:#x}"
+        );
+    }
+}
+
+/// Real Linux `epoll` reports `EPOLLRDNORM` (0x40) on an exited/reaped pidfd when requested.
+#[test]
+fn pidfd_epoll_reports_epollrdnorm_when_requested() {
+    use super::syscalls::{Outcome, Process, SYS_EPOLL_CREATE1, SYS_EPOLL_CTL, SYS_EPOLL_PWAIT};
+    use crate::mmu::{Memory, Permission};
+    fn check_mask(proc: &mut Process, mem: &mut Memory, out: &mut Capture, pidfd: u32, mask: u64) -> (i64, u32) {
+        let Outcome::Return(epfd) = proc.dispatch(SYS_EPOLL_CREATE1, [0; 6], mem, out) else {
+            panic!("epoll_create1 failed");
+        };
+        mem.write_u64(0x1000, mask).unwrap();
+        assert_eq!(
+            proc.dispatch(SYS_EPOLL_CTL, [epfd as u64, 1, pidfd.into(), 0x1000, 0, 0], mem, out),
+            Outcome::Return(0)
+        );
+        let Outcome::Return(n) = proc.dispatch(SYS_EPOLL_PWAIT, [epfd as u64, 0x1100, 1, 0, 0, 0], mem, out) else {
+            panic!("epoll_pwait failed");
+        };
+        (n, if n > 0 { mem.read_u32(0x1100).unwrap() } else { 0 })
+    }
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let pidfd = proc.alloc_pidfd(77, 0).unwrap();
+
+    proc.note_pid_exit(77, false);
+    for &(mask, want) in &[(0x01, (1, 0x01)), (0x40, (1, 0x40)), (0x41, (1, 0x41))] {
+        assert_eq!(
+            check_mask(&mut proc, &mut mem, &mut out, pidfd, mask),
+            want,
+            "zombie mask={mask:#x}"
+        );
+    }
+
+    proc.note_pid_exit(77, true);
+    for &(mask, want) in &[(0x01, (1, 0x11)), (0x40, (1, 0x50)), (0x41, (1, 0x51))] {
+        assert_eq!(
+            check_mask(&mut proc, &mut mem, &mut out, pidfd, mask),
+            want,
+            "reaped mask={mask:#x}"
+        );
+    }
+}
+
 /// A forked child runs as a second task: the parent's `wait4` blocks until the child exits, the child's
 /// store stays in its own address space, and its exit status comes back as 42 << 8.
 #[test]

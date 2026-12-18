@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Fixed: `pidfd_open` descriptors now report `POLLRDNORM` / `EPOLLRDNORM` alongside `POLLIN` / `EPOLLIN` when requested once the target exits (and with `POLLHUP` / `EPOLLHUP` once reaped), matching Linux 6.18.65 (`0x41`/`0x51`).
+
 - Docs: [LIMITS.md](docs/LIMITS.md) refreshed against `main` at `6085cad` (17 Dec 2026, v1.1.1) and restructured for reading: a table of contents, one section per limit with a short heading, and the long paragraphs split into bullets. No limit was removed and no text was rewritten; the existing headings (and their anchors) are unchanged.
 
 - Docs: [docs/QUICKSTART.md](docs/QUICKSTART.md) (linked from the README) and the new `scripts/verify-release.sh` show a stranger how to check a downloaded release archive before running it: the SHA-256 against the release's `SHA256SUMS`, the GitHub build provenance attestation with `gh attestation verify`, or building the same tag from source with the pinned `rust-toolchain.toml`.
