@@ -5863,31 +5863,45 @@ fn guest_threads_share_memory_block_on_futexes_and_join() {
 }
 
 /// `--seed`: the seeded scheduler replays one interleaving exactly - two runs of the same seed give
-/// the same output and the same instruction count - and the program's race-free result is unchanged.
-/// The no-seed schedule stays pinned by the test above.
+/// the same output and the same instruction count - and a different seed interleaves differently
+/// (the instruction count is the observable fingerprint), so dropping the seed on the way to the
+/// scheduler fails here. The program's race-free result is unchanged, and the no-seed schedule stays
+/// pinned by the test above.
 #[test]
 fn guest_threads_with_a_seed_replay_the_same_run() {
-    let once = |t: CpuTier| {
+    let once = |t: CpuTier, seed: u64| {
         let argv = vec!["threads".to_string()];
         let mut cap = Capture::default();
         let opts = Options {
             tier: t,
-            seed: Some(42),
+            seed: Some(seed),
             ..Options::default()
         };
         let r = run(THREADS, &argv, &opts, &mut cap, &mut |_| {});
         (r, String::from_utf8_lossy(&cap.out).into_owned())
     };
     for t in TIERS {
-        let (a, out_a) = once(t);
-        let (b, out_b) = once(t);
+        let (a, out_a) = once(t, 42);
+        let (b, out_b) = once(t, 42);
         assert_eq!(a.stop, Stop::Exited(0), "{t:?}: {a:?}\n{out_a}");
         assert_eq!(out_a, THREADS_OUTPUT, "{t:?}");
         assert_eq!(out_a, out_b, "{t:?}: the same seed replays the same output");
-        assert_eq!(
-            a.instructions, b.instructions,
-            "{t:?}: the same seed replays the same instruction count"
-        );
+        // Tier-4 instruction counts are not deterministic (docs/LIMITS.md), so the counts are only
+        // compared on the engines that count exactly.
+        if t != CpuTier::Tier4 {
+            assert_eq!(
+                a.instructions, b.instructions,
+                "{t:?}: the same seed replays the same instruction count"
+            );
+            // A seed the runner never handed to the scheduler would leave both runs on the
+            // creation-order schedule, with one instruction count.
+            let (c, out_c) = once(t, 7);
+            assert_eq!(out_c, THREADS_OUTPUT, "{t:?}");
+            assert_ne!(
+                a.instructions, c.instructions,
+                "{t:?}: seeds 42 and 7 must interleave the racing threads differently"
+            );
+        }
     }
 }
 
