@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use super::instructions::{
     AtomicOp, BranchRegOp, Condition, DataProc1Op, FpOp2, Instruction, LogicalOp, MoveWideOp, PacKey, PacModifier,
     PauthOp, ShiftType, SimdAcrossOp, SimdElemOp, SimdFpElementOp, SimdFpOp2, SimdFpOp3, SimdImmOp, SimdLongOp,
