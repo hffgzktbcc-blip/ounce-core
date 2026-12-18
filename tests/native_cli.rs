@@ -46,12 +46,13 @@ fn stderr(o: &Output) -> String {
 fn native_with_an_option_it_does_not_support_is_a_usage_error_naming_the_option() {
     let hello = bin("hello");
     type Case<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], &'a str);
-    let cases: [Case; 7] = [
+    let cases: [Case; 8] = [
         (&["--cpu=native", "--root=/tmp"], &[], "--root"),
         (&["--cpu=native", "--deterministic"], &[], "--deterministic"),
         (&["--cpu=native", "--max-insns=100"], &[], "--max-insns"),
         (&["--cpu=native", "--trace-syscalls"], &[], "--trace-syscalls"),
         (&["--cpu=native", "--dump-regs"], &[], "--dump-regs"),
+        (&["--cpu=native", "--seed=1"], &[], "--seed"),
         (
             &["--cpu=native"],
             &[("OUNCE_TRACE_SUMMARY", "/tmp/never-written.json")],

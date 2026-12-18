@@ -39,6 +39,9 @@ pub struct Options {
     pub cwd: Option<String>,
     /// `--strict-syscalls`: stop on an unknown syscall number (status 70) instead of returning `-ENOSYS`
     pub strict_syscalls: bool,
+    /// `--seed=N`: interleave the guest threads from this seed instead of creation order; the same
+    /// seed replays the same schedule, and `None` keeps the schedule unchanged.
+    pub seed: Option<u64>,
 }
 
 impl Default for Options {
@@ -52,6 +55,7 @@ impl Default for Options {
             envp: Vec::new(),
             cwd: None,
             strict_syscalls: false,
+            seed: None,
         }
     }
 }
@@ -769,6 +773,8 @@ struct TaskTable {
     current: usize,
     /// Pids handed to forked children, from 2 up (the main process is 1); never reused in this slice.
     next_pid: u32,
+    /// The seeded scheduler every task's threads start from; `None` keeps creation order.
+    seed: Option<u64>,
 }
 
 impl TaskTable {
@@ -777,7 +783,19 @@ impl TaskTable {
             tasks: vec![task],
             current: 0,
             next_pid: 2,
+            seed: None,
         }
+    }
+
+    /// Interleaves every task's threads from `seed` (the tasks created later included).
+    fn with_seed(mut self, seed: Option<u64>) -> Self {
+        self.seed = seed;
+        if let Some(seed) = seed {
+            for task in &mut self.tasks {
+                task.threads.set_seed(seed);
+            }
+        }
+        self
     }
 
     /// The task the CPU runs.
@@ -817,7 +835,7 @@ impl TaskTable {
         }
         parent.proc.add_child(pid, spec.exit_signal());
         let child_proc = parent.proc.forked(pid);
-        let threads = Threads::forked(
+        let mut threads = Threads::forked(
             pid,
             cpu,
             parent.threads.current_name(),
@@ -825,6 +843,9 @@ impl TaskTable {
             spec.tls(),
             spec.child_cleartid(),
         );
+        if let Some(seed) = self.seed {
+            threads.set_seed(seed);
+        }
         self.tasks.push(Task {
             mmu: child_mmu,
             proc: child_proc,
@@ -1249,7 +1270,8 @@ fn run_traced(
         mmu: MmuHandle::new(mmu),
         proc,
         threads: super::threads::Threads::new(pid),
-    });
+    })
+    .with_seed(opts.seed);
     // While a trace records, the engine runs one instruction at a time; the thread quantum still counts whole slices.
     let mut quantum_used = 0usize;
     // The task whose code is in the engines' caches (each task has its own address space).
@@ -1689,7 +1711,7 @@ fn host_cwd_in_root(root: Option<&std::path::Path>) -> Result<String, String> {
     Ok(format!("/{}", rel.replace(std::path::MAIN_SEPARATOR, "/")))
 }
 
-const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [--inherit-env] [--host-cwd] [--strict-syscalls] [-- args...]";
+const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--seed=N] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [--inherit-env] [--host-cwd] [--strict-syscalls] [-- args...]";
 
 /// CLI entry: `args` are everything after `run-elf`. Returns the process exit status.
 pub fn cli(args: &[String]) -> i32 {
@@ -1740,6 +1762,14 @@ pub fn cli(args: &[String]) -> i32 {
             host_cwd = true;
         } else if a == "--strict-syscalls" {
             opts.strict_syscalls = true;
+        } else if let Some(v) = a.strip_prefix("--seed=") {
+            match v.parse() {
+                Ok(n) => opts.seed = Some(n),
+                Err(_) => {
+                    eprintln!("run-elf: bad --seed value '{v}' (a decimal u64)");
+                    return 2;
+                }
+            }
         } else if a == "--deterministic" {
             opts.deterministic = true;
         } else if a == "--trace-syscalls" {
@@ -1792,6 +1822,7 @@ pub fn cli(args: &[String]) -> i32 {
             ("--inherit-env", inherit_env),
             ("--host-cwd", host_cwd),
             ("--deterministic", opts.deterministic),
+            ("--seed", opts.seed.is_some()),
             ("--max-insns", max_insns_given),
             ("--trace-syscalls", opts.trace_syscalls),
             ("--dump-regs", dump_regs),

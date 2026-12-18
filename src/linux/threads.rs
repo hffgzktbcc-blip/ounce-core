@@ -117,6 +117,8 @@ pub struct Threads {
     next_tid: u32,
     /// The exit status of the thread-group leader, which `wait` reports once every thread is gone.
     leader_status: Option<i32>,
+    /// The seeded scheduler's splitmix64 state; `None` keeps the creation-order round-robin.
+    rng: Option<u64>,
 }
 
 impl Default for Threads {
@@ -144,7 +146,15 @@ impl Threads {
             next_tid: pid + 1,
             leader_status: None,
             pid,
+            rng: None,
         }
+    }
+
+    /// Chooses the next runnable thread from a seed instead of creation order: the same seed always
+    /// replays the same interleaving, and a different seed explores a different one. Without a seed
+    /// the scheduler stays exactly as it was.
+    pub fn set_seed(&mut self, seed: u64) {
+        self.rng = Some(seed);
     }
 
     /// The threads of a child made by `clone` without `CLONE_THREAD`: exactly one, the calling thread as
@@ -176,6 +186,7 @@ impl Threads {
             next_tid: pid + 1,
             leader_status: None,
             pid,
+            rng: None,
         }
     }
 
@@ -554,7 +565,11 @@ impl Threads {
     /// (`expire_timed_waits`); if none is timed the process is deadlocked.
     fn resume(&mut self, start: usize, cpu: &mut Cpu) -> Step {
         let n = self.list.len();
-        let pick = (0..n).map(|k| (start + k) % n).find(|&i| self.list[i].runnable());
+        let pick = if self.rng.is_some() {
+            self.seeded_pick(start)
+        } else {
+            (0..n).map(|k| (start + k) % n).find(|&i| self.list[i].runnable())
+        };
         let pick = match pick {
             Some(i) => i,
             None => {
@@ -584,12 +599,83 @@ impl Threads {
         cpu.exclusive = None;
         Step::Switched
     }
+
+    /// The seeded choice: one splitmix64 step of the seed stream picks among the runnable threads,
+    /// taken in round-robin order from `start` so the candidate order is the same on every replay.
+    fn seeded_pick(&mut self, start: usize) -> Option<usize> {
+        let state = self.rng?;
+        let n = self.list.len();
+        let candidates: Vec<usize> = (0..n)
+            .map(|k| (start + k) % n)
+            .filter(|&i| self.list[i].runnable())
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        let state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        self.rng = Some(state);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        Some(candidates[(z % candidates.len() as u64) as usize])
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mmu::Permission;
+
+    /// A task with `n` runnable threads (the main one plus `n - 1` clones), on a seeded schedule when
+    /// `seed` is given.
+    fn runnable_task(n: usize, seed: Option<u64>) -> (Threads, Cpu) {
+        let mut threads = Threads::new(1);
+        let mut cpu = Cpu::new();
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+        let clone = [THREAD_SHARE, 0, 0, 0, 0, 0];
+        for _ in 1..n {
+            assert!(matches!(
+                threads.syscall(SYS_CLONE, clone, &mut cpu, &mut mmu),
+                Step::Return(t) if t > 0
+            ));
+        }
+        if let Some(seed) = seed {
+            threads.set_seed(seed);
+        }
+        (threads, cpu)
+    }
+
+    /// The tid that runs after each of `steps` preemptions, every thread staying runnable: the
+    /// interleaving a seed produces, as a trace to compare.
+    fn interleaving(seed: Option<u64>, steps: usize) -> Vec<u32> {
+        let (mut threads, mut cpu) = runnable_task(3, seed);
+        (0..steps)
+            .map(|_| {
+                threads.preempt(&mut cpu);
+                threads.current_tid()
+            })
+            .collect()
+    }
+
+    /// No seed: the schedule is exactly the creation-order round-robin it has always been.
+    #[test]
+    fn no_seed_keeps_the_creation_order_round_robin() {
+        assert_eq!(interleaving(None, 6), [2, 3, 1, 2, 3, 1]);
+    }
+
+    /// The same seed replays the same interleaving: two runs of the same task give the same trace.
+    #[test]
+    fn the_same_seed_replays_the_same_interleaving() {
+        assert_eq!(interleaving(Some(7), 24), interleaving(Some(7), 24));
+    }
+
+    /// A different seed explores a different interleaving of the same runnable threads.
+    #[test]
+    fn different_seeds_explore_different_interleavings() {
+        assert_ne!(interleaving(Some(1), 24), interleaving(Some(2), 24));
+    }
 
     /// `clone` stops at `MAX_LIVE_THREADS` live threads (the main thread included) with `EAGAIN`.
     #[test]

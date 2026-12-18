@@ -155,6 +155,8 @@ pub fn run_elf(bytes: &[u8], options: &RunOptions) -> StopReport {
         cwd: None,
         // The v1.0.0 library contract: an unknown syscall is `StopClass::UnhandledSvc`.
         strict_syscalls: true,
+        // The library API has no seed option: guest threads keep creation order.
+        seed: None,
     };
     let mut sink = NullOutput;
     let report = linux::runner::run(bytes, &argv, &linux_opts, &mut sink, &mut |_| {});

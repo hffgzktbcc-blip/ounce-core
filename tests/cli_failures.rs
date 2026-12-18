@@ -17,6 +17,29 @@ fn linux_deterministic_clock_cli_repeats_the_same_output() {
 }
 
 #[test]
+fn linux_seed_flag_replays_the_same_thread_schedule() {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/threads.elf");
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ounce-core"))
+            .args(["run-elf", fixture, "--cpu=tier3"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let a = run(&["--seed=42"]);
+    let b = run(&["--seed=42"]);
+    assert!(a.status.success(), "{}", String::from_utf8_lossy(&a.stderr));
+    assert_eq!(a.stdout, b.stdout, "the same seed replays the same guest output");
+    assert_eq!(
+        a.stderr, b.stderr,
+        "the same seed replays the same engine line (instruction count)"
+    );
+    let bad = run(&["--seed=not-a-number"]);
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("bad --seed value"));
+}
+
+#[test]
 fn linux_guest_arguments_after_separator_are_not_host_options() {
     let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/args.elf");
     let output = Command::new(env!("CARGO_BIN_EXE_ounce-core"))

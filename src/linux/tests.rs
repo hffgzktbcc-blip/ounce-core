@@ -5078,17 +5078,50 @@ fn waitid_applies_the_clone_filter_even_for_p_all() {
     assert_eq!(mem.read_u32(info + 16).unwrap(), 10);
 }
 
+/// `threads.elf`'s output: the race-free result is the same whatever the schedule. The expected
+/// output is what the same ELF prints under `qemu-aarch64` on Linux.
+const THREADS_OUTPUT: &str = "distinct tids\nparent settid ok\nwait on a changed word: EAGAIN\njoined\ncounter=200000\ntls ok\n\
+                gettid ok\nwake with no waiters: 0\n";
+
 /// Two guest threads from a raw `clone` (musl's pthread flags plus CLONE_CHILD_SETTID): futex hand-off, 200,000
 /// racing LDXR/STXR increments, TLS and gettid per thread, and a join through CLONE_CHILD_CLEARTID. The expected
 /// output is what the same ELF prints under `qemu-aarch64` on Linux.
 #[test]
 fn guest_threads_share_memory_block_on_futexes_and_join() {
-    let want = "distinct tids\nparent settid ok\nwait on a changed word: EAGAIN\njoined\ncounter=200000\ntls ok\n\
-                gettid ok\nwake with no waiters: 0\n";
+    let want = THREADS_OUTPUT;
     for t in TIERS {
         let (r, out) = go(THREADS, &["threads"], t);
         assert_eq!(r.stop, Stop::Exited(0), "{t:?}: {r:?}\n{out}");
         assert_eq!(out, want, "{t:?}");
+    }
+}
+
+/// `--seed`: the seeded scheduler replays one interleaving exactly - two runs of the same seed give
+/// the same output and the same instruction count - and the program's race-free result is unchanged.
+/// The no-seed schedule stays pinned by the test above.
+#[test]
+fn guest_threads_with_a_seed_replay_the_same_run() {
+    let once = |t: CpuTier| {
+        let argv = vec!["threads".to_string()];
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier: t,
+            seed: Some(42),
+            ..Options::default()
+        };
+        let r = run(THREADS, &argv, &opts, &mut cap, &mut |_| {});
+        (r, String::from_utf8_lossy(&cap.out).into_owned())
+    };
+    for t in TIERS {
+        let (a, out_a) = once(t);
+        let (b, out_b) = once(t);
+        assert_eq!(a.stop, Stop::Exited(0), "{t:?}: {a:?}\n{out_a}");
+        assert_eq!(out_a, THREADS_OUTPUT, "{t:?}");
+        assert_eq!(out_a, out_b, "{t:?}: the same seed replays the same output");
+        assert_eq!(
+            a.instructions, b.instructions,
+            "{t:?}: the same seed replays the same instruction count"
+        );
     }
 }
 
