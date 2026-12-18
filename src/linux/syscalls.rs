@@ -8171,3 +8171,36 @@ fn random_bytes(rng: &mut u64, n: usize) -> Vec<u8> {
     data.truncate(n);
     data
 }
+
+#[cfg(test)]
+mod normalize_path_tests {
+    use super::normalize_path;
+
+    #[test]
+    fn root_and_empty_inputs_collapse_to_slash() {
+        for raw in ["", "/", "///", ".", "/./.", "/.//."] {
+            assert_eq!(normalize_path(raw), "/", "raw={raw:?}");
+        }
+    }
+
+    #[test]
+    fn dot_dot_pops_preceding_segments() {
+        assert_eq!(normalize_path("/a/b/../c"), "/a/c");
+        assert_eq!(normalize_path("/a/b/../../c"), "/c");
+        assert_eq!(normalize_path("/a/b/.."), "/a");
+    }
+
+    #[test]
+    fn excess_dot_dot_clamps_at_root() {
+        assert_eq!(normalize_path("/.."), "/");
+        assert_eq!(normalize_path("/../../../etc/passwd"), "/etc/passwd");
+        assert_eq!(normalize_path("../etc/passwd"), "/etc/passwd");
+        assert_eq!(normalize_path("/a/../../b/../c"), "/c");
+    }
+
+    #[test]
+    fn slashes_and_non_special_dot_names_are_preserved_cleanly() {
+        assert_eq!(normalize_path("a//b/./c/"), "/a/b/c");
+        assert_eq!(normalize_path("/a/.../..foo/bar.."), "/a/.../..foo/bar..");
+    }
+}
