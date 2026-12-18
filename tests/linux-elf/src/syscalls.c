@@ -280,6 +280,11 @@ static void ids_and_scheduler(void) {
     check_eq("setrlimit EPERM", sys6(SYS_setrlimit, RLIMIT_NOFILE, (u64)raise, 0, 0, 0, 0), -EPERM);
     check_eq("setrlimit EINVAL", sys6(SYS_setrlimit, RLIMIT_NOFILE, (u64)backwards, 0, 0, 0, 0), -EINVAL);
     check_eq("prlimit64 EPERM", sys6(SYS_prlimit64, 0, RLIMIT_NOFILE, (u64)raise, 0, 0, 0), -EPERM);
+    /* the exact boundary: soft == hard is accepted, soft == hard + 1 is EINVAL */
+    u64 exact[2] = {128, 128};
+    u64 off_by_one[2] = {129, 128};
+    check_eq("setrlimit exact boundary", sys6(SYS_setrlimit, RLIMIT_NOFILE, (u64)exact, 0, 0, 0, 0), 0);
+    check_eq("setrlimit off by one", sys6(SYS_setrlimit, RLIMIT_NOFILE, (u64)off_by_one, 0, 0, 0, 0), -EINVAL);
 
     check_eq("ioctl", sys6(SYS_ioctl, 1, 0x5401, 0, 0, 0, 0), -ENOTTY);
     check_eq("ioctl EBADF", sys6(SYS_ioctl, 99, 0, 0, 0, 0, 0), -EBADF);
