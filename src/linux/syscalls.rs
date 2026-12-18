@@ -863,6 +863,9 @@ pub struct Process {
     umask: u32,
     /// `membarrier(REGISTER_PRIVATE_EXPEDITED)` has been called.
     membarrier_private: bool,
+    /// Limits the guest set with `setrlimit` / `prlimit64`, by resource: they override what
+    /// `reported_rlimit` answers. Per process, so a forked child inherits them.
+    rlimits: BTreeMap<u64, (u64, u64)>,
     /// Guest address-space layout (stack, mmap area, trampoline)
     pub(super) layout: Layout,
 }
@@ -944,13 +947,38 @@ impl Process {
         }
     }
 
-    /// Soft and hard limit `getrlimit` / `prlimit64` report, or `None` when the resource stays `EINVAL`.
-    fn reported_rlimit(&self, resource: u64) -> Option<u64> {
-        match resource {
-            RLIMIT_STACK => Some(self.layout.stack_size),
-            RLIMIT_NOFILE => Some(u64::from(NOFILE_LIMIT)),
-            _ => None,
+    /// Soft and hard limit `getrlimit` / `prlimit64` report for a resource, or `None` when the
+    /// resource stays `EINVAL`. A limit the guest set itself wins over the default.
+    fn reported_rlimit(&self, resource: u64) -> Option<(u64, u64)> {
+        if let Some(&limits) = self.rlimits.get(&resource) {
+            return Some(limits);
         }
+        let limit = match resource {
+            RLIMIT_CPU | RLIMIT_FSIZE | RLIMIT_DATA | RLIMIT_NPROC | RLIMIT_AS => RLIM_INFINITY,
+            RLIMIT_STACK => self.layout.stack_size,
+            RLIMIT_CORE => 0,
+            RLIMIT_NOFILE => u64::from(NOFILE_LIMIT),
+            RLIMIT_MEMLOCK => MEMLOCK_LIMIT,
+            _ => return None,
+        };
+        Some((limit, limit))
+    }
+
+    /// `setrlimit` or a `prlimit64` write: the new soft and hard limit is taken when
+    /// `cur <= max` and `max` does not exceed the hard limit already in force, `EINVAL` or
+    /// `EPERM` otherwise. Lowering the hard limit is irreversible, as without `CAP_SYS_RESOURCE`.
+    fn set_rlimit(&mut self, resource: u64, cur: u64, max: u64) -> i64 {
+        let Some((_, hard)) = self.reported_rlimit(resource) else {
+            return -EINVAL;
+        };
+        if cur > max {
+            return -EINVAL;
+        }
+        if max > hard {
+            return -EPERM;
+        }
+        self.rlimits.insert(resource, (cur, max));
+        0
     }
 
     pub fn new(brk_start: u64) -> Self {
@@ -1119,6 +1147,7 @@ impl Process {
             exe_image: None,
             umask: 0o022,
             membarrier_private: false,
+            rlimits: BTreeMap::new(),
         }
     }
 
@@ -2935,25 +2964,45 @@ impl Process {
             SYS_FADVISE64 => self.sys_fadvise64(a[0], a[1], a[2], a[3]),
             SYS_GETGID | SYS_GETEGID => GID as i64,
             278 => self.sys_getrandom(a[0], a[1], a[2], mmu),
-            // prlimit64(pid, resource, new_limit, old_limit): a read of the caps already enforced. A new
-            // limit is rejected, and only this guest (pid 0 or its own pid) can be queried.
+            // prlimit64(pid, resource, new_limit, old_limit): read or change this process's limits
+            // (pid 0 or its own pid only). `old_limit`, when given, gets the values from before a
+            // change, as on Linux.
             261 => {
                 if a[0] != 0 && a[0] != PID {
                     -ESRCH
-                } else if a[2] != 0 {
+                } else if self.reported_rlimit(a[1]).is_none() {
                     -EINVAL
-                } else {
-                    match self.reported_rlimit(a[1]) {
-                        Some(_) if a[3] == 0 => 0,
-                        Some(limit) => write_rlimit(a[3], limit, mmu),
-                        None => -EINVAL,
+                } else if a[2] != 0 {
+                    match (mmu.read_u64(a[2]), mmu.read_u64(a[2].saturating_add(8))) {
+                        (Ok(cur), Ok(max)) => {
+                            let old = self.reported_rlimit(a[1]).unwrap();
+                            match self.set_rlimit(a[1], cur, max) {
+                                0 if a[3] != 0 => write_rlimit(a[3], old, mmu),
+                                r => r,
+                            }
+                        }
+                        _ => -EFAULT,
                     }
+                } else if a[3] != 0 {
+                    write_rlimit(a[3], self.reported_rlimit(a[1]).unwrap(), mmu)
+                } else {
+                    0
                 }
             }
             // getrlimit(resource, rlim)
             163 => match self.reported_rlimit(a[0]) {
-                Some(limit) => write_rlimit(a[1], limit, mmu),
+                Some(limits) => write_rlimit(a[1], limits, mmu),
                 None => -EINVAL,
+            },
+            // setrlimit(resource, rlim)
+            164 => match (
+                self.reported_rlimit(a[0]),
+                mmu.read_u64(a[1]),
+                mmu.read_u64(a[1].saturating_add(8)),
+            ) {
+                (None, _, _) => -EINVAL,
+                (Some(_), Ok(cur), Ok(max)) => self.set_rlimit(a[0], cur, max),
+                _ => -EFAULT,
             },
             SYS_CLOCK_GETTIME => self.sys_clock_gettime(a[0], a[1], mmu),
             SYS_CLOCK_GETRES => self.sys_clock_getres(a[0], a[1], mmu),
@@ -7840,12 +7889,22 @@ fn sys_getcpu(cpu_ptr: u64, node_ptr: u64, _tcache: u64, mmu: &mut Memory) -> i6
     0
 }
 
+const RLIMIT_CPU: u64 = 0;
+const RLIMIT_FSIZE: u64 = 1;
+const RLIMIT_DATA: u64 = 2;
 const RLIMIT_STACK: u64 = 3;
+const RLIMIT_CORE: u64 = 4;
+const RLIMIT_NPROC: u64 = 6;
 const RLIMIT_NOFILE: u64 = 7;
+const RLIMIT_MEMLOCK: u64 = 8;
+const RLIMIT_AS: u64 = 9;
+const RLIM_INFINITY: u64 = u64::MAX;
+/// What `RLIMIT_MEMLOCK` reports: enough for ordinary mlock use, not the host's number.
+const MEMLOCK_LIMIT: u64 = 65536;
 
-/// Writes an `rlimit` / `rlimit64` (two `u64`s, current then maximum), both `limit`.
-fn write_rlimit(ptr: u64, limit: u64, mmu: &mut Memory) -> i64 {
-    if mmu.write_u64(ptr, limit).is_err() || mmu.write_u64(ptr.saturating_add(8), limit).is_err() {
+/// Writes an `rlimit` / `rlimit64` (two `u64`s, current then maximum).
+fn write_rlimit(ptr: u64, (cur, max): (u64, u64), mmu: &mut Memory) -> i64 {
+    if mmu.write_u64(ptr, cur).is_err() || mmu.write_u64(ptr.saturating_add(8), max).is_err() {
         -EFAULT
     } else {
         0

@@ -4195,17 +4195,26 @@ fn getrusage_self_children_einval_and_efault() {
     );
 }
 
-/// `getrlimit` and `prlimit64` report the caps the runner already enforces: `RLIMIT_NOFILE` is 1024 and
-/// `RLIMIT_STACK` is the guest stack. A new limit, another resource, or another pid is rejected.
+/// `getrlimit` and `prlimit64` report the caps the runner already enforces: `RLIMIT_NOFILE` is 1024,
+/// `RLIMIT_STACK` is the guest stack, CPU/FSIZE/DATA/NPROC/AS are infinite, CORE is 0 and MEMLOCK is
+/// 65536. A guest can lower its own limits and read them back, but cannot raise a hard limit, and an
+/// unknown resource or another pid is rejected.
 #[test]
-fn getrlimit_and_prlimit64_report_nofile_as_1024() {
+fn getrlimit_and_prlimit64_report_and_change_limits() {
     const STACK_SIZE: u64 = super::layout::Layout::emulated().stack_size;
-    use super::syscalls::{EFAULT, EINVAL, ESRCH, Outcome, PID, Process};
+    use super::syscalls::{EFAULT, EINVAL, EPERM, ESRCH, Outcome, PID, Process};
     use crate::mmu::{Memory, Permission};
     const GETRLIMIT: u64 = 163;
+    const SETRLIMIT: u64 = 164;
     const PRLIMIT64: u64 = 261;
+    const RLIMIT_CPU: u64 = 0;
+    const RLIMIT_CORE: u64 = 4;
     const RLIMIT_STACK: u64 = 3;
     const RLIMIT_NOFILE: u64 = 7;
+    const RLIMIT_MEMLOCK: u64 = 8;
+    const RLIMIT_AS: u64 = 9;
+    const RLIMIT_RTTIME: u64 = 15;
+    const INFINITY: u64 = u64::MAX;
     const BUF: u64 = 0x2000;
 
     let mut proc = Process::new(0x1000);
@@ -4221,22 +4230,29 @@ fn getrlimit_and_prlimit64_report_nofile_as_1024() {
     );
     let mut out = Capture::default();
     let pair = |mem: &Memory| (mem.read_u64(BUF).unwrap(), mem.read_u64(BUF + 8).unwrap());
+    let set_pair = |mem: &mut Memory, cur: u64, max: u64| {
+        mem.write_u64(BUF, cur).unwrap();
+        mem.write_u64(BUF + 8, max).unwrap();
+    };
+    let get = |proc: &mut Process, mem: &mut Memory, out: &mut Capture, resource: u64| {
+        assert_eq!(
+            proc.dispatch(GETRLIMIT, [resource, BUF, 0, 0, 0, 0], mem, out),
+            Outcome::Return(0)
+        );
+        pair(mem)
+    };
 
+    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_NOFILE), (1024, 1024));
     assert_eq!(
-        proc.dispatch(GETRLIMIT, [RLIMIT_NOFILE, BUF, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(0)
+        get(&mut proc, &mut mem, &mut out, RLIMIT_STACK),
+        (STACK_SIZE, STACK_SIZE)
     );
-    assert_eq!(pair(&mem), (1024, 1024));
-
-    mem.write_u64(BUF, 0).unwrap();
-    mem.write_u64(BUF + 8, 0).unwrap();
+    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_CPU), (INFINITY, INFINITY));
+    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_AS), (INFINITY, INFINITY));
+    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_MEMLOCK), (65536, 65536));
+    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_CORE), (0, 0));
     assert_eq!(
-        proc.dispatch(GETRLIMIT, [RLIMIT_STACK, BUF, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(0)
-    );
-    assert_eq!(pair(&mem), (STACK_SIZE, STACK_SIZE));
-    assert_eq!(
-        proc.dispatch(GETRLIMIT, [9, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        proc.dispatch(GETRLIMIT, [RLIMIT_RTTIME, BUF, 0, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EINVAL)
     );
     assert_eq!(
@@ -4261,12 +4277,75 @@ fn getrlimit_and_prlimit64_report_nofile_as_1024() {
         proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, 0, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(0)
     );
+
+    // lowering the soft and hard limit works and is read back
+    set_pair(&mut mem, 100, 200);
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, BUF, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_NOFILE), (100, 200));
+    // a write with old_limit reports the values from before the change
+    set_pair(&mut mem, 10, 20);
     assert_eq!(
         proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, BUF, BUF, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(pair(&mem), (100, 200));
+    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_NOFILE), (10, 20));
+    // ... and a forked child inherits them
+    let mut child = proc.forked(99);
+    assert_eq!(get(&mut child, &mut mem, &mut out, RLIMIT_NOFILE), (10, 20));
+
+    // cur > max is EINVAL, and raising the hard limit above the one in force is EPERM
+    set_pair(&mut mem, 30, 20);
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, BUF, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    set_pair(&mut mem, 20, 30);
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, BUF, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EPERM)
+    );
+
+    // setrlimit takes the same writes, rejects the same cases and the unsupported resources
+    set_pair(&mut mem, STACK_SIZE / 2, STACK_SIZE / 2);
+    assert_eq!(
+        proc.dispatch(SETRLIMIT, [RLIMIT_STACK, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        get(&mut proc, &mut mem, &mut out, RLIMIT_STACK),
+        (STACK_SIZE / 2, STACK_SIZE / 2)
+    );
+    set_pair(&mut mem, 100, 50);
+    assert_eq!(
+        proc.dispatch(SETRLIMIT, [RLIMIT_STACK, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EINVAL)
+    );
+    // NOFILE's hard limit is 20 by now, so its lowered limits stay one-way
+    set_pair(&mut mem, 15, 20);
+    assert_eq!(
+        proc.dispatch(SETRLIMIT, [RLIMIT_NOFILE, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    set_pair(&mut mem, 20, 21);
+    assert_eq!(
+        proc.dispatch(SETRLIMIT, [RLIMIT_NOFILE, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EPERM)
+    );
+    assert_eq!(
+        proc.dispatch(SETRLIMIT, [RLIMIT_RTTIME, BUF, 0, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EINVAL)
     );
     assert_eq!(
-        proc.dispatch(PRLIMIT64, [0, 9, 0, BUF, 0, 0], &mut mem, &mut out),
+        proc.dispatch(SETRLIMIT, [RLIMIT_NOFILE, 0x9000_0000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [0, RLIMIT_RTTIME, 0, BUF, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EINVAL)
     );
     assert_eq!(
@@ -4275,6 +4354,11 @@ fn getrlimit_and_prlimit64_report_nofile_as_1024() {
     );
     assert_eq!(
         proc.dispatch(PRLIMIT64, [PID, RLIMIT_STACK, 0, 0x9000_0000, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
+    set_pair(&mut mem, 1, 1);
+    assert_eq!(
+        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, 0x9000_0000, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EFAULT)
     );
 }
@@ -8358,7 +8442,7 @@ fn assert_guest_syscall_lines(report: &Report, out: &str, err: &str, checks: usi
 fn guest_syscall_suite_checks_results_and_errors() {
     for tier in TIERS {
         let (report, out, err) = run_guest(&["syscalls"], tier, None);
-        assert_guest_syscall_lines(&report, &out, &err, 168);
+        assert_guest_syscall_lines(&report, &out, &err, 174);
     }
 }
 
@@ -8372,7 +8456,7 @@ fn guest_syscall_suite_covers_root_symlink_and_read_only_errors() {
         std::fs::write(dir.join("motd"), b"hi\n").unwrap();
         std::os::unix::fs::symlink("inside", dir.join("link")).unwrap();
         let (report, out, err) = run_guest(&["syscalls", "root"], tier, Some(dir.clone()));
-        assert_guest_syscall_lines(&report, &out, &err, 174);
+        assert_guest_syscall_lines(&report, &out, &err, 180);
         assert!(out.contains("\nreadlinkat: ok\n"), "{out}");
         assert!(out.contains("\nsetxattr EROFS: ok\n"), "{out}");
         assert!(out.contains("\nfaccessat EROFS: ok\n"), "{out}");
