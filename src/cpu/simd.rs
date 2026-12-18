@@ -3109,11 +3109,6 @@ pub fn saturate(v: i128, bits: u32, signed: bool) -> (u64, bool) {
     (c as u64 & mask(bits), c != v)
 }
 
-/// Integer shift-by-immediate forms with accumulate, rounding, saturation or insertion, and the
-/// saturating/rounding narrowing shifts (`SQXTN`/`UQXTN`/`SQXTUN` are the zero-shift narrows).
-/// For the narrowing ops `esize` is the result lane size (source lanes are `2 * esize`) and `q` selects
-/// the `2` form, which keeps the low half of `d`. Otherwise lanes are `esize` wide. Rounding adds
-/// `1 << (shift - 1)` before the shift.
 /// Bits of the source register a scalar `shift_ext_flag` form reads: lane 0, which is twice the result width for
 /// the narrowing forms. Used so lanes a scalar instruction never reads cannot set `FPSR.QC`.
 pub fn scalar_source_mask(op: SimdShiftExtOp, esize: u32) -> u128 {
