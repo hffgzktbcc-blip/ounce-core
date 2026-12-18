@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: `getrlimit`/`prlimit64` now answer the other standard resources and `setrlimit` (164) works (#1080). `RLIMIT_CPU`, `RLIMIT_FSIZE`, `RLIMIT_DATA`, `RLIMIT_NPROC` and `RLIMIT_AS` are infinite, `RLIMIT_CORE` is 0, `RLIMIT_MEMLOCK` is 65536, and `RLIMIT_STACK`/`RLIMIT_NOFILE` keep the guest stack size and 1024. A guest can lower its own limits (soft <= hard, and hard not above the hard limit in force), read them back, and fork or exec with them; raising a hard limit is `EPERM`, soft > hard is `EINVAL`, and the remaining resources stay `EINVAL`. Before, every resource but STACK/NOFILE was `EINVAL` and any `prlimit64` write was rejected. Reported values only: the lowered limits do not change the descriptor cap or the layout. Limits in `docs/LIMITS.md`, tests in `src/linux/tests.rs` and the `syscalls` guest fixture.
+
 - Fixed: `pidfd_open` descriptors now report `POLLRDNORM` / `EPOLLRDNORM` alongside `POLLIN` / `EPOLLIN` when requested once the target exits (and with `POLLHUP` / `EPOLLHUP` once reaped), matching Linux 6.18.65 (`0x41`/`0x51`).
 
 - Docs: [LIMITS.md](docs/LIMITS.md) refreshed against `main` at `6085cad` (17 Dec 2026, v1.1.1) and restructured for reading: a table of contents, one section per limit with a short heading, and the long paragraphs split into bullets. No limit was removed and no text was rewritten; the existing headings (and their anchors) are unchanged.
