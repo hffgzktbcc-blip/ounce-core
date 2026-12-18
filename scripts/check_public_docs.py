@@ -45,6 +45,11 @@ def has_doc_change(paths):
     )
 
 
+def exemption_reason(body):
+    exemption = re.search(r"(?im)^Docs:\s*none\s*[-,:–—]\s*(\S.{7,})$", body)
+    return exemption.group(1) if exemption else None
+
+
 def main():
     base, head = os.environ.get("DOCS_BASE_SHA"), os.environ.get("DOCS_HEAD_SHA")
     if not base or not head:
@@ -69,9 +74,9 @@ def main():
         print(f"Public docs included with {len(source)} source file(s).")
         return 0
     body = os.environ.get("PR_BODY", "")
-    exemption = re.search(r"(?im)^Docs:\s*none\s*[-:–—]\s*(\S.{7,})$", body)
-    if exemption:
-        print("Author explained why no public docs changed: " + exemption.group(1))
+    reason = exemption_reason(body)
+    if reason:
+        print("Author explained why no public docs changed: " + reason)
         return 0
     print("Public source changed without a README, CHANGELOG, docs/*.md or site HTML update.")
     print("Please update affected public docs in THIS PR, or state a concrete reason in its body:")
