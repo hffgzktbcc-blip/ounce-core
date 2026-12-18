@@ -90,6 +90,7 @@ typedef unsigned char u8;
 #define SYS_getgroups 158
 #define SYS_uname 160
 #define SYS_getrlimit 163
+#define SYS_setrlimit 164
 #define SYS_umask 166
 #define SYS_prctl 167
 #define SYS_getcpu 168
@@ -115,6 +116,9 @@ typedef unsigned char u8;
 #define CLOCK_MONOTONIC 1
 #define CLOCK_PROCESS_CPUTIME_ID 2
 #define RLIMIT_STACK 3
+#define RLIMIT_NOFILE 7
+#define RLIMIT_AS 9
+#define RLIMIT_RTTIME 15
 #define STACK_SIZE (2 * 1024 * 1024)
 #define MREMAP_MAYMOVE 1
 #define MADV_DONTNEED 4
@@ -259,12 +263,23 @@ static void ids_and_scheduler(void) {
 
     u64 rlim[2] = {0, 0};
     check("prlimit64", sys6(SYS_prlimit64, 0, RLIMIT_STACK, 0, (u64)rlim, 0, 0) == 0 && rlim[0] == STACK_SIZE && rlim[1] == STACK_SIZE);
-    check_eq("prlimit64 EINVAL", sys6(SYS_prlimit64, 0, 0, 0, (u64)rlim, 0, 0), -EINVAL);
+    check_eq("prlimit64 EINVAL", sys6(SYS_prlimit64, 0, RLIMIT_RTTIME, 0, (u64)rlim, 0, 0), -EINVAL);
     check_eq("prlimit64 ESRCH", sys6(SYS_prlimit64, 2, RLIMIT_STACK, 0, (u64)rlim, 0, 0), -ESRCH);
     rlim[0] = 0;
     check("getrlimit", sys6(SYS_getrlimit, RLIMIT_STACK, (u64)rlim, 0, 0, 0, 0) == 0 && rlim[0] == STACK_SIZE && rlim[1] == STACK_SIZE);
-    check_eq("getrlimit EINVAL", sys6(SYS_getrlimit, 0, (u64)rlim, 0, 0, 0, 0), -EINVAL);
+    check_eq("getrlimit EINVAL", sys6(SYS_getrlimit, RLIMIT_RTTIME, (u64)rlim, 0, 0, 0, 0), -EINVAL);
     check_eq("getrlimit EFAULT", sys6(SYS_getrlimit, RLIMIT_STACK, 1, 0, 0, 0, 0), -EFAULT);
+    check("getrlimit RLIMIT_AS", sys6(SYS_getrlimit, RLIMIT_AS, (u64)rlim, 0, 0, 0, 0) == 0 && rlim[0] == (u64)-1 && rlim[1] == (u64)-1);
+
+    /* a guest may lower its own limits, but the lowered hard limit is one-way */
+    u64 lower[2] = {64, 128};
+    u64 raise[2] = {128, 256};
+    u64 backwards[2] = {200, 100};
+    check_eq("setrlimit", sys6(SYS_setrlimit, RLIMIT_NOFILE, (u64)lower, 0, 0, 0, 0), 0);
+    check("getrlimit lowered", sys6(SYS_getrlimit, RLIMIT_NOFILE, (u64)rlim, 0, 0, 0, 0) == 0 && rlim[0] == 64 && rlim[1] == 128);
+    check_eq("setrlimit EPERM", sys6(SYS_setrlimit, RLIMIT_NOFILE, (u64)raise, 0, 0, 0, 0), -EPERM);
+    check_eq("setrlimit EINVAL", sys6(SYS_setrlimit, RLIMIT_NOFILE, (u64)backwards, 0, 0, 0, 0), -EINVAL);
+    check_eq("prlimit64 EPERM", sys6(SYS_prlimit64, 0, RLIMIT_NOFILE, (u64)raise, 0, 0, 0), -EPERM);
 
     check_eq("ioctl", sys6(SYS_ioctl, 1, 0x5401, 0, 0, 0, 0), -ENOTTY);
     check_eq("ioctl EBADF", sys6(SYS_ioctl, 99, 0, 0, 0, 0, 0), -EBADF);

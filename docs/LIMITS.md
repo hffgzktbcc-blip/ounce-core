@@ -596,8 +596,11 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   executable only when `PT_GNU_STACK` asks for it, and the signal frame of a `SIGSEGV` has no `esr_context`.
 - `readlink` of `/proc/self/exe` returns the program path as given on the command line, made absolute from `/`; opening
   or `stat`ing it reaches the program image.
-- `getrlimit` and `prlimit64` report that cap as `RLIMIT_NOFILE` (soft and hard 1024) and the guest stack size as
-  `RLIMIT_STACK`; another resource, or a `prlimit64` that passes a new limit, returns `EINVAL`.
+- `getrlimit`, `setrlimit` and `prlimit64` answer `RLIMIT_CPU`, `RLIMIT_FSIZE`, `RLIMIT_DATA`, `RLIMIT_NPROC` and
+  `RLIMIT_AS` as infinite, `RLIMIT_CORE` as 0, `RLIMIT_MEMLOCK` as 65536, `RLIMIT_NOFILE` as the 1024-descriptor cap and
+  `RLIMIT_STACK` as the guest stack size. A guest can lower its own limits (`rlim_cur <= rlim_max`, and `rlim_max` not
+  above the hard limit in force) and read them back; lowering a hard limit is one-way, and the other resources return
+  `EINVAL`. The lowered values are reported only: they do not change the descriptor cap or the address-space layout.
 - The working directory starts at `/`: `chdir` (to `/tmp`, `/var/tmp` or a directory under `--root`), `fchdir` and
   `getcwd` work, and relative paths in `openat`, `newfstatat`, `faccessat`, `unlinkat`, `mkdirat`, `symlinkat`, `linkat`,
   and `renameat`/`renameat2` resolve against it or against `dirfd` (and in `statfs`, against it).
