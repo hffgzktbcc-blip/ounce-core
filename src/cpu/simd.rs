@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 //! Lane arithmetic for the AdvSIMD integer instructions, on 128-bit register values.
 //! `esize` is the element size in bits (8, 16, 32 or 64). With `q == false` only the low 64 bits are
 //! used and the result's upper 64 bits are zero, as the architecture requires.
@@ -73,11 +71,6 @@ pub fn dup(val: u64, esize: u32, q: bool) -> u128 {
     out
 }
 
-/// Three-register same-type operations. `d` is the destination's old value (used by `BSL`/`BIT`/`BIF`).
-pub fn three_same(op: SimdOp3, d: u128, n: u128, m: u128, esize: u32, q: bool) -> u128 {
-    three_same_qc(op, d, n, m, esize, q).0
-}
-
 /// Register-shift count of lane `i` of `m`: the low byte as a signed number (negative shifts right).
 fn reg_shift(m: u128, esize: u32, i: usize) -> i32 {
     lane(m, esize, i) as u8 as i8 as i32
@@ -108,7 +101,14 @@ fn shift_lane(a: u64, sh: i32, esize: u32, signed: bool, round: bool, sat: bool)
     ((adj >> rs) as u64 & mask(esize), false)
 }
 
-/// [`three_same`] plus whether a saturating form saturated (the value `FPSR.QC` must accumulate).
+/// [`three_same_qc`] without the saturation flag; only the unit tests call it.
+#[cfg(test)]
+pub fn three_same(op: SimdOp3, d: u128, n: u128, m: u128, esize: u32, q: bool) -> u128 {
+    three_same_qc(op, d, n, m, esize, q).0
+}
+
+/// Three-register same-type operations. `d` is the destination's old value (used by `BSL`/`BIT`/`BIF`).
+/// Also returns whether a saturating form saturated (the value `FPSR.QC` must accumulate).
 pub fn three_same_qc(op: SimdOp3, d: u128, n: u128, m: u128, esize: u32, q: bool) -> (u128, bool) {
     let mut qc = false;
     let r = three_same_inner(op, d, n, m, esize, q, &mut qc);
@@ -776,10 +776,6 @@ pub fn narrow_high(op: SimdNarrowOp, d: u128, n: u128, m: u128, esize: u32, q: b
     } else {
         half
     }
-}
-
-fn saturate_signed(v: i128, bits: u32) -> u64 {
-    saturate_signed_flag(v, bits).0
 }
 
 /// Signed saturation to `bits`, also reporting whether the value did not fit (sets FPSR.QC).
@@ -3102,7 +3098,7 @@ mod fp_vector_tests {
 /// Saturates `v` to a `bits`-wide signed or unsigned integer. Returns the stored lane value (low `bits`
 /// bits) and whether saturation happened. The bool is exactly what the cumulative saturation flag
 /// (`FPSR.QC`) must record; every saturating narrow/shift below goes through this one function, so wiring
-/// QC means collecting this bool in `shift_ext` and its caller.
+/// QC means collecting this bool in `shift_ext_flag` and its caller.
 pub fn saturate(v: i128, bits: u32, signed: bool) -> (u64, bool) {
     let (lo, hi) = if signed {
         (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
@@ -3118,11 +3114,7 @@ pub fn saturate(v: i128, bits: u32, signed: bool) -> (u64, bool) {
 /// For the narrowing ops `esize` is the result lane size (source lanes are `2 * esize`) and `q` selects
 /// the `2` form, which keeps the low half of `d`. Otherwise lanes are `esize` wide. Rounding adds
 /// `1 << (shift - 1)` before the shift.
-pub fn shift_ext(op: SimdShiftExtOp, d: u128, n: u128, esize: u32, shift: u32, q: bool) -> u128 {
-    shift_ext_flag(op, d, n, esize, shift, q).0
-}
-
-/// Bits of the source register a scalar `shift_ext` form reads: lane 0, which is twice the result width for
+/// Bits of the source register a scalar `shift_ext_flag` form reads: lane 0, which is twice the result width for
 /// the narrowing forms. Used so lanes a scalar instruction never reads cannot set `FPSR.QC`.
 pub fn scalar_source_mask(op: SimdShiftExtOp, esize: u32) -> u128 {
     use SimdShiftExtOp::*;
@@ -3131,7 +3123,12 @@ pub fn scalar_source_mask(op: SimdShiftExtOp, esize: u32) -> u128 {
     if width >= 128 { u128::MAX } else { (1u128 << width) - 1 }
 }
 
-/// [`shift_ext`] plus whether any lane saturated: the value `FPSR.QC` must accumulate.
+/// Integer shift-by-immediate forms with accumulate, rounding, saturation or insertion, and the
+/// saturating/rounding narrowing shifts (`SQXTN`/`UQXTN`/`SQXTUN` are the zero-shift narrows).
+/// For the narrowing ops `esize` is the result lane size (source lanes are `2 * esize`) and `q` selects
+/// the `2` form, which keeps the low half of `d`. Otherwise lanes are `esize` wide. Rounding adds
+/// `1 << (shift - 1)` before the shift. Also returns whether any lane saturated: the value `FPSR.QC`
+/// must accumulate.
 pub fn shift_ext_flag(op: SimdShiftExtOp, d: u128, n: u128, esize: u32, shift: u32, q: bool) -> (u128, bool) {
     use SimdShiftExtOp::*;
     let mut sat = false;
