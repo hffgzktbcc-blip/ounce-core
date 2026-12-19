@@ -352,7 +352,6 @@ pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PIPE_BYTES: usize = 64 * 1024;
 pub const MAX_TOTAL_SCRATCH_BYTES: usize = 256 * 1024 * 1024;
 
-#[allow(dead_code)]
 const AT_FDCWD: i64 = -100;
 const AT_EMPTY_PATH: u64 = 0x1000;
 /// Inodes 1 to 3 are `/dev/null`, `/proc/self/auxv` and `/tmp`; scratch files start at 10.
