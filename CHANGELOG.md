@@ -2,7 +2,7 @@
 
 Notable changes to ounce-core. Release notes for the current and recent versions live under `docs/releases/`; older ones are on the GitHub Releases page.
 
-## v1.2.0 (2026-12-18)
+## v1.2.0 (2026-12-21)
 
 This release is mostly the guest process model ([#1092](https://github.com/hffgzktbcc-blip/ounce-core/issues/1092)): `fork`/`vfork`, `execve`, `wait4`/`waitid`, `SIGCHLD`, `kill`, orphans and subreapers, process groups and sessions, `pidfd_open`, rlimits and `/dev/shm`, with copy-on-write memory shared across `fork`. It also corrects the EL0 cache-maintenance decode of the FEAT_MTE operations, and adds the Csmith and YARPGen scoreboards, a pinned `qemu-user` version and the SAFETY/SECURITY guides.
 
@@ -14,7 +14,7 @@ This release is mostly the guest process model ([#1092](https://github.com/hffgz
 
 - Docs: [LIMITS.md](docs/LIMITS.md) refreshed against `main` at `6085cad` (17 Dec 2026, v1.1.1) and restructured for reading: a table of contents, one section per limit with a short heading, and the long paragraphs split into bullets. No limit was removed and no text was rewritten; the existing headings (and their anchors) are unchanged.
 
-- Docs: [docs/QUICKSTART.md](docs/QUICKSTART.md) (linked from the README) and the new `scripts/verify-release.sh` show a stranger how to check a downloaded release archive before running it: the SHA-256 against the release's `SHA256SUMS`, the GitHub build provenance attestation with `gh attestation verify`, or building the same tag from source with the pinned `rust-toolchain.toml`.
+- Docs: [docs/QUICKSTART.md](docs/QUICKSTART.md) (linked from the README) and the new `scripts/verify-release.sh` show a stranger how to check a downloaded release archive before running it: the SHA-256 against the release's `SHA256SUMS`, the GitHub build provenance attestation with `gh attestation verify`, or building the same tag from source with the pinned `rust-toolchain.toml`. `verify-release.sh` exits 1 on a real mismatch and 3 if neither check could actually run (no `sha256sum`/`shasum`, no `SHA256SUMS`, and no `gh`), instead of exiting 0 when nothing was verified; `scripts/test_verify_release.sh` and a CI step pin all three exit codes.
 
 - Docs: new [docs/SAFETY.md](docs/SAFETY.md), "Is this safe to run? Check it yourself", with a short README section and security badges: what the tool touches on your machine, how to rerun the secret, malware and dependency scans, how to build and test in Docker with no network, and how to check a release download. SECURITY.md adds a section for people asked to test. New workflows run gitleaks over the whole history and ClamAV over every file on every push to main, every pull request and weekly (`trust-scan.yml`), and OpenSSF Scorecard (`scorecard.yml`); `.gitleaks.toml` lists the published test vectors and fake key shapes that the scan skips.
 - Added: `pidfd_open` syscall (Linux 5.2+, syscall 434) creates a close-on-exec file descriptor referring to a process (#1092). `pid` must be positive and existing, the only flag is `PIDFD_NONBLOCK`, and `poll`/`epoll` report exit readiness (`POLLIN`, then `POLLIN|POLLHUP` after the target is reaped) from any process holding the fd. `waitid(P_PIDFD)` and `pidfd_send_signal` are not supported. Limits and tests in `docs/LIMITS.md` and `src/linux/tests.rs`.

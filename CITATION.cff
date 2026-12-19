@@ -13,7 +13,7 @@ repository-code: "https://github.com/hffgzktbcc-blip/ounce-core"
 url: "https://hffgzktbcc-blip.github.io/ounce-core/"
 license: MIT
 version: 1.2.0
-date-released: "2026-12-18"
+date-released: "2026-12-21"
 keywords:
   - aarch64
   - arm64
