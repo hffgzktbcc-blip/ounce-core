@@ -3134,24 +3134,6 @@ impl Cpu {
                 Ok(StepResult::Continue)
             }
 
-            Instruction::SimdSatAddSub {
-                rd,
-                rn,
-                rm,
-                op,
-                esize,
-                q,
-                scalar,
-            } => {
-                let (n, m) = (self.regs.read_q(rn), self.regs.read_q(rm));
-                let (r, sat) = simd::sat_add_sub(op, n, m, esize as u32, q, scalar);
-                if sat {
-                    self.regs.fpsr |= super::registers::FPSR_QC;
-                }
-                self.regs.write_q(rd, r);
-                self.regs.advance_pc();
-                Ok(StepResult::Continue)
-            }
             Instruction::SimdSatLong {
                 rd,
                 rn,

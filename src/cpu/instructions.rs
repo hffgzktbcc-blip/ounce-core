@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 pub use super::pauth::{PacKey, PacModifier};
 
 /// AArch64 Condition Codes for conditional branching (`B.cond`).
@@ -706,17 +704,6 @@ pub enum Instruction {
         scalar: bool,
     },
 
-    /// `SQADD`/`UQADD`/`SQSUB`/`UQSUB` (vector, or scalar when `scalar`): saturating lane add/subtract; sets `FPSR.QC`
-    SimdSatAddSub {
-        rd: u8,
-        rn: u8,
-        rm: u8,
-        op: SimdSatAddSubOp,
-        esize: u8,
-        q: bool,
-        scalar: bool,
-    },
-
     /// AdvSIMD three registers of different type: widening multiply (`S/UMULL`, `S/UMLAL`, `S/UMLSL`
     /// and their `2` forms). `esize` is the source lane size; `q` selects the high source half.
     SimdLong {
@@ -1394,15 +1381,6 @@ pub enum SimdShiftExtOp {
     Sqrshrn,
     Uqrshrn,
     Sqrshrun,
-}
-
-/// Saturating add/subtract operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SimdSatAddSubOp {
-    Sqadd,
-    Uqadd,
-    Sqsub,
-    Uqsub,
 }
 
 /// The operation of a FEAT_AES / FEAT_SHA1 / FEAT_SHA2 / FEAT_SHA512 instruction.
