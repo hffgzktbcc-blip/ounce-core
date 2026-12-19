@@ -213,6 +213,8 @@ fn run_elf_with(bytes: &[u8], options: &RunOptions, sink: &mut dyn linux::syscal
         cwd: None,
         // The v1.0.0 library contract: an unknown syscall is `StopClass::UnhandledSvc`.
         strict_syscalls: true,
+        // The library API has no seed option: guest threads keep creation order.
+        seed: None,
     };
     let report = linux::runner::run(bytes, &argv, &linux_opts, sink, &mut |_| {});
     report.to_run_report(tier)
