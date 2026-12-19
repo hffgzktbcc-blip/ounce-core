@@ -65,10 +65,6 @@ pub enum CpuError {
     #[error("BRK #{imm:#x} breakpoint hit at PC: 0x{pc:016X}")]
     Breakpoint { imm: u16, pc: u64 },
 
-    #[error("CPU halted: {0}")]
-    #[allow(dead_code)] // matched by the runner, but no engine constructs it today
-    Halted(String),
-
     /// Branch Target exception: an indirect branch into a guarded page did not land on a valid
     /// landing pad (`BTI`, `PACIASP`/`PACIBSP`, `BRK`, `HLT`) for `btype`.
     #[error("Branch target exception at PC: 0x{pc:016X} (BTYPE {btype:02b})")]

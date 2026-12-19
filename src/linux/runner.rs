@@ -1754,7 +1754,6 @@ fn diagnose_fault(cpu: &mut Cpu, mmu: &mut Memory, pc: u64, symbols: &elf::Symbo
                 }
                 CpuError::Breakpoint { .. }
                 | CpuError::Undefined { .. }
-                | CpuError::Halted(_)
                 | CpuError::BranchTarget { .. }
                 | CpuError::IllegalSystemRegister { .. } => {}
             }
