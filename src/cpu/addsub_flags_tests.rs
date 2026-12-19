@@ -17,6 +17,7 @@
 //! their condition holds.
 
 use super::interpreter::{Cpu, StepResult};
+#[cfg(feature = "native-jit")]
 use super::tier2_jit::BlockExit;
 use super::tier3_jit::check_tier3_compiled;
 #[cfg(feature = "native-jit")]

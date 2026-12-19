@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 pub mod decoder;
 pub mod engine;
 pub mod instructions;
@@ -18,12 +17,16 @@ pub mod tier3_jit;
 pub mod tier4;
 
 pub use engine::{CpuEngine, CpuTier};
-pub use instructions::{Condition, Instruction};
+pub use instructions::Instruction;
 pub use interpreter::{Cpu, CpuError, StepResult};
-pub use jit_cache::JitBlockCache;
-pub use registers::{CpuRegisters, Pstate};
-pub use tier2_jit::{BlockExit, Tier2Block, Tier2JitEngine};
-pub use tier3_jit::{SuperBlock, Tier3JitEngine};
+pub use registers::CpuRegisters;
+pub use tier2_jit::BlockExit;
+#[cfg(test)]
+pub use tier2_jit::Tier2JitEngine;
+#[cfg(test)]
+pub use tier3_jit::Tier3JitEngine;
+#[cfg(all(test, feature = "native-jit"))]
+pub use tier4::Tier4JitEngine;
 #[cfg(test)]
 mod addsub_flags_tests;
 #[cfg(test)]
@@ -36,8 +39,6 @@ mod blindspot_tests;
 mod fixed_conv_tests;
 #[cfg(test)]
 mod fuzz_insn_tests;
-#[cfg(feature = "native-jit")]
-pub use tier4::Tier4JitEngine;
 
 #[cfg(test)]
 mod rcpc2_tests;
