@@ -1,10 +1,9 @@
-#![allow(dead_code)]
-
 use super::u64_map::U64Map;
 use std::cell::Cell;
 use std::sync::Arc;
 
 pub const PAGE_SIZE: usize = 4096;
+#[cfg(feature = "nce")]
 pub const PAGE_MASK: u64 = !(PAGE_SIZE as u64 - 1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +19,7 @@ impl Permission {
         write: false,
         execute: false,
     };
+    #[cfg(test)]
     pub const READ_ONLY: Self = Self {
         read: true,
         write: false,
@@ -30,6 +30,7 @@ impl Permission {
         write: true,
         execute: false,
     };
+    #[cfg(any(test, feature = "nce"))]
     pub const READ_EXECUTE: Self = Self {
         read: true,
         write: false,
@@ -133,6 +134,7 @@ impl MemoryError {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MemoryBucketStats {
     pub total_pages: usize,
@@ -330,6 +332,7 @@ impl Memory {
     }
 
     /// Changes whenever executable pages are mapped.
+    #[cfg(feature = "nce")]
     pub fn exec_map_gen(&self) -> u64 {
         self.exec_map_gen
     }
@@ -356,16 +359,6 @@ impl Memory {
             return Some(arena.read(addr, buf).map_err(|_| MemoryError::Unmapped { addr }));
         }
         let _ = (addr, buf);
-        None
-    }
-
-    #[inline]
-    fn arena_write(&mut self, addr: u64, data: &[u8]) -> Option<Result<(), MemoryError>> {
-        #[cfg(feature = "nce")]
-        if let Some(arena) = &mut self.arena {
-            return Some(arena.write(addr, data).map_err(|_| MemoryError::Unmapped { addr }));
-        }
-        let _ = (addr, data);
         None
     }
 
@@ -401,6 +394,7 @@ impl Memory {
     }
 
     /// Computes live memory allocation telemetry categorized by Horizon OS virtual address buckets.
+    #[cfg(test)]
     pub fn bucket_stats(&self) -> MemoryBucketStats {
         let mut stats = MemoryBucketStats {
             total_pages: self.pages.len(),
@@ -546,6 +540,7 @@ impl Memory {
     /// Moves the pages of `src..src + size` to `dst` (both page aligned): the data appears at `dst` and
     /// `src` becomes unmapped. Models svcMapMemory, after which Horizon makes the source inaccessible.
     /// Unmapped source pages leave the matching destination pages unmapped.
+    #[cfg(test)]
     pub fn move_range(&mut self, src: u64, dst: u64, size: usize) {
         let pages = (size as u64).div_ceil(PAGE_SIZE as u64);
         for i in 0..pages {
@@ -642,6 +637,7 @@ impl Memory {
 
     /// The run of pages around `addr` that are all mapped or all unmapped, as `(start, end, mapped)`.
     /// An unmapped run is bounded by the nearest mapped pages, or by the 48-bit address space.
+    #[cfg(feature = "nce")]
     pub fn region_at(&self, addr: u64) -> (u64, u64, bool) {
         let page = addr >> 12;
         if self.pages.contains_key(&page) {
@@ -672,6 +668,7 @@ impl Memory {
 
     /// Sets or clears the guarded-page flag (FEAT_BTI) on every mapped page in `[start, start + size)`.
     /// Nothing sets it by default; remapping a page clears it.
+    #[cfg(test)]
     pub fn set_guarded(&mut self, start: u64, size: u64, guarded: bool) {
         if size == 0 {
             return;
@@ -692,6 +689,7 @@ impl Memory {
     }
 
     /// True if any mapped page requires FEAT_BTI landing-pad checks.
+    #[cfg(any(test, feature = "native-jit"))]
     #[inline]
     pub fn has_guarded_pages(&self) -> bool {
         self.guarded_pages != 0
@@ -706,6 +704,7 @@ impl Memory {
     /// Borrows actual page storage for one translated access. Materialises copy-on-write bytes, so
     /// only a store may use it; loads read through [`Memory::get_page`]. Arena-backed memory must
     /// use the ordinary accessors: its Page::data() is metadata storage, not the guest bytes.
+    #[cfg(feature = "native-jit")]
     pub(crate) fn direct_page(&mut self, page_num: u64) -> Option<&mut Page> {
         #[cfg(feature = "nce")]
         if self.arena.is_some() {
