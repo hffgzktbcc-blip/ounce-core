@@ -3,7 +3,9 @@ use super::instructions::{BranchRegOp, Condition, Instruction, MoveWideOp, Shift
 use super::interpreter::Cpu;
 use super::registers::Pstate;
 use crate::mmu::Memory;
+#[cfg(test)]
 use std::collections::HashMap;
+#[cfg(test)]
 use std::sync::Arc;
 
 #[inline(always)]
@@ -431,7 +433,7 @@ impl Tier2Block {
 
 /// Tier-2 Dynamic Binary JIT Engine with Direct Block Chaining.
 // Only tests construct the engine (as a reference for the other tiers); no run path uses it.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub struct Tier2JitEngine {
     pub blocks: HashMap<u64, Arc<Tier2Block>>,
@@ -443,7 +445,7 @@ pub struct Tier2JitEngine {
     seen_code_gen: u64,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 impl Tier2JitEngine {
     pub fn new() -> Self {
         Self {
