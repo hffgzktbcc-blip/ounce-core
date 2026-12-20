@@ -5,8 +5,9 @@
 #
 # Usage: scripts/verify-release.sh <archive> [tag]
 #
-# Each check prints OK, MISMATCH or could-not-check. Exit 1 only on a
-# real mismatch (the archive's hash differs from SHA256SUMS).
+# Each check prints OK, MISMATCH or could-not-check. Exit 1 on a real
+# mismatch; exit 3 if neither check could run at all (so the archive
+# was not actually verified, even though nothing failed).
 set -u
 
 REPO=hffgzktbcc-blip/ounce-core
@@ -28,8 +29,9 @@ Checks:
                `gh attestation verify` (skipped when gh is missing or
                the release has no attestation).
 
-Every check prints OK or could-not-check. Exit 1 only on a real
-checksum mismatch, 2 on bad usage.
+Every check prints OK or could-not-check. Exit 1 on a real checksum
+mismatch, 2 on bad usage, 3 if neither check could run at all (so
+nothing was actually verified).
 
 Needs: sha256sum or shasum; gh for the download and the attestation.
 EOF
@@ -43,6 +45,7 @@ esac
 archive=$1
 tag=${2:-}
 mismatch=0
+verified=0
 
 if [ ! -f "$archive" ]; then
   echo "no such file: $archive" >&2
@@ -94,6 +97,7 @@ else
     echo "could-not-check sha256: $name is not listed in ${sums##*/} (local sha256 $actual)"
   elif [ "$expected" = "$actual" ]; then
     hash_state=ok
+    verified=1
     echo "OK sha256: $name matches ${sums##*/}"
   else
     hash_state=mismatch
@@ -105,6 +109,7 @@ fi
 if [ "$have_gh" -eq 0 ]; then
   echo "could-not-check attestation: gh is not installed"
 elif gh attestation verify "$archive" --repo "$REPO" >/dev/null 2>"$tmp/att.err"; then
+  verified=1
   echo "OK attestation: $name was built by $REPO's release workflow"
 else
   reason=$(sed -n 's/^[[:space:]]*//; /./{p;q;}' "$tmp/att.err" | cut -c1-200)
@@ -121,4 +126,11 @@ else
   esac
 fi
 
-exit "$mismatch"
+if [ "$mismatch" -eq 1 ]; then
+  exit 1
+fi
+if [ "$verified" -eq 0 ]; then
+  echo "verify-release: nothing could be verified (no sha256 match, no attestation)" >&2
+  exit 3
+fi
+exit 0

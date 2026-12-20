@@ -35,7 +35,7 @@ gh attestation verify ounce-core-linux-arm64.tar.gz --repo hffgzktbcc-blip/ounce
 
 Only the archives are attested. `SHA256SUMS` and the `.sha256` files are not, so a checksum match catches a truncated or corrupted download; the attestation is the check that binds the archive to this repository's release workflow.
 
-From a checkout of this repository, one script runs both checks and prints `OK`, `MISMATCH` or `could-not-check` for each (exit 1 only on a checksum mismatch):
+From a checkout of this repository, one script runs both checks and prints `OK`, `MISMATCH` or `could-not-check` for each (exit 1 on a checksum mismatch, 3 if neither check could actually run):
 
 ```sh
 scripts/verify-release.sh ounce-core-linux-arm64.tar.gz   # optional second argument: the tag
@@ -46,7 +46,7 @@ Prefer to build it yourself? Check out the same tag and build it; `rust-toolchai
 ```sh
 git clone https://github.com/hffgzktbcc-blip/ounce-core
 cd ounce-core
-git checkout v1.1.1
+git checkout v1.2.0
 cargo build --release --locked                            # ./target/release/ounce-core
 ```
 
