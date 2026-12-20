@@ -122,13 +122,35 @@ matched `sweep.txt`.
 - Light-curve detrending was not checked; the checks start from the
   released mid-transit times.
 
+### Known issue: the TrES-2 A "no observation exists" line is a spelling mismatch
+
+The receipt says TrES-2 A has "no observation exists" and "fewer than 2
+distinct transits" (`RECEIPT.md` line 287, and the "1" in the tallies).
+That comes from a name mismatch, not from missing data: `table3.csv`
+spells the planet `TrES-2 A` (with a space) and `table4.csv` spells it
+`TrES-2A` (no space). `check.py` joins the two tables on the exact
+name, so it found 0 observation rows. `table4.csv` holds 136 `TrES-2A`
+rows (lines 3569 onward); `table3.csv` line 198 says N = 135.
+
+Checked 20 Dec 2026 with a throwaway calculation (not part of the
+bundle; `check.py` and the pinned files are unchanged): joining the two
+spellings and applying the receipt's own criterion (nearest cycle of the
+claimed P and T0, dof = N - 2, match when chi2 <= dof + 3*sqrt(2*dof))
+gives chi2 692.8 on dof 134 against a limit of 183.1, so TrES-2 A would
+read "does not match within reported errors", not "no observation
+exists". The refit column for that row was not recomputed. The
+receipt is left as published, because its files are hash-pinned and a
+receipt is not edited silently; the fix (normalise the name in
+`check.py`, regenerate the outputs and the pins, disclose the change) is
+a separate, owner-visible change.
+
 ### Results Summary
 
 | Check | Result |
 |-------|--------|
 | Machine Check (emulator vs chip) | All three engines match the chip (Tier-3, Tier-4, interpreter) |
 | Science Check: refit | 247/324 rows pass all marks; 67 more pass P/T0 only; 10 pass neither all marks nor P/T0 only (they miss P or T0 too) |
-| Science Check: observations | 218/382 match; 102 don't match (98 have sigma0>0); 61 CNC; 1 has no observation |
+| Science Check: observations | 218/382 match; 102 don't match (98 have sigma0>0); 61 CNC; 1 has no observation (a spelling mismatch, see Known issue below) |
 | Sensitivity Sweep: P/T0 predict 2030 transit | 291/324 survive all methods; 33 depend on method; 0 fail all |
 | Sensitivity Sweep: period changes | WASP-12, WASP-4 survive all 16 readings; 8 depend on method |
 | Controls (no period change) | 0/200 trials detected (limit 10): **passed** |
