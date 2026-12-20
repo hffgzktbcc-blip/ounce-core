@@ -1,4 +1,4 @@
-# TinyCC self-host proof, 29 Nov 2026
+# TinyCC self-host evidence, 29 Nov 2026
 
 Official maintainer-side record that [TinyCC](https://github.com/TinyCC/tinycc) at `79ba990875c3c316f8cd06672896063e38f40887` compiles its own single-file build under `ounce-core run-elf`, producing a 902,626-byte AArch64 object whose sha256 is `f45e541e1b083699eb865b3b4fcf4d6c39e279febac3f25f1b4f07b9ef8b4447` on every run below. That hash matches the first committed linux-arm result in [`tcc-selfhost/README.md`](tcc-selfhost/README.md).
 
