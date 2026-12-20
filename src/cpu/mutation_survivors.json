@@ -1,9 +1,9 @@
 {
   "version": 2,
   "registry_hash": "cf58e3c6ae4d3a47",
-  "git_head": "172423b061e62c8f751cfc20943d6397d362cb19",
+  "git_head": "767f88a6f8c875eb259300c57ab2ae5d514ede5c",
   "control": {
-    "git_head": "172423b061e62c8f751cfc20943d6397d362cb19",
+    "git_head": "767f88a6f8c875eb259300c57ab2ae5d514ede5c",
     "registry_hash": "cf58e3c6ae4d3a47",
     "all_passed": true,
     "tests": {
@@ -31,6 +31,7 @@
       "actual": "caught",
       "expected": "caught",
       "ok": true,
+      "resolved_line": 538,
       "caught_by": [
         "blindspot_tests::adds64_v"
       ],
@@ -53,6 +54,7 @@
       "actual": "caught",
       "expected": "caught",
       "ok": true,
+      "resolved_line": 498,
       "caught_by": [
         "blindspot_tests::sxth_zext"
       ],
@@ -75,6 +77,7 @@
       "actual": "caught",
       "expected": "caught",
       "ok": true,
+      "resolved_line": 740,
       "caught_by": [
         "blindspot_tests::sbfiz_nosign"
       ],
@@ -97,6 +100,7 @@
       "actual": "caught",
       "expected": "caught",
       "ok": true,
+      "resolved_line": 751,
       "caught_by": [
         "blindspot_tests::bfi_mask"
       ],
@@ -119,6 +123,7 @@
       "actual": "caught",
       "expected": "caught",
       "ok": true,
+      "resolved_line": 799,
       "caught_by": [
         "blindspot_tests::csinv_neg"
       ],
@@ -141,6 +146,7 @@
       "actual": "caught",
       "expected": "caught",
       "ok": true,
+      "resolved_line": 835,
       "caught_by": [
         "blindspot_tests::ccmn64_v"
       ],
@@ -163,6 +169,7 @@
       "actual": "caught",
       "expected": "caught",
       "ok": true,
+      "resolved_line": 847,
       "caught_by": [
         "blindspot_tests::ccmp32_v"
       ],
@@ -185,6 +192,7 @@
       "actual": "caught",
       "expected": "caught",
       "ok": true,
+      "resolved_line": 1722,
       "caught_by": [
         "blindspot_tests::sbc_carry"
       ],
@@ -207,6 +215,7 @@
       "actual": "caught",
       "expected": "caught",
       "ok": true,
+      "resolved_line": 2088,
       "caught_by": [
         "blindspot_tests::udiv0"
       ],
@@ -229,6 +238,7 @@
       "actual": "caught",
       "expected": "caught",
       "ok": true,
+      "resolved_line": 2102,
       "caught_by": [
         "blindspot_tests::sdiv32"
       ],
@@ -251,6 +261,7 @@
       "actual": "caught",
       "expected": "caught",
       "ok": true,
+      "resolved_line": 431,
       "caught_by": [
         "blindspot_neighbor_tests::adds_imm64_v"
       ],
@@ -273,6 +284,7 @@
       "actual": "caught",
       "expected": "caught",
       "ok": true,
+      "resolved_line": 427,
       "caught_by": [
         "blindspot_neighbor_tests::subs_imm64_v"
       ],
@@ -295,6 +307,7 @@
       "actual": "caught",
       "expected": "caught",
       "ok": true,
+      "resolved_line": 2793,
       "caught_by": [
         "blindspot_neighbor_tests::cls32_count"
       ],
@@ -317,6 +330,7 @@
       "actual": "caught",
       "expected": "caught",
       "ok": true,
+      "resolved_line": 616,
       "caught_by": [
         "blindspot_neighbor_tests::ror_shifted_reg32"
       ],
@@ -339,6 +353,7 @@
       "actual": "caught",
       "expected": "caught",
       "ok": true,
+      "resolved_line": 450,
       "caught_by": [
         "blindspot_neighbor_tests::subs_imm32_v"
       ],
@@ -361,6 +376,7 @@
       "actual": "survived",
       "expected": "survived",
       "ok": true,
+      "resolved_line": 2126,
       "caught_by": [],
       "skipped": [],
       "errored": [],
