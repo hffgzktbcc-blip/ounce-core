@@ -136,8 +136,44 @@ def _occurrences(text: str, old: str) -> list[tuple[int, int]]:
     return result
 
 
-def locate_mutant(entry: dict, text: str) -> int | None:
-    """Return the byte offset of the mutant's `old` text, or None."""
+def line_offsets(registry: dict) -> dict[str, int]:
+    """Derive the per-file line drift from uniquely anchored registry entries.
+
+    Entries whose `old` string occurs once give a direct (actual - registered)
+    line shift. Every such entry in a file must agree; otherwise the registry
+    anchors have drifted apart and ambiguous entries cannot be resolved safely.
+    """
+    by_file: dict[str, list[dict]] = {}
+    for entry in registry["mutants"]:
+        by_file.setdefault(entry["file"], []).append(entry)
+    offsets: dict[str, int] = {}
+    for file, entries in by_file.items():
+        text = (REPO_ROOT / file).read_text()
+        deltas: dict[int, list[str]] = {}
+        for entry in entries:
+            line_no = entry.get("line")
+            if line_no is None:
+                continue
+            occs = _occurrences(text, entry["old"])
+            if len(occs) == 1:
+                deltas.setdefault(occs[0][1] - line_no, []).append(entry["id"])
+        if len(deltas) > 1:
+            detail = "; ".join(
+                f"shift {delta:+d} ({', '.join(ids)})"
+                for delta, ids in sorted(deltas.items())
+            )
+            raise ValueError(f"{file}: registry line numbers disagree ({detail})")
+        if deltas:
+            offsets[file] = next(iter(deltas))
+    return offsets
+
+
+def locate_mutant(entry: dict, text: str, line_offset: int | None) -> tuple[int, int] | None:
+    """Return (byte offset, resolved line) of the mutant's `old` text, or None.
+
+    Ambiguous anchors are resolved only by the file's consistent registered
+    line shift, and only when exactly one occurrence lands on that line.
+    """
     occs = _occurrences(text, entry["old"])
     if not occs:
         print(f"  ERROR: mutant '{entry['id']}': 'old' string not found in {entry['file']}")
@@ -147,28 +183,42 @@ def locate_mutant(entry: dict, text: str) -> int | None:
         pos, actual_line = occs[0]
         if line_no is not None and actual_line != line_no:
             print(f"  NOTE: mutant '{entry['id']}': unique match is on line {actual_line} (registry line {line_no})")
-        return pos
+        return pos, actual_line
     if line_no is None:
         print(f"  ERROR: mutant '{entry['id']}': 'old' appears {len(occs)} times, need line number")
         return None
-    pos, actual_line = min(occs, key=lambda ol: abs(ol[1] - line_no))
-    if actual_line != line_no:
-        print(f"  WARNING: mutant '{entry['id']}': no occurrence on line {line_no}; nearest is line {actual_line}")
-    return pos
+    if line_offset is None:
+        print(f"  ERROR: mutant '{entry['id']}': 'old' appears {len(occs)} times and {entry['file']} has no unique line anchors")
+        return None
+    expected_line = line_no + line_offset
+    matches = [(pos, line) for pos, line in occs if line == expected_line]
+    if len(matches) != 1:
+        found = ", ".join(str(line) for _, line in occs)
+        print(
+            f"  ERROR: mutant '{entry['id']}': 'old' appears at lines {found}; "
+            f"expected line {expected_line} (registry {line_no}, shift {line_offset:+d})"
+        )
+        return None
+    return matches[0]
 
 
-def apply_mutant(entry: dict) -> None:
-    """Apply the mutant in place, recording original bytes for exact restore."""
+def apply_mutant(entry: dict, offsets: dict[str, int]) -> int:
+    """Apply the mutant in place, recording original bytes for exact restore.
+
+    Returns the resolved source line where the mutant was planted.
+    """
     global _restore_state
     path = REPO_ROOT / entry["file"]
     original_bytes = path.read_bytes()
     text = original_bytes.decode()
-    pos = locate_mutant(entry, text)
-    if pos is None:
+    match = locate_mutant(entry, text, offsets.get(entry["file"]))
+    if match is None:
         raise LookupError(entry["id"])
+    pos, resolved_line = match
     mutated = text[:pos] + entry["new"] + text[pos + len(entry["old"]):]
     _restore_state = {"path": path, "bytes": original_bytes}
     path.write_text(mutated)
+    return resolved_line
 
 
 def restore_mutant(entry: dict) -> None:
@@ -256,6 +306,12 @@ def main() -> int:
         print("\n=== CONTROL RED: aborting before any mutant is planted; no survivor file written ===")
         return 2
 
+    try:
+        offsets = line_offsets(registry)
+    except ValueError as exc:
+        print(f"ERROR: cannot anchor mutants safely: {exc}")
+        return 2
+
     batch_control = {
         "git_head": run(["git", "rev-parse", "HEAD"])[1].strip(),
         "registry_hash": registry_hash(),
@@ -273,13 +329,14 @@ def main() -> int:
         print(f"\n== {mid} ({entry['family']}) expects {expected}")
 
         try:
-            apply_mutant(entry)
+            resolved_line = apply_mutant(entry, offsets)
         except LookupError:
             results[mid] = {
                 "actual": "error",
                 "expected": expected,
                 "ok": False,
                 "reason": "apply_fail",
+                "resolved_line": None,
                 "caught_by": [],
                 "tests": {},
             }
@@ -330,6 +387,7 @@ def main() -> int:
             "actual": actual,
             "expected": expected,
             "ok": ok,
+            "resolved_line": resolved_line,
             "caught_by": caught_by,
             "skipped": skipped,
             "errored": errored,
@@ -380,15 +438,21 @@ def check_survivors(registry: dict) -> int:
             all_ok = False
             continue
         r = results[mid]
+        resolved_line = r.get("resolved_line")
+        line_ok = isinstance(resolved_line, int) and not isinstance(resolved_line, bool) and resolved_line > 0
         row_ok = (
             r.get("actual") == expected
             and r.get("expected") == expected
             and r.get("ok") is True
+            and line_ok
             and (expected != "caught" or bool(r.get("caught_by")))
         )
         if not row_ok:
             all_ok = False
-        print(f"  {mid}: expected={expected} actual={r.get('actual')} caught_by={r.get('caught_by', [])} [{'OK' if row_ok else 'MISMATCH'}]")
+        print(
+            f"  {mid}: expected={expected} actual={r.get('actual')} line={resolved_line} "
+            f"caught_by={r.get('caught_by', [])} [{'OK' if row_ok else 'MISMATCH'}]"
+        )
     extra = sorted(set(results) - {m["id"] for m in registry["mutants"]})
     for mid in extra:
         print(f"  EXTRA result not in registry: {mid}")
