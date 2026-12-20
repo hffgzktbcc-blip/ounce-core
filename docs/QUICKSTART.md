@@ -46,7 +46,7 @@ Prefer to build it yourself? Check out the same tag and build it; `rust-toolchai
 ```sh
 git clone https://github.com/hffgzktbcc-blip/ounce-core
 cd ounce-core
-git checkout v1.1.1
+git checkout v1.2.0
 cargo build --release --locked                            # ./target/release/ounce-core
 ```
 
