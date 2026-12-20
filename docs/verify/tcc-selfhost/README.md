@@ -4,7 +4,7 @@ A real C compiler, [TinyCC](https://github.com/TinyCC/tinycc) (mob branch, commi
 
 ## Result (29 Nov 2026)
 
-The first committed linux-arm run is in the table below. The official same-day proof — five GitHub `linux-arm` repeats at `dd70e776` plus five maintainer-reported Apple M3 repeats at `63a126e`, all with this object hash — is recorded in [`../tcc-selfhost-2026-11-29.md`](../tcc-selfhost-2026-11-29.md). That page also records an open, unexplained 100-instruction difference (Mac 144,808,279 vs linux-arm 144,808,379) with the same output hash.
+The first committed linux-arm run is in the table below. The official same-day evidence — five GitHub `linux-arm` repeats at `dd70e776` plus five maintainer-reported Apple M3 repeats at `63a126e`, all with this object hash — is recorded in [`../tcc-selfhost-2026-11-29.md`](../tcc-selfhost-2026-11-29.md). That page also records an open, unexplained 100-instruction difference (Mac 144,808,279 vs linux-arm 144,808,379) with the same output hash.
 
 | Run | Exit | Object bytes | SHA-256 of the object | Guest instructions | Time |
 |---|---|---|---|---|---|
