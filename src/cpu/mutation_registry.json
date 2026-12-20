@@ -1,0 +1,182 @@
+{
+  "version": 1,
+  "note": "Pre-registered one-line mutants for the standing mutation job. Commit this file alone before any results file. Never re-tune the mutant set after seeing a score.",
+  "mutants": [
+    {
+      "id": "adds64_v_bit62",
+      "file": "src/cpu/interpreter.rs",
+      "line": 542,
+      "old": "(!(op1 ^ op2) & (op1 ^ res) & (1 << 63)) != 0;",
+      "new": "(!(op1 ^ op2) & (op1 ^ res) & (1 << 62)) != 0;",
+      "bug": "ADDS 64-bit V flag tests bit 62 instead of bit 63",
+      "family": "adds64",
+      "expected_catching_tests": ["blindspot_tests::adds64_v"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "sxth_zext_no_sign_extend",
+      "file": "src/cpu/interpreter.rs",
+      "line": 502,
+      "old": "0b101 => ((raw_rm as i16) as i64) as u64, // SXTH",
+      "new": "0b101 => ((raw_rm as u16) as i64) as u64, // SXTH",
+      "bug": "SXTH zero-extends instead of sign-extending",
+      "family": "sxth_zext",
+      "expected_catching_tests": ["blindspot_tests::sxth_zext"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "sbfiz_nosign_no_sign_extend",
+      "file": "src/cpu/interpreter.rs",
+      "line": 744,
+      "old": "let sign_bit = (extracted >> s) & 1;\n                            if sign_bit != 0 {\n                                let top_shift = lshift + width;",
+      "new": "let _sign_bit = (extracted >> s) & 1;\n                            if false {\n                                let top_shift = lshift + width;",
+      "bug": "SBFIZ skips sign extension (nosign mutant)",
+      "family": "sbfiz_nosign",
+      "expected_catching_tests": ["blindspot_tests::sbfiz_nosign"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "bfi_mask_wrong_mask",
+      "file": "src/cpu/interpreter.rs",
+      "line": 755,
+      "old": "let dst_mask = mask.wrapping_shl(lshift);\n                            (dst & !dst_mask) | positioned",
+      "new": "let dst_mask = mask.wrapping_shl(lshift);\n                            (dst & dst_mask) | positioned",
+      "bug": "BFI uses wrong mask (inserts instead of replacing target bits)",
+      "family": "bfi_mask",
+      "expected_catching_tests": ["blindspot_tests::bfi_mask"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "csinv_neg_no_invert",
+      "file": "src/cpu/interpreter.rs",
+      "line": 803,
+      "old": "2 => !m,                // CSINV",
+      "new": "2 => m,                // CSINV",
+      "bug": "CSINV does not invert (returns operand unchanged)",
+      "family": "csinv_neg",
+      "expected_catching_tests": ["blindspot_tests::csinv_neg"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "ccmn64_v_bit62",
+      "file": "src/cpu/interpreter.rs",
+      "line": 839,
+      "old": "let v = (!(op1 ^ op2) & (op1 ^ r) & (1 << 63)) != 0;\n                            (r, carry, v)",
+      "new": "let v = (!(op1 ^ op2) & (op1 ^ r) & (1 << 62)) != 0;\n                            (r, carry, v)",
+      "bug": "CCMN 64-bit V flag tests bit 62 instead of bit 63",
+      "family": "ccmn64_v",
+      "expected_catching_tests": ["blindspot_tests::ccmn64_v"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "ccmp32_v_bit30",
+      "file": "src/cpu/interpreter.rs",
+      "line": 851,
+      "old": "let v = ((op1_32 ^ op2_32) & (op1_32 ^ r) & (1 << 31)) != 0;\n                            (r, !borrow, v)",
+      "new": "let v = ((op1_32 ^ op2_32) & (op1_32 ^ r) & (1 << 30)) != 0;\n                            (r, !borrow, v)",
+      "bug": "CCMP 32-bit V flag tests bit 30 instead of bit 31",
+      "family": "ccmp32_v",
+      "expected_catching_tests": ["blindspot_tests::ccmp32_v"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "sbc_carry_v_wrong_sign",
+      "file": "src/cpu/interpreter.rs",
+      "line": 1726,
+      "old": "self.regs.pstate.v = (!(a ^ b) & (a ^ res) & sign) != 0;",
+      "new": "self.regs.pstate.v = ((a ^ b) & (a ^ res) & sign) != 0;",
+      "bug": "SBC V flag inverts the overflow condition",
+      "family": "sbc_carry",
+      "expected_catching_tests": ["blindspot_tests::sbc_carry"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "udiv0_returns_one",
+      "file": "src/cpu/interpreter.rs",
+      "line": 2092,
+      "old": "let res = if m == 0 {\n                        0\n                    } else if is_signed {",
+      "new": "let res = if m == 0 {\n                        1\n                    } else if is_signed {",
+      "bug": "UDIV by zero returns 1 instead of 0",
+      "family": "udiv0",
+      "expected_catching_tests": ["blindspot_tests::udiv0"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "sdiv32_wrapping_div_ok",
+      "file": "src/cpu/interpreter.rs",
+      "line": 2106,
+      "old": "(n as i32).wrapping_div(m as i32) as u32",
+      "new": "(n as i32).checked_div(m as i32).unwrap_or(0) as u32",
+      "bug": "SDIV 32-bit uses checked_div (traps on INT_MIN/-1) instead of wrapping_div",
+      "family": "sdiv32",
+      "expected_catching_tests": ["blindspot_tests::sdiv32"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "adds_imm64_v_bit62",
+      "file": "src/cpu/interpreter.rs",
+      "line": 435,
+      "old": "let v = (!(op1 ^ op2) & (op1 ^ res) & (1 << 63)) != 0;\n                        (res, carry, v)",
+      "new": "let v = (!(op1 ^ op2) & (op1 ^ res) & (1 << 62)) != 0;\n                        (res, carry, v)",
+      "bug": "ADDS immediate 64-bit V flag tests bit 62 instead of bit 63",
+      "family": "adds_imm64_v",
+      "expected_catching_tests": ["blindspot_neighbor_tests::adds_imm64_v"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "subs_imm64_v_bit62",
+      "file": "src/cpu/interpreter.rs",
+      "line": 431,
+      "old": "let v = ((op1 ^ op2) & (op1 ^ res) & (1 << 63)) != 0;\n                        (res, !borrow, v)",
+      "new": "let v = ((op1 ^ op2) & (op1 ^ res) & (1 << 62)) != 0;\n                        (res, !borrow, v)",
+      "bug": "SUBS immediate 64-bit V flag tests bit 62 instead of bit 63",
+      "family": "subs_imm64_v",
+      "expected_catching_tests": ["blindspot_neighbor_tests::subs_imm64_v"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "cls_32_trailing_zeros",
+      "file": "src/cpu/interpreter.rs",
+      "line": 2797,
+      "old": "DataProc1Op::Cls => ((w as i32 ^ ((w as i32) >> 1)) as u32).leading_zeros() - 1,",
+      "new": "DataProc1Op::Cls => ((w as i32 ^ ((w as i32) >> 1)) as u32).trailing_zeros() - 1,",
+      "bug": "CLS 32-bit uses trailing_zeros instead of leading_zeros",
+      "family": "cls_32",
+      "expected_catching_tests": ["blindspot_neighbor_tests::cls32_count"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "orr_ror_reg_32_rotate_left",
+      "file": "src/cpu/interpreter.rs",
+      "line": 620,
+      "old": "ShiftType::Ror => rm32.rotate_right(sh),",
+      "new": "ShiftType::Ror => rm32.rotate_left(sh),",
+      "bug": "ORR shifted-register 32-bit ROR rotates left instead of right",
+      "family": "orr_ror_reg_32",
+      "expected_catching_tests": ["blindspot_neighbor_tests::ror_shifted_reg32"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "subs_imm32_v_bit30",
+      "file": "src/cpu/interpreter.rs",
+      "line": 454,
+      "old": "let v = ((op1_32 ^ op2_32) & (op1_32 ^ res) & (1 << 31)) != 0;\n                        (res, !borrow, v)",
+      "new": "let v = ((op1_32 ^ op2_32) & (op1_32 ^ res) & (1 << 30)) != 0;\n                        (res, !borrow, v)",
+      "bug": "SUBS immediate 32-bit V flag tests bit 30 instead of bit 31",
+      "family": "subs_imm32_v",
+      "expected_catching_tests": ["blindspot_neighbor_tests::subs_imm32_v"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "ror_shifted_reg_64_rotate_left_survivor",
+      "file": "src/cpu/interpreter.rs",
+      "line": 2130,
+      "old": "ShiftType::Ror => n.rotate_right(shift),",
+      "new": "ShiftType::Ror => n.rotate_left(shift),",
+      "bug": "ShiftReg 64-bit ROR rotates left instead of right (15 Dec survivor)",
+      "family": "ror_shifted_reg_64",
+      "expected_catching_tests": ["blindspot_neighbor_tests::ror_shifted_reg64"],
+      "expected_outcome": "survived"
+    }
+  ]
+}
