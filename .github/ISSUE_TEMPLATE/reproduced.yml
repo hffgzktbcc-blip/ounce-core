@@ -24,7 +24,7 @@ body:
     id: version
     attributes:
       label: ounce-core version
-      description: e.g. v1.1.1, or the release the script downloaded
+      description: e.g. v1.2.0, or the release the script downloaded
     validations:
       required: false
   - type: input
