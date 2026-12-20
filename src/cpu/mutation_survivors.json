@@ -1,0 +1,379 @@
+{
+  "version": 2,
+  "registry_hash": "cf58e3c6ae4d3a47",
+  "git_head": "172423b061e62c8f751cfc20943d6397d362cb19",
+  "control": {
+    "git_head": "172423b061e62c8f751cfc20943d6397d362cb19",
+    "registry_hash": "cf58e3c6ae4d3a47",
+    "all_passed": true,
+    "tests": {
+      "blindspot_tests::adds64_v": "passed",
+      "blindspot_tests::sxth_zext": "passed",
+      "blindspot_tests::sbfiz_nosign": "passed",
+      "blindspot_tests::bfi_mask": "passed",
+      "blindspot_tests::csinv_neg": "passed",
+      "blindspot_tests::ccmn64_v": "passed",
+      "blindspot_tests::ccmp32_v": "passed",
+      "blindspot_tests::sbc_carry": "passed",
+      "blindspot_tests::udiv0": "passed",
+      "blindspot_tests::sdiv32": "passed",
+      "blindspot_neighbor_tests::adds_imm64_v": "passed",
+      "blindspot_neighbor_tests::subs_imm64_v": "passed",
+      "blindspot_neighbor_tests::cls32_count": "passed",
+      "blindspot_neighbor_tests::ror_shifted_reg32": "passed",
+      "blindspot_neighbor_tests::subs_imm32_v": "passed",
+      "blindspot_neighbor_tests::ror_shifted_reg64": "passed"
+    }
+  },
+  "all_expected_outcomes_met": true,
+  "results": {
+    "adds64_v_bit62": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "caught_by": [
+        "blindspot_tests::adds64_v"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_tests::adds64_v": {
+          "status": "failed",
+          "matched": [
+            "cpu::blindspot_tests::adds64_v"
+          ],
+          "failed": [
+            "cpu::blindspot_tests::adds64_v"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "sxth_zext_no_sign_extend": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "caught_by": [
+        "blindspot_tests::sxth_zext"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_tests::sxth_zext": {
+          "status": "failed",
+          "matched": [
+            "cpu::blindspot_tests::sxth_zext"
+          ],
+          "failed": [
+            "cpu::blindspot_tests::sxth_zext"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "sbfiz_nosign_no_sign_extend": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "caught_by": [
+        "blindspot_tests::sbfiz_nosign"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_tests::sbfiz_nosign": {
+          "status": "failed",
+          "matched": [
+            "cpu::blindspot_tests::sbfiz_nosign"
+          ],
+          "failed": [
+            "cpu::blindspot_tests::sbfiz_nosign"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "bfi_mask_wrong_mask": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "caught_by": [
+        "blindspot_tests::bfi_mask"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_tests::bfi_mask": {
+          "status": "failed",
+          "matched": [
+            "cpu::blindspot_tests::bfi_mask"
+          ],
+          "failed": [
+            "cpu::blindspot_tests::bfi_mask"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "csinv_neg_no_invert": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "caught_by": [
+        "blindspot_tests::csinv_neg"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_tests::csinv_neg": {
+          "status": "failed",
+          "matched": [
+            "cpu::blindspot_tests::csinv_neg"
+          ],
+          "failed": [
+            "cpu::blindspot_tests::csinv_neg"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "ccmn64_v_bit62": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "caught_by": [
+        "blindspot_tests::ccmn64_v"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_tests::ccmn64_v": {
+          "status": "failed",
+          "matched": [
+            "cpu::blindspot_tests::ccmn64_v"
+          ],
+          "failed": [
+            "cpu::blindspot_tests::ccmn64_v"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "ccmp32_v_bit30": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "caught_by": [
+        "blindspot_tests::ccmp32_v"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_tests::ccmp32_v": {
+          "status": "failed",
+          "matched": [
+            "cpu::blindspot_tests::ccmp32_v"
+          ],
+          "failed": [
+            "cpu::blindspot_tests::ccmp32_v"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "sbc_carry_v_wrong_sign": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "caught_by": [
+        "blindspot_tests::sbc_carry"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_tests::sbc_carry": {
+          "status": "failed",
+          "matched": [
+            "cpu::blindspot_tests::sbc_carry"
+          ],
+          "failed": [
+            "cpu::blindspot_tests::sbc_carry"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "udiv0_returns_one": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "caught_by": [
+        "blindspot_tests::udiv0"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_tests::udiv0": {
+          "status": "failed",
+          "matched": [
+            "cpu::blindspot_tests::udiv0"
+          ],
+          "failed": [
+            "cpu::blindspot_tests::udiv0"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "sdiv32_wrapping_div_ok": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "caught_by": [
+        "blindspot_tests::sdiv32"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_tests::sdiv32": {
+          "status": "failed",
+          "matched": [
+            "cpu::blindspot_tests::sdiv32"
+          ],
+          "failed": [
+            "cpu::blindspot_tests::sdiv32"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "adds_imm64_v_bit62": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "caught_by": [
+        "blindspot_neighbor_tests::adds_imm64_v"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_neighbor_tests::adds_imm64_v": {
+          "status": "failed",
+          "matched": [
+            "cpu::blindspot_neighbor_tests::adds_imm64_v"
+          ],
+          "failed": [
+            "cpu::blindspot_neighbor_tests::adds_imm64_v"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "subs_imm64_v_bit62": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "caught_by": [
+        "blindspot_neighbor_tests::subs_imm64_v"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_neighbor_tests::subs_imm64_v": {
+          "status": "failed",
+          "matched": [
+            "cpu::blindspot_neighbor_tests::subs_imm64_v"
+          ],
+          "failed": [
+            "cpu::blindspot_neighbor_tests::subs_imm64_v"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "cls_32_trailing_zeros": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "caught_by": [
+        "blindspot_neighbor_tests::cls32_count"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_neighbor_tests::cls32_count": {
+          "status": "failed",
+          "matched": [
+            "cpu::blindspot_neighbor_tests::cls32_count"
+          ],
+          "failed": [
+            "cpu::blindspot_neighbor_tests::cls32_count"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "orr_ror_reg_32_rotate_left": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "caught_by": [
+        "blindspot_neighbor_tests::ror_shifted_reg32"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_neighbor_tests::ror_shifted_reg32": {
+          "status": "failed",
+          "matched": [
+            "cpu::blindspot_neighbor_tests::ror_shifted_reg32"
+          ],
+          "failed": [
+            "cpu::blindspot_neighbor_tests::ror_shifted_reg32"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "subs_imm32_v_bit30": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "caught_by": [
+        "blindspot_neighbor_tests::subs_imm32_v"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_neighbor_tests::subs_imm32_v": {
+          "status": "failed",
+          "matched": [
+            "cpu::blindspot_neighbor_tests::subs_imm32_v"
+          ],
+          "failed": [
+            "cpu::blindspot_neighbor_tests::subs_imm32_v"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "ror_shifted_reg_64_rotate_left_survivor": {
+      "actual": "survived",
+      "expected": "survived",
+      "ok": true,
+      "caught_by": [],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "blindspot_neighbor_tests::ror_shifted_reg64": {
+          "status": "passed",
+          "matched": [
+            "cpu::blindspot_neighbor_tests::ror_shifted_reg64"
+          ],
+          "failed": [],
+          "ignored": []
+        }
+      }
+    }
+  }
+}
