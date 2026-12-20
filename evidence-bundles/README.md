@@ -9,6 +9,30 @@ This directory contains public evidence bundles for paper receipts verified by o
 
 ### Download, check, run
 
+One command, from the top of a checkout of this repository:
+
+```bash
+bash evidence-bundles/cold-check.sh
+```
+
+It checks the zip's SHA-256 against the pin above, unzips it into a fresh
+temporary folder, runs the bundle's `verify.sh` there, and runs a negative
+control on one byte of a tampered input table that must fail (a check that
+cannot fail is not a check). Exit codes: 0 = everything passed and the
+control failed as it must, 1 = a check or the control did not behave,
+2 = nothing failed but a step could not be checked (for example
+numpy/scipy missing for the Sector 86 control).
+
+The same command in a fresh container. The check itself runs with no
+network; only the image build fetches numpy and scipy:
+
+```bash
+docker build -f evidence-bundles/Dockerfile -t tess-cold-check .
+docker run --rm --network none tess-cold-check
+```
+
+The manual steps, if you want to see each part:
+
 ```bash
 shasum -a 256 2202.03401-evidence-bundle.zip   # compare with the SHA-256 above; Linux spelling: sha256sum 2202.03401-evidence-bundle.zip
 unzip 2202.03401-evidence-bundle.zip
@@ -77,7 +101,9 @@ The main way to run `check.py` is the offline form above,
 `python3 -I check.py archive-crosscheck/data` (about 10 s, no
 download). Running `check.py` with no folder argument instead
 downloads 27 MB from Zenodo; the output hash is the same either way
-because the tables match by hash.
+because the tables match by hash. Offline, the no-argument form stops
+with a `URLError` traceback and exit 1, so use the offline form or the
+one command at the top.
 The sweep takes about 30-50 s; `diff` printing nothing means it
 matched `sweep.txt`.
 `bash rerun.sh --control` only tests the hash-comparison logic in
