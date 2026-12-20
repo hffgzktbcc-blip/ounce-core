@@ -1,0 +1,43 @@
+name: mutation
+
+on:
+  schedule:
+    - cron: '0 2 * * 1'   # weekly, Monday 02:00 SAST-adjacent
+  workflow_dispatch:
+  push:
+    paths:
+      - 'src/cpu/**'
+      - 'scripts/mutation_test.py'
+      - '.github/workflows/mutation.yml'
+
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  mutation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: mutation-${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+      - name: Control run on clean tree
+        run: cargo test --release --locked blindspot_tests blindspot_neighbor_tests audit_tests
+      - name: Run mutation job
+        run: python3 scripts/mutation_test.py
+      - name: Upload survivor file
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutation-survivors
+          path: src/cpu/mutation_survivors.json
+          retention-days: 30
