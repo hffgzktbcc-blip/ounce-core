@@ -95,7 +95,6 @@ class KnownAnswerNamingTests(unittest.TestCase):
         live_documents = [
             ROOT / "README.md",
             ROOT / "science" / "README.md",
-            ROOT / "site" / "results.html",
             ROOT / "docs" / "DETAILS.md",
             ROOT / "docs" / "FORK_IT.md",
             ROOT / "docs" / "LIMITS.md",

@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Docs: shrink `site/` to the landing page (`index.html`), browser playground (`playground/`) and workload board (`whatruns/`), dropping the duplicate HTML pages (`contribute.html`, `maintainers.html`, `press.html`, `research.html`, `results.html`, `status.html`), pointing links at the canonical repository files, and carrying over the `status.html` loader fuzz summary to `docs/LIMITS.md` and the `research.html` correction notes/caveats to `docs/research/OUNCE_CORE_AARCH64_VERIFICATION_2026.md`.
 - Docs: `evidence-bundles/README.md` now records a known issue in the 2202.03401 receipt: TrES-2 A's "no observation exists" comes from a name spelling mismatch between Table 3 (`TrES-2 A`) and Table 4 (`TrES-2A`, 136 rows), not from missing data; with the names joined the row reads chi2 692.8, dof 134 (does not match within reported errors). The receipt and its pins are unchanged.
 
 ## v1.2.0 (2026-12-21)
