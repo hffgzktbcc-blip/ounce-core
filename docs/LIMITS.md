@@ -143,7 +143,7 @@ does **not** show.
 
 ### Loader fuzz run found no panics
 
-- 300 inputs.
+- 300 corrupted programs through the loader produced no panics, no host signals and no hangs on the interpreter engine. Native execution was not fuzzed.
 - A small run, not a security audit.
 
 ### Speed

@@ -109,7 +109,7 @@ class VerifyScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp)
             unzip_bundle(dest)
-            claims = (dest / "docs" / "paper-receipts" / "2202.03401"
+            claims = (dest / "docs" / "science" / "paper-receipts" / "2202.03401"
                       / "CLAIMS.md")
             data = bytearray(claims.read_bytes())
             data[0] = ord("X") if data[0] != ord("X") else ord("Y")

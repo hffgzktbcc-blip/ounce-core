@@ -1,7 +1,7 @@
 Evidence bundle for arXiv:2202.03401 (Ivshina and Winn, 2022)
 =============================================================
 
-This zip holds the tracked files under docs/paper-receipts/2202.03401/
+This zip holds the tracked files under docs/science/paper-receipts/2202.03401/
 from the ounce-core repository (receipt, claims, sweep, check scripts,
 and the archive-crosscheck data and results), plus this README.txt and
 verify.sh at the zip root. Nothing else is in the zip. There is no
@@ -37,7 +37,7 @@ Three commands
    Expected run times for the manual checks below: check.py about
    10 s offline; the sweep about 30-50 s.
 
-Manual checks (inside docs/paper-receipts/2202.03401/)
+Manual checks (inside docs/science/paper-receipts/2202.03401/)
 ------------------------------------------------------
 
    The main way to run check.py is the offline form:

@@ -52,14 +52,14 @@ echo "host: $(uname -sm); ounce-core: $OUNCE_CORE; zig: $("$ZIG" version)"
 
 case "$CHECK" in
 paper)
-  "$ZIG" cc -target aarch64-linux-musl -O2 -static -o "$WORK/check.elf" "$ROOT/docs/paper-receipts/32678530/check.c" -lm \
+  "$ZIG" cc -target aarch64-linux-musl -O2 -static -o "$WORK/check.elf" "$ROOT/docs/science/paper-receipts/32678530/check.c" -lm \
     || could_not "the C program did not compile"
   for cpu in interpreter tier3 tier4; do
     "$OUNCE_CORE" run-elf "$WORK/check.elf" --cpu=$cpu --deterministic > "$WORK/out.$cpu" 2> "$WORK/err.$cpu" \
       || could_not "$cpu stopped with an error: $(tail -n 1 "$WORK/err.$cpu")"
     got=$(sha256 "$WORK/out.$cpu")
     echo "$cpu output sha256 $got"
-    [ "$got" = "$PAPER_SHA" ] || different "$cpu printed something else than the recorded output (docs/paper-receipts/32678530/output.txt)"
+    [ "$got" = "$PAPER_SHA" ] || different "$cpu printed something else than the recorded output (docs/science/paper-receipts/32678530/output.txt)"
   done
   if [ "$PLAT" = linux-arm64 ]; then
     "$WORK/check.elf" > "$WORK/out.native" || could_not "the program did not run natively"

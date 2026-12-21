@@ -94,8 +94,7 @@ class KnownAnswerNamingTests(unittest.TestCase):
     def test_live_headlines_do_not_turn_108_checks_into_paper_reproductions(self):
         live_documents = [
             ROOT / "README.md",
-            ROOT / "science" / "README.md",
-            ROOT / "site" / "results.html",
+            ROOT / "docs" / "science" / "README.md",
             ROOT / "docs" / "DETAILS.md",
             ROOT / "docs" / "FORK_IT.md",
             ROOT / "docs" / "LIMITS.md",
@@ -122,7 +121,7 @@ class KnownAnswerNamingTests(unittest.TestCase):
 
 class ReceiptFormatTests(unittest.TestCase):
     def test_receipt_format_makes_the_emulator_run_optional(self):
-        text = (ROOT / "science" / "README.md").read_text(encoding="utf-8")
+        text = (ROOT / "docs" / "science" / "README.md").read_text(encoding="utf-8")
         self.assertIn("Running the program under ounce-core's engines is optional in a receipt", text)
         self.assertIn("regression evidence only", text)
         self.assertNotIn("on every engine and a real chip", text)

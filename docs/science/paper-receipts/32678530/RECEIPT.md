@@ -14,9 +14,9 @@ dexamethasone works. The numbers come from the abstract only; the paper itself w
 ## Rerun it
 
 ```
-zig cc -target aarch64-linux-musl -O2 -static -o check.elf docs/paper-receipts/32678530/check.c -lm
+zig cc -target aarch64-linux-musl -O2 -static -o check.elf docs/science/paper-receipts/32678530/check.c -lm
 ounce-core run-elf check.elf --cpu=tier4 --deterministic > out.txt      # also --cpu=tier3, --cpu=interpreter
-shasum -a 256 docs/paper-receipts/32678530/check.c out.txt
+shasum -a 256 docs/science/paper-receipts/32678530/check.c out.txt
 ```
 
 - Date: 2026-12-09. ounce-core at `347cd2e` (`--features native-jit` for Tier-4). Reference: the same ELF run in Docker `alpine:3` on linux/arm64 on an Apple M3 (the file was piped in, not mounted). zig 0.17.1.

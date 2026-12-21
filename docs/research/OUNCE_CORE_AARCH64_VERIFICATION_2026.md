@@ -5,6 +5,12 @@
 **Status:** Self-published project research report; not peer reviewed or independently replicated. It describes a Switch homebrew runtime that was removed on 29 November 2026.  
 **Source snapshot:** [`3be8699889a7734d7e7615f9cede335b4823ee93`](https://github.com/hffgzktbcc-blip/ounce-core/tree/3be8699889a7734d7e7615f9cede335b4823ee93). Results cited below were generated at multiple earlier commits; the snapshot is a documentation anchor, not a claim that every experiment ran at this exact commit.
 
+> **Note added 29 November 2026:** This is a dated preprint. The Switch homebrew runtime it describes (NRO harnesses, native execution of NRO programs, the first-frame corpus) was removed on 29 November 2026; Ounce-Core now runs Linux ARM64 programs only. On current `main`, `run-elf` also loads PIE and dynamically linked musl programs (with `--root`) and guest threads; the "static ET_EXEC only, no threading" envelope below is historical. The reproduction commands in section 4 need the historical checkout they name. The SHA originally printed there was rewritten on 27 November 2026; the current ID is `3be8699889a7734d7e7615f9cede335b4823ee93` (see [the old-to-new map](../history/commit-id-map-2026-11-27.txt)). Current evidence: [DETAILS](../DETAILS.md#how-the-evidence-works).
+>
+> **Read this as a dated study, not today's status.** This version 0.1 preprint records work through 9 November 2026. For subsequent results—including the 58-harness CI matrix, crates.io release, eight real Rust crates, Ubuntu 24.04 glibc CLI coverage, TinyCC self-compilation, TestFloat 3e checks, and the `v1.0.0` release (2026-12-07)—see the [latest published release](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest), [CHANGELOG.md](../../CHANGELOG.md), and [STATUS.md](../internal/STATUS.md). The figures in this preprint are intentionally left as recorded, not retroactively updated.
+>
+> **Evidence boundary:** Results are attributed to dated repository records and CI runs. We make no assertion of a peer-reviewed study, universal AArch64 support, or an independently verified outside reproduction.
+>
 > **Reading note (20 November 2026):** This reports the 9 November research snapshot, not an up-to-date capability checklist. The subsequent [Ounce-Core v0.10.0 release](https://github.com/hffgzktbcc-blip/ounce-core/releases/tag/v0.10.0) documents newer bounded results. The findings and numeric measurements below remain attributed to their original dates; no independent outside reproduction is claimed.
 
 ## Abstract
@@ -39,7 +45,7 @@ Differential testing is established in compiler validation. Csmith's randomized 
 
 For a pinned upstream program, the project builds a native reference executable and a separately targeted guest harness around the same input cases. The guest is run under Ounce-Core's supported execution engines; each observed output is compared byte for byte with the freshly generated host result. The script also compares a committed reference file against the current host output, exposing reference drift [6, 7].
 
-The principal differential engines are **Tier-3**, a decoded/fused-block execution path, and **Tier-4**, an optional native-JIT path. Where supported, **native** runs guest code on the actual ARM64 host CPU: it checks the harness/loader/toolchain pathway but is **not an independent test of emulator semantics**. The separate historical first-frame corpus compares the interpreter and Tier-3 against registered pixel oracles; it must not be pooled with Tier-4 or native results [5, 7, 8].
+The principal differential engines are **Tier-3**, a decoded-instruction block cache with fused traces (it emits no machine code and hands instructions it does not handle to the interpreter), and **Tier-4**, an optional native-JIT path that also falls back to the interpreter. All engines share one decoder, so their mutual agreement is a regression check, not independent evidence; the independent part is the reference. Where supported (NRO programs only at that snapshot; `run-elf --cpu=native` later added static Linux ELF native execution under `--features nce`), **native** runs guest code on the actual ARM64 host CPU: it checks the harness/loader/toolchain pathway but is **not an independent test of emulator semantics**. The separate historical first-frame corpus compares the interpreter and Tier-3 against registered pixel oracles; it must not be pooled with Tier-4 or native results [5, 7, 8].
 
 The method can be summarized as:
 
@@ -117,7 +123,7 @@ The 8 Nov Linux ARM64 workflow [15] is especially instructive because a **failin
 
 **Cross-platform generalization.** The macOS/Apple Silicon reference is not a universal AArch64 oracle. Linux ARM64 host differences have been observed. ELF builds for different host operating systems need not produce identical transported executables.
 
-**Coverage gaps.** FPCR modes, cumulative floating-point exception flags, extensive ISA families, unrestricted Linux syscalls, security isolation, timing and full application lifecycles are not verified. A corpus first-frame pass says nothing about complete application behaviour [8–10].
+**Coverage gaps.** FPCR rounding, flush-to-zero and default-NaN are now modelled for common FP forms and matched Linux Arm and Apple M1 hardware on the bounded fp-edge corpus; trap enables (stored but never trapping), extensive ISA families, unrestricted Linux syscalls, security isolation, timing and full application lifecycles are not verified; the cumulative floating-point exception flags are modelled in `FPSR` but checked only on bounded corpora. A corpus first-frame pass says nothing about complete application behaviour [8–10].
 
 **Reproducibility and provenance.** Retained logs, hashes and source pins make many scenarios inspectable, but do not automatically prove reproducible binary builds, third-party rights or external replication. At the paper's dated snapshot, the project explicitly requested its first unaffiliated outside rerun [5, 7, 8].
 
@@ -170,6 +176,6 @@ Ounce-Core demonstrates a practicable way to treat AArch64 execution as an exper
 
 ## Suggested citation
 
-Ounce-Core maintainers. (2026). *Ounce-Core: An Evidence-First Laboratory for Differential Verification of AArch64 Execution* (technical preprint, version 0.1; self-published, not peer reviewed; describes a Switch homebrew runtime removed on 29 Nov 2026). Ounce-Core project website. https://hffgzktbcc-blip.github.io/ounce-core/research.html
+Ounce-Core maintainers. (2026). *Ounce-Core: An Evidence-First Laboratory for Differential Verification of AArch64 Execution* (technical preprint, version 0.1; self-published, not peer reviewed; describes a Switch homebrew runtime removed on 29 Nov 2026). https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/research/OUNCE_CORE_AARCH64_VERIFICATION_2026.md
 
 **Editorial note:** No DOI, journal acceptance, institutional affiliation, peer-review status or independent replication is claimed. Factual corrections and independent rerun artifacts are welcome through GitHub issues.

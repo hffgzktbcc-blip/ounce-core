@@ -40,7 +40,7 @@ it catches the obvious cases and does not replace review.
 | `.gitignore` (`*.keys`, `*.nsp`, `*.xci`, `*.nca`) | Prevents committing user files | Keep. |
 | `scripts/check_legal_guardrails.sh` | Fails on key/container files and ROM-site links; now also on key-parsing and decryption code | Keep and extend. |
 | `README.md` line 34 ("Came here for the Switch emulator? ...") | Points to the discussion explaining that the project is not an emulator | Keep. It disclaims the framing. |
-| `site/press.html`, `site/index.html`, `site/beyond-first-frame.html` | Say the project must not be described as a Switch/Switch 2 emulator and that no compatibility is claimed | Keep. |
+| `site/press.html`, `site/index.html`, `site/beyond-first-frame.html` | Say the project must not be described as a Switch/Switch 2 emulator and that no compatibility is claimed | Keep (`site/index.html` kept; `site/beyond-first-frame.html` and `site/press.html` were later removed). |
 | `src/fs/romfs.rs` | Generic RomFS image parser/builder used by homebrew and loose directories | Keep. |
 | `src/loader/package.rs` | Loose directory + NPDM loader (unencrypted) | Keep. |
 | `tests/fixtures/nro/**`, `docs/verify/**`, corpus | Homebrew and independent test programs; third-party AES test code in `docs/verify/*-aes-*` is an ordinary crypto library under test | Keep. |

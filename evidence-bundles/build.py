@@ -2,7 +2,7 @@
 """Build evidence-bundles/2202.03401-evidence-bundle.zip deterministically.
 
 Standard library only (Python 3.9+). The zip contains every tracked file
-under docs/paper-receipts/2202.03401/ (including
+under docs/science/paper-receipts/2202.03401/ (including
 EVIDENCE_BUNDLE_MANIFEST.txt), keeping those paths, plus README.txt and
 verify.sh at the zip root (sources: evidence-bundles/README.txt and
 evidence-bundles/verify.sh).
@@ -28,7 +28,7 @@ import zipfile
 from pathlib import Path
 
 ZIP_DATE = (2026, 12, 15, 0, 0, 0)
-SRC_PREFIX = "docs/paper-receipts/2202.03401"
+SRC_PREFIX = "docs/science/paper-receipts/2202.03401"
 ZIP_NAME = "2202.03401-evidence-bundle.zip"
 
 
