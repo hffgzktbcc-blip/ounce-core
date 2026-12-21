@@ -2,6 +2,10 @@
 
 Notable changes to ounce-core. Release notes for the current and recent versions live under `docs/releases/`; older ones are on the GitHub Releases page.
 
+## Unreleased
+
+- Docs: `evidence-bundles/README.md` now records a known issue in the 2202.03401 receipt: TrES-2 A's "no observation exists" comes from a name spelling mismatch between Table 3 (`TrES-2 A`) and Table 4 (`TrES-2A`, 136 rows), not from missing data; with the names joined the row reads chi2 692.8, dof 134 (does not match within reported errors). The receipt and its pins are unchanged.
+
 ## v1.2.0 (2026-12-21)
 
 This release is mostly the guest process model ([#1092](https://github.com/hffgzktbcc-blip/ounce-core/issues/1092)): `fork`/`vfork`, `execve`, `wait4`/`waitid`, `SIGCHLD`, `kill`, orphans and subreapers, process groups and sessions, `pidfd_open`, rlimits and `/dev/shm`, with copy-on-write memory shared across `fork`. It also corrects the EL0 cache-maintenance decode of the FEAT_MTE operations, and adds the Csmith and YARPGen scoreboards, a pinned `qemu-user` version and the SAFETY/SECURITY guides.
