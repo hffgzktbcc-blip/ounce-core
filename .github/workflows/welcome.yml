@@ -6,10 +6,12 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   welcome:
+    permissions:
+      contents: read
+      issues: write
     name: Welcome first-time authors
     if: >
       github.event.repository.private == false

@@ -6,11 +6,13 @@ on:
 
 permissions:
   contents: read
-  issues: write
-  models: read
 
 jobs:
   triage:
+    permissions:
+      contents: read
+      issues: write
+      models: read
     # Keep the workflow on free standard runners in public repositories only.
     if: github.event.repository.private == false && github.event.issue.user.type != 'Bot' && github.event.sender.type != 'Bot'
     name: Issue triage
