@@ -18,7 +18,7 @@ Ounce-Core is not a faster QEMU. It is a *correctness* emulator: you run an ARM6
 | In ten seconds | What it means |
 |---|---|
 | **Checked against real chips** | The same instruction words run on an Apple M3, an Arm server chip and the emulator, and every difference is reported - integer scalar, atomics and branches so far. It found real bugs; they are fixed and recorded. |
-| **Checked against published science** | Satellite orbits from 407 real TLEs, a clinical trial's printed numbers, exoplanet ephemerides, an orbit table that *did not* reproduce, analogue Hawking runs - each with a receipt in [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts), misses included. |
+| **Real-world workloads, with receipts** | Satellite orbits from 407 real TLEs, a clinical trial's printed numbers, exoplanet ephemerides, an orbit table that *did not* reproduce, analogue Hawking runs - each with a receipt in [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts), misses included. Evidence kept with the emulator; the science receipt product is [Assay](https://github.com/hffgzktbcc-blip/assay). |
 | **Checked against itself** | Deterministic runs with exact instruction counts, a system-call trace, a JSON report and a browser playground. Engines agreeing is a regression check, never the correctness claim. |
 | **One download** | Release archives for Windows, macOS and Linux; no Docker, no VM. QEMU's user mode runs only on Linux and BSD hosts. |
 
