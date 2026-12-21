@@ -10,6 +10,9 @@ on:
       - 'scripts/mutation_test.py'
       - '.github/workflows/mutation.yml'
 
+permissions:
+  contents: read
+
 concurrency:
   group: mutation-${{ github.ref }}
   cancel-in-progress: false

@@ -168,15 +168,26 @@
       "expected_outcome": "caught"
     },
     {
-      "id": "ror_shifted_reg_64_rotate_left_survivor",
+      "id": "rorv_64_rotate_left",
       "file": "src/cpu/interpreter.rs",
       "line": 2130,
-      "old": "ShiftType::Ror => n.rotate_right(shift),",
-      "new": "ShiftType::Ror => n.rotate_left(shift),",
-      "bug": "ShiftReg 64-bit ROR rotates left instead of right (15 Dec survivor)",
-      "family": "ror_shifted_reg_64",
+      "old": "ShiftType::Ror => n.rotate_right(shift),\n                    };\n                    self.regs.write_x(rd, res);",
+      "new": "ShiftType::Ror => n.rotate_left(shift),\n                    };\n                    self.regs.write_x(rd, res);",
+      "bug": "RORV 64-bit register rotate rotates left instead of right",
+      "family": "rorv_64",
+      "expected_catching_tests": ["audit_tests::ror_register_rotates_right"],
+      "expected_outcome": "caught"
+    },
+    {
+      "id": "orr_ror_reg_64_rotate_left",
+      "file": "src/cpu/interpreter.rs",
+      "line": 611,
+      "old": "ShiftType::Ror => raw_rm.rotate_right(sh),",
+      "new": "ShiftType::Ror => raw_rm.rotate_left(sh),",
+      "bug": "Logical shifted-register 64-bit ROR rotates left instead of right (15 Dec survivor)",
+      "family": "orr_ror_reg_64",
       "expected_catching_tests": ["blindspot_neighbor_tests::ror_shifted_reg64"],
-      "expected_outcome": "survived"
+      "expected_outcome": "caught"
     }
   ]
 }
