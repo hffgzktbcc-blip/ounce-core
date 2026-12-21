@@ -1,10 +1,10 @@
 {
   "version": 2,
-  "registry_hash": "cf58e3c6ae4d3a47",
-  "git_head": "767f88a6f8c875eb259300c57ab2ae5d514ede5c",
+  "registry_hash": "26b5b67f37f7468c",
+  "git_head": "be04210b088dd6590555cce5c80de8068d2a0ab6",
   "control": {
-    "git_head": "767f88a6f8c875eb259300c57ab2ae5d514ede5c",
-    "registry_hash": "cf58e3c6ae4d3a47",
+    "git_head": "be04210b088dd6590555cce5c80de8068d2a0ab6",
+    "registry_hash": "26b5b67f37f7468c",
     "all_passed": true,
     "tests": {
       "blindspot_tests::adds64_v": "passed",
@@ -22,6 +22,7 @@
       "blindspot_neighbor_tests::cls32_count": "passed",
       "blindspot_neighbor_tests::ror_shifted_reg32": "passed",
       "blindspot_neighbor_tests::subs_imm32_v": "passed",
+      "audit_tests::ror_register_rotates_right": "passed",
       "blindspot_neighbor_tests::ror_shifted_reg64": "passed"
     }
   },
@@ -372,21 +373,48 @@
         }
       }
     },
-    "ror_shifted_reg_64_rotate_left_survivor": {
-      "actual": "survived",
-      "expected": "survived",
+    "rorv_64_rotate_left": {
+      "actual": "caught",
+      "expected": "caught",
       "ok": true,
       "resolved_line": 2126,
-      "caught_by": [],
+      "caught_by": [
+        "audit_tests::ror_register_rotates_right"
+      ],
+      "skipped": [],
+      "errored": [],
+      "tests": {
+        "audit_tests::ror_register_rotates_right": {
+          "status": "failed",
+          "matched": [
+            "cpu::audit_tests::ror_register_rotates_right"
+          ],
+          "failed": [
+            "cpu::audit_tests::ror_register_rotates_right"
+          ],
+          "ignored": []
+        }
+      }
+    },
+    "orr_ror_reg_64_rotate_left": {
+      "actual": "caught",
+      "expected": "caught",
+      "ok": true,
+      "resolved_line": 607,
+      "caught_by": [
+        "blindspot_neighbor_tests::ror_shifted_reg64"
+      ],
       "skipped": [],
       "errored": [],
       "tests": {
         "blindspot_neighbor_tests::ror_shifted_reg64": {
-          "status": "passed",
+          "status": "failed",
           "matched": [
             "cpu::blindspot_neighbor_tests::ror_shifted_reg64"
           ],
-          "failed": [],
+          "failed": [
+            "cpu::blindspot_neighbor_tests::ror_shifted_reg64"
+          ],
           "ignored": []
         }
       }
