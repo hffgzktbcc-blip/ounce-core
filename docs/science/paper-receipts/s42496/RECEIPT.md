@@ -8,7 +8,7 @@ exist, and it says nothing about real spacecraft.
 ## Rerun it
 
 ```
-python3 docs/paper-receipts/s42496/rerun.py
+python3 docs/science/paper-receipts/s42496/rerun.py
 ```
 
 `rerun.py` runs `check.py` (about 13 minutes on 8 cores), then compares its output with the
@@ -20,8 +20,8 @@ change.
 By hand:
 
 ```
-python3 -I docs/paper-receipts/s42496/check.py > out.txt
-shasum -a 256 docs/paper-receipts/s42496/check.py out.txt
+python3 -I docs/science/paper-receipts/s42496/check.py > out.txt
+shasum -a 256 docs/science/paper-receipts/s42496/check.py out.txt
 ```
 
 - `check.py` SHA-256: `92b2cf8d1943584c110d63b173d64f9cfa565b2f2dccf847ff7bee7fe2d9d459`

@@ -107,7 +107,7 @@ fi
 
 # --- 3. negative control: a tampered input must fail ----------------------
 if unzip -q "$zip" -d "$tmp/tampered"; then
-  table="$tmp/tampered/docs/paper-receipts/2202.03401/archive-crosscheck/data/table3.csv"
+  table="$tmp/tampered/docs/science/paper-receipts/2202.03401/archive-crosscheck/data/table3.csv"
   if python3 - "$table" <<'PY'
 import sys
 path = sys.argv[1]
@@ -122,7 +122,7 @@ else:
     sys.exit("no digit found to tamper with")
 PY
   then
-    ( cd "$tmp/tampered/docs/paper-receipts/2202.03401" \
+    ( cd "$tmp/tampered/docs/science/paper-receipts/2202.03401" \
         && python3 -I check.py archive-crosscheck/data ) >"$tmp/tampered.out" 2>&1
     tamper_code=$?
     if [ "$tamper_code" -eq 0 ]; then

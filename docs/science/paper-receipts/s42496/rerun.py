@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """One-command rerun of the s42496 receipt: run the check, compare the output hash.
 
-  python3 docs/paper-receipts/s42496/rerun.py             # run (about 13 min on 8 cores), then compare
-  python3 docs/paper-receipts/s42496/rerun.py --compare FILE   # compare a saved output only
-  python3 docs/paper-receipts/s42496/rerun.py --control   # prove the comparison detects a changed output
+  python3 docs/science/paper-receipts/s42496/rerun.py             # run (about 13 min on 8 cores), then compare
+  python3 docs/science/paper-receipts/s42496/rerun.py --compare FILE   # compare a saved output only
+  python3 docs/science/paper-receipts/s42496/rerun.py --control   # prove the comparison detects a changed output
 
 Pins (RECEIPT.md; check.py re-pinned 2026-12-13 after the folder rename changed only its docstring):
 - check.py      92b2cf8d1943584c110d63b173d64f9cfa565b2f2dccf847ff7bee7fe2d9d459

@@ -4,8 +4,8 @@ This directory contains public evidence bundles for paper receipts verified by o
 
 ## 2202.03401 - Ephemerides of Ivshina & Winn (2022)
 
-**File:** `2202.03401-evidence-bundle.zip` (1,243,148 bytes, about 1.2 MB)
-**SHA-256:** `66020d4f1319dba04a20bb2dbe07368a0e3a98cd7e699ab10b1adb90fed84c6b`
+**File:** `2202.03401-evidence-bundle.zip` (1,243,844 bytes, about 1.2 MB)
+**SHA-256:** `0ecdaf6f653af48423e2b4ebc7031555586232eb846c1d53efc1a38528aa1be7`
 
 ### Download, check, run
 
@@ -57,7 +57,7 @@ COULD NOT CHECK for the Sector 86 control.
 ### Contents
 
 The zip contains the 42 tracked files under
-`docs/paper-receipts/2202.03401/` (including
+`docs/science/paper-receipts/2202.03401/` (including
 `EVIDENCE_BUNDLE_MANIFEST.txt`), plus `README.txt` and `verify.sh` at
 the zip root. In the receipt folder:
 
@@ -87,7 +87,7 @@ python3 evidence-bundles/build.py --check   # rebuild in memory; exit 1 if it di
 
 ```bash
 unzip 2202.03401-evidence-bundle.zip
-cd docs/paper-receipts/2202.03401
+cd docs/science/paper-receipts/2202.03401
 shasum -a 256 -c EVIDENCE_BUNDLE_MANIFEST.txt   # Linux spelling: sha256sum -c ...
 python3 -I check.py archive-crosscheck/data > out.txt
 shasum -a 256 check.py out.txt                  # Linux spelling: sha256sum ...

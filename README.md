@@ -62,7 +62,7 @@ Each row is a published result rebuilt as a small program. Every receipt says wh
 
 **Check one yourself:** [three copy-paste checks with the release download](docs/REPRODUCE.md#three-checks-with-the-release-download-no-rust-build), then tell us with the [I reproduced this (or tried to)](https://github.com/hffgzktbcc-blip/ounce-core/issues/new?template=reproduced.yml) form.
 
-All the science in one place: [science/](science/README.md). More dated receipts: [ounce-artifacts site map](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/SITEMAP.md). No outside developer has independently reproduced these results yet ([how to rerun one](docs/REPRODUCE.md); [paste your receipt in #896](https://github.com/hffgzktbcc-blip/ounce-core/issues/896)).
+All the science in one place: [docs/science/](docs/science/README.md). More dated receipts: [ounce-artifacts site map](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/SITEMAP.md). No outside developer has independently reproduced these results yet ([how to rerun one](docs/REPRODUCE.md); [paste your receipt in #896](https://github.com/hffgzktbcc-blip/ounce-core/issues/896)).
 
 ## Tested against real ARM chips
 

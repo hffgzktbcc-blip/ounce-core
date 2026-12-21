@@ -16,7 +16,7 @@
 set -u
 
 here="$(cd "$(dirname "$0")" && pwd)"
-base="$here/docs/paper-receipts/2202.03401"
+base="$here/docs/science/paper-receipts/2202.03401"
 pass_n=0
 fail_n=0
 cc_n=0

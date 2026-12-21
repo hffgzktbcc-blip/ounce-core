@@ -10,7 +10,7 @@ Each block downloads the v1.2.0 release binary, checks it against its `.sha256`,
 git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core && cd ounce-core
 ```
 
-**1. Paper Check: RECOVERY dexamethasone trial** (a small C program; [receipt](paper-receipts/32678530/RECEIPT.md)). Expected output SHA-256 starts `dd769a0d`.
+**1. Paper Check: RECOVERY dexamethasone trial** (a small C program; [receipt](science/paper-receipts/32678530/RECEIPT.md)). Expected output SHA-256 starts `dd769a0d`.
 
 ```sh
 bash scripts/reproduce.sh paper
