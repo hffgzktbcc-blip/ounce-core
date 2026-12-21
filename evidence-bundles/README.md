@@ -150,7 +150,7 @@ a separate, owner-visible change.
 |-------|--------|
 | Machine Check (emulator vs chip) | All three engines match the chip (Tier-3, Tier-4, interpreter) |
 | Science Check: refit | 247/324 rows pass all marks; 67 more pass P/T0 only; 10 pass neither all marks nor P/T0 only (they miss P or T0 too) |
-| Science Check: observations | 218/382 match; 102 don't match (98 have sigma0>0); 61 CNC; 1 has no observation (a spelling mismatch, see Known issue below) |
+| Science Check: observations | 218/382 match; 102 don't match (98 have sigma0>0); 61 CNC; 1 has no observation (a spelling mismatch, see Known issue above) |
 | Sensitivity Sweep: P/T0 predict 2030 transit | 291/324 survive all methods; 33 depend on method; 0 fail all |
 | Sensitivity Sweep: period changes | WASP-12, WASP-4 survive all 16 readings; 8 depend on method |
 | Controls (no period change) | 0/200 trials detected (limit 10): **passed** |

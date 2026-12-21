@@ -2,13 +2,15 @@
 
 Notable changes to ounce-core. Release notes for the current and recent versions live under `docs/releases/`; older ones are on the GitHub Releases page.
 
+## Unreleased
+
+- Docs: `evidence-bundles/README.md` now records a known issue in the 2202.03401 receipt: TrES-2 A's "no observation exists" comes from a name spelling mismatch between Table 3 (`TrES-2 A`) and Table 4 (`TrES-2A`, 136 rows), not from missing data; with the names joined the row reads chi2 692.8, dof 134 (does not match within reported errors). The receipt and its pins are unchanged.
+
 ## v1.2.0 (2026-12-21)
 
 This release is mostly the guest process model ([#1092](https://github.com/hffgzktbcc-blip/ounce-core/issues/1092)): `fork`/`vfork`, `execve`, `wait4`/`waitid`, `SIGCHLD`, `kill`, orphans and subreapers, process groups and sessions, `pidfd_open`, rlimits and `/dev/shm`, with copy-on-write memory shared across `fork`. It also corrects the EL0 cache-maintenance decode of the FEAT_MTE operations, and adds the Csmith and YARPGen scoreboards, a pinned `qemu-user` version and the SAFETY/SECURITY guides.
 
 - Added: `evidence-bundles/cold-check.sh`, one command that cold-checks the 2202.03401 evidence bundle: it compares the zip's SHA-256 with the pin in `evidence-bundles/README.md`, unzips it into a fresh temporary folder, runs the bundle's `verify.sh` there, and runs a negative control on a tampered input table that must fail. `evidence-bundles/Dockerfile` runs the same command in a fresh container with no network (`docker run --rm --network none`). Exit codes 0/1/2 are PASS/FAIL/COULD NOT CHECK (#1435).
-
-- Docs: `evidence-bundles/README.md` now records a known issue in the 2202.03401 receipt: TrES-2 A's "no observation exists" comes from a name spelling mismatch between Table 3 (`TrES-2 A`) and Table 4 (`TrES-2A`, 136 rows), not from missing data; with the names joined the row reads chi2 692.8, dof 134 (does not match within reported errors). The receipt and its pins are unchanged.
 
 - Added: `run-elf --seed=N` seeds the guest-thread scheduler: at each scheduling point the next runnable thread is chosen by a splitmix64 stream from the seed instead of creation order, so the same seed replays the same interleaving and a different seed explores a different one (reproducible race exploration). Without the flag the schedule is unchanged (creation-order round-robin, same output and instruction counts), and the quantum, futex and blocking rules are unchanged. The seed applies to threads of forked processes too; the library `run_elf` API and the native engine do not take it (`--cpu=native` refuses `--seed`). Tests pin the no-seed round-robin, same-seed replay, different-seed divergence, and a seeded `threads.elf` run that repeats its output and instruction count (#1096).
 - Added: `run_elf_captured(bytes, &RunOptions) -> RunOutput` in the Rust library API, so callers can collect what the run writes to stdout and stderr (16 MiB per stream, the remainder dropped with `stdout_truncated`/`stderr_truncated` flags) instead of discarding it. Purely additive: `run_elf` and `RunOptions` are unchanged. Recorded as an unfrozen addition in `docs/CONTRACT_V1.md`; tests in `tests/lib_api.rs` (#1083).
