@@ -18,6 +18,8 @@ use report::Stats;
 struct Args {
     word: Option<u32>,
     sweep: bool,
+    /// Enumerate every encoding whose opcode lives in bits 31..10, instead of sampling random words.
+    encodings: bool,
     seed: u64,
     count: usize,
     elfs: Vec<String>,
@@ -28,7 +30,7 @@ struct Args {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: decode-oracle --word <hex> | --sweep --seed <u64> --count <usize> [--elf <path>...] [--out <path>] [--dump <path>]"
+        "usage: decode-oracle --word <hex> | --sweep --seed <u64> --count <usize> [--encodings] [--elf <path>...] [--out <path>] [--dump <path>]"
     );
     std::process::exit(2)
 }
@@ -37,6 +39,7 @@ fn parse_args() -> Args {
     let mut a = Args {
         word: None,
         sweep: false,
+        encodings: false,
         seed: 0,
         count: 0,
         elfs: vec![],
@@ -54,6 +57,7 @@ fn parse_args() -> Args {
                 a.word = Some(u32::from_str_radix(v, 16).unwrap_or_else(|_| usage()));
             }
             "--sweep" => a.sweep = true,
+            "--encodings" => a.encodings = true,
             "--seed" => {
                 a.seed = val().parse().unwrap_or_else(|_| usage());
                 have_seed = true;
@@ -72,7 +76,7 @@ fn parse_args() -> Args {
             _ => usage(),
         }
     }
-    if a.word.is_none() && !(a.sweep && have_seed && have_count) {
+    if a.word.is_none() && !(a.sweep && have_seed && have_count) && !a.encodings {
         usage();
     }
     a
@@ -138,6 +142,20 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
+    let mut encodings = Stats::default();
+    if args.encodings {
+        // Walk the opcode space instead of sampling it: every word whose opcode sits in bits 31..10,
+        // with the operand bits 9..0 cleared. A random sweep hits one 64-bit CLS encoding about 0.02
+        // times per 100,000 words, so a decoder that wrongly rejects a whole instruction survives it;
+        // this walks every such class. Operand-only fields below bit 10, and encodings that put
+        // opcode bits there, are not covered.
+        for hi in 0..2048u32 {
+            for mid in 0..2048u32 {
+                encodings.add((hi << 21) | (mid << 10), "encodings");
+            }
+        }
+    }
+
     let mut elf_stats: BTreeMap<String, Stats> = BTreeMap::new();
     for path in &args.elfs {
         let bytes = match std::fs::read(path) {
@@ -164,8 +182,18 @@ fn main() -> ExitCode {
         }
     }
 
-    let failed = random.failed() || elf_stats.values().any(Stats::failed);
-    let json = report::to_json(args.seed, args.count, &random, &elf_stats, failed);
+    // The encoding sweep's operand-mismatch count includes system instructions ounce-core treats as
+    // Nop; scripts/check_decode_gaps.py compares that count against its baseline, so only a hard
+    // fail (ounce-core accepting a word the oracle rejects, or a panic) fails the run here.
+    let failed = random.failed() || encodings.hard_failed() || elf_stats.values().any(Stats::failed);
+    let json = report::to_json(
+        args.seed,
+        args.count,
+        &random,
+        args.encodings.then_some(&encodings),
+        &elf_stats,
+        failed,
+    );
     match &args.out {
         Some(p) => {
             if let Err(e) = std::fs::write(p, &json) {
