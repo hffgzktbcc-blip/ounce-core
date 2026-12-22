@@ -5,7 +5,7 @@ This directory contains public evidence bundles for paper receipts verified by o
 ## 2202.03401 - Ephemerides of Ivshina & Winn (2022)
 
 **File:** `2202.03401-evidence-bundle.zip` (1,243,844 bytes, about 1.2 MB)
-**SHA-256:** `0ecdaf6f653af48423e2b4ebc7031555586232eb846c1d53efc1a38528aa1be7`
+**SHA-256:** `7c76be1e1fa9b3a1c3349f41e7a3fe87e6984e36f9da7870841822b658444a59`
 
 ### Download, check, run
 
@@ -42,7 +42,7 @@ bash verify.sh                                 # run from the unzipped folder
 `verify.sh` prints PASS, FAIL or COULD NOT CHECK per step and a final
 count line. Exit 0 means every step passed, 1 means a step failed, and
 2 means nothing failed but something could not be checked here.
-It runs the two SHA-256 manifests (41 files, then 33 files), the
+It runs the two SHA-256 manifests (44 files, then 36 files), the
 `check.py` hash and output hash, the sweep, the three
 archive-crosscheck scripts, the Sector 86 control, and
 `rerun.sh --control`. It needs no network: `check.py` and `sweep.py`
@@ -72,7 +72,7 @@ the zip root. In the receipt folder:
   - Data files: `table3.csv`, `table4.csv`, `pscomppars-2026-12-11.csv`, per-reference CSVs
   - Scripts and results for composite, per-reference, and observations checks
   - Sector 86 TESS control
-- **EVIDENCE_BUNDLE_MANIFEST.txt** - SHA-256 for the other 41 receipt files
+- **EVIDENCE_BUNDLE_MANIFEST.txt** - SHA-256 for the other 44 receipt files
 
 Rebuild the zip byte-for-byte from a checkout of this repository
 (standard library only; entries are stored, not compressed, so the
