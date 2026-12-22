@@ -92,6 +92,12 @@ impl Stats {
         }
     }
 
+    /// A word ounce-core accepts and the oracle rejects, or a panic: always a finding.
+    pub fn hard_failed(&self) -> bool {
+        let n = |k: &str| self.buckets.get(k).copied().unwrap_or(0);
+        n("OUNCE_OK_ORACLE_UNDEF") + n("OUNCE_PANIC") > 0
+    }
+
     pub fn failed(&self) -> bool {
         let n = |k: &str| self.buckets.get(k).copied().unwrap_or(0);
         n("OUNCE_OK_ORACLE_UNDEF") + n("OUNCE_PANIC") > 0 || self.tier_b.get("MISMATCH").copied().unwrap_or(0) > 0
@@ -165,13 +171,24 @@ fn stats_json(s: &Stats) -> String {
     )
 }
 
-pub fn to_json(seed: u64, count: usize, random: &Stats, elfs: &BTreeMap<String, Stats>, failed: bool) -> String {
+pub fn to_json(
+    seed: u64,
+    count: usize,
+    random: &Stats,
+    encodings: Option<&Stats>,
+    elfs: &BTreeMap<String, Stats>,
+    failed: bool,
+) -> String {
     let e: Vec<String> = elfs
         .iter()
         .map(|(k, v)| format!("{}:{}", esc(k), stats_json(v)))
         .collect();
+    let enc = match encodings {
+        Some(s) => format!(",\"encodings\":{}", stats_json(s)),
+        None => String::new(),
+    };
     format!(
-        "{{\"tool\":\"decode-oracle\",\"oracle\":\"exarmo-aarch64 0.4.0\",\"seed\":{seed},\"count\":{count},\"failed\":{failed},\"random\":{},\"elf\":{{{}}}}}\n",
+        "{{\"tool\":\"decode-oracle\",\"oracle\":\"exarmo-aarch64 0.4.0\",\"seed\":{seed},\"count\":{count},\"failed\":{failed}{enc},\"random\":{},\"elf\":{{{}}}}}\n",
         stats_json(random),
         e.join(",")
     )
