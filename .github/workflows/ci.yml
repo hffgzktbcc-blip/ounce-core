@@ -81,7 +81,6 @@ jobs:
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REPO_FULL_NAME: ${{ github.repository }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_ACTOR: ${{ github.actor }}
         run: python3 scripts/check_commit_identity.py --github-event pull_request
       - name: Check commit identity and forbidden trailers (push)
         if: github.event_name == 'push'

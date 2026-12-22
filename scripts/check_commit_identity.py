@@ -23,11 +23,19 @@ OWNER_AUTHORS = frozenset({'hffgzktbcc-blip', 'SomeAssemblyRequired'})
 ALLOWED_COMMITTER_BOTS = frozenset({'GitHub'})
 DEPENDABOT_LOGIN = 'dependabot[bot]'
 
-CO_AUTHORED_RE = re.compile(r'(?im)^\s*Co-authored-by\s*:')
+CO_AUTHORED_RE = re.compile(r'(?i)^\s*Co-authored-by\s*:')
+DEPENDABOT_COAUTHOR_RE = re.compile(
+    r'^dependabot\[bot\](?:\s+<[^<>@]+@users\.noreply\.github\.com>)?$',
+    re.I,
+)
+GENERATED_WITH_LINE_RE = re.compile(r'(?i)^\s*(?:[^A-Za-z0-9\s]+\s*)?Generated\s+with\b')
 GENERATED_WITH_RE = re.compile(r'(?i)\bGenerated\s+with\b')
 AI_EMAIL_RE = re.compile(r'(?i)@anthropic\.com\b')
 AI_NAME_RE = re.compile(
     r'(?i)(?:\b(?:cursoragent|copilot|codex|claude|gpt)\b|gpt-\d)'
+)
+FOREIGN_AI_IDENTITY_RE = re.compile(
+    r'(?i)(?:\b(?:cursoragent|copilot|codex|claude\s+(?:code|sonnet|opus|haiku|ai)|claude-ai)\b|gpt-\d)'
 )
 TRAILER_LINE_RE = re.compile(r'^([A-Za-z0-9]+(?:-[A-Za-z0-9]+)+):\s*(.+)$')
 BOT_TAG_RE = re.compile(r'(?i)([A-Za-z0-9_.-]+)\[bot\]')
@@ -88,11 +96,25 @@ def _has_disallowed_bot_tag(text: str, allow_dependabot: bool) -> str | None:
     return None
 
 
+def split_footer_lines(msg: str) -> list[str]:
+    """Return lines in the final paragraph after the last blank line (excluding line 0)."""
+    lines = msg.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if len(lines) <= 1:
+        return []
+    for idx in range(len(lines) - 1, 0, -1):
+        if not lines[idx].strip():
+            return lines[idx + 1:]
+    return []
+
+
 def check_commit(
     commit: dict[str, str],
     *,
     allow_foreign_authors: bool,
     pr_author: str | None,
+    is_push: bool = False,
 ) -> list[str]:
     errors: list[str] = []
     sha_short = commit['sha'][:12]
@@ -106,12 +128,8 @@ def check_commit(
     allow_dependabot_actor = is_dependabot_pr or (
         allow_foreign_authors and an.lower() == DEPENDABOT_LOGIN
     )
-
-    if CO_AUTHORED_RE.search(msg):
-        errors.append(f'{sha_short}: forbidden Co-authored-by trailer in commit message')
-
-    if GENERATED_WITH_RE.search(msg):
-        errors.append(f'{sha_short}: forbidden "Generated with" marker in commit message')
+    allow_dependabot_coauthor = is_dependabot_pr or is_push
+    identity_re = FOREIGN_AI_IDENTITY_RE if allow_foreign_authors else AI_NAME_RE
 
     for role, name, email in (
         ('author', an, ae),
@@ -119,35 +137,37 @@ def check_commit(
     ):
         if AI_EMAIL_RE.search(email):
             errors.append(f'{sha_short}: forbidden AI {role} email {email!r}')
-        if AI_NAME_RE.search(name) or AI_NAME_RE.search(email):
+        if identity_re.search(name) or identity_re.search(email):
             errors.append(f'{sha_short}: forbidden AI {role} identity {name!r} <{email}>')
         bot_tag = _has_disallowed_bot_tag(f'{name} {email}', allow_dependabot_actor)
         if bot_tag:
             errors.append(f'{sha_short}: forbidden bot {role} identity {bot_tag!r}')
 
-    lines = msg.splitlines()
-    body_after_blank: list[str] = []
-    for idx, line in enumerate(lines[1:], start=1):
-        if not line.strip():
-            body_after_blank = lines[idx + 1:]
-            break
-
-    for line in body_after_blank:
+    for line in split_footer_lines(msg):
         trailer = TRAILER_LINE_RE.match(line)
-        if not trailer:
-            continue
-        key, value = trailer.group(1), trailer.group(2)
-        if (
-            AI_EMAIL_RE.search(value)
-            or AI_NAME_RE.search(key)
-            or AI_NAME_RE.search(value)
-        ):
-            errors.append(f'{sha_short}: forbidden AI marker in trailer {line!r}')
-        bot_tag = _has_disallowed_bot_tag(key, allow_dependabot_actor) or _has_disallowed_bot_tag(
-            value, allow_dependabot_actor
-        )
-        if bot_tag:
-            errors.append(f'{sha_short}: forbidden bot trailer {line!r}')
+        if trailer:
+            key, value = trailer.group(1), trailer.group(2)
+            if key.lower() == 'co-authored-by':
+                if allow_dependabot_coauthor and DEPENDABOT_COAUTHOR_RE.match(value.strip()):
+                    continue
+                errors.append(f'{sha_short}: forbidden Co-authored-by trailer in commit message')
+                continue
+            if (
+                AI_EMAIL_RE.search(value)
+                or AI_NAME_RE.search(key)
+                or identity_re.search(value)
+                or GENERATED_WITH_RE.search(value)
+            ):
+                errors.append(f'{sha_short}: forbidden AI marker in trailer {line!r}')
+            bot_tag = _has_disallowed_bot_tag(key, allow_dependabot_actor) or _has_disallowed_bot_tag(
+                value, allow_dependabot_actor
+            )
+            if bot_tag:
+                errors.append(f'{sha_short}: forbidden bot trailer {line!r}')
+        elif CO_AUTHORED_RE.match(line):
+            errors.append(f'{sha_short}: forbidden Co-authored-by trailer in commit message')
+        elif GENERATED_WITH_LINE_RE.match(line):
+            errors.append(f'{sha_short}: forbidden "Generated with" marker in commit message')
 
     if not allow_foreign_authors:
         allowed_authors = set(OWNER_AUTHORS)
@@ -192,7 +212,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument('--is-fork', action='store_true', help='Treat PR as coming from a fork')
     parser.add_argument('--allow-foreign-authors', action='store_true', help='Allow non-owner human authors')
     parser.add_argument('--pr-author', default=os.environ.get('PR_AUTHOR'), help='GitHub PR author login')
-    parser.add_argument('--pr-actor', default=os.environ.get('PR_ACTOR'), help='GitHub actor login')
     parser.add_argument(
         '--github-event',
         choices=('pull_request', 'push'),
@@ -206,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     repo = Path(args.repo).resolve()
     allow_foreign = determine_allow_foreign(args)
+    is_push = args.github_event == 'push'
     commits = resolve_commits(repo, args.base, args.head)
     if not commits:
         print('No commits in range; commit identity guard passed.')
@@ -219,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
                 commit,
                 allow_foreign_authors=allow_foreign,
                 pr_author=args.pr_author,
+                is_push=is_push,
             )
         )
 

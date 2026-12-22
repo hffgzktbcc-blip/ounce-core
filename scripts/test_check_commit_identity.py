@@ -68,7 +68,6 @@ def run_guard(repo: Path, *args: str, env: dict | None = None) -> subprocess.Com
             'PR_HEAD_REPO',
             'REPO_FULL_NAME',
             'PR_AUTHOR',
-            'PR_ACTOR',
         }
     }
     if env:
@@ -234,12 +233,20 @@ class CommitIdentityGuardTest(unittest.TestCase):
                 'fix: trailer\n\nAssisted-by: sweep-ai[bot] <bot@example.com>',
             ),
             (
-                'AI-named trailer key',
+                'AI-named trailer key Claude-Session',
                 'hffgzktbcc-blip',
                 'hffgzktbcc-blip@users.noreply.github.com',
                 'hffgzktbcc-blip',
                 'hffgzktbcc-blip@users.noreply.github.com',
-                'fix: trailer key\n\nClaude-Session: https://example.com/123',
+                'fix: trailer key\n\nClaude-Session: 01ABC123',
+            ),
+            (
+                'AI-named trailer key Copilot-Run',
+                'hffgzktbcc-blip',
+                'hffgzktbcc-blip@users.noreply.github.com',
+                'hffgzktbcc-blip',
+                'hffgzktbcc-blip@users.noreply.github.com',
+                'fix: trailer key\n\nCopilot-Run: 42',
             ),
         ]
         for label, an, ae, cn, ce, msg in bad_cases:
@@ -270,6 +277,16 @@ class CommitIdentityGuardTest(unittest.TestCase):
                 '57695aaa',
                 'Merge pull request #217 from hffgzktbcc-blip/claude/laughing-davinci-mfh6m1\n\n'
                 'docs: multi-agent setup (Claude, Codex, Antigravity) and Linux env script',
+            ),
+            ('subject-claude-md', 'docs: update .claude/CLAUDE.md pointer'),
+            ('subject-dependabot', 'ci: exempt dependabot[bot] from docs check'),
+            (
+                'body-prose-multi-para',
+                'docs: explain commit rules\n\n'
+                'Body prose mentions Co-authored-by: someone, Claude-Session: 01ABC123, '
+                'and Generated with Claude in paragraph 1.\n\n'
+                'Paragraph 2 mentions dependabot[bot] and Copilot-Run: 42 in prose.\n\n'
+                'Signed-off-by: hffgzktbcc-blip <hffgzktbcc-blip@users.noreply.github.com>',
             ),
         ]
         for sha_hint, msg in messages:
@@ -325,6 +342,42 @@ class CommitIdentityGuardTest(unittest.TestCase):
         )
         res = run_guard(self.repo, '--base', self.base, '--head', bad_head, '--is-fork')
         self.assertNotEqual(res.returncode, 0)
+
+    def test_fork_allows_human_named_claude_but_rejects_anthropic_and_bot(self):
+        human_claude = commit_file(
+            self.repo,
+            'fork_claude_human.txt',
+            'contrib\n',
+            'docs: external fix\n\nSigned-off-by: Claude Dupont <c.dupont@example.com>',
+            author_name='Claude Dupont',
+            author_email='claude.dupont@example.com',
+        )
+        res_ok = run_guard(self.repo, '--base', self.base, '--head', human_claude, '--is-fork')
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+        run_git(self.repo, 'reset', '--hard', self.base)
+
+        anthropic_claude = commit_file(
+            self.repo,
+            'fork_claude_ai.txt',
+            'ai\n',
+            'docs: external fix',
+            author_name='Claude',
+            author_email='noreply@anthropic.com',
+        )
+        res_bad = run_guard(self.repo, '--base', self.base, '--head', anthropic_claude, '--is-fork')
+        self.assertNotEqual(res_bad.returncode, 0)
+        run_git(self.repo, 'reset', '--hard', self.base)
+
+        claude_code = commit_file(
+            self.repo,
+            'fork_claude_code.txt',
+            'ai\n',
+            'docs: external fix',
+            author_name='Claude Code',
+            author_email='dev@example.com',
+        )
+        res_code = run_guard(self.repo, '--base', self.base, '--head', claude_code, '--is-fork')
+        self.assertNotEqual(res_code.returncode, 0)
 
     def test_dependabot_pr_is_allowed_with_signed_off_by(self):
         head = commit_file(
@@ -395,6 +448,25 @@ class CommitIdentityGuardTest(unittest.TestCase):
         )
         self.assertEqual(push_ok.returncode, 0, push_ok.stdout + push_ok.stderr)
 
+        dep_squash = commit_file(
+            self.repo,
+            'dep_squash.txt',
+            'dep\n',
+            'build(deps): bump actions/checkout (#1600)\n\n'
+            'Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>',
+            author_name='dependabot[bot]',
+            author_email='49699333+dependabot[bot]@users.noreply.github.com',
+            committer_name='GitHub',
+            committer_email='noreply@github.com',
+        )
+        dep_push_ok = run_guard(
+            self.repo,
+            '--github-event',
+            'push',
+            env={'COMMIT_BASE_SHA': merge_head, 'COMMIT_HEAD_SHA': dep_squash},
+        )
+        self.assertEqual(dep_push_ok.returncode, 0, dep_push_ok.stdout + dep_push_ok.stderr)
+
         bad_squash = commit_file(
             self.repo,
             'squash_bad.txt',
@@ -409,7 +481,7 @@ class CommitIdentityGuardTest(unittest.TestCase):
             self.repo,
             '--github-event',
             'push',
-            env={'COMMIT_BASE_SHA': merge_head, 'COMMIT_HEAD_SHA': bad_squash},
+            env={'COMMIT_BASE_SHA': dep_squash, 'COMMIT_HEAD_SHA': bad_squash},
         )
         self.assertNotEqual(push_bad.returncode, 0)
 
@@ -425,7 +497,6 @@ class CommitIdentityGuardTest(unittest.TestCase):
                 'PR_HEAD_REPO': 'hffgzktbcc-blip/ounce-core',
                 'REPO_FULL_NAME': 'hffgzktbcc-blip/ounce-core',
                 'PR_AUTHOR': 'SomeAssemblyRequired',
-                'PR_ACTOR': 'SomeAssemblyRequired',
             },
         )
         self.assertNotEqual(pr_same_fail.returncode, 0)
@@ -441,7 +512,6 @@ class CommitIdentityGuardTest(unittest.TestCase):
                 'PR_HEAD_REPO': 'contributor/ounce-core',
                 'REPO_FULL_NAME': 'hffgzktbcc-blip/ounce-core',
                 'PR_AUTHOR': 'contributor',
-                'PR_ACTOR': 'contributor',
             },
         )
         self.assertEqual(pr_fork_ok.returncode, 0, pr_fork_ok.stdout + pr_fork_ok.stderr)
