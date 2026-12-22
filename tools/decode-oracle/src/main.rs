@@ -183,8 +183,9 @@ fn main() -> ExitCode {
     }
 
     // The encoding sweep's operand-mismatch count includes system instructions ounce-core treats as
-    // Nop; scripts/check_decode_gaps.py compares that count against its baseline, so only a hard
-    // fail (ounce-core accepting a word the oracle rejects, or a panic) fails the run here.
+    // Nop. It is counted, not failed, and no checker reads it yet: scripts/check_decode_gaps.py on
+    // main reads only known_gaps.json and the --sweep reports. Only a hard fail (ounce-core
+    // accepting a word the oracle rejects, or a panic) fails the run here.
     let failed = random.failed() || encodings.hard_failed() || elf_stats.values().any(Stats::failed);
     let json = report::to_json(
         args.seed,

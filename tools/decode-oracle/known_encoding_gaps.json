@@ -787,7 +787,7 @@
   "sxtb": 48,
   "sxth": 32,
   "sxtw": 16,
-  "sys": 502,
+  "sys": 506,
   "sysl": 512,
   "sysp": 510,
   "tbl": 128,
@@ -870,7 +870,5 @@
   "zipq1": 128,
   "zipq2": 128
  },
- "mismatch_groups": {
-  "Nop / mnemonic": 4
- }
+ "mismatch_groups": {}
 }
