@@ -29,7 +29,7 @@ AI_EMAIL_RE = re.compile(r'(?i)@anthropic\.com\b')
 AI_NAME_RE = re.compile(
     r'(?i)(?:\b(?:cursoragent|copilot|codex|claude|gpt)\b|gpt-\d)'
 )
-TRAILER_LINE_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9-]*:\s*(.+)$')
+TRAILER_LINE_RE = re.compile(r'^([A-Za-z0-9]+(?:-[A-Za-z0-9]+)+):\s*(.+)$')
 BOT_TAG_RE = re.compile(r'(?i)([A-Za-z0-9_.-]+)\[bot\]')
 
 
@@ -125,14 +125,27 @@ def check_commit(
         if bot_tag:
             errors.append(f'{sha_short}: forbidden bot {role} identity {bot_tag!r}')
 
-    for line in msg.splitlines():
+    lines = msg.splitlines()
+    body_after_blank: list[str] = []
+    for idx, line in enumerate(lines[1:], start=1):
+        if not line.strip():
+            body_after_blank = lines[idx + 1:]
+            break
+
+    for line in body_after_blank:
         trailer = TRAILER_LINE_RE.match(line)
         if not trailer:
             continue
-        value = trailer.group(1)
-        if AI_EMAIL_RE.search(value) or AI_NAME_RE.search(value):
+        key, value = trailer.group(1), trailer.group(2)
+        if (
+            AI_EMAIL_RE.search(value)
+            or AI_NAME_RE.search(key)
+            or AI_NAME_RE.search(value)
+        ):
             errors.append(f'{sha_short}: forbidden AI marker in trailer {line!r}')
-        bot_tag = _has_disallowed_bot_tag(value, allow_dependabot_actor)
+        bot_tag = _has_disallowed_bot_tag(key, allow_dependabot_actor) or _has_disallowed_bot_tag(
+            value, allow_dependabot_actor
+        )
         if bot_tag:
             errors.append(f'{sha_short}: forbidden bot trailer {line!r}')
 

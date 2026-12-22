@@ -233,6 +233,14 @@ class CommitIdentityGuardTest(unittest.TestCase):
                 'hffgzktbcc-blip@users.noreply.github.com',
                 'fix: trailer\n\nAssisted-by: sweep-ai[bot] <bot@example.com>',
             ),
+            (
+                'AI-named trailer key',
+                'hffgzktbcc-blip',
+                'hffgzktbcc-blip@users.noreply.github.com',
+                'hffgzktbcc-blip',
+                'hffgzktbcc-blip@users.noreply.github.com',
+                'fix: trailer key\n\nClaude-Session: https://example.com/123',
+            ),
         ]
         for label, an, ae, cn, ce, msg in bad_cases:
             with self.subTest(label=label):
@@ -248,6 +256,34 @@ class CommitIdentityGuardTest(unittest.TestCase):
                 )
                 res = run_guard(self.repo, '--base', self.base, '--head', head)
                 self.assertNotEqual(res.returncode, 0, f'expected failure for {label}')
+                run_git(self.repo, 'reset', '--hard', self.base)
+
+    def test_historical_subject_lines_pass_without_false_positives(self):
+        # Exact subject/body patterns from the 5 historical commits (1e041401, 3cb1adca,
+        # 75151130, 8bfc8ee8, 57695aaa) without Co-authored-by or Claude-Session trailers.
+        messages = [
+            ('1e041401', 'workflow: Copilot instructions and cross-tool table for the agent hub'),
+            ('3cb1adca', 'docs: add multi-agent setup (Claude, Codex, Antigravity) and Linux env script'),
+            ('75151130', 'docs: record tooling rollout, caveats and Codex verification handoff'),
+            ('8bfc8ee8', 'docs: leave next Codex agent an execution handoff'),
+            (
+                '57695aaa',
+                'Merge pull request #217 from hffgzktbcc-blip/claude/laughing-davinci-mfh6m1\n\n'
+                'docs: multi-agent setup (Claude, Codex, Antigravity) and Linux env script',
+            ),
+        ]
+        for sha_hint, msg in messages:
+            with self.subTest(commit=sha_hint):
+                head = commit_file(
+                    self.repo,
+                    'hist_subject.txt',
+                    sha_hint + '\n',
+                    msg,
+                    author_name='hffgzktbcc-blip',
+                    author_email='hffgzktbcc-blip@users.noreply.github.com',
+                )
+                res = run_guard(self.repo, '--base', self.base, '--head', head)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 run_git(self.repo, 'reset', '--hard', self.base)
 
     def test_wrong_author_same_repo_fails(self):
