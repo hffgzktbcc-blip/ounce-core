@@ -89,7 +89,11 @@ floor, no sigma0) were added after the first run and are labelled there.
 
 - **S1, TrES-3:** one released time (epoch 1308, BJD 2458533.47377, from 2021AJ....162...18S) is
   0.575 d from the ephemeris. With it kept (no clipping), the 2030 prediction moves by up to
-  15 claimed sigma (21 min). Next: compare that value with the source paper's table. State: open.
+  15 claimed sigma (21 min). Source check (2026-12-15): Saha et al.'s Table 8 reports
+  `2458533.473769 +0.000382/-0.000400`, which rounds to the released value and uncertainty. All
+  four released rows from this source match at their released precision; see the
+  [source-table check](archive-crosscheck/README.md#tres-3-source-table-check-s1). The value is
+  therefore not a transcription error. State: source checked; the residual's cause remains open.
 - **S2, WASP-4:** in the floor-only fit the detection needs the authors' own TESS times (47 of 122);
   without them it is -5.67 +/- 2.60 ms/yr. State: open.
 - **S3, the eight method-dependent planets:** for each, `sweep.txt` names the sources the detection

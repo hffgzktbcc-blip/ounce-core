@@ -39,6 +39,12 @@ jobs:
       - name: Rerun the sensitivity sweep
         shell: bash
         run: python3 -I docs/science/paper-receipts/2202.03401/sweep.py | diff - docs/science/paper-receipts/2202.03401/sweep.txt
+      - name: Check the TrES-3 source-table transcription
+        shell: bash
+        run: python3 -I docs/science/paper-receipts/2202.03401/archive-crosscheck/scripts/04-tres3-source-check.py | diff - docs/science/paper-receipts/2202.03401/archive-crosscheck/results-tres3-source.txt
+      - name: Verify the archive hashes
+        working-directory: docs/science/paper-receipts/2202.03401/archive-crosscheck
+        run: sha256sum -c MANIFEST.txt
       - name: Check the evidence bundle rebuilds byte-for-byte
         shell: bash
         run: python3 evidence-bundles/build.py --check

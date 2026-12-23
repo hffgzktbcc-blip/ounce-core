@@ -89,10 +89,10 @@ manifest_check() {
 }
 
 manifest_check "manifest EVIDENCE_BUNDLE_MANIFEST.txt" \
-  "$base/EVIDENCE_BUNDLE_MANIFEST.txt" 41 "$base" \
+  "$base/EVIDENCE_BUNDLE_MANIFEST.txt" 44 "$base" \
   EVIDENCE_BUNDLE_MANIFEST.txt
 manifest_check "manifest archive-crosscheck/MANIFEST.txt" \
-  "$base/archive-crosscheck/MANIFEST.txt" 33 \
+  "$base/archive-crosscheck/MANIFEST.txt" 36 \
   "$base/archive-crosscheck" MANIFEST.txt
 
 # --- (b) check.py hash and output hash -----------------------------------

@@ -72,7 +72,7 @@ verify.sh prints one line per step, then a final count line.
   when nothing failed but something could not be checked. Exit 0
   means every step passed.
 
-The steps are: the two SHA-256 manifests (41 files, then 33 files);
+The steps are: the two SHA-256 manifests (44 files, then 36 files);
 the check.py hash and its output hash against the pinned values;
 the sweep output against sweep.txt; the three archive-crosscheck
 scripts against their *-rerun.txt files; the Sector 86 control

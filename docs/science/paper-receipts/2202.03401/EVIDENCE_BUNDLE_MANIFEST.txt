@@ -1,5 +1,5 @@
 # Top-level SHA-256 manifest for docs/paper-receipts/2202.03401/ (arXiv:2202.03401)
-# Generated 2026-12-15 from origin/main 4f62b8301d3e2af045215c46585abdb4ee941cca.
+# Generated 2026-12-22 from origin/main dec5b86c plus the TrES-3 source-table check.
 # Paths are relative to this directory. Verify from this directory with:
 #   shasum -a 256 -c EVIDENCE_BUNDLE_MANIFEST.txt
 # Covers every file under this directory except this manifest itself
@@ -7,11 +7,12 @@
 # is included as a regular entry and also verifies from archive-crosscheck/.
 727baa0b5ec70072b38d0f7a1ff1f96a3da3b92fae312b852e3b2512e929120d  CLAIMS.md
 e056913bd90748d5d1f877bfe1a3c443d2c50cd701e1f32adb44a27e396e9341  RECEIPT.md
-38b050691d17a57075d804ffa169d08081260386854d21459b1c8a2bc9aec98a  SWEEP.md
-fa42ef9fffe7624c664d3b48e8593893f2eb7bf9126ed34f9d8976952013f0b7  archive-crosscheck/MANIFEST.txt
-1b73d4d52989210776d36e3806e6f94cafca38ed5e43ff02a96881cd2c85ab76  archive-crosscheck/README.md
+fe88f0829ae7703beba3c8afe94f1dae4cceb8f4b633394afe01218d480dac82  SWEEP.md
+8b9da450704dd9020ffaf9e99cceb6065919bdd9ce42451760f74ce369c081b4  archive-crosscheck/MANIFEST.txt
+a3404a621cc76e1bb8be391ebeef9333f7c6ea8bbd78f52fa9a1df61c39de115  archive-crosscheck/README.md
 3196b5f330590152871424d856c293ecd220dbf7ba0b74807d6f05b23f09c325  archive-crosscheck/RESULTS.md
 0e495542606ff92488351186bcd6e3da3b189fca78eacf1c46d831b1a277ceb4  archive-crosscheck/T5-SECTOR86-PREREGISTER.md
+12bd6faf81cbc1578810d745a40bbf74275d389d63aa4987b8df3c9aee8277c8  archive-crosscheck/data/ajac01ddt8_ascii.txt
 61884b00735dfe7845428b81954077ed8f3bc0cbc32fc55f19ded03e87360880  archive-crosscheck/data/perref/CoRoT-11_b.csv
 4b8cb0f2139e762c704809b9cbe9b5c8872ebd0d697785694fb1416aac9ae015  archive-crosscheck/data/perref/HAT-P-16_b.csv
 f30c55b9b8869e31be6b5ac142416d11340f31e1104675ea7aa16be80633afa9  archive-crosscheck/data/perref/HAT-P-69_b.csv
@@ -33,9 +34,11 @@ b1b94107b41ddae7b9a8a670756382045ed1f48a0db22b0d3ed9b9a87e84b819  archive-crossc
 0c807cd3faca6ba4b38dd3ecea8e395ef3c3ab0f3e81c2e3cdc2d96e03f7097b  archive-crosscheck/results-observations.txt
 f6aa40581b144713f07afb78a2d2e7dbdf69fdd39df64222a9b1391c753f5ace  archive-crosscheck/results-per-reference-rerun.txt
 f6aa40581b144713f07afb78a2d2e7dbdf69fdd39df64222a9b1391c753f5ace  archive-crosscheck/results-per-reference.txt
+657d487791b6824c9c9bfdcdb4955c4e0230ae9aa0da2dfd7a3118df24948a9a  archive-crosscheck/results-tres3-source.txt
 987d224ee961f5f7da6d57e7159afbe21466732195ec5893fcb267236a0932e1  archive-crosscheck/scripts/01-composite-compare.py
 e1381c1b3713b31103e3f9c7c851a4654042982f26d04f64990dc38a8ce26406  archive-crosscheck/scripts/02-per-reference.py
 c0a1ca1a965bfe409aa03081433dd753cb1b3337e140f8a24d0a38f9c310c9b7  archive-crosscheck/scripts/03-observations-recompute.py
+38606b56633408d53e9c06eaa6d8137c2fcd302fe1d5fb14376d656cfa35a14f  archive-crosscheck/scripts/04-tres3-source-check.py
 58667f9bfef7117fde5481116ffb58c09ef5ab55f039a007e73e18d55a8b8c6f  archive-crosscheck/scripts/fit_sector86.py
 8adc0454656289baf5ca689fc0a65759d3d36ee81979d7dafb6c3cc165a901fd  archive-crosscheck/scripts/sector86_control.py
 69e71ba37de8f08af96b6b3c29f2b9f5a1c7a64e74ac957d320dc06e85ea08d6  archive-crosscheck/sector86_control.txt
