@@ -192,6 +192,15 @@ pub const SYS_MMAP: u64 = 222;
 pub const SYS_FADVISE64: u64 = 223;
 pub const SYS_MPROTECT: u64 = 226;
 pub const SYS_MINCORE: u64 = 232;
+pub const SYS_MLOCK: u64 = 228;
+pub const SYS_MUNLOCK: u64 = 229;
+pub const SYS_MLOCKALL: u64 = 230;
+pub const SYS_MUNLOCKALL: u64 = 231;
+pub const SYS_MLOCK2: u64 = 284;
+const MLOCK_ONFAULT: u64 = 1;
+const MCL_CURRENT: u64 = 1;
+const MCL_FUTURE: u64 = 2;
+const MCL_ONFAULT: u64 = 4;
 pub const SYS_CLONE3: u64 = 435;
 pub const SYS_PIDFD_OPEN: u64 = 434;
 /// `pidfd_open`'s only flag (Linux 5.10): the pidfd is opened non-blocking, as `O_NONBLOCK`.
@@ -2960,6 +2969,11 @@ impl Process {
             // madvise(2): MADV_DONTNEED zeroes private anonymous pages; other advice values are no-ops.
             SYS_MADVISE => self.sys_madvise(a[0], a[1], a[2], mmu),
             SYS_MINCORE => self.sys_mincore(a[0], a[1], a[2], mmu),
+            // mlock family: no swap exists, so validate flags/range coverage and succeed as no-ops (#1079).
+            SYS_MLOCK | SYS_MUNLOCK => self.sys_mlock(a[0], a[1], 0, mmu),
+            SYS_MLOCK2 => self.sys_mlock(a[0], a[1], a[2], mmu),
+            SYS_MLOCKALL => sys_mlockall(a[0]),
+            SYS_MUNLOCKALL => 0,
             SYS_FADVISE64 => self.sys_fadvise64(a[0], a[1], a[2], a[3]),
             SYS_GETGID | SYS_GETEGID => GID as i64,
             278 => self.sys_getrandom(a[0], a[1], a[2], mmu),
@@ -6940,6 +6954,29 @@ impl Process {
         }
     }
 
+    /// `mlock`, `munlock`, and `mlock2`: validate flags and page-rounded range coverage as a no-op
+    /// (the emulator has no swap and does not enforce `RLIMIT_MEMLOCK`).
+    fn sys_mlock(&self, addr: u64, len: u64, flags: u64, mmu: &Memory) -> i64 {
+        if flags & !MLOCK_ONFAULT != 0 {
+            return -EINVAL;
+        }
+        if len == 0 {
+            return 0;
+        }
+        let start = addr & !(PAGE - 1);
+        let off = addr & (PAGE - 1);
+        let Some(with_off) = len.checked_add(off) else {
+            return -EINVAL;
+        };
+        let Some(aligned) = with_off.checked_add(PAGE - 1).map(|v| v & !(PAGE - 1)) else {
+            return -EINVAL;
+        };
+        let Some(end) = start.checked_add(aligned) else {
+            return -EINVAL;
+        };
+        if self.covered(start, end, mmu) { 0 } else { -ENOMEM }
+    }
+
     /// `mprotect` adding `PROT_WRITE` to shared pages: stops if their file has another mapping.
     fn allow_shared_stores(&mut self, addr: u64, len: u64) -> Result<(), String> {
         for (_, page) in self.shared_pages.range_mut(addr..addr.saturating_add(len)) {
@@ -7910,6 +7947,15 @@ fn write_rlimit(ptr: u64, (cur, max): (u64, u64), mmu: &mut Memory) -> i64 {
     }
 }
 
+/// `mlockall(flags)`: validates Linux's flag rules as a no-op (no swap exists).
+fn sys_mlockall(flags: u64) -> i64 {
+    if flags == 0 || flags & !(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT) != 0 || flags == MCL_ONFAULT {
+        -EINVAL
+    } else {
+        0
+    }
+}
+
 /// AArch64 Linux name for a syscall number, for the unimplemented-syscall diagnosis only.
 /// A name here does not mean the call is implemented. Numbers follow Linux's generic syscall table
 /// (`common` and `64`, plus `renameat`, `rlimit` and `memfd_secret`).
@@ -8045,6 +8091,9 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         226 => "mprotect",
         227 => "msync",
         228 => "mlock",
+        229 => "munlock",
+        230 => "mlockall",
+        231 => "munlockall",
         232 => "mincore",
         233 => "madvise",
         235 => "mbind",
