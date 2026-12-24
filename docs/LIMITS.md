@@ -48,8 +48,8 @@ does **not** show.
   - [No instruction count.](#no-instruction-count)
   - [kill and socket pairs are partial.](#kill-and-socket-pairs-are-partial)
   - [rt_sigqueueinfo (sigqueue) is partial.](#rt_sigqueueinfo-sigqueue-is-partial)
-  - [Raised signals need a single thread.](#raised-signals-need-a-single-thread)
-  - [sigaltstack is one stack per process.](#sigaltstack-is-one-stack-per-process)
+  - [Raised signals use per-thread masks and queues.](#raised-signals-use-per-thread-masks-and-queues)
+  - [`sigaltstack` is per thread.](#sigaltstack-is-per-thread)
   - [A 5 second stall bound is the only limit.](#a-5-second-stall-bound-is-the-only-limit)
   - [Threads are tested on one program.](#threads-are-tested-on-one-program)
   - [Evidence is thin.](#evidence-is-thin)
@@ -372,8 +372,11 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - Not supported: `clone3` (ENOSYS; glibc falls back to `clone`), PI futexes, robust-futex recovery
   (`set_robust_list` returns 0, or EINVAL for a size other than 24, but the list is never walked at thread exit, so no
   mutex is marked `FUTEX_OWNER_DIED`), restartable sequences (`rseq` returns ENOSYS, as on a kernel built without
-  `CONFIG_RSEQ`; no registration is kept and no `cpu_id` is written), and per-thread signal masks or signal delivery to a
-  chosen thread.
+  `CONFIG_RSEQ`; no registration is kept and no `cpu_id` is written), and `rt_sigtimedwait`/`sigwait`/`signalfd4`.
+- Each thread owns its signal mask (inherited on `clone(CLONE_THREAD)`), its `sigaltstack` (starts `SS_DISABLE` on new
+  threads, matching Linux 6.18.65), and its `tgkill`/`tkill` queue; raised signals with guest handlers are delivered to
+  the targeted thread (or an unblocked thread for process-directed signals) at syscall and slice boundaries on every
+  engine (`mt_signals.elf`). Blocked `read`/`futex`/`ppoll` calls are still not interrupted by a raised signal.
 - NUMA memory policy syscalls (`mbind`, `get_mempolicy`, `set_mempolicy`, `set_mempolicy_home_node`) return `ENOSYS`, as
   on a kernel built without `CONFIG_NUMA`.
 - `epoll` (`epoll_create1`, `epoll_ctl`, `epoll_pwait`) watches pipes, sockets, eventfds, timerfds and the standard
@@ -440,8 +443,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   disposition then in force);
 - `SIG_IGN` or `SA_NOCLDWAIT` also makes the kernel auto-reap the exiting child, so `wait4` blocks while a child still
   runs and then reports `ECHILD` (a zombie the parent already had stays waitable).
-- Limits: delivery to a handler in a multi-threaded parent stops the run as unimplemented, as for other raised signals;
-- a parent blocked in `read`, `futex`, `ppoll`/`pause` or a similar wait is not woken by it, as for `SIGALRM`;
+- Limits: a parent blocked in `read`, `futex`, `ppoll`/`pause` or a similar wait is not woken by it, as for `SIGALRM`;
 - tasks switch when one blocks or exits, and also when a guest polls for another process - a `wait4` or `waitid` with
   `WNOHANG` that found nothing to reap, a `waitid(P_PIDFD)` that returned `EAGAIN`, a `kill(pid, 0)` that found another
   guest process, `sched_yield`, or a completed `nanosleep`/`clock_nanosleep` hands the CPU to the next runnable task - so
@@ -624,8 +626,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   descriptors or a timeout.
 - With `--deterministic` the timer counts one nanosecond per instruction on top of the virtual clock, so in a loop with
   no system call the engines can run the handler at different instructions.
-- Arming `ITIMER_VIRTUAL` or `ITIMER_PROF` stops the run, and with more than one thread a `SIGALRM` handler stops the
-  run as other signal handlers do.
+- Arming `ITIMER_VIRTUAL` or `ITIMER_PROF` stops the run; `ITIMER_REAL`'s `SIGALRM` handler is delivered to an unblocked
+  thread when more than one thread exists.
 
 ### File locks:
 
@@ -820,13 +822,14 @@ it does not do or show:
 - It differs from Linux here: at most 1024 real-time signals are held (then `tkill` and `sigqueue` give `EAGAIN`),
   whatever `RLIMIT_SIGPENDING` says; and a positive `si_code` with data past byte 48 of `siginfo` stops the run.
 
-### Raised signals need a single thread.
+### Raised signals use per-thread masks and queues.
 
-- A signal raised with `tgkill` or `tkill` (as `raise` does) enters its guest handler while the process has one thread,
-  including after `rt_sigprocmask` unblocks it (`raised_signals_and_brk_reach_guest_handlers_on_every_tier`).
-- With more than one thread the run ends with an `Unimplemented` diagnosis (exit status 70,
-  `a_raised_signal_with_a_handler_and_two_threads_is_unimplemented`), because the signal mask is shared by all guest
-  threads.
+- A signal raised with `tgkill` or `tkill` targets the named live thread's queue and mask; process-directed signals
+  (`kill`, `rt_sigqueueinfo`, child exit, `SIGALRM`) are delivered to any unblocked thread (`mt_signals.elf`,
+  `a_raised_signal_with_a_handler_and_two_threads_delivers_to_the_target_thread`,
+  `raised_signals_and_brk_reach_guest_handlers_on_every_tier`).
+- Delivery happens at syscall return (`rt_sigreturn` included), thread switches, and slice boundaries; blocked `read`,
+  `futex`, and `ppoll` calls are not interrupted.
 - `--cpu=native` delivers raised signals the same way but not a `BRK`'s `SIGTRAP`
   (`raised_signals_reach_guest_handlers_natively_but_brk_does_not`).
 - Synchronous `SIGILL`, `SIGBUS`, and guarded `SIGSEGV` faults reach guest handlers natively
@@ -835,14 +838,15 @@ it does not do or show:
 - `SIG_IGN` and a default action that terminates work: `tgkill(SIGABRT)` exits 134 like the interpreter
   (`sigabrt_without_a_handler_exits_134_like_the_interpreter`, `an_ignored_signal_is_dropped_like_the_interpreter`).
 
-### `sigaltstack` is one stack per process.
+### `sigaltstack` is per thread.
 
 - It follows Linux's `do_sigaltstack` (the Apple M3 under Linux is the reference, [break
   test](https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/skeptic/2026-12-09)): `SS_ONSTACK` enables like `0`,
   `SS_AUTODISARM` disarms the stack on delivery and `rt_sigreturn` re-arms it, changing the stack while on it is `EPERM`,
   a stack under 5120 bytes (arm64 `MINSIGSTKSZ`) is `ENOMEM` unless disabled, and `old_ss` reports `SS_ONSTACK` or
   `SS_DISABLE`.
-- The guest has one alternate stack, where Linux keeps one per thread, so a second guest thread shares it.
+- Each guest thread keeps its own alternate stack; a newly cloned thread starts with `SS_DISABLE` (`mt_signals.elf`,
+  matching Linux 6.18.65).
 - The "on the stack" test uses the `sp` at the system call, so it is checked on 64 KiB stacks and the edges, not on
   every layout.
 

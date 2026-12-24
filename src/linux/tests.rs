@@ -564,11 +564,11 @@ fn brk_without_a_handler_stays_a_breakpoint_stop_on_every_tier() {
     }
 }
 
-/// The signal mask is shared by all guest threads here, so a raised signal with a handler is delivered only
-/// while there is one thread; with more it stays a named stop rather than running on the wrong thread.
+/// With per-thread signal masks and queues, a raised signal with a handler and two threads
+/// delivers to the targeted thread instead of stopping as unimplemented.
 #[test]
-fn a_raised_signal_with_a_handler_and_two_threads_is_unimplemented() {
-    use super::runner::{SvcAction, SvcStop, handle_svc};
+fn a_raised_signal_with_a_handler_and_two_threads_delivers_to_the_target_thread() {
+    use super::runner::{SvcAction, handle_svc};
     use super::syscalls::{PID, Process};
     use super::threads::Threads;
     use crate::cpu::Cpu;
@@ -600,15 +600,55 @@ fn a_raised_signal_with_a_handler_and_two_threads_is_unimplemented() {
         &mut threads,
     );
     assert!(matches!(cloned, SvcAction::Continue));
+    let other_tid = cpu.regs.read_x(0);
     let tid = u64::from(threads.current_tid());
-    let raised = call(131, [PID, tid, 10, 0, 0, 0], &mut cpu, &mut mmu, &mut threads);
-    let SvcAction::Stop(SvcStop::Unimplemented { why, .. }) = raised else {
-        panic!("expected a named stop")
-    };
-    assert!(
-        why.contains("signal 10") && why.contains("more than one thread"),
-        "{why}"
+    // Signal aimed at the other thread stays queued until that thread runs.
+    let to_other = call(131, [PID, other_tid, 10, 0, 0, 0], &mut cpu, &mut mmu, &mut threads);
+    assert!(matches!(to_other, SvcAction::Continue));
+    assert_ne!(
+        cpu.regs.pc, 0x40_8000,
+        "other thread's signal must not hit current thread"
     );
+    // Signal aimed at the current thread delivers directly to its handler.
+    let raised = call(131, [PID, tid, 10, 0, 0, 0], &mut cpu, &mut mmu, &mut threads);
+    assert!(matches!(raised, SvcAction::Continue));
+    assert_eq!(cpu.regs.pc, 0x40_8000);
+    assert_eq!(cpu.regs.x[0], 10);
+}
+
+/// `mt_signals.elf`: per-thread signal masks (inherited on clone), per-thread `sigaltstack`
+/// (starts `SS_DISABLE` on new threads), `tgkill` delivery with `SI_TKILL` onto the target's own
+/// alternate stack, and process-directed `kill` delivered to the only unblocked thread with
+/// `SI_USER`. Expected output recorded from `qemu-aarch64` 8.2.2 on `x86_64` Linux (exit 0).
+#[test]
+fn multi_thread_signals_per_thread_masks_altstack_and_tgkill_match_linux() {
+    const MT_SIGNALS: &[u8] = include_bytes!("../../tests/linux-elf/bin/mt_signals.elf");
+    const WANT: &str = "\
+inherited_mask=ok\n\
+initial_altstack=disabled\n\
+tgkill_t1=ok\n\
+tgkill_t2=ok\n\
+kill_unblocked_t1=ok\n\
+wrong_delivery=0\n";
+    for tier in TIERS {
+        let (r, out) = go(MT_SIGNALS, &["mt_signals"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?} default: {r:?}\n{out}");
+        assert_eq!(out, WANT, "{tier:?} default");
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            seed: Some(42),
+            ..Options::default()
+        };
+        let r_seeded = run(MT_SIGNALS, &["mt_signals".to_string()], &opts, &mut cap, &mut |_| {});
+        let out_seeded = String::from_utf8_lossy(&cap.out).into_owned();
+        assert_eq!(
+            r_seeded.stop,
+            Stop::Exited(0),
+            "{tier:?} seed=42: {r_seeded:?}\n{out_seeded}"
+        );
+        assert_eq!(out_seeded, WANT, "{tier:?} seed=42");
+    }
 }
 
 /// With no handler, an exclusive that crosses a 16-byte block ends in SIGBUS (status 128 + 7), as on the Apple M3
@@ -4876,7 +4916,7 @@ fn tgkill_abort_sequence_ends_the_guest_with_status_134() {
     mem.map_range(0x8000, 0x8000, Permission::READ_WRITE);
     let mut cpu = crate::cpu::Cpu::new();
     cpu.regs.sp = 0x1_0000;
-    assert_eq!(proc.deliver_raised(&mut cpu, &mut mem, true), None);
+    assert_eq!(proc.deliver_raised(&mut cpu, &mut mem), None);
     assert_eq!((cpu.regs.pc, cpu.regs.x[0]), (0x4000, 6), "in the handler");
 }
 
@@ -10456,7 +10496,7 @@ fn kill_targets_the_only_process_with_linux_errnos_and_si_user() {
     assert_eq!(sys!(135, 1, 0x2100, 0, 8), 0);
     let deliver = |proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory, cpu: &mut crate::cpu::Cpu| {
         cpu.regs.sp = 0x10000;
-        assert_eq!(proc.deliver_raised(cpu, mem, true), None);
+        assert_eq!(proc.deliver_raised(cpu, mem), None);
         let info = cpu.regs.read_x(1);
         (
             cpu.regs.pc,
@@ -10468,7 +10508,7 @@ fn kill_targets_the_only_process_with_linux_errnos_and_si_user() {
     // the handler's mask holds SIGUSR1 until sigreturn: lift it, as the return would
     assert_eq!(sys!(135, 1, 0x2100, 0, 8), 0);
     cpu.regs.pc = 0;
-    assert_eq!(proc.deliver_raised(&mut cpu, &mut mem, true), None);
+    assert_eq!(proc.deliver_raised(&mut cpu, &mut mem), None);
     assert_eq!(
         cpu.regs.pc, 0,
         "a standard signal sent twice while blocked is delivered once"
@@ -10999,7 +11039,7 @@ fn write_siginfo(mem: &mut crate::mmu::Memory, at: u64, code: i32, value: u64) {
 fn take_queued(proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory) -> Option<(u32, i32, u32, u32, u64)> {
     let mut cpu = crate::cpu::Cpu::new();
     cpu.regs.sp = 0x10000;
-    assert_eq!(proc.deliver_raised(&mut cpu, mem, true), None);
+    assert_eq!(proc.deliver_raised(&mut cpu, mem), None);
     if cpu.regs.pc == 0 {
         return None;
     }
@@ -11123,14 +11163,13 @@ fn rt_sigqueueinfo_delivers_the_callers_siginfo_and_queues_realtime_signals() {
         Outcome::Unimplemented(_)
     ));
 
-    // more than one thread: the existing stop
+    // delivery now works with more than one thread registered
     proc.signal_mask = 0;
+    proc.register_thread(2);
     let mut cpu = crate::cpu::Cpu::new();
     cpu.regs.sp = 0x10000;
-    assert!(matches!(
-        proc.deliver_raised(&mut cpu, &mut mem, false),
-        Some(Outcome::Unimplemented(_))
-    ));
+    assert_eq!(proc.deliver_raised(&mut cpu, &mut mem), None);
+    assert_eq!(cpu.regs.pc, 0x5000);
 }
 
 /// `rt_sigaction` that leaves a signal ignored (`SIG_IGN`, or `SIG_DFL` where the default action is ignore) drops what

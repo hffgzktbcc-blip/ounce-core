@@ -17,8 +17,6 @@ pub const SYS_FUTEX: u64 = 98;
 pub const SYS_EXIT: u64 = 93;
 pub const SYS_SET_TID_ADDRESS: u64 = 96;
 pub const SYS_SCHED_YIELD: u64 = 124;
-pub const SYS_TKILL: u64 = 130;
-pub const SYS_TGKILL: u64 = 131;
 pub const SYS_GETTID: u64 = 178;
 pub const SYS_CLONE: u64 = 220;
 pub const SYS_PRCTL: u64 = 167;
@@ -262,6 +260,7 @@ impl Threads {
     }
 
     /// Whether only one guest thread exists.
+    #[cfg(test)]
     pub fn is_single(&self) -> bool {
         self.list.len() == 1
     }
