@@ -27,6 +27,9 @@ const TEXT_LIMIT: usize = 4096;
 /// Odd, so multiplying the running digest by it loses no bits.
 const DIGEST_MUL: u64 = 0xd134_2543_de82_ef95;
 
+/// XORed into the seed, so register values are not drawn from the words' PRNG stream.
+const BUILDER_STREAM: u64 = 0xa076_1d64_78bd_642f;
+
 /// Values some `x` and `d` registers hold instead of seeded bits.
 const X_EDGES: [u64; 4] = [0, 1, u64::MAX, 1 << 63];
 /// +0.0, -0.0, infinity, quiet NaN.
@@ -106,10 +109,17 @@ fn fold(rn: u32) -> u32 {
     0xcac0_0000 | (30 << 16) | (59 << 10) | (rn << 5) | 30
 }
 
-const MOVZ_X17_DATA: u32 = 0xd2a0_0a11; // movz x17, #0x50, lsl #16
+const _: () = assert!(DATA_BASE & !0xffff_0000 == 0, "one movz cannot load DATA_BASE");
+
+/// `movz x<rd>, #(DATA_BASE >> 16), lsl #16`
+const fn movz_data(rd: u32) -> u32 {
+    0xd2a0_0000 | ((DATA_BASE >> 16) as u32) << 5 | rd
+}
+
+const MOVZ_X17_DATA: u32 = movz_data(17);
 
 fn program(seed: u64, words: &[u32]) -> Vec<u32> {
-    let mut rng = SplitMix64(seed);
+    let mut rng = SplitMix64(seed ^ BUILDER_STREAM);
     // A quarter of the registers get an edge value; the rest get seeded bits.
     let mut pick = |edges: [u64; 4]| {
         let r = rng.next();
@@ -154,7 +164,7 @@ fn program(seed: u64, words: &[u32]) -> Vec<u32> {
         MOVZ_X17_DATA,
         ldr(30, DIGEST_OFF),
         0xd51b_421f, // msr nzcv, xzr
-        0xd2a0_0a00, // movz x0, #0x50, lsl #16
+        movz_data(0),
         0x9101_0001, // add x1, x0, #0x40
         0x9102_0002, // add x2, x0, #0x80
     ]);
@@ -197,7 +207,7 @@ fn epilogue(code: &mut Vec<u32>) {
         code.extend([0x9eae_0000 | (v << 5), fold(0)]); // fmov x0, v<v>.d[1]
     }
     code.extend([
-        0xd2a0_0a00,                                   // movz x0, #0x50, lsl #16
+        movz_data(0),
         0xd280_0001 | ((SCRATCH_LEN as u32 / 8) << 5), // movz x1, #words
         0xf840_8402,                                   // loop: ldr x2, [x0], #8
         fold(2),
@@ -240,6 +250,23 @@ mod tests {
             .max();
         // Exactly full when all 21 registers hold seeded bits.
         assert_eq!(longest, Some(TEXT_LIMIT));
+    }
+
+    #[test]
+    fn register_constants_are_not_generator_draws() {
+        for seed in 0..50 {
+            let mut generator = SplitMix64(seed);
+            let draws: Vec<u64> = (0..100).map(|_| generator.next()).collect();
+            let code = program(seed, &[]);
+            // movz x17, then three movk: a `d` register constant.
+            for quad in code.windows(4) {
+                let is_mov = |w: u32, op: u32, hw: u32| w & 0xffe0_001f == op | (hw << 21) | 17;
+                if is_mov(quad[0], 0xd280_0000, 0) && (1..4).all(|hw| is_mov(quad[hw as usize], 0xf280_0000, hw)) {
+                    let value = (0..4).fold(0u64, |v, hw| v | u64::from((quad[hw] >> 5) & 0xffff) << (16 * hw));
+                    assert!(!draws.contains(&value), "seed {seed}: {value:#x}");
+                }
+            }
+        }
     }
 
     /// Equal differences 32 passes apart must not cancel. Evaluates the

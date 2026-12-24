@@ -41,6 +41,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--count" => count = value.parse().map_err(|_| bad())?,
             "--len" => len = value.parse().map_err(|_| bad())?,
             "--reference-runner" => reference_runner = Some(PathBuf::from(value)),
+            "--keep-dir" if value.is_empty() => return Err("--keep-dir needs a directory".into()),
             "--keep-dir" => keep_dir = Some(PathBuf::from(value)),
             _ => return Err(format!("unknown option '{flag}'\n{USAGE}")),
         }
@@ -133,6 +134,35 @@ struct Tally {
     total: u64,
 }
 
+/// Tier-4 compiled none of the words of the agreeing seeds.
+fn no_coverage(tally: &Tally) -> bool {
+    tally.agree > 0 && tally.native == 0
+}
+
+/// 1 on any mismatch or no Tier-4 coverage, else 2 if anything is unchecked, else 0.
+fn exit_status(tally: &Tally) -> u8 {
+    if tally.mismatch > 0 || no_coverage(tally) {
+        1
+    } else if tally.unchecked > 0 {
+        2
+    } else {
+        0
+    }
+}
+
+/// The counts and Tier-4's native share.
+fn print_summary(tally: &Tally, reference: &str) {
+    println!(
+        "{} agree, {} mismatch, {} could_not_check; reference={reference}",
+        tally.agree, tally.mismatch, tally.unchecked
+    );
+    let share = 100.0 * tally.native as f64 / tally.total.max(1) as f64;
+    println!(
+        "tier4 native share of generated-word instructions, agreeing seeds: {}/{} ({share:.1}%)",
+        tally.native, tally.total
+    );
+}
+
 fn check_seed(args: &Args, seed: u64, dir: &Path, tally: &mut Tally) -> Result<(), String> {
     let elf = dir.join(format!("seed-{seed}.elf"));
     write_elf(&elf, &build(seed, &generate(seed, args.len)))?;
@@ -183,6 +213,14 @@ fn check_seed(args: &Args, seed: u64, dir: &Path, tally: &mut Tally) -> Result<(
     let control_elf = dir.join(format!("control-{seed}.elf"));
     write_elf(&control_elf, &build(seed, &[]))?;
     let control = run_engine(&args.ounce, "tier4", &control_elf)?;
+    // The words agreed, so a crash or hang here is Tier-4's failure.
+    if !is_digest(&control) {
+        tally.mismatch += 1;
+        println!("seed {seed}: MISMATCH tier4 control={}", show(&control));
+        print_stderr(&control);
+        println!("  elf: {}", control_elf.display());
+        return Ok(());
+    }
     match (tier4, coverage(&control)) {
         (Some((native, total)), Some((control_native, control_total))) => {
             tally.agree += 1;
@@ -235,31 +273,17 @@ fn run(args: &Args) -> Result<u8, String> {
         let _ = fs::remove_dir(&dir);
     }
     if let Err(why) = stopped {
+        print_summary(&tally, &reference);
         println!("could_not_check: {why}");
         // A mismatch already seen still decides the exit status.
         return Ok(if tally.mismatch > 0 { 1 } else { 2 });
     }
 
-    println!(
-        "{} agree, {} mismatch, {} could_not_check; reference={reference}",
-        tally.agree, tally.mismatch, tally.unchecked
-    );
-    let share = 100.0 * tally.native as f64 / tally.total.max(1) as f64;
-    println!(
-        "tier4 native share of generated-word instructions, agreeing seeds: {}/{} ({share:.1}%)",
-        tally.native, tally.total
-    );
-    let no_coverage = tally.agree > 0 && tally.native == 0;
-    if no_coverage {
+    print_summary(&tally, &reference);
+    if no_coverage(&tally) {
         println!("FAIL: Tier-4 compiled none of the generated words");
     }
-    Ok(if tally.mismatch > 0 || no_coverage {
-        1
-    } else if tally.unchecked > 0 {
-        2
-    } else {
-        0
-    })
+    Ok(exit_status(&tally))
 }
 
 fn main() -> ExitCode {
@@ -297,5 +321,30 @@ mod tests {
         };
         assert!(parse(MAX_LEN).is_ok());
         assert!(parse(MAX_LEN + 1).unwrap_err().contains("--len"));
+    }
+
+    #[test]
+    fn exit_status_ranks_failure_over_unchecked() {
+        let status = |agree, mismatch, unchecked, native| {
+            exit_status(&Tally {
+                agree,
+                mismatch,
+                unchecked,
+                native,
+                total: native,
+            })
+        };
+        assert_eq!(status(0, 1, 1, 0), 1, "mismatch and unchecked");
+        assert_eq!(status(1, 0, 1, 5), 2, "unchecked only");
+        assert_eq!(status(1, 0, 0, 0), 1, "agree with no native code");
+        assert_eq!(status(0, 0, 3, 0), 2, "all unchecked");
+        assert_eq!(status(3, 0, 0, 5), 0, "all agree");
+    }
+
+    #[test]
+    fn empty_keep_dir_is_rejected() {
+        let args = ["--ounce", "o", "--keep-dir", ""].map(String::from);
+        let why = parse_args(args.into_iter()).unwrap_err();
+        assert!(why.contains("--keep-dir"), "{why}");
     }
 }
