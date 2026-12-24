@@ -788,6 +788,16 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 
 Not established at all: running arbitrary ARM64 or Linux applications, and automatic root-cause finding.
 
+## GDB remote debugging (`run-elf --gdb=PORT`)
+
+`run-elf --gdb=PORT` listens on `127.0.0.1` only (port 0 picks a free one, printed on stderr), waits for one debugger
+and runs the guest on the interpreter; asking for another engine is an error. Supported: read and write registers and
+memory, `stepi`, `continue`, software breakpoints (a PC check, guest memory is never patched), Ctrl-C, detach and kill.
+Not supported: watchpoints, hardware breakpoints, reverse execution, delivering a signal from the debugger, and more
+than one thread (the debugger sees the thread that runs next, and breakpoints apply to every guest thread and
+process). Memory writes obey guest permissions, so code pages cannot be rewritten. Without a target description, only
+`x0`-`x30`, `sp`, `pc` and `cpsr` appear in `info registers`. Checked with `gdb-multiarch` 15.1 on one program.
+
 ## Unknown Linux syscalls
 
 `run-elf` answers a syscall number it does not implement with `-ENOSYS` and one stderr line
