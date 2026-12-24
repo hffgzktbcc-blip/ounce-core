@@ -1,7 +1,7 @@
 //! Linux AArch64 signal delivery: synchronous SIGSEGV, SIGBUS, SIGILL and SIGTRAP, and signals raised with
 //! `tkill`/`tgkill`, `kill` or `rt_sigqueueinfo`. Frames follow the Linux UAPI rt_sigframe/ucontext layout; guest handlers may return or
 //! siglongjmp away.
-use super::syscalls::{E2BIG, EAGAIN, EFAULT, EINVAL, ENOMEM, EPERM, ESRCH, Outcome, Process, UID};
+use super::syscalls::{E2BIG, EAGAIN, EBADF, EFAULT, EINVAL, ENOMEM, EPERM, ESRCH, Outcome, Process, UID};
 use crate::cpu::{Cpu, CpuError, Instruction};
 use crate::mmu::{Memory, MemoryError, Permission};
 
@@ -191,37 +191,46 @@ impl Process {
         self.send_signal(sig as u64, false, None)
     }
 
-    /// `rt_sigqueueinfo(pid, sig, info)`, as `sigqueue` calls it, aimed at the guest itself. The handler gets the
-    /// caller's `siginfo` with `si_signo` replaced. Errors are checked in the kernel's order.
-    pub(super) fn sys_rt_sigqueueinfo(&mut self, a: [u64; 6], mmu: &Memory) -> Outcome {
-        let (pid, sig) = (a[0] as i32, a[1] as i32);
+    /// Reads and validates a 48-byte user `siginfo_t` for `rt_sigqueueinfo` and `pidfd_send_signal`,
+    /// replacing `si_signo` with `sig`. Rejects nonzero tail bytes for unknown `si_code` values and
+    /// refuses kernel/`kill`/`tkill` codes aimed at another process.
+    fn read_user_siginfo(&self, ptr: u64, sig: i32, target_pid: i32, mmu: &Memory) -> Result<[u8; 48], Outcome> {
         let mut info = [0u8; 48];
-        if mmu.read_bytes(a[2], &mut info).is_err() {
-            return Outcome::Return(-EFAULT);
+        if mmu.read_bytes(ptr, &mut info).is_err() {
+            return Err(Outcome::Return(-EFAULT));
         }
         info[0..4].copy_from_slice(&sig.to_le_bytes());
         let code = i32::from_le_bytes(info[8..12].try_into().unwrap());
         // For an `si_code` the kernel has no layout for, the rest of the 128 bytes must be zero.
         if !matches!(code, -7..=0 | -60) {
             let mut tail = [0u8; 80];
-            if mmu.read_bytes(a[2].wrapping_add(48), &mut tail).is_err() {
-                return Outcome::Return(-EFAULT);
+            if mmu.read_bytes(ptr.wrapping_add(48), &mut tail).is_err() {
+                return Err(Outcome::Return(-EFAULT));
             }
             if tail != [0; 80] {
                 // which positive codes have a layout depends on the signal and the kernel version
-                return if code > 0 {
-                    Outcome::Unimplemented(format!(
-                        "rt_sigqueueinfo with si_code {code} and data past byte 48 of siginfo"
-                    ))
+                return Err(if code > 0 {
+                    Outcome::Unimplemented(format!("siginfo with si_code {code} and data past byte 48 of siginfo"))
                 } else {
                     Outcome::Return(-E2BIG)
-                };
+                });
             }
         }
         // only a process itself may claim to be the kernel, `kill` or `tkill`
-        if (code >= 0 || code == SI_TKILL) && pid != self.pid as i32 {
-            return Outcome::Return(-EPERM);
+        if (code >= 0 || code == SI_TKILL) && target_pid != self.pid as i32 {
+            return Err(Outcome::Return(-EPERM));
         }
+        Ok(info)
+    }
+
+    /// `rt_sigqueueinfo(pid, sig, info)`, as `sigqueue` calls it, aimed at the guest itself. The handler gets the
+    /// caller's `siginfo` with `si_signo` replaced. Errors are checked in the kernel's order.
+    pub(super) fn sys_rt_sigqueueinfo(&mut self, a: [u64; 6], mmu: &Memory) -> Outcome {
+        let (pid, sig) = (a[0] as i32, a[1] as i32);
+        let info = match self.read_user_siginfo(a[2], sig, pid, mmu) {
+            Ok(info) => info,
+            Err(outcome) => return outcome,
+        };
         // unlike `kill`, `0` is not the caller's process group here; a positive pid that is not
         // its own is another guest process, which the runner resolves against the task table
         // ([`Outcome::Kill`]), the sig's validity checked there after the pid
@@ -242,6 +251,50 @@ impl Process {
             return Outcome::Return(0);
         }
         self.send_signal(sig as u64, false, Some(info))
+    }
+
+    /// `pidfd_send_signal(pidfd, sig, info, flags)` (syscall 424): sends `sig` to the process
+    /// referenced by `pidfd`. Only `flags == 0` is supported (thread-group signal). Error order
+    /// matches Linux 6.18.65: `flags` (`EINVAL`), `pidfd` (`EBADF`), `sig` (`EINVAL`), then
+    /// `info` validation (`EFAULT`/`E2BIG`/`EPERM`).
+    pub(super) fn sys_pidfd_send_signal(&mut self, a: [u64; 6], mmu: &Memory) -> Outcome {
+        let (pidfd, sig, infop, flags) = (a[0] as u32 as i32, a[1] as u32 as i32, a[2], a[3] as u32);
+        if flags != 0 {
+            return Outcome::Return(-EINVAL);
+        }
+        let Some(target_pid) = (pidfd >= 0)
+            .then(|| self.pidfd_target(u64::from(pidfd as u32)))
+            .flatten()
+        else {
+            return Outcome::Return(-EBADF);
+        };
+        if !(0..=64).contains(&sig) {
+            return Outcome::Return(-EINVAL);
+        }
+        let info = if infop == 0 {
+            let mut info = [0u8; 48];
+            info[0..4].copy_from_slice(&sig.to_le_bytes());
+            info[8..12].copy_from_slice(&SI_USER.to_le_bytes());
+            info[16..20].copy_from_slice(&self.pid.to_le_bytes());
+            info[20..24].copy_from_slice(&(UID as u32).to_le_bytes());
+            info
+        } else {
+            match self.read_user_siginfo(infop, sig, target_pid as i32, mmu) {
+                Ok(info) => info,
+                Err(outcome) => return outcome,
+            }
+        };
+        if target_pid == self.pid {
+            if sig == 0 {
+                return Outcome::Return(0);
+            }
+            return self.send_signal(sig as u64, false, if infop == 0 { None } else { Some(info) });
+        }
+        Outcome::Kill {
+            pid: target_pid,
+            sig: sig as u64,
+            info: Some(info),
+        }
     }
 
     /// Queues `sig` (1 to 64) and acts on it if it is not blocked.
