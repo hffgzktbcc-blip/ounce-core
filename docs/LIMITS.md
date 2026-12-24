@@ -396,8 +396,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - a child cloned with an exit signal other than `SIGCHLD` (0 included) is a Linux "clone child" that plain
   `wait4`/`waitid` skip, `__WCLONE` (`0x80000000`) waits for clone children only and `__WALL` (`0x40000000`) for both, as
   Linux's `eligible_child`, while `__WNOTHREAD` is not accepted (`EINVAL`);
-- `waitid` takes `P_ALL`, `P_PID` and `P_PGID` (`P_PIDFD` is `EBADF`: pidfd support is limited to `pidfd_open`, not
-  `waitid`), requires one of
+- `waitid` takes `P_ALL`, `P_PID`, `P_PGID` and `P_PIDFD` (a `PIDFD_NONBLOCK` pidfd returns `EAGAIN` with a zeroed
+  `siginfo` while its target runs, matching Linux 6.18.65; a closed or non-pidfd descriptor is `EBADF`, and a non-child
+  pidfd is `ECHILD`), requires one of
   `WEXITED`/`WSTOPPED`/`WCONTINUED` (`EINVAL` otherwise, and for a `P_PID` id of 0 or less or a negative
   `P_PGID`/`P_PIDFD` id, checked before any child lookup), fills Linux's 128-byte `siginfo` (`SIGCHLD`, `CLD_EXITED` with
   the exit code or `CLD_KILLED`/`CLD_DUMPED` with the signal, decoded from the same raw status, the child's pid, uid 1000
@@ -437,9 +438,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - Limits: delivery to a handler in a multi-threaded parent stops the run as unimplemented, as for other raised signals;
 - a parent blocked in `read`, `futex`, `ppoll`/`pause` or a similar wait is not woken by it, as for `SIGALRM`;
 - tasks switch when one blocks or exits, and also when a guest polls for another process - a `wait4` or `waitid` with
-  `WNOHANG` that found nothing to reap, a `kill(pid, 0)` that found another guest process, `sched_yield`, or a completed
-  `nanosleep`/`clock_nanosleep` hands the CPU to the next runnable task - so a poll loop lets its child run, but a parent
-  that spins on plain instructions never does;
+  `WNOHANG` that found nothing to reap, a `waitid(P_PIDFD)` that returned `EAGAIN`, a `kill(pid, 0)` that found another
+  guest process, `sched_yield`, or a completed `nanosleep`/`clock_nanosleep` hands the CPU to the next runnable task - so
+  a poll loop lets its child run, but a parent that spins on plain instructions never does;
 - a `SIGCHLD` disposition of `SIG_IGN`, or `SA_NOCLDWAIT`, makes the kernel reap an exiting child itself, as Linux's
   `do_notify_parent` does (a child cloned with another exit signal is not affected): no zombie stays, so a later
   `wait4`/`waitid` blocks while a child still runs and then says `ECHILD`, and `kill(pid, 0)` on the gone child is
@@ -474,8 +475,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   else `EINVAL`/`ESRCH`), the only flag is `PIDFD_NONBLOCK` (anything else is `EINVAL`), and the descriptor is `O_RDWR`,
   non-blocking with that flag and always close-on-exec. `poll`/`epoll` report `POLLIN|POLLRDNORM` once the target exits and
   `POLLIN|POLLRDNORM|POLLHUP` once it is reaped, whichever process holds the fd; the fd is not readable or writable.
-  `waitid(P_PIDFD)` (`P_PIDFD` is `EBADF`), `pidfd_send_signal` and passing a pidfd over a socket (`SCM_RIGHTS`) are not
-  supported.
+  `waitid(P_PIDFD)` and `pidfd_send_signal(pidfd, sig, info, 0)` are supported; non-zero `pidfd_send_signal` flags
+  (`EINVAL`) and passing a pidfd over a socket (`SCM_RIGHTS`) are not supported.
 
 ### `execve`/`execveat` replace the process image.
 

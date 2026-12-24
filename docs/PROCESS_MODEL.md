@@ -82,8 +82,9 @@ How the Linux runner models processes and threads, as the code implements them, 
   child (the pid is not read as a process group, so 0 and -1 act alike); `WNOHANG` returns 0 when nothing
   has exited, no matching child is `ECHILD`, and otherwise the calling thread blocks until a child exits.
   `rusage` is zeroed; `WUNTRACED`/`WCONTINUED` are accepted but never report, since only exits are events.
-- **`waitid`**: `P_ALL`, `P_PID` and `P_PGID` (for `P_PGID`, id 0 or the caller's pid matches every
-  child: the caller's real group id is not compared); `P_PIDFD` is `EBADF`. One of
+- **`waitid`**: `P_ALL`, `P_PID`, `P_PGID` and `P_PIDFD` (for `P_PGID`, id 0 or the caller's pid matches every
+  child: the caller's real group id is not compared; a `PIDFD_NONBLOCK` pidfd returns `EAGAIN` with a zeroed
+  `siginfo` while its target runs, a bad/non-pidfd descriptor is `EBADF`, and a non-child pidfd is `ECHILD`). One of
   `WEXITED`/`WSTOPPED`/`WCONTINUED` is required, `WNOWAIT` leaves the child waitable, and `WNOHANG`
   returns 0 with a zeroed `siginfo`.
 - **The exit signal**: when the child exits, the parent's clone exit signal is queued process-directed

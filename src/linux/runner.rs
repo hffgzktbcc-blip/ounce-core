@@ -1491,8 +1491,9 @@ fn run_traced(
                         // a guest that polls for another process (`wait4` with `WNOHANG`, `sched_yield`,
                         // a sleep) lets it run: tasks otherwise switch only when one blocks or exits, so
                         // a poll loop would spin until the budget ran out with the child never running
-                        let polled = is_poll_for_other_task(nr, args, cpu.regs.read_x(0))
-                            && (nr != SYS_WAITID || waitid_found_nothing(&task.mmu.borrow(), args[2]));
+                        let ret = cpu.regs.read_x(0);
+                        let polled = is_poll_for_other_task(nr, args, ret)
+                            && (nr != SYS_WAITID || ret != 0 || waitid_found_nothing(&task.mmu.borrow(), args[2]));
                         if polled && task.threads.current_tid() == tid_before && tasks.other_task_runnable() {
                             tasks.switch_to_runnable(&mut cpu);
                         }
@@ -1715,7 +1716,9 @@ fn run_traced(
 fn is_poll_for_other_task(nr: u64, args: [u64; 4], result: u64) -> bool {
     match nr {
         SYS_WAIT4 => args[2] & u64::from(WNOHANG) != 0 && result == 0,
-        SYS_WAITID => args[3] & u64::from(WNOHANG) != 0 && result == 0,
+        SYS_WAITID => {
+            (args[3] & u64::from(WNOHANG) != 0 && result == 0) || (args[0] as u32 == 3 && result == (-EAGAIN) as u64)
+        }
         SYS_SCHED_YIELD | SYS_NANOSLEEP | SYS_CLOCK_NANOSLEEP => result == 0,
         _ => false,
     }

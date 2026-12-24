@@ -203,6 +203,7 @@ const MCL_FUTURE: u64 = 2;
 const MCL_ONFAULT: u64 = 4;
 pub const SYS_CLONE3: u64 = 435;
 pub const SYS_PIDFD_OPEN: u64 = 434;
+pub const SYS_PIDFD_SEND_SIGNAL: u64 = 424;
 /// `pidfd_open`'s only flag (Linux 5.10): the pidfd is opened non-blocking, as `O_NONBLOCK`.
 pub(super) const PIDFD_NONBLOCK: u32 = O_NONBLOCK;
 pub const SYS_WAIT4: u64 = 260;
@@ -2239,7 +2240,7 @@ impl Process {
     }
 
     /// The pidfd target behind `fd`, if `fd` is a pidfd.
-    fn pidfd_target(&self, fd: u64) -> Option<u32> {
+    pub(super) fn pidfd_target(&self, fd: u64) -> Option<u32> {
         let fd = u32::try_from(fd).ok()?;
         match self.file_of(fd)?.kind {
             FileKind::PidFd(pid) => Some(pid),
@@ -2534,9 +2535,10 @@ impl Process {
     /// `siginfo_t`, reaping it unless `WNOWAIT`. Only exits are events in this model, so only `WEXITED` can
     /// report anything; `WSTOPPED`/`WCONTINUED` are accepted as Linux accepts them but never match, since
     /// no stopped or continued state exists (as `wait4`'s `WUNTRACED`/`WCONTINUED`). With `WNOHANG` and
-    /// nothing waitable, `infop` is zeroed (POSIX requires `si_signo`/`si_pid` to read 0) and 0 returned.
-    /// A null `infop` is accepted, as Linux accepts it (its man page lists it as a bug); a non-null one
-    /// that cannot take the 128 bytes is `EFAULT`.
+    /// nothing waitable, `infop` is zeroed (POSIX requires `si_signo`/`si_pid` to read 0) and 0 returned;
+    /// for `P_PIDFD` with a `PIDFD_NONBLOCK` descriptor and a running child, `infop` is likewise zeroed
+    /// and `EAGAIN` returned (matching Linux 6.18.65). A null `infop` is accepted, as Linux accepts it
+    /// (its man page lists it as a bug); a non-null one that cannot take the 128 bytes is `EFAULT`.
     /// A `P_PID` id of 0 or less, or a negative `P_PGID`/`P_PIDFD` id, is `EINVAL` before any child lookup,
     /// as Linux's `kernel_waitid_prepare` checks (`P_PGID` 0 means the caller's group). `P_ALL` only
     /// ignores the id: the `__WCLONE`/`__WALL` child filter still applies, as `kernel/exit.c`'s
@@ -2564,10 +2566,17 @@ impl Process {
         if (idtype == P_PID && id <= 0) || ((idtype == P_PGID || idtype == P_PIDFD) && id < 0) {
             return Outcome::Return(-EINVAL);
         }
-        if idtype == P_PIDFD {
-            // pidfds exist (see `pidfd_open`), but `waitid(P_PIDFD)` is not supported: EBADF
-            return Outcome::Return(-EBADF);
-        }
+        let (target_pid, pidfd_nonblock) = if idtype == P_PIDFD {
+            let Some(file) = self.file_of(id as u32) else {
+                return Outcome::Return(-EBADF);
+            };
+            let FileKind::PidFd(pid) = file.kind else {
+                return Outcome::Return(-EBADF);
+            };
+            (Some(pid), file.flags & PIDFD_NONBLOCK != 0)
+        } else {
+            (None, false)
+        };
         let mypid = i64::from(self.pid);
         // There are no real process groups: `getpgid` reports the caller's pid and a forked child
         // inherits that group, so P_PGID matches every child for id 0 (the caller's group) or the
@@ -2577,7 +2586,8 @@ impl Process {
                 P_ALL => true,
                 P_PID => i64::from(c.pid) == id,
                 P_PGID => id == 0 || id == mypid,
-                _ => false, // P_PIDFD was answered above
+                P_PIDFD => target_pid == Some(c.pid),
+                _ => false,
             };
             id_matches && clone_child_matches(c, options)
         };
@@ -2591,6 +2601,12 @@ impl Process {
         };
         let Some((child_pid, child_status)) = exited else {
             if options & WNOHANG == 0 {
+                if pidfd_nonblock {
+                    if infop != 0 && mmu.write_bytes(infop, &[0u8; SIGINFO_SIZE]).is_err() {
+                        return Outcome::Return(-EFAULT);
+                    }
+                    return Outcome::Return(-EAGAIN);
+                }
                 return Outcome::WaitForChild;
             }
             if infop != 0 && mmu.write_bytes(infop, &[0u8; SIGINFO_SIZE]).is_err() {
@@ -3025,6 +3041,7 @@ impl Process {
             SYS_SCHED_SETAFFINITY => sys_sched_setaffinity(a[0], a[1], a[2], mmu),
             SYS_SCHED_GETAFFINITY => sys_sched_getaffinity(a[0], a[1], a[2], mmu),
             SYS_GETCPU => sys_getcpu(a[0], a[1], a[2], mmu),
+            SYS_PIDFD_SEND_SIGNAL => return self.sys_pidfd_send_signal(a, mmu),
             SYS_PIDFD_OPEN => {
                 return Outcome::PidFdOpen {
                     pid: a[0] as u32,
@@ -8115,6 +8132,7 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         285 => "copy_file_range",
         291 => "statx",
         293 => "rseq",
+        424 => "pidfd_send_signal",
         425 => "io_uring_setup",
         426 => "io_uring_enter",
         427 => "io_uring_register",
