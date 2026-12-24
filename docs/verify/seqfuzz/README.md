@@ -41,4 +41,6 @@ is in the [workflow history](https://github.com/hffgzktbcc-blip/ounce-core/actio
 
 | Date (UTC) | Run id | CPU part | Profile | Agree / mismatch / could_not_check | Tier-4 native share |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| none recorded yet | | | | | |
+| 2026-12-24 | [51595981538](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/51595981538) | 0xd49 (Neoverse-N2) | `basic` | 5000 / 0 / 0 | 79.7% |
+| 2026-12-24 | [51595981538](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/51595981538) | 0xd49 (Neoverse-N2) | `structured` | 5000 / 0 / 0 | 88.1% |
+| 2026-12-24 | [51595981538](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/51595981538) | 0xd49 (Neoverse-N2) | `stateful` | 5000 / 0 / 0 | 49.3% |
