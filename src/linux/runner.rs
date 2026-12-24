@@ -11,6 +11,7 @@ use super::syscalls::{
 use super::threads::{Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
 use crate::cpu::{Cpu, CpuEngine, CpuError, CpuRegisters, CpuTier, StepResult};
+use crate::gdb::{Debugger, Target};
 use crate::mmu::{Memory, MmuHandle};
 use crate::run_report::{self, RunReport};
 
@@ -43,6 +44,8 @@ pub struct Options {
     /// `--seed=N`: interleave the guest threads from this seed instead of creation order; the same
     /// seed replays the same schedule, and `None` keeps the schedule unchanged.
     pub seed: Option<u64>,
+    /// `--gdb=PORT`: wait for a GDB remote debugger on `127.0.0.1:PORT` and run under it (interpreter only)
+    pub gdb: Option<u16>,
 }
 
 impl Default for Options {
@@ -57,6 +60,7 @@ impl Default for Options {
             cwd: None,
             strict_syscalls: false,
             seed: None,
+            gdb: None,
         }
     }
 }
@@ -1376,6 +1380,13 @@ fn run_traced(
     let mut quantum_used = 0usize;
     // The task whose code is in the engines' caches (each task has its own address space).
     let mut running = 0usize;
+    let mut debugger = match opts.gdb.map(Debugger::accept).transpose() {
+        Ok(debugger) => debugger,
+        Err(e) => {
+            let why = format!("--gdb: {e}");
+            return fail(why, EXIT_LOAD_ERROR, StopDetail::not_started(), "none", 0, 0);
+        }
+    };
     // Every stop breaks out with its report, so the engine counters are read in one place.
     let mut report = loop {
         // the main process's exit ends the run; a forked child's does not
@@ -1469,20 +1480,37 @@ fn run_traced(
             None => slice,
         };
         let tracing = recorder.as_ref().is_some_and(|r| r.recording());
-        let (n, exit) = if let Some(rec) = recorder.as_deref_mut().filter(|_| tracing) {
-            let pending = rec.pre(&cpu, &task.mmu.borrow());
+        if let Some(debugger) = debugger.as_mut() {
+            let mut machine = Machine {
+                cpu: &mut cpu,
+                mmu: &mut task.mmu.borrow_mut(),
+            };
+            if !debugger.before_instruction(&mut machine) {
+                let stop = SvcStop::Signalled {
+                    sig: 9,
+                    pc: cpu.regs.pc,
+                };
+                break svc_stop_report(stop, Some(&cpu), None, engine_name, insns, syscalls);
+            }
+        }
+        // Tracing and debugging both run one instruction at a time.
+        let (n, exit) = if tracing || debugger.is_some() {
+            let mut rec = recorder.as_deref_mut().filter(|_| tracing);
+            let pending = rec.as_mut().map(|rec| rec.pre(&cpu, &task.mmu.borrow()));
             let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut task.mmu.borrow_mut(), 1)) {
                 Ok(r) => r,
                 Err(why) => {
                     break internal_error(&why, "engine", &cpu, &task.mmu.borrow(), engine_name, insns, syscalls);
                 }
             };
-            match n {
-                1 => rec.post(&cpu, pending),
-                0 => {}
-                _ => {
-                    rec.abandon();
-                    rec.count_unrecorded(n as u64);
+            if let Some((rec, pending)) = rec.zip(pending) {
+                match n {
+                    1 => rec.post(&cpu, pending),
+                    0 => {}
+                    _ => {
+                        rec.abandon();
+                        rec.count_unrecorded(n as u64);
+                    }
                 }
             }
             quantum_used += n;
@@ -1721,6 +1749,18 @@ fn run_traced(
                     continue;
                 }
                 let (diagnosis, detail) = diagnose_fault(&mut cpu, &mut task.mmu.borrow_mut(), pc, &image.symbols);
+                if let Some(debugger) = debugger.as_mut() {
+                    let signal = match delivery {
+                        SyncFault::Fatal(sig) => sig as u8,
+                        _ if detail.stop_kind == "unimplemented_insn" => 4,
+                        _ => 11,
+                    };
+                    let mut machine = Machine {
+                        cpu: &mut cpu,
+                        mmu: &mut task.mmu.borrow_mut(),
+                    };
+                    debugger.fault(&mut machine, signal);
+                }
                 if let SyncFault::Fatal(sig) = delivery {
                     // Default action of a forced SIGILL/SIGBUS: the process dies of the signal, which a shell
                     // reports as 128 + signal. The diagnosis still names the instruction or register.
@@ -1749,7 +1789,70 @@ fn run_traced(
         report.insns_fallback = Some(fallback);
     }
     report.tier4_fallback_hist = engine.tier4_fallback_histogram();
+    if let Some(debugger) = debugger.as_mut() {
+        debugger.finished(report.exit_status() as u8);
+    }
     report
+}
+
+/// The guest as the debugger sees it: the thread that runs next.
+struct Machine<'a> {
+    cpu: &'a mut Cpu,
+    mmu: &'a mut Memory,
+}
+
+impl Target for Machine<'_> {
+    fn pc(&self) -> u64 {
+        self.cpu.regs.pc
+    }
+
+    fn read_register(&self, number: usize) -> Option<Vec<u8>> {
+        let regs = &self.cpu.regs;
+        Some(match number {
+            0..=30 => regs.x[number].to_le_bytes().to_vec(),
+            31 => regs.sp.to_le_bytes().to_vec(),
+            32 => regs.pc.to_le_bytes().to_vec(),
+            33 => regs.pstate.to_bits().to_le_bytes().to_vec(),
+            34..=65 => regs.v[number - 34].to_le_bytes().to_vec(),
+            66 => regs.fpsr.to_le_bytes().to_vec(),
+            67 => regs.fpcr.to_le_bytes().to_vec(),
+            _ => return None,
+        })
+    }
+
+    fn write_register(&mut self, number: usize, value: &[u8]) -> bool {
+        let regs = &mut self.cpu.regs;
+        let long = || value.try_into().ok().map(u64::from_le_bytes);
+        let word = || value.try_into().ok().map(u32::from_le_bytes);
+        let done = match number {
+            0..=30 => long().map(|v| regs.x[number] = v),
+            31 => long().map(|v| regs.sp = v),
+            32 => long().map(|v| regs.pc = v),
+            33 => word().map(|v| {
+                regs.pstate.n = v & (1 << 31) != 0;
+                regs.pstate.z = v & (1 << 30) != 0;
+                regs.pstate.c = v & (1 << 29) != 0;
+                regs.pstate.v = v & (1 << 28) != 0;
+            }),
+            34..=65 => value
+                .try_into()
+                .ok()
+                .map(|v| regs.v[number - 34] = u128::from_le_bytes(v)),
+            66 => word().map(|v| regs.fpsr = v & crate::cpu::registers::FPSR_MASK),
+            67 => word().map(|v| regs.fpcr = v),
+            _ => None,
+        };
+        done.is_some()
+    }
+
+    fn read_memory(&self, address: u64, len: usize) -> Option<Vec<u8>> {
+        let mut data = vec![0; len];
+        self.mmu.read_bytes(address, &mut data).ok().map(|()| data)
+    }
+
+    fn write_memory(&mut self, address: u64, data: &[u8]) -> bool {
+        self.mmu.write_bytes(address, data).is_ok()
+    }
 }
 
 /// Whether a finished system call is a poll the guest may repeat while it waits for another process: a
@@ -1889,7 +1992,7 @@ fn host_cwd_in_root(root: Option<&std::path::Path>) -> Result<String, String> {
     Ok(format!("/{}", rel.replace(std::path::MAIN_SEPARATOR, "/")))
 }
 
-const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--seed=N] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [--inherit-env] [--host-cwd] [--strict-syscalls] [-- args...]";
+const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--seed=N] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [--inherit-env] [--host-cwd] [--strict-syscalls] [--gdb=PORT] [-- args...]";
 
 /// CLI entry: `args` are everything after `run-elf`. Returns the process exit status.
 pub fn cli(args: &[String]) -> i32 {
@@ -1948,6 +2051,14 @@ pub fn cli(args: &[String]) -> i32 {
                     return 2;
                 }
             }
+        } else if let Some(v) = a.strip_prefix("--gdb=") {
+            match v.parse() {
+                Ok(port) => opts.gdb = Some(port),
+                Err(_) => {
+                    eprintln!("run-elf: bad --gdb value '{v}' (a TCP port, 0 for any free one)");
+                    return 2;
+                }
+            }
         } else if a == "--deterministic" {
             opts.deterministic = true;
         } else if a == "--trace-syscalls" {
@@ -1992,6 +2103,13 @@ pub fn cli(args: &[String]) -> i32 {
         eprintln!("{RUN_ELF_USAGE}");
         return 2;
     };
+    if opts.gdb.is_some() {
+        if let Some(tier) = CpuTier::explicit().filter(|t| *t != CpuTier::Interpreter) {
+            eprintln!("run-elf: --gdb runs on the interpreter; drop --cpu={tier:?} / OUNCE_CPU or use interpreter");
+            return 2;
+        }
+        opts.tier = CpuTier::Interpreter;
+    }
     if opts.tier == CpuTier::Native {
         // the native engine counts no instructions and has no deterministic clock, root or tracing
         let trace_summary = std::env::var("OUNCE_TRACE_SUMMARY").is_ok_and(|v| !v.is_empty());
