@@ -133,6 +133,22 @@ struct Tally {
     total: u64,
 }
 
+/// Tier-4 compiled none of the words of the agreeing seeds.
+fn no_coverage(tally: &Tally) -> bool {
+    tally.agree > 0 && tally.native == 0
+}
+
+/// 1 on any mismatch or no Tier-4 coverage, else 2 if anything is unchecked, else 0.
+fn exit_status(tally: &Tally) -> u8 {
+    if tally.mismatch > 0 || no_coverage(tally) {
+        1
+    } else if tally.unchecked > 0 {
+        2
+    } else {
+        0
+    }
+}
+
 fn check_seed(args: &Args, seed: u64, dir: &Path, tally: &mut Tally) -> Result<(), String> {
     let elf = dir.join(format!("seed-{seed}.elf"));
     write_elf(&elf, &build(seed, &generate(seed, args.len)))?;
@@ -249,17 +265,10 @@ fn run(args: &Args) -> Result<u8, String> {
         "tier4 native share of generated-word instructions, agreeing seeds: {}/{} ({share:.1}%)",
         tally.native, tally.total
     );
-    let no_coverage = tally.agree > 0 && tally.native == 0;
-    if no_coverage {
+    if no_coverage(&tally) {
         println!("FAIL: Tier-4 compiled none of the generated words");
     }
-    Ok(if tally.mismatch > 0 || no_coverage {
-        1
-    } else if tally.unchecked > 0 {
-        2
-    } else {
-        0
-    })
+    Ok(exit_status(&tally))
 }
 
 fn main() -> ExitCode {
@@ -297,5 +306,23 @@ mod tests {
         };
         assert!(parse(MAX_LEN).is_ok());
         assert!(parse(MAX_LEN + 1).unwrap_err().contains("--len"));
+    }
+
+    #[test]
+    fn exit_status_ranks_failure_over_unchecked() {
+        let status = |agree, mismatch, unchecked, native| {
+            exit_status(&Tally {
+                agree,
+                mismatch,
+                unchecked,
+                native,
+                total: native,
+            })
+        };
+        assert_eq!(status(0, 1, 1, 0), 1, "mismatch and unchecked");
+        assert_eq!(status(1, 0, 1, 5), 2, "unchecked only");
+        assert_eq!(status(1, 0, 0, 0), 1, "agree with no native code");
+        assert_eq!(status(0, 0, 3, 0), 2, "all unchecked");
+        assert_eq!(status(3, 0, 0, 5), 0, "all agree");
     }
 }
