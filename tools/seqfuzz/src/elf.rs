@@ -8,7 +8,7 @@ use crate::r#gen::SplitMix64;
 pub const ITERATIONS: u32 = 400;
 
 /// Longest sequence that keeps headers and code within 4 KiB.
-pub const MAX_LEN: usize = 619;
+pub const MAX_LEN: usize = 614;
 
 const BASE: u64 = 0x0040_0000;
 const DATA_BASE: u64 = 0x0050_0000;
@@ -23,6 +23,9 @@ const OUTPUT_OFF: u32 = 272;
 const DATA_LEN: usize = 280;
 const HDR_LEN: usize = 64 + 2 * 56; // Elf64_Ehdr + 2 Elf64_Phdr
 const TEXT_LIMIT: usize = 4096;
+
+/// Odd, so multiplying the running digest by it loses no bits.
+const DIGEST_MUL: u64 = 0xd134_2543_de82_ef95;
 
 /// Values some `x` and `d` registers hold instead of seeded bits.
 const X_EDGES: [u64; 4] = [0, 1, u64::MAX, 1 << 63];
@@ -119,6 +122,8 @@ fn program(seed: u64, words: &[u32]) -> Vec<u32> {
 
     let mut code = vec![MOVZ_X17_DATA];
     mov(&mut code, 16, u64::from(ITERATIONS));
+    // The words never touch x29.
+    mov(&mut code, 29, DIGEST_MUL);
     code.push(str(16, COUNTER_OFF));
 
     let top = code.len();
@@ -161,6 +166,8 @@ fn program(seed: u64, words: &[u32]) -> Vec<u32> {
     for d in 0..8u32 {
         code.extend([0x9e66_0010 | (d << 5), fold(16)]); // fmov x16, d<d>
     }
+    // Without this, XOR and rotate let equal differences 32 passes apart cancel.
+    code.push(0x9b1d_7fde); // mul x30, x30, x29
     code.extend([
         MOVZ_X17_DATA,
         str(30, DIGEST_OFF),
@@ -233,5 +240,44 @@ mod tests {
             .max();
         // Exactly full when all 21 registers hold seeded bits.
         assert_eq!(longest, Some(TEXT_LIMIT));
+    }
+
+    /// Equal differences 32 passes apart must not cancel. Evaluates the
+    /// emitted per-pass fold for all `ITERATIONS` passes.
+    #[test]
+    fn equal_differences_32_passes_apart_do_not_cancel() {
+        let code = program(1, &[]);
+        let setup = code.iter().position(|&w| w == str(16, COUNTER_OFF)).unwrap();
+        let start = code.iter().position(|&w| w == 0xd53b_4210).unwrap();
+        let end = code.iter().position(|&w| w == str(30, DIGEST_OFF)).unwrap();
+        let digest = |flipped: &[u32]| {
+            let mut x = [0u64; 32];
+            // movz/movk: the constants loaded before the loop.
+            for &w in &code[..setup] {
+                let (rd, hw) = ((w & 31) as usize, (w >> 21) & 3);
+                let imm = u64::from((w >> 5) & 0xffff) << (16 * hw);
+                match w & 0xff80_0000 {
+                    0xd280_0000 => x[rd] = imm,
+                    0xf280_0000 => x[rd] = x[rd] & !(0xffff << (16 * hw)) | imm,
+                    _ => panic!("{w:#010x}"),
+                }
+            }
+            for pass in 0..ITERATIONS {
+                for &w in &code[start..end] {
+                    let (rd, rn, rm) = (w & 31, (w >> 5) & 31, (w >> 16) & 31);
+                    let (rd, rn, rm) = (rd as usize, rn as usize, rm as usize);
+                    if w & 0xffe0_fc00 == 0xcac0_ec00 {
+                        x[rd] = x[rn] ^ x[rm].rotate_right(59);
+                    } else if w & 0xffe0_fc00 == 0x9b00_7c00 {
+                        x[rd] = x[rn].wrapping_mul(x[rm]);
+                    } else if w != MOVZ_X17_DATA {
+                        // mrs or fmov: a register value the words left behind.
+                        x[rd] = u64::from(rd == 16 && flipped.contains(&pass));
+                    }
+                }
+            }
+            x[30]
+        };
+        assert_ne!(digest(&[]), digest(&[5, 37]));
     }
 }
