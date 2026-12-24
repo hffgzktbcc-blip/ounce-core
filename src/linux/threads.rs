@@ -47,6 +47,7 @@ const FUTEX_WAIT: u64 = 0;
 const FUTEX_WAKE: u64 = 1;
 const FUTEX_REQUEUE: u64 = 3;
 const FUTEX_CMP_REQUEUE: u64 = 4;
+const FUTEX_WAKE_OP: u64 = 5;
 const FUTEX_WAIT_BITSET: u64 = 9;
 const FUTEX_WAKE_BITSET: u64 = 10;
 /// `FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME`: neither changes anything here
@@ -512,6 +513,52 @@ impl Threads {
                 }
                 Step::Return(i64::from(woken + if op == FUTEX_CMP_REQUEUE { moved } else { 0 }))
             }
+            FUTEX_WAKE_OP => {
+                if !addr.is_multiple_of(4) || !addr2.is_multiple_of(4) {
+                    return Step::Return(-EINVAL);
+                }
+                let val3 = val3 as u32;
+                let op_raw = (val3 >> 28) & 0xf;
+                let cmp = (val3 >> 24) & 0xf;
+                let oparg_raw = (((val3 << 8) as i32) >> 20) as u32;
+                let oparg = if op_raw & 8 != 0 {
+                    1u32.wrapping_shl(oparg_raw & 31)
+                } else {
+                    oparg_raw
+                };
+                let cmparg = ((val3 << 20) as i32) >> 20;
+                let oldval = match mmu.read_u32(addr2) {
+                    Ok(v) => v,
+                    Err(_) => return Step::Return(-EFAULT),
+                };
+                let newval = match op_raw & 7 {
+                    0 => oparg,
+                    1 => oldval.wrapping_add(oparg),
+                    2 => oldval | oparg,
+                    3 => oldval & !oparg,
+                    4 => oldval ^ oparg,
+                    _ => return Step::Return(-ENOSYS),
+                };
+                if mmu.write_u32(addr2, newval).is_err() {
+                    return Step::Return(-EFAULT);
+                }
+                let old_i = oldval as i32;
+                // Linux 6.18.65 writes `newval` before validating `cmp`.
+                let wake2 = match cmp {
+                    0 => old_i == cmparg,
+                    1 => old_i != cmparg,
+                    2 => old_i < cmparg,
+                    3 => old_i <= cmparg,
+                    4 => old_i > cmparg,
+                    5 => old_i >= cmparg,
+                    _ => return Step::Return(-ENOSYS),
+                };
+                let nr_wake = (val as i32).max(0) as u32;
+                let nr_wake2 = (timeout as u32 as i32).max(0) as u32;
+                let woken1 = self.wake(addr, nr_wake, u32::MAX);
+                let woken2 = if wake2 { self.wake(addr2, nr_wake2, u32::MAX) } else { 0 };
+                Step::Return(i64::from(woken1.saturating_add(woken2)))
+            }
             _ => Step::Return(-ENOSYS),
         }
     }
@@ -878,5 +925,214 @@ mod tests {
             .as_ref()
             .expect("the expired thread keeps its registers");
         assert_eq!(regs.read_x(0), (-ETIMEDOUT) as u64);
+    }
+
+    fn futex_op(op: u32, cmp: u32, oparg: i32, cmparg: i32) -> u64 {
+        u64::from(
+            ((op & 0xf) << 28) | ((cmp & 0xf) << 24) | (((oparg as u32) & 0xfff) << 12) | ((cmparg as u32) & 0xfff),
+        )
+    }
+
+    fn wait_on(threads: &mut Threads, cpu: &mut Cpu, mmu: &mut Memory, tid_idx: usize, addr: u64) {
+        threads.current = tid_idx;
+        let args = [addr, FUTEX_WAIT, mmu.read_u32(addr).unwrap() as u64, 0, 0, 0];
+        assert!(matches!(threads.syscall(SYS_FUTEX, args, cpu, mmu), Step::Switched));
+        assert!(threads.list[tid_idx].wait.as_ref().is_some_and(|w| w.addr == addr));
+    }
+
+    #[test]
+    fn futex_wake_op_applies_all_ops_shift_and_sign_extension() {
+        let mut threads = Threads::new(1);
+        let mut cpu = Cpu::new();
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x2000, Permission::READ_WRITE);
+        let (a1, a2) = (0x10_000u64, 0x10_004u64);
+        let cases = [
+            // (initial, op, cmp, oparg, cmparg, expected)
+            (10u32, 0, 0, 42, 10, 42u32),           // SET
+            (10, 1, 0, -3, 10, 7),                  // ADD with negative 12-bit oparg
+            (0b1010, 2, 0, 0b0101, 0b1010, 0b1111), // OR
+            (0b1111, 3, 0, 0b0110, 0b1111, 0b1001), // ANDN
+            (0b1100, 4, 0, 0b1010, 0b1100, 0b0110), // XOR
+            (0b0001, 2 | 8, 0, 5, 1, 0b10_0001),    // OR | FUTEX_OP_OPARG_SHIFT (1 << 5)
+            (0, 0 | 8, 0, -1, 0, 1u32 << 31),       // SET | SHIFT with sign-extended -1 (& 31 == 31)
+        ];
+        for (init, op, cmp, oparg, cmparg, want) in cases {
+            mmu.write_u32(a2, init).unwrap();
+            let args = [a1, FUTEX_WAKE_OP, 1, 1, a2, futex_op(op, cmp, oparg, cmparg)];
+            assert_eq!(threads.syscall(SYS_FUTEX, args, &mut cpu, &mut mmu), Step::Return(0));
+            assert_eq!(mmu.read_u32(a2).unwrap(), want, "op={op} init={init:#x} oparg={oparg}");
+        }
+        // FUTEX_PRIVATE_FLAG (128) is accepted identically
+        mmu.write_u32(a2, 5).unwrap();
+        let args = [a1, FUTEX_WAKE_OP | 128, 1, 1, a2, futex_op(1, 0, 4, 5)];
+        assert_eq!(threads.syscall(SYS_FUTEX, args, &mut cpu, &mut mmu), Step::Return(0));
+        assert_eq!(mmu.read_u32(a2).unwrap(), 9);
+    }
+
+    #[test]
+    fn futex_wake_op_checks_signed_comparisons_and_wake_caps() {
+        let mut threads = Threads::new(1);
+        let mut cpu = Cpu::new();
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x2000, Permission::READ_WRITE);
+        let (a1, a2) = (0x10_000u64, 0x10_004u64);
+        let clone = [THREAD_SHARE, 0, 0, 0, 0, 0];
+        for expected_tid in 2..=5 {
+            threads.current = 0;
+            assert_eq!(
+                threads.syscall(SYS_CLONE, clone, &mut cpu, &mut mmu),
+                Step::Return(expected_tid)
+            );
+        }
+        // Signed comparison truth table against oldval = -5 (0xffff_fffb) and cmparg = 0
+        let cmps = [
+            (0, 0, true),   // EQ: -5 == -5
+            (0, 1, false),  // EQ: -5 != 0
+            (1, 1, true),   // NE: -5 != 0
+            (1, 0, false),  // NE: -5 == -5
+            (2, 1, true),   // LT: -5 < 0 (signed)
+            (2, 0, false),  // LT: -5 < -5
+            (3, 0, true),   // LE: -5 <= -5
+            (3, -1, false), // LE: -5 <= -6
+            (4, -1, true),  // GT: -5 > -6
+            (4, 1, false),  // GT: -5 > 0 (signed)
+            (5, 0, true),   // GE: -5 >= -5
+            (5, 1, false),  // GE: -5 >= 0 (signed)
+        ];
+        for (cmp, cmparg_sel, should_wake2) in cmps {
+            let cmparg = match cmparg_sel {
+                -1 => -6,
+                0 => -5,
+                _ => 0,
+            };
+            mmu.write_u32(a1, 0).unwrap();
+            mmu.write_u32(a2, (-5i32) as u32).unwrap();
+            wait_on(&mut threads, &mut cpu, &mut mmu, 1, a1);
+            wait_on(&mut threads, &mut cpu, &mut mmu, 2, a2);
+            threads.current = 0;
+            let args = [a1, FUTEX_WAKE_OP, 1, 1, a2, futex_op(0, cmp, 7, cmparg)];
+            let want_ret = if should_wake2 { 2 } else { 1 };
+            assert_eq!(
+                threads.syscall(SYS_FUTEX, args, &mut cpu, &mut mmu),
+                Step::Return(want_ret),
+                "cmp={cmp} cmparg={cmparg}"
+            );
+            assert!(threads.list[1].wait.is_none());
+            assert_eq!(threads.list[2].wait.is_none(), should_wake2);
+            assert_eq!(mmu.read_u32(a2).unwrap(), 7);
+            // Reset waiter 2 if still asleep
+            threads.list[2].wait = None;
+        }
+        // Two waiters on a1 and two on a2; cap nr_wake=1, nr_wake2=1 => wakes 2 total
+        mmu.write_u32(a1, 0).unwrap();
+        mmu.write_u32(a2, 3).unwrap();
+        wait_on(&mut threads, &mut cpu, &mut mmu, 1, a1);
+        wait_on(&mut threads, &mut cpu, &mut mmu, 2, a1);
+        wait_on(&mut threads, &mut cpu, &mut mmu, 3, a2);
+        wait_on(&mut threads, &mut cpu, &mut mmu, 4, a2);
+        threads.current = 0;
+        // Negative counts clamp to 0 while still applying the op
+        let neg_args = [
+            a1,
+            FUTEX_WAKE_OP,
+            u32::MAX as u64,
+            u32::MAX as u64,
+            a2,
+            futex_op(1, 0, 2, 3),
+        ];
+        assert_eq!(
+            threads.syscall(SYS_FUTEX, neg_args, &mut cpu, &mut mmu),
+            Step::Return(0)
+        );
+        assert_eq!(mmu.read_u32(a2).unwrap(), 5);
+        assert!((1..=4).all(|i| threads.list[i].wait.is_some()));
+        // Now wake 1 from a1 and 1 from a2
+        let cap_args = [a1, FUTEX_WAKE_OP, 1, 1, a2, futex_op(0, 0, 9, 5)];
+        assert_eq!(
+            threads.syscall(SYS_FUTEX, cap_args, &mut cpu, &mut mmu),
+            Step::Return(2)
+        );
+        assert!(threads.list[1].wait.is_none());
+        assert!(threads.list[2].wait.is_some());
+        assert!(threads.list[3].wait.is_none());
+        assert!(threads.list[4].wait.is_some());
+    }
+
+    #[test]
+    fn futex_wake_op_matches_linux_error_order() {
+        let mut threads = Threads::new(1);
+        let mut cpu = Cpu::new();
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+        mmu.map_range(0x11_000, 0x1000, Permission::READ_ONLY);
+        let (a1, a2, ro) = (0x10_000u64, 0x10_004u64, 0x11_000u64);
+        // Unaligned a1 or a2 => EINVAL even with bad op
+        assert_eq!(
+            threads.syscall(
+                SYS_FUTEX,
+                [a1 + 1, FUTEX_WAKE_OP, 1, 1, a2, futex_op(0, 0, 1, 0)],
+                &mut cpu,
+                &mut mmu
+            ),
+            Step::Return(-EINVAL)
+        );
+        assert_eq!(
+            threads.syscall(
+                SYS_FUTEX,
+                [a1, FUTEX_WAKE_OP, 1, 1, a2 + 1, futex_op(5, 0, 1, 0)],
+                &mut cpu,
+                &mut mmu
+            ),
+            Step::Return(-EINVAL)
+        );
+        // Unmapped a2 => EFAULT even with bad op (Linux 6.18.65 order)
+        assert_eq!(
+            threads.syscall(
+                SYS_FUTEX,
+                [a1, FUTEX_WAKE_OP, 1, 1, 0x20_000, futex_op(5, 0, 1, 0)],
+                &mut cpu,
+                &mut mmu
+            ),
+            Step::Return(-EFAULT)
+        );
+        // Read-only a2 => EFAULT
+        assert_eq!(
+            threads.syscall(
+                SYS_FUTEX,
+                [a1, FUTEX_WAKE_OP, 1, 1, ro, futex_op(0, 0, 1, 0)],
+                &mut cpu,
+                &mut mmu
+            ),
+            Step::Return(-EFAULT)
+        );
+        // Invalid op (5..=7) => ENOSYS without modifying a2
+        mmu.write_u32(a2, 20).unwrap();
+        for bad_op in 5..=7 {
+            assert_eq!(
+                threads.syscall(
+                    SYS_FUTEX,
+                    [a1, FUTEX_WAKE_OP, 1, 1, a2, futex_op(bad_op, 0, 99, 20)],
+                    &mut cpu,
+                    &mut mmu
+                ),
+                Step::Return(-ENOSYS)
+            );
+            assert_eq!(mmu.read_u32(a2).unwrap(), 20);
+        }
+        // Invalid cmp (6..=15) => ENOSYS after writing newval (matches Linux 6.18.65)
+        for bad_cmp in 6..=15 {
+            mmu.write_u32(a2, 20).unwrap();
+            assert_eq!(
+                threads.syscall(
+                    SYS_FUTEX,
+                    [a1, FUTEX_WAKE_OP, 1, 1, a2, futex_op(0, bad_cmp, 99, 0)],
+                    &mut cpu,
+                    &mut mmu
+                ),
+                Step::Return(-ENOSYS)
+            );
+            assert_eq!(mmu.read_u32(a2).unwrap(), 99);
+        }
     }
 }
