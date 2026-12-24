@@ -404,11 +404,21 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - Not supported: `clone3` (ENOSYS; glibc falls back to `clone`), PI futexes, robust-futex recovery
   (`set_robust_list` returns 0, or EINVAL for a size other than 24, but the list is never walked at thread exit, so no
   mutex is marked `FUTEX_OWNER_DIED`), restartable sequences (`rseq` returns ENOSYS, as on a kernel built without
-  `CONFIG_RSEQ`; no registration is kept and no `cpu_id` is written), and `rt_sigtimedwait`/`sigwait`/`signalfd4`.
+  `CONFIG_RSEQ`; no registration is kept and no `cpu_id` is written), and `signalfd4`.
 - Each thread owns its signal mask (inherited on `clone(CLONE_THREAD)`), its `sigaltstack` (starts `SS_DISABLE` on new
   threads, matching Linux 6.18.65), and its `tgkill`/`tkill` queue; raised signals with guest handlers are delivered to
   the targeted thread (or an unblocked thread for process-directed signals) at syscall and slice boundaries on every
   engine (`mt_signals.elf`). Blocked `read`/`futex`/`ppoll` calls are still not interrupted by a raised signal.
+- `rt_sigtimedwait` (`sigwait`, `sigwaitinfo`, `sigtimedwait`) takes a signal from the thread's queue or the process's,
+  in Linux's order, with its `siginfo`. A process-directed signal goes to the first thread in creation order that waits
+  for it or does not block it, and a handled signal that is not waited for ends the wait with `EINTR` (`sigwait.elf`).
+- A `sigtimedwait` timeout ends the wait at the next system call or slice boundary after the guest clock passes it. When
+  no guest task can run, timed `futex`, `pselect6` and `epoll_pwait` waits expire first, then the clock moves to the
+  earliest `sigtimedwait` timeout or `SIGALRM` that ends a wait; so a long `futex` timeout can end before a shorter
+  `sigtimedwait` one. A `nanosleep` that nothing else can run beside holds both up until it returns. A wait that nothing
+  can end stops the run as a deadlock, where Linux hangs.
+- Linux can also end a second thread's wait for the same process-directed signal with `EINTR` (seen on `x86_64` Linux
+  6.18); here that wait goes on.
 - NUMA memory policy syscalls (`mbind`, `get_mempolicy`, `set_mempolicy`, `set_mempolicy_home_node`) return `ENOSYS`, as
   on a kernel built without `CONFIG_NUMA`.
 - `epoll` (`epoll_create1`, `epoll_ctl`, `epoll_pwait`) watches pipes, sockets, eventfds, timerfds and the standard
@@ -881,7 +891,8 @@ it does not do or show:
 ### Raised signals use per-thread masks and queues.
 
 - A signal raised with `tgkill` or `tkill` targets the named live thread's queue and mask; process-directed signals
-  (`kill`, `rt_sigqueueinfo`, child exit, `SIGALRM`) are delivered to any unblocked thread (`mt_signals.elf`,
+  (`kill`, `rt_sigqueueinfo`, child exit, `SIGALRM`) are delivered to any unblocked thread, or to one waiting for them
+  in `rt_sigtimedwait` (`mt_signals.elf`,
   `a_raised_signal_with_a_handler_and_two_threads_delivers_to_the_target_thread`,
   `raised_signals_and_brk_reach_guest_handlers_on_every_tier`).
 - Delivery happens at syscall return (`rt_sigreturn` included), thread switches, and slice boundaries; blocked `read`,

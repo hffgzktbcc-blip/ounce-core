@@ -94,9 +94,10 @@ How the Linux runner models processes and threads, as the code implements them, 
   on any thread that does not block it.
 - **Delivery boundary**: raised signals are delivered after a system call returns (or after
   `rt_sigreturn`), on a thread switch, or before the next engine slice. A call blocked in `read`, `futex` or `ppoll`
-  is not interrupted by a signal queued from another thread or process; it waits until the call returns.
+  is not interrupted by a signal queued from another thread or process; it waits until the call returns. A call
+  blocked in `rt_sigtimedwait` is woken by such a signal, and takes one it waits for without running a handler.
 - The limits: each thread has its own signal mask (inherited on `clone`), `sigaltstack` (starts `SS_DISABLE`), and
-  `tgkill`/`tkill` queue; `rt_sigtimedwait`/`sigwait`/`signalfd4`, PI futexes, and robust-futex exit walk are not
+  `tgkill`/`tkill` queue; `signalfd4`, PI futexes, and robust-futex exit walk are not
   implemented; for `SIGCHLD`, `SIG_IGN` auto-reaps an exiting child silently, while `SA_NOCLDWAIT` auto-reaps it and
   still queues `SIGCHLD`; there are no stopped/continued events; `rusage` is zeroed.
 
@@ -141,7 +142,8 @@ that is a child subreaper (`find_reaper`), else to init:
 - A default-terminate action (`SIGKILL` included, which no handler can take) acts at once: the target
   dies, its parent reaps the signal's raw status and gets the `CLD_KILLED` exit signal; if the target is
   the main process, the run ends with `128 + signal`. A handler or a blocked signal waits for the
-  target's next syscall boundary.
+  target's next syscall boundary. So does a signal that a thread of the target takes with
+  `rt_sigtimedwait`: one it blocks, or one whose default action would dump core or stop.
 - `rt_sigqueueinfo` takes the same route and delivers the sender's `siginfo`.
 - `kill(0, sig)` signals only the caller's own process. Process groups are not modelled for signal
   delivery: every negative pid (including -1) is `ESRCH`. `getpgid` and `getsid` answer the caller's
@@ -159,7 +161,7 @@ that is a child subreaper (`find_reaper`), else to init:
 ## Not modelled
 
 The short list: process groups and sessions beyond the caller's own process (`kill` by group,
-`setpgid` of a child), job control (stop/continue), ptrace, `rt_sigtimedwait`/`sigwait`/`signalfd4`,
+`setpgid` of a child), job control (stop/continue), ptrace, `signalfd4`,
 pid namespaces, descriptor-table sharing (`CLONE_FILES` is accepted but
 ignored), `CLONE_FS`/`CLONE_SIGHAND` sharing, stopped/continued wait events, fork under `--cpu=native`,
 and pid reuse. The detail - errnos, edge cases and what each limit means - is in [LIMITS.md](LIMITS.md),

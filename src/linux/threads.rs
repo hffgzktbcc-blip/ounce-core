@@ -82,6 +82,8 @@ struct Thread {
     io_expired: bool,
     /// Blocked in `wait4` for a child of its process: another task's exit wakes it.
     waiting_child: bool,
+    /// Blocked in `rt_sigtimedwait`: only a signal, its timeout or a timer ends that (`wake_signal_waiters`).
+    waiting_signal: bool,
     /// Blocked in a `CLONE_VFORK` clone until this child execs or exits (Linux's `wait_for_vfork_done`).
     vfork_child: Option<u32>,
     /// `prctl(PR_SET_NAME)`: at most 15 bytes, NUL-padded as the kernel keeps `comm`
@@ -90,7 +92,11 @@ struct Thread {
 
 impl Thread {
     fn runnable(&self) -> bool {
-        self.wait.is_none() && !self.io_blocked && !self.waiting_child && self.vfork_child.is_none()
+        self.wait.is_none()
+            && !self.io_blocked
+            && !self.waiting_child
+            && !self.waiting_signal
+            && self.vfork_child.is_none()
     }
 }
 
@@ -139,6 +145,7 @@ impl Threads {
                 io_timed: false,
                 io_expired: false,
                 waiting_child: false,
+                waiting_signal: false,
                 vfork_child: None,
                 name: [0; 16],
             }],
@@ -179,6 +186,7 @@ impl Threads {
                 io_timed: false,
                 io_expired: false,
                 waiting_child: false,
+                waiting_signal: false,
                 vfork_child: None,
                 name,
             }],
@@ -287,6 +295,7 @@ impl Threads {
             io_timed: false,
             io_expired: false,
             waiting_child: false,
+            waiting_signal: false,
             vfork_child: None,
             name: [0; 16],
         }];
@@ -350,6 +359,31 @@ impl Threads {
     pub fn block_on_wait(&mut self, cpu: &mut Cpu) -> Step {
         self.list[self.current].waiting_child = true;
         self.switch_from_current(cpu)
+    }
+
+    /// The running thread has to wait in `rt_sigtimedwait`. The caller has already pointed `pc` back at the `svc`.
+    pub fn block_on_signal(&mut self, cpu: &mut Cpu) -> Step {
+        self.list[self.current].waiting_signal = true;
+        self.switch_from_current(cpu)
+    }
+
+    /// Lets every thread blocked in `rt_sigtimedwait` whose call `ready` says can now return run it again.
+    pub fn wake_signal_waiters(&mut self, ready: impl Fn(u32) -> bool) {
+        for t in self.list.iter_mut() {
+            t.waiting_signal = t.waiting_signal && !ready(t.tid);
+        }
+    }
+
+    /// No guest task can run: `tid`, blocked in `rt_sigtimedwait`, becomes current and runs its call again, which
+    /// lets the time pass (`take_expired` tells it). False when `tid` is not so blocked.
+    pub fn expire_signal_wait(&mut self, tid: u32) -> bool {
+        let Some(i) = self.list.iter().position(|t| t.tid == tid && t.waiting_signal) else {
+            return false;
+        };
+        self.list[i].waiting_signal = false;
+        self.list[i].io_expired = true;
+        self.current = i;
+        true
     }
 
     /// A child of this process exited: every thread blocked in `wait4` may find it now.
@@ -430,6 +464,7 @@ impl Threads {
             io_timed: false,
             io_expired: false,
             waiting_child: false,
+            waiting_signal: false,
             vfork_child: None,
             name,
         });
@@ -628,6 +663,7 @@ impl Threads {
                     .map(|t| match &t.wait {
                         Some(w) => format!("tid {} in futex on {:#x}", t.tid, w.addr),
                         None if t.waiting_child => format!("tid {} waiting for a child", t.tid),
+                        None if t.waiting_signal => format!("tid {} waiting in sigtimedwait", t.tid),
                         None => match t.vfork_child {
                             Some(child) => format!("tid {} waiting for vfork child {}", t.tid, child),
                             None => format!("tid {} waiting to read or select", t.tid),

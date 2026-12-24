@@ -358,7 +358,13 @@ pub(super) fn handle_svc(
                 }
                 Step::ProcessExit(code) => SvcAction::Stop(SvcStop::Exited { code, pc }),
                 // every thread of this task is blocked: another task may still run
-                Step::Deadlock(why) => SvcAction::Blocked { pc, why },
+                Step::Deadlock(why) => {
+                    // after an exit that leaves only blocked threads, the dead one's mask and queue go too
+                    if !threads.is_live(u64::from(tid_before)) {
+                        proc.retire_thread(tid_before, threads.current_tid());
+                    }
+                    SvcAction::Blocked { pc, why }
+                }
                 Step::Switched => {
                     let next_tid = threads.current_tid();
                     if !threads.is_live(u64::from(tid_before)) {
@@ -389,8 +395,9 @@ pub(super) fn handle_svc(
     // `pselect6` and `epoll_pwait` answer EAGAIN only to ask the thread to wait
     let selecting = matches!(nr, SYS_PSELECT6 | SYS_EPOLL_PWAIT) && outcome == Outcome::Return(-EAGAIN);
     let waiting_child = outcome == Outcome::WaitForChild;
+    let waiting_signal = outcome == Outcome::WaitForSignal;
     if let Some(log) = trace {
-        if blocked || selecting || waiting_child {
+        if blocked || selecting || waiting_child || waiting_signal {
             log(&format!("syscall {nr} {args:#x?} -> blocked"));
         } else {
             log(&format!("syscall {nr} {args:#x?} -> {outcome:?}"));
@@ -410,7 +417,9 @@ pub(super) fn handle_svc(
         };
     }
     // the call may have written to or closed a pipe or socket: let blocked readers try again
-    threads.io_changed();
+    if !waiting_signal {
+        threads.io_changed();
+    }
     match outcome {
         Outcome::Return(v) => {
             cpu.regs.write_x(0, v as u64);
@@ -418,11 +427,16 @@ pub(super) fn handle_svc(
         }
         Outcome::Exit(code) => SvcAction::Stop(SvcStop::Exited { code, pc }),
         Outcome::Signalled(sig) => SvcAction::Stop(SvcStop::Signalled { sig, pc }),
-        // no exited child yet: back up onto the `svc`; a child's exit wakes the thread and the call retries
-        Outcome::WaitForChild => {
+        // no exited child or signal yet: back up onto the `svc`, so that the call runs again once there may be one
+        Outcome::WaitForChild | Outcome::WaitForSignal => {
             cpu.regs.pc = pc;
             *syscalls -= 1;
-            match threads.block_on_wait(cpu) {
+            let step = if waiting_signal {
+                threads.block_on_signal(cpu)
+            } else {
+                threads.block_on_wait(cpu)
+            };
+            match step {
                 Step::Deadlock(why) => SvcAction::Blocked { pc, why },
                 Step::Switched => {
                     proc.switch_thread(threads.current_tid());
@@ -824,6 +838,20 @@ impl TaskTable {
         }
     }
 
+    /// Makes runnable the threads whose blocked `rt_sigtimedwait` now has something to return: a signal was sent,
+    /// a thread that would have taken one exited, or the timeout passed.
+    fn wake_signal_waiters(&mut self, retired: Option<u64>) {
+        for Task { proc, threads, .. } in &mut self.tasks {
+            if proc.has_signal_waiters() {
+                // a `--deterministic` timeout counts instructions, whichever task retires them
+                if let Some(retired) = retired {
+                    proc.set_retired_instructions(retired);
+                }
+                threads.wake_signal_waiters(|tid| proc.signal_wait_ready(tid));
+            }
+        }
+    }
+
     /// Whether a task other than the running one has a thread that could run now.
     fn other_task_runnable(&self) -> bool {
         self.tasks
@@ -917,7 +945,8 @@ impl TaskTable {
     }
 
     /// No task can run: expire the timed waits of the first task (from `current`, wrapping) that has any
-    /// and enter its first expired thread. False when no task has a timed wait left.
+    /// and enter its first expired thread. With none left, enter the `rt_sigtimedwait` that time alone ends soonest,
+    /// which then lets the time pass itself. False when there is neither.
     fn expire_and_enter(&mut self, cpu: &mut Cpu) -> bool {
         let n = self.tasks.len();
         for k in 0..n {
@@ -928,10 +957,28 @@ impl TaskTable {
                 return true;
             }
         }
-        false
+        let soonest = (0..n)
+            .map(|k| (self.current + k) % n)
+            .filter_map(|i| Some((self.tasks[i].proc.first_wait_that_time_ends()?, i)))
+            .min_by_key(|&((wait, _), _)| wait);
+        let Some(((wait, tid), i)) = soonest else {
+            return false;
+        };
+        if !self.tasks[i].threads.expire_signal_wait(tid) {
+            return false;
+        }
+        for (other, task) in self.tasks.iter_mut().enumerate() {
+            if other != i {
+                task.proc.pass_virtual_time(wait);
+            }
+        }
+        self.current = i;
+        self.tasks[i].threads.enter_first_runnable(cpu);
+        true
     }
 
     fn enter_runnable_from(&mut self, start: usize, cpu: &mut Cpu) -> bool {
+        self.wake_signal_waiters(None);
         let n = self.tasks.len();
         for k in 0..n {
             let i = (start + k) % n;
@@ -1419,6 +1466,9 @@ fn run_traced(
         // an `alarm`/`setitimer` expiry is noticed between slices, system call or not
         task.proc.switch_thread(task.threads.current_tid());
         task.proc.set_retired_instructions(insns);
+        // what the last slice or system call did may let a blocked `rt_sigtimedwait` return
+        tasks.wake_signal_waiters(Some(insns));
+        let task = tasks.current();
         let pending_action = if task.proc.itimer_due() {
             let outcome = task.proc.fire_itimer();
             // as on Linux, an interrupted exclusive sequence has to start again
