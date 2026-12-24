@@ -161,13 +161,13 @@ enum Base {
 }
 
 /// A number in `min..=max`.
-fn within(rng: &mut SplitMix64, min: i32, max: i32) -> i32 {
+pub(crate) fn within(rng: &mut SplitMix64, min: i32, max: i32) -> i32 {
     min + rng.below((max - min + 1) as u64) as i32
 }
 
-/// Points `x17` or SP (`rd`) `at` bytes into the scratch area. For `x17` and a
-/// large unsigned offset, `at` is far below it.
-fn point(rng: &mut SplitMix64, rd: u32, at: i32) -> Unit {
+/// Points `x<rd>`, or SP if `rd` is 31, `at` bytes into the scratch area. For
+/// `x17` and a large unsigned offset, `at` is far below it.
+pub(crate) fn point(rng: &mut SplitMix64, rd: u32, at: i32) -> Unit {
     let r = rng.below(3);
     set_base(rd, r, at - 64 * r as i32)
 }
@@ -196,9 +196,9 @@ fn place(rng: &mut SplitMix64, base: Base, len: i32, scale: i32, (min, max): (i3
     (rn, setup, within(rng, lowest, highest))
 }
 
-/// Folds a base the unit set into a register, so that a wrong writeback reaches
-/// the digest.
-fn fold_base(rng: &mut SplitMix64, unit: &mut Unit, rn: u32) {
+/// Folds an `x17` or SP base the unit set into a register, so that a wrong
+/// writeback, or any other write to it, reaches the digest.
+pub(crate) fn fold_base(rng: &mut SplitMix64, unit: &mut Unit, rn: u32) {
     if rn == 31 {
         unit.push(READ_SP);
     }

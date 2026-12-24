@@ -7,7 +7,7 @@ use crate::r#gen::SplitMix64;
 /// Passes over the words. Tier-4 compiles a block after 64, so most passes come later.
 pub const ITERATIONS: u32 = 400;
 
-/// Longest sequence that keeps headers and code within 4 KiB (`stateful` and `vector`: 8 KiB).
+/// Longest sequence that keeps headers and code within 4 KiB (the other profiles: 8 KiB).
 pub const MAX_LEN: usize = 614;
 
 const BASE: u64 = 0x0040_0000;
@@ -27,6 +27,8 @@ const TEXT_LIMIT: usize = 4096;
 const STATEFUL_TEXT_LIMIT: usize = 8192;
 /// `vector` sets and digests `v0..v31` in every pass.
 const VECTOR_TEXT_LIMIT: usize = 8192;
+/// `atomic` sets and digests the scratch bytes in every pass.
+const ATOMIC_TEXT_LIMIT: usize = 8192;
 
 /// Odd, so multiplying the running digest by it loses no bits.
 const DIGEST_MUL: u64 = 0xd134_2543_de82_ef95;
@@ -82,6 +84,22 @@ const V_EDGES: [u64; 14] = [
     0xfdfd_fdfd_fdfd_fdfd,
     0xf9f9_f9f9_f9f9_f9f9,
 ];
+/// What `atomic` puts in `x3..x15` and the scratch words: elements at the signed
+/// and unsigned limits of every size, where the minimum and maximum operations
+/// differ, and 0 and 1.
+const ATOMIC_EDGES: [u64; 11] = [
+    0,
+    1,
+    u64::MAX,
+    0x8080_8080_8080_8080,
+    0x7f7f_7f7f_7f7f_7f7f,
+    0x8000_8000_8000_8000,
+    0x7fff_7fff_7fff_7fff,
+    0x8000_0000_8000_0000,
+    0x7fff_ffff_7fff_ffff,
+    0x8000_0000_0000_0000,
+    0x7fff_ffff_ffff_ffff,
+];
 /// The `FPSR` bits odd `stateful` and `vector` seeds fold each pass: QC, IDC, IXC, UFC,
 /// OFC, DZC, IOC.
 const FPSR_FLAGS: u64 = 0x0800_009f;
@@ -108,6 +126,12 @@ pub(crate) fn build_vector(seed: u64, words: &[u32]) -> Vec<u8> {
     wrap(seed, words, Kind::Vector)
 }
 
+/// The same for the `atomic` profile: each pass sets every scratch word, and its
+/// digest covers them.
+pub(crate) fn build_atomic(seed: u64, words: &[u32]) -> Vec<u8> {
+    wrap(seed, words, Kind::Atomic)
+}
+
 /// Which program wraps the words.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -115,6 +139,15 @@ enum Kind {
     Scalar,
     Stateful,
     Vector,
+    Atomic,
+}
+
+impl Kind {
+    /// Whether each pass digests the scratch bytes, not only the last one. These
+    /// kinds digest many values a pass, so they also multiply after each.
+    fn digests_scratch(self) -> bool {
+        matches!(self, Kind::Vector | Kind::Atomic)
+    }
 }
 
 fn wrap(seed: u64, words: &[u32], kind: Kind) -> Vec<u8> {
@@ -125,6 +158,7 @@ fn wrap(seed: u64, words: &[u32], kind: Kind) -> Vec<u8> {
         Kind::Scalar => TEXT_LIMIT,
         Kind::Stateful => STATEFUL_TEXT_LIMIT,
         Kind::Vector => VECTOR_TEXT_LIMIT,
+        Kind::Atomic => ATOMIC_TEXT_LIMIT,
     };
     assert!(text_len <= limit);
     let mut elf = vec![0u8; DATA_FILE_OFF + DATA_LEN];
@@ -204,11 +238,11 @@ const MOVZ_X17_DATA: u32 = movz_data(17);
 const MUL_DIGEST: u32 = 0x9b1d_7fde;
 
 /// Folds `x<rn>` into the digest held in x30. `vector` digests about 110 values a
-/// pass, so it also multiplies: with `fold` alone, equal differences 64 folds
-/// apart, or all-ones differences anywhere, cancel.
+/// pass and `atomic` about 50, so they also multiply: with `fold` alone, equal
+/// differences 64 folds apart, or all-ones differences anywhere, cancel.
 fn mix(code: &mut Vec<u32>, kind: Kind, rn: u32) {
     code.push(fold(rn));
-    if kind == Kind::Vector {
+    if kind.digests_scratch() {
         code.push(MUL_DIGEST);
     }
 }
@@ -217,7 +251,7 @@ fn program(seed: u64, words: &[u32], kind: Kind) -> Vec<u32> {
     let vector = kind == Kind::Vector;
     // Odd `stateful` and `vector` seeds compare the exception flags. Touching
     // FPSR sends Tier-4's FP to the interpreter, so even seeds leave it alone.
-    let flags = kind != Kind::Scalar && seed % 2 == 1;
+    let flags = matches!(kind, Kind::Stateful | Kind::Vector) && seed % 2 == 1;
     let mut rng = SplitMix64(seed ^ BUILDER_STREAM);
     // A quarter of the registers get an edge value; the rest get seeded bits.
     let mut pick = |edges: &[u64]| {
@@ -272,8 +306,9 @@ fn program(seed: u64, words: &[u32], kind: Kind) -> Vec<u32> {
             code.push(0x9e67_0220 | d); // fmov d<d>, x17
         }
     }
+    let x_edges: &[u64] = if kind == Kind::Atomic { &ATOMIC_EDGES } else { &X_EDGES };
     for x in 3..16 {
-        let (value, mixed) = pick(&X_EDGES);
+        let (value, mixed) = pick(x_edges);
         mov(&mut code, x, value);
         if mixed {
             code.push(0xca10_0000 | (x << 5) | x); // eor x<x>, x<x>, x16
@@ -287,6 +322,18 @@ fn program(seed: u64, words: &[u32], kind: Kind) -> Vec<u32> {
         0x9101_0001, // add x1, x0, #0x40
         0x9102_0002, // add x2, x0, #0x80
     ]);
+    if kind == Kind::Atomic {
+        // Every word afresh, or LDSET, LDSMAX and the like would settle on one
+        // value within a few passes, before Tier-4 compiles the block.
+        for i in 0..SCRATCH_LEN as u32 / 8 {
+            let (value, mixed) = pick(&ATOMIC_EDGES);
+            mov(&mut code, 17, value);
+            if mixed {
+                code.push(0xca10_0231); // eor x17, x17, x16
+            }
+            code.push(0xf900_0011 | (i << 10)); // str x17, [x0, #8 * i]
+        }
+    }
     if flags {
         code.push(0xd51b_443f); // msr fpsr, xzr
     }
@@ -316,7 +363,7 @@ fn program(seed: u64, words: &[u32], kind: Kind) -> Vec<u32> {
             mix(&mut code, kind, 16);
         }
     }
-    if vector {
+    if kind.digests_scratch() {
         // Every pass, so that a wrong store counts before a later one hides it.
         code.push(MOVZ_X17_DATA);
         for i in 0..SCRATCH_LEN as u32 / 8 {
@@ -636,6 +683,79 @@ mod tests {
             assert!(HDR_LEN + 4 * code.len() <= VECTOR_TEXT_LIMIT, "seed {seed}");
             assert_eq!(code.contains(&0xd51b_443f), seed % 2 == 1, "seed {seed}: msr fpsr, xzr");
             build_vector(seed, &[0; MAX_LEN]);
+        }
+    }
+
+    fn scratch_pieces() -> impl Iterator<Item = Piece> {
+        (0..SCRATCH_LEN as u64 / 8).map(Piece::Scratch)
+    }
+
+    #[test]
+    fn atomic_pass_digest_covers_registers_and_scratch() {
+        for seed in [1, 2] {
+            let code = program(seed, &[], Kind::Atomic);
+            let from = code.iter().position(|&w| w == 0xd53b_4210).unwrap(); // mrs x16, nzcv
+            let stop = str(30, DIGEST_OFF);
+            let pieces: Vec<Piece> = (3..16)
+                .map(Piece::X)
+                .chain((0..8).map(|d| Piece::V(d, 0)))
+                .chain(scratch_pieces())
+                .chain([Piece::Nzcv])
+                .collect();
+            assert_all_reach_the_digest(&code, from, stop, &pieces);
+        }
+    }
+
+    #[test]
+    fn atomic_final_digest_covers_registers_and_scratch() {
+        let code = program(1, &[], Kind::Atomic);
+        let from = code.iter().position(|&w| w == 0xaa1f_03fe).unwrap(); // mov x30, xzr
+        let stop = str(30, OUTPUT_OFF);
+        let mut pieces = vector_pieces(0..29);
+        pieces.push(Piece::Scratch(u64::from(DIGEST_OFF) / 8));
+        assert_all_reach_the_digest(&code, from, stop, &pieces);
+    }
+
+    /// Without this, `LDSET`, `LDSMAX` and the like would settle on one value
+    /// within a few passes, before Tier-4 compiles the block.
+    #[test]
+    fn atomic_pass_starts_with_registers_and_scratch_defined_by_seed_and_pass() {
+        const NOP: u32 = 0xd503_201f;
+        const UNWRITTEN: u64 = 0x5555_5555_5555_5555;
+        let mut edges = std::collections::BTreeSet::new();
+        for seed in 0..50 {
+            let code = program(seed, &[NOP], Kind::Atomic);
+            let top = code.iter().position(|&w| w == str(16, COUNTER_OFF)).unwrap() + 1;
+            let start = |counter: u64| {
+                let mut state = State::filled();
+                state.x = [UNWRITTEN; 32];
+                state.mem.values_mut().for_each(|v| *v = UNWRITTEN);
+                state.mem.insert(DATA_BASE + u64::from(COUNTER_OFF), counter);
+                state.run(&code, top, NOP);
+                let scratch = (0..SCRATCH_LEN as u64 / 8).map(|i| state.mem[&(DATA_BASE + 8 * i)]);
+                state.x[3..16].iter().copied().chain(scratch).collect::<Vec<u64>>()
+            };
+            for (i, (a, b)) in start(400).into_iter().zip(start(399)).enumerate() {
+                assert_ne!(a, UNWRITTEN, "seed {seed}: value {i} not written");
+                if a == b {
+                    assert!(
+                        ATOMIC_EDGES.contains(&a),
+                        "seed {seed}: value {i} does not vary: {a:#x}"
+                    );
+                    edges.insert(a);
+                }
+            }
+        }
+        assert_eq!(edges.len(), ATOMIC_EDGES.len(), "{edges:x?}");
+    }
+
+    #[test]
+    fn atomic_longest_sequence_fits_and_leaves_fpsr_alone() {
+        for seed in 0..100 {
+            let code = program(seed, &[0; MAX_LEN], Kind::Atomic);
+            assert!(HDR_LEN + 4 * code.len() <= ATOMIC_TEXT_LIMIT, "seed {seed}");
+            assert!(!code.contains(&0xd51b_443f), "seed {seed}: msr fpsr, xzr");
+            build_atomic(seed, &[0; MAX_LEN]);
         }
     }
 

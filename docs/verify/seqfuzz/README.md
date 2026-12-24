@@ -2,8 +2,8 @@
 
 [`nightly-seqfuzz.yml`](../../../.github/workflows/nightly-seqfuzz.yml) runs [`tools/seqfuzz`](../../../tools/seqfuzz/README.md)
 every night on GitHub's `ubuntu-24.04-arm` runner: 5,000 seeds of each profile (`basic`, `structured`, `stateful`,
-`vector`), starting at the UTC date `YYYYMMDD` times 1000000, with `--minimise`, at most 600 s per profile. The
-reference is that runner's own chip.
+`vector`, `atomic`), starting at the UTC date `YYYYMMDD` times 1000000, with `--minimise`, at most 560 s per profile.
+The reference is that runner's own chip.
 ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095) M5.)
 
 ## What a match means

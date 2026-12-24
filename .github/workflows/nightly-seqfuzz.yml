@@ -50,9 +50,9 @@ jobs:
           seed=$(date -u +%Y%m%d)000000
           failed=0
           unchecked=0
-          for profile in basic structured stateful vector; do
+          for profile in basic structured stateful vector atomic; do
             log=seqfuzz-results/$profile.log
-            timeout 600 cargo run --release --locked --manifest-path tools/seqfuzz/Cargo.toml -- \
+            timeout 560 cargo run --release --locked --manifest-path tools/seqfuzz/Cargo.toml -- \
               --ounce target/release/ounce-core --profile "$profile" --seed "$seed" --count 5000 \
               --minimise --keep-dir "seqfuzz-results/elf-$profile" > "$log" 2>&1
             rc=$?
@@ -77,7 +77,7 @@ jobs:
             echo '### Nightly instruction sequences vs hardware'
             echo '```'
             cat seqfuzz-results/chip.txt
-            for profile in basic structured stateful vector; do
+            for profile in basic structured stateful vector atomic; do
               grep -h '^RESULT ' "seqfuzz-results/$profile.log" || echo "profile $profile: no RESULT line"
             done
             echo '```'
@@ -108,7 +108,7 @@ jobs:
             echo
             echo '```'
             cat seqfuzz-results/chip.txt || echo 'CPU part: not reached'
-            for profile in basic structured stateful vector; do
+            for profile in basic structured stateful vector atomic; do
               log=seqfuzz-results/$profile.log
               grep -h '^RESULT ' "$log" || echo "profile $profile: no RESULT line"
               grep -h -m 20 -E '^(seed [0-9]+: (replay:|MISMATCH|could_not_check|minimised)|could_not_check|FAIL:)' "$log" |

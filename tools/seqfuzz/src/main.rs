@@ -17,11 +17,18 @@ use seqfuzz::{MAX_LEN, Outcome, Profile, Unit, build_profile, execute, generate_
 
 const USAGE: &str = "usage: seqfuzz --ounce PATH [--seed N] [--count N] [--len N] \
                      [--reference-runner PATH] [--keep-dir DIR] \
-                     [--profile basic|structured|stateful|vector] [--minimise]";
+                     [--profile basic|structured|stateful|vector|atomic] [--minimise]";
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// Time for minimising, over all seeds of a run.
-const MINIMISE_BUDGET: Duration = Duration::from_secs(150);
+const MINIMISE_BUDGET: Duration = Duration::from_secs(140);
 const HARDWARE_HOST: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
+const PROFILES: [Profile; 5] = [
+    Profile::Basic,
+    Profile::Structured,
+    Profile::Stateful,
+    Profile::Vector,
+    Profile::Atomic,
+];
 
 #[derive(Debug)]
 struct Args {
@@ -51,10 +58,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--seed" => seed = value.parse().map_err(|_| bad())?,
             "--count" => count = value.parse().map_err(|_| bad())?,
             "--len" => len = value.parse().map_err(|_| bad())?,
-            "--profile" => {
-                let all = [Profile::Basic, Profile::Structured, Profile::Stateful, Profile::Vector];
-                profile = all.into_iter().find(|p| p.name() == value).ok_or_else(bad)?;
-            }
+            "--profile" => profile = PROFILES.into_iter().find(|p| p.name() == value).ok_or_else(bad)?,
             "--reference-runner" => reference_runner = Some(PathBuf::from(value)),
             "--keep-dir" if value.is_empty() => return Err("--keep-dir needs a directory".into()),
             "--keep-dir" => keep_dir = Some(PathBuf::from(value)),
@@ -473,6 +477,30 @@ mod tests {
             MINIMISE_BUDGET.as_secs() * 4 <= limit,
             "{} s of minimising in a limit of {limit} s",
             MINIMISE_BUDGET.as_secs()
+        );
+    }
+
+    #[test]
+    fn nightly_runs_every_profile_inside_its_step() {
+        let workflow = include_str!("../../../.github/workflows/nightly-seqfuzz.yml");
+        let names = PROFILES.map(Profile::name).join(" ");
+        // The run, the summary and the issue.
+        assert_eq!(workflow.matches(&format!("for profile in {names}; do")).count(), 3);
+        let each: u64 = workflow
+            .split("timeout ")
+            .find_map(|rest| rest.split_once(" cargo run")?.0.parse().ok())
+            .expect("the nightly workflow runs each profile as `timeout N cargo run`");
+        let step: u64 = workflow
+            .split_once("name: Compare the engines with this hardware")
+            .and_then(|(_, rest)| rest.split_once("timeout-minutes: "))
+            .and_then(|(_, rest)| rest.lines().next()?.parse().ok())
+            .expect("the comparing step has a timeout");
+        let all = each * PROFILES.len() as u64;
+        assert!(all <= step * 60, "{all} s of profiles in a step of {step} minutes");
+        let pulls = include_str!("../../../.github/workflows/seqfuzz.yml");
+        assert!(
+            pulls.contains(&format!("profiles='{names}'")),
+            "pull requests run {names}"
         );
     }
 

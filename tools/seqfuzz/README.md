@@ -25,7 +25,7 @@ cargo run --release --locked --manifest-path tools/seqfuzz/Cargo.toml -- \
 | `--seed N` | 1 | first seed |
 | `--count N` | 100 | number of seeds (`N`, `N+1`, ...) |
 | `--len N` | 48 | words per sequence, 1 to 614 |
-| `--profile NAME` | `basic` | `basic`, `structured`, `stateful` or `vector`; see [What is covered](#what-is-covered) |
+| `--profile NAME` | `basic` | `basic`, `structured`, `stateful`, `vector` or `atomic`; see [What is covered](#what-is-covered) |
 | `--minimise` | off | on a mismatch, replace units with `NOP` while the failure stays |
 | `--reference-runner PATH` | none | on a host that is not AArch64 Linux, run the ELF under this program (for example `qemu-aarch64`); the output says `not hardware`. Ignored on AArch64 Linux |
 | `--keep-dir DIR` | a temporary directory | where ELF files are written; only those of failed or unchecked seeds remain |
@@ -42,7 +42,7 @@ thing replaced, and lengths and branch targets do not change. A candidate counts
 digest and the same engine still differs and ends with the same status. The result is printed as `.inst` words with
 both digests and the path of `min-S.elf`. If the failure does not happen again, the output says `not reproducible`.
 Either way the exit status stays 1. Only the first differing engine is minimised, and a mismatch on the control ELF
-is not. Minimising stops after 150 seconds over the whole run (a candidate already running finishes), and the output
+is not. Minimising stops after 140 seconds over the whole run (a candidate already running finishes), and the output
 says so.
 
 Exit status: 1 on any mismatch, or if Tier-4 compiled none of the generated words; otherwise 2 if anything could not
@@ -50,6 +50,10 @@ be checked (including: no AArch64 host and no `--reference-runner`); otherwise 0
 the share of the generated words' instructions that Tier-4 ran as native code, counted over agreeing seeds only.
 Once the arguments are accepted, the very last line, also after an early stop, is for scripts:
 `RESULT profile=P seed=S count=N len=L agree=A mismatch=M unchecked=U tier4_native=X/Y exit=E`.
+
+QEMU without the fix for [QEMU issue 2419](https://gitlab.com/qemu-project/qemu/-/issues/2419) (Ubuntu's
+`qemu-aarch64` 8.2.2 lacks it) reads a negative `LDAPUR` or `STLUR` offset as unsigned, so `atomic` seeds that have one
+can mismatch under it although the engines follow the architecture.
 
 An AArch64 build run under user-mode QEMU (for example an arm64 container on an x86 host) cannot tell, and labels
 QEMU as hardware, so such a run is not a hardware result. If `/tmp` is mounted `noexec`, pass `--keep-dir` with a
@@ -134,6 +138,29 @@ the `FPSR` flags, as in `stateful`; `QC` is in every final digest.
 
 `SQRDMLAH` and `SQRDMLSH` need FEAT_RDM (Armv8.1). On a chip without it, a seed that has one is `could_not_check`.
 
+`atomic` draws these units ([#1089](https://github.com/hffgzktbcc-blip/ounce-core/issues/1089)), so that atomic and
+ordered accesses are compared with a chip before Tier-4 compiles them:
+
+- `basic` non-branch words and `structured`'s forward branches, about a quarter of the units, so that Tier-4 has
+  integer code to compile whatever it does with the rest.
+- `LDADD`, `LDCLR`, `LDEOR`, `LDSET`, `LDSMAX`, `LDSMIN`, `LDUMAX`, `LDUMIN` and `SWP` of `B`, `H`, `W`, `X`, with
+  every acquire and release bit, also with `XZR` as the operand or the destination (the `ST<op>` forms).
+- `CAS` (`B`, `H`, `W`, `X`) and `CASP` (`W` and `X` pairs), with every acquire and release bit. Three in four first
+  load what they compare with and leave it as it is (the store happens), put junk above the element (it still does) or
+  flip one bit (it does not); an `X` has no room for junk.
+- `LDAR`, `STLR`, `LDLAR`, `STLLR` and `LDAPR` of `B`, `H`, `W`, `X`; `LDAPUR`, `STLUR` and the signed `LDAPURSB`,
+  `LDAPURSH` and `LDAPURSW` with any offset.
+
+Every access stays in the 256 scratch bytes and inside one aligned 16-byte block, aligned or not. Its base is `x0`,
+`x1`, `x2`, or `x17`, SP or one of `x3` to `x15` that the unit first points there (SP at a multiple of 16); `x17` and
+SP are afterwards folded into a register. A base in `x3` to `x15` can also be a data register of the same instruction.
+Each pass sets `d0` to `d7`, `x3` to `x15` and every scratch word, a quarter of the integer values to element limits,
+and its digest takes those registers, `NZCV` and the scratch bytes, multiplying after each value. Only `QC` of `FPSR`
+is compared.
+
+These need FEAT_LSE and FEAT_LOR (Armv8.1) and FEAT_LRCPC (Armv8.3); `LDAPUR` and `STLUR` need FEAT_LRCPC2, and a
+misaligned access needs FEAT_LSE2 (both Armv8.4). On a chip without one, a seed that needs it is `could_not_check`.
+
 W and X forms are used where both exist. Some starting registers hold edge values (0, 1, all ones, the sign bit; for
 `d0` to `d7`, the zeros, infinity and a quiet NaN).
 
@@ -142,7 +169,10 @@ W and X forms are used where both exist. Some starting registers hold edge value
 - Exclusives in `basic` and `structured`. In `stateful`: a status register that overlaps the data or the base, and a
   store-exclusive whose size or address differs from its load-exclusive (both unpredictable); an ordinary store
   between the two (the result depends on the chip).
-- Atomics (LSE and `LDAR`/`STLR`).
+- LSE atomics, and acquire or release accesses other than exclusives, outside `atomic`.
+- In `atomic`: faulting accesses (one that crosses a 16-byte block, or one to a page that cannot be written); the
+  ordering the acquire and release bits ask for, which one thread cannot see; barriers; exclusives; FEAT_LSE128,
+  FEAT_LRCPC3 and `RCW` words.
 - `FPCR` other than 0 in `basic` and `structured`. In `stateful`: the trap enables, `FIZ`, `AH` and `NEP` (optional
   per chip), `AHP` and `FZ16` (there are no half-precision words).
 - `FPSR` exception flags, except on odd `stateful` seeds; elsewhere only `QC` is in the digest.
