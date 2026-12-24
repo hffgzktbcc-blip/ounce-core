@@ -1,6 +1,6 @@
 # Real crates' test suites under `run-elf`
 
-**Twelve popular pure-Rust crates' own unit and integration tests pass under `ounce-core run-elf`, with the same per-test results as a native run: memchr, regex-syntax, bytes, smallvec, miniz_oxide, byteorder, bitflags, cfg-if, either, proc-macro2, triomphe and percent-encoding.** An agent cross-compiled each crate's tests as static AArch64 Linux (musl) executables with `cargo test --no-run`, ran every test binary under `run-elf` on Tier-4, and compared each test's `ok`/`FAILED`/`ignored` line with the same tests built for the x86-64 host and run natively. Run on 29 Nov 2026; nothing was changed in Ounce-Core or in the crates to make them pass.
+**Twenty-four popular pure-Rust crates' own unit and integration tests pass under `ounce-core run-elf`, with the same per-test results as a native run: memchr, regex-syntax, bytes, smallvec, miniz_oxide, byteorder, bitflags, cfg-if, either, proc-macro2, triomphe, percent-encoding, adler2, rustc-hash, arrayvec, slab, fixedbitset, scopeguard, bytemuck, siphasher, rustc-demangle, bit-vec, bit-set and bumpalo.** An agent cross-compiled each crate's tests as static AArch64 Linux (musl) executables with `cargo test --no-run`, ran every test binary under `run-elf` on Tier-4, and compared each test's `ok`/`FAILED`/`ignored` line with the same tests built for the host and run natively (the first batch ran on 29 Nov 2026; the twelve new crates ran on 24 Dec 2026 on `x86_64` Linux against both native `x86_64` and `qemu-aarch64` 8.2.2). Nothing was changed in Ounce-Core or in the crates to make them pass.
 
 | Crate | Version | Test binaries | Tests passed under `run-elf` | Native | Differences |
 |---|---|---|---|---|---|
@@ -8,7 +8,7 @@
 | [regex-syntax](https://crates.io/crates/regex-syntax) | 0.8.12 | 1 | 149 / 149 | 149 / 149 | none |
 | [bytes](https://crates.io/crates/bytes) | 1.12.2 | 14 | 1,080 / 1,080 | 1,080 / 1,080 | none |
 
-Two more crates were run the same way and also match: [smallvec](https://crates.io/crates/smallvec) 1.16.6 (63/63) and [miniz_oxide](https://crates.io/crates/miniz_oxide) 0.9.1 (29/29). [byteorder](https://crates.io/crates/byteorder) 1.5.0 was added later on macOS ARM64 via `scripts/verify/crates.sh byteorder` and passed 680/680 tests identically to native (`rc=0`, `differences 0`). [bitflags](https://crates.io/crates/bitflags) 2.9.0 (48/48) and [cfg-if](https://crates.io/crates/cfg-if) 1.0.5 (2/2 lib + 1/1 `xcrate` integration) were added the same way on macOS ARM64 (`differences 0`). [either](https://crates.io/crates/either) 1.15.0 (7/7 lib tests) was added the same way on macOS ARM64 on 12 Dec 2026 (`rc=0`, `differences 0`, engine Tier-4). [proc-macro2](https://crates.io/crates/proc-macro2) 1.0.103 was added the same way on macOS ARM64 on 12 Dec 2026: 7 test binaries, 68/68 tests ok under `run-elf` and natively (`rc=0` on both sides for every binary, `differences 0`; 5 binaries on Tier-4, 2 on Tier-3, largest `engine=Tier-4 instructions=4,788,934 syscalls=892`). [triomphe](https://crates.io/crates/triomphe) 0.1.17 was added the same way on macOS ARM64: 1 test binary, 63/63 tests ok under `run-elf` and natively (`rc=0` on both sides, `differences 0`; the suite exercises `Arc`-style atomic refcounting). [percent-encoding](https://crates.io/crates/percent-encoding) 2.3.2 was added the same way on macOS ARM64 on 14 Dec 2026 (`differences 0`, engine Tier-4): 1 test binary, 18/18 tests ok under `run-elf` and natively (`rc=0` on both sides; `engine=Tier-4 instructions=1,170,080 syscalls=402`). itoa 1.0.19 and pin-project-lite 0.2.19 were tried and dropped: their benchmark/compile-fail test dev-dependencies need an AArch64 C compiler or trybuild, which the crates' own test code does not. No test failed or was ignored on either side, no test was missing except memchr's architecture-specific ones (explained below), and no run hit an unsupported system call or instruction.
+Two more crates were run the same way and also match: [smallvec](https://crates.io/crates/smallvec) 1.16.6 (63/63) and [miniz_oxide](https://crates.io/crates/miniz_oxide) 0.9.1 (29/29). [byteorder](https://crates.io/crates/byteorder) 1.5.0 was added later on macOS ARM64 via `scripts/verify/crates.sh byteorder` and passed 680/680 tests identically to native (`rc=0`, `differences 0`). [bitflags](https://crates.io/crates/bitflags) 2.9.0 (48/48) and [cfg-if](https://crates.io/crates/cfg-if) 1.0.5 (2/2 lib + 1/1 `xcrate` integration) were added the same way on macOS ARM64 (`differences 0`). [either](https://crates.io/crates/either) 1.15.0 (7/7 lib tests) was added the same way on macOS ARM64 on 12 Dec 2026 (`rc=0`, `differences 0`, engine Tier-4). [proc-macro2](https://crates.io/crates/proc-macro2) 1.0.103 was added the same way on macOS ARM64 on 12 Dec 2026: 7 test binaries, 68/68 tests ok under `run-elf` and natively (`rc=0` on both sides for every binary, `differences 0`; 5 binaries on Tier-4, 2 on Tier-3, largest `engine=Tier-4 instructions=4,788,934 syscalls=892`). [triomphe](https://crates.io/crates/triomphe) 0.1.17 was added the same way on macOS ARM64: 1 test binary, 63/63 tests ok under `run-elf` and natively (`rc=0` on both sides, `differences 0`; the suite exercises `Arc`-style atomic refcounting). [percent-encoding](https://crates.io/crates/percent-encoding) 2.3.2 was added the same way on macOS ARM64 on 14 Dec 2026 (`differences 0`, engine Tier-4): 1 test binary, 18/18 tests ok under `run-elf` and natively (`rc=0` on both sides; `engine=Tier-4 instructions=1,170,080 syscalls=402`). On 24 Dec 2026 twelve more crates were verified on `x86_64` Linux (Rust 1.99.0, `run-elf --deterministic --cpu=tier4` built with `--features native-jit`) against both native `x86_64` and `qemu-aarch64` 8.2.2 (all `rc=0`, `differences 0`, not yet rerun on `ubuntu-24.04-arm`): [adler2](https://crates.io/crates/adler2) 2.0.1 (1 bin, 6/6), [rustc-hash](https://crates.io/crates/rustc-hash) 2.1.5 (1 bin, 7/7), [arrayvec](https://crates.io/crates/arrayvec) 0.7.9 (4 bins, 56/56), [slab](https://crates.io/crates/slab) 0.4.12 (3 bins, 47/47), [fixedbitset](https://crates.io/crates/fixedbitset) 0.5.9 (2 bins, 65/65), [scopeguard](https://crates.io/crates/scopeguard) 1.2.0 (1 bin, 8/8), [bytemuck](https://crates.io/crates/bytemuck) 1.25.2 (10 bins, 33/33), [siphasher](https://crates.io/crates/siphasher) 1.0.5 (1 bin, 13/13), [rustc-demangle](https://crates.io/crates/rustc-demangle) 0.1.28 (1 bin, 58/58), [bit-vec](https://crates.io/crates/bit-vec) 0.10.2 (1 bin, 61/61), [bit-set](https://crates.io/crates/bit-set) 0.11.1 (3 bins, 24/24) and [bumpalo](https://crates.io/crates/bumpalo) 3.20.4 (1 bin, 5/5) — 383 tests across 29 test binaries. Dropped from this pass: `once_cell` 1.21.4 (`it` test binary exited 73 with 682 threads waiting in futex — kept out as a visible follow-up, not skipped), `crc32fast` 1.5.6 (`cc-rs` wanted `aarch64-linux-musl-gcc`), `base64` 0.23.1 / `fastrand` 2.5.0 / `bytecount` 0.6.9 (timed out within 60–120 s on `x86_64`), `unicode-ident` 1.0.27 / `tinyvec` 1.13.3 (AArch64 dev-dep build failed), `hex` / `fnv` / `strsim` (no shipped `Cargo.lock`), and `equivalent` / `foldhash` / `form_urlencoded` (0 default tests). itoa 1.0.19 and pin-project-lite 0.2.19 were tried earlier and dropped: their benchmark/compile-fail test dev-dependencies need an AArch64 C compiler or trybuild, which the crates' own test code does not. No test failed or was ignored on either side for any listed crate, no test was missing except memchr's architecture-specific ones (explained below), and no run hit an unsupported system call or instruction.
 
 ## Why the original five
 
@@ -51,6 +51,18 @@ Every run printed libtest's `test result: ok` and ended with `run-elf`'s `engine
 | proc-macro2 (7 binaries, macOS ARM64) | 68 | — | 4,788,934 (largest) | 892 (largest) |
 | triomphe (lib, macOS ARM64) | 63 | — | — | — |
 | percent-encoding (lib, macOS ARM64) | 18 | — | 1,170,080 | 402 |
+| adler2 (lib, Linux x86-64) | 6 | — | 776,034,627 | 170 |
+| rustc-hash (lib, Linux x86-64) | 7 | — | 557,387 | 183 |
+| arrayvec (4 binaries, Linux x86-64) | 56 | — | 1,659,577,424 (largest) | 1,104 (largest) |
+| slab (3 binaries, Linux x86-64) | 47 | — | 2,314,987 (largest) | 967 (largest) |
+| fixedbitset (2 binaries, Linux x86-64) | 65 | — | 591,965,286 (largest) | 1,707 (largest) |
+| scopeguard (lib, Linux x86-64) | 8 | — | 434,354 | 204 |
+| bytemuck (10 binaries, Linux x86-64) | 33 | — | 1,732,107 (largest) | 292 (largest) |
+| siphasher (lib, Linux x86-64) | 13 | — | 1,557,204 | 297 |
+| rustc-demangle (lib, Linux x86-64) | 58 | — | 649,819,211 | 1,242 |
+| bit-vec (lib, Linux x86-64) | 61 | — | 245,179,984 | 1,221 |
+| bit-set (3 binaries, Linux x86-64) | 24 | — | 9,531,802 (largest) | 524 (largest) |
+| bumpalo (lib, Linux x86-64) | 5 | — | 234,178 | 149 |
 
 `test_serde` runs no tests in either build, because its tests need the crate's `serde` feature, which the default build leaves off.
 
@@ -100,6 +112,18 @@ Each crate ships a `Cargo.lock`, so `--locked` builds the same dependency versio
 | cfg-if-1.0.5.crate | `4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600` |
 | either-1.15.0.crate | `48c757948c5ede0e46177b7add2e67155f70e33c07fea8284df6576da70b3719` |
 | percent-encoding-2.3.2.crate | `9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220` |
+| adler2-2.0.1.crate | `320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa` |
+| rustc-hash-2.1.5.crate | `2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf` |
+| arrayvec-0.7.9.crate | `47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d` |
+| slab-0.4.12.crate | `0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5` |
+| fixedbitset-0.5.9.crate | `5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175` |
+| scopeguard-1.2.0.crate | `94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49` |
+| bytemuck-1.25.2.crate | `95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797` |
+| siphasher-1.0.5.crate | `54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e` |
+| rustc-demangle-0.1.28.crate | `b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb` |
+| bit-vec-0.10.2.crate | `72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0` |
+| bit-set-0.11.1.crate | `56d87354e4229f54a44f7bf2435906a4656dba36026ab6eaca629a2c436a691c` |
+| bumpalo-3.20.4.crate | `87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db` |
 
 `--max-insns` must be raised: the default budget of 2 billion instructions stops memchr, regex-syntax and `test_bytes` before they finish. `run-elf` reports one CPU, so libtest runs one test at a time.
 
