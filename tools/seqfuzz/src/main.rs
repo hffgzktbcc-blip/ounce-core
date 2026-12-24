@@ -10,7 +10,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use seqfuzz::{MAX_LEN, Outcome, Profile, Unit, build_profile, execute, generate_units, minimise, native_insns};
 
@@ -18,6 +18,8 @@ const USAGE: &str = "usage: seqfuzz --ounce PATH [--seed N] [--count N] [--len N
                      [--reference-runner PATH] [--keep-dir DIR] \
                      [--profile basic|structured] [--minimise]";
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// Time for minimising, over all seeds of a run.
+const MINIMISE_BUDGET: Duration = Duration::from_secs(600);
 const HARDWARE_HOST: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
 
 #[derive(Debug)]
@@ -146,6 +148,8 @@ struct Tally {
     /// Tier-4 instructions beyond the control's, over the agreeing seeds.
     native: u64,
     total: u64,
+    /// Time spent minimising.
+    minimising: Duration,
 }
 
 /// Tier-4 compiled none of the words of the agreeing seeds.
@@ -188,6 +192,30 @@ fn run_reference(args: &Args, elf: &Path) -> Result<Outcome, String> {
     })
 }
 
+/// `minimise` that runs no more candidates after an error or from `deadline`
+/// on. Also says whether the deadline cut it short.
+fn minimise_until(
+    units: &[Unit],
+    deadline: Instant,
+    mut attempt: impl FnMut(&[Unit]) -> Result<bool, String>,
+) -> Result<(Vec<Unit>, bool), String> {
+    let (mut error, mut late) = (None, false);
+    let small = minimise(units, |candidate| {
+        late |= Instant::now() >= deadline;
+        if late || error.is_some() {
+            return false;
+        }
+        attempt(candidate).unwrap_or_else(|why| {
+            error = Some(why);
+            false
+        })
+    });
+    match error {
+        Some(why) => Err(why),
+        None => Ok((small, late)),
+    }
+}
+
 /// Shrinks the units of a seed on which `engine` differed, ending with status
 /// `status`. A candidate counts only if the reference still gives a digest and
 /// the same engine still differs in the same way, so the failure cannot change.
@@ -197,6 +225,7 @@ fn report_minimised(
     units: &[Unit],
     (engine, status): (&str, &str),
     dir: &Path,
+    deadline: Instant,
 ) -> Result<(), String> {
     let elf = dir.join(format!("min-{seed}.elf"));
     let attempt = |units: &[Unit]| -> Result<(bool, Outcome, Outcome), String> {
@@ -211,16 +240,12 @@ fn report_minimised(
         let _ = fs::remove_file(&elf);
         return Ok(());
     }
-    let mut error = None;
-    let small = minimise(units, |candidate| match attempt(candidate) {
-        Ok((same, ..)) => same,
-        Err(why) => {
-            error = Some(why);
-            false
-        }
-    });
-    if let Some(why) = error {
-        return Err(why);
+    let (small, late) = minimise_until(units, deadline, |candidate| Ok(attempt(candidate)?.0))?;
+    if late {
+        println!(
+            "seed {seed}: minimisation budget of {} s used up; the words below may shrink further",
+            MINIMISE_BUDGET.as_secs()
+        );
     }
     // The last candidate tried may have been rejected: write and run the result.
     let (same, reference, outcome) = attempt(&small)?;
@@ -284,7 +309,11 @@ fn check_seed(args: &Args, seed: u64, dir: &Path, tally: &mut Tally) -> Result<(
     }
     if let Some((engine, status)) = failed {
         if args.minimise {
-            report_minimised(args, seed, &units, (engine, &status), dir)?;
+            let begun = Instant::now();
+            let deadline = begun + MINIMISE_BUDGET.saturating_sub(tally.minimising);
+            let result = report_minimised(args, seed, &units, (engine, &status), dir, deadline);
+            tally.minimising += begun.elapsed();
+            result?;
         }
         return Ok(());
     }
@@ -416,6 +445,7 @@ mod tests {
                 unchecked,
                 native,
                 total: native,
+                ..Tally::default()
             })
         };
         assert_eq!(status(0, 1, 1, 0), 1, "mismatch and unchecked");
@@ -423,6 +453,22 @@ mod tests {
         assert_eq!(status(1, 0, 0, 0), 1, "agree with no native code");
         assert_eq!(status(0, 0, 3, 0), 2, "all unchecked");
         assert_eq!(status(3, 0, 0, 5), 0, "all agree");
+    }
+
+    #[test]
+    fn minimisation_runs_nothing_after_an_error_or_the_deadline() {
+        let units = vec![vec![1], vec![2], vec![3]];
+        let mut runs = 0;
+        let later = Instant::now() + Duration::from_secs(60);
+        let result = minimise_until(&units, later, |_| {
+            runs += 1;
+            Err("gone".into())
+        });
+        assert_eq!((result, runs), (Err("gone".to_string()), 1));
+        let (small, late) = minimise_until(&units, Instant::now(), |_| panic!("ran past the deadline")).unwrap();
+        assert_eq!((small, late), (units.clone(), true));
+        let (_, late) = minimise_until(&units, later, |_| Ok(true)).unwrap();
+        assert!(!late);
     }
 
     #[test]

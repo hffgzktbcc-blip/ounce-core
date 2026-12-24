@@ -425,6 +425,7 @@ mod tests {
             for (i, unit) in units.iter().enumerate() {
                 for (j, &w) in unit.iter().enumerate() {
                     let Some(off) = branch_offset(w) else { continue };
+                    assert_ne!(off, 0, "seed {seed} unit {i}: branch to itself");
                     let target = starts[i] + j as i64 + off;
                     let inside = target >= starts[i] && target < starts[i + 1];
                     if off < 0 {
@@ -473,7 +474,12 @@ mod tests {
     /// the largest value for `x16`, and the SP displacement.
     #[test]
     fn accesses_stay_in_scratch() {
-        for unit in all_units() {
+        // Lowest start and highest end of the pair, pre- and post-index
+        // accesses, and the largest offset added to x17.
+        let mut reach = [(i64::MAX, i64::MIN); 3];
+        let mut most_added = 0;
+        // Enough seeds that every extreme is drawn.
+        for unit in (0..20_000).flat_map(units) {
             let (mut x16, mut x17, mut sp) = (None::<i64>, None::<i64>, 0i64);
             for &w in &unit {
                 let (rn, imm12) = (((w >> 5) & 31) as i64, i64::from((w >> 10) & 0xfff));
@@ -486,6 +492,7 @@ mod tests {
                     x16 = Some(7); // and x16, xN, #7
                 } else if w & 0xffc0_001f == 0x9100_0011 {
                     x17 = Some(base(None) + imm12); // add x17, xB, #imm
+                    most_added = most_added.max(imm12);
                 }
                 // Loads and stores: bit 27 set, bit 25 clear.
                 if w & 0x0a00_0000 != 0x0800_0000 {
@@ -524,9 +531,21 @@ mod tests {
                     panic!("{w:#010x}: unexpected load or store");
                 };
                 assert!(0 <= start && start + len <= 256, "{w:#010x}: {start}..{}", start + len);
+                let form = if w & 0x3e00_0000 == 0x2800_0000 {
+                    Some(0)
+                } else if w & 0x3f20_0400 == 0x3800_0400 {
+                    Some(if w & 0x800 != 0 { 1 } else { 2 })
+                } else {
+                    None
+                };
+                if let Some(form) = form {
+                    reach[form] = (reach[form].0.min(start), reach[form].1.max(start + len));
+                }
             }
             assert_eq!(sp, 0, "{unit:08x?}");
         }
+        assert_eq!(reach, [(0, 256); 3], "pair, pre-index, post-index");
+        assert_eq!(most_added, 120);
     }
 
     #[test]
@@ -574,6 +593,12 @@ mod tests {
         assert_eq!(tb(1, 31, 7) | (4 << 5), 0x37f8_0087); // tbnz w7, #31, .+16
         let body = [NOP_WORD];
         assert_eq!(loop_unit(6, &body), [0x5280_00d0, NOP_WORD, 0x7100_0610, 0x54ff_ffc1]);
+        // add w1..w4, w0, #0; the branch goes back over all four and the subs.
+        let four = [0x1100_0001, 0x1100_0002, 0x1100_0003, 0x1100_0004];
+        let unit = loop_unit(2, &four);
+        assert_eq!(unit[0], 0x5280_0050);
+        assert_eq!(unit[1..5], four);
+        assert_eq!(unit[5..], [0x7100_0610, 0x54ff_ff61]); // subs; b.ne .-20
         assert_eq!(
             call_unit(false, &body),
             [

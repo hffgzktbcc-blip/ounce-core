@@ -32,13 +32,17 @@ fn seqfuzz(name: &str, count: u32, engine: &str) -> (i32, String) {
 }
 
 fn seqfuzz_with(name: &str, count: u32, engine: &str, extra: &[&str]) -> (i32, String) {
+    seqfuzz_against(REFERENCE, name, count, engine, extra)
+}
+
+fn seqfuzz_against(stand_in: &str, name: &str, count: u32, engine: &str, extra: &[&str]) -> (i32, String) {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("run-elf"), format!("{ENGINE}{engine}")).unwrap();
     let reference = dir.join("reference");
-    std::fs::write(&reference, REFERENCE).unwrap();
+    std::fs::write(&reference, stand_in).unwrap();
     let chmod = Command::new("chmod").arg("755").arg(&reference).status();
     assert!(chmod.unwrap().success());
     let output = Command::new(env!("CARGO_BIN_EXE_seqfuzz"))
@@ -152,4 +156,52 @@ histogram 9
     let (status, out) = seqfuzz_with("same-failure", 1, engine, &args);
     assert_eq!(status, 1, "{out}");
     assert_eq!(out.matches(".inst 0xd503201f").count(), 1, "{out}");
+}
+
+/// Shell condition: the ELF `$1` holds two `NOP`s in a row.
+macro_rules! two_nops {
+    () => {
+        r#"LC_ALL=C grep -q -a -F "$(printf '\037\040\003\325\037\040\003\325')" "$1""#
+    };
+}
+
+/// With two words, the tier4 failure lasts while one of them is left. With
+/// neither, only the interpreter differs, which must not count.
+#[test]
+fn minimise_follows_the_engine_that_failed() {
+    let engine = concat!(
+        "if ",
+        two_nops!(),
+        r#"; then
+    case "$2" in *interpreter) printf BBBBBBBB ;; *) digest "$1" ;; esac
+else
+    case "$1 $2" in
+        */elf/control-*) digest "$1" ;;
+        *tier4) printf BBBBBBBB ;;
+        *) digest "$1" ;;
+    esac
+fi
+histogram 9
+"#
+    );
+    let (status, out) = seqfuzz_with("tier4-only", 1, engine, &["--minimise", "--len", "2"]);
+    assert_eq!(status, 1, "{out}");
+    assert!(out.contains("seed 1: minimised: tier4 "), "{out}");
+    assert_eq!(out.matches(".inst 0xd503201f").count(), 1, "{out}");
+}
+
+/// On AArch64 Linux the reference is the chip, which cannot be made to die.
+#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+#[test]
+fn minimise_needs_a_reference_digest() {
+    let reference = concat!(
+        "#!/bin/sh\nif ",
+        two_nops!(),
+        "; then kill -SEGV $$; fi\nprintf AAAAAAAA\n"
+    );
+    let args = ["--minimise", "--len", "2"];
+    let (status, out) = seqfuzz_against(reference, "reference-dies", 1, WRONG, &args);
+    assert_eq!(status, 1, "{out}");
+    assert_eq!(out.matches(".inst 0xd503201f").count(), 1, "{out}");
+    assert!(out.contains("minimised: interpreter reference=exit 0/"), "{out}");
 }

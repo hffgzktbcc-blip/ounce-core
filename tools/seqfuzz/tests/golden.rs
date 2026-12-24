@@ -44,3 +44,17 @@ fn structured_seed_7_is_unchanged() {
     let elf = build_profile(Profile::Structured, 7, &words);
     assert_eq!(fnv1a(&elf), 0x8c30_7b6d_ebc9_fd21, "build_profile(Structured, 7, ..)");
 }
+
+/// Seed 7 alone misses most unit kinds, so 500 seeds are pinned together.
+#[test]
+fn structured_seeds_0_to_499_are_unchanged() {
+    let bytes: Vec<u8> = (0..500)
+        .flat_map(|seed| generate_units(Profile::Structured, seed, 48).concat())
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    assert_eq!(
+        fnv1a(&bytes),
+        0x80c8_838d_5536_571e,
+        "generate_units(Structured, 0..500, 48)"
+    );
+}
