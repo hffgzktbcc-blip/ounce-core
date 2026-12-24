@@ -4063,6 +4063,72 @@ mod tests {
         }
     }
 
+    /// Zeros, infinities and NaNs in every operand position of FMADD, FMSUB, FNMADD and FNMSUB. `FPMulAdd` gives the
+    /// default NaN for inf * 0 even when the addend is a quiet NaN; x86-64 native code returned the addend.
+    #[test]
+    fn fp_fma_special_operands_match_interpreter() {
+        // fmadd s3, fmsub s4, fnmadd s5, fnmsub s6 (all: s0, s1, s2); bit 22 selects the D forms
+        let forms = [0x1f01_0803u32, 0x1f01_8804, 0x1f21_0805, 0x1f21_8806];
+        // +0, -0, +inf, -inf, 1.0, two quiet NaNs, two signalling NaNs
+        let singles: [u64; 9] = [
+            0,
+            0x8000_0000,
+            0x7f80_0000,
+            0xff80_0000,
+            0x3f80_0000,
+            0x7fc0_beef,
+            0xffd2_3456,
+            0x7f80_0001,
+            0xffa0_0002,
+        ];
+        let doubles: [u64; 9] = [
+            0,
+            0x8000_0000_0000_0000,
+            0x7ff0_0000_0000_0000,
+            0xfff0_0000_0000_0000,
+            0x3ff0_0000_0000_0000,
+            0x7ff8_0000_dead_beef,
+            0xfffa_0000_0002_3456,
+            0x7ff0_0000_0000_0001,
+            0xfff4_0000_0000_0002,
+        ];
+        for (double, values, dn) in [
+            (false, singles, 0x7fc0_0000u128),
+            (true, doubles, 0x7ff8_0000_0000_0000),
+        ] {
+            let mut words: Vec<u32> = forms.iter().map(|w| w | (u32::from(double) << 22)).collect();
+            words.push(0xd400_0001); // svc #0
+            let (cpu, mmu) = setup(&words);
+            let mut e = Tier4JitEngine::with_threshold(1);
+            // values[0..2] are the zeros, values[2..4] the infinities, values[5..7] the quiet NaNs
+            let zero_times_inf = |i: usize, j: usize| (i < 2 && (2..4).contains(&j)) || (j < 2 && (2..4).contains(&i));
+            for (i, n) in values.into_iter().enumerate() {
+                for (j, m) in values.into_iter().enumerate() {
+                    for (k, a) in values.into_iter().enumerate() {
+                        let case = format!("double={double} n={n:#x} m={m:#x} a={a:#x}");
+                        let run = || {
+                            let (mut c, mm) = clone(&cpu, &mmu);
+                            c.regs.v[0] = n as u128;
+                            c.regs.v[1] = m as u128;
+                            c.regs.v[2] = a as u128;
+                            (c, mm)
+                        };
+                        let (c, mm) = run();
+                        let reference = run_interp(c, mm, 10);
+                        if zero_times_inf(i, j) && (5..7).contains(&k) {
+                            assert_eq!(reference.v[3..7], [dn; 4], "interpreter: {case}");
+                        }
+                        let (c, mm) = run();
+                        let out = run_engine(|c, m, n| e.run_slice(c, m, n), c, mm, 10);
+                        assert_eq!(out, reference, "Tier-4: {case}");
+                    }
+                }
+            }
+            assert!(e.native_insns > 0, "the fused multiply-adds must run natively");
+            assert_eq!(e.fallback_insns, 0, "expected 0 fallback insns");
+        }
+    }
+
     #[test]
     fn simd_three_same_bitselect_and_arith_match_interpreter() {
         let words = [
