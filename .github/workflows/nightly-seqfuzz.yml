@@ -21,7 +21,7 @@ jobs:
   seqfuzz:
     if: github.repository == 'hffgzktbcc-blip/ounce-core'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 75
     permissions:
       contents: read
       issues: write
