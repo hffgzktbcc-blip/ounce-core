@@ -214,8 +214,8 @@ To inspect which instruction variants trigger Tier-4 fallbacks on a run, set `OU
 after the engine line without changing `ounce.run.v1`. The histogram attributes each fallback step to the instruction at
 the entry PC when Tier-4 exits to Tier-3 (or `<cold>`, `<fpcr>`, `<bti>`); because Tier-3 may execute a fused
 super-block on that step, `sum(insns)` matches `fallback_insns` exactly. As of `#1089` M1, Tier-4 also lowers
-`MultiplyLong`, `MultiplyHigh`, `DataProc1` (`RBIT`/`REV16`/`REV32`/`REV64`), `AddSubCarry`
-(`ADC`/`SBC`), and `LoadLiteral` (`Wt`/`Xt`/`SW`/`St`/`Dt`/`Qt`) natively; `CLZ`, `CLS`, `ADCS`, `SBCS`, atomics, exclusives, most
+`MultiplyLong`, `MultiplyHigh`, `DataProc1` (`RBIT`/`REV16`/`REV32`/`REV64`/`CLZ`/`CLS`), `AddSubCarry`
+(`ADC`/`ADCS`/`SBC`/`SBCS`), and `LoadLiteral` (`Wt`/`Xt`/`SW`/`St`/`Dt`/`Qt`) natively; atomics, exclusives, most
 vector load/store/ALU classes, `Crc32`, crypto, and SVE continue to fall back to Tier-3.
 
 ## Detail for three long table rows

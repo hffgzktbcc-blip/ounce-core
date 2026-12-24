@@ -141,6 +141,25 @@ impl Lowerer {
         self.b.bin(BinOp::Or, w, lo, hi)
     }
 
+    /// Leading zeros at width `w`, by binary search: shift the value up past each empty top half.
+    fn clz(&mut self, w: Width, v: Value) -> Value {
+        let bits = if w == Width::W64 { 64 } else { 32 };
+        let mut v = v;
+        let mut n = self.k(0);
+        for step in [32, 16, 8, 4, 2, 1].into_iter().filter(|&s| s < bits) {
+            let top = self.b.bin_imm(BinOp::Lshr, w, v, bits - step);
+            let empty = self.b.push(Op::IsZero(w, top));
+            let shifted = self.b.bin_imm(BinOp::Shl, w, v, step);
+            v = self.b.push(Op::Select(empty, shifted, v));
+            let more = self.b.bin_imm(BinOp::Add, w, n, step);
+            n = self.b.push(Op::Select(empty, more, n));
+        }
+        // The top bit is now clear only if the value was zero.
+        let top = self.b.bin_imm(BinOp::Lshr, w, v, bits - 1);
+        let zero = self.b.push(Op::IsZero(w, top));
+        self.b.bin(BinOp::Add, w, n, zero)
+    }
+
     /// High 64 bits of the unsigned 128-bit product, from four 32x32 products.
     fn umulh(&mut self, a: Value, b: Value) -> Value {
         let w = Width::W64;
@@ -628,9 +647,6 @@ impl Lowerer {
             }
 
             Instruction::DataProc1 { rd, rn, op, is_64 } => {
-                if matches!(op, DataProc1Op::Clz | DataProc1Op::Cls) {
-                    return Err(());
-                }
                 let w = Self::width(is_64);
                 let src = self.x(rn);
                 // Each entry swaps adjacent groups of that many bits.
@@ -642,10 +658,21 @@ impl Lowerer {
                     DataProc1Op::Clz | DataProc1Op::Cls => &[],
                 };
                 let bits = if is_64 { 64 } else { 32 };
-                let mut res = src;
-                for &shift in shifts.iter().filter(|&&s| s < bits) {
-                    res = self.swap_groups(w, res, shift);
-                }
+                let res = match op {
+                    DataProc1Op::Clz => self.clz(w, src),
+                    DataProc1Op::Cls => {
+                        // CLS(x) = CLZ(((x ^ (x ASR 1)) << 1) | 1)
+                        let half = self.b.bin_imm(BinOp::Ashr, w, src, 1);
+                        let diff = self.b.bin(BinOp::Xor, w, src, half);
+                        let up = self.b.bin_imm(BinOp::Shl, w, diff, 1);
+                        let guarded = self.b.bin_imm(BinOp::Or, w, up, 1);
+                        self.clz(w, guarded)
+                    }
+                    _ => shifts
+                        .iter()
+                        .filter(|&&s| s < bits)
+                        .fold(src, |v, &shift| self.swap_groups(w, v, shift)),
+                };
                 self.set_x(rd, res);
             }
 
@@ -654,7 +681,7 @@ impl Lowerer {
                 rn,
                 rm,
                 is_sub,
-                set_flags: false,
+                set_flags,
                 is_64,
             } => {
                 let w = Self::width(is_64);
@@ -666,6 +693,19 @@ impl Lowerer {
                 let cin = self.b.bin_imm(BinOp::And, Width::W64, c_shifted, 1);
                 let s1 = self.b.bin(BinOp::Add, w, a, b);
                 let res = self.b.bin(BinOp::Add, w, s1, cin);
+                if set_flags {
+                    // Two additions: N and Z from the second, C from either, V if exactly one overflows.
+                    let f1 = self.b.push(Op::AddFlags(w, a, b));
+                    let f2 = self.b.push(Op::AddFlags(w, s1, cin));
+                    let any = self.b.bin(BinOp::Or, Width::W64, f1, f2);
+                    let one = self.b.bin(BinOp::Xor, Width::W64, f1, f2);
+                    let nz = self.b.bin_imm(BinOp::And, Width::W64, f2, 0xC000_0000);
+                    let c = self.b.bin_imm(BinOp::And, Width::W64, any, 0x2000_0000);
+                    let v = self.b.bin_imm(BinOp::And, Width::W64, one, 0x1000_0000);
+                    let nzc = self.b.bin(BinOp::Or, Width::W64, nz, c);
+                    let f = self.b.bin(BinOp::Or, Width::W64, nzc, v);
+                    self.b.set(Reg::Nzcv, f);
+                }
                 self.set_x(rd, res);
             }
 
@@ -4077,14 +4117,44 @@ mod tests {
                 c.regs.pstate.z = carry;
                 c.regs.pstate.v = !carry;
             });
-            assert!(engine.fallback_insns > 0, "ADCS/SBCS are not lowered");
-            let plain = [words[0], words[2], words[4], words[6], 0xd400_0001];
-            let engine = check_all_tiers(&plain, |c| {
-                c.regs.x[0] = x0;
-                c.regs.x[1] = x1;
-                c.regs.pstate.c = carry;
-            });
             assert_eq!(engine.fallback_insns, 0, "x0={x0:#x} x1={x1:#x} c={carry}");
+        }
+    }
+
+    /// One instruction per run, so every result and every NZCV is compared.
+    #[test]
+    fn flag_setting_carry_matches_interpreter_per_instruction() {
+        const EDGES: [u64; 8] = [
+            0,
+            1,
+            u64::MAX,
+            0x7fff_ffff,
+            0x8000_0000,
+            i64::MAX as u64,
+            i64::MIN as u64,
+            0xdead_beef_ffff_ffff,
+        ];
+        for op in [0x3a00_0000u32, 0x7a00_0000, 0xba00_0000, 0xfa00_0000] {
+            // rd, rn, rm: plain, XZR destination, XZR first, XZR second, XZR both, all aliased.
+            for (rd, rn, rm) in [(3, 0, 1), (31, 0, 1), (3, 31, 1), (3, 0, 31), (3, 31, 31), (0, 0, 0)] {
+                let word = op | (rm << 16) | (rn << 5) | rd;
+                for x0 in EDGES {
+                    for x1 in EDGES {
+                        for carry in [false, true] {
+                            let engine = check_all_tiers(&[word, 0xd400_0001], |c| {
+                                c.regs.x[0] = x0;
+                                c.regs.x[1] = x1;
+                                c.regs.x[3] = u64::MAX;
+                                c.regs.pstate.c = carry;
+                                c.regs.pstate.n = !carry;
+                                c.regs.pstate.z = !carry;
+                                c.regs.pstate.v = !carry;
+                            });
+                            assert_eq!(engine.fallback_insns, 0, "{word:#010x} x0={x0:#x} x1={x1:#x}");
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -4123,9 +4193,41 @@ mod tests {
                     c.regs.x[r] = u64::MAX;
                 }
             });
-            assert!(engine.fallback_insns > 0, "CLZ/CLS are not lowered");
-            let swaps = [0, 1, 2, 5, 6, 7, 8, 11].map(|i| words[i]);
-            let engine = check_all_tiers(&swaps, |c| c.regs.x[0] = x0);
+            assert_eq!(engine.fallback_insns, 0, "x0={x0:#x}");
+        }
+    }
+
+    #[test]
+    fn count_leading_bits_matches_interpreter() {
+        let words = [
+            0x5ac0_1002u32, // clz w2, w0
+            0x5ac0_1403,    // cls w3, w0
+            0xdac0_1004,    // clz x4, x0
+            0xdac0_1405,    // cls x5, x0
+            0x5ac0_13e6,    // clz w6, wzr
+            0x5ac0_17e7,    // cls w7, wzr
+            0xdac0_13e8,    // clz x8, xzr
+            0xdac0_17e9,    // cls x9, xzr
+            0x5ac0_101f,    // clz wzr, w0
+            0xdac0_141f,    // cls xzr, x0
+            0xdac0_1000,    // clz x0, x0
+            0xd400_0001,    // svc #0
+        ];
+        // Every leading-run length, with and without lower bits set, and both signs.
+        let mut cases = vec![0, u64::MAX];
+        for bit in 0..64 {
+            let one = 1u64 << bit;
+            for v in [one, one | (one - 1), one | (0x5555_5555_5555_5555 & (one - 1))] {
+                cases.extend([v, !v]);
+            }
+        }
+        for x0 in cases {
+            let engine = check_all_tiers(&words, |c| {
+                c.regs.x[0] = x0;
+                for r in 2..=9 {
+                    c.regs.x[r] = u64::MAX;
+                }
+            });
             assert_eq!(engine.fallback_insns, 0, "x0={x0:#x}");
         }
     }
