@@ -147,6 +147,8 @@ pub struct Report {
     /// Tier-4's instruction mix; `None` unless Tier-4 ran.
     pub insns_native: Option<u64>,
     pub insns_fallback: Option<u64>,
+    /// Tier-4's per-reason fallback histogram; `Some` only when `OUNCE_TIER4_FALLBACK_HIST=1` is set.
+    pub tier4_fallback_hist: Option<Vec<(&'static str, u64, u64)>>,
 }
 
 impl Report {
@@ -228,6 +230,7 @@ fn fail(
         detail,
         insns_native: None,
         insns_fallback: None,
+        tier4_fallback_hist: None,
     }
 }
 
@@ -518,6 +521,7 @@ fn svc_stop_report(
             detail: detail_at("clean_exit", pc, cpu),
             insns_native: None,
             insns_fallback: None,
+            tier4_fallback_hist: None,
         },
         // a signal death reports like any other end of the run: the shell status `128 + sig`
         SvcStop::Signalled { sig, pc } => Report {
@@ -528,6 +532,7 @@ fn svc_stop_report(
             detail: detail_at("clean_exit", pc, cpu),
             insns_native: None,
             insns_fallback: None,
+            tier4_fallback_hist: None,
         },
         SvcStop::Panic { nr, why } => {
             let why = format!("{why} in syscall {nr}");
@@ -699,6 +704,7 @@ fn native_run(
             },
             insns_native: None,
             insns_fallback: None,
+            tier4_fallback_hist: None,
         },
         Err(e) => {
             let (status, detail) = native_failure(&e);
@@ -1742,6 +1748,7 @@ fn run_traced(
         report.insns_native = Some(native);
         report.insns_fallback = Some(fallback);
     }
+    report.tier4_fallback_hist = engine.tier4_fallback_histogram();
     report
 }
 
@@ -2043,6 +2050,19 @@ pub fn cli(args: &[String]) -> i32 {
         "[run-elf] engine={} instructions={instructions} syscalls={}",
         report.engine, report.syscalls
     );
+    if let Some(hist) = &report.tier4_fallback_hist {
+        let native = report.insns_native.unwrap_or(0);
+        let fallback = report.insns_fallback.unwrap_or(0);
+        eprintln!("[run-elf] tier4-fallback-histogram (native={native} fallback={fallback}):");
+        for &(name, events, insns) in hist {
+            let pct = if fallback > 0 {
+                (insns as f64) * 100.0 / (fallback as f64)
+            } else {
+                0.0
+            };
+            eprintln!("  {name}: events={events} insns={insns} ({pct:.2}%)");
+        }
+    }
     if let Stop::Failed { diagnosis, .. } = &report.stop {
         eprintln!("run-elf: DIAGNOSIS: {diagnosis}");
     }

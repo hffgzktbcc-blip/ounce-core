@@ -198,6 +198,12 @@ This means:
 This is a known trade-off: making Tier-4 deterministic would require counting every instruction on Tier-3 or
 interpreter, which forfeits the speed benefit that Tier-4 exists to deliver.
 
+To inspect which instruction variants trigger Tier-4 fallbacks on a run, set `OUNCE_TIER4_FALLBACK_HIST=1` with
+`--cpu=tier4` (in a `--features native-jit` build); `run-elf` prints a per-variant `(events, insns)` summary on stderr
+after the engine line without changing `ounce.run.v1`. The histogram attributes each fallback step to the instruction at
+the entry PC when Tier-4 exits to Tier-3 (or `<cold>`, `<fpcr>`, `<bti>`); because Tier-3 may execute a fused
+super-block on that step, `sum(insns)` matches `fallback_insns` exactly.
+
 ## Detail for three long table rows
 
 Each bullet moves text unchanged from the row named in bold.
