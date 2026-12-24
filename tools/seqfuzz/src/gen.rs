@@ -237,12 +237,27 @@ mod tests {
 
     #[test]
     fn every_word_is_in_an_allowed_class() {
-        let mut seen = vec![false; CLASSES.len()];
+        // Per class: which of the four values of bits 31..30 were seen.
+        let mut seen = vec![[false; 4]; CLASSES.len()];
         for w in words() {
-            seen[class_of(w)] = true;
+            seen[class_of(w)][(w >> 30) as usize] = true;
         }
-        for (class, seen) in CLASSES.iter().zip(seen) {
-            assert!(seen, "{} never emitted", class.0);
+        for (&(name, _, _, shape), top) in CLASSES.iter().zip(seen) {
+            let w_form = top[0] || top[1];
+            let x_form = top[2] || top[3];
+            match (name, shape) {
+                // Bits 31..30 are the access size: B, H, W, X.
+                (_, Shape::Load | Shape::Store) => {
+                    assert_eq!(top, [true; 4], "{name}: sizes emitted");
+                }
+                // 64-bit only.
+                ("smulh" | "umulh" | "rev-opc11", _) => assert!(x_form, "{name} never emitted"),
+                // No sf bit.
+                (_, Shape::BranchCond | Shape::Float) => {
+                    assert!(w_form || x_form, "{name} never emitted");
+                }
+                _ => assert!(w_form && x_form, "{name}: W {w_form}, X {x_form}"),
+            }
         }
     }
 
