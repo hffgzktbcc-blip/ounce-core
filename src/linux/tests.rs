@@ -4282,8 +4282,8 @@ fn tier4_instruction_mix_adds_up_to_the_instructions_executed() {
     eprintln!("crypto_kat tier4: insns_native={native} insns_fallback={fallback}");
     assert!(native > 0, "nothing ran natively");
     assert_eq!(native + fallback, report.insns_executed);
-    // Observed on aarch64 (macOS); the same split was reported for x86_64.
-    assert_eq!((native, fallback), (7_712_237, 62_614));
+    // Observed on x86_64 after lowering #1089 M1 integer classes (previously 7_712_237, 62_614; total unchanged at 7_774_851).
+    assert_eq!((native, fallback), (7_712_720, 62_131));
 }
 
 // ---- ounce.run.v1 stop details (#473) ----
