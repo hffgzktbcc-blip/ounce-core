@@ -89,16 +89,16 @@ How the Linux runner models processes and threads, as the code implements them, 
   returns 0 with a zeroed `siginfo`.
 - **The exit signal**: when the child exits, the parent's clone exit signal is queued process-directed
   with `si_pid`, `si_status` and `CLD_EXITED`/`CLD_KILLED`; a standard signal coalesces as on Linux. It is
-  delivered at the parent's **next system-call boundary** - after a blocking `wait4` returns and reaps, so
+  delivered at the parent's **next system-call or slice boundary** - after a blocking `wait4` returns and reaps, so
   a handler runs then. Default and `SIG_IGN` drop it, a blocked one stays pending, and a handler is framed
-  if the process has one thread.
-- **Delivery boundary**: raised signals are delivered only after a system call returns (or after
-  `rt_sigreturn`). A call blocked in `read`, `futex` or `ppoll` is not interrupted by a signal queued from
-  another process; it waits until the call returns.
-- The limits: delivery to a handler in a multi-threaded process stops the run as unimplemented; there is
-  one signal mask per process, not per thread, and no way to choose the thread; for `SIGCHLD`, `SIG_IGN`
-  auto-reaps an exiting child silently, while `SA_NOCLDWAIT` auto-reaps it and still queues `SIGCHLD`;
-  there are no stopped/continued events; `rusage` is zeroed.
+  on any thread that does not block it.
+- **Delivery boundary**: raised signals are delivered after a system call returns (or after
+  `rt_sigreturn`), on a thread switch, or before the next engine slice. A call blocked in `read`, `futex` or `ppoll`
+  is not interrupted by a signal queued from another thread or process; it waits until the call returns.
+- The limits: each thread has its own signal mask (inherited on `clone`), `sigaltstack` (starts `SS_DISABLE`), and
+  `tgkill`/`tkill` queue; `rt_sigtimedwait`/`sigwait`/`signalfd4`, PI futexes, and robust-futex exit walk are not
+  implemented; for `SIGCHLD`, `SIG_IGN` auto-reaps an exiting child silently, while `SA_NOCLDWAIT` auto-reaps it and
+  still queues `SIGCHLD`; there are no stopped/continued events; `rusage` is zeroed.
 
 ## Orphans
 
@@ -152,16 +152,15 @@ that is a child subreaper (`find_reaper`), else to init:
   for a session leader, `EINVAL` for a negative pgid, `ESRCH` for a pid that is neither itself nor its
   child). Aimed at a child, or at another group, `setpgid` stops the run as unimplemented: the syscall
   layer cannot see the task table. A forked child starts in its parent's group and session.
-- `tgkill`/`tkill` reach only the caller's own threads; a `kill`/`tkill`/`rt_sigqueueinfo` whose pid
-  argument is a live thread id of the caller's process, and `tgkill`'s tid argument, are remapped to the
-  process, since signals here are process-wide.
+- `tgkill`/`tkill` target the named live thread of the caller's process (with its own signal mask,
+  `sigaltstack`, and queue); `kill`/`rt_sigqueueinfo` with a live thread id remain process-directed.
 - A stop signal aimed at another process stops the run as unimplemented: there is no job control.
 
 ## Not modelled
 
 The short list: process groups and sessions beyond the caller's own process (`kill` by group,
-`setpgid` of a child), job control (stop/continue), ptrace, per-thread signal masks or choosing a
-thread for delivery, pid namespaces, pidfd, descriptor-table sharing (`CLONE_FILES` is accepted but
+`setpgid` of a child), job control (stop/continue), ptrace, `rt_sigtimedwait`/`sigwait`/`signalfd4`,
+pid namespaces, descriptor-table sharing (`CLONE_FILES` is accepted but
 ignored), `CLONE_FS`/`CLONE_SIGHAND` sharing, stopped/continued wait events, fork under `--cpu=native`,
 and pid reuse. The detail - errnos, edge cases and what each limit means - is in [LIMITS.md](LIMITS.md),
 under "Forked processes are copies, scheduled one at a time", "execve/execveat replace the process

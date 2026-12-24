@@ -210,6 +210,34 @@ fn drive_with_clock(
     let mut syscalls = 0u64;
     let mut last_svc = elapsed();
     loop {
+        proc.switch_thread(threads.current_tid());
+        if proc.has_deliverable_signal() {
+            match proc.deliver_raised(cpu, mmu) {
+                None => {}
+                Some(super::syscalls::Outcome::Exit(code)) => {
+                    return Ok(NativeRun {
+                        exit_code: code,
+                        syscalls,
+                    });
+                }
+                Some(super::syscalls::Outcome::Signalled(sig)) => {
+                    return Ok(NativeRun {
+                        exit_code: 128 + sig as i32,
+                        syscalls,
+                    });
+                }
+                Some(super::syscalls::Outcome::Unimplemented(why)) => {
+                    return Err(NativeError::Unimplemented {
+                        pc: cpu.regs.pc,
+                        nr: 0,
+                        why,
+                    });
+                }
+                Some(other) => {
+                    return Err(NativeError::Engine(format!("unexpected signal outcome {other:?}")));
+                }
+            }
+        }
         match engine.run(cpu, mmu, &tick) {
             NceExit::Svc(id) => {
                 last_svc = elapsed();

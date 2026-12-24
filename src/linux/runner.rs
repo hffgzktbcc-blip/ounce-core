@@ -8,7 +8,7 @@ use super::syscalls::{
     PIDFD_NONBLOCK, Process, RWF_NOWAIT, SYS_CLOCK_NANOSLEEP, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_NANOSLEEP, SYS_PREADV2,
     SYS_PSELECT6, SYS_READ, SYS_READV, SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID, WNOHANG,
 };
-use super::threads::{SYS_TGKILL, SYS_TKILL, Step, Threads};
+use super::threads::{Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
 use crate::cpu::{Cpu, CpuEngine, CpuError, CpuRegisters, CpuTier, StepResult};
 use crate::mmu::{Memory, MmuHandle};
@@ -321,17 +321,16 @@ pub(super) fn handle_svc(
     if nr == 139 {
         return match proc.signal_return(cpu, mmu) {
             // the restored mask may unblock a signal the handler raised
-            Ok(()) => run_raised_handlers(pc, nr, cpu, mmu, proc, threads),
+            Ok(()) => run_raised_handlers(pc, nr, cpu, mmu, proc),
             Err(_) => SvcAction::Stop(SvcStop::BadSigreturn { pc }),
         };
     }
-    // signals are the process's: a tkill/tgkill aimed at any live thread goes to the process
-    // (129 `kill` and 138 `rt_sigqueueinfo` take a thread's id too, as on Linux)
-    if matches!(nr, SYS_TKILL | 129 | 138) && threads.is_live(args[0]) {
+    // `kill` (129) and `rt_sigqueueinfo` (138) accept a live thread id as naming the process;
+    // `tkill` (130) and `tgkill` (131) keep the target tid so signals reach that thread's queue.
+    if matches!(nr, 129 | 138) && threads.is_live(args[0]) {
         args[0] = u64::from(proc.pid);
-    } else if nr == SYS_TGKILL && threads.is_live(args[1]) {
-        args[1] = u64::from(proc.pid);
     }
+    let tid_before = threads.current_tid();
     let step = match guarded(|| threads.syscall(nr, args, cpu, mmu)) {
         Ok(s) => s,
         Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
@@ -344,13 +343,25 @@ pub(super) fn handle_svc(
             }
             return match step {
                 Step::Return(v) => {
+                    if nr == 220 && v > 0 {
+                        proc.register_thread(v as u32);
+                    }
                     cpu.regs.write_x(0, v as u64);
-                    SvcAction::Continue
+                    run_raised_handlers(pc, nr, cpu, mmu, proc)
                 }
                 Step::ProcessExit(code) => SvcAction::Stop(SvcStop::Exited { code, pc }),
                 // every thread of this task is blocked: another task may still run
                 Step::Deadlock(why) => SvcAction::Blocked { pc, why },
-                Step::Switched | Step::NotMine => SvcAction::Continue,
+                Step::Switched => {
+                    let next_tid = threads.current_tid();
+                    if !threads.is_live(u64::from(tid_before)) {
+                        proc.retire_thread(tid_before, next_tid);
+                    } else {
+                        proc.switch_thread(next_tid);
+                    }
+                    run_raised_handlers(cpu.regs.pc, nr, cpu, mmu, proc)
+                }
+                Step::NotMine => SvcAction::Continue,
             };
         }
     }
@@ -384,6 +395,10 @@ pub(super) fn handle_svc(
         *syscalls -= 1;
         return match threads.block_on_io(cpu, selecting && proc.wait_timed) {
             Step::Deadlock(why) => SvcAction::Blocked { pc, why },
+            Step::Switched => {
+                proc.switch_thread(threads.current_tid());
+                run_raised_handlers(cpu.regs.pc, nr, cpu, mmu, proc)
+            }
             _ => SvcAction::Continue,
         };
     }
@@ -392,7 +407,7 @@ pub(super) fn handle_svc(
     match outcome {
         Outcome::Return(v) => {
             cpu.regs.write_x(0, v as u64);
-            run_raised_handlers(pc, nr, cpu, mmu, proc, threads)
+            run_raised_handlers(pc, nr, cpu, mmu, proc)
         }
         Outcome::Exit(code) => SvcAction::Stop(SvcStop::Exited { code, pc }),
         Outcome::Signalled(sig) => SvcAction::Stop(SvcStop::Signalled { sig, pc }),
@@ -402,6 +417,10 @@ pub(super) fn handle_svc(
             *syscalls -= 1;
             match threads.block_on_wait(cpu) {
                 Step::Deadlock(why) => SvcAction::Blocked { pc, why },
+                Step::Switched => {
+                    proc.switch_thread(threads.current_tid());
+                    run_raised_handlers(cpu.regs.pc, nr, cpu, mmu, proc)
+                }
                 _ => SvcAction::Continue,
             }
         }
@@ -423,16 +442,10 @@ pub(super) fn handle_svc(
     }
 }
 
-/// After a syscall, enters the guest handlers of any raised signal that is now pending and unblocked.
-fn run_raised_handlers(
-    pc: u64,
-    nr: u64,
-    cpu: &mut Cpu,
-    mmu: &mut Memory,
-    proc: &mut Process,
-    threads: &Threads,
-) -> SvcAction {
-    match proc.deliver_raised(cpu, mmu, threads.is_single()) {
+/// After a syscall or thread switch, enters the guest handlers of any raised signal eligible for
+/// the current thread.
+fn run_raised_handlers(pc: u64, nr: u64, cpu: &mut Cpu, mmu: &mut Memory, proc: &mut Process) -> SvcAction {
+    match proc.deliver_raised(cpu, mmu) {
         None => SvcAction::Continue,
         Some(Outcome::Exit(code)) => SvcAction::Stop(SvcStop::Exited { code, pc }),
         Some(Outcome::Signalled(sig)) => SvcAction::Stop(SvcStop::Signalled { sig, pc }),
@@ -1387,36 +1400,61 @@ fn run_traced(
             cpu.counter_ticks = cpu.counter_ticks.max(insns);
         }
         // an `alarm`/`setitimer` expiry is noticed between slices, system call or not
+        task.proc.switch_thread(task.threads.current_tid());
         task.proc.set_retired_instructions(insns);
-        if task.proc.itimer_due() {
+        let pending_action = if task.proc.itimer_due() {
             let outcome = task.proc.fire_itimer();
             // as on Linux, an interrupted exclusive sequence has to start again
             cpu.exclusive = None;
-            let action = match outcome {
-                Outcome::Return(0) => run_raised_handlers(
-                    cpu.regs.pc,
-                    103,
-                    &mut cpu,
-                    &mut task.mmu.borrow_mut(),
-                    &mut task.proc,
-                    &task.threads,
-                ),
+            Some(match outcome {
+                Outcome::Return(0) => {
+                    run_raised_handlers(cpu.regs.pc, 103, &mut cpu, &mut task.mmu.borrow_mut(), &mut task.proc)
+                }
                 Outcome::Exit(code) => SvcAction::Stop(SvcStop::Exited { code, pc: cpu.regs.pc }),
                 Outcome::Signalled(sig) => SvcAction::Stop(SvcStop::Signalled { sig, pc: cpu.regs.pc }),
                 other => SvcAction::Stop(SvcStop::Panic {
                     nr: 103,
                     why: format!("unexpected signal outcome {other:?}"),
                 }),
-            };
-            if let SvcAction::Stop(stop) = action {
-                break svc_stop_report(
-                    stop,
-                    Some(&cpu),
-                    Some(&*task.mmu.borrow()),
-                    engine_name,
-                    insns,
-                    syscalls,
-                );
+            })
+        } else if task.proc.has_deliverable_signal() {
+            cpu.exclusive = None;
+            Some(run_raised_handlers(
+                cpu.regs.pc,
+                0,
+                &mut cpu,
+                &mut task.mmu.borrow_mut(),
+                &mut task.proc,
+            ))
+        } else {
+            None
+        };
+        if let Some(SvcAction::Stop(stop)) = pending_action {
+            match stop {
+                SvcStop::Signalled { sig, pc } if !is_main => {
+                    let pid = tasks.exit_signalled(sig);
+                    if tasks.enter_runnable(&mut cpu) || tasks.expire_and_enter(&mut cpu) {
+                        continue;
+                    }
+                    break fail(
+                        format!("deadlock: child process {pid} was killed by signal {sig} and no other task can run"),
+                        EXIT_BUDGET,
+                        StopDetail::at("budget_exhausted", &cpu, pc),
+                        engine_name,
+                        insns,
+                        syscalls,
+                    );
+                }
+                stop => {
+                    break svc_stop_report(
+                        stop,
+                        Some(&cpu),
+                        Some(&*task.mmu.borrow()),
+                        engine_name,
+                        insns,
+                        syscalls,
+                    );
+                }
             }
         }
         let slice = task.threads.slice(opts.max_instructions - insns);

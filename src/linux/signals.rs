@@ -43,8 +43,9 @@ const SIGNAL_QUEUE_LIMIT: usize = 1024;
 #[derive(Clone)]
 pub(super) struct PendingSignal {
     sig: u64,
-    thread: bool,
-    /// The first 48 bytes of the `siginfo` that `rt_sigqueueinfo` gave.
+    /// `Some(tid)` for `tkill`/`tgkill`, `None` for process-directed signals.
+    target_tid: Option<u32>,
+    /// The first 48 bytes of the `siginfo` that `rt_sigqueueinfo` or `pidfd_send_signal` gave.
     info: Option<[u8; 48]>,
 }
 const MC: u64 = 128 + 176;
@@ -131,9 +132,62 @@ impl Process {
         0
     }
 
-    /// `tgkill(tgid, tid, sig)` and `tkill(tid, sig)` aimed at the guest's only thread, as `raise` and `abort` do
-    /// (musl uses `tkill`, glibc `tgkill`). A signal that is blocked stays pending until `rt_sigprocmask` unblocks it,
-    /// as in the kernel; `musl`'s `abort` relies on that order.
+    /// Registers a newly cloned thread: inherits the creator's signal mask and starts with
+    /// `sigaltstack` disabled (`SS_DISABLE`), matching Linux 6.18.65.
+    pub(super) fn register_thread(&mut self, tid: u32) {
+        self.thread_sigstate.insert(tid, (self.signal_mask, [0, SS_DISABLE, 0]));
+    }
+
+    /// Saves the outgoing thread's `(signal_mask, alt_stack)` and loads `tid`'s state.
+    pub(super) fn switch_thread(&mut self, tid: u32) {
+        if tid == self.current_tid {
+            return;
+        }
+        let prev = self.current_tid;
+        self.thread_sigstate.insert(prev, (self.signal_mask, self.alt_stack));
+        let (mask, alt) = self.thread_sigstate.remove(&tid).unwrap_or((0, [0, SS_DISABLE, 0]));
+        self.signal_mask = mask;
+        self.alt_stack = alt;
+        self.current_tid = tid;
+    }
+
+    /// Drops a dead thread's saved signal state and thread-directed pending signals. If the dead
+    /// thread was active, loads `next_tid` without re-saving `dead_tid`.
+    pub(super) fn retire_thread(&mut self, dead_tid: u32, next_tid: u32) {
+        self.signals.retain(|p| p.target_tid != Some(dead_tid));
+        if dead_tid == self.current_tid {
+            let (mask, alt) = self
+                .thread_sigstate
+                .remove(&next_tid)
+                .unwrap_or((0, [0, SS_DISABLE, 0]));
+            self.signal_mask = mask;
+            self.alt_stack = alt;
+            self.current_tid = next_tid;
+        } else {
+            self.thread_sigstate.remove(&dead_tid);
+        }
+    }
+
+    fn is_live_tid(&self, tid: u32) -> bool {
+        tid == self.current_tid || self.thread_sigstate.contains_key(&tid)
+    }
+
+    fn mask_of(&self, tid: u32) -> u64 {
+        if tid == self.current_tid {
+            self.signal_mask
+        } else {
+            self.thread_sigstate.get(&tid).map_or(0, |s| s.0)
+        }
+    }
+
+    fn any_thread_unblocked(&self, sig: u64) -> bool {
+        let bit = 1u64 << (sig - 1);
+        self.signal_mask & bit == 0 || self.thread_sigstate.values().any(|&(mask, _)| mask & bit == 0)
+    }
+
+    /// `tgkill(tgid, tid, sig)` and `tkill(tid, sig)` aimed at a live thread of this process.
+    /// Signals are queued directly to the target thread's queue and mask; a blocked signal stays
+    /// pending until that thread unblocks it via `rt_sigprocmask`.
     pub(super) fn sys_tgkill(&mut self, a: [u64; 6]) -> Outcome {
         if (a[0] as i64) <= 0 {
             return Outcome::Return(-EINVAL);
@@ -148,13 +202,13 @@ impl Process {
         if (a[0] as i64) <= 0 || a[1] > 64 {
             return Outcome::Return(-EINVAL);
         }
-        if a[0] != u64::from(self.pid) {
+        let Some(tid) = u32::try_from(a[0]).ok().filter(|&t| self.is_live_tid(t)) else {
             return Outcome::Return(-ESRCH);
-        }
+        };
         if a[1] == 0 {
             return Outcome::Return(0);
         }
-        self.send_signal(a[1], true, None)
+        self.send_signal(a[1], Some(tid), None)
     }
 
     /// `kill(pid, sig)`: its own pid and `0` (its process group) name it and take the self path.
@@ -188,7 +242,7 @@ impl Process {
         if sig == 0 {
             return Outcome::Return(0);
         }
-        self.send_signal(sig as u64, false, None)
+        self.send_signal(sig as u64, None, None)
     }
 
     /// Reads and validates a 48-byte user `siginfo_t` for `rt_sigqueueinfo` and `pidfd_send_signal`,
@@ -250,7 +304,7 @@ impl Process {
         if sig == 0 {
             return Outcome::Return(0);
         }
-        self.send_signal(sig as u64, false, Some(info))
+        self.send_signal(sig as u64, None, Some(info))
     }
 
     /// `pidfd_send_signal(pidfd, sig, info, flags)` (syscall 424): sends `sig` to the process
@@ -288,7 +342,7 @@ impl Process {
             if sig == 0 {
                 return Outcome::Return(0);
             }
-            return self.send_signal(sig as u64, false, if infop == 0 { None } else { Some(info) });
+            return self.send_signal(sig as u64, None, if infop == 0 { None } else { Some(info) });
         }
         Outcome::Kill {
             pid: target_pid,
@@ -298,15 +352,15 @@ impl Process {
     }
 
     /// Queues `sig` (1 to 64) and acts on it if it is not blocked.
-    fn send_signal(&mut self, sig: u64, thread: bool, info: Option<[u8; 48]>) -> Outcome {
-        let queued = self.signals.iter().any(|p| p.sig == sig && p.thread == thread);
+    fn send_signal(&mut self, sig: u64, target_tid: Option<u32>, info: Option<[u8; 48]>) -> Outcome {
+        let queued = self.signals.iter().any(|p| p.sig == sig && p.target_tid == target_tid);
         let full = sig >= 32 && self.signals.iter().filter(|p| p.sig >= 32).count() >= SIGNAL_QUEUE_LIMIT;
         // over the limit Linux refuses `tkill` and `sigqueue`; a `kill` succeeds and the signal is pending once
-        if full && (thread || info.is_some()) {
+        if full && (target_tid.is_some() || info.is_some()) {
             return Outcome::Return(-EAGAIN);
         }
         if !queued || (sig >= 32 && !full) {
-            self.signals.push(PendingSignal { sig, thread, info });
+            self.signals.push(PendingSignal { sig, target_tid, info });
         }
         self.deliver_pending().unwrap_or(Outcome::Return(0))
     }
@@ -320,7 +374,7 @@ impl Process {
     /// (`0` once the signal is pending); acting on it is the caller's job, so the disposition can
     /// remove this task from the runner's table.
     pub(super) fn queue_foreign_signal(&mut self, sig: u64, info: Option<[u8; 48]>) -> i64 {
-        let queued = self.signals.iter().any(|p| p.sig == sig && !p.thread);
+        let queued = self.signals.iter().any(|p| p.sig == sig && p.target_tid.is_none());
         let full = sig >= 32 && self.signals.iter().filter(|p| p.sig >= 32).count() >= SIGNAL_QUEUE_LIMIT;
         if full && info.is_some() {
             // over the limit Linux refuses `sigqueue`; a `kill` succeeds and the signal is pending once
@@ -329,7 +383,7 @@ impl Process {
         if !queued || (sig >= 32 && !full) {
             self.signals.push(PendingSignal {
                 sig,
-                thread: false,
+                target_tid: None,
                 info,
             });
         }
@@ -339,7 +393,7 @@ impl Process {
     /// Whether `sig` sent now would run a handler or take a default action that ends the process.
     pub(super) fn signal_would_act(&self, sig: u64) -> bool {
         let handler = u64::from_le_bytes(self.sigactions[sig as usize][0..8].try_into().unwrap());
-        handler != 1 && self.signal_mask & 1 << (sig - 1) == 0
+        handler != 1 && self.any_thread_unblocked(sig)
     }
 
     /// The `SIGALRM` of an expired `ITIMER_REAL`: process-wide, `si_code` `SI_KERNEL`, no sender.
@@ -347,7 +401,7 @@ impl Process {
         let mut info = [0u8; 48];
         info[0..4].copy_from_slice(&(SIGALRM as i32).to_le_bytes());
         info[8..12].copy_from_slice(&SI_KERNEL.to_le_bytes());
-        self.send_signal(SIGALRM, false, Some(info))
+        self.send_signal(SIGALRM, None, Some(info))
     }
 
     /// Queues the exit signal of a child that just exited (`clone`'s low byte: what glibc's `fork`
@@ -363,7 +417,12 @@ impl Process {
         if !(1..=64).contains(&exit_signal) {
             return;
         }
-        if exit_signal < 32 && self.signals.iter().any(|p| p.sig == exit_signal && !p.thread) {
+        if exit_signal < 32
+            && self
+                .signals
+                .iter()
+                .any(|p| p.sig == exit_signal && p.target_tid.is_none())
+        {
             return;
         }
         let mut info = [0u8; 48];
@@ -374,22 +433,49 @@ impl Process {
         info[24..28].copy_from_slice(&(status & 0xff).to_le_bytes());
         self.signals.push(PendingSignal {
             sig: exit_signal,
-            thread: false,
+            target_tid: None,
             info: Some(info),
         });
     }
 
-    /// The pending signals as a mask (bit `n - 1`), both queues together.
+    /// The pending signals visible to the current thread as a mask (bit `n - 1`), combining its
+    /// own queue with the process-directed queue.
     pub(super) fn pending_set(&self) -> u64 {
-        self.signals.iter().fold(0, |set, p| set | 1 << (p.sig - 1))
+        self.signals
+            .iter()
+            .filter(|p| p.target_tid.is_none() || p.target_tid == Some(self.current_tid))
+            .fold(0, |set, p| set | 1 << (p.sig - 1))
     }
 
-    /// The signal Linux would take next among those in `allowed`: the thread's queue first, then the lowest
-    /// number, then the oldest.
-    fn next_signal(&self, allowed: u64) -> Option<usize> {
+    /// Fast check for whether any pending signal can be acted on now (for `current_tid`, or as a
+    /// process-wide default/ignored action on any unblocked thread).
+    pub(super) fn has_deliverable_signal(&self) -> bool {
+        const UNBLOCKABLE: u64 = 1 << 8 | 1 << 18;
+        if self.signals.is_empty() {
+            return false;
+        }
+        self.signals.iter().any(|p| {
+            let bit = 1u64 << (p.sig - 1);
+            let handler = u64::from_le_bytes(self.sigactions[p.sig as usize][0..8].try_into().unwrap());
+            match p.target_tid {
+                Some(tid) if tid == self.current_tid => (!self.signal_mask | UNBLOCKABLE) & bit != 0,
+                Some(tid) if handler <= 1 => (!self.mask_of(tid) | UNBLOCKABLE) & bit != 0,
+                Some(_) => false,
+                None if handler <= 1 => (UNBLOCKABLE & bit != 0) || self.any_thread_unblocked(p.sig),
+                None => !self.signal_mask & bit != 0,
+            }
+        })
+    }
+
+    /// The signal the current thread would take next among those in `allowed`: its thread queue
+    /// first, then the lowest number, then the oldest.
+    fn next_signal_for_current(&self, allowed: u64) -> Option<usize> {
         (0..self.signals.len())
-            .filter(|&i| allowed & 1 << (self.signals[i].sig - 1) != 0)
-            .min_by_key(|&i| (!self.signals[i].thread, self.signals[i].sig, i))
+            .filter(|&i| {
+                let p = &self.signals[i];
+                (p.target_tid.is_none() || p.target_tid == Some(self.current_tid)) && allowed & (1 << (p.sig - 1)) != 0
+            })
+            .min_by_key(|&i| (self.signals[i].target_tid.is_none(), self.signals[i].sig, i))
     }
 
     /// The tail of Linux's `do_sigaction`: once `sig` is set to `SIG_IGN`, or to `SIG_DFL` where the default action is
@@ -402,60 +488,62 @@ impl Process {
         }
     }
 
-    /// Delivers the lowest pending, unblocked signal that has an effect. A default action that terminates the
-    /// process is [`Outcome::Signalled`]: the runner ends the guest with status `128 + signal`, as a shell
-    /// reports it, and a forked child's parent reaps the signal's number as its wait status. Returns `None`
-    /// when nothing ends or stops the run. A signal with a guest handler stays pending for
-    /// [`Process::deliver_raised`], which has the CPU to run it on. The stop actions are not implemented.
+    /// Acts on pending unblocked signals whose disposition is ignore or default (`SIG_DFL`/`SIG_IGN`).
+    /// A default action that terminates the process is [`Outcome::Signalled`]: the runner ends the
+    /// guest with status `128 + signal`, and a forked child's parent reaps the signal's number as
+    /// its wait status. Caught handlers stay pending for [`Process::deliver_raised`], which skips
+    /// signals targeted at another thread until that thread runs.
     pub(super) fn deliver_pending(&mut self) -> Option<Outcome> {
         const UNBLOCKABLE: u64 = 1 << 8 | 1 << 18; // SIGKILL, SIGSTOP
         loop {
-            let sig = self.signals[self.next_signal(!self.signal_mask | UNBLOCKABLE)?].sig;
+            let idx = self.signals.iter().position(|p| {
+                let bit = 1u64 << (p.sig - 1);
+                let handler = u64::from_le_bytes(self.sigactions[p.sig as usize][0..8].try_into().unwrap());
+                if handler > 1 {
+                    return false;
+                }
+                match p.target_tid {
+                    Some(tid) => (!self.mask_of(tid) | UNBLOCKABLE) & bit != 0,
+                    None => (UNBLOCKABLE & bit != 0) || self.any_thread_unblocked(p.sig),
+                }
+            })?;
+            let sig = self.signals[idx].sig;
             let handler = u64::from_le_bytes(self.sigactions[sig as usize][0..8].try_into().unwrap());
-            if handler > 1 {
-                return None;
+            let target = self.signals[idx].target_tid;
+            if handler == 1 || matches!(sig, 17 | 18 | 23 | 28) {
+                self.signals
+                    .retain(|p| p.sig != sig || (target.is_some() && p.target_tid != target));
+                continue;
             }
             self.signals.retain(|p| p.sig != sig);
-            match handler {
-                1 => {} // SIG_IGN
-                _ => match sig {
-                    17 | 18 | 23 | 28 => {} // SIGCHLD, SIGCONT, SIGURG, SIGWINCH: ignored by default
-                    19..=22 => {
-                        return Some(Outcome::Unimplemented(format!(
-                            "default stop action of signal {sig} (tgkill)"
-                        )));
-                    }
-                    _ => return Some(Outcome::Signalled(sig)),
-                },
+            if matches!(sig, 19..=22) {
+                return Some(Outcome::Unimplemented(format!(
+                    "default stop action of signal {sig} (tgkill)"
+                )));
             }
+            return Some(Outcome::Signalled(sig));
         }
     }
 
-    /// Enters the guest handler of every pending, unblocked signal that has one. Call it once the syscall's
-    /// result is in `x0`: each frame saves the registers as they are. As in the kernel, the lowest number is
-    /// framed first, so the highest runs first.
-    ///
-    /// `one_thread`: the signal mask is shared by all guest threads here, so with more than one the handler
-    /// could run on the wrong thread; that stays a stop.
-    pub(super) fn deliver_raised(&mut self, cpu: &mut Cpu, mmu: &mut Memory, one_thread: bool) -> Option<Outcome> {
+    /// Enters the guest handler of every pending, unblocked signal eligible for the current thread.
+    /// Call it once the syscall's result is in `x0` (or before resuming a switched thread): each
+    /// frame saves the registers as they are and uses the current thread's `signal_mask` and
+    /// `alt_stack`. As in the kernel, the lowest number is framed first, so the highest runs first.
+    pub(super) fn deliver_raised(&mut self, cpu: &mut Cpu, mmu: &mut Memory) -> Option<Outcome> {
         loop {
             if let Some(outcome) = self.deliver_pending() {
                 return Some(outcome);
             }
-            let next = self.next_signal(!self.signal_mask)?;
-            let sig = self.signals[next].sig;
-            if !one_thread {
-                return Some(Outcome::Unimplemented(format!(
-                    "delivery of signal {sig} to a guest handler with more than one thread (tgkill)"
-                )));
-            }
+            let next = self.next_signal_for_current(!self.signal_mask)?;
             let PendingSignal {
-                thread, info: queued, ..
+                sig,
+                target_tid,
+                info: queued,
             } = self.signals.remove(next);
             // siginfo's `_kill` member is {si_pid, si_uid}
             let sender = u64::from(self.pid) | UID << 32;
             let pc = cpu.regs.pc;
-            let code = if thread { SI_TKILL } else { SI_USER };
+            let code = if target_tid.is_some() { SI_TKILL } else { SI_USER };
             if !self.push_signal_frame(sig, code as u32, sender, 0, None, pc, cpu, mmu)
                 // siginfo is at the new stack pointer
                 || queued.is_some_and(|info| mmu.write_bytes(cpu.regs.sp, &info).is_err())
@@ -789,7 +877,7 @@ mod tests {
         proc.queue_child_exit_signal(SIGCHLD, 3, 7, CLD_EXITED);
         assert_eq!(proc.signals.len(), 1);
 
-        assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu, true), None);
+        assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu), None);
         assert_eq!(cpu.regs.pc, 0x40_8000, "the handler runs");
         assert_eq!(cpu.regs.x[0], 17);
         assert_eq!(cpu.regs.x[1], cpu.regs.sp, "SA_SIGINFO: x1 is the siginfo");
@@ -817,7 +905,7 @@ mod tests {
 
         proc.queue_child_exit_signal(SIGCHLD, 2, 15, CLD_KILLED);
         assert_eq!(proc.pending_set(), 1 << 16, "SIGCHLD is pending");
-        assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu, true), None);
+        assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu), None);
         let sp = cpu.regs.sp;
         assert_eq!(siginfo_u32(&mmu, sp, 0), 17, "si_signo");
         assert_eq!(siginfo_u32(&mmu, sp, 8), CLD_KILLED as u32, "si_code");
@@ -855,12 +943,12 @@ mod tests {
         proc.signal_mask = 1 << 16;
 
         proc.queue_child_exit_signal(SIGCHLD, 2, 42, CLD_EXITED);
-        assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu, true), None);
+        assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu), None);
         assert_eq!(cpu.regs.pc, 0x40_2000, "blocked: the handler does not run");
         assert_eq!(proc.pending_set(), 1 << 16, "blocked: still pending");
 
         proc.signal_mask = 0;
-        assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu, true), None);
+        assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu), None);
         assert_eq!(cpu.regs.pc, 0x40_8000, "unblocked: the handler runs");
         assert_eq!(siginfo_u32(&mmu, cpu.regs.sp, 24), 42);
     }
@@ -891,7 +979,7 @@ mod tests {
         assert_eq!(proc.signals.len(), 1);
         assert_eq!(proc.pending_set(), 1 << 9);
 
-        assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu, true), None);
+        assert_eq!(proc.deliver_raised(&mut cpu, &mut mmu), None);
         assert_eq!(cpu.regs.pc, 0x40_8000, "the handler runs");
         let sp = cpu.regs.sp;
         assert_eq!(siginfo_u32(&mmu, sp, 0), 10, "si_signo");
