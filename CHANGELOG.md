@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Verify: added [`tools/seqfuzz`](tools/seqfuzz/README.md), which runs seeded A64 instruction sequences on an AArch64 Linux host and on the interpreter, Tier-3 and Tier-4 and compares one state digest per seed, and a `seqfuzz` workflow for the `ubuntu-24.04-arm` runner. Coverage and limits in [LIMITS.md](docs/LIMITS.md) ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095) M2).
+
 ## v1.3.0 (2026-12-28)
 
 - Added: the GDB stub serves an AArch64 core and FPU target description, so `v0`-`v31`, `fpsr` and `fpcr` can be read and written; a GDB walkthrough in [QUICKSTART.md](docs/QUICKSTART.md) ([#1093](https://github.com/hffgzktbcc-blip/ounce-core/issues/1093) M3).

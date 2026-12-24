@@ -1,0 +1,65 @@
+name: Instruction sequences vs hardware
+
+# tools/seqfuzz: N seeded A64 sequences run on the runner's own chip (the reference) and on the
+# interpreter, Tier-3 and Tier-4; a seed agrees when all four write the same 8-byte digest.
+# Pull requests that touch the engines run a fixed 100 seeds from seed 1, so an unrelated change
+# cannot fail by date. A manual run defaults to 1000 seeds from the UTC date times 1000000.
+# Coverage and limits: tools/seqfuzz/README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: 'First seed (default: UTC date YYYYMMDD x 1000000)'
+        required: false
+      count:
+        description: 'Number of seeds (default 1000)'
+        required: false
+        default: '1000'
+  pull_request:
+    paths:
+      - 'tools/seqfuzz/**'
+      - 'src/cpu/**'
+      - 'src/mmu/**'
+      - 'src/linux/**'
+      - 'crates/ounce-recompiler/**'
+      - 'Cargo.lock'
+      - '.github/workflows/seqfuzz.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  seqfuzz:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build ounce-core (Tier-4)
+        run: cargo build --release --locked --features native-jit
+      - name: Format, lint and test seqfuzz
+        run: |
+          cargo fmt --check --manifest-path tools/seqfuzz/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path tools/seqfuzz/Cargo.toml -- -D warnings
+          cargo test --locked --manifest-path tools/seqfuzz/Cargo.toml
+      - name: Print the reference chip
+        run: grep -m1 'CPU part' /proc/cpuinfo
+      - name: Compare the engines with this hardware
+        env:
+          INPUT_SEED: ${{ inputs.seed }}
+          INPUT_COUNT: ${{ inputs.count }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            seed=1
+            count=100
+          else
+            seed=${INPUT_SEED:-$(date -u +%Y%m%d)000000}
+            count=${INPUT_COUNT:-1000}
+          fi
+          cargo run --release --locked --manifest-path tools/seqfuzz/Cargo.toml -- \
+            --ounce target/release/ounce-core --seed "$seed" --count "$count"
