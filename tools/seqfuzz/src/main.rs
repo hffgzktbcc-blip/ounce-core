@@ -212,6 +212,14 @@ fn check_seed(args: &Args, seed: u64, dir: &Path, tally: &mut Tally) -> Result<(
     let control_elf = dir.join(format!("control-{seed}.elf"));
     write_elf(&control_elf, &build(seed, &[]))?;
     let control = run_engine(&args.ounce, "tier4", &control_elf)?;
+    // The words agreed, so a crash or hang here is Tier-4's failure.
+    if !is_digest(&control) {
+        tally.mismatch += 1;
+        println!("seed {seed}: MISMATCH tier4 control={}", show(&control));
+        print_stderr(&control);
+        println!("  elf: {}", control_elf.display());
+        return Ok(());
+    }
     match (tier4, coverage(&control)) {
         (Some((native, total)), Some((control_native, control_total))) => {
             tally.agree += 1;

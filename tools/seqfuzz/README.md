@@ -3,7 +3,8 @@
 Each seed gives one sequence of A64 words, wrapped in a static AArch64 Linux ELF that runs the words 400 times,
 writes an 8-byte digest of the final state to stdout and exits. An AArch64 Linux host runs the ELF directly (the
 reference); `ounce-core` runs the same file on the interpreter, Tier-3 and Tier-4. A seed agrees when all four exit 0
-with the same 8 bytes. ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095) M2.)
+with the same 8 bytes. Each agreeing seed then runs once more on Tier-4 without the words (the control, for the
+native share); a crash or hang there is a Tier-4 mismatch. ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095) M2.)
 
 A match says these words, with these starting values, left the same digest on that chip. It says nothing about other
 words or other chips.

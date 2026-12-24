@@ -57,7 +57,7 @@ fn early_stop_prints_the_summary_first() {
 digest "$1"
 case "$1 $2" in
     *seed-2.elf*tier4) ;;
-    *control*) histogram 1 ;;
+    */elf/control-*) histogram 1 ;;
     *) histogram 9 ;;
 esac
 "#;
@@ -68,4 +68,19 @@ esac
     let share = at("agreeing seeds: 8/");
     let why = at("could_not_check: no Tier-4 histogram");
     assert!(summary < share && share < why, "{out}");
+}
+
+#[test]
+fn engine_crash_on_the_control_is_a_mismatch() {
+    let engine = r#"
+digest "$1"
+case "$1" in
+    */elf/control-*) kill -SEGV $$ ;;
+esac
+histogram 9
+"#;
+    let (status, out) = seqfuzz("control-crash", 1, engine);
+    assert_eq!(status, 1, "{out}");
+    assert!(out.contains("seed 1: MISMATCH tier4 control=signal 11/"), "{out}");
+    assert!(out.contains("0 agree, 1 mismatch, 0 could_not_check"), "{out}");
 }
