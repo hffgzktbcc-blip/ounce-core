@@ -353,6 +353,11 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - `run-elf --seed=N` replaces that fixed creation-order choice with a seeded one among the runnable threads: the same
   seed replays the same interleaving and a different seed explores a different one (reproducible race exploration),
   while the quantum, blocking and wake rules are unchanged; without the flag the schedule is exactly the old one.
+- An Armv8-A litmus suite (`tests/linux-elf/src/litmus.c`, `src/linux/litmus_tests.rs`: `MP+dmb.ish`, `MP+rel-acq`,
+  `SB+dmb.ish`, `LB+dmb.ish`, `IRIW+dmb.ish`, and 2-thread `LDAXR`/`STLXR`, `LDADDAL`, `CASAL` increment races) runs on
+  Interpreter, Tier-3 and Tier-4 under default and seeded schedules; because guest threads run sequentially on one host
+  thread, the emulator satisfies sequential consistency (a strict subset of Armv8-A) and never generates weak non-SC
+  behaviours permitted on real Arm hardware.
 - The engines agree on the output of any program without data races, but they switch threads at different instructions,
   so instruction counts differ.
 - Futex waiters are matched by address alone (private and shared futexes are one key space, which Linux keeps apart).
