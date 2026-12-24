@@ -10,8 +10,8 @@ use std::net::{TcpListener, TcpStream};
 const MAX_PACKET: usize = 0x4000;
 /// Longest memory read answered in one reply.
 const MAX_READ: u64 = 0x800;
-/// Registers in a `g` packet: `x0..x30`, `sp`, `pc`, `cpsr`.
-const G_REGISTERS: usize = 34;
+/// Registers in a `g` packet, in the order of [`target_xml`].
+const G_REGISTERS: usize = 68;
 /// Instructions between looks for a Ctrl-C while the guest runs.
 const INTERRUPT_POLL: u32 = 4096;
 const SIGINT: u8 = 2;
@@ -156,6 +156,13 @@ impl<S: Read + Write> Connection<S> {
                     return Ok(Resume::Detach);
                 }
                 "vCont?" => "vCont;c;C;s;S".into(),
+                t if t.starts_with("qSupported") => {
+                    format!("PacketSize={MAX_PACKET:x};QStartNoAckMode+;vContSupported+;qXfer:features:read+")
+                }
+                t if t.starts_with("qXfer:features:read:target.xml:") => {
+                    let range = &t["qXfer:features:read:target.xml:".len()..];
+                    xml_chunk(&target_xml(), range).unwrap_or_else(|| "E01".into())
+                }
                 "g" => (0..G_REGISTERS)
                     .filter_map(|n| target.read_register(n))
                     .map(|v| hex(&v))
@@ -227,15 +234,22 @@ fn answer(packet: &str, target: &mut impl Target, breakpoints: &mut HashSet<u64>
                 .zip(unhex(v))
                 .is_some_and(|(n, v)| target.write_register(n as usize, &v))
         })),
+        // A debugger that did not read the target description sends the core registers only.
         "G" => ok(unhex(rest).is_some_and(|mut bytes| {
-            (0..G_REGISTERS).all(|n| {
-                let len = if n == 33 { 4 } else { 8 };
+            for n in 0..G_REGISTERS {
+                if n >= 34 && bytes.is_empty() {
+                    break;
+                }
+                let len = register_len(n);
                 if bytes.len() < len {
                     return false;
                 }
                 let value: Vec<u8> = bytes.drain(..len).collect();
-                target.write_register(n, &value)
-            })
+                if !target.write_register(n, &value) {
+                    return false;
+                }
+            }
+            true
         })),
         "m" => rest
             .split_once(',')
@@ -266,6 +280,48 @@ fn answer(packet: &str, target: &mut impl Target, breakpoints: &mut HashSet<u64>
         }
         _ => String::new(),
     }
+}
+
+/// Width in bytes of register `n`.
+fn register_len(n: usize) -> usize {
+    match n {
+        34..=65 => 16,
+        33 | 66 | 67 => 4,
+        _ => 8,
+    }
+}
+
+/// The AArch64 core and FPU features GDB knows, so it shows `v0..v31`, `fpsr` and `fpcr`.
+fn target_xml() -> String {
+    let reg =
+        |name: &str, bits: usize, kind: &str| format!("<reg name=\"{name}\" bitsize=\"{bits}\" type=\"{kind}\"/>");
+    let core: String = (0..31)
+        .map(|n| reg(&format!("x{n}"), 64, "int"))
+        .chain([
+            reg("sp", 64, "data_ptr"),
+            reg("pc", 64, "code_ptr"),
+            reg("cpsr", 32, "int"),
+        ])
+        .collect();
+    let fpu: String = (0..32)
+        .map(|n| reg(&format!("v{n}"), 128, "uint128"))
+        .chain([reg("fpsr", 32, "int"), reg("fpcr", 32, "int")])
+        .collect();
+    format!(
+        "<?xml version=\"1.0\"?><!DOCTYPE target SYSTEM \"gdb-target.dtd\"><target><architecture>aarch64</architecture>\
+         <feature name=\"org.gnu.gdb.aarch64.core\">{core}</feature>\
+         <feature name=\"org.gnu.gdb.aarch64.fpu\">{fpu}</feature></target>"
+    )
+}
+
+/// Answers `qXfer` `offset,length`: `m` with more to come, `l` for the last chunk.
+fn xml_chunk(document: &str, range: &str) -> Option<String> {
+    let (offset, length) = range.split_once(',')?;
+    let offset = usize::from_str_radix(offset, 16).ok()?.min(document.len());
+    let length = usize::from_str_radix(length, 16).ok()?.min(MAX_READ as usize);
+    let end = offset.saturating_add(length).min(document.len());
+    let more = if end < document.len() { "m" } else { "l" };
+    Some(format!("{more}{}", &document[offset..end]))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -609,6 +665,32 @@ mod tests {
         ];
         assert_eq!(replies, expected);
         assert_eq!(breakpoints, HashSet::from([0x40]));
+    }
+
+    #[test]
+    fn target_description_is_offered_and_read_in_chunks() {
+        let (_, replies) = exchange(
+            &mut Fake::default(),
+            &mut HashSet::new(),
+            &[
+                "qSupported:multiprocess+",
+                "qXfer:features:read:target.xml:0,40",
+                "qXfer:features:read:target.xml:40,800",
+                "qXfer:features:read:target.xml:840,800",
+                "qXfer:features:read:target.xml:ffff,10",
+            ],
+        );
+        assert!(replies[0].contains("qXfer:features:read+"), "{}", replies[0]);
+        assert!(replies[1].starts_with("m<?xml"), "{}", replies[1]);
+        assert!(
+            replies[2].starts_with('m') && replies[3].starts_with('l'),
+            "{replies:?}"
+        );
+        assert_eq!(replies[4], "l");
+        let document: String = replies[1..4].iter().map(|r| &r[1..]).collect();
+        assert_eq!(document, target_xml());
+        assert_eq!(document.matches("<reg ").count(), G_REGISTERS);
+        assert!(document.contains("org.gnu.gdb.aarch64.fpu") && document.ends_with("</target>"));
     }
 
     #[test]

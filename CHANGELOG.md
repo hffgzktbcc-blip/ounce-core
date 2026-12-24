@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: the GDB stub serves an AArch64 core and FPU target description, so `v0`-`v31`, `fpsr` and `fpcr` can be read and written; a GDB walkthrough in [QUICKSTART.md](docs/QUICKSTART.md) ([#1093](https://github.com/hffgzktbcc-blip/ounce-core/issues/1093) M3).
 - Added: `run-elf --gdb=PORT` waits for a GDB remote debugger on `127.0.0.1` and runs the guest under it on the interpreter: registers, memory, step, continue, software breakpoints (guest memory is not patched), Ctrl-C, detach and kill. Note in [LIMITS.md](docs/LIMITS.md) ([#1093](https://github.com/hffgzktbcc-blip/ounce-core/issues/1093) M2).
 - Fuzz: `exec_a64_sequence` now also runs the fuzzed words 80 times and compares Tier-4 (`native-jit`) and Tier-3 with the interpreter. Note in [LIMITS.md](docs/LIMITS.md) ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095) M1).
 - Added: Tier-4 native lowering for `MultiplyLong` (`SMADDL`/`SMSUBL`/`UMADDL`/`UMSUBL`), `MultiplyHigh` (`SMULH`/`UMULH`), `DataProc1` (`RBIT`/`REV16`/`REV32`/`REV64`), non-flag `ADC`/`SBC`, and `LoadLiteral` (`Wt`/`Xt`/`SW`/`St`/`Dt`/`Qt`) using the IR ops already in `ounce-recompiler` 0.2.1, with differential tests across Interpreter, Tier-3, and Tier-4. `CLZ`, `CLS`, `ADCS`, and `SBCS` still fall back. Note in [LIMITS.md](docs/LIMITS.md) ([#1089](https://github.com/hffgzktbcc-blip/ounce-core/issues/1089) M1).
