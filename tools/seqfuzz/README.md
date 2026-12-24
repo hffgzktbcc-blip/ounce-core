@@ -32,7 +32,11 @@ The words depend only on the seed and `--len`, so a failing seed replays with `-
 
 Exit status: 1 on any mismatch, or if Tier-4 compiled none of the generated words; otherwise 2 if anything could not
 be checked (including: no AArch64 host and no `--reference-runner`); otherwise 0. The last lines give the counts and
-the share of the generated words' instructions that Tier-4 ran as native code.
+the share of the generated words' instructions that Tier-4 ran as native code, counted over agreeing seeds only.
+
+An AArch64 build run under user-mode QEMU (for example an arm64 container on an x86 host) cannot tell, and labels
+QEMU as hardware, so such a run is not a hardware result. If `/tmp` is mounted `noexec`, pass `--keep-dir` with a
+directory on an executable filesystem.
 
 The [`seqfuzz` workflow](../../.github/workflows/seqfuzz.yml) runs it on GitHub's `ubuntu-24.04-arm` runner and
 prints that chip's `CPU part`.
