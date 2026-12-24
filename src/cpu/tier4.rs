@@ -36,6 +36,10 @@ const MAX_BLOCK_INSNS: usize = 64;
 /// Most guest blocks, and guest instructions, compiled into one region (one host function).
 const MAX_REGION_BLOCKS: usize = 8;
 const MAX_REGION_INSNS: usize = 256;
+/// Most lanes of by-element FP in one translated block, and in one region. Each lane is a fused multiply-add or a
+/// multiply (on x86-64 with its own NaN rewrite), and compile time grows much faster than linearly with them,
+/// steeply so in a region with loops.
+const MAX_ELEM_LANES: usize = 32;
 
 // Exit codes of translated blocks (low 16 bits; `SVC` puts its immediate in bits 16..32).
 const EXIT_BRANCH: u32 = 0;
@@ -123,6 +127,8 @@ struct Lowerer {
     exact_fp: bool,
     /// Set by a `BL`/`BLR` terminator (see [`LoweredBlock::return_site`]).
     return_site: Option<u64>,
+    /// Lanes of by-element FP lowered into the block, counted against [`MAX_ELEM_LANES`].
+    elem_lanes: usize,
 }
 
 impl Lowerer {
@@ -1822,6 +1828,7 @@ impl Lowerer {
                 } else {
                     (1 + usize::from(q), 64 / esize)
                 };
+                self.elem_lanes += halves * usize::from(lanes);
                 // Every source half is read before the first write, since Vd may be Vn or Vm.
                 let mut res = [self.k(0), self.k(0)];
                 let sources = [(Reg::VLo(rn), Reg::VLo(rd)), (Reg::VHi(rn), Reg::VHi(rd))];
@@ -1974,12 +1981,14 @@ pub struct LoweredBlock {
     pub end: u64,
     /// Guest instructions in the block.
     pub insns: usize,
+    /// Lanes of by-element FP in the block.
+    pub elem_lanes: usize,
     /// `pc + 4` of a `BL`/`BLR` that ends the block: where the callee's `RET` will most likely go.
     pub return_site: Option<u64>,
 }
 
-/// Decodes from `pc` and lowers up to the first terminator, untranslated instruction or
-/// [`MAX_BLOCK_INSNS`]. `None` if the first instruction cannot be read or translated.
+/// Decodes from `pc` and lowers up to the first terminator, untranslated instruction,
+/// [`MAX_BLOCK_INSNS`] or [`MAX_ELEM_LANES`]. `None` if the first instruction cannot be read or translated.
 #[cfg(test)]
 pub fn lower_block(pc: u64, mmu: &Memory) -> Option<LoweredBlock> {
     lower_block_with(pc, mmu, true, false)
@@ -1992,6 +2001,7 @@ fn lower_block_with(pc: u64, mmu: &Memory, indirect_links: bool, exact_fp: bool)
         indirect_links,
         exact_fp,
         return_site: None,
+        elem_lanes: 0,
     };
     let mut cur = pc;
     let mut count = 0u32;
@@ -2006,8 +2016,16 @@ fn lower_block_with(pc: u64, mmu: &Memory, indirect_links: bool, exact_fp: bool)
             break Terminator::Exit(l.exit(EXIT_UNSUPPORTED, cur, count));
         };
         let before = l.b.len();
+        let elem_lanes = l.elem_lanes;
         match l.insn(cur, count, decode(raw)) {
             Ok(t) => {
+                // Over the lane budget: this instruction starts the next block. The first one of a block
+                // always stays, so that every block makes progress.
+                if l.elem_lanes > MAX_ELEM_LANES && count > 0 {
+                    l.b.truncate(before);
+                    l.elem_lanes = elem_lanes;
+                    break Terminator::Exit(l.exit(EXIT_FALLTHROUGH, cur, count));
+                }
                 count += 1;
                 cur = cur.wrapping_add(4);
                 if let Some(t) = t {
@@ -2030,6 +2048,7 @@ fn lower_block_with(pc: u64, mmu: &Memory, indirect_links: bool, exact_fp: bool)
         start: pc,
         end: cur,
         insns: count as usize,
+        elem_lanes: l.elem_lanes,
         return_site: l.return_site,
     })
 }
@@ -2322,6 +2341,7 @@ impl Tier4JitEngine {
         let mut region = vec![(pc, lowered)];
         if self.linking && self.regions {
             let mut insns = region[0].1.insns;
+            let mut elem_lanes = region[0].1.elem_lanes;
             let mut next = 0;
             while next < region.len() && region.len() < MAX_REGION_BLOCKS {
                 // Direct branches, plus the return site of a call so the callee's RET can come
@@ -2337,8 +2357,10 @@ impl Tier4JitEngine {
                     }
                     if let Some(l) = lower_block_with(target, mmu, self.indirect_links, self.exact_fp)
                         && insns + l.insns <= MAX_REGION_INSNS
+                        && elem_lanes + l.elem_lanes <= MAX_ELEM_LANES
                     {
                         insns += l.insns;
+                        elem_lanes += l.elem_lanes;
                         region.push((target, l));
                     }
                 }
@@ -4949,6 +4971,102 @@ mod tests {
         assert_eq!(cpu.regs.fpsr, crate::cpu::softfp::IOC);
         assert_eq!(lower_block_with(CODE, &mmu, true, false).unwrap().insns, 3);
         assert_eq!(lower_block_with(CODE, &mmu, true, true).unwrap().insns, 1);
+    }
+
+    /// Compile time grows much faster than linearly with the by-element lanes in one host function, so a block and
+    /// a region take at most 32 of them. The worst shapes, operands all over `v0`-`v31` in a straight run and in
+    /// blocks with back-edges, are split, still run natively and match the interpreter.
+    #[test]
+    fn many_fp_by_element_lanes_are_split_into_small_regions() {
+        let lanes = |word: u32| match decode(word) {
+            Instruction::SimdFpByElement { esize, q, scalar, .. } => ByElem {
+                op: 0,
+                esize: u32::from(esize),
+                q,
+                scalar,
+                rd: 0,
+                rn: 0,
+                rm: 0,
+                index: 0,
+            }
+            .lanes(),
+            _ => 0,
+        };
+        for (esize, q, scalar) in BY_ELEM_FORMS {
+            let word = |i: u32| {
+                let reg = |step, from| ((i * step + from) % 32) as u8;
+                let inst = ByElem {
+                    op: 1,
+                    esize,
+                    q,
+                    scalar,
+                    rd: reg(7, 0),
+                    rn: reg(11, 5),
+                    rm: reg(13, 9),
+                    index: (i % (128 / esize)) as u8,
+                };
+                (inst.word(), inst.lanes())
+            };
+            let per_block = 32 / word(0).1;
+            // a straight run
+            let mut straight: Vec<u32> = (0..248).map(|i| word(i).0).collect();
+            straight.push(0xD4000001); // svc #0
+            // eight blocks, each ending in a `b.eq` (never taken) back to an earlier one
+            let (mut loops, mut starts) = (Vec::new(), Vec::new());
+            for block in 0..8 {
+                starts.push(loops.len() as i64);
+                loops.extend((0..31).map(|i| word(block * 31 + i).0));
+                let back = starts[block as usize / 2] - loops.len() as i64;
+                loops.push(0x5400_0000 | (back as u32 & 0x7_FFFF) << 5);
+            }
+            loops.push(0xD4000001); // svc #0
+            for words in [straight, loops] {
+                let (mut cpu, mmu) = setup(&words);
+                for (r, v) in cpu.regs.v.iter_mut().enumerate() {
+                    *v = lanes_of(esize, |i| {
+                        if esize == 32 {
+                            u64::from(((r as u32 + i) as f32 / 7.0).to_bits())
+                        } else {
+                            (f64::from(r as u32 + i) / 7.0).to_bits()
+                        }
+                    });
+                }
+                let case = format!("esize {esize}, q {q}, scalar {scalar}, {} words", words.len());
+                assert_eq!(lower_block(CODE, &mmu).unwrap().insns, per_block as usize, "{case}");
+                let (c, m) = clone(&cpu, &mmu);
+                let reference = run_interp(c, m, 1_000);
+                let (t4, e) = run_tier4(cpu, mmu, 1_000);
+                assert_eq!(t4, reference, "{case}");
+                assert_eq!((e.fallback_insns, e.compile_failures), (0, 0), "{case}");
+                assert!(e.native_insns > 0, "{case}");
+                assert!(!e.blocks.is_empty(), "{case}");
+                for translation in e.blocks.values() {
+                    let compiled: u32 = translation
+                        .ranges
+                        .iter()
+                        .flat_map(|&(start, end)| (start..end).step_by(4))
+                        .map(|pc| lanes(words[((pc - CODE) / 4) as usize]))
+                        .sum();
+                    assert!(compiled <= 32, "{compiled} lanes in one region, {case}");
+                }
+            }
+        }
+    }
+
+    /// The lane budget is for by-element FP alone: it never stops a block before its first instruction, and other
+    /// instructions neither count against it nor get a shorter block.
+    #[test]
+    fn the_by_element_lane_budget_leaves_other_instructions_alone() {
+        const ADD: u32 = 0x9100_0421; // add x1, x1, #1
+        const FMLA: u32 = 0x4F81_1002; // fmla v2.4s, v0.4s, v1.s[0]
+        let insns = |words: &[u32]| lower_block(CODE, &setup(words).1).unwrap().insns;
+        assert_eq!(insns(&[ADD; 70]), 64);
+        let mut mixed = vec![ADD; 40];
+        mixed.extend([FMLA; 8]);
+        mixed.extend([ADD; 3]);
+        mixed.extend([FMLA, 0xD4000001]); // the ninth FMLA starts the next block
+        assert_eq!(insns(&mixed), 51);
+        assert_eq!(insns(&mixed[51..]), 2);
     }
 
     /// The code before an FMLA compiles on every host: on an x86 host without FMA3, Cranelift would need a

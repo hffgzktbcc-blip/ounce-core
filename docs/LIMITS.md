@@ -34,6 +34,7 @@ does **not** show.
   - [Forked processes are copies, scheduled one at a time.](#forked-processes-are-copies-scheduled-one-at-a-time)
   - [execve/execveat replace the process image.](#execveexecveat-replace-the-process-image)
   - [Host memory for translated code is capped, per tier.](#host-memory-for-translated-code-is-capped-per-tier)
+  - [Tier-4 can under-report FPSR exception flags.](#tier-4-can-under-report-fpsr-exception-flags)
   - [Files are a bounded in-memory scratch area:](#files-are-a-bounded-in-memory-scratch-area)
   - [File locks:](#file-locks)
   - [Standard input is empty](#standard-input-is-empty)
@@ -228,10 +229,13 @@ those forms checks both pages before it writes, one register at a time in a pair
 with an unsigned immediate offset was already native and still writes its two halves in turn). Vector `EXT` (`.8B`
 and `.16B`, every index) is native too, as are `FMUL`, `FMLA` and `FMLS` by element on `.2S`, `.4S` and `.2D` and their
 scalar `S`/`D` forms (every index). Those by-element forms fall back to Tier-3 while FPCR.RMode, FZ or DN is set and,
-because compiled FP raises no exception flags, once the program has touched `FPSR`; `FMLA`/`FMLS` also fall back on an
-x86-64 host without AVX and FMA3. On x86-64 their compile time grows faster than linearly with the number of them in
-one block: 248 `FMLA .4S` in a row took about 1 s to compile and run once, 63 took under 0.1 s (measured once on a
-shared x86-64 machine). As of M3 Tier-4 also lowers LSE `LD<op>`, `ST<op>` and `SWP` (`B`/`H`/`W`/`X`) and
+because compiled FP raises no exception flags, once the program has touched `FPSR` (what ran before is
+[not recovered](#tier-4-can-under-report-fpsr-exception-flags)); `FMLA`/`FMLS` also fall back on an x86-64 host without
+AVX and FMA3. A block and a region take at most 32 lanes of them (8 `FMLA .4S`), because compile time grows much faster
+than linearly with the lanes in one region, so longer code is split. With operands spread over `v0`-`v31`, in straight
+runs and in blocks with back-edges, the slowest region compiled in 0.12 s and a run of 248 `FMLA .4S` took about 0.4 s;
+without the budget one region of those took up to 17 s (each measured once on a shared x86-64 machine).
+As of M3 Tier-4 also lowers LSE `LD<op>`, `ST<op>` and `SWP` (`B`/`H`/`W`/`X`) and
 `LDAR`/`STLR` (with `LDLAR`/`STLLR`) to an ordinary load and/or store: guest threads run one at a time on one host
 thread and are not switched inside an instruction, so that is atomic for them; parallel guest threads
 ([#1096](https://github.com/hffgzktbcc-blip/ounce-core/issues/1096)) would need host atomics. `CAS`/`CASP`,
@@ -247,7 +251,8 @@ Each bullet moves text unchanged from the row named in bold.
 
 - The cumulative exception flags (IOC, DZC, OFC, UFC, IXC, IDC) are modelled in `FPSR` by the interpreter and Tier-3
   (unit test `fpsr_exception_flags_accumulate_and_clear` in `src/cpu/interpreter.rs`), and Tier-4 hands FP to the
-  interpreter once a program touches `FPSR`; trap enables are stored but never trap.
+  interpreter once a program touches `FPSR` ([not what Tier-4 compiled before
+  that](#tier-4-can-under-report-fpsr-exception-flags)); trap enables are stored but never trap.
 - FPCR rounding mode, flush-to-zero and default-NaN are modelled for FP arithmetic, FMA, sqrt, FRINT*, single/double
   FCVT, int conversions and compares, and scalar half precision (#553, #554, #558), and match a qemu-user AArch64
   reference on the fp-edge corpus at all nine FPCR values;
@@ -588,6 +593,16 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - Measured on one Apple M3 (peak memory footprint, programs of 1,000,000 and 4,000,000 basic blocks run 6 times,
   [script](../scripts/verify/tier3_memory.sh)): Tier-3 292 MB and 280 MB, Tier-4 357 MB and 348 MB.
 - With hot code (run 70 times) Tier-4's compiled regions cost much more: about 2.3 GB at 500,000 blocks.
+
+### Tier-4 can under-report `FPSR` exception flags.
+
+- Compiled FP raises no flags: scalar arithmetic, fused multiply-add, square root, compares and conversions, and
+  `FMUL`/`FMLA`/`FMLS` by element.
+- Flags raised only by compiled code before the program first accesses `FPSR` are lost, so that first `MRS FPSR` can
+  read too few. A loop that first overflows after it has been compiled reads `0x14` (OFC, IXC) on the interpreter,
+  Tier-3 and `qemu-aarch64`, and `0` on Tier-4.
+- From that first access on, Tier-4 leaves FP to Tier-3 and the flags accumulate. A program that accesses `FPSR` before
+  it computes, as `feclearexcept` does, is not affected.
 
 ### Files are a bounded in-memory scratch area:
 
