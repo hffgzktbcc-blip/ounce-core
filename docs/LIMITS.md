@@ -755,6 +755,19 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`,
   `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`) are implemented on the interpreter, Tier-3 and
   Tier-4 (via Tier-3 fallback).
+- The forms with an immediate operand also run on all three: `ADD`/`SUB`/`SUBR`/`SQADD`/`UQADD`/`SQSUB`/`UQSUB`,
+  `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FMOV` (`FDUP`, and predicated `FCPY`), unpredicated
+  `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN` with their
+  constant, and `FCM{GE,GT,LT,LE,EQ,NE}` with `#0.0`. Wide-element shifts and `FTMAD` are not implemented. These were
+  checked against `qemu-aarch64` 8.2.2 (`-cpu max,sve128=on`), **not against SVE hardware**: every immediate value of
+  every encoding, with mostly fixed register fields and random plus edge-case inputs (`FPCR` `RMode`/`FZ`/`FZ16`/`DN`
+  swept for the FP forms), gave the same results, `FPSR` and NZCV on all three, and the decoder accepts exactly the
+  words of these encodings that qemu runs. Counts, from a local run that is not committed: 134,688 words
+  enumerated against the decoder, and 64,738 defined words (438,720 executions) with identical results. The `sve-kat`
+  harness now includes these forms.
+- Known difference from `qemu-aarch64` in the older vector-operand FP forms: with `FPCR.FZ` or `FZ16` set, half-precision
+  `FSQRT`, `FCM*`, `FMAX`/`FMIN` (and `NM`) and the FP reductions follow `FZ` where they should follow `FZ16`, and
+  single- and double-precision `FCM*`, `FMAX`/`FMIN` and reductions do not set `FPSR.IDC` when they flush an input.
 - The SVE2 bitwise ternary instructions `EOR3`, `BCAX`, `BSL`, `BSL1N`, `BSL2N` and `NBSL`, the
   absolute-difference-and-accumulate pair `SABA`/`UABA`, and the predicated halving adds and subtracts
   `SHADD`/`UHADD`/`SHSUB`/`UHSUB`/`SRHADD`/`URHADD`/`SHSUBR`/`UHSUBR`, and the predicated saturating adds and subtracts

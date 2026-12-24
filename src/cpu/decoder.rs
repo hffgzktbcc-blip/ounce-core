@@ -3097,7 +3097,7 @@ fn sign_extend(val: u64, bits: u32) -> i64 {
 }
 
 /// Decodes an ARMv8 bitmask immediate (`N:imms:immr`) for `AND`, `ORR`, `EOR`, and `ANDS`.
-fn decode_bit_mask(is_64: bool, n: u8, imms: u8, immr: u8) -> Option<u64> {
+pub(super) fn decode_bit_mask(is_64: bool, n: u8, imms: u8, immr: u8) -> Option<u64> {
     if !is_64 && n != 0 {
         return None;
     }
