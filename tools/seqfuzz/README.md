@@ -27,6 +27,10 @@ cargo run --release --locked --manifest-path tools/seqfuzz/Cargo.toml -- \
 | `--reference-runner PATH` | none | on a host that is not AArch64 Linux, run the ELF under this program (for example `qemu-aarch64`); the output says `not hardware`. Ignored on AArch64 Linux |
 | `--keep-dir DIR` | a temporary directory | where ELF files are written; only those of failed or unchecked seeds remain |
 
+Each child run is limited to 30 seconds; on a timeout its whole process group is killed, including what a
+`--reference-runner` wrapper started. Because of that group, Ctrl-C on `seqfuzz` does not reach a running child. Of a
+child's output, the first 64 KiB of stdout and the last 64 KiB of stderr are kept.
+
 The words depend only on the seed and `--len`, so a failing seed replays with `--seed S --count 1` and the same
 `--len`.
 
