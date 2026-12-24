@@ -29,10 +29,8 @@ Take the user's task, or else the top item. Remove it when its PR merges. Items 
 
 ## In flight
 
-| PR | Area | Status |
-|---|---|---|
-| #1583 | `docs/REPRODUCE.md` (outside contributor `AbhijitK20`) | Reviewed and verified accurate; waiting on owner merge gate |
+None.
 
 ## Decisions waiting on the owner
 
-- **#1583 (owner merge gate):** outside contributor PR (`AbhijitK20`) updating `docs/REPRODUCE.md`; reviewed and accurate, ready for owner merge. <!-- done-if: none owner merge gate on outside contributor PR -->
+None.
