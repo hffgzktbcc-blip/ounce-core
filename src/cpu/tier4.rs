@@ -4047,8 +4047,11 @@ mod tests {
         // Loop 4 times over crc32b w0, w0, w1 (untranslated) so Tier-4 compiles surrounding code and falls back on Crc32.
         let words = [
             0x1ac1_4000u32, // crc32b w0, w0, w1
+            0x6e22_8c20,    // cmeq v0.16b, v1.16b, v2.16b
+            0x0e20_5820,    // cnt v0.8b, v1.8b
+            0x2f08_a420,    // uxtl v0.8h, v1.8b
             0x7100_0442,    // subs w2, w2, #1
-            0x54ff_ffc1,    // b.ne -8
+            0x54ff_ff61,    // b.ne -20
             0xd400_0001,    // svc #0
         ];
         let (mut cpu, mmu) = setup(&words);
@@ -4066,6 +4069,15 @@ mod tests {
                 .any(|&(name, events, insns)| name == "Crc32" && events > 0 && insns > 0),
             "expected Crc32 in fallback histogram: {hist:?}"
         );
+        // Variants that cover many operations are keyed by op, so the ranking says which one is hot.
+        for name in ["SimdThreeSame.Cmeq", "SimdTwoMisc.Cnt", "SimdShiftImm.Ushll"] {
+            assert!(
+                hist.iter().any(|&(n, events, _)| n == name && events > 0),
+                "expected {name} in fallback histogram: {hist:?}"
+            );
+        }
+        // DataProc1 is lowered natively today, so check its key at the source.
+        assert_eq!(decode(0x5ac0_1020).variant_name(), "DataProc1.Clz"); // clz w0, w1
     }
 
     #[test]
