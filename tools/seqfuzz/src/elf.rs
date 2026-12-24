@@ -106,7 +106,14 @@ fn fold(rn: u32) -> u32 {
     0xcac0_0000 | (30 << 16) | (59 << 10) | (rn << 5) | 30
 }
 
-const MOVZ_X17_DATA: u32 = 0xd2a0_0a11; // movz x17, #0x50, lsl #16
+const _: () = assert!(DATA_BASE & !0xffff_0000 == 0, "one movz cannot load DATA_BASE");
+
+/// `movz x<rd>, #(DATA_BASE >> 16), lsl #16`
+const fn movz_data(rd: u32) -> u32 {
+    0xd2a0_0000 | ((DATA_BASE >> 16) as u32) << 5 | rd
+}
+
+const MOVZ_X17_DATA: u32 = movz_data(17);
 
 fn program(seed: u64, words: &[u32]) -> Vec<u32> {
     let mut rng = SplitMix64(seed);
@@ -154,7 +161,7 @@ fn program(seed: u64, words: &[u32]) -> Vec<u32> {
         MOVZ_X17_DATA,
         ldr(30, DIGEST_OFF),
         0xd51b_421f, // msr nzcv, xzr
-        0xd2a0_0a00, // movz x0, #0x50, lsl #16
+        movz_data(0),
         0x9101_0001, // add x1, x0, #0x40
         0x9102_0002, // add x2, x0, #0x80
     ]);
@@ -197,7 +204,7 @@ fn epilogue(code: &mut Vec<u32>) {
         code.extend([0x9eae_0000 | (v << 5), fold(0)]); // fmov x0, v<v>.d[1]
     }
     code.extend([
-        0xd2a0_0a00,                                   // movz x0, #0x50, lsl #16
+        movz_data(0),
         0xd280_0001 | ((SCRATCH_LEN as u32 / 8) << 5), // movz x1, #words
         0xf840_8402,                                   // loop: ldr x2, [x0], #8
         fold(2),
