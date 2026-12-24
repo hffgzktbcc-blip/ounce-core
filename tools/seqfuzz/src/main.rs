@@ -149,6 +149,19 @@ fn exit_status(tally: &Tally) -> u8 {
     }
 }
 
+/// The counts and Tier-4's native share.
+fn print_summary(tally: &Tally, reference: &str) {
+    println!(
+        "{} agree, {} mismatch, {} could_not_check; reference={reference}",
+        tally.agree, tally.mismatch, tally.unchecked
+    );
+    let share = 100.0 * tally.native as f64 / tally.total.max(1) as f64;
+    println!(
+        "tier4 native share of generated-word instructions, agreeing seeds: {}/{} ({share:.1}%)",
+        tally.native, tally.total
+    );
+}
+
 fn check_seed(args: &Args, seed: u64, dir: &Path, tally: &mut Tally) -> Result<(), String> {
     let elf = dir.join(format!("seed-{seed}.elf"));
     write_elf(&elf, &build(seed, &generate(seed, args.len)))?;
@@ -251,20 +264,13 @@ fn run(args: &Args) -> Result<u8, String> {
         let _ = fs::remove_dir(&dir);
     }
     if let Err(why) = stopped {
+        print_summary(&tally, &reference);
         println!("could_not_check: {why}");
         // A mismatch already seen still decides the exit status.
         return Ok(if tally.mismatch > 0 { 1 } else { 2 });
     }
 
-    println!(
-        "{} agree, {} mismatch, {} could_not_check; reference={reference}",
-        tally.agree, tally.mismatch, tally.unchecked
-    );
-    let share = 100.0 * tally.native as f64 / tally.total.max(1) as f64;
-    println!(
-        "tier4 native share of generated-word instructions, agreeing seeds: {}/{} ({share:.1}%)",
-        tally.native, tally.total
-    );
+    print_summary(&tally, &reference);
     if no_coverage(&tally) {
         println!("FAIL: Tier-4 compiled none of the generated words");
     }
