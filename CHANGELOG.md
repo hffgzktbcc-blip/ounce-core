@@ -4,6 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Verify: `tools/seqfuzz` adds `--profile structured` (immediate forms, `TBZ`/`TBNZ`, counted loops, calls, stack use, pair, register-offset and writeback accesses) and `--minimise`, prints a `replay:` line for each mismatching seed, and its workflow runs both profiles on pull requests. Coverage and limits in the [tool README](tools/seqfuzz/README.md) ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095) M3).
 - Verify: added [`tools/seqfuzz`](tools/seqfuzz/README.md), which runs seeded A64 instruction sequences on an AArch64 Linux host and on the interpreter, Tier-3 and Tier-4 and compares one state digest per seed, and a `seqfuzz` workflow for the `ubuntu-24.04-arm` runner. Coverage and limits in [LIMITS.md](docs/LIMITS.md) ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095) M2).
 - Verify: `tools/seqfuzz` keeps at most 64 KiB of each child output stream, and a timeout kills the child's whole process group ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095)).
 - Verify: a `tools/seqfuzz` run that stops early prints its counts and native share first ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095)).

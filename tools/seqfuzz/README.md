@@ -4,7 +4,7 @@ Each seed gives one sequence of A64 words, wrapped in a static AArch64 Linux ELF
 writes an 8-byte digest of the final state to stdout and exits. An AArch64 Linux host runs the ELF directly (the
 reference); `ounce-core` runs the same file on the interpreter, Tier-3 and Tier-4. A seed agrees when all four exit 0
 with the same 8 bytes. Each agreeing seed then runs once more on Tier-4 without the words (the control, for the
-native share); a crash or hang there is a Tier-4 mismatch. ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095) M2.)
+native share); a crash or hang there is a Tier-4 mismatch. ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095) M2 and M3.)
 
 A match says these words, with these starting values, left the same digest on that chip. It says nothing about other
 words or other chips.
@@ -25,6 +25,8 @@ cargo run --release --locked --manifest-path tools/seqfuzz/Cargo.toml -- \
 | `--seed N` | 1 | first seed |
 | `--count N` | 100 | number of seeds (`N`, `N+1`, ...) |
 | `--len N` | 48 | words per sequence, 1 to 614 |
+| `--profile NAME` | `basic` | `basic` or `structured`; see [What is covered](#what-is-covered) |
+| `--minimise` | off | on a mismatch, replace units with `NOP` while the failure stays |
 | `--reference-runner PATH` | none | on a host that is not AArch64 Linux, run the ELF under this program (for example `qemu-aarch64`); the output says `not hardware`. Ignored on AArch64 Linux |
 | `--keep-dir DIR` | a temporary directory | where ELF files are written; only those of failed or unchecked seeds remain |
 
@@ -32,8 +34,15 @@ Each child run is limited to 30 seconds; on a timeout its whole process group is
 `--reference-runner` wrapper started. Because of that group, Ctrl-C on `seqfuzz` does not reach a running child. Of a
 child's output, the first 64 KiB of stdout and the last 64 KiB of stderr are kept.
 
-The words depend only on the seed and `--len`, so a failing seed replays with `--seed S --count 1` and the same
-`--len`.
+The words depend only on the profile, the seed and `--len`, so a failing seed replays with the arguments on its
+`replay:` line: `--profile P --seed S --count 1 --len L`.
+
+With `--minimise`, a seed whose engine differs from the reference is shrunk. The unit (see below) is the smallest
+thing replaced, and lengths and branch targets do not change. A candidate counts only if the reference still writes a
+digest and the same engine still differs and ends with the same status. The result is printed as `.inst` words with
+both digests and the path of `min-S.elf`. If the failure does not happen again, the output says `not reproducible`.
+Either way the exit status stays 1. Only the first differing engine is minimised, and a mismatch on the control ELF
+is not.
 
 Exit status: 1 on any mismatch, or if Tier-4 compiled none of the generated words; otherwise 2 if anything could not
 be checked (including: no AArch64 host and no `--reference-runner`); otherwise 0. The last lines give the counts and
@@ -48,6 +57,10 @@ prints that chip's `CPU part`.
 
 ## What is covered
 
+The profiles are frozen, so an old seed replays the same words.
+
+`basic`, one word per unit:
+
 - `ADD`/`ADDS`/`SUB`/`SUBS` (shifted register; `LSL`, `LSR`, `ASR`)
 - `AND`/`ORR`/`EOR`/`ANDS` (shifted register)
 - `ADC`/`ADCS`/`SBC`/`SBCS`, `MADD`/`MSUB`, `SMULH`/`UMULH`
@@ -58,6 +71,19 @@ prints that chip's `CPU part`.
 - `LDR`/`STR` of `B`, `H`, `W`, `X` (unsigned offset, 0 to 56 bytes from three fixed bases in a 256-byte scratch area)
 - `FADD`, `FSUB`, `FMUL`, `FDIV` (scalar double)
 
+`structured` draws units, which no branch from outside enters in the middle:
+
+- Every `basic` word except the branches.
+- Immediate `ADD`/`ADDS`/`SUB`/`SUBS`, `AND`/`ORR`/`EOR`/`ANDS`, `MOVZ`/`MOVN`/`MOVK`, `SBFM`/`BFM`/`UBFM`, `EXTR`,
+  `CCMP`.
+- Forward `B.cond`, `CBZ`/`CBNZ`, `TBZ`/`TBNZ` to the start of one of the next 8 units, or to the end.
+- A counted loop: 2 to 6 passes over 1 to 4 `basic` non-branch words (`SUBS`, `B.NE`).
+- A call: `BL` or `ADR` + `BLR` to 1 to 3 such words and a `RET`, with `x30` saved in `x17`.
+- `STP` with pre-index on SP, 1 to 3 such words, `LDP` with post-index of the same 16 bytes.
+- `LDP`/`STP` (`W`, `X`) and `LDPSW` with a signed offset; `LDR`/`STR` `X` with a register offset
+  (`x16` masked to 0..7, `LSL #3`); `LDR`/`STR` of `B`, `H`, `W`, `X` with pre- or post-index through `x17`, whose
+  new value is then folded into a register. All stay in the 256 scratch bytes.
+
 W and X forms are used where both exist. Some starting registers hold edge values (0, 1, all ones, the sign bit; for
 `d0` to `d7`, the zeros, infinity and a quiet NaN).
 
@@ -67,8 +93,10 @@ W and X forms are used where both exist. Some starting registers hold edge value
 - `FPCR` other than 0.
 - `FPSR` exception flags; only `QC` is in the digest.
 - Vector instructions beyond scalar `D` arithmetic (no SIMD, no SVE).
-- Backward branches other than the outer 400-pass loop.
+- Backward branches other than the outer 400-pass loop and, in `structured`, the counted loop. Loops and calls do
+  not nest, and their bodies are straight-line.
+- Indirect branches other than `structured`'s `BLR` and `RET`.
+- Signed single-register loads (`LDRSB`, `LDRSH`, `LDRSW`), and any use of the SP value itself.
 - Every other instruction and addressing form not listed above.
 
-The comparison is of one 8-byte digest at exit, not of the state after each instruction, and a failing sequence is not
-minimised automatically.
+The comparison is of one 8-byte digest at exit, not of the state after each instruction.

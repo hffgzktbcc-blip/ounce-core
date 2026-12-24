@@ -117,8 +117,9 @@ does **not** show.
   Tier-4 when the words contain `MRS`/`MSR FPSR`, and compares nothing further when a side hits the budget.
 - [`tools/seqfuzz`](../tools/seqfuzz/README.md) compares seeded sequences from a fixed list of encodings between the
   AArch64 host's chip and the interpreter, Tier-3 and Tier-4, by one 8-byte state digest per seed. It does not cover
-  exclusives or atomics, `FPCR` other than 0, `FPSR` exception flags, vector instructions beyond scalar `D`
-  arithmetic, or backward branches other than the outer loop.
+  exclusives or atomics, `FPCR` other than 0, `FPSR` exception flags or vector instructions beyond scalar `D`
+  arithmetic. The default `basic` profile has no backward branch other than the outer loop; `--profile structured`
+  adds only short counted loops, calls, stack use and more addressing forms, with no nesting.
 
 ### Scalar FMAX/FMIN/FMAXNM/FMINNM NaN handling matches ([fmaxnm-nan](verify/fmaxnm-nan/README.md))
 

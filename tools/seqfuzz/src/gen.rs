@@ -23,15 +23,15 @@ impl SplitMix64 {
     }
 
     /// A value in `0..n`; `n` is tiny, so the modulo bias does not matter.
-    fn below(&mut self, n: u64) -> u32 {
+    pub(crate) fn below(&mut self, n: u64) -> u32 {
         (self.next() % n) as u32
     }
 
-    fn dst(&mut self) -> u32 {
+    pub(crate) fn dst(&mut self) -> u32 {
         3 + self.below(13)
     }
 
-    fn src(&mut self) -> u32 {
+    pub(crate) fn src(&mut self) -> u32 {
         self.below(16)
     }
 
@@ -41,7 +41,7 @@ impl SplitMix64 {
 }
 
 /// One instruction; `left` counts the slots from this one to the end.
-fn word(rng: &mut SplitMix64, left: u64) -> u32 {
+pub(crate) fn word(rng: &mut SplitMix64, left: u64) -> u32 {
     let class = rng.below(13);
     let sf = rng.below(2) << 31;
     // Rn and Rm in their usual fields.
