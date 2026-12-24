@@ -205,3 +205,18 @@ fn minimise_needs_a_reference_digest() {
     assert_eq!(out.matches(".inst 0xd503201f").count(), 1, "{out}");
     assert!(out.contains("minimised: interpreter reference=exit 0/"), "{out}");
 }
+
+/// On AArch64 Linux the reference is the chip, which cannot be made to vary.
+#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+#[test]
+fn unrepeatable_reference_is_unchecked() {
+    let reference = "#!/bin/sh\nif [ -e again ]; then printf BBBBBBBB; else : > again; printf AAAAAAAA; fi\n";
+    let engine = "digest \"$1\"\nhistogram 9\n";
+    let (status, out) = seqfuzz_against(reference, "unrepeatable", 1, engine, &["--profile", "stateful"]);
+    assert_eq!(status, 2, "{out}");
+    assert!(
+        out.contains("seed 1: could_not_check: reference does not repeat"),
+        "{out}"
+    );
+    assert!(out.contains("0 agree, 0 mismatch, 1 could_not_check"), "{out}");
+}

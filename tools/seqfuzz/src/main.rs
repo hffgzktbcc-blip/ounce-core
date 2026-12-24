@@ -16,7 +16,7 @@ use seqfuzz::{MAX_LEN, Outcome, Profile, Unit, build_profile, execute, generate_
 
 const USAGE: &str = "usage: seqfuzz --ounce PATH [--seed N] [--count N] [--len N] \
                      [--reference-runner PATH] [--keep-dir DIR] \
-                     [--profile basic|structured] [--minimise]";
+                     [--profile basic|structured|stateful] [--minimise]";
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// Time for minimising, over all seeds of a run.
 const MINIMISE_BUDGET: Duration = Duration::from_secs(600);
@@ -51,7 +51,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--count" => count = value.parse().map_err(|_| bad())?,
             "--len" => len = value.parse().map_err(|_| bad())?,
             "--profile" => {
-                let all = [Profile::Basic, Profile::Structured];
+                let all = [Profile::Basic, Profile::Structured, Profile::Stateful];
                 profile = all.into_iter().find(|p| p.name() == value).ok_or_else(bad)?;
             }
             "--reference-runner" => reference_runner = Some(PathBuf::from(value)),
@@ -279,6 +279,20 @@ fn check_seed(args: &Args, seed: u64, dir: &Path, tally: &mut Tally) -> Result<(
         tally.unchecked += 1;
         println!("seed {seed}: could_not_check: reference={}", show(&reference));
         print_stderr(&reference);
+        println!("  elf: {}", elf.display());
+        return Ok(());
+    }
+
+    // A reference that varies cannot judge an engine.
+    let again = run_reference(args, &elf)?;
+    if !agrees(&reference, &again) {
+        tally.unchecked += 1;
+        println!(
+            "seed {seed}: could_not_check: reference does not repeat: {} then {}",
+            show(&reference),
+            show(&again)
+        );
+        replay();
         println!("  elf: {}", elf.display());
         return Ok(());
     }

@@ -7,7 +7,7 @@ use crate::r#gen::SplitMix64;
 /// Passes over the words. Tier-4 compiles a block after 64, so most passes come later.
 pub const ITERATIONS: u32 = 400;
 
-/// Longest sequence that keeps headers and code within 4 KiB.
+/// Longest sequence that keeps headers and code within 4 KiB (`stateful`: 8 KiB).
 pub const MAX_LEN: usize = 614;
 
 const BASE: u64 = 0x0040_0000;
@@ -23,6 +23,8 @@ const OUTPUT_OFF: u32 = 272;
 const DATA_LEN: usize = 280;
 const HDR_LEN: usize = 64 + 2 * 56; // Elf64_Ehdr + 2 Elf64_Phdr
 const TEXT_LIMIT: usize = 4096;
+/// `stateful` also handles `FPCR` and `FPSR` in every pass.
+const STATEFUL_TEXT_LIMIT: usize = 8192;
 
 /// Odd, so multiplying the running digest by it loses no bits.
 const DIGEST_MUL: u64 = 0xd134_2543_de82_ef95;
@@ -34,6 +36,34 @@ const BUILDER_STREAM: u64 = 0xa076_1d64_78bd_642f;
 const X_EDGES: [u64; 4] = [0, 1, u64::MAX, 1 << 63];
 /// +0.0, -0.0, infinity, quiet NaN.
 const D_EDGES: [u64; 4] = [0, 1 << 63, 0x7ff0 << 48, 0x7ff8 << 48];
+/// What `stateful` puts in `d` registers: `D_EDGES`, then for `D` and for `S`
+/// (in the low half) the smallest and largest subnormal and normal, 1.0, a
+/// signalling NaN and a quiet NaN with a payload; then the `S` infinity.
+const STATEFUL_D_EDGES: [u64; 19] = [
+    0,
+    1 << 63,
+    0x7ff0 << 48,
+    0x7ff8 << 48,
+    1,
+    0x000f_ffff_ffff_ffff,
+    0x0010_0000_0000_0000,
+    0x7fef_ffff_ffff_ffff,
+    0x3ff0_0000_0000_0000,
+    0x7ff0_0000_0000_0001,
+    0x7ff8_0000_dead_beef,
+    // `S`; bit 0 of the first is also the smallest `D` subnormal above.
+    0x8000_0001,
+    0x007f_ffff,
+    0x0080_0000,
+    0x7f7f_ffff,
+    0x3f80_0000,
+    0x7f80_0001,
+    0x7fc0_beef,
+    0x7f80_0000,
+];
+/// The `FPSR` bits odd `stateful` seeds fold each pass: QC, IDC, IXC, UFC,
+/// OFC, DZC, IOC.
+const FPSR_FLAGS: u64 = 0x0800_009f;
 
 /// The ELF for `words`, fully determined by `seed` and `words`.
 ///
@@ -41,10 +71,20 @@ const D_EDGES: [u64; 4] = [0, 1 << 63, 0x7ff0 << 48, 0x7ff8 << 48];
 ///
 /// If `words` is longer than `MAX_LEN`.
 pub fn build(seed: u64, words: &[u32]) -> Vec<u8> {
+    wrap(seed, words, false)
+}
+
+/// The same for the `stateful` profile: each pass starts at `FPCR` 0 and folds
+/// the `FPCR` it ends with, and odd seeds also fold the `FPSR` flags.
+pub(crate) fn build_stateful(seed: u64, words: &[u32]) -> Vec<u8> {
+    wrap(seed, words, true)
+}
+
+fn wrap(seed: u64, words: &[u32], stateful: bool) -> Vec<u8> {
     assert!(words.len() <= MAX_LEN, "sequence longer than MAX_LEN");
-    let code = program(seed, words);
+    let code = program(seed, words, stateful);
     let text_len = HDR_LEN + 4 * code.len();
-    assert!(text_len <= TEXT_LIMIT);
+    assert!(text_len <= if stateful { STATEFUL_TEXT_LIMIT } else { TEXT_LIMIT });
     let mut elf = vec![0u8; DATA_FILE_OFF + DATA_LEN];
 
     // Elf64_Ehdr
@@ -118,13 +158,16 @@ const fn movz_data(rd: u32) -> u32 {
 
 const MOVZ_X17_DATA: u32 = movz_data(17);
 
-fn program(seed: u64, words: &[u32]) -> Vec<u32> {
+fn program(seed: u64, words: &[u32], stateful: bool) -> Vec<u32> {
+    // Odd `stateful` seeds compare the exception flags. Touching FPSR sends
+    // Tier-4's FP to the interpreter, so even seeds leave it alone.
+    let flags = stateful && seed % 2 == 1;
     let mut rng = SplitMix64(seed ^ BUILDER_STREAM);
     // A quarter of the registers get an edge value; the rest get seeded bits.
-    let mut pick = |edges: [u64; 4]| {
+    let mut pick = |edges: &[u64]| {
         let r = rng.next();
         if r.is_multiple_of(4) {
-            (edges[(r >> 2) as usize % 4], false)
+            (edges[(r >> 2) as usize % edges.len()], false)
         } else {
             (rng.next(), true)
         }
@@ -146,7 +189,8 @@ fn program(seed: u64, words: &[u32]) -> Vec<u32> {
     mov(&mut code, 3, seed);
     code.push(0xca03_0210); // eor x16, x16, x3
     for d in 0..8 {
-        let (value, mixed) = pick(D_EDGES);
+        let edges: &[u64] = if stateful { &STATEFUL_D_EDGES } else { &D_EDGES };
+        let (value, mixed) = pick(edges);
         mov(&mut code, 17, value);
         if mixed {
             code.push(0xca10_0231); // eor x17, x17, x16
@@ -154,7 +198,7 @@ fn program(seed: u64, words: &[u32]) -> Vec<u32> {
         code.push(0x9e67_0220 | d); // fmov d<d>, x17
     }
     for x in 3..16 {
-        let (value, mixed) = pick(X_EDGES);
+        let (value, mixed) = pick(&X_EDGES);
         mov(&mut code, x, value);
         if mixed {
             code.push(0xca10_0000 | (x << 5) | x); // eor x<x>, x<x>, x16
@@ -168,10 +212,22 @@ fn program(seed: u64, words: &[u32]) -> Vec<u32> {
         0x9101_0001, // add x1, x0, #0x40
         0x9102_0002, // add x2, x0, #0x80
     ]);
+    if flags {
+        code.push(0xd51b_443f); // msr fpsr, xzr
+    }
     code.extend_from_slice(words);
 
     // NZCV is read before anything else can set it.
     code.extend([0xd53b_4210, fold(16)]); // mrs x16, nzcv
+    if stateful {
+        // mrs x16, fpcr; fold; msr fpcr, xzr, so setup and the next pass start at 0.
+        code.extend([0xd53b_4410, fold(16), 0xd51b_441f]);
+    }
+    if flags {
+        code.push(0xd53b_4430); // mrs x16, fpsr
+        mov(&mut code, 17, FPSR_FLAGS);
+        code.extend([0x8a11_0210, fold(16)]); // and x16, x16, x17
+    }
     code.extend((3..16).map(fold));
     for d in 0..8u32 {
         code.extend([0x9e66_0010 | (d << 5), fold(16)]); // fmov x16, d<d>
@@ -246,7 +302,7 @@ mod tests {
     fn empty_and_longest_sequences_fit() {
         build(0, &[]);
         let longest = (0..10_000)
-            .map(|seed| HDR_LEN + 4 * program(seed, &[0; MAX_LEN]).len())
+            .map(|seed| HDR_LEN + 4 * program(seed, &[0; MAX_LEN], false).len())
             .max();
         // Exactly full when all 21 registers hold seeded bits.
         assert_eq!(longest, Some(TEXT_LIMIT));
@@ -257,7 +313,7 @@ mod tests {
         for seed in 0..50 {
             let mut generator = SplitMix64(seed);
             let draws: Vec<u64> = (0..100).map(|_| generator.next()).collect();
-            let code = program(seed, &[]);
+            let code = program(seed, &[], false);
             // movz x17, then three movk: a `d` register constant.
             for quad in code.windows(4) {
                 let is_mov = |w: u32, op: u32, hw: u32| w & 0xffe0_001f == op | (hw << 21) | 17;
@@ -273,7 +329,7 @@ mod tests {
     /// emitted per-pass fold for all `ITERATIONS` passes.
     #[test]
     fn equal_differences_32_passes_apart_do_not_cancel() {
-        let code = program(1, &[]);
+        let code = program(1, &[], false);
         let setup = code.iter().position(|&w| w == str(16, COUNTER_OFF)).unwrap();
         let start = code.iter().position(|&w| w == 0xd53b_4210).unwrap();
         let end = code.iter().position(|&w| w == str(30, DIGEST_OFF)).unwrap();

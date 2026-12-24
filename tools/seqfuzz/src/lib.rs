@@ -7,6 +7,7 @@ mod elf;
 mod r#gen;
 mod minimise;
 mod run;
+mod stateful;
 mod structured;
 
 pub use elf::{ITERATIONS, MAX_LEN, build};
