@@ -4,7 +4,8 @@
 //!
 //! Lowering mirrors `Cpu::step` instruction by instruction (the interpreter is the reference), so
 //! Integer ALU, moves, logical, shifts, bitfield, extract, carry add/sub, 1-source bit ops,
-//! conditional select/compare, multiply/divide/long/high, `ADR`, literal loads, loads/stores/pairs,
+//! conditional select/compare, multiply/divide/long/high, `ADR`, literal loads, loads/stores/pairs
+//! (general and SIMD&FP registers; 16-byte vector stores only with an unsigned immediate offset),
 //! branches and `SVC` are translated. A block stops before anything else; cold code and those
 //! instructions run on Tier-3.
 //!
@@ -276,6 +277,39 @@ impl Lowerer {
 
     fn store(&mut self, size: u8, addr: Value, val: Value, site: FaultSite) {
         self.b.push(Op::Store(size, addr, val, site));
+    }
+
+    /// The address of a register-offset access: `base + (extended index << shift)`.
+    fn reg_offset_addr(&mut self, rn: u8, rm: u8, option: u8, shift: u8) -> Value {
+        let base = self.x_or_sp(rn);
+        let raw = self.x(rm);
+        let index = match option {
+            0b010 => self.b.push(Op::Zext(32, raw)),
+            0b110 => self.b.push(Op::Sext(32, raw)),
+            _ => raw,
+        };
+        let index = self.b.bin_imm(BinOp::Shl, Width::W64, index, shift as u64);
+        self.b.bin(BinOp::Add, Width::W64, base, index)
+    }
+
+    /// Loads a B, H, S, D or Q register (`size` bytes), zeroing the rest. Both halves of a Q are read
+    /// before either is written, so a fault leaves the register as it was.
+    fn load_v(&mut self, rt: u8, size: u8, addr: Value, site: FaultSite) {
+        let (lo, hi) = if size == 16 {
+            let lo = self.load(8, addr, site);
+            let addr_hi = self.b.bin_imm(BinOp::Add, Width::W64, addr, 8);
+            (lo, self.load(8, addr_hi, site))
+        } else {
+            (self.load(size, addr, site), self.k(0))
+        };
+        self.b.set(Reg::VLo(rt), lo);
+        self.b.set(Reg::VHi(rt), hi);
+    }
+
+    /// Stores the low `size` (1, 2, 4 or 8) bytes of a V register.
+    fn store_v(&mut self, rt: u8, size: u8, addr: Value, site: FaultSite) {
+        let v = self.b.get(Reg::VLo(rt));
+        self.store(size, addr, v, site);
     }
 
     /// Lowers one instruction. `Ok(None)`: done, continue the block. `Ok(Some(t))`: the block ends
@@ -786,15 +820,7 @@ impl Lowerer {
                 if !matches!(size_bytes, 1 | 2 | 4 | 8) {
                     return Err(());
                 }
-                let base = self.x_or_sp(rn);
-                let raw = self.x(rm);
-                let index = match option {
-                    0b010 => self.b.push(Op::Zext(32, raw)),
-                    0b110 => self.b.push(Op::Sext(32, raw)),
-                    _ => raw,
-                };
-                let index = self.b.bin_imm(BinOp::Shl, Width::W64, index, shift as u64);
-                let addr = self.b.bin(BinOp::Add, Width::W64, base, index);
+                let addr = self.reg_offset_addr(rn, rm, option, shift);
                 if is_load {
                     let v = self.load(size_bytes, addr, site);
                     let v = if is_signed && size_bytes < 8 {
@@ -893,6 +919,107 @@ impl Lowerer {
                     self.store(size, addr2, v2, site);
                 }
                 if writeback || post_index {
+                    self.set_x_or_sp(rn, updated);
+                }
+                if !is_load {
+                    self.b.push(Op::EndInsn {
+                        next_pc: pc.wrapping_add(4),
+                        insns: done,
+                    });
+                }
+            }
+
+            // 16-byte stores in these three forms stay on the interpreter: it checks both pages of a
+            // crossing store before writing either, which two 8-byte stores do not.
+            Instruction::SimdLoadStore {
+                is_load: false,
+                size_bytes: 16,
+                ..
+            }
+            | Instruction::SimdLoadStoreReg {
+                is_load: false,
+                size_bytes: 16,
+                ..
+            }
+            | Instruction::SimdLoadStorePair {
+                is_load: false,
+                size_bytes: 16,
+                ..
+            } => return Err(()),
+
+            Instruction::SimdLoadStore {
+                rt,
+                rn,
+                offset,
+                size_bytes,
+                is_load,
+                writeback,
+                post_index,
+            } => {
+                let base = self.x_or_sp(rn);
+                let updated = self.b.bin_imm(BinOp::Add, Width::W64, base, offset as u64);
+                let addr = if post_index { base } else { updated };
+                if is_load {
+                    self.load_v(rt, size_bytes, addr, site);
+                } else {
+                    self.store_v(rt, size_bytes, addr, site);
+                }
+                if writeback {
+                    self.set_x_or_sp(rn, updated);
+                }
+                if !is_load {
+                    self.b.push(Op::EndInsn {
+                        next_pc: pc.wrapping_add(4),
+                        insns: done,
+                    });
+                }
+            }
+
+            Instruction::SimdLoadStoreReg {
+                rt,
+                rn,
+                rm,
+                option,
+                shift,
+                size_bytes,
+                is_load,
+            } => {
+                let addr = self.reg_offset_addr(rn, rm, option, shift);
+                if is_load {
+                    self.load_v(rt, size_bytes, addr, site);
+                } else {
+                    self.store_v(rt, size_bytes, addr, site);
+                    self.b.push(Op::EndInsn {
+                        next_pc: pc.wrapping_add(4),
+                        insns: done,
+                    });
+                }
+            }
+
+            Instruction::SimdLoadStorePair {
+                rt1,
+                rt2,
+                rn,
+                offset,
+                size_bytes,
+                is_load,
+                writeback,
+                post_index,
+            } => {
+                let base = self.x_or_sp(rn);
+                let updated = self.b.bin_imm(BinOp::Add, Width::W64, base, offset as u64);
+                let addr = if post_index { base } else { updated };
+                let addr2 = self.b.bin_imm(BinOp::Add, Width::W64, addr, size_bytes as u64);
+                if is_load {
+                    // Unlike integer `LDP`, the first register is written before the second is read,
+                    // so it stays loaded if the second faults.
+                    self.load_v(rt1, size_bytes, addr, site);
+                    self.load_v(rt2, size_bytes, addr2, site);
+                } else {
+                    self.store_v(rt1, size_bytes, addr, site);
+                    self.store_v(rt2, size_bytes, addr2, site);
+                }
+                if writeback {
                     self.set_x_or_sp(rn, updated);
                 }
                 if !is_load {
@@ -3252,6 +3379,9 @@ mod tests {
                 | Instruction::FpMovGen { .. }
                 | Instruction::FpLoadStoreImm { .. }
                 | Instruction::SimdLoadStoreQ { .. }
+                | Instruction::SimdLoadStore { .. }
+                | Instruction::SimdLoadStoreReg { .. }
+                | Instruction::SimdLoadStorePair { .. }
                 | Instruction::FpData2 { .. }
                 | Instruction::FpCompare { .. }
                 | Instruction::SimdModImm { .. }
@@ -4332,5 +4462,422 @@ mod tests {
         assert_eq!(reference.exit, BlockExit::Fault { pc: CODE });
         let (out, _) = run_tier4(cpu, mmu, 10);
         assert_eq!(out, reference);
+    }
+
+    /// [`check_all_tiers`] for guest memory accesses: the data page holds a byte pattern, every V register
+    /// starts all-ones, faults are compared too, and Tier-4 must not fall back to Tier-3 at all.
+    fn vector_mem_all_tiers(words: &[u32], init: impl Fn(&mut Cpu)) -> (Outcome, Tier4JitEngine) {
+        let (mut cpu, mut mmu) = setup(words);
+        let pattern: Vec<u8> = (0..0x1000u32)
+            .map(|i| (i.wrapping_mul(0x9E37_79B1) >> 24) as u8)
+            .collect();
+        mmu.write_bytes(DATA, &pattern).unwrap();
+        cpu.regs.v = [u128::MAX; 32];
+        init(&mut cpu);
+        let (c, m) = clone(&cpu, &mmu);
+        let reference = run_interp(c, m, 1_000);
+        let (c, m) = clone(&cpu, &mmu);
+        assert_eq!(run_tier3(c, m, 1_000), reference, "Tier-3, {words:08X?}");
+        let (t4, engine) = run_tier4(cpu, mmu, 1_000);
+        assert_eq!(t4, reference, "Tier-4, {words:08X?}");
+        assert_eq!(engine.fallback_insns, 0, "{words:08X?}");
+        (reference, engine)
+    }
+
+    /// A distinct value in every V register, so a store shows which register and how many bytes it wrote.
+    fn distinct_v(cpu: &mut Cpu) {
+        for (i, v) in cpu.regs.v.iter_mut().enumerate() {
+            *v = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210u128.rotate_left(5 * i as u32) ^ i as u128;
+        }
+    }
+
+    #[test]
+    fn vector_loads_match_all_tiers() {
+        #[rustfmt::skip]
+        let words = [
+            0x3C401020, // ldur b0, [x1, #1]
+            0x7C401021, // ldur h1, [x1, #1]
+            0xBC5FD022, // ldur s2, [x1, #-3]
+            0xFC405023, // ldur d3, [x1, #5]
+            0x3CC07024, // ldur q4, [x1, #7]
+            0x3C401425, // ldr b5, [x1], #1
+            0x7C402C26, // ldr h6, [x1, #2]!
+            0xBC5FD427, // ldr s7, [x1], #-3
+            0xFC408C28, // ldr d8, [x1, #8]!
+            0x3CC10429, // ldr q9, [x1], #16
+            0x3D400C2A, // ldr b10, [x1, #3]
+            0x7D400C2B, // ldr h11, [x1, #6]
+            0x3C62682C, // ldr b12, [x1, x2]
+            0x7C62782D, // ldr h13, [x1, x2, lsl #1]
+            0xBC64482E, // ldr s14, [x1, w4, uxtw]
+            0xFC64582F, // ldr d15, [x1, w4, uxtw #3]
+            0x3CE3C830, // ldr q16, [x1, w3, sxtw]
+            0x7C63D831, // ldr h17, [x1, w3, sxtw #1]
+            0xBC65E832, // ldr s18, [x1, x5, sxtx]
+            0xFC65F833, // ldr d19, [x1, x5, sxtx #3]
+            0x3CE27834, // ldr q20, [x1, x2, lsl #4]
+            0x3CE45835, // ldr q21, [x1, w4, uxtw #4]
+            0xFC7F6836, // ldr d22, [x1, xzr]
+            0xBC627837, // ldr s23, [x1, x2, lsl #2]
+            0x3CDF03F8, // ldur q24, [sp, #-16]
+            0xFC4107F9, // ldr d25, [sp], #16
+            0xBC5F8FFA, // ldr s26, [sp, #-8]!
+            0x7D4017FB, // ldr h27, [sp, #10]
+            0x3C626BFC, // ldr b28, [sp, x2]
+            0x3CDE0FFD, // ldr q29, [sp, #-32]!
+            0x3C64483E, // ldr b30, [x1, w4, uxtw]
+            0x3C62E83F, // ldr b31, [x1, x2, sxtx]
+            0xD4000001, // svc #0
+        ];
+        vector_mem_all_tiers(&words, |c| {
+            c.regs.x[1] = DATA + 0x200;
+            c.regs.x[2] = 8;
+            // The upper halves must be ignored by SXTW and UXTW.
+            c.regs.x[3] = 0x1234_5678_ffff_fff8;
+            c.regs.x[4] = 0xabcd_0000_0000_0004;
+            c.regs.x[5] = -8i64 as u64;
+        });
+    }
+
+    #[test]
+    fn vector_load_pairs_match_all_tiers() {
+        #[rustfmt::skip]
+        let words = [
+            0x2D400420, // ldp s0, s1, [x1]
+            0x6D7F0C22, // ldp d2, d3, [x1, #-16]
+            0xAD411424, // ldp q4, q5, [x1, #32]
+            0x2C409C26, // ldnp s6, s7, [x1, #4]
+            0x6C40A428, // ldnp d8, d9, [x1, #8]
+            0xAC7F2C2A, // ldnp q10, q11, [x1, #-32]
+            0x2CC1342C, // ldp s12, s13, [x1], #8
+            0x6DC13C2E, // ldp d14, d15, [x1, #16]!
+            0xACFF4430, // ldp q16, q17, [x1], #-32
+            0x2DFF4C32, // ldp s18, s19, [x1, #-8]!
+            0x6CFF5434, // ldp d20, d21, [x1], #-16
+            0xADC15C36, // ldp q22, q23, [x1, #32]!
+            0x2CC267F8, // ldp s24, s25, [sp], #16
+            0x6DFF6FFA, // ldp d26, d27, [sp, #-16]!
+            0xAD4177FC, // ldp q28, q29, [sp, #32]
+            0xACC27FFE, // ldp q30, q31, [sp], #64
+            0xD4000001, // svc #0
+        ];
+        vector_mem_all_tiers(&words, |c| c.regs.x[1] = DATA + 0x200);
+    }
+
+    #[test]
+    fn vector_stores_up_to_8_bytes_match_all_tiers() {
+        #[rustfmt::skip]
+        let words = [
+            0x3C001020, // stur b0, [x1, #1]
+            0x7C003021, // stur h1, [x1, #3]
+            0xBC007022, // stur s2, [x1, #7]
+            0xFC00D023, // stur d3, [x1, #13]
+            0x3C020424, // str b4, [x1], #32
+            0x7C002C25, // str h5, [x1, #2]!
+            0xBC006426, // str s6, [x1], #6
+            0xFC008C27, // str d7, [x1, #8]!
+            0x3D008028, // str b8, [x1, #32]
+            0x7D004429, // str h9, [x1, #34]
+            0x3C22682A, // str b10, [x1, x2]
+            0x7C22782B, // str h11, [x1, x2, lsl #1]
+            0xBC24582C, // str s12, [x1, w4, uxtw #2]
+            0xFC24582D, // str d13, [x1, w4, uxtw #3]
+            0x7C23C82E, // str h14, [x1, w3, sxtw]
+            0xBC25E82F, // str s15, [x1, x5, sxtx]
+            0xFC23D830, // str d16, [x1, w3, sxtw #3]
+            0x3C226BF1, // str b17, [sp, x2]
+            0xFC1D83F2, // stur d18, [sp, #-40]
+            0xBC0107F3, // str s19, [sp], #16
+            0xFC1F0FF4, // str d20, [sp, #-16]!
+            0x7D002BF5, // str h21, [sp, #20]
+            0xD4000001, // svc #0
+        ];
+        vector_mem_all_tiers(&words, |c| {
+            distinct_v(c);
+            c.regs.x[1] = DATA + 0x200;
+            c.regs.x[2] = 8;
+            c.regs.x[3] = 0x1234_5678_ffff_fff8;
+            c.regs.x[4] = 0xabcd_0000_0000_0004;
+            c.regs.x[5] = -80i64 as u64;
+        });
+    }
+
+    /// S and D store pairs, including the same register twice.
+    #[test]
+    fn vector_store_pairs_up_to_8_bytes_match_all_tiers() {
+        #[rustfmt::skip]
+        let words = [
+            0x2D000420, // stp s0, s1, [x1]
+            0x6D010C22, // stp d2, d3, [x1, #16]
+            0x2D041024, // stp s4, s4, [x1, #32]
+            0x6D031425, // stp d5, d5, [x1, #48]
+            0x2C081C26, // stnp s6, s7, [x1, #64]
+            0x6C052428, // stnp d8, d9, [x1, #80]
+            0x2D8C2C2A, // stp s10, s11, [x1, #96]!
+            0x6C82342C, // stp d12, d13, [x1], #32
+            0x2CBF3C2E, // stp s14, s15, [x1], #-8
+            0x6D884430, // stp d16, d17, [x1, #128]!
+            0x6DBE4FF2, // stp d18, d19, [sp, #-32]!
+            0x2C8657F4, // stp s20, s21, [sp], #48
+            0x6D015BF6, // stp d22, d22, [sp, #16]
+            0xD4000001, // svc #0
+        ];
+        vector_mem_all_tiers(&words, |c| {
+            distinct_v(c);
+            c.regs.x[1] = DATA + 0x200;
+        });
+    }
+
+    /// `movz x9, #1` then the one access `word` of `size` bytes, its first byte `short` bytes less than
+    /// `size` before the end of the data page: `short == 0` is in bounds, anything else faults.
+    fn access_at_page_end(word: u32, size: u64, short: u64, pre_offset: u64) -> Outcome {
+        let words = [0xD2800029, word, 0xD4000001];
+        let x1 = DATA + 0x1000 - size + short - pre_offset;
+        let (out, _) = vector_mem_all_tiers(&words, |c| {
+            distinct_v(c);
+            c.regs.x[1] = x1;
+            c.regs.x[2] = 0;
+        });
+        if short == 0 {
+            assert_eq!(out.exit, BlockExit::Svc { svc_id: 0 }, "{word:08X}");
+        } else {
+            assert_eq!(out.exit, BlockExit::Fault { pc: CODE + 4 }, "{word:08X} short {short}");
+            assert_eq!(out.x[1], x1, "{word:08X}: a faulting access must not write back");
+        }
+        out
+    }
+
+    #[test]
+    fn vector_single_access_faults_match_all_tiers() {
+        // (word, bytes accessed, pre-index offset)
+        #[rustfmt::skip]
+        let cases = [
+            (0x3C400020, 1, 0),   // ldur b0, [x1]
+            (0x7C400020, 2, 0),   // ldur h0, [x1]
+            (0xBC400020, 4, 0),   // ldur s0, [x1]
+            (0xFC400020, 8, 0),   // ldur d0, [x1]
+            (0x3CC00020, 16, 0),  // ldur q0, [x1]
+            (0x3CC10420, 16, 0),  // ldr q0, [x1], #16
+            (0xFC408C20, 8, 8),   // ldr d0, [x1, #8]!
+            (0xBC626820, 4, 0),   // ldr s0, [x1, x2]
+            (0x7D400C20, 2, 6),   // ldr h0, [x1, #6]
+            (0x3C000020, 1, 0),   // stur b0, [x1]
+            (0x7C000020, 2, 0),   // stur h0, [x1]
+            (0xBC000020, 4, 0),   // stur s0, [x1]
+            (0xFC000020, 8, 0),   // stur d0, [x1]
+            (0xFC008420, 8, 0),   // str d0, [x1], #8
+            (0xBC004C20, 4, 4),   // str s0, [x1, #4]!
+            (0x7C226820, 2, 0),   // str h0, [x1, x2]
+        ];
+        for (word, size, pre) in cases {
+            for short in 0..=size {
+                access_at_page_end(word, size, short, pre);
+            }
+        }
+    }
+
+    /// Unlike integer `LDP`, a vector load pair writes its first register before it reads the second
+    /// (each register all or nothing); a store pair writes its first element before it tries the second.
+    #[test]
+    fn vector_pair_faults_match_all_tiers() {
+        // (word, bytes per register, pre-index offset)
+        #[rustfmt::skip]
+        let cases = [
+            (0x2D400420, 4, 0),   // ldp s0, s1, [x1]
+            (0x6D400420, 8, 0),   // ldp d0, d1, [x1]
+            (0xAD400420, 16, 0),  // ldp q0, q1, [x1]
+            (0x6CC10420, 8, 0),   // ldp d0, d1, [x1], #16
+            (0xADC10420, 16, 32), // ldp q0, q1, [x1, #32]!
+            (0x2D000420, 4, 0),   // stp s0, s1, [x1]
+            (0x6D000420, 8, 0),   // stp d0, d1, [x1]
+            (0x6C810420, 8, 0),   // stp d0, d1, [x1], #16
+            (0x2D810420, 4, 8),   // stp s0, s1, [x1, #8]!
+        ];
+        for (word, size, pre) in cases {
+            for short in 0..=2 * size {
+                let out = access_at_page_end(word, 2 * size, short, pre);
+                let is_load = word & (1 << 22) != 0;
+                if short == 0 {
+                    continue;
+                }
+                let first_fits = short <= size;
+                if is_load {
+                    let mut untouched = Cpu::new();
+                    distinct_v(&mut untouched);
+                    let (v0, v1) = (untouched.regs.v[0], untouched.regs.v[1]);
+                    assert_eq!(out.v[0] != v0, first_fits, "{word:08X} short {short}: first register");
+                    assert_eq!(out.v[1], v1, "{word:08X} short {short}: second register");
+                } else if first_fits {
+                    let mut registers = Cpu::new();
+                    distinct_v(&mut registers);
+                    let n = size as usize;
+                    let at = (0x1000 - 2 * size + short) as usize;
+                    assert_eq!(out.data[at..at + n], registers.regs.v[0].to_le_bytes()[..n]);
+                }
+            }
+        }
+    }
+
+    /// `rt1 == rt2` is unallocated for a load pair: it faults and loads nothing.
+    #[test]
+    fn vector_load_pair_into_one_register_faults_all_tiers() {
+        // movz x9, #1; ldp d0, d0, [x1]; svc #0
+        let (mut cpu, mmu) = setup(&[0xD2800029, 0x6D400020, 0xD4000001]);
+        cpu.regs.x[1] = DATA;
+        let (c, m) = clone(&cpu, &mmu);
+        let reference = run_interp(c, m, 100);
+        assert_eq!(reference.exit, BlockExit::Fault { pc: CODE + 4 });
+        let (c, m) = clone(&cpu, &mmu);
+        assert_eq!(run_tier3(c, m, 100), reference);
+        assert_eq!(run_tier4(cpu, mmu, 100).0, reference);
+    }
+
+    /// A vector store over the instructions that follow it: they must run as stored, and a writeback on
+    /// the storing instruction must survive leaving the translation.
+    #[test]
+    fn vector_store_into_translated_code_is_seen() {
+        const MOV2: u128 = 0xD280_0040; // movz x0, #2
+        const MOV3: u128 = 0xD280_0063; // movz x3, #3
+        const SVCS: u128 = 0xD400_0001_D400_0001; // the two `svc #0`, stored back by the `stp d` cases
+        const BOTH: u128 = MOV2 | MOV3 << 32;
+        // (store, x2 offset before, x2 offset after, v0, v1, x3 at the end)
+        #[rustfmt::skip]
+        let cases: [(u32, u64, u64, u128, u128, u64); 11] = [
+            (0xBC000040, 8, 8, MOV2, 0, 0),     // stur s0, [x2]
+            (0xBC004440, 8, 12, MOV2, 0, 0),    // str s0, [x2], #4
+            (0xBC004C40, 4, 8, MOV2, 0, 0),     // str s0, [x2, #4]!
+            (0xBC3F6840, 8, 8, MOV2, 0, 0),     // str s0, [x2, xzr]
+            (0x3C000040, 8, 8, 0x40, 0, 0),     // stur b0, [x2]
+            (0x7C000040, 8, 8, 0x40, 0, 0),     // stur h0, [x2]
+            (0xFC000040, 8, 8, BOTH, 0, 3),     // stur d0, [x2]
+            (0xFC008440, 8, 16, BOTH, 0, 3),    // str d0, [x2], #8
+            (0x2D000440, 8, 8, MOV2, MOV3, 3),  // stp s0, s1, [x2]
+            (0x6D000440, 8, 8, BOTH, SVCS, 3),  // stp d0, d1, [x2]
+            (0x6C810440, 8, 24, BOTH, SVCS, 3), // stp d0, d1, [x2], #16
+        ];
+        for (store, before, after, v0, v1, x3) in cases {
+            #[rustfmt::skip]
+            let words = [
+                0xD2800000, // movz x0, #0
+                store,
+                0xD2800020, // movz x0, #1   (patched to #2)
+                0xD503201F, // nop           (patched to movz x3, #3 when 8 bytes are stored)
+                0xD4000001, // svc #0
+                0xD4000001, // svc #0
+            ];
+            let (out, engine) = vector_mem_all_tiers(&words, |c| {
+                c.regs.x[2] = CODE + before;
+                c.regs.v[0] = v0;
+                c.regs.v[1] = v1;
+            });
+            assert_eq!(out.exit, BlockExit::Svc { svc_id: 0 }, "{store:08X}");
+            assert_eq!((out.x[0], out.x[3]), (2, x3), "{store:08X}: ran the old instructions");
+            assert_eq!(out.x[2], CODE + after, "{store:08X}: writeback");
+            assert!(engine.blocks_invalidated >= 1, "{store:08X}");
+        }
+    }
+
+    /// 16-byte stores in the unscaled, pre/post-index, register-offset and pair forms stay on Tier-3: one
+    /// that crosses into an unmapped page writes nothing, which two 8-byte stores would not keep.
+    #[test]
+    fn vector_q_stores_fall_back_in_all_tiers() {
+        #[rustfmt::skip]
+        let words = [
+            0x3C801020, // stur q0, [x1, #1]
+            0x3C830421, // str q1, [x1], #48
+            0x3C810C22, // str q2, [x1, #16]!
+            0x3CA26823, // str q3, [x1, x2]
+            0x3CA27824, // str q4, [x1, x2, lsl #4]
+            0xAD021825, // stp q5, q6, [x1, #64]
+            0xAC032027, // stnp q7, q8, [x1, #96]
+            0xADBE2BE9, // stp q9, q10, [sp, #-64]!
+            0xAC822FEB, // stp q11, q11, [sp], #64
+            0xD4000001, // svc #0
+        ];
+        let e = check_all_tiers(&words, |c| {
+            distinct_v(c);
+            c.regs.x[1] = DATA + 0x200;
+            c.regs.x[2] = 16;
+        });
+        assert_eq!(e.fallback_insns, 9);
+
+        let (mut cpu, mmu) = setup(&[0x3C800020, 0xD4000001]); // stur q0, [x1]; svc #0
+        distinct_v(&mut cpu);
+        cpu.regs.x[1] = DATA + 0x1000 - 8;
+        let (c, m) = clone(&cpu, &mmu);
+        let reference = run_interp(c, m, 100);
+        assert_eq!(reference.exit, BlockExit::Fault { pc: CODE });
+        assert_eq!(reference.data[0xFF8..], [0u8; 8]);
+        assert_eq!(run_tier4(cpu, mmu, 100).0, reference);
+    }
+
+    /// Random vector load/store words (unscaled, pre/post-index, unsigned B/H, register offset, pairs) over
+    /// random pointers, many at the end of the data page: all tiers agree, faults included.
+    #[test]
+    fn random_vector_load_stores_match_all_tiers() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        // (value, mask) of the encoding groups: pairs, imm9 and register offset, unsigned offset.
+        let classes: [(u32, u32); 3] = [
+            (0x2C00_0000, 0x3E00_0000),
+            (0x3C00_0000, 0x3F00_0000),
+            (0x3D00_0000, 0x3F00_0000),
+        ];
+        let (mut native, mut faults) = (0u64, 0u32);
+        for case in 0..3_000 {
+            let len = 1 + (rng.next() % 6) as usize;
+            let mut words = Vec::with_capacity(len + 1);
+            while words.len() < len {
+                let (val, mask) = classes[(rng.next() % 3) as usize];
+                let mut raw = ((rng.next() as u32) & !mask) | val;
+                // Base from the pointer registers x0..x15 or SP, index from the small registers x16..x30 or XZR.
+                let rn = if rng.next().is_multiple_of(8) {
+                    31
+                } else {
+                    rng.next() as u32 % 16
+                };
+                raw = raw & !(31 << 5) | rn << 5;
+                if val == 0x3D00_0000 {
+                    raw &= !(0xF00 << 10); // keep the unsigned offset inside the page
+                }
+                if val == 0x3C00_0000 && raw & (1 << 21) != 0 {
+                    raw = raw & !(31 << 16) | (16 + rng.next() as u32 % 16) << 16;
+                }
+                if matches!(
+                    decode(raw),
+                    Instruction::SimdLoadStore { .. }
+                        | Instruction::SimdLoadStoreReg { .. }
+                        | Instruction::SimdLoadStorePair { .. }
+                ) {
+                    words.push(raw);
+                }
+            }
+            words.push(0xD4000001); // svc #0
+            let (mut cpu, mut mmu) = setup(&words);
+            let data: Vec<u8> = (0..0x1000).map(|_| rng.next() as u8).collect();
+            mmu.write_bytes(DATA, &data).unwrap();
+            for r in 0..16 {
+                cpu.regs.x[r] = match rng.next() % 8 {
+                    0 => DATA + 0x1000 - rng.next() % 40,
+                    1 => DATA + rng.next() % 40,
+                    _ => DATA + 0x400 + rng.next() % 0x800,
+                };
+            }
+            for r in 16..31 {
+                cpu.regs.x[r] = [rng.next() % 32, (rng.next() % 32).wrapping_neg()][(rng.next() % 2) as usize];
+            }
+            for v in cpu.regs.v.iter_mut() {
+                *v = u128::from(rng.next()) << 64 | u128::from(rng.next());
+            }
+            let (c, m) = clone(&cpu, &mmu);
+            let reference = run_interp(c, m, 1_000);
+            let (c, m) = clone(&cpu, &mmu);
+            assert_eq!(run_tier3(c, m, 1_000), reference, "Tier-3, case {case}: {words:08X?}");
+            let (t4, e) = run_tier4(cpu, mmu, 1_000);
+            assert_eq!(t4, reference, "case {case}: {words:08X?}");
+            native += e.native_insns;
+            faults += u32::from(matches!(reference.exit, BlockExit::Fault { .. }));
+        }
+        eprintln!("random vector load/store: {native} native insns, {faults}/3000 faulted");
+        assert!(native > 6_000 && faults > 100 && faults < 2_000);
     }
 }
