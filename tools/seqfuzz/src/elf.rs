@@ -7,7 +7,7 @@ use crate::r#gen::SplitMix64;
 /// Passes over the words. Tier-4 compiles a block after 64, so most passes come later.
 pub const ITERATIONS: u32 = 400;
 
-/// Longest sequence that keeps headers and code within 4 KiB (`stateful`: 8 KiB).
+/// Longest sequence that keeps headers and code within 4 KiB (`stateful` and `vector`: 8 KiB).
 pub const MAX_LEN: usize = 614;
 
 const BASE: u64 = 0x0040_0000;
@@ -25,6 +25,8 @@ const HDR_LEN: usize = 64 + 2 * 56; // Elf64_Ehdr + 2 Elf64_Phdr
 const TEXT_LIMIT: usize = 4096;
 /// `stateful` also handles `FPCR` and `FPSR` in every pass.
 const STATEFUL_TEXT_LIMIT: usize = 8192;
+/// `vector` sets and digests `v0..v31` in every pass.
+const VECTOR_TEXT_LIMIT: usize = 8192;
 
 /// Odd, so multiplying the running digest by it loses no bits.
 const DIGEST_MUL: u64 = 0xd134_2543_de82_ef95;
@@ -61,7 +63,26 @@ const STATEFUL_D_EDGES: [u64; 19] = [
     0x7fc0_beef,
     0x7f80_0000,
 ];
-/// The `FPSR` bits odd `stateful` seeds fold each pass: QC, IDC, IXC, UFC,
+/// What `vector` puts in register halves: lanes at the signed and unsigned
+/// limits, where saturation and rounding differ, and small positive and negative
+/// bytes, which are register shift amounts in range.
+const V_EDGES: [u64; 14] = [
+    0,
+    u64::MAX,
+    0x8080_8080_8080_8080,
+    0x7f7f_7f7f_7f7f_7f7f,
+    0x8000_8000_8000_8000,
+    0x7fff_7fff_7fff_7fff,
+    0x8000_0000_8000_0000,
+    0x7fff_ffff_7fff_ffff,
+    0x8000_0000_0000_0000,
+    0x7fff_ffff_ffff_ffff,
+    0x0101_0101_0101_0101,
+    0x0303_0303_0303_0303,
+    0xfdfd_fdfd_fdfd_fdfd,
+    0xf9f9_f9f9_f9f9_f9f9,
+];
+/// The `FPSR` bits odd `stateful` and `vector` seeds fold each pass: QC, IDC, IXC, UFC,
 /// OFC, DZC, IOC.
 const FPSR_FLAGS: u64 = 0x0800_009f;
 
@@ -71,20 +92,41 @@ const FPSR_FLAGS: u64 = 0x0800_009f;
 ///
 /// If `words` is longer than `MAX_LEN`.
 pub fn build(seed: u64, words: &[u32]) -> Vec<u8> {
-    wrap(seed, words, false)
+    wrap(seed, words, Kind::Scalar)
 }
 
 /// The same for the `stateful` profile: each pass starts at `FPCR` 0 and folds
 /// the `FPCR` it ends with, and odd seeds also fold the `FPSR` flags.
 pub(crate) fn build_stateful(seed: u64, words: &[u32]) -> Vec<u8> {
-    wrap(seed, words, true)
+    wrap(seed, words, Kind::Stateful)
 }
 
-fn wrap(seed: u64, words: &[u32], stateful: bool) -> Vec<u8> {
+/// The same for the `vector` profile: each pass sets all of `v0..v31`, and its
+/// digest covers them and the scratch bytes. Odd seeds also fold the `FPSR`
+/// flags.
+pub(crate) fn build_vector(seed: u64, words: &[u32]) -> Vec<u8> {
+    wrap(seed, words, Kind::Vector)
+}
+
+/// Which program wraps the words.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// `basic` and `structured`.
+    Scalar,
+    Stateful,
+    Vector,
+}
+
+fn wrap(seed: u64, words: &[u32], kind: Kind) -> Vec<u8> {
     assert!(words.len() <= MAX_LEN, "sequence longer than MAX_LEN");
-    let code = program(seed, words, stateful);
+    let code = program(seed, words, kind);
     let text_len = HDR_LEN + 4 * code.len();
-    assert!(text_len <= if stateful { STATEFUL_TEXT_LIMIT } else { TEXT_LIMIT });
+    let limit = match kind {
+        Kind::Scalar => TEXT_LIMIT,
+        Kind::Stateful => STATEFUL_TEXT_LIMIT,
+        Kind::Vector => VECTOR_TEXT_LIMIT,
+    };
+    assert!(text_len <= limit);
     let mut elf = vec![0u8; DATA_FILE_OFF + DATA_LEN];
 
     // Elf64_Ehdr
@@ -158,10 +200,24 @@ const fn movz_data(rd: u32) -> u32 {
 
 const MOVZ_X17_DATA: u32 = movz_data(17);
 
-fn program(seed: u64, words: &[u32], stateful: bool) -> Vec<u32> {
-    // Odd `stateful` seeds compare the exception flags. Touching FPSR sends
-    // Tier-4's FP to the interpreter, so even seeds leave it alone.
-    let flags = stateful && seed % 2 == 1;
+/// `mul x30, x30, x29`
+const MUL_DIGEST: u32 = 0x9b1d_7fde;
+
+/// Folds `x<rn>` into the digest held in x30. `vector` digests about 110 values a
+/// pass, so it also multiplies: with `fold` alone, equal differences 64 folds
+/// apart, or all-ones differences anywhere, cancel.
+fn mix(code: &mut Vec<u32>, kind: Kind, rn: u32) {
+    code.push(fold(rn));
+    if kind == Kind::Vector {
+        code.push(MUL_DIGEST);
+    }
+}
+
+fn program(seed: u64, words: &[u32], kind: Kind) -> Vec<u32> {
+    let vector = kind == Kind::Vector;
+    // Odd `stateful` and `vector` seeds compare the exception flags. Touching
+    // FPSR sends Tier-4's FP to the interpreter, so even seeds leave it alone.
+    let flags = kind != Kind::Scalar && seed % 2 == 1;
     let mut rng = SplitMix64(seed ^ BUILDER_STREAM);
     // A quarter of the registers get an edge value; the rest get seeded bits.
     let mut pick = |edges: &[u64]| {
@@ -188,14 +244,33 @@ fn program(seed: u64, words: &[u32], stateful: bool) -> Vec<u32> {
     code.push(0x9b03_7e10); // mul x16, x16, x3
     mov(&mut code, 3, seed);
     code.push(0xca03_0210); // eor x16, x16, x3
-    for d in 0..8 {
-        let edges: &[u64] = if stateful { &STATEFUL_D_EDGES } else { &D_EDGES };
-        let (value, mixed) = pick(edges);
-        mov(&mut code, 17, value);
-        if mixed {
-            code.push(0xca10_0231); // eor x17, x17, x16
+    if vector {
+        for v in 0..32 {
+            // eor x17, x17, x16; fmov d<v>, x17
+            // eor x17, x17, x16, ror #32; fmov v<v>.d[1], x17
+            for (eor, fmov) in [(0xca10_0231, 0x9e67_0220), (0xcad0_8231, 0x9eaf_0220)] {
+                let (value, mixed) = pick(&V_EDGES);
+                mov(&mut code, 17, value);
+                if mixed {
+                    code.push(eor);
+                }
+                code.push(fmov | v);
+            }
         }
-        code.push(0x9e67_0220 | d); // fmov d<d>, x17
+    } else {
+        let edges: &[u64] = if kind == Kind::Stateful {
+            &STATEFUL_D_EDGES
+        } else {
+            &D_EDGES
+        };
+        for d in 0..8 {
+            let (value, mixed) = pick(edges);
+            mov(&mut code, 17, value);
+            if mixed {
+                code.push(0xca10_0231); // eor x17, x17, x16
+            }
+            code.push(0x9e67_0220 | d); // fmov d<d>, x17
+        }
     }
     for x in 3..16 {
         let (value, mixed) = pick(&X_EDGES);
@@ -218,22 +293,39 @@ fn program(seed: u64, words: &[u32], stateful: bool) -> Vec<u32> {
     code.extend_from_slice(words);
 
     // NZCV is read before anything else can set it.
-    code.extend([0xd53b_4210, fold(16)]); // mrs x16, nzcv
-    if stateful {
+    code.push(0xd53b_4210); // mrs x16, nzcv
+    mix(&mut code, kind, 16);
+    if kind == Kind::Stateful {
         // mrs x16, fpcr; fold; msr fpcr, xzr, so setup and the next pass start at 0.
         code.extend([0xd53b_4410, fold(16), 0xd51b_441f]);
     }
     if flags {
         code.push(0xd53b_4430); // mrs x16, fpsr
         mov(&mut code, 17, FPSR_FLAGS);
-        code.extend([0x8a11_0210, fold(16)]); // and x16, x16, x17
+        code.push(0x8a11_0210); // and x16, x16, x17
+        mix(&mut code, kind, 16);
     }
-    code.extend((3..16).map(fold));
-    for d in 0..8u32 {
-        code.extend([0x9e66_0010 | (d << 5), fold(16)]); // fmov x16, d<d>
+    for x in 3..16 {
+        mix(&mut code, kind, x);
+    }
+    for v in 0..if vector { 32 } else { 8 } {
+        code.push(0x9e66_0010 | (v << 5)); // fmov x16, d<v>
+        mix(&mut code, kind, 16);
+        if vector {
+            code.push(0x9eae_0010 | (v << 5)); // fmov x16, v<v>.d[1]
+            mix(&mut code, kind, 16);
+        }
+    }
+    if vector {
+        // Every pass, so that a wrong store counts before a later one hides it.
+        code.push(MOVZ_X17_DATA);
+        for i in 0..SCRATCH_LEN as u32 / 8 {
+            code.push(ldr(16, 8 * i));
+            mix(&mut code, kind, 16);
+        }
     }
     // Without this, XOR and rotate let equal differences 32 passes apart cancel.
-    code.push(0x9b1d_7fde); // mul x30, x30, x29
+    code.push(MUL_DIGEST);
     code.extend([
         MOVZ_X17_DATA,
         str(30, DIGEST_OFF),
@@ -244,34 +336,43 @@ fn program(seed: u64, words: &[u32], stateful: bool) -> Vec<u32> {
     let back = (code.len() - top) as u32;
     code.push(0xb500_0010 | ((back.wrapping_neg() & 0x7_ffff) << 5)); // cbnz x16, top
 
-    epilogue(&mut code);
+    epilogue(&mut code, kind);
     code
 }
 
 /// Folds x0..x29, NZCV, FPSR.QC, v0..v31, the scratch bytes and the running
 /// digest into x30, writes those 8 bytes to stdout and exits 0.
-fn epilogue(code: &mut Vec<u32>) {
+fn epilogue(code: &mut Vec<u32>, kind: Kind) {
     // Start from zero: the running digest is in x30 here, and must be folded only once.
     code.push(0xaa1f_03fe); // mov x30, xzr
-    code.extend((0..30).map(fold));
-    code.extend([0xd53b_4200, fold(0)]); // mrs x0, nzcv
+    for x in 0..30 {
+        mix(code, kind, x);
+    }
+    code.push(0xd53b_4200); // mrs x0, nzcv
+    mix(code, kind, 0);
     // Only QC: Tier-4's compiled FP does not accumulate the exception flags
     // until the guest first accesses FPSR.
-    code.extend([0xd53b_4420, 0x9265_0000, fold(0)]); // mrs x0, fpsr; and x0, x0, #0x08000000
+    code.extend([0xd53b_4420, 0x9265_0000]); // mrs x0, fpsr; and x0, x0, #0x08000000
+    mix(code, kind, 0);
     for v in 0..32u32 {
-        code.extend([0x9e66_0000 | (v << 5), fold(0)]); // fmov x0, d<v>
-        code.extend([0x9eae_0000 | (v << 5), fold(0)]); // fmov x0, v<v>.d[1]
+        code.push(0x9e66_0000 | (v << 5)); // fmov x0, d<v>
+        mix(code, kind, 0);
+        code.push(0x9eae_0000 | (v << 5)); // fmov x0, v<v>.d[1]
+        mix(code, kind, 0);
     }
     code.extend([
         movz_data(0),
         0xd280_0001 | ((SCRATCH_LEN as u32 / 8) << 5), // movz x1, #words
-        0xf840_8402,                                   // loop: ldr x2, [x0], #8
-        fold(2),
-        0xd100_0421, // sub x1, x1, #1
-        0xb5ff_ffa1, // cbnz x1, loop
-        MOVZ_X17_DATA,
-        ldr(2, DIGEST_OFF),
-        fold(2),
+    ]);
+    let top = code.len();
+    code.push(0xf840_8402); // loop: ldr x2, [x0], #8
+    mix(code, kind, 2);
+    code.push(0xd100_0421); // sub x1, x1, #1
+    let back = (code.len() - top) as u32;
+    code.push(0xb500_0001 | ((back.wrapping_neg() & 0x7_ffff) << 5)); // cbnz x1, loop
+    code.extend([MOVZ_X17_DATA, ldr(2, DIGEST_OFF)]);
+    mix(code, kind, 2);
+    code.extend([
         str(30, OUTPUT_OFF),
         0xd280_0020,                      // mov x0, #1
         0x9100_0221 | (OUTPUT_OFF << 10), // add x1, x17, #OUTPUT_OFF
@@ -302,7 +403,7 @@ mod tests {
     fn empty_and_longest_sequences_fit() {
         build(0, &[]);
         let longest = (0..10_000)
-            .map(|seed| HDR_LEN + 4 * program(seed, &[0; MAX_LEN], false).len())
+            .map(|seed| HDR_LEN + 4 * program(seed, &[0; MAX_LEN], Kind::Scalar).len())
             .max();
         // Exactly full when all 21 registers hold seeded bits.
         assert_eq!(longest, Some(TEXT_LIMIT));
@@ -313,7 +414,7 @@ mod tests {
         for seed in 0..50 {
             let mut generator = SplitMix64(seed);
             let draws: Vec<u64> = (0..100).map(|_| generator.next()).collect();
-            let code = program(seed, &[], false);
+            let code = program(seed, &[], Kind::Scalar);
             // movz x17, then three movk: a `d` register constant.
             for quad in code.windows(4) {
                 let is_mov = |w: u32, op: u32, hw: u32| w & 0xffe0_001f == op | (hw << 21) | 17;
@@ -325,11 +426,224 @@ mod tests {
         }
     }
 
+    /// Registers and scratch memory, for the few words that set up state and
+    /// digest it.
+    #[derive(Clone)]
+    struct State {
+        x: [u64; 32],
+        v: [u128; 32],
+        mem: std::collections::BTreeMap<u64, u64>,
+        nzcv: u64,
+    }
+
+    impl State {
+        /// Distinct values everywhere, and the constants a pass relies on.
+        fn filled() -> Self {
+            let mut rng = SplitMix64(99);
+            let mut x = [0; 32];
+            x.iter_mut().for_each(|r| *r = rng.next());
+            x[29] = DIGEST_MUL;
+            let mut v = [0; 32];
+            v.iter_mut()
+                .for_each(|r| *r = u128::from(rng.next()) << 64 | u128::from(rng.next()));
+            let mem = (0..DATA_LEN as u64 / 8)
+                .map(|i| (DATA_BASE + 8 * i, rng.next()))
+                .collect();
+            State {
+                x,
+                v,
+                mem,
+                nzcv: 5 << 28,
+            }
+        }
+
+        /// Runs from `code[from]` until the first word `stop`.
+        fn run(&mut self, code: &[u32], from: usize, stop: u32) {
+            let mut pc = from;
+            while code[pc] != stop {
+                let w = code[pc];
+                let (rd, rn, rm) = ((w & 31) as usize, ((w >> 5) & 31) as usize, ((w >> 16) & 31) as usize);
+                let imm12 = u64::from((w >> 10) & 0xfff);
+                let x = |s: &Self, r: usize| if r == 31 { 0 } else { s.x[r] };
+                let mut next = pc + 1;
+                if w & 0x7f80_0000 == 0x5280_0000 {
+                    self.x[rd] = u64::from((w >> 5) & 0xffff) << (16 * ((w >> 21) & 3));
+                } else if w & 0xff80_0000 == 0xf280_0000 {
+                    let hw = 16 * ((w >> 21) & 3);
+                    self.x[rd] = self.x[rd] & !(0xffff << hw) | u64::from((w >> 5) & 0xffff) << hw;
+                } else if w & 0xff20_0000 == 0xca00_0000 {
+                    let amount = (w >> 10) & 63;
+                    let b = x(self, rm);
+                    let b = match (w >> 22) & 3 {
+                        0 => b << amount,
+                        3 => b.rotate_right(amount),
+                        shift => panic!("{w:#010x}: shift {shift}"),
+                    };
+                    self.x[rd] = x(self, rn) ^ b;
+                } else if w & 0xffe0_fc00 == 0x9b00_7c00 {
+                    self.x[rd] = x(self, rn).wrapping_mul(x(self, rm));
+                } else if w & 0xffe0_fc00 == 0xcb00_0000 {
+                    self.x[rd] = x(self, rn).wrapping_sub(x(self, rm));
+                } else if w & 0xffe0_fc00 == 0x8a00_0000 {
+                    self.x[rd] = x(self, rn) & x(self, rm);
+                } else if w == 0x9265_0000 {
+                    self.x[0] &= 0x0800_0000;
+                } else if w & 0xffff_ffe0 == 0xd53b_4200 {
+                    self.x[rd] = self.nzcv;
+                } else if w & 0xffff_ffe0 == 0xd53b_4420 {
+                    self.x[rd] = 0x0800_0000; // fpsr
+                } else if w == 0xd51b_421f || w == 0xd51b_443f {
+                    // msr nzcv or fpsr, xzr
+                } else if w & 0xffff_fc00 == 0x9e67_0000 {
+                    self.v[rd] = u128::from(x(self, rn));
+                } else if w & 0xffff_fc00 == 0x9eaf_0000 {
+                    self.v[rd] = self.v[rd] & u128::from(u64::MAX) | u128::from(x(self, rn)) << 64;
+                } else if w & 0xffff_fc00 == 0x9e66_0000 {
+                    self.x[rd] = self.v[rn] as u64;
+                } else if w & 0xffff_fc00 == 0x9eae_0000 {
+                    self.x[rd] = (self.v[rn] >> 64) as u64;
+                } else if w & 0xffc0_0000 == 0xf940_0000 {
+                    self.x[rd] = self.mem[&(self.x[rn] + 8 * imm12)];
+                } else if w & 0xffc0_0000 == 0xf900_0000 {
+                    self.mem.insert(self.x[rn] + 8 * imm12, x(self, rd));
+                } else if w == 0xf840_8402 {
+                    self.x[2] = self.mem[&self.x[0]];
+                    self.x[0] += 8;
+                } else if w & 0xffc0_0000 == 0x9100_0000 {
+                    self.x[rd] = self.x[rn] + imm12;
+                } else if w & 0xffc0_0000 == 0xd100_0000 {
+                    self.x[rd] = self.x[rn] - imm12;
+                } else if w == 0xaa1f_03fe {
+                    self.x[30] = 0;
+                } else if w & 0xff00_0000 == 0xb500_0000 {
+                    if self.x[rd] != 0 {
+                        let back = (((w >> 5) & 0x7_ffff) as i64) << 45 >> 45;
+                        next = (pc as i64 + back) as usize;
+                    }
+                } else {
+                    panic!("{w:#010x}: word the evaluator does not know");
+                }
+                pc = next;
+            }
+        }
+    }
+
+    /// One 64-bit piece of state.
+    #[derive(Clone, Copy, Debug)]
+    enum Piece {
+        X(usize),
+        /// Vector register and half.
+        V(usize, u32),
+        Scratch(u64),
+        Nzcv,
+    }
+
+    fn flip(state: &mut State, piece: Piece, delta: u64) {
+        match piece {
+            Piece::X(r) => state.x[r] ^= delta,
+            Piece::V(r, half) => state.v[r] ^= u128::from(delta) << (64 * half),
+            Piece::Scratch(i) => *state.mem.get_mut(&(DATA_BASE + 8 * i)).unwrap() ^= delta,
+            Piece::Nzcv => state.nzcv ^= delta,
+        }
+    }
+
+    /// Any one difference, and the same difference in any two places, changes `x30`.
+    fn assert_all_reach_the_digest(code: &[u32], from: usize, stop: u32, pieces: &[Piece]) {
+        let digest = |flips: &[(Piece, u64)]| {
+            let mut state = State::filled();
+            flips.iter().for_each(|&(piece, delta)| flip(&mut state, piece, delta));
+            state.run(code, from, stop);
+            state.x[30]
+        };
+        let base = digest(&[]);
+        for delta in [1, 1 << 63, u64::MAX, 0x8000_0000_8000_0000] {
+            for (i, &a) in pieces.iter().enumerate() {
+                assert_ne!(digest(&[(a, delta)]), base, "{a:?} {delta:#x}");
+                for &b in &pieces[i + 1..] {
+                    assert_ne!(digest(&[(a, delta), (b, delta)]), base, "{a:?} and {b:?} {delta:#x}");
+                }
+            }
+        }
+    }
+
+    fn vector_pieces(x: std::ops::Range<usize>) -> Vec<Piece> {
+        let halves = (0..32).flat_map(|v| [Piece::V(v, 0), Piece::V(v, 1)]);
+        let scratch = (0..SCRATCH_LEN as u64 / 8).map(Piece::Scratch);
+        x.map(Piece::X)
+            .chain(halves)
+            .chain(scratch)
+            .chain([Piece::Nzcv])
+            .collect()
+    }
+
+    #[test]
+    fn vector_pass_digest_covers_registers_and_scratch() {
+        for seed in [1, 2] {
+            let code = program(seed, &[], Kind::Vector);
+            let from = code.iter().position(|&w| w == 0xd53b_4210).unwrap(); // mrs x16, nzcv
+            let stop = str(30, DIGEST_OFF);
+            assert_all_reach_the_digest(&code, from, stop, &vector_pieces(3..16));
+        }
+    }
+
+    #[test]
+    fn vector_final_digest_covers_registers_and_scratch() {
+        let code = program(1, &[], Kind::Vector);
+        let from = code.iter().position(|&w| w == 0xaa1f_03fe).unwrap(); // mov x30, xzr
+        let stop = str(30, OUTPUT_OFF);
+        // x29 is the multiplier; x30 is rebuilt from the stored digest.
+        let mut pieces = vector_pieces(0..29);
+        pieces.push(Piece::Scratch(u64::from(DIGEST_OFF) / 8));
+        assert_all_reach_the_digest(&code, from, stop, &pieces);
+    }
+
+    #[test]
+    fn vector_pass_starts_with_every_vector_half_defined_by_seed_and_pass() {
+        let mut edges = std::collections::BTreeSet::new();
+        for seed in 0..50 {
+            let code = program(seed, &[], Kind::Vector);
+            let top = code.iter().position(|&w| w == str(16, COUNTER_OFF)).unwrap() + 1;
+            let words_at = code.iter().position(|&w| w == add_x2()).unwrap() + 1;
+            let start = |counter: u64| {
+                let mut state = State::filled();
+                state.v = [u128::MAX / 3; 32];
+                state.mem.insert(DATA_BASE + u64::from(COUNTER_OFF), counter);
+                state.run(&code[..=words_at], top, code[words_at]);
+                state.v
+            };
+            let (first, second) = (start(400), start(399));
+            let halves = |v: [u128; 32]| v.into_iter().flat_map(|r| [r as u64, (r >> 64) as u64]);
+            for (i, (a, b)) in halves(first).zip(halves(second)).enumerate() {
+                assert_ne!(a, 0x5555_5555_5555_5555, "seed {seed}: half {i} not written");
+                if a == b {
+                    assert!(V_EDGES.contains(&a), "seed {seed}: half {i} does not vary: {a:#x}");
+                    edges.insert(a);
+                }
+            }
+        }
+        assert_eq!(edges.len(), V_EDGES.len(), "{edges:x?}");
+    }
+
+    /// `add x2, x0, #0x80`, the last word before the sequence on even seeds.
+    fn add_x2() -> u32 {
+        0x9102_0002
+    }
+
+    #[test]
+    fn vector_longest_sequence_fits_and_odd_seeds_compare_fpsr() {
+        for seed in 0..100 {
+            let code = program(seed, &[0; MAX_LEN], Kind::Vector);
+            assert!(HDR_LEN + 4 * code.len() <= VECTOR_TEXT_LIMIT, "seed {seed}");
+            assert_eq!(code.contains(&0xd51b_443f), seed % 2 == 1, "seed {seed}: msr fpsr, xzr");
+            build_vector(seed, &[0; MAX_LEN]);
+        }
+    }
+
     /// Equal differences 32 passes apart must not cancel. Evaluates the
     /// emitted per-pass fold for all `ITERATIONS` passes.
     #[test]
     fn equal_differences_32_passes_apart_do_not_cancel() {
-        let code = program(1, &[], false);
+        let code = program(1, &[], Kind::Scalar);
         let setup = code.iter().position(|&w| w == str(16, COUNTER_OFF)).unwrap();
         let start = code.iter().position(|&w| w == 0xd53b_4210).unwrap();
         let end = code.iter().position(|&w| w == str(30, DIGEST_OFF)).unwrap();

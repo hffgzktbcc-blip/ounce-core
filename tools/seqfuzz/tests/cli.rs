@@ -221,6 +221,17 @@ fn unrepeatable_reference_is_unchecked() {
     assert!(out.contains("0 agree, 0 mismatch, 1 could_not_check"), "{out}");
 }
 
+#[test]
+fn vector_profile_is_accepted_and_replayed() {
+    let (status, out) = seqfuzz_with("vector", 1, WRONG, &["--profile", "vector"]);
+    assert_eq!(status, 1, "{out}");
+    assert!(
+        out.contains("replay: --profile vector --seed 1 --count 1 --len 48"),
+        "{out}"
+    );
+    assert!(out.contains("RESULT profile=vector seed=1"), "{out}");
+}
+
 fn last_line(out: &str) -> &str {
     out.lines().last().unwrap_or_default()
 }

@@ -1,10 +1,12 @@
 //! Frozen profiles, and the `structured` one: the M2 words plus immediate
 //! forms, more branches, loops, calls, stack use and more addressing forms; the
-//! `stateful` one adds what is in `stateful.rs` to those.
+//! `stateful` one adds what is in `stateful.rs` to those. The `vector` one has
+//! plain words and forward branches, and what is in `vector.rs`.
 
-use crate::elf::{build, build_stateful};
+use crate::elf::{build, build_stateful, build_vector};
 use crate::r#gen::{SplitMix64, generate, word};
 use crate::stateful::{compare_swap_unit, failing_unit, fp_unit, fpcr_unit, retry_unit};
+use crate::vector::{data_word, memory_unit as vector_memory_unit};
 
 /// Which words one seed means. Profiles are frozen, so old seeds replay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +15,7 @@ pub enum Profile {
     Basic,
     Structured,
     Stateful,
+    Vector,
 }
 
 impl Profile {
@@ -22,6 +25,7 @@ impl Profile {
             Profile::Basic => "basic",
             Profile::Structured => "structured",
             Profile::Stateful => "stateful",
+            Profile::Vector => "vector",
         }
     }
 }
@@ -36,6 +40,9 @@ const STREAM: u64 = 0xe703_7ed1_a0b4_28db;
 /// The same for `stateful`.
 const STATEFUL_STREAM: u64 = 0x8ebc_6af0_9c88_c6e3;
 
+/// The same for `vector`.
+const VECTOR_STREAM: u64 = 0x5899_65cc_7537_4cc3;
+
 /// A branch targets the start of one of the next `HOPS` units, or the end.
 const HOPS: u64 = 8;
 
@@ -48,6 +55,7 @@ pub fn generate_units(p: Profile, seed: u64, len: usize) -> Vec<Unit> {
             structured_unit(rng, choice)
         }),
         Profile::Stateful => sequence(seed ^ STATEFUL_STREAM, len, stateful_unit),
+        Profile::Vector => sequence(seed ^ VECTOR_STREAM, len, vector_unit),
     }
 }
 
@@ -61,6 +69,7 @@ pub fn build_profile(p: Profile, seed: u64, words: &[u32]) -> Vec<u8> {
         // Both run in the same frame: stack units use the SP the kernel set.
         Profile::Basic | Profile::Structured => build(seed, words),
         Profile::Stateful => build_stateful(seed, words),
+        Profile::Vector => build_vector(seed, words),
     }
 }
 
@@ -127,6 +136,18 @@ fn stateful_unit(rng: &mut SplitMix64) -> Draw {
         21 => retry_unit(rng, true),
         22 => compare_swap_unit(rng),
         _ => failing_unit(rng),
+    };
+    (unit, None)
+}
+
+/// Vector words and accesses, with enough plain words and forward branches that
+/// Tier-4 has something to compile before it lowers any of them.
+fn vector_unit(rng: &mut SplitMix64) -> Draw {
+    let unit = match rng.below(16) {
+        0..=2 => vec![plain(rng)],
+        3 => return (vec![branch(rng)], Some(1 + rng.below(HOPS) as usize)),
+        4..=9 => vec![data_word(rng)],
+        _ => vector_memory_unit(rng),
     };
     (unit, None)
 }
@@ -278,12 +299,12 @@ fn call_unit(indirect: bool, body: &[u32]) -> Unit {
 // Encodings. `templates_match_gas` pins each against GNU `as`.
 
 /// `ADD`/`SUB` (`op`), flag-setting if `s`, with `imm12` shifted by 12 if `sh`.
-fn add_sub_imm(sf: u32, op: u32, s: u32, sh: u32, imm12: u32, rn: u32, rd: u32) -> u32 {
+pub(crate) fn add_sub_imm(sf: u32, op: u32, s: u32, sh: u32, imm12: u32, rn: u32, rd: u32) -> u32 {
     0x1100_0000 | (sf << 31) | (op << 30) | (s << 29) | (sh << 22) | (imm12 << 10) | (rn << 5) | rd
 }
 
 /// `AND`, `ORR`, `EOR`, `ANDS` (`opc`) with a bitmask immediate.
-fn logical_imm(sf: u32, opc: u32, n: u32, immr: u32, imms: u32, rn: u32, rd: u32) -> u32 {
+pub(crate) fn logical_imm(sf: u32, opc: u32, n: u32, immr: u32, imms: u32, rn: u32, rd: u32) -> u32 {
     0x1200_0000 | (sf << 31) | (opc << 29) | (n << 22) | (immr << 16) | (imms << 10) | (rn << 5) | rd
 }
 
@@ -366,7 +387,7 @@ fn writeback(size: u32, load: u32, mode: u32, imm: i32, rt: u32) -> u32 {
 }
 
 /// `eor x<d>, x<d>, x17`: the written-back address reaches the digest.
-fn fold_x17(d: u32) -> u32 {
+pub(crate) fn fold_x17(d: u32) -> u32 {
     0xca11_0000 | (d << 5) | d
 }
 
@@ -598,6 +619,46 @@ mod tests {
                 assert!(!pair_writeback || rn != rt2, "{w:#010x}: writeback base is data");
             }
         }
+    }
+
+    #[test]
+    fn vector_units_mix_integer_branch_data_and_memory() {
+        for len in (1..=64).chain([MAX_LEN]) {
+            for seed in 0..20 {
+                let units = generate_units(Profile::Vector, seed, len);
+                assert_eq!(units.concat().len(), len, "seed {seed} len {len}");
+                assert_eq!(units, generate_units(Profile::Vector, seed, len));
+            }
+        }
+        // Integer words, forward branches, vector words and vector loads and stores.
+        let mut seen = [0u32; 4];
+        for seed in 0..500 {
+            let units = generate_units(Profile::Vector, seed, 48);
+            let mut starts = vec![0i64];
+            for unit in &units {
+                starts.push(starts[starts.len() - 1] + unit.len() as i64);
+            }
+            for (i, unit) in units.iter().enumerate() {
+                let w = unit[0];
+                let memory = unit.iter().any(|&w| w & 0x0e00_0000 == 0x0c00_0000);
+                let data = w & 0x9e00_0000 == 0x0e00_0000 || w & 0xffe0_fc00 == 0x5e00_0400;
+                let kind = if let Some(off) = branch_offset(w) {
+                    let target = starts[i] + off;
+                    let k = starts.iter().position(|&s| s == target);
+                    assert!(k.is_some_and(|k| k > i && k <= i + 8), "seed {seed} unit {i}");
+                    1
+                } else if data {
+                    2
+                } else if memory {
+                    3
+                } else {
+                    assert_eq!(unit.len(), 1, "seed {seed}: {unit:08x?}");
+                    0
+                };
+                seen[kind] += 1;
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 500), "{seen:?}");
     }
 
     /// Words recorded from GNU `as`.

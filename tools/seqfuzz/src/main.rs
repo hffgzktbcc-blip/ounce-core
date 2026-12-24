@@ -17,7 +17,7 @@ use seqfuzz::{MAX_LEN, Outcome, Profile, Unit, build_profile, execute, generate_
 
 const USAGE: &str = "usage: seqfuzz --ounce PATH [--seed N] [--count N] [--len N] \
                      [--reference-runner PATH] [--keep-dir DIR] \
-                     [--profile basic|structured|stateful] [--minimise]";
+                     [--profile basic|structured|stateful|vector] [--minimise]";
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// Time for minimising, over all seeds of a run.
 const MINIMISE_BUDGET: Duration = Duration::from_secs(600);
@@ -52,7 +52,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--count" => count = value.parse().map_err(|_| bad())?,
             "--len" => len = value.parse().map_err(|_| bad())?,
             "--profile" => {
-                let all = [Profile::Basic, Profile::Structured, Profile::Stateful];
+                let all = [Profile::Basic, Profile::Structured, Profile::Stateful, Profile::Vector];
                 profile = all.into_iter().find(|p| p.name() == value).ok_or_else(bad)?;
             }
             "--reference-runner" => reference_runner = Some(PathBuf::from(value)),

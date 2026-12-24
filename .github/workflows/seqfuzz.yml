@@ -24,6 +24,7 @@ on:
           - basic
           - structured
           - stateful
+          - vector
         default: basic
   pull_request:
     paths:
@@ -68,7 +69,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             seed=1
             count=100
-            profiles='basic structured stateful'
+            profiles='basic structured stateful vector'
           else
             seed=${INPUT_SEED:-$(date -u +%Y%m%d)000000}
             count=${INPUT_COUNT:-1000}
