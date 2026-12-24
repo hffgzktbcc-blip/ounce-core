@@ -3,6 +3,8 @@
 //! `fuzz/fuzz_targets/exec_a64_sequence.rs`.
 
 use crate::r#gen::SplitMix64;
+use crate::structured::logical_imm;
+use crate::vector_fp::register_half;
 
 /// Passes over the words. Tier-4 compiles a block after 64, so most passes come later.
 pub const ITERATIONS: u32 = 400;
@@ -25,7 +27,7 @@ const HDR_LEN: usize = 64 + 2 * 56; // Elf64_Ehdr + 2 Elf64_Phdr
 const TEXT_LIMIT: usize = 4096;
 /// `stateful` also handles `FPCR` and `FPSR` in every pass.
 const STATEFUL_TEXT_LIMIT: usize = 8192;
-/// `vector` sets and digests `v0..v31` in every pass.
+/// `vector` and `vector-fp` set and digest `v0..v31` in every pass.
 const VECTOR_TEXT_LIMIT: usize = 8192;
 /// `atomic` sets and digests the scratch bytes in every pass.
 const ATOMIC_TEXT_LIMIT: usize = 8192;
@@ -100,8 +102,8 @@ const ATOMIC_EDGES: [u64; 11] = [
     0x8000_0000_0000_0000,
     0x7fff_ffff_ffff_ffff,
 ];
-/// The `FPSR` bits odd `stateful` and `vector` seeds fold each pass: QC, IDC, IXC, UFC,
-/// OFC, DZC, IOC.
+/// The `FPSR` bits odd `stateful`, `vector` and `vector-fp` seeds fold each
+/// pass: QC, IDC, IXC, UFC, OFC, DZC, IOC.
 const FPSR_FLAGS: u64 = 0x0800_009f;
 
 /// The ELF for `words`, fully determined by `seed` and `words`.
@@ -132,6 +134,12 @@ pub(crate) fn build_atomic(seed: u64, words: &[u32]) -> Vec<u8> {
     wrap(seed, words, Kind::Atomic)
 }
 
+/// The same for the `vector-fp` profile, in the `vector` frame: the register
+/// halves it sets each pass are floating-point lanes.
+pub(crate) fn build_vector_fp(seed: u64, words: &[u32]) -> Vec<u8> {
+    wrap(seed, words, Kind::VectorFp)
+}
+
 /// Which program wraps the words.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -140,13 +148,19 @@ enum Kind {
     Stateful,
     Vector,
     Atomic,
+    VectorFp,
 }
 
 impl Kind {
     /// Whether each pass digests the scratch bytes, not only the last one. These
     /// kinds digest many values a pass, so they also multiply after each.
     fn digests_scratch(self) -> bool {
-        matches!(self, Kind::Vector | Kind::Atomic)
+        matches!(self, Kind::Vector | Kind::Atomic | Kind::VectorFp)
+    }
+
+    /// Whether each pass sets and digests both halves of `v0..v31`.
+    fn vectors(self) -> bool {
+        matches!(self, Kind::Vector | Kind::VectorFp)
     }
 }
 
@@ -157,7 +171,7 @@ fn wrap(seed: u64, words: &[u32], kind: Kind) -> Vec<u8> {
     let limit = match kind {
         Kind::Scalar => TEXT_LIMIT,
         Kind::Stateful => STATEFUL_TEXT_LIMIT,
-        Kind::Vector => VECTOR_TEXT_LIMIT,
+        Kind::Vector | Kind::VectorFp => VECTOR_TEXT_LIMIT,
         Kind::Atomic => ATOMIC_TEXT_LIMIT,
     };
     assert!(text_len <= limit);
@@ -237,9 +251,10 @@ const MOVZ_X17_DATA: u32 = movz_data(17);
 /// `mul x30, x30, x29`
 const MUL_DIGEST: u32 = 0x9b1d_7fde;
 
-/// Folds `x<rn>` into the digest held in x30. `vector` digests about 110 values a
-/// pass and `atomic` about 50, so they also multiply: with `fold` alone, equal
-/// differences 64 folds apart, or all-ones differences anywhere, cancel.
+/// Folds `x<rn>` into the digest held in x30. `vector` and `vector-fp` digest
+/// about 110 values a pass and `atomic` about 50, so they also multiply: with
+/// `fold` alone, equal differences 64 folds apart, or all-ones differences
+/// anywhere, cancel.
 fn mix(code: &mut Vec<u32>, kind: Kind, rn: u32) {
     code.push(fold(rn));
     if kind.digests_scratch() {
@@ -247,14 +262,44 @@ fn mix(code: &mut Vec<u32>, kind: Kind, rn: u32) {
     }
 }
 
+/// Sets `x17` to one half of a `vector-fp` register. `x16` differs in every
+/// pass; `x3` is free until the integer registers are set.
+fn fp_half(code: &mut Vec<u32>, rng: &mut SplitMix64) {
+    let (value, vary) = register_half(rng);
+    mov(code, 17, value);
+    // Rotated by a seeded amount, so that halves do not all flip alike.
+    let ror = rng.below(64);
+    match vary {
+        0 => {}
+        u64::MAX => code.push(0xcad0_0231 | (ror << 10)), // eor x17, x17, x16, ror #n
+        _ => code.extend([
+            0xaad0_03e3 | (ror << 10), // orr x3, xzr, x16, ror #n
+            and_mask(3, vary),
+            0xca03_0231, // eor x17, x17, x3
+        ]),
+    }
+}
+
+/// `and x<r>, x<r>, #mask`, for the two masks `register_half` returns.
+fn and_mask(r: u32, mask: u64) -> u32 {
+    // The `N`, `immr` and `imms` of each.
+    let (n, immr, imms) = match mask {
+        0x807f_ffff_807f_ffff => (0, 1, 23),
+        0x800f_ffff_ffff_ffff => (1, 1, 52),
+        _ => panic!("{mask:#018x}: no encoding here"),
+    };
+    logical_imm(1, 0, n, immr, imms, r, r)
+}
+
 fn program(seed: u64, words: &[u32], kind: Kind) -> Vec<u32> {
-    let vector = kind == Kind::Vector;
-    // Odd `stateful` and `vector` seeds compare the exception flags. Touching
-    // FPSR sends Tier-4's FP to the interpreter, so even seeds leave it alone.
-    let flags = matches!(kind, Kind::Stateful | Kind::Vector) && seed % 2 == 1;
+    let vector = kind.vectors();
+    // Odd `stateful`, `vector` and `vector-fp` seeds compare the exception flags.
+    // Touching FPSR sends Tier-4's FP to the interpreter, so even seeds leave it
+    // alone.
+    let flags = (kind == Kind::Stateful || vector) && seed % 2 == 1;
     let mut rng = SplitMix64(seed ^ BUILDER_STREAM);
     // A quarter of the registers get an edge value; the rest get seeded bits.
-    let mut pick = |edges: &[u64]| {
+    let pick = |rng: &mut SplitMix64, edges: &[u64]| {
         let r = rng.next();
         if r.is_multiple_of(4) {
             (edges[(r >> 2) as usize % edges.len()], false)
@@ -278,12 +323,20 @@ fn program(seed: u64, words: &[u32], kind: Kind) -> Vec<u32> {
     code.push(0x9b03_7e10); // mul x16, x16, x3
     mov(&mut code, 3, seed);
     code.push(0xca03_0210); // eor x16, x16, x3
-    if vector {
+    if kind == Kind::VectorFp {
+        for v in 0..32 {
+            // fmov d<v>, x17; fmov v<v>.d[1], x17
+            for fmov in [0x9e67_0220, 0x9eaf_0220] {
+                fp_half(&mut code, &mut rng);
+                code.push(fmov | v);
+            }
+        }
+    } else if vector {
         for v in 0..32 {
             // eor x17, x17, x16; fmov d<v>, x17
             // eor x17, x17, x16, ror #32; fmov v<v>.d[1], x17
             for (eor, fmov) in [(0xca10_0231, 0x9e67_0220), (0xcad0_8231, 0x9eaf_0220)] {
-                let (value, mixed) = pick(&V_EDGES);
+                let (value, mixed) = pick(&mut rng, &V_EDGES);
                 mov(&mut code, 17, value);
                 if mixed {
                     code.push(eor);
@@ -298,7 +351,7 @@ fn program(seed: u64, words: &[u32], kind: Kind) -> Vec<u32> {
             &D_EDGES
         };
         for d in 0..8 {
-            let (value, mixed) = pick(edges);
+            let (value, mixed) = pick(&mut rng, edges);
             mov(&mut code, 17, value);
             if mixed {
                 code.push(0xca10_0231); // eor x17, x17, x16
@@ -308,7 +361,7 @@ fn program(seed: u64, words: &[u32], kind: Kind) -> Vec<u32> {
     }
     let x_edges: &[u64] = if kind == Kind::Atomic { &ATOMIC_EDGES } else { &X_EDGES };
     for x in 3..16 {
-        let (value, mixed) = pick(x_edges);
+        let (value, mixed) = pick(&mut rng, x_edges);
         mov(&mut code, x, value);
         if mixed {
             code.push(0xca10_0000 | (x << 5) | x); // eor x<x>, x<x>, x16
@@ -326,7 +379,7 @@ fn program(seed: u64, words: &[u32], kind: Kind) -> Vec<u32> {
         // Every word afresh, or LDSET, LDSMAX and the like would settle on one
         // value within a few passes, before Tier-4 compiles the block.
         for i in 0..SCRATCH_LEN as u32 / 8 {
-            let (value, mixed) = pick(&ATOMIC_EDGES);
+            let (value, mixed) = pick(&mut rng, &ATOMIC_EDGES);
             mov(&mut code, 17, value);
             if mixed {
                 code.push(0xca10_0231); // eor x17, x17, x16
@@ -518,7 +571,9 @@ mod tests {
                 } else if w & 0xff80_0000 == 0xf280_0000 {
                     let hw = 16 * ((w >> 21) & 3);
                     self.x[rd] = self.x[rd] & !(0xffff << hw) | u64::from((w >> 5) & 0xffff) << hw;
-                } else if w & 0xff20_0000 == 0xca00_0000 {
+                } else if w & 0xff80_0000 == 0x9200_0000 {
+                    self.x[rd] = x(self, rn) & logical_mask(w);
+                } else if w & 0xff20_0000 == 0xca00_0000 || w & 0xff20_0000 == 0xaa00_0000 {
                     let amount = (w >> 10) & 63;
                     let b = x(self, rm);
                     let b = match (w >> 22) & 3 {
@@ -526,15 +581,14 @@ mod tests {
                         3 => b.rotate_right(amount),
                         shift => panic!("{w:#010x}: shift {shift}"),
                     };
-                    self.x[rd] = x(self, rn) ^ b;
+                    let a = x(self, rn);
+                    self.x[rd] = if w & (1 << 30) == 0 { a | b } else { a ^ b };
                 } else if w & 0xffe0_fc00 == 0x9b00_7c00 {
                     self.x[rd] = x(self, rn).wrapping_mul(x(self, rm));
                 } else if w & 0xffe0_fc00 == 0xcb00_0000 {
                     self.x[rd] = x(self, rn).wrapping_sub(x(self, rm));
                 } else if w & 0xffe0_fc00 == 0x8a00_0000 {
                     self.x[rd] = x(self, rn) & x(self, rm);
-                } else if w == 0x9265_0000 {
-                    self.x[0] &= 0x0800_0000;
                 } else if w & 0xffff_ffe0 == 0xd53b_4200 {
                     self.x[rd] = self.nzcv;
                 } else if w & 0xffff_ffe0 == 0xd53b_4420 {
@@ -560,8 +614,6 @@ mod tests {
                     self.x[rd] = self.x[rn] + imm12;
                 } else if w & 0xffc0_0000 == 0xd100_0000 {
                     self.x[rd] = self.x[rn] - imm12;
-                } else if w == 0xaa1f_03fe {
-                    self.x[30] = 0;
                 } else if w & 0xff00_0000 == 0xb500_0000 {
                     if self.x[rd] != 0 {
                         let back = (((w >> 5) & 0x7_ffff) as i64) << 45 >> 45;
@@ -573,6 +625,21 @@ mod tests {
                 pc = next;
             }
         }
+    }
+
+    /// The mask of a 64-bit logical (immediate) word.
+    fn logical_mask(w: u32) -> u64 {
+        let (n, immr, imms) = ((w >> 22) & 1, (w >> 16) & 63, (w >> 10) & 63);
+        let esize = 1 << (n << 6 | (!imms & 63)).ilog2();
+        let ones = u64::MAX >> (63 - (imms & (esize - 1)));
+        let r = immr & (esize - 1);
+        let element = u64::MAX >> (64 - esize);
+        let rotated = if r == 0 {
+            ones
+        } else {
+            (ones >> r | ones << (esize - r)) & element
+        };
+        (0..64 / esize).fold(0, |mask, i| mask | rotated << (i * esize))
     }
 
     /// One 64-bit piece of state.
@@ -625,8 +692,8 @@ mod tests {
 
     #[test]
     fn vector_pass_digest_covers_registers_and_scratch() {
-        for seed in [1, 2] {
-            let code = program(seed, &[], Kind::Vector);
+        for (seed, kind) in [(1, Kind::Vector), (2, Kind::Vector), (1, Kind::VectorFp)] {
+            let code = program(seed, &[], kind);
             let from = code.iter().position(|&w| w == 0xd53b_4210).unwrap(); // mrs x16, nzcv
             let stop = str(30, DIGEST_OFF);
             assert_all_reach_the_digest(&code, from, stop, &vector_pieces(3..16));
@@ -683,6 +750,65 @@ mod tests {
             assert!(HDR_LEN + 4 * code.len() <= VECTOR_TEXT_LIMIT, "seed {seed}");
             assert_eq!(code.contains(&0xd51b_443f), seed % 2 == 1, "seed {seed}: msr fpsr, xzr");
             build_vector(seed, &[0; MAX_LEN]);
+        }
+    }
+
+    #[test]
+    fn vector_fp_pass_flips_in_each_half_only_what_its_value_allows() {
+        for seed in 0..50 {
+            let code = program(seed, &[], Kind::VectorFp);
+            let top = code.iter().position(|&w| w == str(16, COUNTER_OFF)).unwrap() + 1;
+            let words_at = code.iter().position(|&w| w == add_x2()).unwrap() + 1;
+            let start = |counter: u64| {
+                let mut state = State::filled();
+                state.v = [u128::MAX / 3; 32];
+                state.mem.insert(DATA_BASE + u64::from(COUNTER_OFF), counter);
+                state.run(&code[..=words_at], top, code[words_at]);
+                state.v
+            };
+            for counter in [u64::from(ITERATIONS), 399, 1] {
+                // x16 in this pass.
+                let x16 = seed ^ (u64::from(ITERATIONS) - counter).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                let halves = start(counter).into_iter().flat_map(|r| [r as u64, (r >> 64) as u64]);
+                let mut rng = SplitMix64(seed ^ BUILDER_STREAM);
+                for (i, half) in halves.enumerate() {
+                    let (value, vary) = register_half(&mut rng);
+                    let ror = rng.below(64);
+                    assert_eq!(
+                        half,
+                        value ^ (x16.rotate_right(ror) & vary),
+                        "seed {seed} pass {counter}: half {i}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vector_fp_longest_sequence_fits_and_odd_seeds_compare_fpsr() {
+        for seed in 0..1000 {
+            let code = program(seed, &[0; MAX_LEN], Kind::VectorFp);
+            assert!(HDR_LEN + 4 * code.len() <= VECTOR_TEXT_LIMIT, "seed {seed}");
+            assert_eq!(code.contains(&0xd51b_443f), seed % 2 == 1, "seed {seed}: msr fpsr, xzr");
+        }
+        build_vector_fp(1, &[0; MAX_LEN]);
+    }
+
+    /// Words recorded from GNU `as`.
+    #[test]
+    fn templates_match_gas() {
+        assert_eq!(and_mask(3, 0x807f_ffff_807f_ffff), 0x9201_5c63); // and x3, x3, #0x807fffff807fffff
+        assert_eq!(and_mask(3, 0x800f_ffff_ffff_ffff), 0x9241_d063); // and x3, x3, #0x800fffffffffffff
+        assert_eq!(logical_mask(and_mask(3, 0x807f_ffff_807f_ffff)), 0x807f_ffff_807f_ffff);
+        assert_eq!(logical_mask(and_mask(3, 0x800f_ffff_ffff_ffff)), 0x800f_ffff_ffff_ffff);
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..100 {
+            let code = program(seed, &[], Kind::VectorFp);
+            seen.extend(code.into_iter().map(|w| w & !(63 << 10)));
+        }
+        // orr x3, xzr, x16, ror #0; eor x17, x17, x16, ror #0; eor x17, x17, x3
+        for w in [0xaad0_03e3, 0xcad0_0231, 0xca03_0231 & !(63 << 10)] {
+            assert!(seen.contains(&w), "{w:#010x}");
         }
     }
 

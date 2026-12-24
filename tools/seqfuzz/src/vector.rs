@@ -22,7 +22,7 @@ pub(crate) fn data_word(rng: &mut SplitMix64) -> u32 {
 }
 
 /// Mostly `v0..v3`, so that words depend on each other; else any of the 32.
-fn vreg(rng: &mut SplitMix64) -> u32 {
+pub(crate) fn vreg(rng: &mut SplitMix64) -> u32 {
     if rng.below(2) == 0 { rng.below(4) } else { rng.below(32) }
 }
 
@@ -315,7 +315,7 @@ fn register_unit(rng: &mut SplitMix64, load: u32) -> Unit {
 // Encodings. `templates_match_gas` pins each against GNU `as`.
 
 /// AdvSIMD three same.
-fn three_same(q: u32, u: u32, size: u32, opcode: u32, rm: u32, rn: u32, rd: u32) -> u32 {
+pub(crate) fn three_same(q: u32, u: u32, size: u32, opcode: u32, rm: u32, rn: u32, rd: u32) -> u32 {
     0x0e20_0400 | (q << 30) | (u << 29) | (size << 22) | (rm << 16) | (opcode << 11) | (rn << 5) | rd
 }
 
@@ -340,7 +340,7 @@ fn dup_scalar(imm5: u32, rn: u32, rd: u32) -> u32 {
 }
 
 /// `DUP` (general).
-fn dup_general(q: u32, imm5: u32, rn: u32, rd: u32) -> u32 {
+pub(crate) fn dup_general(q: u32, imm5: u32, rn: u32, rd: u32) -> u32 {
     0x0e00_0c00 | (q << 30) | (imm5 << 16) | (rn << 5) | rd
 }
 

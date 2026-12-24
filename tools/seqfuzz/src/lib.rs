@@ -11,6 +11,7 @@ mod run;
 mod stateful;
 mod structured;
 mod vector;
+mod vector_fp;
 
 pub use elf::{ITERATIONS, MAX_LEN, build};
 pub use r#gen::generate;

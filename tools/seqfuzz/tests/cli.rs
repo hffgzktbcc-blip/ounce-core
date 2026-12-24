@@ -243,6 +243,17 @@ fn atomic_profile_is_accepted_and_replayed() {
     assert!(out.contains("RESULT profile=atomic seed=1"), "{out}");
 }
 
+#[test]
+fn vector_fp_profile_is_accepted_and_replayed() {
+    let (status, out) = seqfuzz_with("vector-fp", 1, WRONG, &["--profile", "vector-fp"]);
+    assert_eq!(status, 1, "{out}");
+    assert!(
+        out.contains("replay: --profile vector-fp --seed 1 --count 1 --len 48"),
+        "{out}"
+    );
+    assert!(out.contains("RESULT profile=vector-fp seed=1"), "{out}");
+}
+
 fn last_line(out: &str) -> &str {
     out.lines().last().unwrap_or_default()
 }
