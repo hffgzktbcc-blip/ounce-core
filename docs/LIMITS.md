@@ -221,11 +221,11 @@ the entry PC when Tier-4 exits to Tier-3 (or `<cold>`, `<fpcr>`, `<bti>`); becau
 super-block on that step, `sum(insns)` matches `fallback_insns` exactly. As of `#1089` M1, Tier-4 also lowers
 `MultiplyLong`, `MultiplyHigh`, `DataProc1` (`RBIT`/`REV16`/`REV32`/`REV64`/`CLZ`/`CLS`), `AddSubCarry`
 (`ADC`/`ADCS`/`SBC`/`SBCS`), and `LoadLiteral` (`Wt`/`Xt`/`SW`/`St`/`Dt`/`Qt`) natively. As of M2 it also lowers vector
-loads (`B`/`H`/`S`/`D`/`Q`; unscaled, pre/post-index, register offset, `S`/`D`/`Q` pairs) and vector stores of up to 8
-bytes in the same forms. `Q` stores in those forms still fall back, so the `SimdLoadStore`, `SimdLoadStoreReg` and
-`SimdLoadStorePair` rows now count only them (`STR Qt` with an unsigned immediate offset was already native). Atomics,
-exclusives, vector structure loads/stores (`LD1`-`LD4`, `ST1`-`ST4`), most vector ALU classes, `Crc32`, crypto, and SVE
-continue to fall back to Tier-3.
+loads and stores (`B`/`H`/`S`/`D`/`Q`; unscaled, pre/post-index, register offset, `S`/`D`/`Q` pairs). A `Q` store in
+those forms checks both pages before it writes, one register at a time in a pair, as the interpreter does (`STR Qt`
+with an unsigned immediate offset was already native and still writes its two halves in turn). Atomics, exclusives,
+vector structure loads/stores (`LD1`-`LD4`, `ST1`-`ST4`), most vector ALU classes, `Crc32`, crypto, and SVE continue
+to fall back to Tier-3.
 
 ## Detail for three long table rows
 

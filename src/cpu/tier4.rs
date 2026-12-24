@@ -5,9 +5,8 @@
 //! Lowering mirrors `Cpu::step` instruction by instruction (the interpreter is the reference), so
 //! Integer ALU, moves, logical, shifts, bitfield, extract, carry add/sub, 1-source bit ops,
 //! conditional select/compare, multiply/divide/long/high, `ADR`, literal loads, loads/stores/pairs
-//! (general and SIMD&FP registers; 16-byte vector stores only with an unsigned immediate offset),
-//! branches and `SVC` are translated. A block stops before anything else; cold code and those
-//! instructions run on Tier-3.
+//! (general and SIMD&FP registers), branches and `SVC` are translated. A block stops before
+//! anything else; cold code and those instructions run on Tier-3.
 //!
 //! Memory goes through [`MemoryBus`] callbacks (plan A). Guest registers live in memory while a
 //! block runs, so a fault leaves the state exactly as the interpreter would at the faulting
@@ -76,6 +75,10 @@ impl MemoryBus for MmuBus<'_> {
         } else {
             WriteEffect::Done
         })
+    }
+
+    fn check_write(&mut self, va: u64, size: u8) -> Result<(), MemFault> {
+        self.mmu.check_write(va, size as usize).map_err(|_| MemFault)
     }
 
     fn query_page_read(&mut self, page_num: u64) -> Option<PageReadMapping<'_>> {
@@ -306,10 +309,19 @@ impl Lowerer {
         self.b.set(Reg::VHi(rt), hi);
     }
 
-    /// Stores the low `size` (1, 2, 4 or 8) bytes of a V register.
+    /// Stores the low `size` (1, 2, 4, 8 or 16) bytes of a V register. Like the interpreter, a 16-byte
+    /// store checks both its pages before it writes either 8-byte half, so a fault writes nothing.
     fn store_v(&mut self, rt: u8, size: u8, addr: Value, site: FaultSite) {
-        let v = self.b.get(Reg::VLo(rt));
-        self.store(size, addr, v, site);
+        let lo = self.b.get(Reg::VLo(rt));
+        if size == 16 {
+            self.b.push(Op::CheckWrite(16, addr, site));
+            self.store(8, addr, lo, site);
+            let addr_hi = self.b.bin_imm(BinOp::Add, Width::W64, addr, 8);
+            let hi = self.b.get(Reg::VHi(rt));
+            self.store(8, addr_hi, hi, site);
+        } else {
+            self.store(size, addr, lo, site);
+        }
     }
 
     /// Lowers one instruction. `Ok(None)`: done, continue the block. `Ok(Some(t))`: the block ends
@@ -928,24 +940,6 @@ impl Lowerer {
                     });
                 }
             }
-
-            // 16-byte stores in these three forms stay on the interpreter: it checks both pages of a
-            // crossing store before writing either, which two 8-byte stores do not.
-            Instruction::SimdLoadStore {
-                is_load: false,
-                size_bytes: 16,
-                ..
-            }
-            | Instruction::SimdLoadStoreReg {
-                is_load: false,
-                size_bytes: 16,
-                ..
-            }
-            | Instruction::SimdLoadStorePair {
-                is_load: false,
-                size_bytes: 16,
-                ..
-            } => return Err(()),
 
             Instruction::SimdLoadStore {
                 rt,
@@ -2388,6 +2382,12 @@ mod tests {
     fn outcome(cpu: &Cpu, mmu: &Memory, exit: BlockExit) -> Outcome {
         let mut data = vec![0u8; 0x1000];
         mmu.read_bytes(DATA, &mut data).unwrap();
+        // The page after it, for the tests that map one.
+        if mmu.get_page((DATA + 0x1000) >> 12).is_some() {
+            let mut next = vec![0u8; 0x1000];
+            mmu.read_bytes(DATA + 0x1000, &mut next).unwrap();
+            data.append(&mut next);
+        }
         Outcome {
             x: cpu.regs.x,
             sp: cpu.regs.sp,
@@ -4530,14 +4530,15 @@ mod tests {
         assert_eq!(out, reference);
     }
 
+    fn byte_pattern(len: u32) -> Vec<u8> {
+        (0..len).map(|i| (i.wrapping_mul(0x9E37_79B1) >> 24) as u8).collect()
+    }
+
     /// [`check_all_tiers`] for guest memory accesses: the data page holds a byte pattern, every V register
     /// starts all-ones, faults are compared too, and Tier-4 must not fall back to Tier-3 at all.
     fn vector_mem_all_tiers(words: &[u32], init: impl Fn(&mut Cpu)) -> (Outcome, Tier4JitEngine) {
         let (mut cpu, mut mmu) = setup(words);
-        let pattern: Vec<u8> = (0..0x1000u32)
-            .map(|i| (i.wrapping_mul(0x9E37_79B1) >> 24) as u8)
-            .collect();
-        mmu.write_bytes(DATA, &pattern).unwrap();
+        mmu.write_bytes(DATA, &byte_pattern(0x1000)).unwrap();
         cpu.regs.v = [u128::MAX; 32];
         init(&mut cpu);
         let (c, m) = clone(&cpu, &mmu);
@@ -4806,9 +4807,10 @@ mod tests {
         const MOV3: u128 = 0xD280_0063; // movz x3, #3
         const SVCS: u128 = 0xD400_0001_D400_0001; // the two `svc #0`, stored back by the `stp d` cases
         const BOTH: u128 = MOV2 | MOV3 << 32;
+        const ALL: u128 = BOTH | SVCS << 64;
         // (store, x2 offset before, x2 offset after, v0, v1, x3 at the end)
         #[rustfmt::skip]
-        let cases: [(u32, u64, u64, u128, u128, u64); 11] = [
+        let cases: [(u32, u64, u64, u128, u128, u64); 18] = [
             (0xBC000040, 8, 8, MOV2, 0, 0),     // stur s0, [x2]
             (0xBC004440, 8, 12, MOV2, 0, 0),    // str s0, [x2], #4
             (0xBC004C40, 4, 8, MOV2, 0, 0),     // str s0, [x2, #4]!
@@ -4820,6 +4822,13 @@ mod tests {
             (0x2D000440, 8, 8, MOV2, MOV3, 3),  // stp s0, s1, [x2]
             (0x6D000440, 8, 8, BOTH, SVCS, 3),  // stp d0, d1, [x2]
             (0x6C810440, 8, 24, BOTH, SVCS, 3), // stp d0, d1, [x2], #16
+            (0x3C800040, 8, 8, ALL, 0, 3),      // stur q0, [x2]
+            (0x3C810440, 8, 24, ALL, 0, 3),     // str q0, [x2], #16
+            (0x3C810C40, -8i64 as u64, 8, ALL, 0, 3), // str q0, [x2, #16]!
+            (0x3CBF6840, 8, 8, ALL, 0, 3),      // str q0, [x2, xzr]
+            (0xAD000440, 8, 8, ALL, 0, 3),      // stp q0, q1, [x2]
+            (0xAC810440, 8, 40, ALL, 0, 3),     // stp q0, q1, [x2], #32
+            (0xADBF0440, 40, 8, ALL, 0, 3),     // stp q0, q1, [x2, #-32]!
         ];
         for (store, before, after, v0, v1, x3) in cases {
             #[rustfmt::skip]
@@ -4832,7 +4841,7 @@ mod tests {
                 0xD4000001, // svc #0
             ];
             let (out, engine) = vector_mem_all_tiers(&words, |c| {
-                c.regs.x[2] = CODE + before;
+                c.regs.x[2] = CODE.wrapping_add(before);
                 c.regs.v[0] = v0;
                 c.regs.v[1] = v1;
             });
@@ -4843,10 +4852,8 @@ mod tests {
         }
     }
 
-    /// 16-byte stores in the unscaled, pre/post-index, register-offset and pair forms stay on Tier-3: one
-    /// that crosses into an unmapped page writes nothing, which two 8-byte stores would not keep.
     #[test]
-    fn vector_q_stores_fall_back_in_all_tiers() {
+    fn vector_q_stores_match_all_tiers() {
         #[rustfmt::skip]
         let words = [
             0x3C801020, // stur q0, [x1, #1]
@@ -4854,27 +4861,131 @@ mod tests {
             0x3C810C22, // str q2, [x1, #16]!
             0x3CA26823, // str q3, [x1, x2]
             0x3CA27824, // str q4, [x1, x2, lsl #4]
+            0x3CA44825, // str q5, [x1, w4, uxtw]
+            0x3CA45826, // str q6, [x1, w4, uxtw #4]
+            0x3CA3C827, // str q7, [x1, w3, sxtw]
+            0x3CA3D828, // str q8, [x1, w3, sxtw #4]
+            0x3CA5E829, // str q9, [x1, x5, sxtx]
+            0x3CA5F82A, // str q10, [x1, x5, sxtx #4]
+            0x3CBF682B, // str q11, [x1, xzr]
+            0x3C9F03EC, // stur q12, [sp, #-16]
+            0x3C8107ED, // str q13, [sp], #16
+            0x3C9E0FEE, // str q14, [sp, #-32]!
+            0x3CA26BEF, // str q15, [sp, x2]
+            0xAD000420, // stp q0, q1, [x1]
             0xAD021825, // stp q5, q6, [x1, #64]
             0xAC032027, // stnp q7, q8, [x1, #96]
+            0xAD3F342C, // stp q12, q13, [x1, #-32]
+            0xAD813C2E, // stp q14, q15, [x1, #32]!
+            0xACBF4430, // stp q16, q17, [x1], #-32
             0xADBE2BE9, // stp q9, q10, [sp, #-64]!
             0xAC822FEB, // stp q11, q11, [sp], #64
             0xD4000001, // svc #0
         ];
-        let e = check_all_tiers(&words, |c| {
+        vector_mem_all_tiers(&words, |c| {
             distinct_v(c);
             c.regs.x[1] = DATA + 0x200;
             c.regs.x[2] = 16;
+            // The upper halves must be ignored by SXTW and UXTW.
+            c.regs.x[3] = 0x1234_5678_ffff_fff8;
+            c.regs.x[4] = 0xabcd_0000_0000_0004;
+            c.regs.x[5] = -16i64 as u64;
         });
-        assert_eq!(e.fallback_insns, 9);
+    }
 
-        let (mut cpu, mmu) = setup(&[0x3C800020, 0xD4000001]); // stur q0, [x1]; svc #0
-        distinct_v(&mut cpu);
-        cpu.regs.x[1] = DATA + 0x1000 - 8;
-        let (c, m) = clone(&cpu, &mmu);
+    /// The 16-byte store `word` (of `registers` registers, `v0` then `v1`) starting `k` bytes below the end of
+    /// the data page, with that page and the next mapped as given (`None`: the next is unmapped). `pre` is the
+    /// pre-index offset and `writeback` what a successful store adds to `x1`. All tiers must agree, Tier-4
+    /// without fallback; memory must hold exactly the registers that could be written whole, and `x1` is only
+    /// written back if both could.
+    fn q_store_across_pages(
+        (word, registers, pre, writeback): (u32, u64, u64, u64),
+        k: u64,
+        first: Permission,
+        second: Option<Permission>,
+    ) {
+        let start = 0x1000 - k;
+        let x1 = DATA + start - pre;
+        let len = if second.is_some() { 0x2000 } else { 0x1000 };
+        let make = || {
+            // movz x9, #1; the store; svc #0
+            let (mut cpu, mut mmu) = setup(&[0xD2800029, word, 0xD4000001]);
+            if second.is_some() {
+                mmu.map_range(DATA + 0x1000, 0x1000, Permission::READ_WRITE);
+            }
+            mmu.write_bytes(DATA, &byte_pattern(len)).unwrap();
+            mmu.protect_range(DATA, 0x1000, first);
+            if let Some(perm) = second {
+                mmu.protect_range(DATA + 0x1000, 0x1000, perm);
+            }
+            distinct_v(&mut cpu);
+            cpu.regs.x[1] = x1;
+            cpu.regs.x[2] = 0;
+            (cpu, mmu)
+        };
+        let what = format!("{word:08X}, {k} bytes before the page end, {first:?} then {second:?}");
+
+        let (c, m) = make();
+        let registers_before = c.regs.v;
         let reference = run_interp(c, m, 100);
-        assert_eq!(reference.exit, BlockExit::Fault { pc: CODE });
-        assert_eq!(reference.data[0xFF8..], [0u8; 8]);
-        assert_eq!(run_tier4(cpu, mmu, 100).0, reference);
+        let (c, m) = make();
+        assert_eq!(run_tier3(c, m, 100), reference, "Tier-3, {what}");
+        let (c, m) = make();
+        let (t4, engine) = run_tier4(c, m, 100);
+        assert_eq!(t4, reference, "Tier-4, {what}");
+        assert_eq!(engine.fallback_insns, 0, "{what}");
+
+        let writable = |at: u64| match at {
+            ..0x1000 => first.write,
+            _ => second.is_some_and(|p| p.write),
+        };
+        let mut expected = byte_pattern(len);
+        let mut stored = 0;
+        for i in 0..registers {
+            let at = start + 16 * i;
+            if !(at..at + 16).all(writable) {
+                break;
+            }
+            expected[at as usize..at as usize + 16].copy_from_slice(&registers_before[i as usize].to_le_bytes());
+            stored += 1;
+        }
+        let ok = stored == registers;
+        assert_eq!(t4.data, expected, "{what}");
+        assert_eq!(t4.v, registers_before, "{what}");
+        let exit = if ok {
+            BlockExit::Svc { svc_id: 0 }
+        } else {
+            BlockExit::Fault { pc: CODE + 4 }
+        };
+        assert_eq!(t4.exit, exit, "{what}");
+        assert_eq!(t4.x[1], if ok { x1.wrapping_add(writeback) } else { x1 }, "{what}");
+    }
+
+    /// A 16-byte store checks both its pages before it writes, so a crossing one that faults writes nothing.
+    /// A store pair does that one register at a time: the first stays stored if the second faults.
+    #[test]
+    fn vector_q_store_page_faults_match_all_tiers() {
+        // (word, registers, pre-index offset, writeback)
+        #[rustfmt::skip]
+        let cases = [
+            (0x3C800020, 1, 0, 0),   // stur q0, [x1]
+            (0x3C810420, 1, 0, 16),  // str q0, [x1], #16
+            (0x3C810C20, 1, 16, 16), // str q0, [x1, #16]!
+            (0x3CA26820, 1, 0, 0),   // str q0, [x1, x2]
+            (0xAD000420, 2, 0, 0),   // stp q0, q1, [x1]
+            (0xAC810420, 2, 0, 32),  // stp q0, q1, [x1], #32
+            (0xAD810420, 2, 32, 32), // stp q0, q1, [x1, #32]!
+            (0xAC000420, 2, 0, 0),   // stnp q0, q1, [x1]
+        ];
+        let (rw, ro) = (Permission::READ_WRITE, Permission::READ_ONLY);
+        for case in cases {
+            // Every crossing offset of each register, and the offsets either side.
+            for k in 0..=16 * case.1 {
+                for (first, second) in [(rw, Some(rw)), (ro, Some(rw)), (rw, Some(ro)), (rw, None)] {
+                    q_store_across_pages(case, k, first, second);
+                }
+            }
+        }
     }
 
     /// Random vector load/store words (unscaled, pre/post-index, unsigned B/H, register offset, pairs) over

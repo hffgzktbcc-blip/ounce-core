@@ -1025,6 +1025,14 @@ impl Lowering<'_> {
                 self.b.def_var(self.stop, stop);
                 return None;
             }
+            Op::CheckWrite(size, addr, site) => {
+                let addr = self.v(addr);
+                // Same signature as a write; the value is unused.
+                let unused = self.b.ins().iconst(types::I64, 0);
+                let status = self.mem_call(exec::mem_check_write_addr(), addr, size, unused);
+                self.fault_check(status, site);
+                return None;
+            }
             Op::EndInsn { next_pc, insns } => {
                 let stop = self.b.use_var(self.stop);
                 let out = self.b.create_block();
