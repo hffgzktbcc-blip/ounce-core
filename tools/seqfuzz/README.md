@@ -25,7 +25,7 @@ cargo run --release --locked --manifest-path tools/seqfuzz/Cargo.toml -- \
 | `--seed N` | 1 | first seed |
 | `--count N` | 100 | number of seeds (`N`, `N+1`, ...) |
 | `--len N` | 48 | words per sequence, 1 to 614 |
-| `--profile NAME` | `basic` | `basic`, `structured`, `stateful`, `vector` or `atomic`; see [What is covered](#what-is-covered) |
+| `--profile NAME` | `basic` | `basic`, `structured`, `stateful`, `vector`, `atomic` or `vector-fp`; see [What is covered](#what-is-covered) |
 | `--minimise` | off | on a mismatch, replace units with `NOP` while the failure stays |
 | `--reference-runner PATH` | none | on a host that is not AArch64 Linux, run the ELF under this program (for example `qemu-aarch64`); the output says `not hardware`. Ignored on AArch64 Linux |
 | `--keep-dir DIR` | a temporary directory | where ELF files are written; only those of failed or unchecked seeds remain |
@@ -161,6 +161,24 @@ is compared.
 These need FEAT_LSE and FEAT_LOR (Armv8.1) and FEAT_LRCPC (Armv8.3); `LDAPUR` and `STLUR` need FEAT_LRCPC2, and a
 misaligned access needs FEAT_LSE2 (both Armv8.4). On a chip without one, a seed that needs it is `could_not_check`.
 
+`vector-fp` draws these units ([#1089](https://github.com/hffgzktbcc-blip/ounce-core/issues/1089)), so that vector
+floating point is compared with a chip before Tier-4 compiles it:
+
+- `basic` non-branch words and `structured`'s forward branches, about a quarter of the units, so that Tier-4 has
+  integer code to compile whatever it does with the rest.
+- `FADD`, `FSUB`, `FMUL`, `FDIV`, `FMLA` and `FMLS` (three same) on `.2S`, `.4S` and `.2D`.
+- `FMUL`, `FMLA` and `FMLS` by element on `.2S`, `.4S` and `.2D` and scalar `S` and `D`, with every index and any of
+  the 32 registers as the element.
+- About one unit in 46 (special units that do not fit are replaced) sets three registers and then runs one of those words on them, so that each lane it computes
+  is `inf * 0` (both ways round, any signs, mostly with a quiet-NaN addend for `FMLA` and `FMLS`) or has two or three
+  NaN operands (signalling or quiet, any sign and payload). These values are the same in every pass.
+
+One destination in four is also a source. Each pass sets all of `v0` to `v31`: a quarter of the halves to edge values
+(signed zeros, infinities, ±1, 1 + an ulp, the subnormal and normal limits, signalling and quiet NaNs of both signs
+with different payloads, as two `S` lanes or one `D`), a half to numbers whose sign and fraction change every pass,
+with exponents near the bias or near half or three halves of it, and a quarter to any bits. The digest and the `FPSR`
+flags on odd seeds are as in `vector`; only those even seeds can test compiled FP. `FPCR` stays 0.
+
 W and X forms are used where both exist. Some starting registers hold edge values (0, 1, all ones, the sign bit; for
 `d0` to `d7`, the zeros, infinity and a quiet NaN).
 
@@ -175,12 +193,17 @@ W and X forms are used where both exist. Some starting registers hold edge value
   FEAT_LRCPC3 and `RCW` words.
 - `FPCR` other than 0 in `basic` and `structured`. In `stateful`: the trap enables, `FIZ`, `AH` and `NEP` (optional
   per chip), `AHP` and `FZ16` (there are no half-precision words).
-- `FPSR` exception flags, except on odd `stateful` seeds; elsewhere only `QC` is in the digest.
-- Vector instructions outside `vector`. `basic` and `structured` have scalar `D` arithmetic only.
+- `FPSR` exception flags, except on odd `stateful`, `vector` and `vector-fp` seeds; elsewhere only `QC` is in the
+  digest.
+- Vector instructions outside `vector` and `vector-fp`. `basic` and `structured` have scalar `D` arithmetic only.
 - In `vector`: vector floating point and conversions; `MOVI`, `INS`, `UMOV`, `SMOV`, `TBL`, the permutes; shifts by
   immediate other than `SHRN` and `USHLL`; widening, narrowing (but `XTN`), across-lanes, by-element and crypto
   arithmetic; `LD1`/`ST1` and the other structure loads and stores; a load pair into one register (unpredictable);
   faulting accesses.
+- In `vector-fp`: the other vector floating point (`FMULX`, `FABD`, the pairwise forms, the reciprocal steps, compares,
+  `FMAX`/`FMIN`, two-register and across-lanes operations, conversions, `FMLAL`/`FMLSL`); `FPCR` other than 0; vector
+  loads and stores. The flags of a pass are ORed together, so a flag one lane misses is hidden when another word of
+  the pass raises it.
 - Half precision (no FP16) and SVE.
 - Backward branches other than the outer 400-pass loop, the counted loop and `stateful`'s retry loops. Loops and calls do
   not nest, and their bodies are straight-line.

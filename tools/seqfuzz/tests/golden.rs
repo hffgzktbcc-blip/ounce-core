@@ -163,3 +163,38 @@ fn atomic_seeds_0_to_499_are_unchanged() {
         "build_profile(Atomic, 0..500, ..)"
     );
 }
+
+#[test]
+fn vector_fp_seed_7_is_unchanged() {
+    let words = generate_units(Profile::VectorFp, 7, 48).concat();
+    let first = [
+        0x0fa3_587a,
+        0x4ea0_cf8e,
+        0x5400_00e3,
+        0x4fd9_1025,
+        0x4fb2_5817,
+        0x1a06_0165,
+        0x5f8d_52a5,
+        0x9b03_a14d,
+    ];
+    assert_eq!(words[..8], first, "generate_units(VectorFp, 7, 48)");
+    let elf = build_profile(Profile::VectorFp, 7, &words);
+    assert_eq!(fnv1a(&elf), 0x8742_9931_cada_c6dc, "build_profile(VectorFp, 7, ..)");
+}
+
+/// Both `FPSR` modes, and every unit kind.
+#[test]
+fn vector_fp_seeds_0_to_499_are_unchanged() {
+    let elves: Vec<u8> = (0..500)
+        .flat_map(|seed| {
+            let words = generate_units(Profile::VectorFp, seed, 48).concat();
+            let elf = build_profile(Profile::VectorFp, seed, &words);
+            fnv1a(&elf).to_le_bytes()
+        })
+        .collect();
+    assert_eq!(
+        fnv1a(&elves),
+        0x52f1_6e2f_34bd_f1d6,
+        "build_profile(VectorFp, 0..500, ..)"
+    );
+}

@@ -117,12 +117,14 @@ does **not** show.
   Tier-4 when the words contain `MRS`/`MSR FPSR`, and compares nothing further when a side hits the budget.
 - [`tools/seqfuzz`](../tools/seqfuzz/README.md) compares seeded sequences from a fixed list of encodings between the
   AArch64 host's chip and the interpreter, Tier-3 and Tier-4, by one 8-byte state digest per seed. It does not cover
-  half precision or vector floating point. The default `basic` profile has no backward branch other than the
+  half precision. The default `basic` profile has no backward branch other than the
   outer loop, no exclusives, `FPCR` 0 and scalar `D` arithmetic; `--profile structured` adds only short counted loops,
   calls, stack use and more addressing forms, with no nesting. `--profile stateful` adds exclusive sequences, the 16
   `FPCR` `RMode`/`FZ`/`DN` modes and scalar `S`/`D` FP; it compares `FPSR` exception flags on odd seeds only, and no
-  store-exclusive status that hardware may vary. Only `--profile vector` has vector instructions: listed integer words,
-  and SIMD&FP loads and stores inside the scratch bytes, none of which faults. Only `--profile atomic` has LSE
+  store-exclusive status that hardware may vary. Only `--profile vector` and `vector-fp` have vector instructions:
+  `vector` has listed integer words, and SIMD&FP loads and stores inside the scratch bytes, none of which faults;
+  `vector-fp` has `FADD`, `FSUB`, `FMUL`, `FDIV`, `FMLA` and `FMLS` on `.2S`, `.4S` and `.2D` and `FMUL`, `FMLA` and
+  `FMLS` by element, with `FPCR` 0 and `FPSR` flags compared on odd seeds only. Only `--profile atomic` has LSE
   atomics, `LDAR`/`STLR`, `LDLAR`/`STLLR`, `LDAPR` and `LDAPUR`/`STLUR`, on one thread and inside one 16-byte block of
   the scratch bytes, so it says nothing about memory ordering or faults. A
   [nightly workflow](verify/seqfuzz/README.md) runs fresh seeds on the GitHub Arm runner; a run covers only its own

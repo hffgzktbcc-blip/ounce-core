@@ -17,17 +17,18 @@ use seqfuzz::{MAX_LEN, Outcome, Profile, Unit, build_profile, execute, generate_
 
 const USAGE: &str = "usage: seqfuzz --ounce PATH [--seed N] [--count N] [--len N] \
                      [--reference-runner PATH] [--keep-dir DIR] \
-                     [--profile basic|structured|stateful|vector|atomic] [--minimise]";
+                     [--profile basic|structured|stateful|vector|atomic|vector-fp] [--minimise]";
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// Time for minimising, over all seeds of a run.
 const MINIMISE_BUDGET: Duration = Duration::from_secs(150);
 const HARDWARE_HOST: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
-const PROFILES: [Profile; 5] = [
+const PROFILES: [Profile; 6] = [
     Profile::Basic,
     Profile::Structured,
     Profile::Stateful,
     Profile::Vector,
     Profile::Atomic,
+    Profile::VectorFp,
 ];
 
 #[derive(Debug)]
@@ -486,8 +487,9 @@ mod tests {
     #[test]
     fn minimising_leaves_room_in_the_nightly_limit() {
         // What 5000 seeds of each took on the `ubuntu-24.04-arm` runner on
-        // 2026-12-24. `atomic` had not run there: it gets `vector`'s, the longest.
-        let seeds_took = [220, 239, 200, 491, 491];
+        // 2026-12-24. `atomic` and `vector-fp` had not run there: they get
+        // `vector`'s, the longest.
+        let seeds_took = [220, 239, 200, 491, 491, 491];
         for (p, seeds) in PROFILES.into_iter().zip(seeds_took) {
             let (all, limit) = (seeds + MINIMISE_BUDGET.as_secs(), nightly_limit(p));
             assert!(all <= limit, "{}: {all} s in a limit of {limit} s", p.name());
@@ -501,7 +503,7 @@ mod tests {
         assert_eq!(NIGHTLY.matches(&format!("for profile in {names}; do")).count(), 3);
         assert!(NIGHTLY.contains("timeout \"$limit\" cargo run"));
         let limits = PROFILES.map(nightly_limit);
-        assert_eq!(limits, [400, 400, 400, 700, 700], "{names}");
+        assert_eq!(limits, [400, 400, 400, 700, 700, 700], "{names}");
         let step: u64 = NIGHTLY
             .split_once("name: Compare the engines with this hardware")
             .and_then(|(_, rest)| rest.split_once("timeout-minutes: "))
