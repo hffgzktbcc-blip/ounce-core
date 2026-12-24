@@ -8994,6 +8994,7 @@ fn a_native_run_reports_tier_nce_and_no_instruction_count() {
         },
         insns_native: None,
         insns_fallback: None,
+        tier4_fallback_hist: None,
     };
     let report = native.to_run_report(CpuTier::Native);
     assert_eq!(

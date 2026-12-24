@@ -1539,6 +1539,15 @@ impl std::hash::Hasher for PcHasher {
 
 type PcMap<V> = HashMap<u64, V, std::hash::BuildHasherDefault<PcHasher>>;
 
+/// Why Tier-4 handed control to Tier-3 for a fallback step.
+#[derive(Clone, Copy)]
+enum FallbackReason {
+    Cold,
+    Unsupported,
+    Fpcr,
+    Bti,
+}
+
 struct Translation {
     id: BlockId,
     /// Guest code `[start, end)` of every block compiled into this translation (one per block of
@@ -1565,6 +1574,9 @@ pub struct Tier4JitEngine {
     pub native_insns: u64,
     pub chained_jumps: u64,
     pub fallback_insns: u64,
+    /// Per-reason fallback counts `(events, insns)` when `track_fallbacks` is enabled.
+    track_fallbacks: bool,
+    fallback_counts: HashMap<&'static str, (u64, u64)>,
     /// Guest blocks compiled (a region counts each of its blocks).
     pub blocks_compiled: u64,
     /// Host functions compiled (one per region).
@@ -1621,6 +1633,7 @@ impl Tier4JitEngine {
             Ok(r) => (Some(r), None),
             Err(e) => (None, Some(e.to_string())),
         };
+        let track_fallbacks = std::env::var("OUNCE_TIER4_FALLBACK_HIST").is_ok_and(|v| !v.is_empty() && v != "0");
         Self {
             rec,
             blocks: PcMap::default(),
@@ -1635,6 +1648,8 @@ impl Tier4JitEngine {
             native_insns: 0,
             chained_jumps: 0,
             fallback_insns: 0,
+            track_fallbacks,
+            fallback_counts: HashMap::new(),
             blocks_compiled: 0,
             regions_compiled: 0,
             translated_insns: 0,
@@ -1648,6 +1663,32 @@ impl Tier4JitEngine {
             regions: true,
             fast_cache: Box::new([(u64::MAX, BlockId::default()); 1024]),
         }
+    }
+
+    /// Explicitly enables or disables per-variant fallback histogram tracking.
+    #[cfg(test)]
+    pub fn with_fallback_tracking(mut self, enabled: bool) -> Self {
+        self.track_fallbacks = enabled;
+        if !enabled {
+            self.fallback_counts.clear();
+        }
+        self
+    }
+
+    /// Whether per-variant fallback histogram tracking is enabled on this engine.
+    pub fn fallback_tracking_enabled(&self) -> bool {
+        self.track_fallbacks
+    }
+
+    /// Returns `(reason, events, insns)` sorted by `insns` desc, `events` desc, `reason` asc.
+    pub fn fallback_histogram(&self) -> Vec<(&'static str, u64, u64)> {
+        let mut rows: Vec<(&'static str, u64, u64)> = self
+            .fallback_counts
+            .iter()
+            .map(|(&name, &(events, insns))| (name, events, insns))
+            .collect();
+        rows.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.1.cmp(&a.1)).then_with(|| a.0.cmp(b.0)));
+        rows
     }
 
     /// Drops translations whose guest pages were written since the last sweep.
@@ -1900,9 +1941,28 @@ impl Tier4JitEngine {
     }
 
     /// Runs one Tier-3 step (one super-block or one interpreted instruction).
-    fn run_fallback(&mut self, cpu: &mut Cpu, mmu: &mut Memory) -> (usize, Option<BlockExit>) {
+    fn run_fallback(&mut self, cpu: &mut Cpu, mmu: &mut Memory, reason: FallbackReason) -> (usize, Option<BlockExit>) {
+        let key = if self.track_fallbacks {
+            Some(match reason {
+                FallbackReason::Cold => "<cold>",
+                FallbackReason::Unsupported => mmu
+                    .fetch_u32(cpu.regs.pc)
+                    .ok()
+                    .map(|w| decode(w).variant_name())
+                    .unwrap_or("<unreadable>"),
+                FallbackReason::Fpcr => "<fpcr>",
+                FallbackReason::Bti => "<bti>",
+            })
+        } else {
+            None
+        };
         let (n, exit) = self.tier3.run_slice(cpu, mmu, 1);
         self.fallback_insns += n as u64;
+        if let Some(key) = key {
+            let entry = self.fallback_counts.entry(key).or_insert((0, 0));
+            entry.0 += 1;
+            entry.1 += n as u64;
+        }
         (
             n,
             if exit == BlockExit::BudgetExceeded {
@@ -1922,7 +1982,7 @@ impl Tier4JitEngine {
         // code in guarded pages through Tier-3 so it handles both setting BTYPE on
         // the branch and checking the landing pad at the destination.
         if (cpu.regs.pstate.btype != 0 || mmu.has_guarded_pages()) && max_instructions > 0 {
-            let (n, exit) = self.run_fallback(cpu, mmu);
+            let (n, exit) = self.run_fallback(cpu, mmu, FallbackReason::Bti);
             return (n, exit.unwrap_or(BlockExit::BudgetExceeded));
         }
         let mut executed = 0usize;
@@ -1937,7 +1997,7 @@ impl Tier4JitEngine {
                 self.enter_exact_fp();
             }
             if cpu.regs.fpcr & crate::cpu::softfp::FPCR_ARITH_MASK != 0 {
-                let (n, exit) = self.run_fallback(cpu, mmu);
+                let (n, exit) = self.run_fallback(cpu, mmu, FallbackReason::Fpcr);
                 executed += n;
                 if let Some(exit) = exit {
                     result = exit;
@@ -1948,11 +2008,18 @@ impl Tier4JitEngine {
             let (n, exit) = match self.run_native(cpu, mmu, max_instructions - executed) {
                 Some((n, exit, false)) => (n, exit),
                 Some((n, None, true)) => {
-                    let (m, exit) = self.run_fallback(cpu, mmu);
+                    let (m, exit) = self.run_fallback(cpu, mmu, FallbackReason::Unsupported);
                     (n + m, exit)
                 }
                 Some((n, exit, true)) => (n, exit),
-                None => self.run_fallback(cpu, mmu),
+                None => {
+                    let reason = if self.no_compile.contains(&cpu.regs.pc) {
+                        FallbackReason::Unsupported
+                    } else {
+                        FallbackReason::Cold
+                    };
+                    self.run_fallback(cpu, mmu, reason)
+                }
             };
             executed += n;
             if let Some(exit) = exit {
@@ -3781,5 +3848,40 @@ mod tests {
         );
         assert_eq!(parent.read_u8(DATA).unwrap(), 0x44);
         assert_eq!(child.read_u8(DATA).unwrap(), 0xAA);
+    }
+
+    #[test]
+    fn fallback_histogram_tracks_unsupported_variants_and_conserves_total() {
+        // Loop 4 times over crc32b w0, w0, w1 (untranslated) so Tier-4 compiles surrounding code and falls back on Crc32.
+        let words = [
+            0x1ac1_4000u32, // crc32b w0, w0, w1
+            0x7100_0442,    // subs w2, w2, #1
+            0x54ff_ffc1,    // b.ne -8
+            0xd400_0001,    // svc #0
+        ];
+        let (mut cpu, mmu) = setup(&words);
+        cpu.regs.x[0] = 0xdead_beef;
+        cpu.regs.x[1] = 0x41;
+        cpu.regs.x[2] = 8;
+        let mut engine = Tier4JitEngine::with_threshold(1).with_fallback_tracking(true);
+        let out = run_engine(|c, m, n| engine.run_slice(c, m, n), cpu, mmu, 100);
+        assert!(matches!(out.exit, BlockExit::Svc { svc_id: 0 }));
+        let hist = engine.fallback_histogram();
+        let total: u64 = hist.iter().map(|&(_, _, insns)| insns).sum();
+        assert_eq!(total, engine.fallback_insns, "histogram must conserve fallback_insns");
+        assert!(
+            hist.iter()
+                .any(|&(name, events, insns)| name == "Crc32" && events > 0 && insns > 0),
+            "expected Crc32 in fallback histogram: {hist:?}"
+        );
+    }
+
+    #[test]
+    fn fallback_histogram_disabled_by_default() {
+        let words = [0x1ac1_4000u32, 0xd400_0001]; // crc32b w0, w0, w1; svc #0
+        let (cpu, mmu) = setup(&words);
+        let mut engine = Tier4JitEngine::with_threshold(1).with_fallback_tracking(false);
+        let _ = run_engine(|c, m, n| engine.run_slice(c, m, n), cpu, mmu, 20);
+        assert!(engine.fallback_histogram().is_empty());
     }
 }

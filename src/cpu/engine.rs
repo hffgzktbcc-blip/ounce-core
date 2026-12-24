@@ -162,6 +162,15 @@ impl CpuEngine {
         }
     }
 
+    /// Tier-4's per-reason fallback histogram `(name, events, insns)` when `OUNCE_TIER4_FALLBACK_HIST=1` is set.
+    pub fn tier4_fallback_histogram(&self) -> Option<Vec<(&'static str, u64, u64)>> {
+        match self {
+            #[cfg(feature = "native-jit")]
+            CpuEngine::Tier4(e) if e.fallback_tracking_enabled() => Some(e.fallback_histogram()),
+            _ => None,
+        }
+    }
+
     /// Forgets every compiled guest block: an `execve` replaced the address space (or the runner
     /// switched to another guest task, which has its own), so code cached for the old image must
     /// never run.
