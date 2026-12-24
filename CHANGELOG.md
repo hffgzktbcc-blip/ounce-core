@@ -8,6 +8,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 - Verify: `tools/seqfuzz` keeps at most 64 KiB of each child output stream, and a timeout kills the child's whole process group ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095)).
 - Verify: a `tools/seqfuzz` run that stops early prints its counts and native share first ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095)).
 - Verify: `tools/seqfuzz` reports a Tier-4 crash or hang on the control ELF as a mismatch, not as `could_not_check` ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095)).
+- Verify: `tools/seqfuzz` rejects an empty `--keep-dir` with exit status 2 ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095)).
 
 ## v1.3.0 (2026-12-28)
 

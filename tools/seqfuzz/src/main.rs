@@ -41,6 +41,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--count" => count = value.parse().map_err(|_| bad())?,
             "--len" => len = value.parse().map_err(|_| bad())?,
             "--reference-runner" => reference_runner = Some(PathBuf::from(value)),
+            "--keep-dir" if value.is_empty() => return Err("--keep-dir needs a directory".into()),
             "--keep-dir" => keep_dir = Some(PathBuf::from(value)),
             _ => return Err(format!("unknown option '{flag}'\n{USAGE}")),
         }
@@ -338,5 +339,12 @@ mod tests {
         assert_eq!(status(1, 0, 0, 0), 1, "agree with no native code");
         assert_eq!(status(0, 0, 3, 0), 2, "all unchecked");
         assert_eq!(status(3, 0, 0, 5), 0, "all agree");
+    }
+
+    #[test]
+    fn empty_keep_dir_is_rejected() {
+        let args = ["--ounce", "o", "--keep-dir", ""].map(String::from);
+        let why = parse_args(args.into_iter()).unwrap_err();
+        assert!(why.contains("--keep-dir"), "{why}");
     }
 }
