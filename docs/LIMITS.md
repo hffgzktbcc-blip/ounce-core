@@ -121,7 +121,8 @@ does **not** show.
   outer loop, no exclusives, `FPCR` 0 and scalar `D` arithmetic; `--profile structured` adds only short counted loops,
   calls, stack use and more addressing forms, with no nesting. `--profile stateful` adds exclusive sequences, the 16
   `FPCR` `RMode`/`FZ`/`DN` modes and scalar `S`/`D` FP; it compares `FPSR` exception flags on odd seeds only, and no
-  store-exclusive status that hardware may vary.
+  store-exclusive status that hardware may vary. A [nightly workflow](verify/seqfuzz/README.md) runs fresh seeds on the
+  GitHub Arm runner; a run covers only its own seeds and that chip.
 
 ### Scalar FMAX/FMIN/FMAXNM/FMINNM NaN handling matches ([fmaxnm-nan](verify/fmaxnm-nan/README.md))
 

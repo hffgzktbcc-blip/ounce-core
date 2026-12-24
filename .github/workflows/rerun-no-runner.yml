@@ -13,12 +13,12 @@ name: Rerun no-runner jobs
 # (Three attempts was not enough on 2026-12-17: a macOS runner-capacity outage outlasted all three
 # auto-reruns and main stayed red ~1h17m until a manual attempt 4 went green in ~60s.)
 #
-# Scope: CI and Differential verification, the two workflows where this was observed. The
-# nightly fuzz has its own watchdog (nightly-fuzz-watchdog.yml) that re-dispatches it, so it is
+# Scope: CI and Differential verification, the two workflows where this was observed, and the
+# nightly instruction sequences, which run on the Arm runner. The nightly fuzz has its own watchdog (nightly-fuzz-watchdog.yml) that re-dispatches it, so it is
 # deliberately not listed here. Add a workflow name below to cover it too.
 on:
   workflow_run:
-    workflows: ['CI', 'Differential verification']
+    workflows: ['CI', 'Differential verification', 'Nightly instruction sequences vs hardware']
     types: [completed]
 
 permissions: {}

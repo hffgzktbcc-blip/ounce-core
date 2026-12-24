@@ -220,3 +220,59 @@ fn unrepeatable_reference_is_unchecked() {
     );
     assert!(out.contains("0 agree, 0 mismatch, 1 could_not_check"), "{out}");
 }
+
+fn last_line(out: &str) -> &str {
+    out.lines().last().unwrap_or_default()
+}
+
+#[test]
+fn result_line_matches_exit_status() {
+    let agree = "digest \"$1\"\ncase \"$1\" in */elf/control-*) histogram 1 ;; *) histogram 9 ;; esac\n";
+    let (status, out) = seqfuzz("result-agree", 2, agree);
+    assert_eq!(status, 0, "{out}");
+    assert_eq!(
+        last_line(&out),
+        "RESULT profile=basic seed=1 count=2 len=48 agree=2 mismatch=0 unchecked=0 tier4_native=16/16 exit=0"
+    );
+    let (status, out) = seqfuzz("result-mismatch", 1, WRONG);
+    assert_eq!(status, 1, "{out}");
+    assert_eq!(
+        last_line(&out),
+        "RESULT profile=basic seed=1 count=1 len=48 agree=0 mismatch=1 unchecked=0 tier4_native=0/0 exit=1"
+    );
+    // No control digest: unchecked.
+    let engine = "digest \"$1\"\ncase \"$1\" in */elf/control-*) printf x >&2; exit 0 ;; esac\nhistogram 9\n";
+    let (status, out) = seqfuzz("result-unchecked", 1, engine);
+    assert_eq!(status, 2, "{out}");
+    assert!(last_line(&out).ends_with(" exit=2"), "{out}");
+}
+
+#[test]
+fn early_stop_still_prints_result() {
+    let (status, out) = seqfuzz_with("missing-engine", 3, "", &["--ounce", "/no/such/engine"]);
+    assert_eq!(status, 2, "{out}");
+    assert_eq!(
+        last_line(&out),
+        "RESULT profile=basic seed=1 count=3 len=48 agree=0 mismatch=0 unchecked=0 tier4_native=0/0 exit=2"
+    );
+}
+
+/// The reference repeats once, then changes: it cannot judge the engine.
+#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+#[test]
+fn reference_that_changes_before_a_mismatch_is_unchecked() {
+    let reference = "#!/bin/sh\nif [ -e two ]; then printf CCCCCCCC; exit; fi\n\
+                     if [ -e one ]; then : > two; else : > one; fi\nprintf AAAAAAAA\n";
+    let (status, out) = seqfuzz_against(reference, "late-change", 1, WRONG, &[]);
+    assert_eq!(status, 2, "{out}");
+    assert!(
+        out.contains("seed 1: could_not_check: reference does not repeat"),
+        "{out}"
+    );
+    assert!(!out.contains("MISMATCH"), "{out}");
+    assert!(out.contains("0 agree, 0 mismatch, 1 could_not_check"), "{out}");
+    assert!(
+        out.contains("replay: --profile basic --seed 1 --count 1 --len 48"),
+        "{out}"
+    );
+}
