@@ -12,7 +12,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-ounce-core = { path = "..", default-features = false, features = ["decode-oracle"] }
+ounce-core = { path = "..", default-features = false, features = ["decode-oracle", "native-jit"] }
 
 [[bin]]
 name = "decode_a64"
