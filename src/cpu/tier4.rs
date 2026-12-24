@@ -3,10 +3,10 @@
 //! recompiler crate.
 //!
 //! Lowering mirrors `Cpu::step` instruction by instruction (the interpreter is the reference), so
-//! the same guest state comes out of every tier. Integer ALU, moves, logical, shifts, bitfield,
-//! extract, conditional select/compare, multiply/divide, `ADR`, loads/stores/pairs, branches and
-//! `SVC` are translated. A block stops before anything else; cold code and those instructions run
-//! on Tier-3.
+//! Integer ALU, moves, logical, shifts, bitfield, extract, carry add/sub, 1-source bit ops,
+//! conditional select/compare, multiply/divide/long/high, `ADR`, literal loads, loads/stores/pairs,
+//! branches and `SVC` are translated. A block stops before anything else; cold code and those
+//! instructions run on Tier-3.
 //!
 //! Memory goes through [`MemoryBus`] callbacks (plan A). Guest registers live in memory while a
 //! block runs, so a fault leaves the state exactly as the interpreter would at the faulting
@@ -15,8 +15,8 @@
 
 use super::decoder::decode;
 use super::instructions::{
-    BranchRegOp, Condition, FpOp2, Instruction, LogicalOp, MoveWideOp, ShiftType, SimdImmOp, SimdOp2, SimdOp3,
-    SimdShiftOp,
+    BranchRegOp, Condition, DataProc1Op, FpOp2, Instruction, LogicalOp, MoveWideOp, ShiftType, SimdImmOp, SimdOp2,
+    SimdOp3, SimdShiftOp,
 };
 use super::interpreter::Cpu;
 use super::tier2_jit::BlockExit;
@@ -131,6 +131,37 @@ impl Lowerer {
     }
 
     /// `write_x`: writes to register 31 are dropped.
+    /// Swaps each adjacent pair of `shift`-bit groups.
+    fn swap_groups(&mut self, w: Width, v: Value, shift: u64) -> Value {
+        let mask = u64::MAX / ((1u64 << shift) + 1);
+        let lo = self.b.bin_imm(BinOp::And, w, v, mask);
+        let lo = self.b.bin_imm(BinOp::Shl, w, lo, shift);
+        let hi = self.b.bin_imm(BinOp::Lshr, w, v, shift);
+        let hi = self.b.bin_imm(BinOp::And, w, hi, mask);
+        self.b.bin(BinOp::Or, w, lo, hi)
+    }
+
+    /// High 64 bits of the unsigned 128-bit product, from four 32x32 products.
+    fn umulh(&mut self, a: Value, b: Value) -> Value {
+        let w = Width::W64;
+        let a_lo = self.b.bin_imm(BinOp::And, w, a, 0xffff_ffff);
+        let a_hi = self.b.bin_imm(BinOp::Lshr, w, a, 32);
+        let b_lo = self.b.bin_imm(BinOp::And, w, b, 0xffff_ffff);
+        let b_hi = self.b.bin_imm(BinOp::Lshr, w, b, 32);
+        let ll = self.b.bin(BinOp::Mul, w, a_lo, b_lo);
+        let carry = self.b.bin_imm(BinOp::Lshr, w, ll, 32);
+        let hl = self.b.bin(BinOp::Mul, w, a_hi, b_lo);
+        let t = self.b.bin(BinOp::Add, w, hl, carry);
+        let t_lo = self.b.bin_imm(BinOp::And, w, t, 0xffff_ffff);
+        let t_hi = self.b.bin_imm(BinOp::Lshr, w, t, 32);
+        let lh = self.b.bin(BinOp::Mul, w, a_lo, b_hi);
+        let mid = self.b.bin(BinOp::Add, w, lh, t_lo);
+        let mid_hi = self.b.bin_imm(BinOp::Lshr, w, mid, 32);
+        let hh = self.b.bin(BinOp::Mul, w, a_hi, b_hi);
+        let top = self.b.bin(BinOp::Add, w, hh, t_hi);
+        self.b.bin(BinOp::Add, w, top, mid_hi)
+    }
+
     fn set_x(&mut self, r: u8, v: Value) {
         if r < 31 {
             self.b.set(Reg::X(r), v);
@@ -559,6 +590,127 @@ impl Lowerer {
                     m,
                 );
                 self.set_x(rd, res);
+            }
+
+            Instruction::MultiplyLong {
+                rd,
+                rn,
+                rm,
+                ra,
+                is_signed,
+                is_sub,
+            } => {
+                let n = self.x(rn);
+                let m = self.x(rm);
+                let a = self.x(ra);
+                let n64 = self.b.push(if is_signed { Op::Sext(32, n) } else { Op::Zext(32, n) });
+                let m64 = self.b.push(if is_signed { Op::Sext(32, m) } else { Op::Zext(32, m) });
+                let prod = self.b.bin(BinOp::Mul, Width::W64, n64, m64);
+                let res = self
+                    .b
+                    .bin(if is_sub { BinOp::Sub } else { BinOp::Add }, Width::W64, a, prod);
+                self.set_x(rd, res);
+            }
+
+            Instruction::MultiplyHigh { rd, rn, rm, is_signed } => {
+                let n = self.x(rn);
+                let m = self.x(rm);
+                let mut res = self.umulh(n, m);
+                if is_signed {
+                    // smulh = umulh - (n < 0 ? m : 0) - (m < 0 ? n : 0)
+                    for (x, y) in [(n, m), (m, n)] {
+                        let sign = self.b.bin_imm(BinOp::Ashr, Width::W64, x, 63);
+                        let adj = self.b.bin(BinOp::And, Width::W64, sign, y);
+                        res = self.b.bin(BinOp::Sub, Width::W64, res, adj);
+                    }
+                }
+                self.set_x(rd, res);
+            }
+
+            Instruction::DataProc1 { rd, rn, op, is_64 } => {
+                if matches!(op, DataProc1Op::Clz | DataProc1Op::Cls) {
+                    return Err(());
+                }
+                let w = Self::width(is_64);
+                let src = self.x(rn);
+                // Each entry swaps adjacent groups of that many bits.
+                let shifts: &[u64] = match op {
+                    DataProc1Op::Rbit => &[1, 2, 4, 8, 16, 32],
+                    DataProc1Op::Rev16 => &[8],
+                    DataProc1Op::Rev32 => &[8, 16],
+                    DataProc1Op::Rev64 => &[8, 16, 32],
+                    DataProc1Op::Clz | DataProc1Op::Cls => &[],
+                };
+                let bits = if is_64 { 64 } else { 32 };
+                let mut res = src;
+                for &shift in shifts.iter().filter(|&&s| s < bits) {
+                    res = self.swap_groups(w, res, shift);
+                }
+                self.set_x(rd, res);
+            }
+
+            Instruction::AddSubCarry {
+                rd,
+                rn,
+                rm,
+                is_sub,
+                set_flags: false,
+                is_64,
+            } => {
+                let w = Self::width(is_64);
+                let a = self.x(rn);
+                let b_raw = self.x(rm);
+                let b = if is_sub { self.b.push(Op::Not(w, b_raw)) } else { b_raw };
+                let nzcv = self.nzcv();
+                let c_shifted = self.b.bin_imm(BinOp::Lshr, Width::W64, nzcv, 29);
+                let cin = self.b.bin_imm(BinOp::And, Width::W64, c_shifted, 1);
+                let s1 = self.b.bin(BinOp::Add, w, a, b);
+                let res = self.b.bin(BinOp::Add, w, s1, cin);
+                self.set_x(rd, res);
+            }
+
+            Instruction::LoadLiteral {
+                rt,
+                offset,
+                size_bytes,
+                is_signed,
+                simd,
+            } => {
+                let addr_val = (pc as i64).wrapping_add(offset) as u64;
+                let addr = self.k(addr_val);
+                if simd {
+                    match size_bytes {
+                        4 | 8 => {
+                            let lo = self.load(size_bytes, addr, site);
+                            let zero = self.k(0);
+                            self.b.set(Reg::VLo(rt), lo);
+                            self.b.set(Reg::VHi(rt), zero);
+                        }
+                        16 => {
+                            let lo = self.load(8, addr, site);
+                            let addr_hi = self.k(addr_val.wrapping_add(8));
+                            let hi = self.load(8, addr_hi, site);
+                            self.b.set(Reg::VLo(rt), lo);
+                            self.b.set(Reg::VHi(rt), hi);
+                        }
+                        _ => return Err(()),
+                    }
+                } else {
+                    match size_bytes {
+                        4 => {
+                            let mut v = self.load(4, addr, site);
+                            if is_signed {
+                                v = self.b.push(Op::Sext(32, v));
+                            }
+                            self.set_x(rt, v);
+                        }
+                        8 => {
+                            let v = self.load(8, addr, site);
+                            self.set_x(rt, v);
+                        }
+                        _ => return Err(()),
+                    }
+                }
             }
 
             Instruction::ShiftReg {
@@ -2412,7 +2564,7 @@ mod tests {
         assert_eq!(run_tier4(cpu, mmu, 16).0, reference, "tier4");
     }
 
-    /// `LDR (literal)` runs in the interpreter fallback; the tiers must agree on the registers it writes.
+    /// `LDR (literal)` is lowered natively in Tier-4; all tiers must agree on the registers it writes.
     #[test]
     fn load_literal_all_tiers() {
         let e = check_all_tiers(
@@ -2424,7 +2576,7 @@ mod tests {
             ],
             |_| {},
         );
-        assert!(e.fallback_insns >= 7);
+        assert_eq!(e.fallback_insns, 0);
     }
 
     /// Exact Arm FPCR=0 scalar results, including the x86 default-NaN sign regression (#362).
@@ -3883,5 +4035,188 @@ mod tests {
         let mut engine = Tier4JitEngine::with_threshold(1).with_fallback_tracking(false);
         let _ = run_engine(|c, m, n| engine.run_slice(c, m, n), cpu, mmu, 20);
         assert!(engine.fallback_histogram().is_empty());
+    }
+
+    #[test]
+    fn add_sub_carry_matches_interpreter() {
+        let words = [
+            0x1a01_0003u32, // adc w3, w0, w1
+            0x3a01_0004,    // adcs w4, w0, w1
+            0x5a01_0005,    // sbc w5, w0, w1
+            0x7a01_0006,    // sbcs w6, w0, w1
+            0x9a01_0007,    // adc x7, x0, x1
+            0xba01_0008,    // adcs x8, x0, x1
+            0xda01_0009,    // sbc x9, x0, x1
+            0xfa01_000a,    // sbcs x10, x0, x1
+            0xba01_001f,    // adcs xzr, x0, x1
+            0x7a01_001f,    // sbcs wzr, w0, w1
+            // Chained 128-bit add (x12:x11) = (x0:x1) + (x2:x13)
+            0xab02_002b, // adds x11, x1, x2
+            0xba0d_000c, // adcs x12, x0, x13
+            0xd400_0001, // svc #0
+        ];
+        let cases = [
+            (0u64, 0u64, false),
+            (0, u64::MAX, true),
+            (u64::MAX, 0, true),
+            (u64::MAX, u64::MAX, true),
+            (i32::MAX as u64, 0, true),
+            (i32::MIN as u64, 1, false),
+            (i64::MAX as u64, 0, true),
+            (i64::MIN as u64, 0, false),
+            (0xdead_beef_0000_0001, 0x1234_5678_ffff_ffff, true),
+        ];
+        for (x0, x1, carry) in cases {
+            let engine = check_all_tiers(&words, |c| {
+                c.regs.x[0] = x0;
+                c.regs.x[1] = x1;
+                c.regs.x[2] = x0 ^ 0xffff_ffff_0000_0001;
+                c.regs.x[13] = x1 ^ 1;
+                c.regs.pstate.c = carry;
+                c.regs.pstate.n = !carry;
+                c.regs.pstate.z = carry;
+                c.regs.pstate.v = !carry;
+            });
+            assert!(engine.fallback_insns > 0, "ADCS/SBCS are not lowered");
+            let plain = [words[0], words[2], words[4], words[6], 0xd400_0001];
+            let engine = check_all_tiers(&plain, |c| {
+                c.regs.x[0] = x0;
+                c.regs.x[1] = x1;
+                c.regs.pstate.c = carry;
+            });
+            assert_eq!(engine.fallback_insns, 0, "x0={x0:#x} x1={x1:#x} c={carry}");
+        }
+    }
+
+    #[test]
+    fn data_proc1_matches_interpreter() {
+        let words = [
+            0x5ac0_0002u32, // rbit w2, w0
+            0x5ac0_0403,    // rev16 w3, w0
+            0x5ac0_0804,    // rev w4, w0
+            0x5ac0_1005,    // clz w5, w0
+            0x5ac0_1406,    // cls w6, w0
+            0xdac0_0007,    // rbit x7, x0
+            0xdac0_0408,    // rev16 x8, x0
+            0xdac0_0809,    // rev32 x9, x0
+            0xdac0_0c0a,    // rev x10, x0
+            0xdac0_100b,    // clz x11, x0
+            0xdac0_140c,    // cls x12, x0
+            0xd400_0001,    // svc #0
+        ];
+        let cases = [
+            0u64,
+            1,
+            u64::MAX,
+            1u64 << 31,
+            1u64 << 63,
+            i64::MAX as u64,
+            i64::MIN as u64,
+            0x0123_4567_89ab_cdef,
+            0xffff_ffff_0000_0000,
+            0x0000_0000_8000_0000,
+        ];
+        for x0 in cases {
+            let engine = check_all_tiers(&words, |c| {
+                c.regs.x[0] = x0;
+                for r in 2..=12 {
+                    c.regs.x[r] = u64::MAX;
+                }
+            });
+            assert!(engine.fallback_insns > 0, "CLZ/CLS are not lowered");
+            let swaps = [0, 1, 2, 5, 6, 7, 8, 11].map(|i| words[i]);
+            let engine = check_all_tiers(&swaps, |c| c.regs.x[0] = x0);
+            assert_eq!(engine.fallback_insns, 0, "x0={x0:#x}");
+        }
+    }
+
+    #[test]
+    fn multiply_long_and_high_match_interpreter_with_zero_fallback() {
+        let words = [
+            0x9b21_0804u32, // smaddl x4, w0, w1, x2
+            0x9b21_8805,    // smsubl x5, w0, w1, x2
+            0x9ba1_0806,    // umaddl x6, w0, w1, x2
+            0x9ba1_8807,    // umsubl x7, w0, w1, x2
+            0x9b41_7c08,    // smulh x8, x0, x1
+            0x9bc1_7c09,    // umulh x9, x0, x1
+            0xd400_0001,    // svc #0
+        ];
+        let cases = [
+            (0u64, 0u64, 0u64),
+            (u64::MAX, u64::MAX, 42),
+            (
+                i32::MIN as u32 as u64 | 0xdead_beef_0000_0000,
+                i32::MIN as u32 as u64,
+                1,
+            ),
+            (i64::MIN as u64, 2, 0x1234_5678_9abc_def0),
+            (i64::MAX as u64, i64::MIN as u64, u64::MAX),
+            (0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210, 0x55aa_55aa_55aa_55aa),
+        ];
+        for (x0, x1, x2) in cases {
+            let engine = check_all_tiers(&words, |c| {
+                c.regs.x[0] = x0;
+                c.regs.x[1] = x1;
+                c.regs.x[2] = x2;
+            });
+            assert_eq!(engine.fallback_insns, 0, "x0={x0:#x} x1={x1:#x} x2={x2:#x}");
+        }
+    }
+
+    #[test]
+    fn load_literal_matches_interpreter_with_zero_fallback() {
+        let lit = |opc: u32, simd: u32, byte_off: i32, rt: u32| -> u32 {
+            let imm19 = ((byte_off >> 2) as u32) & 0x7_ffff;
+            (opc << 30) | (0b011 << 27) | (simd << 26) | (imm19 << 5) | rt
+        };
+        // Layout:
+        //  0: b +8 (skip backward literal at +4)
+        //  4: backward u32 literal 0x8000_1234
+        //  8: ldr w0, [pc, -4]   -> reads +4
+        // 12: ldr x1, [pc, +28]  -> reads +40 (8 bytes)
+        // 16: ldrsw x2, [pc, -12]-> reads +4 (sign-extended to 0xffff_ffff_8000_1234)
+        // 20: ldr s3, [pc, -16]  -> reads +4 (zero-extends upper bits of v3)
+        // 24: ldr d4, [pc, +16]  -> reads +40 (8 bytes, zeros upper 64 bits of v4)
+        // 28: ldr q5, [pc, +20]  -> reads +48 (16 bytes)
+        // 32: svc #0
+        // 36: padding
+        // 40..48: u64 literal
+        // 48..64: u128 literal
+        let words = [
+            0x1400_0002u32,    // b +8
+            0x8000_1234,       // literal at +4
+            lit(0, 0, -4, 0),  // ldr w0, -4
+            lit(1, 0, 28, 1),  // ldr x1, +28
+            lit(2, 0, -12, 2), // ldrsw x2, -12
+            lit(0, 1, -16, 3), // ldr s3, -16
+            lit(1, 1, 16, 4),  // ldr d4, +16
+            lit(2, 1, 20, 5),  // ldr q5, +20
+            0xd400_0001,       // svc #0
+            0,                 // padding at +36
+            0x89ab_cdef,       // lo of +40
+            0x0123_4567,       // hi of +40
+            0x1111_2222,       // word 0 of +48
+            0x3333_4444,       // word 1 of +48
+            0x5555_6666,       // word 2 of +48
+            0x7777_8888,       // word 3 of +48
+        ];
+        let engine = check_all_tiers(&words, |c| {
+            c.regs.x[0] = u64::MAX;
+            c.regs.x[1] = u64::MAX;
+            c.regs.x[2] = u64::MAX;
+            c.regs.v[3] = u128::MAX;
+            c.regs.v[4] = u128::MAX;
+            c.regs.v[5] = u128::MAX;
+        });
+        assert_eq!(engine.fallback_insns, 0, "expected 0 fallback insns");
+
+        // Faulting unmapped literal load preserves exact PC on Tier-4.
+        let fault_words = [lit(1, 0, -0x2000, 0), 0xd400_0001];
+        let (cpu, mmu) = setup(&fault_words);
+        let (c, m) = clone(&cpu, &mmu);
+        let reference = run_interp(c, m, 10);
+        assert_eq!(reference.exit, BlockExit::Fault { pc: CODE });
+        let (out, _) = run_tier4(cpu, mmu, 10);
+        assert_eq!(out, reference);
     }
 }
