@@ -15,6 +15,8 @@ pub mod syscalls;
 mod threads;
 
 #[cfg(test)]
+mod litmus_tests;
+#[cfg(test)]
 mod tests;
 
 /// A varying 64-bit value for guest-visible randomness on runs that are not `--deterministic`.
