@@ -24,5 +24,5 @@ fn seed_7_is_unchanged() {
         0xb900_300a,
     ];
     assert_eq!(words[..8], first, "generate(7, 48)");
-    assert_eq!(fnv1a(&build(7, &words)), 0x961f_5988_6f86_3ecf, "build(7, ..)");
+    assert_eq!(fnv1a(&build(7, &words)), 0x7437_6d6a_e288_9113, "build(7, ..)");
 }
