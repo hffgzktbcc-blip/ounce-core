@@ -226,9 +226,12 @@ super-block on that step, `sum(insns)` matches `fallback_insns` exactly. As of `
 loads and stores (`B`/`H`/`S`/`D`/`Q`; unscaled, pre/post-index, register offset, `S`/`D`/`Q` pairs). A `Q` store in
 those forms checks both pages before it writes, one register at a time in a pair, as the interpreter does (`STR Qt`
 with an unsigned immediate offset was already native and still writes its two halves in turn). Vector `EXT` (`.8B`
-and `.16B`, every index) is native too. Atomics, exclusives,
-vector structure loads/stores (`LD1`-`LD4`, `ST1`-`ST4`), most vector ALU classes, `Crc32`, crypto, and SVE continue
-to fall back to Tier-3.
+and `.16B`, every index) is native too. As of M3 it also lowers LSE `LD<op>`, `ST<op>` and `SWP` (`B`/`H`/`W`/`X`)
+and `LDAR`/`STLR` (with `LDLAR`/`STLLR`) to an ordinary load and/or store: guest threads run one at a time on one host
+thread and are not switched inside an instruction, so that is atomic for them; parallel guest threads
+([#1096](https://github.com/hffgzktbcc-blip/ounce-core/issues/1096)) would need host atomics. `CAS`/`CASP`,
+exclusives, `LDAPR`/`LDAPUR`/`STLUR`, vector structure loads/stores (`LD1`-`LD4`, `ST1`-`ST4`), most vector ALU
+classes, `Crc32`, crypto, and SVE continue to fall back to Tier-3.
 
 ## Detail for three long table rows
 

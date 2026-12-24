@@ -5,8 +5,8 @@
 //! Lowering mirrors `Cpu::step` instruction by instruction (the interpreter is the reference), so
 //! Integer ALU, moves, logical, shifts, bitfield, extract, carry add/sub, 1-source bit ops,
 //! conditional select/compare, multiply/divide/long/high, `ADR`, literal loads, loads/stores/pairs
-//! (general and SIMD&FP registers), vector `EXT`, branches and `SVC` are translated. A block stops before
-//! anything else; cold code and those instructions run on Tier-3.
+//! (general and SIMD&FP registers), vector `EXT`, LSE `LD<op>`/`SWP`, `LDAR`/`STLR`, branches and `SVC` are
+//! translated. A block stops before anything else; cold code and those instructions run on Tier-3.
 //!
 //! Memory goes through [`MemoryBus`] callbacks (plan A). Guest registers live in memory while a
 //! block runs, so a fault leaves the state exactly as the interpreter would at the faulting
@@ -15,8 +15,8 @@
 
 use super::decoder::decode;
 use super::instructions::{
-    BranchRegOp, Condition, DataProc1Op, FpOp2, Instruction, LogicalOp, MoveWideOp, ShiftType, SimdImmOp, SimdOp2,
-    SimdOp3, SimdShiftOp,
+    AtomicOp, BranchRegOp, Condition, DataProc1Op, FpOp2, Instruction, LogicalOp, MoveWideOp, ShiftType, SimdImmOp,
+    SimdOp2, SimdOp3, SimdShiftOp,
 };
 use super::interpreter::Cpu;
 use super::tier2_jit::BlockExit;
@@ -322,6 +322,52 @@ impl Lowerer {
         } else {
             self.store(size, addr, lo, site);
         }
+    }
+
+    /// The address of an atomic or acquire/release access. Like the interpreter's `check_lse_block` it
+    /// must fault before memory is touched if the `size` bytes are not inside one aligned 16-byte block, so
+    /// it becomes `u64::MAX`, which faults for 2 to 8 bytes; `deliver_fault` re-steps and reports SIGBUS.
+    fn lse_addr(&mut self, size: u8, addr: Value) -> Value {
+        if size == 1 {
+            return addr;
+        }
+        let low = self.b.bin_imm(BinOp::And, Width::W64, addr, 15);
+        let last = self.b.bin_imm(BinOp::Add, Width::W64, low, u64::from(size) - 1);
+        let crosses = self.b.bin_imm(BinOp::And, Width::W64, last, 16);
+        let fault = self.k(u64::MAX);
+        self.b.push(Op::Select(crosses, fault, addr))
+    }
+
+    /// What `LD<op>`/`SWP` of `size` bytes stores over `old` (zero-extended); the store drops higher bits.
+    fn atomic_new(&mut self, op: AtomicOp, size: u8, old: Value, operand: Value) -> Value {
+        let w = Width::W64;
+        // Minimum and maximum compare both values extended from the access size.
+        let (signed, keep_old) = match op {
+            AtomicOp::Add => return self.b.bin(BinOp::Add, w, old, operand),
+            AtomicOp::Clr => {
+                let inverted = self.b.push(Op::Not(w, operand));
+                return self.b.bin(BinOp::And, w, old, inverted);
+            }
+            AtomicOp::Eor => return self.b.bin(BinOp::Xor, w, old, operand),
+            AtomicOp::Set => return self.b.bin(BinOp::Or, w, old, operand),
+            AtomicOp::Swp => return operand,
+            AtomicOp::Smax => (true, 12), // GT
+            AtomicOp::Smin => (true, 11), // LT
+            AtomicOp::Umax => (false, 8), // HI
+            AtomicOp::Umin => (false, 3), // LO
+        };
+        let extend = |v| {
+            if signed {
+                Op::Sext(size * 8, v)
+            } else {
+                Op::Zext(size * 8, v)
+            }
+        };
+        let a = self.b.push(extend(old));
+        let b = self.b.push(extend(operand));
+        let flags = self.b.push(Op::SubFlags(w, a, b));
+        let keep = self.b.push(Op::Cond(keep_old, flags));
+        self.b.push(Op::Select(keep, old, operand))
     }
 
     /// Lowers one instruction. `Ok(None)`: done, continue the block. `Ok(Some(t))`: the block ends
@@ -1151,6 +1197,52 @@ impl Lowerer {
                     }
                     self.b.push(Op::EndInsn {
                         next_pc: pc + 4,
+                        insns: done,
+                    });
+                }
+            }
+
+            // Guest threads run one at a time on one host thread and are not switched inside a block, so a
+            // load, an operation and a store are atomic. Parallel threads (#1096) must revisit this.
+            Instruction::AtomicRmw {
+                rs,
+                rt,
+                rn,
+                size_bytes,
+                op,
+            } => {
+                let addr = self.x_or_sp(rn);
+                let addr = self.lse_addr(size_bytes, addr);
+                let operand = self.x(rs);
+                let old = self.load(size_bytes, addr, site);
+                let new = self.atomic_new(op, size_bytes, old, operand);
+                self.store(size_bytes, addr, new, site);
+                self.set_x(rt, old);
+                self.b.push(Op::EndInsn {
+                    next_pc: pc.wrapping_add(4),
+                    insns: done,
+                });
+            }
+
+            // `LDAR` and `STLR` (and `LDLAR`, `STLLR`). The exclusives stay on the interpreter.
+            Instruction::LoadStoreExclusive {
+                rt,
+                rn,
+                size_bytes,
+                is_load,
+                is_exclusive: false,
+                ..
+            } => {
+                let addr = self.x_or_sp(rn);
+                let addr = self.lse_addr(size_bytes, addr);
+                if is_load {
+                    let v = self.load(size_bytes, addr, site);
+                    self.set_x(rt, v);
+                } else {
+                    let v = self.x(rt);
+                    self.store(size_bytes, addr, v, site);
+                    self.b.push(Op::EndInsn {
+                        next_pc: pc.wrapping_add(4),
                         insns: done,
                     });
                 }
@@ -2413,13 +2505,11 @@ mod tests {
     }
 
     fn outcome(cpu: &Cpu, mmu: &Memory, exit: BlockExit) -> Outcome {
-        let mut data = vec![0u8; 0x1000];
-        mmu.read_bytes(DATA, &mut data).unwrap();
+        // The raw page bytes, so that a page the guest cannot read is compared too.
+        let mut data = mmu.get_page(DATA >> 12).unwrap().data().to_vec();
         // The page after it, for the tests that map one.
-        if mmu.get_page((DATA + 0x1000) >> 12).is_some() {
-            let mut next = vec![0u8; 0x1000];
-            mmu.read_bytes(DATA + 0x1000, &mut next).unwrap();
-            data.append(&mut next);
+        if let Some(next) = mmu.get_page((DATA + 0x1000) >> 12) {
+            data.extend_from_slice(next.data());
         }
         Outcome {
             x: cpu.regs.x,
@@ -3409,6 +3499,11 @@ mod tests {
                 | Instruction::LoadStoreImm { .. }
                 | Instruction::LoadStoreReg { .. }
                 | Instruction::LoadStorePair { .. }
+                | Instruction::AtomicRmw { .. }
+                | Instruction::LoadStoreExclusive {
+                    is_exclusive: false,
+                    ..
+                }
                 | Instruction::FpMovGen { .. }
                 | Instruction::FpLoadStoreImm { .. }
                 | Instruction::SimdLoadStoreQ { .. }
@@ -3628,7 +3723,12 @@ mod tests {
                 let (c, m) = clone(&cpu, &mmu);
                 assert_eq!(run_tier3(c, m, 100), reference, "row {i}.{si}: Tier-3 differs");
                 let (c, m) = clone(&cpu, &mmu);
-                assert_eq!(run_tier4(c, m, 100).0, reference, "row {i}.{si}: Tier-4 differs");
+                let (t4, engine) = run_tier4(c, m, 100);
+                assert_eq!(t4, reference, "row {i}.{si}: Tier-4 differs");
+                // `LD<op>`, `ST<op>` and `SWP` are lowered; `CAS` and `CASP` (`k != 0`) still run on Tier-3.
+                if k == 0 {
+                    assert_eq!(engine.fallback_insns, 0, "row {i}.{si}");
+                }
             }
         }
     }
@@ -5173,6 +5273,221 @@ mod tests {
             faults += u32::from(matches!(reference.exit, BlockExit::Fault { .. }));
         }
         eprintln!("random vector load/store: {native} native insns, {faults}/3000 faulted");
+        assert!(native > 6_000 && faults > 100 && faults < 2_000);
+    }
+
+    /// FEAT_LSE `LD<op>` and `SWP` words in B, H, W and X with `Rs`, `Rn` and `Rt` clear (`o3:opc` 0 to 7 are
+    /// `LDADD` to `LDUMIN`, 8 is `SWP`), over all acquire/release bits.
+    fn rmw_words() -> impl Iterator<Item = u32> {
+        (0..4u32)
+            .flat_map(|size| (0..9u32).map(move |op| 0x3820_0000 | size << 30 | ((size + op) % 4) << 22 | op << 12))
+    }
+
+    /// `LDAR` and `STLR` words in B, H, W and X with `Rn` and `Rt` clear.
+    fn ldar_stlr_words() -> impl Iterator<Item = u32> {
+        (0..4u32).flat_map(|size| [0x08DF_FC00 | size << 30, 0x089F_FC00 | size << 30])
+    }
+
+    /// Every `LD<op>`, `SWP`, `LDAR` and `STLR` at every offset of two 16-byte blocks: one that crosses a block
+    /// faults before it touches memory, the rest run, on all tiers with no Tier-4 fallback.
+    #[test]
+    fn atomics_and_acquire_release_match_at_every_offset_on_all_tiers() {
+        for op in rmw_words().map(|w| w | 2 << 16).chain(ldar_stlr_words()) {
+            let word = op | 1 << 5 | 3; // [x1], Rt = x3
+            let bytes = 1u64 << (word >> 30);
+            for offset in 0..32 {
+                // Signed and unsigned extremes, with other bits above the access size.
+                for operand in [0x8080_8080_8080_8081u64, 0x7F7F_7F7F_7F7F_7F7E] {
+                    let (out, _) = vector_mem_all_tiers(&[0xD280_0029, word, 0xD400_0001], |c| {
+                        c.regs.x[1] = DATA + 0x200 + offset;
+                        c.regs.x[2] = operand;
+                        c.regs.x[3] = !operand;
+                    });
+                    let what = format!("{word:08X} at offset {offset}");
+                    if (offset & 15) + bytes > 16 {
+                        assert_eq!(out.exit, BlockExit::Fault { pc: CODE + 4 }, "{what}");
+                        assert_eq!(out.x[3], !operand, "{what}");
+                        assert_eq!(out.data, byte_pattern(0x1000), "{what}");
+                    } else {
+                        assert_eq!(out.exit, BlockExit::Svc { svc_id: 0 }, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same accesses to a read-only, write-only or inaccessible page and to unmapped addresses: all tiers
+    /// fault on the same instruction, or run it, and leave the same memory and registers.
+    #[test]
+    fn atomic_and_acquire_release_page_faults_match_all_tiers() {
+        let write_only = Permission {
+            read: false,
+            write: true,
+            execute: false,
+        };
+        for op in rmw_words().map(|w| w | 2 << 16).chain(ldar_stlr_words()) {
+            let word = op | 1 << 5 | 3;
+            let atomic = matches!(decode(word), Instruction::AtomicRmw { .. });
+            let load = atomic || word & 1 << 22 != 0;
+            let store = atomic || word & 1 << 22 == 0;
+            for (perm, x1) in [
+                (Permission::READ_ONLY, DATA + 0x40),
+                (write_only, DATA + 0x40),
+                (Permission::NONE, DATA + 0x40),
+                (Permission::READ_WRITE, DATA + 0x1000),
+                (Permission::READ_WRITE, 0),
+                (Permission::READ_WRITE, u64::MAX - 7),
+            ] {
+                let make = || {
+                    let (mut cpu, mut mmu) = setup(&[0xD280_0029, word, 0xD400_0001]);
+                    mmu.write_bytes(DATA, &byte_pattern(0x1000)).unwrap();
+                    mmu.protect_range(DATA, 0x1000, perm);
+                    cpu.regs.x[1] = x1;
+                    cpu.regs.x[2] = 0x1111_2222_3333_4444;
+                    cpu.regs.x[3] = 0x5555;
+                    (cpu, mmu)
+                };
+                let what = format!("{word:08X}, {perm:?} at {x1:#x}");
+                let (c, m) = make();
+                let reference = run_interp(c, m, 100);
+                let (c, m) = make();
+                assert_eq!(run_tier3(c, m, 100), reference, "Tier-3, {what}");
+                let (c, m) = make();
+                let (t4, engine) = run_tier4(c, m, 100);
+                assert_eq!(t4, reference, "Tier-4, {what}");
+                assert_eq!(engine.fallback_insns, 0, "{what}");
+                if x1 == DATA + 0x40 && (!load || perm.read) && (!store || perm.write) {
+                    assert_eq!(t4.exit, BlockExit::Svc { svc_id: 0 }, "{what}");
+                } else {
+                    assert_eq!(t4.exit, BlockExit::Fault { pc: CODE + 4 }, "{what}");
+                    assert_eq!((t4.x[3], t4.data), (0x5555, byte_pattern(0x1000)), "{what}");
+                }
+            }
+        }
+    }
+
+    /// `Rs`, `Rt` and `Rn` naming one register, `XZR` as operand or discarded result, and SP as the base.
+    #[test]
+    fn atomic_and_acquire_release_register_aliasing_matches_all_tiers() {
+        let run = |word: u32| {
+            let (out, _) = vector_mem_all_tiers(&[0xD280_0029, word, 0xD400_0001], |c| {
+                c.regs.x[1] = DATA + 0x200;
+                c.regs.x[2] = 0x8080_8080_8080_8081;
+                c.regs.x[3] = 0x0123_4567_89AB_CDEF;
+                c.regs.sp = DATA + 0x300;
+            });
+            assert_eq!(out.exit, BlockExit::Svc { svc_id: 0 }, "{word:08X}");
+        };
+        for op in rmw_words() {
+            #[rustfmt::skip]
+            let fields = [(1, 3, 1), (2, 1, 1), (2, 2, 1), (1, 1, 1), (31, 3, 1), (2, 31, 1), (31, 31, 1), (2, 3, 31), (31, 31, 31)];
+            for (rs, rt, rn) in fields {
+                run(op | rs << 16 | rn << 5 | rt);
+            }
+        }
+        for op in ldar_stlr_words() {
+            for (rt, rn) in [(1, 1), (31, 1), (3, 31), (31, 31)] {
+                run(op | rn << 5 | rt);
+            }
+        }
+    }
+
+    /// An atomic or `STLR` over the instructions that follow it: they must run as stored.
+    #[test]
+    fn atomic_and_stlr_stores_into_translated_code_are_seen() {
+        const MOV1: u64 = 0xD280_0020; // movz x0, #1
+        const MOV2: u64 = 0xD280_0040; // movz x0, #2
+        const SVC: u64 = 0xD400_0001;
+        // (store at [x2], x3, x4 at the end)
+        let cases = [
+            (0xB823_8044, MOV2, MOV1),                         // swp w3, w4, [x2]
+            (0xF8E3_8044, MOV2 | SVC << 32, MOV1 | SVC << 32), // swpal x3, x4, [x2]
+            (0xB823_0044, MOV2 - MOV1, MOV1),                  // ldadd w3, w4, [x2]
+            (0x889F_FC43, MOV2, 0),                            // stlr w3, [x2]
+            (0xC89F_FC43, MOV2 | SVC << 32, 0),                // stlr x3, [x2]
+        ];
+        for (store, x3, x4) in cases {
+            #[rustfmt::skip]
+            let words = [
+                0xD2800000, // movz x0, #0
+                store,
+                MOV1 as u32, // patched to movz x0, #2
+                SVC as u32,
+                SVC as u32,
+            ];
+            let (out, engine) = vector_mem_all_tiers(&words, |c| {
+                c.regs.x[2] = CODE + 8;
+                c.regs.x[3] = x3;
+            });
+            assert_eq!(out.exit, BlockExit::Svc { svc_id: 0 }, "{store:08X}");
+            assert_eq!((out.x[0], out.x[4]), (2, x4), "{store:08X}: ran the old instructions");
+            assert!(engine.blocks_invalidated >= 1, "{store:08X}");
+        }
+    }
+
+    /// Random runs of `LD<op>`, `SWP`, `LDAR` and `STLR` with any registers over pointers that are aligned,
+    /// misaligned, across a 16-byte block, at the end of the data page or unmapped: all tiers agree.
+    #[test]
+    fn random_atomics_and_acquire_release_match_all_tiers() {
+        let mut rng = Rng(0x5EED_A70C_1089_0007);
+        // (value, mask) of the encoding groups.
+        let classes: [(u32, u32); 2] = [(0x3820_0000, 0x3F20_0C00), (0x0880_0000, 0x3FA0_0000)];
+        let (mut native, mut faults) = (0u64, 0u32);
+        for case in 0..3_000 {
+            let len = 1 + (rng.next() % 6) as usize;
+            let mut words = Vec::with_capacity(len + 1);
+            while words.len() < len {
+                let (val, mask) = classes[(rng.next() % 2) as usize];
+                let mut raw = ((rng.next() as u32) & !mask) | val;
+                // Base x0..x7 or SP; the result mostly away from the pointers.
+                let rn = if rng.next().is_multiple_of(8) {
+                    31
+                } else {
+                    rng.next() as u32 % 8
+                };
+                raw = raw & !(31 << 5) | rn << 5;
+                if !rng.next().is_multiple_of(16) {
+                    raw = raw & !31 | (8 + rng.next() as u32 % 24);
+                }
+                if matches!(
+                    decode(raw),
+                    Instruction::AtomicRmw { .. }
+                        | Instruction::LoadStoreExclusive {
+                            is_exclusive: false,
+                            ..
+                        }
+                ) {
+                    words.push(raw);
+                }
+            }
+            words.push(0xD4000001); // svc #0
+            let (mut cpu, mut mmu) = setup(&words);
+            let data: Vec<u8> = (0..0x1000).map(|_| rng.next() as u8).collect();
+            mmu.write_bytes(DATA, &data).unwrap();
+            for r in 0..31 {
+                cpu.regs.x[r] = rng.next();
+            }
+            for r in 0..8 {
+                let block = DATA + 16 * (rng.next() % 256);
+                cpu.regs.x[r] = match rng.next() % 16 {
+                    0 => DATA + 0x1000 - rng.next() % 24,
+                    1 | 2 => block + rng.next() % 16,
+                    3 => rng.next(),
+                    4..8 => block + 8,
+                    _ => block,
+                };
+            }
+            let (c, m) = clone(&cpu, &mmu);
+            let reference = run_interp(c, m, 1_000);
+            let (c, m) = clone(&cpu, &mmu);
+            assert_eq!(run_tier3(c, m, 1_000), reference, "Tier-3, case {case}: {words:08X?}");
+            let (t4, e) = run_tier4(cpu, mmu, 1_000);
+            assert_eq!(t4, reference, "case {case}: {words:08X?}");
+            assert_eq!(e.fallback_insns, 0, "case {case}: {words:08X?}");
+            native += e.native_insns;
+            faults += u32::from(matches!(reference.exit, BlockExit::Fault { .. }));
+        }
+        eprintln!("random atomics and LDAR/STLR: {native} native insns, {faults}/3000 faulted");
         assert!(native > 6_000 && faults > 100 && faults < 2_000);
     }
 }
