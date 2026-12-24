@@ -112,6 +112,9 @@ does **not** show.
 - They are not exhaustive and not a proof of instruction-level correctness.
 - The [single-instruction fuzzer](verify/insn-fuzzer/README.md) exists, with seeded biased inputs; it does not cover all
   instructions, FPCR modes or multi-instruction interactions.
+- The `exec_a64_sequence` libFuzzer target compares the interpreter with Tier-3 on one pass over up to 64 words, and
+  with Tier-3 and Tier-4 on 80 passes (16,384-instruction budget). The 80-pass comparison keeps only FPSR.QC, skips
+  Tier-4 when the words contain `MRS`/`MSR FPSR`, and compares nothing further when a side hits the budget.
 
 ### Scalar FMAX/FMIN/FMAXNM/FMINNM NaN handling matches ([fmaxnm-nan](verify/fmaxnm-nan/README.md))
 
