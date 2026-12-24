@@ -223,7 +223,8 @@ super-block on that step, `sum(insns)` matches `fallback_insns` exactly. As of `
 (`ADC`/`ADCS`/`SBC`/`SBCS`), and `LoadLiteral` (`Wt`/`Xt`/`SW`/`St`/`Dt`/`Qt`) natively. As of M2 it also lowers vector
 loads and stores (`B`/`H`/`S`/`D`/`Q`; unscaled, pre/post-index, register offset, `S`/`D`/`Q` pairs). A `Q` store in
 those forms checks both pages before it writes, one register at a time in a pair, as the interpreter does (`STR Qt`
-with an unsigned immediate offset was already native and still writes its two halves in turn). Atomics, exclusives,
+with an unsigned immediate offset was already native and still writes its two halves in turn). Vector `EXT` (`.8B`
+and `.16B`, every index) is native too. Atomics, exclusives,
 vector structure loads/stores (`LD1`-`LD4`, `ST1`-`ST4`), most vector ALU classes, `Crc32`, crypto, and SVE continue
 to fall back to Tier-3.
 

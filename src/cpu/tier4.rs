@@ -5,7 +5,7 @@
 //! Lowering mirrors `Cpu::step` instruction by instruction (the interpreter is the reference), so
 //! Integer ALU, moves, logical, shifts, bitfield, extract, carry add/sub, 1-source bit ops,
 //! conditional select/compare, multiply/divide/long/high, `ADR`, literal loads, loads/stores/pairs
-//! (general and SIMD&FP registers), branches and `SVC` are translated. A block stops before
+//! (general and SIMD&FP registers), vector `EXT`, branches and `SVC` are translated. A block stops before
 //! anything else; cold code and those instructions run on Tier-3.
 //!
 //! Memory goes through [`MemoryBus`] callbacks (plan A). Guest registers live in memory while a
@@ -1660,6 +1660,29 @@ impl Lowerer {
                 self.b.set(Reg::VHi(rd), hi);
             }
 
+            Instruction::SimdExt { rd, rn, rm, index, q } => {
+                // Bytes `index..` of `Vm:Vn`, as 64-bit words from the low end. Every source is read before the
+                // first write, since Vd may be Vn, Vm or both.
+                let n_lo = self.b.get(Reg::VLo(rn));
+                let m_lo = self.b.get(Reg::VLo(rm));
+                let shift = u64::from(index % 8) * 8;
+                let (lo, hi) = if q {
+                    let n_hi = self.b.get(Reg::VHi(rn));
+                    let m_hi = self.b.get(Reg::VHi(rm));
+                    let [a, b, c] = if index < 8 {
+                        [n_lo, n_hi, m_lo]
+                    } else {
+                        [n_hi, m_lo, m_hi]
+                    };
+                    (self.funnel_shr(a, b, shift), self.funnel_shr(b, c, shift))
+                } else {
+                    // The decoder rejects `index >= 8` here.
+                    (self.funnel_shr(n_lo, m_lo, shift), self.k(0))
+                };
+                self.b.set(Reg::VLo(rd), lo);
+                self.b.set(Reg::VHi(rd), hi);
+            }
+
             // FEAT_SHA3, the other crypto forms, FEAT_SM3, and SVE use the decoded Tier-3 implementation on every
             // host. Returning before emitting IR preserves all source registers when Vd/Zd aliases a source.
             Instruction::Sha3 { .. } | Instruction::Crypto { .. } | Instruction::Sm3 { .. } | Instruction::Sve(_) => {
@@ -1670,6 +1693,16 @@ impl Lowerer {
             _ => return Err(()),
         }
         Ok(None)
+    }
+
+    /// Bits `shift..shift + 64` of `hi:lo`, for `shift` below 64.
+    fn funnel_shr(&mut self, lo: Value, hi: Value, shift: u64) -> Value {
+        if shift == 0 {
+            return lo; // IR shifts are modulo 64, so `hi << 64` would be `hi`
+        }
+        let low = self.b.bin_imm(BinOp::Lshr, Width::W64, lo, shift);
+        let high = self.b.bin_imm(BinOp::Shl, Width::W64, hi, 64 - shift);
+        self.b.bin(BinOp::Or, Width::W64, low, high)
     }
 
     fn lower_simd_bitselect_half(&mut self, op: SimdOp3, d: Value, n: Value, m: Value) -> Value {
@@ -3389,6 +3422,7 @@ mod tests {
                 | Instruction::SimdMovToGeneral { .. }
                 | Instruction::SimdThreeSame { .. }
                 | Instruction::SimdTwoMisc { .. }
+                | Instruction::SimdExt { .. }
         )
     }
 
@@ -4189,6 +4223,90 @@ mod tests {
         let out = run_engine(|c, m, n| e.run_slice(c, m, n), cpu, mmu, 100);
         assert_eq!(out, reference);
         assert_eq!(e.fallback_insns, 0, "expected 0 fallback insns");
+    }
+
+    fn ext_word(q: bool, rm: u8, index: u8, rn: u8, rd: u8) -> u32 {
+        0x2E00_0000
+            | u32::from(q) << 30
+            | u32::from(rm) << 16
+            | u32::from(index) << 11
+            | u32::from(rn) << 5
+            | u32::from(rd)
+    }
+
+    /// `EXT` byte by byte: bytes `index..` of the pair `Vm:Vn` (8 or 16 bytes of each), the rest of `Vd` zero.
+    /// Independent of the interpreter's `simd::extract`.
+    fn ext_bytes(n: u128, m: u128, index: u8, q: bool) -> u128 {
+        let width = if q { 16 } else { 8 };
+        let pair = [&n.to_le_bytes()[..width], &m.to_le_bytes()[..width]].concat();
+        let mut out = [0u8; 16];
+        out[..width].copy_from_slice(&pair[usize::from(index)..][..width]);
+        u128::from_le_bytes(out)
+    }
+
+    #[test]
+    fn simd_ext_every_index_and_alias_runs_natively() {
+        // (rd, rn, rm): distinct, rd == rn, rd == rm, rn == rm, all three equal, and the highest registers.
+        const REGS: [(u8, u8, u8); 6] = [(2, 0, 1), (0, 0, 1), (1, 0, 1), (2, 0, 0), (0, 0, 0), (31, 30, 29)];
+        assert_eq!(ext_word(false, 3, 7, 2, 1), 0x2E03_3841); // ext v1.8b, v2.8b, v3.8b, #7
+        assert_eq!(ext_word(true, 6, 15, 5, 4), 0x6E06_78A4); // ext v4.16b, v5.16b, v6.16b, #15
+        for q in [false, true] {
+            for index in 0..if q { 16 } else { 8 } {
+                for (rd, rn, rm) in REGS {
+                    let word = ext_word(q, rm, index, rn, rd);
+                    let (mut cpu, mmu) = setup(&[word, 0xD4000001]); // ext; svc #0
+                    for (i, v) in cpu.regs.v.iter_mut().enumerate() {
+                        *v = u128::from_le_bytes(std::array::from_fn(|j| (i * 16 + j) as u8));
+                    }
+                    let mut want = cpu.regs.v;
+                    want[usize::from(rd)] = ext_bytes(want[usize::from(rn)], want[usize::from(rm)], index, q);
+                    let case = format!("{word:08X}: q {q}, index {index}, rd {rd}, rn {rn}, rm {rm}");
+                    let (c, m) = clone(&cpu, &mmu);
+                    let reference = run_interp(c, m, 100);
+                    assert_eq!(reference.v, want, "interpreter, {case}");
+                    let (c, m) = clone(&cpu, &mmu);
+                    assert_eq!(run_tier3(c, m, 100), reference, "Tier-3, {case}");
+                    let (t4, engine) = run_tier4(cpu, mmu, 100);
+                    assert_eq!(t4, reference, "Tier-4, {case}");
+                    assert_eq!(engine.fallback_insns, 0, "{case}");
+                    assert!(engine.native_insns > 0, "{case}");
+                }
+            }
+        }
+    }
+
+    /// Random chains of `EXT` mixed with native vector `EOR` and `ADD`, mostly over `v0`-`v3` so that sources
+    /// and destinations overlap within one block.
+    #[test]
+    fn random_simd_ext_chains_match_all_tiers() {
+        let mut rng = Rng(0xE878_AC7E_D000_0001);
+        for case in 0..1_000 {
+            let len = 1 + (rng.next() % 24) as usize;
+            let mut words = Vec::with_capacity(len + 1);
+            while words.len() < len {
+                let mut reg = || (rng.next() % if rng.next().is_multiple_of(4) { 32 } else { 4 }) as u8;
+                let (rd, rn, rm) = (reg(), reg(), reg());
+                let q = rng.next() % 2 == 1;
+                let regs = u32::from(rm) << 16 | u32::from(rn) << 5 | u32::from(rd);
+                words.push(match rng.next() % 6 {
+                    0 => 0x6E20_1C00 | regs, // eor vd.16b, vn.16b, vm.16b
+                    1 => 0x4E20_8400 | regs, // add vd.16b, vn.16b, vm.16b
+                    _ => ext_word(q, rm, (rng.next() % if q { 16 } else { 8 }) as u8, rn, rd),
+                });
+            }
+            words.push(0xD4000001); // svc #0
+            let (mut cpu, mmu) = setup(&words);
+            for v in cpu.regs.v.iter_mut() {
+                *v = u128::from(rng.next()) << 64 | u128::from(rng.next());
+            }
+            let (c, m) = clone(&cpu, &mmu);
+            let reference = run_interp(c, m, 100);
+            let (c, m) = clone(&cpu, &mmu);
+            assert_eq!(run_tier3(c, m, 100), reference, "Tier-3, case {case}: {words:08X?}");
+            let (t4, engine) = run_tier4(cpu, mmu, 100);
+            assert_eq!(t4, reference, "case {case}: {words:08X?}");
+            assert_eq!(engine.fallback_insns, 0, "case {case}: {words:08X?}");
+        }
     }
 
     /// A load through the Tier-4 bus must not copy a forked page; a store copies only the page it
