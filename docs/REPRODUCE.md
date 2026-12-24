@@ -32,6 +32,22 @@ bash scripts/reproduce.sh tcc
 
 Tell us what happened, whatever it was, with the [I reproduced this (or tried to)](https://github.com/hffgzktbcc-blip/ounce-core/issues/new?template=reproduced.yml) form.
 
+## Post a reproducibility receipt
+
+[Issue #896](https://github.com/hffgzktbcc-blip/ounce-core/issues/896) collects receipts from `scripts/repro-receipt.sh`. The script runs four bundled AArch64 fixtures (`hello`, `basic_math`, `exitcode`, `memory`) on the engines your binary supports and prints a copy-pasteable Markdown receipt.
+
+1. **Install.** Install [Rust](https://rustup.rs), `git` and a SHA-256 tool (`sha256sum` or `shasum`), then clone the repository:
+   ```sh
+   git clone https://github.com/hffgzktbcc-blip/ounce-core && cd ounce-core
+   ```
+2. **Run the script.** Let it build the binary:
+   ```sh
+   bash scripts/repro-receipt.sh --build
+   ```
+   Add `--jit` to also build Tier-4 (`bash scripts/repro-receipt.sh --build --jit`). To use an existing binary instead, pass `--bin target/release/ounce-core`.
+3. **Read the output.** The receipt lists the version, commit and dirty state, host, CPU and `rustc` version, then one table row per fixture and engine with its exit code, stdout SHA-256 and `PASS` or `FAIL`. Each engine is compared with the first engine's result (`interpreter`). `PASS` on every row means the engines agreed; `skipped (needs --features nce)` means the native engine was not built in and is not a failure. `Overall: PASS` means no engine disagreed; `Overall: FAIL` means at least one row differed and the script exits with status 1. The `Receipt SHA-256` line hashes the normalized results table.
+4. **Paste it.** Copy the whole fenced Markdown block, including the metadata lines and the `Receipt SHA-256` line, into a comment on [issue #896](https://github.com/hffgzktbcc-blip/ounce-core/issues/896). Do not edit the hashes. If a `FAIL` occurred, say which fixture and engine differed. Also mention anything in these steps that was confusing.
+
 ## Start here: five browser-only steps
 1. **See what Ounce-Core does.** It runs selected ARM64 programs on multiple CPU engines,
    compares their results with recorded references and helps developers investigate differences.
