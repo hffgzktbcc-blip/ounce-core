@@ -501,6 +501,102 @@ static void across_processes(void) {
     line("child_poller_status", reap(child));
 }
 
+static void poller(int id) {
+    worker_tid[id] = sys6(SYS_gettid, 0, 0, 0, 0, 0, 0);
+    __atomic_store_n(&about_to_wait[id], 1, __ATOMIC_RELEASE);
+    while ((result[id] = wait_for(worker_set[id], 0, 0)) == -11) {
+    }
+}
+
+/* starts a thread that polls for `set` and lets it get into its loop */
+static void start_poller(int id, u64 set) {
+    worker_set[id] = set;
+    about_to_wait[id] = 0;
+    spawn(id, poller);
+    while (!__atomic_load_n(&about_to_wait[id], __ATOMIC_ACQUIRE)) {
+        yield();
+    }
+    msleep(10);
+}
+
+/* A loop of zero-timeout waits lets whoever is to send the signal run: a sibling thread, another process, or both. */
+static void polls(i64 pid) {
+    setmask(BIT(SIGUSR1) | BIT(SIGUSR2) | BIT(SIGCHLD));
+    start_poller(0, BIT(SIGUSR1));
+    sys6(SYS_tgkill, pid, worker_tid[0], SIGUSR1, 0, 0, 0);
+    join(0);
+    line("thread_poll", result[0]);
+
+    i64 child = fork_();
+    if (child == 0) {
+        while (wait_for(BIT(SIGUSR1), 0, 0) == -11) {
+        }
+        quit(7);
+    }
+    msleep(10);
+    sys6(SYS_kill, (u64)child, SIGUSR1, 0, 0, 0, 0);
+    line("child_poll_sigchld", wait_for(BIT(SIGCHLD), 0, -1));
+    line("child_poll_status", reap(child));
+
+    /* two threads poll, and one of them waits on another process */
+    start_poller(0, BIT(SIGUSR2));
+    child = fork_();
+    if (child == 0) {
+        msleep(10);
+        sys6(SYS_kill, (u64)pid, SIGUSR1, 0, 0, 0, 0);
+        quit(0);
+    }
+    i64 got;
+    while ((got = wait_for(BIT(SIGUSR1), 0, 0)) == -11) {
+    }
+    line("poll_for_child", got);
+    sys6(SYS_tgkill, pid, worker_tid[0], SIGUSR2, 0, 0, 0);
+    join(0);
+    line("sibling_poll", result[0]);
+    reap(child);
+}
+
+static int sleep_until_gone(i64 child) {
+    int status = 0;
+    while (sys6(SYS_wait4, (u64)child, (u64)&status, 1 /* WNOHANG */, 0, 0, 0) == 0) {
+        msleep(10);
+    }
+    return status;
+}
+
+/* A process waiting in sigtimedwait gets its SIGALRM while another one stays busy sleeping. */
+static void alarms_beside_a_sleeper(void) {
+    setmask(BIT(SIGALRM) | BIT(SIGCHLD));
+    i64 child = fork_();
+    if (child == 0) {
+        for (;;) {
+            msleep(10);
+        }
+    }
+    alarm_in(50);
+    line("waited_alarm", wait_for(BIT(SIGALRM) | BIT(SIGCHLD), 0, -1));
+    sys6(SYS_kill, (u64)child, SIGKILL, 0, 0, 0, 0);
+    reap(child);
+
+    /* now the child waits and the parent is busy: a handler, then the default action */
+    setmask(0);
+    act(SIGALRM, (u64)handler, 0);
+    child = fork_();
+    if (child == 0) {
+        alarm_in(50);
+        i64 got = wait_for(BIT(SIGUSR1), 0, -1);
+        quit(got == -4 && handled[SIGALRM] == 1 ? 5 : 6);
+    }
+    line("handled_alarm_status", sleep_until_gone(child));
+    act(SIGALRM, SIG_DFL, 0);
+    child = fork_();
+    if (child == 0) {
+        alarm_in(50);
+        quit((int)wait_for(BIT(SIGUSR1), 0, -1));
+    }
+    line("default_alarm_status", sleep_until_gone(child));
+}
+
 void __attribute__((naked)) _start(void) { __asm__ volatile("mov x0, sp\nbl cmain"); }
 
 void cmain(const u64 *stack) {
@@ -511,6 +607,12 @@ void cmain(const u64 *stack) {
             forever(mode, pid);
         } else if (mode[0] == 'a') {
             across_processes();
+            quit(0);
+        } else if (mode[0] == 'p') {
+            polls(pid);
+            quit(0);
+        } else if (mode[0] == 'b') {
+            alarms_beside_a_sleeper();
             quit(0);
         } else {
             leader_exits();

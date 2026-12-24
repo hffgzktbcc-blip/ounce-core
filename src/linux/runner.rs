@@ -6,7 +6,7 @@ use super::signals::{CLD_EXITED, CLD_KILLED, SIGCHLD, SyncFault};
 use super::syscalls::{
     E2BIG, EAGAIN, EFAULT, EINVAL, ENOENT, ENOEXEC, ESRCH, ExecSpec, ForkSpec, LOCK_NB, MSG_DONTWAIT, Outcome, Output,
     PIDFD_NONBLOCK, Process, RWF_NOWAIT, SYS_CLOCK_NANOSLEEP, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_NANOSLEEP, SYS_PREADV2,
-    SYS_PSELECT6, SYS_READ, SYS_READV, SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID, WNOHANG,
+    SYS_PSELECT6, SYS_READ, SYS_READV, SYS_RT_SIGTIMEDWAIT, SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID, WNOHANG,
 };
 use super::threads::{Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
@@ -1616,8 +1616,16 @@ fn run_traced(
                         let ret = cpu.regs.read_x(0);
                         let polled = is_poll_for_other_task(nr, args, ret)
                             && (nr != SYS_WAITID || ret != 0 || waitid_found_nothing(&task.mmu.borrow(), args[2]));
-                        if polled && task.threads.current_tid() == tid_before && tasks.other_task_runnable() {
-                            tasks.switch_to_runnable(&mut cpu);
+                        // (a thread switch inside the call has already been the yield)
+                        if polled && task.threads.current_tid() == tid_before {
+                            // every system call starts a new slice, so a zero-timeout wait loop is never
+                            // preempted: a sibling thread that may send the signal gets a turn here
+                            if nr == SYS_RT_SIGTIMEDWAIT {
+                                task.threads.preempt(&mut cpu);
+                            }
+                            if tasks.other_task_runnable() {
+                                tasks.switch_to_runnable(&mut cpu);
+                            }
                         }
                         // the call may have written to or closed a pipe or socket that a blocked
                         // reader in another task waits on (its own task's waiters already woke inside)
@@ -1907,7 +1915,8 @@ impl Target for Machine<'_> {
 
 /// Whether a finished system call is a poll the guest may repeat while it waits for another process: a
 /// `wait4` or `waitid` with `WNOHANG` that found nothing to reap (`wait4` returned 0; `waitid` also returns
-/// 0 on a reap, so the caller checks its `siginfo` with [`waitid_found_nothing`]), `sched_yield`, or a
+/// 0 on a reap, so the caller checks its `siginfo` with [`waitid_found_nothing`]), `sched_yield`, an
+/// `rt_sigtimedwait` that returned `EAGAIN` (a zero-timeout poll, or a wait that timed out), or a
 /// sleep that completed. (A `kill(pid, 0)` liveness probe of another process yields where the runner
 /// resolves the pid.) Linux gives the CPU
 /// to a runnable process on each of these. `args` is `x0..x3` as the call was made; `result` is `x0` after.
@@ -1918,6 +1927,7 @@ fn is_poll_for_other_task(nr: u64, args: [u64; 4], result: u64) -> bool {
             (args[3] & u64::from(WNOHANG) != 0 && result == 0) || (args[0] as u32 == 3 && result == (-EAGAIN) as u64)
         }
         SYS_SCHED_YIELD | SYS_NANOSLEEP | SYS_CLOCK_NANOSLEEP => result == 0,
+        SYS_RT_SIGTIMEDWAIT => result == (-EAGAIN) as u64,
         _ => false,
     }
 }

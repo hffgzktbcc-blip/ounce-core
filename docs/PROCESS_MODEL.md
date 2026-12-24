@@ -23,9 +23,10 @@ How the Linux runner models processes and threads, as the code implements them, 
 - **Scheduling**: one host thread runs every guest thread, one at a time. Tasks take turns, round-robin
   from the current one, and the CPU moves to another task when the running task has no runnable
   thread (all blocked), exits, or finishes a poll for another process while one is runnable: `wait4`
-  or `waitid` with `WNOHANG` that found nothing, `sched_yield`, a completed sleep, or a `kill(pid, 0)`
-  that found the process. Within a task a thread runs until it blocks, yields, sleeps while another
-  thread can run, exits, or has run 20,000 instructions (`QUANTUM`) when the task has more than one thread.
+  or `waitid` with `WNOHANG` that found nothing, `sched_yield`, a completed sleep, an `rt_sigtimedwait`
+  that returned `EAGAIN`, or a `kill(pid, 0)` that found the process. Within a task a thread runs until it
+  blocks, yields, sleeps while another thread can run, gets `EAGAIN` from `rt_sigtimedwait`, exits, or has
+  run 20,000 instructions (`QUANTUM`) without a system call when the task has more than one thread.
 - `exit` ends one thread; `exit_group` ends the whole process. When the leader has exited but other
   threads live, the process keeps running and the leader's status is reported when the last thread exits.
 - When no task can run, timed waits expire; if none is timed the run stops as a deadlock

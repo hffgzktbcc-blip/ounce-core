@@ -744,6 +744,57 @@ fn sigtimedwait_timeouts_of_two_processes_come_in_order_on_every_tier() {
     }
 }
 
+/// A loop of zero-timeout `sigtimedwait` calls lets the sender run, whether that is a sibling thread, another process
+/// or both at once. Output as `qemu-aarch64` 8.2.2.
+#[test]
+fn a_zero_timeout_sigtimedwait_poll_lets_the_sender_run_on_every_tier() {
+    let want = "thread_poll=10\nchild_poll_sigchld=17\nchild_poll_status=1792\npoll_for_child=10\nsibling_poll=12\n";
+    for tier in TIERS {
+        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                seed,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let args = ["sigwait".to_string(), "polls".to_string()];
+            let r = run(SIGWAIT, &args, &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(
+                out, want,
+                "{tier:?} deterministic={deterministic} seed={seed:?}: {:?}",
+                r.stop
+            );
+        }
+    }
+}
+
+/// A process blocked in `sigtimedwait` gets its `SIGALRM`, waited for, handled or default, while another process
+/// stays active. Output as `qemu-aarch64` 8.2.2. Not `--deterministic`: there another process's sleeps do not move
+/// the waiting process's clock (LIMITS.md).
+#[test]
+fn a_waiting_process_gets_its_alarm_while_another_stays_active_on_every_tier() {
+    let want = "waited_alarm=14\nhandled_alarm_status=1280\ndefault_alarm_status=14\n";
+    for tier in TIERS {
+        for seed in [None, Some(42)] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                seed,
+                // each turn of the busy process really sleeps 10 ms, so a missed alarm must run out quickly
+                max_instructions: 30_000,
+                ..Options::default()
+            };
+            let args = ["sigwait".to_string(), "busy-alarm".to_string()];
+            let r = run(SIGWAIT, &args, &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} seed={seed:?}: {:?}", r.stop);
+        }
+    }
+}
+
 /// With no handler, an exclusive that crosses a 16-byte block ends in SIGBUS (status 128 + 7), as on the Apple M3
 /// (docs/verify/sigill-sigbus/). A misaligned one inside a block runs.
 #[test]

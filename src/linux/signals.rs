@@ -600,6 +600,14 @@ impl Process {
         if nothing_can_run && let Some(stop) = self.pass_time_in_wait(tid) {
             return stop;
         }
+        // a due alarm fires before the wait looks at the queues: time may just have passed here, or another
+        // process's polls may have run this thread for it (`signal_wait_ready`)
+        if self.itimer_due() {
+            let fired = self.fire_itimer();
+            if fired != Outcome::Return(0) {
+                return fired;
+            }
+        }
         let result = if let Some(i) = self.next_waited_signal(tid) {
             self.take_signal(i, a[1], mmu)
         } else if self.wait_interrupted(tid) {
@@ -735,6 +743,7 @@ impl Process {
             self.next_waited_signal(tid).is_some()
                 || self.wait_interrupted(tid)
                 || wait.deadline.is_some_and(|d| d <= self.itimer_now())
+                || self.alarm_ending_a_wait() == Some(0) && self.alarm_waiter() == Some(tid)
         })
     }
 
@@ -753,6 +762,14 @@ impl Process {
         ends.then_some(wait)
     }
 
+    /// The waiting thread to run for a `SIGALRM` that ends a wait: the one it goes to, else any, when it goes to a
+    /// thread that does not wait and its default action ends the process.
+    fn alarm_waiter(&self) -> Option<u32> {
+        (self.chosen_thread(SIGALRM, None))
+            .filter(|t| self.sigwaits.contains_key(t))
+            .or_else(|| self.sigwaits.keys().next().copied())
+    }
+
     /// For when no guest task can run: how long until time alone ends a signal wait here, and the waiting thread to
     /// run so that it passes. That is the shortest timeout, or `SIGALRM` when the alarm comes no later.
     pub(super) fn first_wait_that_time_ends(&self) -> Option<(u128, u32)> {
@@ -763,30 +780,18 @@ impl Process {
         if let Some(alarm) = self.alarm_ending_a_wait()
             && timeout.is_none_or(|(left, _)| alarm <= left)
         {
-            return (self.chosen_thread(SIGALRM, None))
-                .filter(|t| self.sigwaits.contains_key(t))
-                .or_else(|| self.sigwaits.keys().next().copied())
-                .map(|t| (alarm, t));
+            return self.alarm_waiter().map(|t| (alarm, t));
         }
         timeout
     }
 
     /// With nothing else able to run, lets time pass to the first of `tid`'s timeout and a `SIGALRM` that ends a
-    /// wait. `Some` ends the run: the alarm's default action, or more real sleep than a run may have.
+    /// wait. `Some` ends the run: more real sleep than a run may have.
     fn pass_time_in_wait(&mut self, tid: u32) -> Option<Outcome> {
         let now = self.itimer_now();
         let timeout = self.sigwaits.get(&tid)?.deadline.map(|d| d.saturating_sub(now));
-        let what = "asked sigtimedwait to wait";
-        match self
-            .alarm_ending_a_wait()
-            .filter(|&alarm| timeout.is_none_or(|t| alarm <= t))
-        {
-            Some(alarm) => self.wait_on_clock(alarm, what).or_else(|| {
-                let fired = self.fire_itimer();
-                (fired != Outcome::Return(0)).then_some(fired)
-            }),
-            None => self.wait_on_clock(timeout?, what),
-        }
+        let wait = timeout.into_iter().chain(self.alarm_ending_a_wait()).min()?;
+        self.wait_on_clock(wait, "asked sigtimedwait to wait")
     }
 
     /// Turns the fault the engine reported at `pc` into the signal Linux raises for it, using the same
