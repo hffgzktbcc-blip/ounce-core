@@ -42,7 +42,7 @@ thing replaced, and lengths and branch targets do not change. A candidate counts
 digest and the same engine still differs and ends with the same status. The result is printed as `.inst` words with
 both digests and the path of `min-S.elf`. If the failure does not happen again, the output says `not reproducible`.
 Either way the exit status stays 1. Only the first differing engine is minimised, and a mismatch on the control ELF
-is not. Minimising stops after 600 seconds over the whole run (a candidate already running finishes), and the output
+is not. Minimising stops after 150 seconds over the whole run (a candidate already running finishes), and the output
 says so.
 
 Exit status: 1 on any mismatch, or if Tier-4 compiled none of the generated words; otherwise 2 if anything could not

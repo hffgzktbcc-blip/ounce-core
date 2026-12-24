@@ -20,7 +20,7 @@ const USAGE: &str = "usage: seqfuzz --ounce PATH [--seed N] [--count N] [--len N
                      [--profile basic|structured|stateful|vector] [--minimise]";
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// Time for minimising, over all seeds of a run.
-const MINIMISE_BUDGET: Duration = Duration::from_secs(600);
+const MINIMISE_BUDGET: Duration = Duration::from_secs(150);
 const HARDWARE_HOST: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
 
 #[derive(Debug)]
@@ -458,6 +458,23 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The nightly run kills a profile at its limit, so that it prints no
+    /// `RESULT` line. Its seeds need most of that limit, so minimising gets a
+    /// quarter at most.
+    #[test]
+    fn minimising_leaves_room_in_the_nightly_limit() {
+        let workflow = include_str!("../../../.github/workflows/nightly-seqfuzz.yml");
+        let limit: u64 = workflow
+            .split("timeout ")
+            .find_map(|rest| rest.split_once(" cargo run")?.0.parse().ok())
+            .expect("the nightly workflow runs each profile as `timeout N cargo run`");
+        assert!(
+            MINIMISE_BUDGET.as_secs() * 4 <= limit,
+            "{} s of minimising in a limit of {limit} s",
+            MINIMISE_BUDGET.as_secs()
+        );
+    }
 
     #[test]
     fn only_equal_eight_byte_digests_agree() {
