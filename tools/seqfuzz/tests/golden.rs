@@ -93,3 +93,38 @@ fn stateful_seeds_0_to_499_are_unchanged() {
         "build_profile(Stateful, 0..500, ..)"
     );
 }
+
+#[test]
+fn vector_seed_7_is_unchanged() {
+    let words = generate_units(Profile::Vector, 7, 48).concat();
+    let first = [
+        0xf900_1828,
+        0x9a83_512d,
+        0x0e20_5822,
+        0x9b4d_7c07,
+        0x9100_001f,
+        0x6dc5_8ff1,
+        0x9100_03f1,
+        0xca11_00a5,
+    ];
+    assert_eq!(words[..8], first, "generate_units(Vector, 7, 48)");
+    let elf = build_profile(Profile::Vector, 7, &words);
+    assert_eq!(fnv1a(&elf), 0x5e16_d280_a349_e91f, "build_profile(Vector, 7, ..)");
+}
+
+/// Both `FPSR` modes, and every unit kind.
+#[test]
+fn vector_seeds_0_to_499_are_unchanged() {
+    let elves: Vec<u8> = (0..500)
+        .flat_map(|seed| {
+            let words = generate_units(Profile::Vector, seed, 48).concat();
+            let elf = build_profile(Profile::Vector, seed, &words);
+            fnv1a(&elf).to_le_bytes()
+        })
+        .collect();
+    assert_eq!(
+        fnv1a(&elves),
+        0xc0f6_93e4_7832_3d7e,
+        "build_profile(Vector, 0..500, ..)"
+    );
+}

@@ -117,12 +117,14 @@ does **not** show.
   Tier-4 when the words contain `MRS`/`MSR FPSR`, and compares nothing further when a side hits the budget.
 - [`tools/seqfuzz`](../tools/seqfuzz/README.md) compares seeded sequences from a fixed list of encodings between the
   AArch64 host's chip and the interpreter, Tier-3 and Tier-4, by one 8-byte state digest per seed. It does not cover
-  atomics, half precision or vector instructions. The default `basic` profile has no backward branch other than the
+  atomics, half precision or vector floating point. The default `basic` profile has no backward branch other than the
   outer loop, no exclusives, `FPCR` 0 and scalar `D` arithmetic; `--profile structured` adds only short counted loops,
   calls, stack use and more addressing forms, with no nesting. `--profile stateful` adds exclusive sequences, the 16
   `FPCR` `RMode`/`FZ`/`DN` modes and scalar `S`/`D` FP; it compares `FPSR` exception flags on odd seeds only, and no
-  store-exclusive status that hardware may vary. A [nightly workflow](verify/seqfuzz/README.md) runs fresh seeds on the
-  GitHub Arm runner; a run covers only its own seeds and that chip.
+  store-exclusive status that hardware may vary. Only `--profile vector` has vector instructions: listed integer words,
+  and SIMD&FP loads and stores inside the scratch bytes, none of which faults. A
+  [nightly workflow](verify/seqfuzz/README.md) runs fresh seeds on the GitHub Arm runner; a run covers only its own
+  seeds and that chip.
 
 ### Scalar FMAX/FMIN/FMAXNM/FMINNM NaN handling matches ([fmaxnm-nan](verify/fmaxnm-nan/README.md))
 

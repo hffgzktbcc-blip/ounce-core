@@ -9,6 +9,7 @@ mod minimise;
 mod run;
 mod stateful;
 mod structured;
+mod vector;
 
 pub use elf::{ITERATIONS, MAX_LEN, build};
 pub use r#gen::generate;

@@ -25,7 +25,7 @@ cargo run --release --locked --manifest-path tools/seqfuzz/Cargo.toml -- \
 | `--seed N` | 1 | first seed |
 | `--count N` | 100 | number of seeds (`N`, `N+1`, ...) |
 | `--len N` | 48 | words per sequence, 1 to 614 |
-| `--profile NAME` | `basic` | `basic`, `structured` or `stateful`; see [What is covered](#what-is-covered) |
+| `--profile NAME` | `basic` | `basic`, `structured`, `stateful` or `vector`; see [What is covered](#what-is-covered) |
 | `--minimise` | off | on a mismatch, replace units with `NOP` while the failure stays |
 | `--reference-runner PATH` | none | on a host that is not AArch64 Linux, run the ELF under this program (for example `qemu-aarch64`); the output says `not hardware`. Ignored on AArch64 Linux |
 | `--keep-dir DIR` | a temporary directory | where ELF files are written; only those of failed or unchecked seeds remain |
@@ -42,7 +42,7 @@ thing replaced, and lengths and branch targets do not change. A candidate counts
 digest and the same engine still differs and ends with the same status. The result is printed as `.inst` words with
 both digests and the path of `min-S.elf`. If the failure does not happen again, the output says `not reproducible`.
 Either way the exit status stays 1. Only the first differing engine is minimised, and a mismatch on the control ELF
-is not. Minimising stops after 600 seconds over the whole run (a candidate already running finishes), and the output
+is not. Minimising stops after 150 seconds over the whole run (a candidate already running finishes), and the output
 says so.
 
 Exit status: 1 on any mismatch, or if Tier-4 compiled none of the generated words; otherwise 2 if anything could not
@@ -109,6 +109,31 @@ The profiles are frozen, so an old seed replays the same words.
   `IOC` in the digest. Once a guest touches `FPSR`, Tier-4 leaves FP to the interpreter, so even seeds do not touch it
   inside the loop (only `QC`, at exit). One seed cannot test both.
 
+`vector` draws these units ([#1089](https://github.com/hffgzktbcc-blip/ounce-core/issues/1089)), so that vector words are
+compared with a chip before Tier-4 compiles them:
+
+- `basic` non-branch words and `structured`'s forward branches, about a quarter of the units, so that Tier-4 has
+  integer code to compile whatever it does with the rest.
+- Integer three same, in every lane size and length each defines: `ADD`, `SUB`, `ADDP`, the logical and select forms,
+  the compares, min and max (also pairwise), halving, saturating and rounding add, subtract and register shifts,
+  absolute difference, `MUL`, `MLA`, `MLS`, `PMUL`, `SQDMULH`, `SQRDMULH`, `SQRDMLAH` and `SQRDMLSH`.
+- Integer two-register miscellaneous: compares with zero, `ABS`, `NEG`, `SQABS`, `SQNEG`, `SUQADD`, `USQADD`, `CNT`,
+  `NOT`, `RBIT`, `CLS`, `CLZ`, `REV16`, `REV32`, `REV64`, `XTN`, `SHLL`, `URECPE`, `URSQRTE`.
+- `DUP` (element, scalar and general, also from `XZR`), `EXT`, `SHRN` and `USHLL` (with their `2` forms) by every shift.
+- `LDR`/`STR` of `B`, `H`, `S`, `D`, `Q` with an unsigned offset (the whole 12-bit range), `LDUR`/`STUR`, pre- and
+  post-index, and a register offset (`LSL`, `UXTW`, `SXTW`, `SXTX`, shifted or not; negative indexes too, junk above a
+  `W` index, and `XZR` as the index).
+- `LDP`/`STP` of `S`, `D`, `Q` with a signed offset, pre- and post-index, and `LDNP`/`STNP`.
+
+The accesses stay in the 256 scratch bytes, aligned or not. Their base is `x0`, `x1`, `x2`, or `x17` or SP, which the
+unit first sets for the access (SP to a multiple of 16 in those bytes; `x17` below them when the offset is large) and
+afterwards folds into a register. A load pair names two registers. Each pass sets all of `v0` to `v31`, a quarter of the
+halves to lane limits and small shift amounts, and its digest takes both halves of each, `x3` to `x15`, `NZCV` and the
+scratch bytes; it multiplies after each value, so that equal differences in two places do not cancel. Odd seeds compare
+the `FPSR` flags, as in `stateful`; `QC` is in every final digest.
+
+`SQRDMLAH` and `SQRDMLSH` need FEAT_RDM (Armv8.1). On a chip without it, a seed that has one is `could_not_check`.
+
 W and X forms are used where both exist. Some starting registers hold edge values (0, 1, all ones, the sign bit; for
 `d0` to `d7`, the zeros, infinity and a quiet NaN).
 
@@ -121,12 +146,16 @@ W and X forms are used where both exist. Some starting registers hold edge value
 - `FPCR` other than 0 in `basic` and `structured`. In `stateful`: the trap enables, `FIZ`, `AH` and `NEP` (optional
   per chip), `AHP` and `FZ16` (there are no half-precision words).
 - `FPSR` exception flags, except on odd `stateful` seeds; elsewhere only `QC` is in the digest.
-- Vector instructions and half precision (no SIMD, no SVE, no FP16). `basic` and `structured` have scalar `D`
-  arithmetic only.
+- Vector instructions outside `vector`. `basic` and `structured` have scalar `D` arithmetic only.
+- In `vector`: vector floating point and conversions; `MOVI`, `INS`, `UMOV`, `SMOV`, `TBL`, the permutes; shifts by
+  immediate other than `SHRN` and `USHLL`; widening, narrowing (but `XTN`), across-lanes, by-element and crypto
+  arithmetic; `LD1`/`ST1` and the other structure loads and stores; a load pair into one register (unpredictable);
+  faulting accesses.
+- Half precision (no FP16) and SVE.
 - Backward branches other than the outer 400-pass loop, the counted loop and `stateful`'s retry loops. Loops and calls do
   not nest, and their bodies are straight-line.
 - Indirect branches other than `structured`'s `BLR` and `RET`.
-- Signed single-register loads (`LDRSB`, `LDRSH`, `LDRSW`), and any use of the SP value itself.
+- Signed single-register loads (`LDRSB`, `LDRSH`, `LDRSW`), and any use of the SP value the kernel set.
 - Every other instruction and addressing form not listed above.
 
 The comparison is of one 8-byte digest at exit, not of the state after each instruction.
