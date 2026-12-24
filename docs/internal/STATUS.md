@@ -1,6 +1,6 @@
 # Status (live)
 
-Last updated: 20 Dec 2026 (Africa/Johannesburg).
+Last updated: 24 Dec 2026 (Africa/Johannesburg).
 
 This is the live list of in-flight work and decisions waiting on the owner. Working rules and product direction are in [AGENTS.md](../../AGENTS.md). [docs/PLAN.md](../PLAN.md) is a historical Core backlog, not today's to-do list. Rewrite this page when you finish or start work; do not treat it as a log. Shipped work is recorded by merged PRs, the [CHANGELOG](../../CHANGELOG.md) and releases; run `scripts/done.sh <keyword>` before starting anything so you do not redo it.
 
@@ -28,8 +28,12 @@ Take the user's task, or else the top item. Remove it when its PR merges. Items 
 
 ## In flight
 
-None.
+| PR | Area | Status |
+|---|---|---|
+| #1592 | Tier-4 M1 integer lowering (`#1089`) | 24/27 CI checks green (incl. `Tier-4 native code (ubuntu-24.04-arm)`, `Real workloads differential`, `ClusterFuzzLite`, `mutation`); `Packaged crate (native-jit, nce)` fails against published `ounce-recompiler 0.2.1` |
+| #1583 | `docs/REPRODUCE.md` (outside contributor `AbhijitK20`) | Reviewed and verified accurate; waiting on owner merge gate |
 
 ## Decisions waiting on the owner
 
-None.
+- **#1583 (owner merge gate):** outside contributor PR (`AbhijitK20`) updating `docs/REPRODUCE.md`; reviewed and accurate, ready for owner merge. <!-- done-if: none owner merge gate on outside contributor PR -->
+- **#1592 (`ounce-recompiler` packaging):** rewrite `#1089` M1 integer lowering to use existing `ounce-recompiler 0.2.1` IR ops (no crates.io publish needed), or publish `ounce-recompiler 0.2.2` first. <!-- done-if: none owner choice between IR rewrite and crates.io publish -->
