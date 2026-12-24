@@ -250,6 +250,28 @@ extern "C" fn mem_write(ctx: *mut CallCtx<'_>, va: u64, size: u32, value: u64) -
     }
 }
 
+/// `extern "C" fn(ctx, va, size, unused) -> status`: asks the bus whether a write would fault. It has
+/// the signature of `mem_write` so that generated code needs only one.
+extern "C" fn mem_check_write(ctx: *mut CallCtx<'_>, va: u64, size: u32, _unused: u64) -> u32 {
+    // SAFETY: as in `mem_read`.
+    let ctx = unsafe { &mut *ctx };
+    if ctx.panic.is_some() {
+        return MEM_FAULT;
+    }
+    if !matches!(size, 1 | 2 | 4 | 8 | 16) {
+        return MEM_FAULT;
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctx.bus.check_write(va, size as u8)));
+    match result {
+        Ok(Ok(())) => MEM_OK,
+        Ok(Err(MemFault)) => MEM_FAULT,
+        Err(payload) => {
+            ctx.panic = Some(payload);
+            MEM_FAULT
+        }
+    }
+}
+
 /// Addresses of the memory trampolines, embedded as constants in generated code.
 pub(crate) fn mem_read_addr() -> u64 {
     mem_read as extern "C" fn(*mut CallCtx<'_>, u64, u32, *mut u64) -> u32 as usize as u64
@@ -257,6 +279,10 @@ pub(crate) fn mem_read_addr() -> u64 {
 
 pub(crate) fn mem_write_addr() -> u64 {
     mem_write as extern "C" fn(*mut CallCtx<'_>, u64, u32, u64) -> u32 as usize as u64
+}
+
+pub(crate) fn mem_check_write_addr() -> u64 {
+    mem_check_write as extern "C" fn(*mut CallCtx<'_>, u64, u32, u64) -> u32 as usize as u64
 }
 
 /// Sealed host code for one guest block. Only `backend::compile` creates these.
@@ -269,7 +295,7 @@ impl BlockCode {
     ///
     /// The code must be a Cranelift `tail`-convention `fn(*mut GuestState, *mut CallCtx) -> u64`
     /// that only reads and writes the `GuestState` fields and the `CallCtx` link fields, calls
-    /// `mem_read`/`mem_write` with its context pointer, and either returns or tail-calls the
+    /// `mem_read`/`mem_write`/`mem_check_write` with its context pointer, and either returns or tail-calls the
     /// `host_entry` of a matching link-table entry with the same two arguments.
     /// `backend::compile` is the only caller and emits exactly that.
     pub(crate) fn new(code: &[u8]) -> Result<Self, ExecError> {

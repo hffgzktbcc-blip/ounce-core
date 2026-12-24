@@ -65,10 +65,17 @@ pub enum WriteEffect {
     CodeWritten,
 }
 
-/// Guest memory as seen by generated code. `size` is 1, 2, 4 or 8; reads zero-extend.
+/// Guest memory as seen by generated code. `size` is 1, 2, 4 or 8 (also 16 for [`Self::check_write`]);
+/// reads zero-extend.
 pub trait MemoryBus {
     fn read(&mut self, va: u64, size: u8) -> Result<u64, MemFault>;
     fn write(&mut self, va: u64, size: u8, value: u64) -> Result<WriteEffect, MemFault>;
+    /// The fault a write of `size` bytes at `va` would take, writing nothing ([`ir::Op::CheckWrite`]).
+    /// It must succeed only if every write inside that range would. The default refuses, so a bus
+    /// that does not implement it faults rather than letting part of an access be written.
+    fn check_write(&mut self, _va: u64, _size: u8) -> Result<(), MemFault> {
+        Err(MemFault)
+    }
     /// Optional borrowed fast path for reading a guest page (VA >> 12). Never cache this borrow.
     fn query_page_read(&mut self, _page_num: u64) -> Option<PageReadMapping<'_>> {
         None
@@ -488,6 +495,16 @@ mod tests {
                 WriteEffect::Done
             })
         }
+
+        fn check_write(&mut self, va: u64, size: u8) -> Result<(), MemFault> {
+            if va == 0xDEAD {
+                panic!("bus panic");
+            }
+            if !(0..size as u64).all(|i| (0x1000..0x3000).contains(&va.wrapping_add(i))) {
+                return Err(MemFault);
+            }
+            Ok(())
+        }
     }
 
     fn exit_to(b: &mut BlockBuilder, code: u32, pc: u64, insns: u32) -> ExitTo {
@@ -617,6 +634,54 @@ mod tests {
         assert_eq!((st.pc, st.x[9], st.x[0]), (0x14, 1, 0));
     }
 
+    /// Two 8-byte stores behind a `CheckWrite` of all 16 bytes, as a 16-byte guest store is lowered.
+    fn checked_store(addr: u64) -> ir::Block {
+        let mut b = BlockBuilder::new();
+        let site = FaultSite { pc: 0x44, insns: 1 };
+        let lo = b.konst(addr);
+        let hi = b.konst(addr + 8);
+        let v = b.konst(0x1122_3344_5566_7788);
+        b.set(Reg::X(9), v); // an earlier instruction
+        b.push(Op::CheckWrite(16, lo, site));
+        b.push(Op::Store(8, lo, v, site));
+        b.push(Op::Store(8, hi, v, site));
+        let e = exit_to(&mut b, 0, 0x48, 2);
+        b.finish(Terminator::Exit(e))
+    }
+
+    #[test]
+    fn check_write_faults_before_the_stores_after_it() {
+        // Only the first half of the 16 bytes is in range.
+        let mut st = GuestState::default();
+        let mut bus = TestBus::default();
+        let exit = run(checked_store(0x2FF8), &mut st, &mut bus);
+        assert_eq!(
+            exit,
+            Exit {
+                kind: ExitKind::Fault,
+                insns: 1
+            }
+        );
+        assert_eq!((st.pc, st.x[9]), (0x44, 0x1122_3344_5566_7788));
+        assert!(bus.bytes.is_empty(), "the first half must not be written");
+
+        let exit = run(checked_store(0x1FF8), &mut st, &mut bus);
+        assert_eq!(exit.kind, ExitKind::Code(0));
+        assert_eq!(bus.read(0x1FF8, 8), Ok(0x1122_3344_5566_7788));
+        assert_eq!(bus.read(0x2000, 8), Ok(0x1122_3344_5566_7788));
+
+        // A bus without `check_write` refuses, although its stores would succeed.
+        let mut bus = BorrowedBus {
+            page: Some(Box::new([0; 4096])),
+            writable: true,
+            holds_code: false,
+        };
+        let mut rec = Recompiler::new().unwrap();
+        let id = rec.compile(&checked_store(0x1000)).unwrap();
+        assert_eq!(rec.run(id, &mut st, &mut bus).kind, ExitKind::Fault);
+        assert_eq!(bus.page.unwrap()[..16], [0; 16]);
+    }
+
     #[test]
     fn bus_panic_propagates_after_block_returns() {
         let mut b = BlockBuilder::new();
@@ -624,6 +689,9 @@ mod tests {
         b.push(Op::Store(1, addr, addr, FaultSite { pc: 0, insns: 0 }));
         let e = exit_to(&mut b, 0, 0, 1);
         let block = b.finish(Terminator::Exit(e));
+        let r = std::panic::catch_unwind(|| run(block, &mut GuestState::default(), &mut TestBus::default()));
+        assert!(r.is_err());
+        let block = checked_store(0xDEAD);
         let r = std::panic::catch_unwind(|| run(block, &mut GuestState::default(), &mut TestBus::default()));
         assert!(r.is_err());
     }
@@ -639,6 +707,15 @@ mod tests {
             link: false,
         };
         let mut rec = Recompiler::new().unwrap();
+        assert!(matches!(
+            rec.compile(&b.finish(Terminator::Exit(e))),
+            Err(CompileError::InvalidIr(_))
+        ));
+
+        let mut b = BlockBuilder::new();
+        let addr = b.konst(0x1000);
+        b.push(Op::CheckWrite(3, addr, FaultSite { pc: 0, insns: 0 }));
+        let e = exit_to(&mut b, 0, 0, 1);
         assert!(matches!(
             rec.compile(&b.finish(Terminator::Exit(e))),
             Err(CompileError::InvalidIr(_))

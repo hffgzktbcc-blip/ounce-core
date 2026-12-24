@@ -116,6 +116,9 @@ pub enum Op {
     Load(u8, Value, FaultSite),
     /// Writes the low `size` bytes of the value. No result.
     Store(u8, Value, Value, FaultSite),
+    /// Faults as a write of `size` (1, 2, 4, 8 or 16) bytes would, writing nothing. It goes before
+    /// the stores that make up one wider access which must write all or nothing. No result.
+    CheckWrite(u8, Value, FaultSite),
     /// Instruction boundary after a store: if a store in this block wrote cached code, exit with
     /// `pc = next_pc` and `insns` completed. No result.
     EndInsn {
@@ -126,7 +129,10 @@ pub enum Op {
 
 impl Op {
     fn has_result(&self) -> bool {
-        !matches!(self, Op::SetReg(..) | Op::Store(..) | Op::EndInsn { .. })
+        !matches!(
+            self,
+            Op::SetReg(..) | Op::Store(..) | Op::CheckWrite(..) | Op::EndInsn { .. }
+        )
     }
 
     fn operands(&self) -> Vec<Value> {
@@ -136,6 +142,7 @@ impl Op {
             Op::Cond(_, v)
             | Op::IsZero(_, v)
             | Op::Load(_, v, _)
+            | Op::CheckWrite(_, v, _)
             | Op::IntToFp(_, _, _, v)
             | Op::FpToIntSat(_, _, _, v)
             | Op::FpSqrt(_, v)
@@ -243,6 +250,9 @@ impl Block {
                     return Err(format!("op {i}: bad extend width {bits}"));
                 }
                 Op::Load(size, ..) | Op::Store(size, ..) if !matches!(size, 1 | 2 | 4 | 8) => {
+                    return Err(format!("op {i}: bad access size {size}"));
+                }
+                Op::CheckWrite(size, ..) if !matches!(size, 1 | 2 | 4 | 8 | 16) => {
                     return Err(format!("op {i}: bad access size {size}"));
                 }
                 Op::Cond(cc, _) if cc > 15 => return Err(format!("op {i}: bad condition {cc}")),
