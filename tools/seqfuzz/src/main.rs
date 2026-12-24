@@ -17,11 +17,18 @@ use seqfuzz::{MAX_LEN, Outcome, Profile, Unit, build_profile, execute, generate_
 
 const USAGE: &str = "usage: seqfuzz --ounce PATH [--seed N] [--count N] [--len N] \
                      [--reference-runner PATH] [--keep-dir DIR] \
-                     [--profile basic|structured|stateful|vector] [--minimise]";
+                     [--profile basic|structured|stateful|vector|atomic] [--minimise]";
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// Time for minimising, over all seeds of a run.
 const MINIMISE_BUDGET: Duration = Duration::from_secs(150);
 const HARDWARE_HOST: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
+const PROFILES: [Profile; 5] = [
+    Profile::Basic,
+    Profile::Structured,
+    Profile::Stateful,
+    Profile::Vector,
+    Profile::Atomic,
+];
 
 #[derive(Debug)]
 struct Args {
@@ -51,10 +58,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--seed" => seed = value.parse().map_err(|_| bad())?,
             "--count" => count = value.parse().map_err(|_| bad())?,
             "--len" => len = value.parse().map_err(|_| bad())?,
-            "--profile" => {
-                let all = [Profile::Basic, Profile::Structured, Profile::Stateful, Profile::Vector];
-                profile = all.into_iter().find(|p| p.name() == value).ok_or_else(bad)?;
-            }
+            "--profile" => profile = PROFILES.into_iter().find(|p| p.name() == value).ok_or_else(bad)?,
             "--reference-runner" => reference_runner = Some(PathBuf::from(value)),
             "--keep-dir" if value.is_empty() => return Err("--keep-dir needs a directory".into()),
             "--keep-dir" => keep_dir = Some(PathBuf::from(value)),
@@ -459,20 +463,56 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    const NIGHTLY: &str = include_str!("../../../.github/workflows/nightly-seqfuzz.yml");
+
+    /// The seconds the nightly workflow gives `p`: the first arm of its
+    /// `case $profile in` that matches, as in the shell.
+    fn nightly_limit(p: Profile) -> u64 {
+        NIGHTLY
+            .split_once("case $profile in")
+            .and_then(|(_, rest)| rest.split_once("esac"))
+            .expect("the nightly workflow sets `limit` in `case $profile in`")
+            .0
+            .lines()
+            .filter_map(|line| line.trim().split_once(") limit="))
+            .find(|(arm, _)| arm.split('|').any(|a| [p.name(), "*"].contains(&a.trim())))
+            .and_then(|(_, rest)| rest.split_whitespace().next()?.parse().ok())
+            .unwrap_or_else(|| panic!("no limit for {}", p.name()))
+    }
+
     /// The nightly run kills a profile at its limit, so that it prints no
-    /// `RESULT` line. Its seeds need most of that limit, so minimising gets a
-    /// quarter at most.
+    /// `RESULT` line. Each limit holds the profile's seeds and then all of the
+    /// minimising.
     #[test]
     fn minimising_leaves_room_in_the_nightly_limit() {
-        let workflow = include_str!("../../../.github/workflows/nightly-seqfuzz.yml");
-        let limit: u64 = workflow
-            .split("timeout ")
-            .find_map(|rest| rest.split_once(" cargo run")?.0.parse().ok())
-            .expect("the nightly workflow runs each profile as `timeout N cargo run`");
+        // What 5000 seeds of each took on the `ubuntu-24.04-arm` runner on
+        // 2026-12-24. `atomic` had not run there: it gets `vector`'s, the longest.
+        let seeds_took = [220, 239, 200, 491, 491];
+        for (p, seeds) in PROFILES.into_iter().zip(seeds_took) {
+            let (all, limit) = (seeds + MINIMISE_BUDGET.as_secs(), nightly_limit(p));
+            assert!(all <= limit, "{}: {all} s in a limit of {limit} s", p.name());
+        }
+    }
+
+    #[test]
+    fn nightly_runs_every_profile_inside_its_step() {
+        let names = PROFILES.map(Profile::name).join(" ");
+        // The run, the summary and the issue.
+        assert_eq!(NIGHTLY.matches(&format!("for profile in {names}; do")).count(), 3);
+        assert!(NIGHTLY.contains("timeout \"$limit\" cargo run"));
+        let limits = PROFILES.map(nightly_limit);
+        assert_eq!(limits, [400, 400, 400, 700, 700], "{names}");
+        let step: u64 = NIGHTLY
+            .split_once("name: Compare the engines with this hardware")
+            .and_then(|(_, rest)| rest.split_once("timeout-minutes: "))
+            .and_then(|(_, rest)| rest.lines().next()?.parse().ok())
+            .expect("the comparing step has a timeout");
+        let all: u64 = limits.iter().sum();
+        assert!(all <= step * 60, "{all} s of profiles in a step of {step} minutes");
+        let pulls = include_str!("../../../.github/workflows/seqfuzz.yml");
         assert!(
-            MINIMISE_BUDGET.as_secs() * 4 <= limit,
-            "{} s of minimising in a limit of {limit} s",
-            MINIMISE_BUDGET.as_secs()
+            pulls.contains(&format!("profiles='{names}'")),
+            "pull requests run {names}"
         );
     }
 

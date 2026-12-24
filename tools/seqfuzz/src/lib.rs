@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod atomic;
 mod elf;
 mod r#gen;
 mod minimise;

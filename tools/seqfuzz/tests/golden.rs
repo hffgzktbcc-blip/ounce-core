@@ -128,3 +128,38 @@ fn vector_seeds_0_to_499_are_unchanged() {
         "build_profile(Vector, 0..500, ..)"
     );
 }
+
+#[test]
+fn atomic_seed_7_is_unchanged() {
+    let words = generate_units(Profile::Atomic, 7, 48).concat();
+    let first = [
+        0x489f_7c2f,
+        0x9103_c00a,
+        0xc8e8_fd41,
+        0xd101_005f,
+        0xb864_33e5,
+        0x9100_03f1,
+        0xca11_01ad,
+        0x78ac_804e,
+    ];
+    assert_eq!(words[..8], first, "generate_units(Atomic, 7, 48)");
+    let elf = build_profile(Profile::Atomic, 7, &words);
+    assert_eq!(fnv1a(&elf), 0x5b86_be1a_eef1_5e9a, "build_profile(Atomic, 7, ..)");
+}
+
+/// Every unit kind.
+#[test]
+fn atomic_seeds_0_to_499_are_unchanged() {
+    let elves: Vec<u8> = (0..500)
+        .flat_map(|seed| {
+            let words = generate_units(Profile::Atomic, seed, 48).concat();
+            let elf = build_profile(Profile::Atomic, seed, &words);
+            fnv1a(&elf).to_le_bytes()
+        })
+        .collect();
+    assert_eq!(
+        fnv1a(&elves),
+        0x486d_e07b_3dae_f59d,
+        "build_profile(Atomic, 0..500, ..)"
+    );
+}
