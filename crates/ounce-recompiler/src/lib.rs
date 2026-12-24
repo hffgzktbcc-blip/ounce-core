@@ -947,4 +947,57 @@ mod tests {
         assert_eq!(st.v[0] >> 64, 0);
         assert_eq!(st.nzcv, 0x8000_0000);
     }
+
+    /// Arm `FPMulAdd`: a quiet-NaN addend with inf * 0 gives the default NaN, not the addend.
+    #[test]
+    fn fused_multiply_add_nan_rules() {
+        for (width, dn, inf, one, sign) in [
+            (
+                ir::FpWidth::F32,
+                0x7fc0_0000u64,
+                0x7f80_0000u64,
+                0x3f80_0000u64,
+                1u64 << 31,
+            ),
+            (
+                ir::FpWidth::F64,
+                0x7ff8_0000_0000_0000,
+                0x7ff0_0000_0000_0000,
+                0x3ff0_0000_0000_0000,
+                1 << 63,
+            ),
+        ] {
+            let mut b = BlockBuilder::new();
+            let n = b.get(ir::Reg::VLo(0));
+            let m = b.get(ir::Reg::VLo(1));
+            let a = b.get(ir::Reg::VLo(2));
+            let r = b.push(ir::Op::FpFma(width, n, m, a));
+            b.set(ir::Reg::VLo(3), r);
+            let e = exit_to(&mut b, 0, 0x1000, 1);
+            let mut rec = Recompiler::new().unwrap();
+            let id = rec.compile(&b.finish(Terminator::Exit(e))).unwrap();
+
+            let qnan = dn | 2;
+            let snan = inf | 3;
+            for (n, m, a, expected) in [
+                (inf, 0, qnan, dn),
+                (0, inf, qnan, dn),
+                (inf | sign, sign, qnan | sign, dn),
+                (sign, inf | sign, qnan, dn),
+                (inf, 0, one, dn),
+                (inf, 0, snan, snan | dn), // a signalling addend is quieted, not replaced
+                (inf, one, qnan, qnan),    // no inf * 0: the addend's payload survives
+                (0, one, qnan, qnan),
+                (inf, dn | 1, qnan, qnan),
+                (snan, 0, qnan, snan | dn),
+            ] {
+                let mut st = GuestState::default();
+                st.v[0] = n as u128;
+                st.v[1] = m as u128;
+                st.v[2] = a as u128;
+                rec.run(id, &mut st, &mut TestBus::default());
+                assert_eq!(st.v[3], expected as u128, "{width:?}: {n:#x} * {m:#x} + {a:#x}");
+            }
+        }
+    }
 }

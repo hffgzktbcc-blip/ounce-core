@@ -301,6 +301,15 @@ struct Lowering<'a> {
     budget: clif::Value,
 }
 
+/// The magnitude mask and the +infinity bits of an F32 (`I32`) or F64 (`I64`) bit pattern.
+fn abs_mask_and_inf(ty: cranelift_codegen::ir::Type) -> (i64, i64) {
+    if ty == types::I32 {
+        (0x7fff_ffff, 0x7f80_0000)
+    } else {
+        (0x7fff_ffff_ffff_ffff, 0x7ff0_0000_0000_0000)
+    }
+}
+
 /// Arm `FPProcessNaNs` / `FPDefaultNaN` on the integer bit patterns `a`, `b` of the operands and the host result `r`:
 /// a signalling NaN operand wins (quieted), then a quiet NaN operand (`a` first); with no NaN operand an invalid
 /// operation gives the positive default NaN.
@@ -314,11 +323,7 @@ fn arm_nan_slice(
 ) -> cranelift_codegen::ir::Value {
     let q = builder.ins().iconst(ty, quiet as i64);
     let zero = builder.ins().iconst(ty, 0);
-    let (abs_mask, inf) = if ty == types::I32 {
-        (0x7fff_ffffi64, 0x7f80_0000i64)
-    } else {
-        (0x7fff_ffff_ffff_ffffi64, 0x7ff0_0000_0000_0000i64)
-    };
+    let (abs_mask, inf) = abs_mask_and_inf(ty);
     let m = builder.ins().iconst(ty, abs_mask);
     let ic = builder.ins().iconst(ty, inf);
     let is_nan = |builder: &mut FunctionBuilder<'_>, x: cranelift_codegen::ir::Value| {
@@ -365,6 +370,37 @@ fn arm_nan(
     default_nan: u64,
 ) -> cranelift_codegen::ir::Value {
     arm_nan_slice(builder, &[a, b], r, ty, quiet, default_nan)
+}
+
+/// Arm `FPMulAdd(a, n, m)` NaN results: [`arm_nan_slice`] in the order `a`, `n`, `m`, except that a quiet-NaN addend
+/// with inf * 0 gives the default NaN. (A signalling addend is still quieted and returned.)
+fn arm_nan_fma(
+    builder: &mut FunctionBuilder<'_>,
+    [a, n, m]: [cranelift_codegen::ir::Value; 3],
+    r: cranelift_codegen::ir::Value,
+    ty: cranelift_codegen::ir::Type,
+    quiet: u64,
+    default_nan: u64,
+) -> cranelift_codegen::ir::Value {
+    let v = arm_nan_slice(builder, &[a, n, m], r, ty, quiet, default_nan);
+    let (abs_mask, inf) = abs_mask_and_inf(ty);
+    let abs_n = builder.ins().band_imm_s(n, abs_mask);
+    let abs_m = builder.ins().band_imm_s(m, abs_mask);
+    let n_inf = builder.ins().icmp_imm_s(IntCC::Equal, abs_n, inf);
+    let n_zero = builder.ins().icmp_imm_s(IntCC::Equal, abs_n, 0);
+    let m_inf = builder.ins().icmp_imm_s(IntCC::Equal, abs_m, inf);
+    let m_zero = builder.ins().icmp_imm_s(IntCC::Equal, abs_m, 0);
+    let inf_zero = builder.ins().band(n_inf, m_zero);
+    let zero_inf = builder.ins().band(n_zero, m_inf);
+    let invalid_product = builder.ins().bor(inf_zero, zero_inf);
+    // The quiet NaNs are the magnitudes from the default NaN (exponent all ones, quiet bit set) up.
+    let abs_a = builder.ins().band_imm_s(a, abs_mask);
+    let a_qnan = builder
+        .ins()
+        .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, abs_a, default_nan as i64);
+    let force = builder.ins().band(a_qnan, invalid_product);
+    let dn = builder.ins().iconst(ty, default_nan as i64);
+    builder.ins().select(force, dn, v)
 }
 
 impl Lowering<'_> {
@@ -944,7 +980,7 @@ impl Lowering<'_> {
                         let fres = self.b.ins().fma(fn_, fm, fa);
                         let ires32 = self.b.ins().bitcast(types::I32, Self::bitcast_flags(), fres);
                         let ires32 = if !cfg!(target_arch = "aarch64") {
-                            arm_nan_slice(&mut self.b, &[a32, n32, m32], ires32, types::I32, 1 << 22, 0x7fc0_0000)
+                            arm_nan_fma(&mut self.b, [a32, n32, m32], ires32, types::I32, 1 << 22, 0x7fc0_0000)
                         } else {
                             ires32
                         };
@@ -957,9 +993,9 @@ impl Lowering<'_> {
                         let fres = self.b.ins().fma(fn_, fm, fa);
                         let ires = self.b.ins().bitcast(types::I64, Self::bitcast_flags(), fres);
                         if !cfg!(target_arch = "aarch64") {
-                            arm_nan_slice(
+                            arm_nan_fma(
                                 &mut self.b,
-                                &[va, vn, vm],
+                                [va, vn, vm],
                                 ires,
                                 types::I64,
                                 1 << 51,
