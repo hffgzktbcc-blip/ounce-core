@@ -44,6 +44,16 @@ impl Condition {
     }
 }
 
+/// `"Variant.Op"` as a `&'static str`, with an exhaustive match so a new op cannot go unnamed.
+#[cfg(feature = "native-jit")]
+macro_rules! keyed_by_op {
+    ($variant:literal, $op:expr, $ty:ident: $($name:ident)*) => {
+        match $op {
+            $($ty::$name => concat!($variant, ".", stringify!($name)),)*
+        }
+    };
+}
+
 /// Decoded AArch64 Instructions supported by the Phase 1 core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instruction {
@@ -1080,7 +1090,9 @@ impl Instruction {
             Instruction::Casp { .. } => "Casp",
             Instruction::SimdLoadStorePair { .. } => "SimdLoadStorePair",
             Instruction::DcZva { .. } => "DcZva",
-            Instruction::DataProc1 { .. } => "DataProc1",
+            Instruction::DataProc1 { op, .. } => {
+                keyed_by_op!("DataProc1", op, DataProc1Op: Rbit Rev16 Rev32 Rev64 Clz Cls)
+            }
             Instruction::Crc32 { .. } => "Crc32",
             Instruction::MultiplyHigh { .. } => "MultiplyHigh",
             Instruction::MultiplyLong { .. } => "MultiplyLong",
@@ -1107,7 +1119,9 @@ impl Instruction {
             Instruction::Sve(_) => "Sve",
             Instruction::Crypto { .. } => "Crypto",
             Instruction::Sm3 { .. } => "Sm3",
-            Instruction::SimdThreeSame { .. } => "SimdThreeSame",
+            Instruction::SimdThreeSame { op, .. } => {
+                keyed_by_op!("SimdThreeSame", op, SimdOp3: And Bic Orr Orn Eor Bsl Bit Bif Add Sub Cmeq Cmtst Cmhi Cmhs Cmgt Cmge Umax Umin Smax Smin Addp Umaxp Uminp Smaxp Sminp Mul Sshl Ushl Shadd Uhadd Srhadd Urhadd Shsub Uhsub Sqadd Uqadd Sqsub Uqsub Srshl Urshl Sqshl Uqshl Sqrshl Uqrshl Sabd Uabd Saba Uaba Mla Mls Pmul Sqdmulh Sqrdmulh Sqrdmlah Sqrdmlsh)
+            }
             Instruction::SimdScalarThreeSame { .. } => "SimdScalarThreeSame",
             Instruction::SimdFpReduce { .. } => "SimdFpReduce",
             Instruction::SimdFpThreeSameHalf { .. } => "SimdFpThreeSameHalf",
@@ -1118,8 +1132,12 @@ impl Instruction {
             Instruction::Fcadd { .. } => "Fcadd",
             Instruction::SimdFpThreeSame { .. } => "SimdFpThreeSame",
             Instruction::SimdFpTwoMisc { .. } => "SimdFpTwoMisc",
-            Instruction::SimdTwoMisc { .. } => "SimdTwoMisc",
-            Instruction::SimdShiftImm { .. } => "SimdShiftImm",
+            Instruction::SimdTwoMisc { op, .. } => {
+                keyed_by_op!("SimdTwoMisc", op, SimdOp2: Cmeq0 Cmgt0 Cmge0 Cmle0 Cmlt0 Cnt Not Abs Neg Rev64 Rev32 Rev16 Scvtf Ucvtf Fcvtzs Fcvtzu Cls Clz Rbit Sqabs Sqneg Suqadd Usqadd Fcvtns Fcvtnu Fcvtms Fcvtmu Fcvtas Fcvtau Fcvtps Fcvtpu Urecpe Ursqrte)
+            }
+            Instruction::SimdShiftImm { op, .. } => {
+                keyed_by_op!("SimdShiftImm", op, SimdShiftOp: Sshr Ushr Shl Shrn Sshll Ushll)
+            }
             Instruction::Brk { .. } => "Brk",
             Instruction::SimdShiftExt { .. } => "SimdShiftExt",
             Instruction::SimdPairwiseLong { .. } => "SimdPairwiseLong",
