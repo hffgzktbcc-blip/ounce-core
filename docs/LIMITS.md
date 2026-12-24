@@ -346,8 +346,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 ### Threads are scheduled, not parallel.
 
 - Guest threads run on one host thread, one at a time: `clone` with `pthread_create`'s flags, `futex` (`WAIT`, `WAKE`,
-  the `BITSET` forms, `REQUEUE`, `CMP_REQUEUE`), `CLONE_CHILD_CLEARTID` joins, per-thread `TPIDR_EL0`, `gettid` and
-  `prctl(PR_SET_NAME)`.
+  the `BITSET` forms, `REQUEUE`, `CMP_REQUEUE`, `WAKE_OP`), `CLONE_CHILD_CLEARTID` joins, per-thread `TPIDR_EL0`, `gettid`
+  and `prctl(PR_SET_NAME)`.
 - A thread runs until it blocks, yields, sleeps while another can run, exits, or has run 20,000 instructions, so the
   schedule is the same on every run.
 - `run-elf --seed=N` replaces that fixed creation-order choice with a seeded one among the runnable threads: the same
@@ -364,7 +364,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - At most 4,096 threads, the main thread included, are alive at once; `clone` beyond that fails with `EAGAIN`, as at a
   Linux thread limit.
 - Thread ids are never reused, so once they run out at `u32::MAX` a further `clone` also fails with `EAGAIN`.
-- Not supported: `clone3` (ENOSYS; glibc falls back to `clone`), `FUTEX_WAKE_OP`, PI futexes, robust-futex recovery
+- Not supported: `clone3` (ENOSYS; glibc falls back to `clone`), PI futexes, robust-futex recovery
   (`set_robust_list` returns 0, or EINVAL for a size other than 24, but the list is never walked at thread exit, so no
   mutex is marked `FUTEX_OWNER_DIED`), restartable sequences (`rseq` returns ENOSYS, as on a kernel built without
   `CONFIG_RSEQ`; no registration is kept and no `cpu_id` is written), and per-thread signal masks or signal delivery to a
