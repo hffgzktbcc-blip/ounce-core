@@ -23,6 +23,7 @@ on:
         options:
           - basic
           - structured
+          - stateful
         default: basic
   pull_request:
     paths:
@@ -67,7 +68,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             seed=1
             count=100
-            profiles='basic structured'
+            profiles='basic structured stateful'
           else
             seed=${INPUT_SEED:-$(date -u +%Y%m%d)000000}
             count=${INPUT_COUNT:-1000}

@@ -1,8 +1,10 @@
 //! Frozen profiles, and the `structured` one: the M2 words plus immediate
-//! forms, more branches, loops, calls, stack use and more addressing forms.
+//! forms, more branches, loops, calls, stack use and more addressing forms; the
+//! `stateful` one adds what is in `stateful.rs` to those.
 
-use crate::elf::build;
+use crate::elf::{build, build_stateful};
 use crate::r#gen::{SplitMix64, generate, word};
+use crate::stateful::{compare_swap_unit, failing_unit, fp_unit, fpcr_unit, retry_unit};
 
 /// Which words one seed means. Profiles are frozen, so old seeds replay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,6 +12,7 @@ pub enum Profile {
     /// The M2 words, one per unit.
     Basic,
     Structured,
+    Stateful,
 }
 
 impl Profile {
@@ -18,6 +21,7 @@ impl Profile {
         match self {
             Profile::Basic => "basic",
             Profile::Structured => "structured",
+            Profile::Stateful => "stateful",
         }
     }
 }
@@ -29,6 +33,9 @@ pub type Unit = Vec<u32>;
 /// XORed into the seed, so `structured` does not repeat the `basic` draws.
 const STREAM: u64 = 0xe703_7ed1_a0b4_28db;
 
+/// The same for `stateful`.
+const STATEFUL_STREAM: u64 = 0x8ebc_6af0_9c88_c6e3;
+
 /// A branch targets the start of one of the next `HOPS` units, or the end.
 const HOPS: u64 = 8;
 
@@ -36,7 +43,11 @@ const HOPS: u64 = 8;
 pub fn generate_units(p: Profile, seed: u64, len: usize) -> Vec<Unit> {
     match p {
         Profile::Basic => generate(seed, len).into_iter().map(|w| vec![w]).collect(),
-        Profile::Structured => structured(seed, len),
+        Profile::Structured => sequence(seed ^ STREAM, len, |rng| {
+            let choice = rng.below(16);
+            structured_unit(rng, choice)
+        }),
+        Profile::Stateful => sequence(seed ^ STATEFUL_STREAM, len, stateful_unit),
     }
 }
 
@@ -49,32 +60,22 @@ pub fn build_profile(p: Profile, seed: u64, words: &[u32]) -> Vec<u8> {
     match p {
         // Both run in the same frame: stack units use the SP the kernel set.
         Profile::Basic | Profile::Structured => build(seed, words),
+        Profile::Stateful => build_stateful(seed, words),
     }
 }
 
-fn structured(seed: u64, len: usize) -> Vec<Unit> {
-    let mut rng = SplitMix64(seed ^ STREAM);
+/// A unit, and for a forward branch how many units on it goes.
+type Draw = (Unit, Option<usize>);
+
+/// Units from `draw` until `len` words; one that does not fit becomes a plain word.
+fn sequence(state: u64, len: usize, draw: impl Fn(&mut SplitMix64) -> Draw) -> Vec<Unit> {
+    let mut rng = SplitMix64(state);
     let mut units = Vec::new();
     // Forward branches, patched once every unit's place is known.
     let mut branches = Vec::new();
     let mut used = 0;
     while used < len {
-        let (mut unit, hop) = match rng.below(16) {
-            0..=4 => (vec![plain(&mut rng)], None),
-            5..=7 => (vec![immediate(&mut rng)], None),
-            8 | 9 => (vec![branch(&mut rng)], Some(1 + rng.below(HOPS) as usize)),
-            10 => {
-                let count = 2 + rng.below(5);
-                (loop_unit(count, &body(&mut rng, 4)), None)
-            }
-            11 => {
-                let indirect = rng.below(2) == 1;
-                (call_unit(indirect, &body(&mut rng, 3)), None)
-            }
-            12 => (stack_unit(&mut rng), None),
-            _ => (memory_unit(&mut rng), None),
-        };
-        let mut hop = hop;
+        let (mut unit, mut hop) = draw(&mut rng);
         if unit.len() > len - used {
             (unit, hop) = (vec![plain(&mut rng)], None);
         }
@@ -94,6 +95,40 @@ fn structured(seed: u64, len: usize) -> Vec<Unit> {
         units[i][0] |= (starts[target] - starts[i]) << 5;
     }
     units
+}
+
+/// The `structured` unit kind `choice`, of 16.
+fn structured_unit(rng: &mut SplitMix64, choice: u32) -> Draw {
+    let unit = match choice {
+        0..=4 => vec![plain(rng)],
+        5..=7 => vec![immediate(rng)],
+        8 | 9 => return (vec![branch(rng)], Some(1 + rng.below(HOPS) as usize)),
+        10 => {
+            let count = 2 + rng.below(5);
+            loop_unit(count, &body(rng, 4))
+        }
+        11 => {
+            let indirect = rng.below(2) == 1;
+            call_unit(indirect, &body(rng, 3))
+        }
+        12 => stack_unit(rng),
+        _ => memory_unit(rng),
+    };
+    (unit, None)
+}
+
+/// The `structured` kinds, plus FP, `FPCR` and exclusive units.
+fn stateful_unit(rng: &mut SplitMix64) -> Draw {
+    let unit = match rng.below(24) {
+        choice @ 0..=15 => return structured_unit(rng, choice),
+        16..=18 => fp_unit(rng),
+        19 => fpcr_unit(rng.below(16)),
+        20 => retry_unit(rng, false),
+        21 => retry_unit(rng, true),
+        22 => compare_swap_unit(rng),
+        _ => failing_unit(rng),
+    };
+    (unit, None)
 }
 
 /// An M2 word that is not a branch.
@@ -161,7 +196,7 @@ fn stack_unit(rng: &mut SplitMix64) -> Unit {
 }
 
 /// Two different registers, as a load pair needs.
-fn two_destinations(rng: &mut SplitMix64) -> (u32, u32) {
+pub(crate) fn two_destinations(rng: &mut SplitMix64) -> (u32, u32) {
     let rt = rng.dst();
     let rt2 = 3 + (rt - 3 + 1 + rng.below(12)) % 13;
     (rt, rt2)
@@ -253,7 +288,7 @@ fn logical_imm(sf: u32, opc: u32, n: u32, immr: u32, imms: u32, rn: u32, rd: u32
 }
 
 /// `MOVN`, `MOVZ`, `MOVK` (`opc` 0, 2, 3).
-fn move_wide(sf: u32, opc: u32, hw: u32, imm16: u32, rd: u32) -> u32 {
+pub(crate) fn move_wide(sf: u32, opc: u32, hw: u32, imm16: u32, rd: u32) -> u32 {
     0x1280_0000 | (sf << 31) | (opc << 29) | (hw << 21) | (imm16 << 5) | rd
 }
 

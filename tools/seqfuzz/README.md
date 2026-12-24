@@ -2,9 +2,9 @@
 
 Each seed gives one sequence of A64 words, wrapped in a static AArch64 Linux ELF that runs the words 400 times,
 writes an 8-byte digest of the final state to stdout and exits. An AArch64 Linux host runs the ELF directly (the
-reference); `ounce-core` runs the same file on the interpreter, Tier-3 and Tier-4. A seed agrees when all four exit 0
-with the same 8 bytes. Each agreeing seed then runs once more on Tier-4 without the words (the control, for the
-native share); a crash or hang there is a Tier-4 mismatch. ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095) M2 and M3.)
+reference), twice, and a seed whose two reference runs differ is `could_not_check`; `ounce-core` runs the same file on
+the interpreter, Tier-3 and Tier-4. A seed agrees when the reference and all three engines exit 0 with the same 8 bytes. Each agreeing seed then runs once more on Tier-4 without the words (the control, for the
+native share); a crash or hang there is a Tier-4 mismatch. ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095) M2 to M4.)
 
 A match says these words, with these starting values, left the same digest on that chip. It says nothing about other
 words or other chips.
@@ -25,7 +25,7 @@ cargo run --release --locked --manifest-path tools/seqfuzz/Cargo.toml -- \
 | `--seed N` | 1 | first seed |
 | `--count N` | 100 | number of seeds (`N`, `N+1`, ...) |
 | `--len N` | 48 | words per sequence, 1 to 614 |
-| `--profile NAME` | `basic` | `basic` or `structured`; see [What is covered](#what-is-covered) |
+| `--profile NAME` | `basic` | `basic`, `structured` or `stateful`; see [What is covered](#what-is-covered) |
 | `--minimise` | off | on a mismatch, replace units with `NOP` while the failure stays |
 | `--reference-runner PATH` | none | on a host that is not AArch64 Linux, run the ELF under this program (for example `qemu-aarch64`); the output says `not hardware`. Ignored on AArch64 Linux |
 | `--keep-dir DIR` | a temporary directory | where ELF files are written; only those of failed or unchecked seeds remain |
@@ -85,16 +85,41 @@ The profiles are frozen, so an old seed replays the same words.
   (`x16` masked to 0..7, `LSL #3`); `LDR`/`STR` of `B`, `H`, `W`, `X` with pre- or post-index through `x17`, whose
   new value is then folded into a register. All stay in the 256 scratch bytes.
 
+`stateful` draws every `structured` unit kind (with the same limits) and these:
+
+- Exclusives at offset 0 from `x0`, `x1` or `x2`, with an ordinary store never inside a pair:
+  - a retry loop `LDXR`/`LDAXR` (`B`, `H`, `W`, `X`), one `ADD`/`SUB`/`AND`/`ORR`/`EOR` (shifted register) word,
+    `STXR`/`STLXR w16`, `CBNZ`; and the same with `LDXP`/`LDAXP` and `STXP`/`STLXP` (`W`, `X`);
+  - a compare-and-swap (`LDAXR`, `CMP`, `B.NE`, `STLXR w16`, `CBNZ`), half of them after an `LDR` of the current value;
+  - a store-exclusive that must fail, after `CLREX` or after a retry loop's store, whose status 1 is in the digest.
+
+  Hardware may fail any store-exclusive spuriously, so a retry status (`w16`) is never in the digest, and a loop's
+  body reads only the loaded values and registers the loop does not write, and sets no flags.
+- `MSR FPCR` to each of the 16 `RMode`, `FZ` and `DN` combinations. Every pass starts at 0 and puts the `FPCR` it
+  ends with in the digest.
+- Scalar `S` and `D` `FADD`, `FSUB`, `FMUL`, `FDIV`, `FSQRT`, `FMADD`, `FMSUB`, `FNMADD`, `FNMSUB`, `FCMP` (register
+  and zero), `FCSEL`, `FCVT` between them, `FRINTI`, `SCVTF` and `FCVTZS` (`W` and `X`).
+- `d0` to `d7` can also start as `S` or `D` subnormal and normal limits, 1.0, a signalling NaN, a quiet NaN with a
+  payload or the `S` infinity.
+- Exception flags, on odd seeds only: each pass clears `FPSR` and puts `QC`, `IDC`, `IXC`, `UFC`, `OFC`, `DZC` and
+  `IOC` in the digest. Once a guest touches `FPSR`, Tier-4 leaves FP to the interpreter, so even seeds do not touch it
+  inside the loop (only `QC`, at exit). One seed cannot test both.
+
 W and X forms are used where both exist. Some starting registers hold edge values (0, 1, all ones, the sign bit; for
 `d0` to `d7`, the zeros, infinity and a quiet NaN).
 
 ## What is not covered
 
-- Exclusives (`LDXR`/`STXR` and the rest) and atomics.
-- `FPCR` other than 0.
-- `FPSR` exception flags; only `QC` is in the digest.
-- Vector instructions beyond scalar `D` arithmetic (no SIMD, no SVE).
-- Backward branches other than the outer 400-pass loop and, in `structured`, the counted loop. Loops and calls do
+- Exclusives in `basic` and `structured`. In `stateful`: a status register that overlaps the data or the base, and a
+  store-exclusive whose size or address differs from its load-exclusive (both unpredictable); an ordinary store
+  between the two (the result depends on the chip).
+- Atomics (LSE and `LDAR`/`STLR`).
+- `FPCR` other than 0 in `basic` and `structured`. In `stateful`: the trap enables, `FIZ`, `AH` and `NEP` (optional
+  per chip), `AHP` and `FZ16` (there are no half-precision words).
+- `FPSR` exception flags, except on odd `stateful` seeds; elsewhere only `QC` is in the digest.
+- Vector instructions and half precision (no SIMD, no SVE, no FP16). `basic` and `structured` have scalar `D`
+  arithmetic only.
+- Backward branches other than the outer 400-pass loop, the counted loop and `stateful`'s retry loops. Loops and calls do
   not nest, and their bodies are straight-line.
 - Indirect branches other than `structured`'s `BLR` and `RET`.
 - Signed single-register loads (`LDRSB`, `LDRSH`, `LDRSW`), and any use of the SP value itself.
