@@ -22,6 +22,9 @@
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * It also covers the predicated integer compares (CMPEQ/NE/GE/GT/HS/HI with a vector, those and LT/LE/LO/LS
  * with an immediate) and WHILELT/LE/LO/LS (W and X operands), digesting the result predicate and NZCV.
+ * It also covers the immediate-operand forms: integer ADD to UQSUB, SMAX to UMIN and MUL, AND/ORR/EOR/DUPM, the
+ * unpredicated shifts and ASRD, FMOV (FDUP, FCPY), the predicated FP arithmetic with a constant and the FP
+ * compares with #0.0 (FPCR RMode/FZ/FZ16/AHP/DN swept, FPSR flags digested).
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -1615,6 +1618,120 @@ static void run_predicate_instructions(void) {
     run_compact("d", compact_d);
 }
 
+/* ---- immediate-operand forms ------------------------------------------------------------------------ */
+
+typedef void (*imm_fn)(uint8_t *, const uint8_t *, const uint8_t *, uint64_t, uint64_t *);
+
+/* %1 = result, %2 = input, %3 = predicate, %4 = FPCR. */
+#define IMMF(TAG, LOAD, INSN, STORE)                                                                   \
+    static void TAG(uint8_t *d, const uint8_t *n, const uint8_t *pg, uint64_t fpcr, uint64_t *fpsr) {   \
+        uint64_t s;                                                                                    \
+        __asm__ volatile(SVE_DIR LOAD "ldr p0, [%3]\n\t"                                               \
+                         "msr fpcr, %4\n\tmsr fpsr, xzr\n\t" INSN "\n\t"                               \
+                         "mrs %0, fpsr\n\tmsr fpcr, xzr\n\t" STORE                                     \
+                         : "=&r"(s) : "r"(d), "r"(n), "r"(pg), "r"(fpcr)                               \
+                         : "v0", "v1", "p0", "p2", "memory");                                          \
+        *fpsr = s;                                                                                     \
+    }
+/* Destructive on z0; z1 to z0 (z0 starts as the input too); z1 to the predicate p2. */
+#define ZDN(TAG, INSN) IMMF(TAG, "ldr q0, [%2]\n\t", INSN, "str q0, [%1]")
+#define ZZ(TAG, INSN) IMMF(TAG, "ldr q1, [%2]\n\t", INSN, "str q0, [%1]")
+#define PZ(TAG, INSN) IMMF(TAG, "ldr q1, [%2]\n\t", INSN, "str p2, [%1]")
+
+/* X(tag, shape, lane bits, FP inputs, instruction) */
+#define IMM_INT(X)                                                                                     \
+    X(i01, ZDN, 8, 0, "add z0.b, z0.b, #255") X(i02, ZDN, 32, 0, "add z0.s, z0.s, #65280")            \
+    X(i03, ZDN, 16, 0, "sub z0.h, z0.h, #1") X(i04, ZDN, 64, 0, "sub z0.d, z0.d, #65280")             \
+    X(i05, ZDN, 64, 0, "subr z0.d, z0.d, #42") X(i06, ZDN, 8, 0, "subr z0.b, z0.b, #0")               \
+    X(i07, ZDN, 8, 0, "sqadd z0.b, z0.b, #200") X(i08, ZDN, 16, 0, "uqadd z0.h, z0.h, #65280")        \
+    X(i09, ZDN, 32, 0, "sqsub z0.s, z0.s, #255") X(i10, ZDN, 64, 0, "uqsub z0.d, z0.d, #4352")        \
+    X(i11, ZDN, 64, 0, "sqadd z0.d, z0.d, #1") X(i12, ZDN, 32, 0, "uqsub z0.s, z0.s, #255")           \
+    X(i13, ZDN, 8, 0, "smax z0.b, z0.b, #-128") X(i14, ZDN, 64, 0, "smax z0.d, z0.d, #127")           \
+    X(i15, ZDN, 16, 0, "smin z0.h, z0.h, #127") X(i16, ZDN, 32, 0, "smin z0.s, z0.s, #-100")          \
+    X(i17, ZDN, 32, 0, "umax z0.s, z0.s, #255") X(i18, ZDN, 8, 0, "umax z0.b, z0.b, #9")              \
+    X(i19, ZDN, 64, 0, "umin z0.d, z0.d, #9") X(i20, ZDN, 16, 0, "umin z0.h, z0.h, #255")             \
+    X(i21, ZDN, 8, 0, "mul z0.b, z0.b, #-3") X(i22, ZDN, 16, 0, "mul z0.h, z0.h, #127")               \
+    X(i23, ZDN, 32, 0, "mul z0.s, z0.s, #-128") X(i24, ZDN, 64, 0, "mul z0.d, z0.d, #13")             \
+    X(i25, ZDN, 64, 0, "and z0.d, z0.d, #0xffff") X(i26, ZDN, 8, 0, "and z0.b, z0.b, #0xf")           \
+    X(i27, ZDN, 32, 0, "orr z0.s, z0.s, #0x80000000") X(i28, ZDN, 16, 0, "eor z0.h, z0.h, #0x8001")   \
+    X(i29, ZZ, 32, 0, "dupm z0.s, #0x7fffffff") X(i30, ZZ, 16, 0, "dupm z0.h, #0xff0")
+#define SHIFTS(X, TAG, SZ, BITS, LAST)                                                                 \
+    X(TAG##a, ZZ, BITS, 0, "lsl z0." #SZ ", z1." #SZ ", #0")                                          \
+    X(TAG##b, ZZ, BITS, 0, "lsl z0." #SZ ", z1." #SZ ", #" #LAST)                                     \
+    X(TAG##c, ZZ, BITS, 0, "lsr z0." #SZ ", z1." #SZ ", #1")                                          \
+    X(TAG##d, ZZ, BITS, 0, "lsr z0." #SZ ", z1." #SZ ", #" #BITS)                                     \
+    X(TAG##e, ZZ, BITS, 0, "asr z0." #SZ ", z1." #SZ ", #1")                                          \
+    X(TAG##f, ZZ, BITS, 0, "asr z0." #SZ ", z1." #SZ ", #" #BITS)                                     \
+    X(TAG##g, ZDN, BITS, 0, "asrd z0." #SZ ", p0/m, z0." #SZ ", #1")                                  \
+    X(TAG##h, ZDN, BITS, 0, "asrd z0." #SZ ", p0/m, z0." #SZ ", #3")                                  \
+    X(TAG##i, ZDN, BITS, 0, "asrd z0." #SZ ", p0/m, z0." #SZ ", #" #BITS)
+#define IMM_SHIFT(X) SHIFTS(X, sb, b, 8, 7) SHIFTS(X, sh, h, 16, 15) SHIFTS(X, ss, s, 32, 31) SHIFTS(X, sd, d, 64, 63)
+#define FPI(X, TAG, OP, SZ, BITS, LOW, HIGH)                                                           \
+    X(TAG##a, ZDN, BITS, 1, OP " z0." #SZ ", p0/m, z0." #SZ ", #" LOW)                                \
+    X(TAG##b, ZDN, BITS, 1, OP " z0." #SZ ", p0/m, z0." #SZ ", #" HIGH)
+#define FPI_SIZE(X, T, SZ, BITS)                                                                       \
+    FPI(X, T##1, "fadd", SZ, BITS, "0.5", "1.0") FPI(X, T##2, "fsub", SZ, BITS, "0.5", "1.0")         \
+    FPI(X, T##3, "fmul", SZ, BITS, "0.5", "2.0") FPI(X, T##4, "fsubr", SZ, BITS, "0.5", "1.0")        \
+    FPI(X, T##5, "fmaxnm", SZ, BITS, "0.0", "1.0") FPI(X, T##6, "fminnm", SZ, BITS, "0.0", "1.0")     \
+    FPI(X, T##7, "fmax", SZ, BITS, "0.0", "1.0") FPI(X, T##8, "fmin", SZ, BITS, "0.0", "1.0")
+#define FCM0(X, TAG, SZ, BITS)                                                                         \
+    X(TAG##1, PZ, BITS, 1, "fcmge p2." #SZ ", p0/z, z1." #SZ ", #0.0")                                \
+    X(TAG##2, PZ, BITS, 1, "fcmgt p2." #SZ ", p0/z, z1." #SZ ", #0.0")                                \
+    X(TAG##3, PZ, BITS, 1, "fcmlt p2." #SZ ", p0/z, z1." #SZ ", #0.0")                                \
+    X(TAG##4, PZ, BITS, 1, "fcmle p2." #SZ ", p0/z, z1." #SZ ", #0.0")                                \
+    X(TAG##5, PZ, BITS, 1, "fcmeq p2." #SZ ", p0/z, z1." #SZ ", #0.0")                                \
+    X(TAG##6, PZ, BITS, 1, "fcmne p2." #SZ ", p0/z, z1." #SZ ", #0.0")
+#define FMOVS(X, TAG, SZ, BITS)                                                                        \
+    X(TAG##1, ZZ, BITS, 0, "fmov z0." #SZ ", #2.0") X(TAG##2, ZZ, BITS, 0, "fmov z0." #SZ ", #-0.125") \
+    X(TAG##3, ZDN, BITS, 0, "fmov z0." #SZ ", p0/m, #1.5")                                            \
+    X(TAG##4, ZDN, BITS, 0, "fmov z0." #SZ ", p0/m, #31.0")
+#define IMM_FP(X)                                                                                      \
+    FPI_SIZE(X, fh, h, 16) FPI_SIZE(X, fs, s, 32) FPI_SIZE(X, fd, d, 64)                              \
+    FCM0(X, ch, h, 16) FCM0(X, cs, s, 32) FCM0(X, cd, d, 64)                                          \
+    FMOVS(X, mh, h, 16) FMOVS(X, ms, s, 32) FMOVS(X, md, d, 64)
+
+#define IMM_DEFINE(TAG, SHAPE, BITS, FP, INSN) SHAPE(TAG, INSN)
+IMM_INT(IMM_DEFINE)
+IMM_SHIFT(IMM_DEFINE)
+IMM_FP(IMM_DEFINE)
+
+static void run_immf(const char *insn, imm_fn fn, unsigned bits, int fp) {
+    const uint64_t *tab = bits == 16 ? ftab_h : bits == 32 ? ftab_s : ftab_d;
+    unsigned ntab = bits == 16 ? NTAB(ftab_h) : bits == 32 ? NTAB(ftab_s) : NTAB(ftab_d);
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < ITERS; i++) {
+        uint8_t n[16] __attribute__((aligned(16))), d[16] __attribute__((aligned(16))), pg[2] __attribute__((aligned(2)));
+        if (fp)
+            for (unsigned e = 0; e < 128 / bits; e++) put_lane(n, e, bits, gen_lane(tab, ntab, bits, 1));
+        else
+            gen_vec(n);
+        gen_pred(pg);
+        uint64_t fpcr = fp ? cvt_fpcr(i % CVT_COMBOS) : 0, fpsr = 0;
+        memset(d, 0, sizeof d);
+        fn(d, n, pg, fpcr, &fpsr);
+        uint8_t fl = (uint8_t)fpsr;
+        fnv_bytes(&dg, d, 16);
+        fnv_bytes(&dg, &fl, 1);
+        if (i < DETAIL) {
+            printf("  %s i=%u fpcr=%08x", insn, i, (unsigned)fpcr);
+            print_hex("n", n, 16);
+            print_hex("pg", pg, 2);
+            print_hex("d", d, 16);
+            printf(" fpsr=%02x\n", fl);
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, ITERS, dg.h);
+    total_cases += ITERS;
+}
+
+static void run_immediate_forms(void) {
+#define IMM_CALL(TAG, SHAPE, BITS, FP, INSN) run_immf(INSN, TAG, BITS, FP);
+    IMM_INT(IMM_CALL)
+    IMM_SHIFT(IMM_CALL)
+    IMM_FP(IMM_CALL)
+}
+
 int main(void) {
     int64_t vl = read_vl();
     printf("VL=%lld\n", (long long)vl);
@@ -2063,6 +2180,7 @@ int main(void) {
     XLL_ALL(XLL_RUN)
 #define XAC_RUN(OP, H, I, T, TN) run_tern(#OP "_imm" #I, #H, xs_##OP##_##H##_##I);
     XAC_ALL(XAC_RUN)
+    run_immediate_forms();
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;

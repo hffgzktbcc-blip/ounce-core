@@ -9,12 +9,14 @@
 //! - Unpredicated and predicated (`Pg/M`) `ADD`/`SUB`/`MUL`/`MLA`/`MLS`/`MAD`/`MSB`, `ABS`/`NEG`/`SMAX`/`UMAX`/`SMIN`/`UMIN`, `AND`/`ORR`/`EOR`/`BIC`, `LSL`/`LSR`/`ASR` `#imm`
 //! - `CMP{EQ,NE,GT,GE,HI,HS}` (vector-vector and vector-imm), `CMP{LT,LE,LO,LS}` (vector-imm), `FCM{EQ,NE,GT,GE}`
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
+//! - Immediate operand: integer `ADD`/`SUB`/`SUBR` and saturating forms, `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FDUP`/`FCPY`, unpredicated `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN`, `FCM<cc> #0.0`
 //! - `UADDV` / `SADDV`, `SMAXV` / `UMAXV` / `SMINV` / `UMINV`, `FADDV` / `FMAXNMV` / `FMINNMV` / `FMAXV` / `FMINV`
 //! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, and `REV` (vector and predicate)
 //! - Predicated (`Pg/M`) conversions `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU` (half, single and double, same-size and mixed-size) and `FCVT` between half, single and double (an `FCVTZS` result narrower than its container is sign-extended, as on hardware)
 
 use crate::mmu::Memory;
 
+use super::decoder::decode_bit_mask;
 use super::interpreter::{Cpu, CpuError};
 use super::registers::FPSR_MASK;
 use super::softfp::{self, BinOp, Env, Fmt};
@@ -145,6 +147,48 @@ pub enum CvtKind {
     Fcvtzs,
     Fcvtzu,
     Fcvt,
+}
+
+/// Integer operation of the immediate-operand group (`Zdn = Zdn op #imm`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntImmOp {
+    Add,
+    Sub,
+    Subr,
+    Sqadd,
+    Uqadd,
+    Sqsub,
+    Uqsub,
+    Smax,
+    Umax,
+    Smin,
+    Umin,
+    Mul,
+}
+
+/// Predicated floating-point operation with a fixed immediate (`FADD`/`FSUB`/`FMUL`/`FSUBR`/`FMAXNM`/`FMINNM`/
+/// `FMAX`/`FMIN`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FpImmOp {
+    Add,
+    Sub,
+    Mul,
+    Subr,
+    Maxnm,
+    Minnm,
+    Max,
+    Min,
+}
+
+/// Floating-point comparison with `#0.0` (`FCMGE`/`GT`/`LT`/`LE`/`EQ`/`NE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FpZeroCmpOp {
+    Ge,
+    Gt,
+    Lt,
+    Le,
+    Eq,
+    Ne,
 }
 
 /// Decoded SVE instruction in the PR 1 + PR 2 + PR 3 auto-vectorisation subset.
@@ -796,6 +840,63 @@ pub enum SveOp {
         pn: u8,
         esize: u8,
     },
+    /// `ADD`/`SUB`/`SUBR`/`SQADD`/`UQADD`/`SQSUB`/`UQSUB` (unsigned `imm8`, optionally `LSL #8`, already applied),
+    /// `SMAX`/`SMIN`/`MUL` (signed `imm8`) and `UMAX`/`UMIN` (unsigned `imm8`). Unpredicated.
+    IntImm {
+        zdn: u8,
+        esize: u8,
+        op: IntImmOp,
+        imm: i32,
+    },
+    /// Unpredicated `AND`/`ORR`/`EOR Zdn, Zdn, #bitmask`; `imm` is the decoded 64-bit pattern.
+    LogicalImm {
+        zdn: u8,
+        op: BitwiseOp,
+        imm: u64,
+    },
+    /// `DUPM` and `FDUP` (`FMOV Zd.<T>, #imm`): the 64-bit pattern repeated across the vector.
+    DupPattern {
+        zd: u8,
+        imm: u64,
+    },
+    /// `FCPY` (`FMOV Zd.<T>, Pg/M, #imm`): `imm` is the expanded element; inactive lanes keep `Zd`.
+    FcpyImm {
+        zd: u8,
+        pg: u8,
+        esize: u8,
+        imm: u64,
+    },
+    /// Unpredicated `LSL`/`LSR`/`ASR Zd.<T>, Zn.<T>, #shift` (right shifts 1 to the lane width, left 0 to width - 1).
+    ShiftImm {
+        zd: u8,
+        zn: u8,
+        esize: u8,
+        shift: u8,
+        kind: ShiftKind,
+    },
+    /// `ASRD`: each active lane is divided by `2^shift`, signed, rounding toward zero; inactive lanes keep `Zdn`.
+    Asrd {
+        zdn: u8,
+        pg: u8,
+        esize: u8,
+        shift: u8,
+    },
+    /// Predicated (`Pg/M`) FP arithmetic with a fixed constant; `imm` is the constant in the element format.
+    PredFpImm {
+        zdn: u8,
+        pg: u8,
+        esize: u8,
+        op: FpImmOp,
+        imm: u64,
+    },
+    /// `FCM<cc> Pd.<T>, Pg/Z, Zn.<T>, #0.0`. Leaves NZCV alone.
+    FpCmpZero {
+        pd: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+        op: FpZeroCmpOp,
+    },
 }
 
 fn sign_extend(val: u32, bits: u32) -> i32 {
@@ -852,6 +953,186 @@ fn ld1_dtype(dtype: u32) -> (u8, u8, bool) {
     } else {
         (3 - hi, 3 - lo, true) // LD1SW, LD1SH, LD1SB
     }
+}
+
+/// `VFPExpandImm`: the floating-point value of `imm8` in the element format of `esize` (1 half, 2 single, 3 double).
+fn vfp_expand_imm(imm8: u32, esize: u8) -> u64 {
+    let (ebits, fbits) = match esize {
+        1 => (5, 10),
+        2 => (8, 23),
+        _ => (11, 52),
+    };
+    let b = u64::from((imm8 >> 6) & 1);
+    let exp = (b ^ 1) << (ebits - 1) | (b * ((1u64 << (ebits - 3)) - 1)) << 2 | u64::from((imm8 >> 4) & 3);
+    u64::from(imm8 >> 7) << (ebits + fbits) | exp << fbits | u64::from(imm8 & 15) << (fbits - 4)
+}
+
+/// Data processing with an immediate operand: integer arithmetic, bitmask logicals and `DUPM`, `FDUP`/`FCPY`,
+/// unpredicated shifts and `ASRD`, predicated FP arithmetic with a constant and FP compares with zero. Reserved
+/// words return `None` (the accepted set was compared word by word with `qemu-aarch64` 8.2.2).
+fn decode_immediate(raw: u32) -> Option<SveOp> {
+    let esize = ((raw >> 22) & 3) as u8;
+    let zd = (raw & 31) as u8;
+    let zn = ((raw >> 5) & 31) as u8;
+    let imm8 = (raw >> 5) & 0xFF;
+    // ADD/SUB/SUBR/SQADD/UQADD/SQSUB/UQSUB: 0x25 | size | 100 | opc[18:16] | 11 | sh[13] | imm8 | Zdn.
+    if (raw & 0xFF38_C000) == 0x2520_C000 {
+        let sh = (raw >> 13) & 1;
+        let op = match (raw >> 16) & 7 {
+            0 => IntImmOp::Add,
+            1 => IntImmOp::Sub,
+            3 => IntImmOp::Subr,
+            4 => IntImmOp::Sqadd,
+            5 => IntImmOp::Uqadd,
+            6 => IntImmOp::Sqsub,
+            7 => IntImmOp::Uqsub,
+            _ => return None,
+        };
+        if esize == 0 && sh == 1 {
+            return None;
+        }
+        let imm = (imm8 << (8 * sh)) as i32;
+        return Some(SveOp::IntImm {
+            zdn: zd,
+            esize,
+            op,
+            imm,
+        });
+    }
+    // SMAX/UMAX/SMIN/UMIN: 0x25 | size | 1010 | opc[17:16] | 110 | imm8 | Zdn. MUL is bits[21:16] = 110000.
+    if (raw & 0xFF3C_E000) == 0x2528_C000 || (raw & 0xFF3F_E000) == 0x2530_C000 {
+        let op = match (raw >> 16) & 0x1F {
+            8 => IntImmOp::Smax,
+            9 => IntImmOp::Umax,
+            10 => IntImmOp::Smin,
+            11 => IntImmOp::Umin,
+            _ => IntImmOp::Mul,
+        };
+        let imm = if matches!(op, IntImmOp::Umax | IntImmOp::Umin) {
+            imm8 as i32
+        } else {
+            sign_extend(imm8, 8)
+        };
+        return Some(SveOp::IntImm {
+            zdn: zd,
+            esize,
+            op,
+            imm,
+        });
+    }
+    // FDUP: 0x25 | size | 111001 | 110 | imm8 | Zd.
+    if (raw & 0xFF3F_E000) == 0x2539_C000 {
+        return (esize != 0).then(|| SveOp::DupPattern {
+            zd,
+            imm: broadcast_u64(vfp_expand_imm(imm8, esize), esize) as u64,
+        });
+    }
+    // FCPY: 0x05 | size | 01 | Pg[19:16] | 110 | imm8 | Zd.
+    if (raw & 0xFF30_E000) == 0x0510_C000 {
+        return (esize != 0).then(|| SveOp::FcpyImm {
+            zd,
+            pg: ((raw >> 16) & 15) as u8,
+            esize,
+            imm: vfp_expand_imm(imm8, esize),
+        });
+    }
+    // ORR/EOR/AND/DUPM: 0x05 | opc[23:22] | 0000 | imm13 (N:immr:imms) | Zdn.
+    if (raw & 0xFF3C_0000) == 0x0500_0000 {
+        let imm13 = (raw >> 5) & 0x1FFF;
+        let imm = decode_bit_mask(true, (imm13 >> 12) as u8, (imm13 & 63) as u8, ((imm13 >> 6) & 63) as u8)?;
+        let op = match esize {
+            0 => BitwiseOp::Orr,
+            1 => BitwiseOp::Eor,
+            2 => BitwiseOp::And,
+            _ => return Some(SveOp::DupPattern { zd, imm }),
+        };
+        return Some(SveOp::LogicalImm { zdn: zd, op, imm });
+    }
+    // Unpredicated shift by immediate: 0x04 | tszh[23:22] | 1 | tszl[20:19] | imm3[18:16] | 1001 | opc[11:10] | Zn |
+    // Zd. tsz = tszh:tszl names the lane size by its top set bit (0 is not one); opc 10 is unallocated.
+    if (raw & 0xFF20_F000) == 0x0420_9000 {
+        let tsz = (((raw >> 22) & 3) << 2) | ((raw >> 19) & 3);
+        let kind = match (raw >> 10) & 3 {
+            0 => ShiftKind::Asr,
+            1 => ShiftKind::Lsr,
+            3 => ShiftKind::Lsl,
+            _ => return None,
+        };
+        if tsz == 0 {
+            return None;
+        }
+        let log = tsz.ilog2();
+        let (bits, tsz_imm) = (8u32 << log, (tsz << 3) | ((raw >> 16) & 7));
+        let shift = if kind == ShiftKind::Lsl {
+            tsz_imm - bits
+        } else {
+            2 * bits - tsz_imm
+        };
+        return Some(SveOp::ShiftImm {
+            zd,
+            zn,
+            esize: log as u8,
+            shift: shift as u8,
+            kind,
+        });
+    }
+    // ASRD: 0x04 | tszh[23:22] | 000100 | 100 | Pg | tszl[9:8] | imm3[7:5] | Zdn.
+    if (raw & 0xFF3F_E000) == 0x0404_8000 {
+        let tsz = (((raw >> 22) & 3) << 2) | ((raw >> 8) & 3);
+        if tsz == 0 {
+            return None;
+        }
+        let log = tsz.ilog2();
+        let tsz_imm = (tsz << 3) | ((raw >> 5) & 7);
+        return Some(SveOp::Asrd {
+            zdn: zd,
+            pg: ((raw >> 10) & 7) as u8,
+            esize: log as u8,
+            shift: ((16u32 << log) - tsz_imm) as u8,
+        });
+    }
+    // Predicated FP arithmetic with a constant: 0x65 | size | 011 | opc[18:16] | 100 | Pg | 0000 | i1[5] | Zdn.
+    if (raw & 0xFF38_E3C0) == 0x6518_8000 {
+        // (operation, constant for i1 = 0, constant for i1 = 1) as `VFPExpandImm` codes; `None` is +0.0.
+        let (op, low, high) = match (raw >> 16) & 7 {
+            0 => (FpImmOp::Add, Some(0x60), 0x70),  // #0.5, #1.0
+            1 => (FpImmOp::Sub, Some(0x60), 0x70),  // #0.5, #1.0
+            2 => (FpImmOp::Mul, Some(0x60), 0x00),  // #0.5, #2.0
+            3 => (FpImmOp::Subr, Some(0x60), 0x70), // #0.5, #1.0
+            4 => (FpImmOp::Maxnm, None, 0x70),      // #0.0, #1.0
+            5 => (FpImmOp::Minnm, None, 0x70),      // #0.0, #1.0
+            6 => (FpImmOp::Max, None, 0x70),        // #0.0, #1.0
+            _ => (FpImmOp::Min, None, 0x70),        // #0.0, #1.0
+        };
+        let code = if (raw >> 5) & 1 == 0 { low } else { Some(high) };
+        return (esize != 0).then(|| SveOp::PredFpImm {
+            zdn: zd,
+            pg: ((raw >> 10) & 7) as u8,
+            esize,
+            op,
+            imm: code.map_or(0, |c| vfp_expand_imm(c, esize)),
+        });
+    }
+    // FP compare with zero: 0x65 | size | 0100 | eq[17] | lt[16] | 001 | Pg | Zn | ne[4] | Pd.
+    if (raw & 0xFF3C_E000) == 0x6510_2000 {
+        let op = match ((raw >> 16) & 3, (raw >> 4) & 1) {
+            (0, 0) => FpZeroCmpOp::Ge,
+            (0, 1) => FpZeroCmpOp::Gt,
+            (1, 0) => FpZeroCmpOp::Lt,
+            (1, 1) => FpZeroCmpOp::Le,
+            (2, 0) => FpZeroCmpOp::Eq,
+            (3, 0) => FpZeroCmpOp::Ne,
+            _ => return None,
+        };
+        return (esize != 0).then_some(SveOp::FpCmpZero {
+            pd: (raw & 15) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zn,
+            esize,
+            op,
+        });
+    }
+    None
 }
 
 /// Decode a 32-bit instruction word into an [`SveOp`] if it belongs to the implemented subset.
@@ -1831,6 +2112,9 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             esize: ((raw >> 22) & 3) as u8,
             kind,
         });
+    }
+    if let Some(op) = decode_immediate(raw) {
+        return Some(op);
     }
     // Permutes (unpredicated). Placed last so no earlier check can be shadowed by these masks.
     let esize = ((raw >> 22) & 3) as u8;
@@ -3635,6 +3919,181 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 .read_x_or_sp(rn)
                 .wrapping_add((i64::from(simm9) * (VL_BYTES as i64 / 8)) as u64);
             mem.write_u16(addr, cpu.regs.p[pt as usize])?;
+        }
+        SveOp::IntImm { zdn, esize, op, imm } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let umax = i128::from(mask);
+            let (smin, smax) = (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1);
+            let dn = cpu.regs.read_q(zdn);
+            let k = i128::from(imm);
+            let mut out = 0u128;
+            for i in 0..128 / bits {
+                let a = ((dn >> (i * bits)) as u64) & mask;
+                let (u, s) = (i128::from(a), i128::from(sign_extend_u64(a, bits)));
+                let r = match op {
+                    IntImmOp::Add => u + k,
+                    IntImmOp::Sub => u - k,
+                    IntImmOp::Subr => k - u,
+                    IntImmOp::Sqadd => (s + k).clamp(smin, smax),
+                    IntImmOp::Uqadd => (u + k).min(umax),
+                    IntImmOp::Sqsub => (s - k).clamp(smin, smax),
+                    IntImmOp::Uqsub => (u - k).max(0),
+                    IntImmOp::Smax => s.max(k),
+                    IntImmOp::Umax => u.max(k),
+                    IntImmOp::Smin => s.min(k),
+                    IntImmOp::Umin => u.min(k),
+                    IntImmOp::Mul => u * k,
+                };
+                out |= u128::from(r as u64 & mask) << (i * bits);
+            }
+            cpu.regs.write_q(zdn, out);
+        }
+        SveOp::LogicalImm { zdn, op, imm } => {
+            let dn = cpu.regs.read_q(zdn);
+            let k = broadcast_u64(imm, 3);
+            let out = match op {
+                BitwiseOp::And => dn & k,
+                BitwiseOp::Orr => dn | k,
+                BitwiseOp::Eor => dn ^ k,
+                BitwiseOp::Bic => dn & !k,
+            };
+            cpu.regs.write_q(zdn, out);
+        }
+        SveOp::DupPattern { zd, imm } => cpu.regs.write_q(zd, broadcast_u64(imm, 3)),
+        SveOp::FcpyImm { zd, pg, esize, imm } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let d = cpu.regs.read_q(zd);
+            let mut out = 0u128;
+            for i in 0..128 / bits {
+                let lane = if lane_active(pred, i, esize) {
+                    imm
+                } else {
+                    ((d >> (i * bits)) as u64) & mask
+                };
+                out |= u128::from(lane) << (i * bits);
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::ShiftImm {
+            zd,
+            zn,
+            esize,
+            shift,
+            kind,
+        } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let n = cpu.regs.read_q(zn);
+            let s = u32::from(shift);
+            let mut out = 0u128;
+            for i in 0..128 / bits {
+                let a = ((n >> (i * bits)) as u64) & mask;
+                // A right shift by the whole lane (64 for D) leaves zero, or the sign for `ASR`.
+                let r = match kind {
+                    ShiftKind::Lsl => a << s,
+                    ShiftKind::Lsr => a.checked_shr(s).unwrap_or(0),
+                    ShiftKind::Asr => (sign_extend_u64(a, bits) >> s.min(bits - 1)) as u64,
+                };
+                out |= u128::from(r & mask) << (i * bits);
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::Asrd { zdn, pg, esize, shift } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let dn = cpu.regs.read_q(zdn);
+            let mut out = 0u128;
+            for i in 0..128 / bits {
+                let mut a = ((dn >> (i * bits)) as u64) & mask;
+                if lane_active(pred, i, esize) {
+                    a = (i128::from(sign_extend_u64(a, bits)) / (1i128 << shift)) as u64 & mask;
+                }
+                out |= u128::from(a) << (i * bits);
+            }
+            cpu.regs.write_q(zdn, out);
+        }
+        SveOp::PredFpImm {
+            zdn,
+            pg,
+            esize,
+            op,
+            imm,
+        } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let f = Fmt::from_esize(bits);
+            let env = if esize == 1 {
+                Env::from_fpcr_f16(cpu.regs.fpcr)
+            } else {
+                Env::from_fpcr(cpu.regs.fpcr)
+            };
+            let pred = cpu.regs.p[pg as usize];
+            let dn = cpu.regs.read_q(zdn);
+            let _ = softfp::take_flags();
+            let mut out = 0u128;
+            for i in 0..128 / bits {
+                let mut a = ((dn >> (i * bits)) as u64) & mask;
+                if lane_active(pred, i, esize) {
+                    // `flush_input` raises IDC, which `sve_fp_minmax`'s own flush does not.
+                    let minmax = |is_min, numeric| {
+                        let a = softfp::flush_input(f, env, a);
+                        sve_fp_minmax(f, env, a, imm, bits, is_min, numeric)
+                    };
+                    a = mask
+                        & match op {
+                            FpImmOp::Add => softfp::binop(f, env, BinOp::Add, a, imm),
+                            FpImmOp::Sub => softfp::binop(f, env, BinOp::Sub, a, imm),
+                            FpImmOp::Mul => softfp::binop(f, env, BinOp::Mul, a, imm),
+                            FpImmOp::Subr => softfp::binop(f, env, BinOp::Sub, imm, a),
+                            FpImmOp::Maxnm => minmax(false, true),
+                            FpImmOp::Minnm => minmax(true, true),
+                            FpImmOp::Max => minmax(false, false),
+                            FpImmOp::Min => minmax(true, false),
+                        };
+                }
+                out |= u128::from(a) << (i * bits);
+            }
+            cpu.regs.fpsr = (cpu.regs.fpsr | softfp::take_flags()) & FPSR_MASK;
+            cpu.regs.write_q(zdn, out);
+        }
+        SveOp::FpCmpZero { pd, pg, zn, esize, op } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let f = Fmt::from_esize(bits);
+            let env = if esize == 1 {
+                Env::from_fpcr_f16(cpu.regs.fpcr)
+            } else {
+                Env::from_fpcr(cpu.regs.fpcr)
+            };
+            let pred = cpu.regs.p[pg as usize];
+            let n = cpu.regs.read_q(zn);
+            let _ = softfp::take_flags();
+            let mut out = 0u16;
+            for i in 0..128 / bits {
+                if !lane_active(pred, i, esize) {
+                    continue;
+                }
+                let a = softfp::flush_input(f, env, ((n >> (i * bits)) as u64) & mask);
+                // The ordered compares signal on any NaN, `EQ`/`NE` only on a signalling one.
+                softfp::raise_compare(f, a, 0, !matches!(op, FpZeroCmpOp::Eq | FpZeroCmpOp::Ne));
+                let ordered = !f.is_nan(a);
+                let (zero, negative) = (f.is_zero(a), a >> (bits - 1) != 0);
+                let cond = match op {
+                    FpZeroCmpOp::Ge => ordered && (zero || !negative),
+                    FpZeroCmpOp::Gt => ordered && !zero && !negative,
+                    FpZeroCmpOp::Lt => ordered && !zero && negative,
+                    FpZeroCmpOp::Le => ordered && (zero || negative),
+                    FpZeroCmpOp::Eq => ordered && zero,
+                    FpZeroCmpOp::Ne => !(ordered && zero),
+                };
+                out |= u16::from(cond) << (i << esize);
+            }
+            cpu.regs.fpsr = (cpu.regs.fpsr | softfp::take_flags()) & FPSR_MASK;
+            cpu.regs.p[pd as usize] = out;
         }
         SveOp::DupImm { zd, esize, imm } => {
             cpu.regs.write_q(zd, broadcast_u64(i64::from(imm) as u64, esize));
