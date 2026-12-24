@@ -52,7 +52,13 @@ jobs:
           unchecked=0
           for profile in basic structured stateful vector atomic; do
             log=seqfuzz-results/$profile.log
-            timeout 560 cargo run --release --locked --manifest-path tools/seqfuzz/Cargo.toml -- \
+            # Seconds, within the step's limit together. vector's seeds take about twice as long
+            # as the first three's (491 s against 240 s at most on 24 Dec 2026).
+            case $profile in
+              vector | atomic) limit=700 ;;
+              *) limit=400 ;;
+            esac
+            timeout "$limit" cargo run --release --locked --manifest-path tools/seqfuzz/Cargo.toml -- \
               --ounce target/release/ounce-core --profile "$profile" --seed "$seed" --count 5000 \
               --minimise --keep-dir "seqfuzz-results/elf-$profile" > "$log" 2>&1
             rc=$?
