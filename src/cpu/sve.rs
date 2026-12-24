@@ -19,6 +19,7 @@ use crate::mmu::Memory;
 use super::decoder::decode_bit_mask;
 use super::interpreter::{Cpu, CpuError};
 use super::registers::FPSR_MASK;
+use super::simd::fp_env;
 use super::softfp::{self, BinOp, Env, Fmt};
 
 /// Fixed SVE vector length in bytes for this implementation (`VL = 128 bits = 16 bytes`).
@@ -2425,11 +2426,7 @@ fn lane_int_op(n: u128, m: u128, esize: u8, sub: bool) -> u128 {
 fn lane_fp_op(cpu: &mut Cpu, zd: u8, zn: u8, zm: u8, esize: u8, op: BinOp, pg: Option<u8>) {
     let bits = 8u32 << esize;
     let f = Fmt::from_esize(bits);
-    let env = if esize == 1 {
-        Env::from_fpcr_f16(cpu.regs.fpcr)
-    } else {
-        Env::from_fpcr(cpu.regs.fpcr)
-    };
+    let env = fp_env(bits, cpu.regs.fpcr);
     let lanes = 128 / bits;
     let mask = lane_mask(bits);
     let (n, m) = (cpu.regs.read_q(zn), cpu.regs.read_q(zm));
@@ -2787,11 +2784,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
         } => {
             let bits = 8u32 << esize;
             let f = Fmt::from_esize(bits);
-            let env = if esize == 1 {
-                Env::from_fpcr_f16(cpu.regs.fpcr)
-            } else {
-                Env::from_fpcr(cpu.regs.fpcr)
-            };
+            let env = fp_env(bits, cpu.regs.fpcr);
             let lanes = 128 / bits;
             let mask = lane_mask(bits);
             let pred = cpu.regs.p[pg as usize];
@@ -3852,20 +3845,13 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 2 => softfp::F32,
                 _ => softfp::F64,
             };
-            let env = Env::from_fpcr(cpu.regs.fpcr);
+            let env = fp_env(bits, cpu.regs.fpcr);
             let _ = softfp::take_flags();
             let mut out = 0u16;
             for i in 0..lanes {
                 if lane_active(pred, i, esize) {
-                    let mut a = ((n >> (i * bits)) as u64) & mask;
-                    let mut b = ((m >> (i * bits)) as u64) & mask;
-                    let sign_bit = 1u64 << (bits - 1);
-                    if env.fz && fmt.is_denormal(a) {
-                        a &= sign_bit;
-                    }
-                    if env.fz && fmt.is_denormal(b) {
-                        b &= sign_bit;
-                    }
+                    let a = softfp::flush_input(fmt, env, ((n >> (i * bits)) as u64) & mask);
+                    let b = softfp::flush_input(fmt, env, ((m >> (i * bits)) as u64) & mask);
                     let signalling = matches!(op, FpCmpOp::Ge | FpCmpOp::Gt);
                     softfp::raise_compare(fmt, a, b, signalling);
                     let cond = if fmt.is_nan(a) || fmt.is_nan(b) {
@@ -4026,11 +4012,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             let bits = 8u32 << esize;
             let mask = lane_mask(bits);
             let f = Fmt::from_esize(bits);
-            let env = if esize == 1 {
-                Env::from_fpcr_f16(cpu.regs.fpcr)
-            } else {
-                Env::from_fpcr(cpu.regs.fpcr)
-            };
+            let env = fp_env(bits, cpu.regs.fpcr);
             let pred = cpu.regs.p[pg as usize];
             let dn = cpu.regs.read_q(zdn);
             let _ = softfp::take_flags();
@@ -4038,11 +4020,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             for i in 0..128 / bits {
                 let mut a = ((dn >> (i * bits)) as u64) & mask;
                 if lane_active(pred, i, esize) {
-                    // `flush_input` raises IDC, which `sve_fp_minmax`'s own flush does not.
-                    let minmax = |is_min, numeric| {
-                        let a = softfp::flush_input(f, env, a);
-                        sve_fp_minmax(f, env, a, imm, bits, is_min, numeric)
-                    };
+                    let minmax = |is_min, numeric| sve_fp_minmax(f, env, a, imm, bits, is_min, numeric);
                     a = mask
                         & match op {
                             FpImmOp::Add => softfp::binop(f, env, BinOp::Add, a, imm),
@@ -4064,11 +4042,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             let bits = 8u32 << esize;
             let mask = lane_mask(bits);
             let f = Fmt::from_esize(bits);
-            let env = if esize == 1 {
-                Env::from_fpcr_f16(cpu.regs.fpcr)
-            } else {
-                Env::from_fpcr(cpu.regs.fpcr)
-            };
+            let env = fp_env(bits, cpu.regs.fpcr);
             let pred = cpu.regs.p[pg as usize];
             let n = cpu.regs.read_q(zn);
             let _ = softfp::take_flags();
@@ -4172,7 +4146,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 2 => softfp::F32,
                 _ => softfp::F64,
             };
-            let env = Env::from_fpcr(cpu.regs.fpcr);
+            let env = fp_env(bits, cpu.regs.fpcr);
             let pred = cpu.regs.p[pg as usize];
             let (d, n) = (cpu.regs.read_q(zd), cpu.regs.read_q(zn));
             let _ = softfp::take_flags();
@@ -4242,7 +4216,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 2 => softfp::F32,
                 _ => softfp::F64,
             };
-            let env = Env::from_fpcr(cpu.regs.fpcr);
+            let env = fp_env(bits, cpu.regs.fpcr);
             let pred = cpu.regs.p[pg as usize];
             let (dn, m) = (cpu.regs.read_q(zdn), cpu.regs.read_q(zm));
             let is_min = matches!(kind, FpMinMaxKind::Fmin | FpMinMaxKind::Fminnm);
@@ -4330,7 +4304,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 2 => softfp::F32,
                 _ => softfp::F64,
             };
-            let env = Env::from_fpcr(cpu.regs.fpcr);
+            let env = fp_env(bits, cpu.regs.fpcr);
             let pred = cpu.regs.p[pg as usize];
             let n = cpu.regs.read_q(zn);
             let _ = softfp::take_flags();
@@ -4348,12 +4322,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             let mut level: Vec<u64> = (0..lanes)
                 .map(|i| {
                     if lane_active(pred, i, esize) {
-                        let lane = ((n >> (i * bits)) as u64) & mask;
-                        if env.fz && f.is_denormal(lane) {
-                            lane & sign_bit
-                        } else {
-                            lane
-                        }
+                        ((n >> (i * bits)) as u64) & mask
                     } else {
                         identity
                     }
@@ -4531,12 +4500,8 @@ fn sve_fp_minmax(f: Fmt, env: Env, mut a: u64, mut b: u64, bits: u32, is_min: bo
         32 => 1u64 << 22,
         _ => 1u64 << 51,
     };
-    if env.fz && f.is_denormal(a) {
-        a &= sign_bit;
-    }
-    if env.fz && f.is_denormal(b) {
-        b &= sign_bit;
-    }
+    a = softfp::flush_input(f, env, a);
+    b = softfp::flush_input(f, env, b);
     if f.is_snan(a) {
         softfp::raise(softfp::IOC);
         return if env.dn { f.default_nan() } else { a | qbit };

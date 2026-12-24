@@ -808,9 +808,6 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   words of these encodings that qemu runs. Counts, from a local run that is not committed: 134,688 words
   enumerated against the decoder, and 64,738 defined words (438,720 executions) with identical results. The `sve-kat`
   harness now includes these forms.
-- Known difference from `qemu-aarch64` in the older vector-operand FP forms: with `FPCR.FZ` or `FZ16` set, half-precision
-  `FSQRT`, `FCM*`, `FMAX`/`FMIN` (and `NM`) and the FP reductions follow `FZ` where they should follow `FZ16`, and
-  single- and double-precision `FCM*`, `FMAX`/`FMIN` and reductions do not set `FPSR.IDC` when they flush an input.
 - The SVE2 bitwise ternary instructions `EOR3`, `BCAX`, `BSL`, `BSL1N`, `BSL2N` and `NBSL`, the
   absolute-difference-and-accumulate pair `SABA`/`UABA`, and the predicated halving adds and subtracts
   `SHADD`/`UHADD`/`SHSUB`/`UHSUB`/`SRHADD`/`URHADD`/`SHSUBR`/`UHSUBR`, and the predicated saturating adds and subtracts

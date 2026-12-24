@@ -5216,3 +5216,86 @@ fn sve_fdup_and_fcpy_every_imm8_matches_the_value() {
         }
     }
 }
+
+/// Flush-to-zero in the vector-operand FP forms: halves follow `FPCR.FZ16` and raise no `IDC`, singles and doubles
+/// follow `FPCR.FZ` and raise `IDC` (Arm `FPUnpackBase`). Expected values match qemu-aarch64 8.2.2
+/// (`-cpu max,sve128=on`).
+#[test]
+fn sve_vector_fp_forms_flush_by_element_size_all_tiers() {
+    const FZ16: u32 = 1 << 19;
+    const FZ: u32 = 1 << 24;
+    const IOC: u32 = 1;
+    const IDC: u32 = 1 << 7;
+    for esize in 1..=3u32 {
+        let bits = 8u32 << esize;
+        let lanes = 128 / bits;
+        let splat = |v: u64| (0..lanes).fold(0u128, |acc, i| acc | (u128::from(v) << (i * bits)));
+        let sign = 1u64 << (bits - 1);
+        let default_nan = [0x7E00, 0x7FC0_0000, 0x7FF8_0000_0000_0000][esize as usize - 1];
+        let every = [0x5555u16, 0x1111, 0x0101][esize as usize - 1];
+        // z0 holds the smallest denormal, z1 twice that, z2 the negated smallest.
+        let (one, two, minus) = (1u64, 2u64, sign | 1);
+        for fpcr in [0, FZ, FZ16, FZ | FZ16] {
+            let flush = fpcr & if esize == 1 { FZ16 } else { FZ } != 0;
+            let idc = if flush && esize != 1 { IDC } else { 0 };
+            for &tier in tiers() {
+                // Runs one `.h` encoding resized to `esize`; returns the registers afterwards.
+                let run = |insn: u32, pg: u16| {
+                    let code = [insn + ((esize - 1) << 22), 0xD400_0001];
+                    run_program(tier, &code, |cpu, _| {
+                        cpu.regs.fpcr = fpcr;
+                        cpu.regs.p[0] = pg;
+                        cpu.regs.v[0] = splat(one);
+                        cpu.regs.v[1] = splat(two);
+                        cpu.regs.v[2] = splat(minus);
+                    })
+                    .0
+                };
+                let at = |name: &str| format!("{name} esize {esize} fpcr {fpcr:#x} tier {tier}");
+
+                // (name, encoding, result without flushing, result with both operands flushed to zero)
+                for (name, insn, kept, flushed) in [
+                    ("fcmeq", 0x6541_6001u32, false, true),
+                    ("fcmne", 0x6541_6011, true, false),
+                    ("fcmge", 0x6541_4001, false, true),
+                    ("fcmgt z1, z0", 0x6540_4031, true, false),
+                ] {
+                    let cpu = run(insn, 0xFFFF);
+                    let want = if if flush { flushed } else { kept } { every } else { 0 };
+                    assert_eq!(cpu.regs.p[1], want, "{}", at(name));
+                    assert_eq!(cpu.regs.fpsr, idc, "{} fpsr", at(name));
+                }
+                for (name, insn, kept) in [
+                    ("fmax", 0x6546_8020u32, two),
+                    ("fmin", 0x6547_8020, one),
+                    ("fmaxnm", 0x6544_8020, two),
+                    ("fminnm", 0x6545_8020, one),
+                ] {
+                    let cpu = run(insn, 0xFFFF);
+                    assert_eq!(cpu.regs.v[0], splat(if flush { 0 } else { kept }), "{}", at(name));
+                    assert_eq!(cpu.regs.fpsr, idc, "{} fpsr", at(name));
+                }
+                for (name, insn, kept) in [
+                    ("faddv", 0x6540_2024u32, two * u64::from(lanes)),
+                    ("fmaxv", 0x6546_2024, two),
+                    ("fminv", 0x6547_2024, two),
+                    ("fmaxnmv", 0x6544_2024, two),
+                    ("fminnmv", 0x6545_2024, two),
+                ] {
+                    let cpu = run(insn, 0xFFFF);
+                    assert_eq!(cpu.regs.v[4], u128::from(if flush { 0 } else { kept }), "{}", at(name));
+                    assert_eq!(cpu.regs.fpsr, idc, "{} fpsr", at(name));
+                }
+                // fsqrt z3, p0/m, z2: a flushed negative denormal is -0, otherwise it is invalid.
+                let cpu = run(0x654D_A043, 0xFFFF);
+                let (want, flags) = if flush { (sign, idc) } else { (default_nan, IOC) };
+                assert_eq!(cpu.regs.v[3], splat(want), "{}", at("fsqrt"));
+                assert_eq!(cpu.regs.fpsr, flags, "{} fpsr", at("fsqrt"));
+                // Inactive elements are not unpacked, so they raise nothing.
+                for insn in [0x6541_6001, 0x6546_8020, 0x6540_2024, 0x6546_2024, 0x654D_A043] {
+                    assert_eq!(run(insn, 0).regs.fpsr, 0, "{}", at("inactive"));
+                }
+            }
+        }
+    }
+}

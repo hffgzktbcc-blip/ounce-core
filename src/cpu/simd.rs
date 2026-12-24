@@ -1291,7 +1291,7 @@ pub fn bf_dot_add(acc: u64, n: [u64; 2], m: [u64; 2]) -> u64 {
 }
 
 /// The FPCR environment for `esize`-bit lanes: FZ16 flushes halves, FZ singles and doubles.
-fn fp_env(esize: u32, fpcr: u32) -> super::softfp::Env {
+pub(super) fn fp_env(esize: u32, fpcr: u32) -> super::softfp::Env {
     if esize == 16 {
         super::softfp::Env::from_fpcr_f16(fpcr)
     } else {
