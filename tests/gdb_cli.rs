@@ -86,7 +86,12 @@ fn break_step_inspect_and_continue_to_exit() {
     assert_eq!(s.ask("?"), "S05");
     let entry = value(&s.ask("p20"));
     let all = s.ask("g");
-    assert_eq!(all.len(), 2 * (31 * 8 + 8 + 8 + 4), "x0..x30, sp, pc, cpsr");
+    assert_eq!(
+        all.len(),
+        2 * (33 * 8 + 4 + 32 * 16 + 4 + 4),
+        "core, then v0..v31, fpsr, fpcr"
+    );
+    assert_eq!(s.ask(&format!("G{all}")), "OK");
     assert_eq!(value(&all[32 * 16..33 * 16]), entry);
     let word = s.ask(&format!("m{entry:x},4"));
     assert_eq!(word.len(), 8);

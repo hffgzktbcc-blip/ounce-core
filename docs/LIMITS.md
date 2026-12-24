@@ -792,8 +792,9 @@ and runs the guest on the interpreter; asking for another engine is an error. Su
 memory, `stepi`, `continue`, software breakpoints (a PC check, guest memory is never patched), Ctrl-C, detach and kill.
 Not supported: watchpoints, hardware breakpoints, reverse execution, delivering a signal from the debugger, and more
 than one thread (the debugger sees the thread that runs next, and breakpoints apply to every guest thread and
-process). Memory writes obey guest permissions, so code pages cannot be rewritten. Without a target description, only
-`x0`-`x30`, `sp`, `pc` and `cpsr` appear in `info registers`. Checked with `gdb-multiarch` 15.1 on one program.
+process). Memory writes obey guest permissions, so code pages cannot be rewritten. The target description covers
+`x0`-`x30`, `sp`, `pc`, `cpsr`, `v0`-`v31`, `fpsr` and `fpcr`; SVE, SME and system registers are not described.
+Checked with `gdb-multiarch` 15.1 on one program.
 
 ## Unknown Linux syscalls
 

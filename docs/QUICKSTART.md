@@ -190,6 +190,23 @@ predates guest threads, when libtest fell back to running tests inline. Tests th
 now run them as guest threads; tests that need unsupported instructions or system calls stop
 with a diagnosis ([limits](LIMITS.md)).
 
+## Debug with GDB
+
+Start the run; it waits for a debugger on `127.0.0.1`:
+
+```bash
+ounce-core run-elf --gdb=1234 tests/linux-elf/bin/hello.elf
+```
+
+In a second terminal:
+
+```bash
+gdb-multiarch tests/linux-elf/bin/hello.elf -ex 'target remote 127.0.0.1:1234'
+```
+
+Then `break *$pc+8`, `continue`, `stepi`, `info registers`, `x/4i $pc` and `continue` to the exit. It runs on the
+interpreter; [LIMITS.md](LIMITS.md#gdb-remote-debugging-run-elf---gdbport) lists what is not supported.
+
 ## Where the other tools live
 
 `ounce-hb`, `ounce-runtime` and `Ounce-Spark` are archived on GitHub (checked 2026-11-24).
