@@ -656,6 +656,12 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `brk` heap, while leaving file-backed and `MAP_SHARED` mappings intact.
 - Other advice values remain no-ops (returning 0, or `EINVAL` for an unaligned address or overflowing length).
 
+### `mlock`, `mlock2`, `munlock`, `mlockall` and `munlockall` validate flags and ranges as no-ops.
+
+- Because the emulator has no swap, these calls do not pin host memory and do not enforce `RLIMIT_MEMLOCK`.
+- `mlock`, `munlock` and `mlock2` return `EINVAL` for unknown flags (only `MLOCK_ONFAULT` = `1` is accepted by `mlock2`) or address/length overflow, `0` for `len == 0` with valid flags, and `ENOMEM` when the page-rounded range is not fully mapped (checked against Linux 6.18.65).
+- `mlockall` accepts non-empty combinations of `MCL_CURRENT` (`1`), `MCL_FUTURE` (`2`) and `MCL_ONFAULT` (`4`) except `MCL_ONFAULT` alone (`EINVAL`); `munlockall` returns `0`.
+
 ### Static, PIE and dynamically linked executables.
 
 - A position-independent executable (`ET_DYN`) loads at `0x5555550000`.

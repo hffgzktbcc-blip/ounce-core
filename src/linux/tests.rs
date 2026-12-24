@@ -12351,3 +12351,151 @@ fn setpgid_of_a_child_or_into_another_group_stops_unimplemented() {
     };
     assert!(why.contains("process group 77"), "{why}");
 }
+
+#[test]
+fn mlock_family_validates_flags_and_ranges() {
+    use super::syscalls::{
+        EINVAL, ENOMEM, Outcome, Process, SYS_MLOCK, SYS_MLOCK2, SYS_MLOCKALL, SYS_MUNLOCK, SYS_MUNLOCKALL,
+    };
+    use crate::mmu::{Memory, Permission};
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1_0000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call = |proc: &mut Process, mem: &mut Memory, nr: u64, args: [u64; 6]| -> i64 {
+        match proc.dispatch(nr, args, mem, &mut out) {
+            Outcome::Return(v) => v,
+            other => panic!("unexpected outcome for syscall {nr}: {other:?}"),
+        }
+    };
+
+    // Mapped aligned and unaligned ranges succeed for mlock/munlock.
+    assert_eq!(call(&mut proc, &mut mem, SYS_MLOCK, [0x1_0000, 0x2000, 0, 0, 0, 0]), 0);
+    assert_eq!(call(&mut proc, &mut mem, SYS_MLOCK, [0x1_0011, 0x10, 0, 0, 0, 0]), 0);
+    assert_eq!(call(&mut proc, &mut mem, SYS_MUNLOCK, [0x1_0011, 0x10, 0, 0, 0, 0]), 0);
+
+    // Zero length succeeds even on an unmapped address when flags are valid.
+    assert_eq!(call(&mut proc, &mut mem, SYS_MLOCK, [0x1_0000, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(call(&mut proc, &mut mem, SYS_MLOCK, [0x9_0000, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(call(&mut proc, &mut mem, SYS_MUNLOCK, [0x9_0000, 0, 0, 0, 0, 0]), 0);
+
+    // Unmapped, partially mapped, and overflowing ranges.
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_MLOCK, [0x9_0000, 0x1000, 0, 0, 0, 0]),
+        -ENOMEM
+    );
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_MUNLOCK, [0x9_0000, 0x1000, 0, 0, 0, 0]),
+        -ENOMEM
+    );
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_MLOCK, [0x1_1000, 0x2000, 0, 0, 0, 0]),
+        -ENOMEM
+    );
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_MLOCK, [u64::MAX - 0xfff, 0x2000, 0, 0, 0, 0]),
+        -EINVAL
+    );
+
+    // mlock2 flags (0 and MLOCK_ONFAULT=1 valid; unknown flag rejected even for len == 0).
+    assert_eq!(call(&mut proc, &mut mem, SYS_MLOCK2, [0x1_0000, 0x1000, 0, 0, 0, 0]), 0);
+    assert_eq!(call(&mut proc, &mut mem, SYS_MLOCK2, [0x1_0000, 0x1000, 1, 0, 0, 0]), 0);
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_MLOCK2, [0x1_0000, 0x1000, 2, 0, 0, 0]),
+        -EINVAL
+    );
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_MLOCK2, [0x9_0000, 0, 2, 0, 0, 0]),
+        -EINVAL
+    );
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_MLOCK2, [0x9_0000, 0x1000, 1, 0, 0, 0]),
+        -ENOMEM
+    );
+
+    // mlockall valid combinations (1,2,3,5,6,7) and rejected flags (0, 4 alone, 8).
+    for ok_flags in [1u64, 2, 3, 5, 6, 7] {
+        assert_eq!(
+            call(&mut proc, &mut mem, SYS_MLOCKALL, [ok_flags, 0, 0, 0, 0, 0]),
+            0,
+            "mlockall({ok_flags})"
+        );
+    }
+    for bad_flags in [0u64, 4, 8] {
+        assert_eq!(
+            call(&mut proc, &mut mem, SYS_MLOCKALL, [bad_flags, 0, 0, 0, 0, 0]),
+            -EINVAL,
+            "mlockall({bad_flags})"
+        );
+    }
+    assert_eq!(call(&mut proc, &mut mem, SYS_MUNLOCKALL, [0; 6]), 0);
+}
+
+#[test]
+fn mlock_family_runs_on_every_tier() {
+    let code = [
+        // mlock(0x400000, 0x1000) == 0
+        0xD2A0_0800,
+        0xD282_0001,
+        0xD280_1C88,
+        0xD400_0001,
+        0xB500_0360,
+        // mlock2(0x400000, 0x1000, MLOCK_ONFAULT=1) == 0
+        0xD2A0_0800,
+        0xD282_0001,
+        0xD280_0022,
+        0xD280_2388,
+        0xD400_0001,
+        0xB500_0300,
+        // munlock(0x400000, 0x1000) == 0
+        0xD2A0_0800,
+        0xD282_0001,
+        0xD280_1CA8,
+        0xD400_0001,
+        0xB500_02C0,
+        // mlockall(MCL_CURRENT=1) == 0
+        0xD280_0020,
+        0xD280_1CC8,
+        0xD400_0001,
+        0xB500_02A0,
+        // munlockall() == 0
+        0xD280_1CE8,
+        0xD400_0001,
+        0xB500_02A0,
+        // mlockall(0) == -EINVAL (-22)
+        0xD280_0000,
+        0xD280_1CC8,
+        0xD400_0001,
+        0xB100_581F,
+        0x5400_0261,
+        // exit(0)
+        0xD280_0000,
+        0xD280_0BA8,
+        0xD400_0001,
+        // fail1..fail6 -> exit(1..6)
+        0xD280_0020,
+        0xD280_0BA8,
+        0xD400_0001,
+        0xD280_0040,
+        0xD280_0BA8,
+        0xD400_0001,
+        0xD280_0060,
+        0xD280_0BA8,
+        0xD400_0001,
+        0xD280_0080,
+        0xD280_0BA8,
+        0xD400_0001,
+        0xD280_00A0,
+        0xD280_0BA8,
+        0xD400_0001,
+        0xD280_00C0,
+        0xD280_0BA8,
+        0xD400_0001,
+    ];
+    let elf = tiny_elf(&code);
+    for tier in TIERS {
+        let (r, _) = go(&elf, &["mlock"], tier);
+        assert_eq!(r.stop, Stop::Exited(0), "mlock on {tier:?}: {r:?}");
+    }
+}
