@@ -651,6 +651,150 @@ wrong_delivery=0\n";
     }
 }
 
+const SIGWAIT: &[u8] = include_bytes!("../../tests/linux-elf/bin/sigwait.elf");
+
+/// `sigwait.c` (#1091 M4): `rt_sigtimedwait`'s errno order, what it takes first from the two queues, the
+/// `siginfo`, timeouts, waits ended by another thread, a timer and another process, and EINTR.
+/// `sigwait.expected` is what this same ELF printed under `qemu-aarch64` 8.2.2 on `x86_64` Linux 6.18.
+#[test]
+fn sigwait_matches_linux_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/sigwait.expected"));
+    for tier in TIERS {
+        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                seed,
+                ..Options::default()
+            };
+            let r = run(SIGWAIT, &["sigwait".to_string()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
+            assert_eq!(
+                r.stop,
+                Stop::Exited(0),
+                "{tier:?} deterministic={deterministic} seed={seed:?}"
+            );
+        }
+    }
+}
+
+/// A wait that nothing can end (`qemu-aarch64` hangs on all three) stops the run as other deadlocks do. A
+/// periodic `SIGALRM` that every thread blocks ends no wait, so it must not keep the run going either.
+#[test]
+fn a_sigwait_that_nothing_can_end_is_a_deadlock_on_every_tier() {
+    for (mode, waiters) in [("forever", 1), ("forever-threads", 2), ("forever-alarm", 1)] {
+        for tier in TIERS {
+            let (r, out) = go(SIGWAIT, &["sigwait", mode], tier);
+            assert_eq!(out, "", "{mode} {tier:?}: {r:?}");
+            let Stop::Failed { status, diagnosis } = &r.stop else {
+                panic!("{mode} {tier:?}: {r:?}")
+            };
+            assert_eq!(*status, 73, "{mode} {tier:?}: {diagnosis}");
+            assert!(diagnosis.starts_with("deadlock: "), "{mode} {tier:?}: {diagnosis}");
+            assert_eq!(
+                diagnosis.matches("waiting in sigtimedwait").count(),
+                waiters,
+                "{mode} {tier:?}: {diagnosis}"
+            );
+        }
+    }
+}
+
+/// The leader exits while the only other thread is in a timed `sigtimedwait`: the wait still ends, and the
+/// dead leader's empty mask no longer counts when a process signal is sent. Output as `qemu-aarch64` 8.2.2.
+#[test]
+fn a_sigwait_outlives_the_thread_group_leader_on_every_tier() {
+    for tier in TIERS {
+        let (r, out) = go(SIGWAIT, &["sigwait", "leader-exits"], tier);
+        assert_eq!(
+            out, "wait_across_leader_exit=-11\nthen_process_signal=10\n",
+            "{tier:?}: {r:?}"
+        );
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}");
+    }
+}
+
+/// Two processes' `sigtimedwait` timeouts come in the order of their lengths, and a child polling with a short one
+/// does not hold up its parent's longer wait. Output as `qemu-aarch64` 8.2.2.
+#[test]
+fn sigtimedwait_timeouts_of_two_processes_come_in_order_on_every_tier() {
+    let want = "parent_short=-11\nchild_long_status=0\nparent_long=-11\nchild_poller_status=0\n";
+    for tier in TIERS {
+        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                seed,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let args = ["sigwait".to_string(), "across-processes".to_string()];
+            let r = run(SIGWAIT, &args, &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
+            assert_eq!(
+                r.stop,
+                Stop::Exited(0),
+                "{tier:?} deterministic={deterministic} seed={seed:?}"
+            );
+        }
+    }
+}
+
+/// A loop of zero-timeout `sigtimedwait` calls lets the sender run, whether that is a sibling thread, another process
+/// or both at once. Output as `qemu-aarch64` 8.2.2.
+#[test]
+fn a_zero_timeout_sigtimedwait_poll_lets_the_sender_run_on_every_tier() {
+    let want = "thread_poll=10\nchild_poll_sigchld=17\nchild_poll_status=1792\npoll_for_child=10\nsibling_poll=12\n";
+    for tier in TIERS {
+        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                seed,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let args = ["sigwait".to_string(), "polls".to_string()];
+            let r = run(SIGWAIT, &args, &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(
+                out, want,
+                "{tier:?} deterministic={deterministic} seed={seed:?}: {:?}",
+                r.stop
+            );
+        }
+    }
+}
+
+/// A process blocked in `sigtimedwait` gets its `SIGALRM`, waited for, handled or default, while another process
+/// stays active. Output as `qemu-aarch64` 8.2.2. Not `--deterministic`: there another process's sleeps do not move
+/// the waiting process's clock (LIMITS.md).
+#[test]
+fn a_waiting_process_gets_its_alarm_while_another_stays_active_on_every_tier() {
+    let want = "waited_alarm=14\nhandled_alarm_status=1280\ndefault_alarm_status=14\n";
+    for tier in TIERS {
+        for seed in [None, Some(42)] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                seed,
+                // each turn of the busy process really sleeps 10 ms, so a missed alarm must run out quickly
+                max_instructions: 30_000,
+                ..Options::default()
+            };
+            let args = ["sigwait".to_string(), "busy-alarm".to_string()];
+            let r = run(SIGWAIT, &args, &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} seed={seed:?}: {:?}", r.stop);
+        }
+    }
+}
+
 /// With no handler, an exclusive that crosses a 16-byte block ends in SIGBUS (status 128 + 7), as on the Apple M3
 /// (docs/verify/sigill-sigbus/). A misaligned one inside a block runs.
 #[test]

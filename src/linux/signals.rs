@@ -1,7 +1,7 @@
 //! Linux AArch64 signal delivery: synchronous SIGSEGV, SIGBUS, SIGILL and SIGTRAP, and signals raised with
 //! `tkill`/`tgkill`, `kill` or `rt_sigqueueinfo`. Frames follow the Linux UAPI rt_sigframe/ucontext layout; guest handlers may return or
 //! siglongjmp away.
-use super::syscalls::{E2BIG, EAGAIN, EBADF, EFAULT, EINVAL, ENOMEM, EPERM, ESRCH, Outcome, Process, UID};
+use super::syscalls::{E2BIG, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, ENOMEM, EPERM, ESRCH, Outcome, Process, UID};
 use crate::cpu::{Cpu, CpuError, Instruction};
 use crate::mmu::{Memory, MemoryError, Permission};
 
@@ -36,6 +36,15 @@ pub(super) const CLD_EXITED: i32 = 1;
 pub(super) const CLD_KILLED: i32 = 2;
 /// Most real-time signals held for delivery before `EAGAIN`, in place of `RLIMIT_SIGPENDING`.
 const SIGNAL_QUEUE_LIMIT: usize = 1024;
+/// `SIGKILL` and `SIGSTOP`, which no mask, disposition or wait set can hold.
+const UNBLOCKABLE: u64 = 1 << 8 | 1 << 18;
+/// The synchronous signals `SIGILL`, `SIGTRAP`, `SIGBUS`, `SIGFPE`, `SIGSEGV` and `SIGSYS`, dequeued before the
+/// other signals of the same queue.
+const SYNCHRONOUS: u64 = 1 << 3 | 1 << 4 | 1 << 6 | 1 << 7 | 1 << 10 | 1 << 30;
+/// Signals whose default action dumps core (`SIGQUIT`, `SIGABRT`, `SIGXCPU`, `SIGXFSZ` and the synchronous ones)
+/// or stops (`SIGTSTP`, `SIGTTIN`, `SIGTTOU`). A wait for one takes it even from a thread that does not block it,
+/// where the default action of any other fatal signal ends the process first.
+const WAIT_BEATS_DEFAULT: u64 = SYNCHRONOUS | 1 << 2 | 1 << 5 | 1 << 23 | 1 << 24 | 1 << 19 | 1 << 20 | 1 << 21;
 
 /// One signal waiting to be delivered. As in Linux there are two queues, the thread's own (`tkill`, `tgkill`) and
 /// the process's (`kill`, `rt_sigqueueinfo`). Each holds a standard signal at most once and a real-time signal once
@@ -48,6 +57,15 @@ pub(super) struct PendingSignal {
     /// The first 48 bytes of the `siginfo` that `rt_sigqueueinfo` or `pidfd_send_signal` gave.
     info: Option<[u8; 48]>,
 }
+
+/// A blocked `rt_sigtimedwait` call.
+#[derive(Clone, Copy)]
+pub(super) struct SigWait {
+    set: u64,
+    /// When it times out, on the `ITIMER_REAL` clock; `None` waits for ever.
+    deadline: Option<u128>,
+}
+
 const MC: u64 = 128 + 176;
 const FP: u64 = MC + 288;
 
@@ -155,6 +173,7 @@ impl Process {
     /// thread was active, loads `next_tid` without re-saving `dead_tid`.
     pub(super) fn retire_thread(&mut self, dead_tid: u32, next_tid: u32) {
         self.signals.retain(|p| p.target_tid != Some(dead_tid));
+        self.sigwaits.remove(&dead_tid);
         if dead_tid == self.current_tid {
             let (mask, alt) = self
                 .thread_sigstate
@@ -450,13 +469,19 @@ impl Process {
     /// Fast check for whether any pending signal can be acted on now (for `current_tid`, or as a
     /// process-wide default/ignored action on any unblocked thread).
     pub(super) fn has_deliverable_signal(&self) -> bool {
-        const UNBLOCKABLE: u64 = 1 << 8 | 1 << 18;
         if self.signals.is_empty() {
             return false;
         }
         self.signals.iter().any(|p| {
             let bit = 1u64 << (p.sig - 1);
             let handler = u64::from_le_bytes(self.sigactions[p.sig as usize][0..8].try_into().unwrap());
+            // no handler is entered while this thread waits, or for a signal that a wait is due to take
+            if handler > 1 && (self.sigwaits.contains_key(&self.current_tid) || self.held_for_waiter(p).is_some()) {
+                return false;
+            }
+            if handler <= 1 && self.waiter_keeps(p) {
+                return false;
+            }
             match p.target_tid {
                 Some(tid) if tid == self.current_tid => (!self.signal_mask | UNBLOCKABLE) & bit != 0,
                 Some(tid) if handler <= 1 => (!self.mask_of(tid) | UNBLOCKABLE) & bit != 0,
@@ -473,7 +498,9 @@ impl Process {
         (0..self.signals.len())
             .filter(|&i| {
                 let p = &self.signals[i];
-                (p.target_tid.is_none() || p.target_tid == Some(self.current_tid)) && allowed & (1 << (p.sig - 1)) != 0
+                (p.target_tid.is_none() || p.target_tid == Some(self.current_tid))
+                    && allowed & (1 << (p.sig - 1)) != 0
+                    && self.held_for_waiter(p).is_none()
             })
             .min_by_key(|&i| (self.signals[i].target_tid.is_none(), self.signals[i].sig, i))
     }
@@ -494,12 +521,11 @@ impl Process {
     /// its wait status. Caught handlers stay pending for [`Process::deliver_raised`], which skips
     /// signals targeted at another thread until that thread runs.
     pub(super) fn deliver_pending(&mut self) -> Option<Outcome> {
-        const UNBLOCKABLE: u64 = 1 << 8 | 1 << 18; // SIGKILL, SIGSTOP
         loop {
             let idx = self.signals.iter().position(|p| {
                 let bit = 1u64 << (p.sig - 1);
                 let handler = u64::from_le_bytes(self.sigactions[p.sig as usize][0..8].try_into().unwrap());
-                if handler > 1 {
+                if handler > 1 || self.waiter_keeps(p) {
                     return false;
                 }
                 match p.target_tid {
@@ -534,6 +560,10 @@ impl Process {
             if let Some(outcome) = self.deliver_pending() {
                 return Some(outcome);
             }
+            // the thread is about to run its `rt_sigtimedwait` again, which decides what ends the wait
+            if self.sigwaits.contains_key(&self.current_tid) {
+                return None;
+            }
             let next = self.next_signal_for_current(!self.signal_mask)?;
             let PendingSignal {
                 sig,
@@ -553,6 +583,215 @@ impl Process {
                 )));
             }
         }
+    }
+
+    /// `rt_sigtimedwait(set, info, timeout, sigsetsize)`, behind `sigwait`, `sigwaitinfo` and `sigtimedwait`, with
+    /// the kernel's errno order. A call that has to wait answers [`Outcome::WaitForSignal`]: the runner blocks the
+    /// thread and runs the call again once [`Process::signal_wait_ready`] says so, or once no guest task can run.
+    pub(super) fn sys_rt_sigtimedwait(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
+        let tid = self.current_tid;
+        let nothing_can_run = std::mem::take(&mut self.wait_expired);
+        if !self.sigwaits.contains_key(&tid) {
+            match self.read_sigwait(a, mmu) {
+                Ok(wait) => self.sigwaits.insert(tid, wait),
+                Err(e) => return Outcome::Return(-e),
+            };
+        }
+        if nothing_can_run && let Some(stop) = self.pass_time_in_wait(tid) {
+            return stop;
+        }
+        // a due alarm fires before the wait looks at the queues: time may just have passed here, or another
+        // process's polls may have run this thread for it (`signal_wait_ready`)
+        if self.itimer_due() {
+            let fired = self.fire_itimer();
+            if fired != Outcome::Return(0) {
+                return fired;
+            }
+        }
+        let result = if let Some(i) = self.next_waited_signal(tid) {
+            self.take_signal(i, a[1], mmu)
+        } else if self.wait_interrupted(tid) {
+            -EINTR
+        } else if self.sigwaits[&tid].deadline.is_some_and(|d| d <= self.itimer_now()) {
+            -EAGAIN
+        } else {
+            return Outcome::WaitForSignal;
+        };
+        self.sigwaits.remove(&tid);
+        Outcome::Return(result)
+    }
+
+    /// The arguments of a new `rt_sigtimedwait`, or the errno.
+    fn read_sigwait(&self, a: [u64; 6], mmu: &Memory) -> Result<SigWait, i64> {
+        if a[3] != 8 {
+            return Err(EINVAL);
+        }
+        let set = mmu.read_u64(a[0]).map_err(|_| EFAULT)?;
+        let mut deadline = None;
+        if a[2] != 0 {
+            let (Ok(sec), Ok(nsec)) = (mmu.read_u64(a[2]), mmu.read_u64(a[2].wrapping_add(8))) else {
+                return Err(EFAULT);
+            };
+            if (sec as i64) < 0 || nsec >= 1_000_000_000 {
+                return Err(EINVAL);
+            }
+            let timeout = u128::from(sec) * 1_000_000_000 + u128::from(nsec);
+            deadline = Some(self.itimer_now() + timeout);
+        }
+        Ok(SigWait {
+            set: set & !UNBLOCKABLE,
+            deadline,
+        })
+    }
+
+    /// The thread a pending signal goes to, as Linux's `complete_signal` picks it: the one it was sent to, else the
+    /// first in creation order (the leader first) that does not block it or is waiting for it.
+    fn chosen_thread(&self, sig: u64, target_tid: Option<u32>) -> Option<u32> {
+        let bit = 1u64 << (sig - 1);
+        target_tid.or_else(|| {
+            // tids only grow, so the lowest is the oldest
+            (self.thread_sigstate.keys().copied().chain([self.current_tid]))
+                .filter(|&t| self.mask_of(t) & bit == 0 || self.waits_for(t, bit))
+                .min()
+        })
+    }
+
+    fn waits_for(&self, tid: u32, bit: u64) -> bool {
+        self.sigwaits.get(&tid).is_some_and(|w| w.set & bit != 0)
+    }
+
+    /// The thread in `rt_sigtimedwait` that a pending signal is for, so that no other thread takes it.
+    fn held_for_waiter(&self, p: &PendingSignal) -> Option<u32> {
+        if self.sigwaits.is_empty() {
+            return None;
+        }
+        self.chosen_thread(p.sig, p.target_tid)
+            .filter(|t| self.sigwaits.contains_key(t))
+    }
+
+    /// Whether a wait keeps `p` from its default or ignored disposition: the thread waits for it and blocks it
+    /// (the kernel's `real_blocked`), or it is a signal that a wait takes anyway.
+    fn waiter_keeps(&self, p: &PendingSignal) -> bool {
+        let bit = 1u64 << (p.sig - 1);
+        self.held_for_waiter(p).is_some_and(|t| {
+            let by_default = self.sigactions[p.sig as usize][0..8] == [0; 8];
+            self.waits_for(t, bit) && (self.mask_of(t) & bit != 0 || by_default && WAIT_BEATS_DEFAULT & bit != 0)
+        })
+    }
+
+    /// The queue index of the signal that `tid`'s wait takes next: from its own queue first, a synchronous one
+    /// first, then the lowest number, then the oldest.
+    fn next_waited_signal(&self, tid: u32) -> Option<usize> {
+        let set = self.sigwaits.get(&tid)?.set;
+        (0..self.signals.len())
+            .filter(|&i| {
+                let p = &self.signals[i];
+                set & (1 << (p.sig - 1)) != 0 && self.chosen_thread(p.sig, p.target_tid) == Some(tid)
+            })
+            .min_by_key(|&i| {
+                let p = &self.signals[i];
+                (p.target_tid.is_none(), SYNCHRONOUS & (1 << (p.sig - 1)) == 0, p.sig, i)
+            })
+    }
+
+    /// Whether `tid` is due to run a handler for a signal it is not waiting for, which ends its wait with `EINTR`.
+    fn wait_interrupted(&self, tid: u32) -> bool {
+        let Some(wait) = self.sigwaits.get(&tid) else {
+            return false;
+        };
+        let shut = wait.set | self.mask_of(tid);
+        self.signals.iter().any(|p| {
+            shut & (1 << (p.sig - 1)) == 0
+                && u64::from_le_bytes(self.sigactions[p.sig as usize][0..8].try_into().unwrap()) > 1
+                && self.chosen_thread(p.sig, p.target_tid) == Some(tid)
+        })
+    }
+
+    /// Dequeues pending signal `i` for a wait, so that no handler runs, and writes its `siginfo_t`: all 128 bytes,
+    /// as the kernel does. The signal is gone even if `info_ptr` is bad.
+    fn take_signal(&mut self, i: usize, info_ptr: u64, mmu: &mut Memory) -> i64 {
+        let PendingSignal {
+            sig,
+            target_tid,
+            info: queued,
+        } = self.signals.remove(i);
+        if info_ptr != 0 {
+            let mut info = [0u8; 128];
+            if let Some(sent) = queued {
+                info[0..48].copy_from_slice(&sent);
+            } else {
+                let code = if target_tid.is_some() { SI_TKILL } else { SI_USER };
+                info[0..4].copy_from_slice(&(sig as i32).to_le_bytes());
+                info[8..12].copy_from_slice(&code.to_le_bytes());
+                info[16..20].copy_from_slice(&self.pid.to_le_bytes());
+                info[20..24].copy_from_slice(&(UID as u32).to_le_bytes());
+            }
+            if mmu.write_bytes(info_ptr, &info).is_err() {
+                return -EFAULT;
+            }
+        }
+        sig as i64
+    }
+
+    pub(super) fn has_signal_waiters(&self) -> bool {
+        !self.sigwaits.is_empty()
+    }
+
+    /// Whether the blocked `rt_sigtimedwait` of `tid` has something to return now.
+    pub(super) fn signal_wait_ready(&self, tid: u32) -> bool {
+        self.sigwaits.get(&tid).is_some_and(|wait| {
+            self.next_waited_signal(tid).is_some()
+                || self.wait_interrupted(tid)
+                || wait.deadline.is_some_and(|d| d <= self.itimer_now())
+                || self.alarm_ending_a_wait() == Some(0) && self.alarm_waiter() == Some(tid)
+        })
+    }
+
+    /// How long until `ITIMER_REAL` fires, if its `SIGALRM` would then end a signal wait or the process. One that
+    /// every thread blocks, or that a thread stuck in another call would have to handle, ends nothing.
+    fn alarm_ending_a_wait(&self) -> Option<u128> {
+        let wait = self.itimer_wait()?;
+        let bit = 1u64 << (SIGALRM - 1);
+        let handler = u64::from_le_bytes(self.sigactions[SIGALRM as usize][0..8].try_into().unwrap());
+        let thread = self.chosen_thread(SIGALRM, None)?;
+        let ends = if self.sigwaits.contains_key(&thread) {
+            handler != 1 || self.waits_for(thread, bit) && self.mask_of(thread) & bit != 0
+        } else {
+            handler == 0
+        };
+        ends.then_some(wait)
+    }
+
+    /// The waiting thread to run for a `SIGALRM` that ends a wait: the one it goes to, else any, when it goes to a
+    /// thread that does not wait and its default action ends the process.
+    fn alarm_waiter(&self) -> Option<u32> {
+        (self.chosen_thread(SIGALRM, None))
+            .filter(|t| self.sigwaits.contains_key(t))
+            .or_else(|| self.sigwaits.keys().next().copied())
+    }
+
+    /// For when no guest task can run: how long until time alone ends a signal wait here, and the waiting thread to
+    /// run so that it passes. That is the shortest timeout, or `SIGALRM` when the alarm comes no later.
+    pub(super) fn first_wait_that_time_ends(&self) -> Option<(u128, u32)> {
+        let now = self.itimer_now();
+        let timeout = (self.sigwaits.iter())
+            .filter_map(|(&t, w)| Some((w.deadline?.saturating_sub(now), t)))
+            .min();
+        if let Some(alarm) = self.alarm_ending_a_wait()
+            && timeout.is_none_or(|(left, _)| alarm <= left)
+        {
+            return self.alarm_waiter().map(|t| (alarm, t));
+        }
+        timeout
+    }
+
+    /// With nothing else able to run, lets time pass to the first of `tid`'s timeout and a `SIGALRM` that ends a
+    /// wait. `Some` ends the run: more real sleep than a run may have.
+    fn pass_time_in_wait(&mut self, tid: u32) -> Option<Outcome> {
+        let now = self.itimer_now();
+        let timeout = self.sigwaits.get(&tid)?.deadline.map(|d| d.saturating_sub(now));
+        let wait = timeout.into_iter().chain(self.alarm_ending_a_wait()).min()?;
+        self.wait_on_clock(wait, "asked sigtimedwait to wait")
     }
 
     /// Turns the fault the engine reported at `pc` into the signal Linux raises for it, using the same
@@ -1004,6 +1243,71 @@ mod tests {
             proc.signals.iter().filter(|p| p.sig >= 32).count(),
             SIGNAL_QUEUE_LIMIT + 1
         );
+    }
+
+    /// The kernel's `copy_siginfo_to_user` writes all 128 bytes of `siginfo_t`, zero after the first 48
+    /// (seen on `x86_64` Linux 6.18; `qemu-aarch64` 8.2.2 leaves the rest of the buffer alone).
+    #[test]
+    fn sigtimedwait_writes_the_whole_siginfo() {
+        let mut proc = Process::new(0x20_0000);
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_0000, 0x1000, Permission::READ_WRITE);
+        mmu.write_bytes(0x10_0100, &[0xaa; 136]).unwrap();
+        mmu.write_u64(0x10_0000, 1 << 9).unwrap();
+        proc.signal_mask = 1 << 9;
+        assert_eq!(proc.sys_kill([0, 10, 0, 0, 0, 0]), Outcome::Return(0));
+        let got = proc.sys_rt_sigtimedwait([0x10_0000, 0x10_0100, 0, 8, 0, 0], &mut mmu);
+        assert_eq!(got, Outcome::Return(10));
+        let mut info = [0u8; 136];
+        mmu.read_bytes(0x10_0100, &mut info).unwrap();
+        assert_eq!(info[0..4], 10i32.to_le_bytes(), "si_signo");
+        assert_eq!(info[24..128], [0; 104], "zero to the end of siginfo_t");
+        assert_eq!(info[128..], [0xaa; 8], "nothing past it");
+    }
+
+    /// Two threads wait for the same process signal: the one Linux's `complete_signal` would pick, the
+    /// first in creation order, takes it, whichever of them looks first.
+    #[test]
+    fn a_process_signal_goes_to_the_first_waiter_in_creation_order() {
+        let mut proc = Process::new(0x20_0000);
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_0000, 0x1000, Permission::READ_WRITE);
+        mmu.write_u64(0x10_0000, 1 << 9).unwrap();
+        proc.signal_mask = 1 << 9;
+        let leader = proc.current_tid;
+        proc.register_thread(leader + 1);
+        let wait = [0x10_0000, 0, 0, 8, 0, 0];
+        for tid in [leader + 1, leader] {
+            proc.switch_thread(tid);
+            assert_eq!(proc.sys_rt_sigtimedwait(wait, &mut mmu), Outcome::WaitForSignal);
+        }
+        proc.switch_thread(leader + 1);
+        assert_eq!(proc.sys_kill([0, 10, 0, 0, 0, 0]), Outcome::Return(0));
+        assert!(
+            !proc.signal_wait_ready(leader + 1),
+            "the sender's own wait does not take it"
+        );
+        assert!(proc.signal_wait_ready(leader));
+        assert_eq!(proc.sys_rt_sigtimedwait(wait, &mut mmu), Outcome::WaitForSignal);
+        proc.switch_thread(leader);
+        assert_eq!(proc.sys_rt_sigtimedwait(wait, &mut mmu), Outcome::Return(10));
+    }
+
+    /// A timeout that nothing else can end is real time, so it counts against the run's sleep limit.
+    #[test]
+    fn a_sigtimedwait_past_the_real_sleep_limit_stops_the_run() {
+        let mut proc = Process::new(0x20_0000);
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_0000, 0x1000, Permission::READ_WRITE);
+        mmu.write_u64(0x10_0000, 1 << 9).unwrap();
+        mmu.write_u64(0x10_0008, 7200).unwrap(); // tv_sec
+        let wait = [0x10_0000, 0, 0x10_0008, 8, 0, 0];
+        assert_eq!(proc.sys_rt_sigtimedwait(wait, &mut mmu), Outcome::WaitForSignal);
+        proc.wait_expired = true;
+        assert!(matches!(
+            proc.sys_rt_sigtimedwait(wait, &mut mmu),
+            Outcome::BudgetExhausted(why) if why.starts_with("real sleep limit")
+        ));
     }
 
     #[test]

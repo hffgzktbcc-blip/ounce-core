@@ -4,7 +4,7 @@
 
 use super::elf::{PAGE, align_up};
 use super::layout::Layout;
-use super::signals::PendingSignal;
+use super::signals::{PendingSignal, SigWait};
 use crate::mmu::{Memory, Permission};
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, VecDeque};
@@ -155,6 +155,7 @@ pub const SYS_SCHED_YIELD: u64 = 124;
 pub const SYS_RT_SIGACTION: u64 = 134;
 pub const SYS_RT_SIGPROCMASK: u64 = 135;
 pub const SYS_RT_SIGPENDING: u64 = 136;
+pub const SYS_RT_SIGTIMEDWAIT: u64 = 137;
 pub const SYS_SETPGID: u64 = 154;
 pub const SYS_GETPGID: u64 = 155;
 pub const SYS_SETSID: u64 = 157;
@@ -718,6 +719,8 @@ pub enum Outcome {
     },
     /// `wait4` found no exited child while its children still run: block the calling thread until one exits.
     WaitForChild,
+    /// `rt_sigtimedwait` has nothing to return yet: block the calling thread until it does.
+    WaitForSignal,
     /// Syscall mode (or signal delivery) this layer does not implement; the string says which. Stops the run.
     Unimplemented(String),
     /// A syscall number this layer does not implement. The runner answers `-ENOSYS`, or stops under
@@ -826,6 +829,8 @@ pub struct Process {
     pub(super) signal_mask: u64,
     /// Signals sent and not yet delivered or discarded, oldest first (see `signals.rs`).
     pub(super) signals: Vec<PendingSignal>,
+    /// The threads blocked in `rt_sigtimedwait`, by tid.
+    pub(super) sigwaits: BTreeMap<u32, SigWait>,
     /// `[ss_sp, ss_flags, ss_size]` as `sigaltstack` stored them; a disabled stack is `[0, SS_DISABLE, 0]`.
     pub(super) alt_stack: [u64; 3],
     /// Tid owning `signal_mask` and `alt_stack` (the currently running guest thread).
@@ -1113,6 +1118,7 @@ impl Process {
             sigactions: [[0; 32]; 65],
             signal_mask: 0,
             signals: Vec::new(),
+            sigwaits: BTreeMap::new(),
             alt_stack: [0, 2, 0],
             current_tid: PID as u32,
             thread_sigstate: BTreeMap::new(),
@@ -2091,6 +2097,7 @@ impl Process {
         child.child_subreaper = false;
         child.children.clear();
         child.signals.clear();
+        child.sigwaits.clear();
         child.current_tid = pid;
         child.thread_sigstate.clear();
         child.itimer = None;
@@ -2132,6 +2139,7 @@ impl Process {
             }
         }
         self.signals.clear();
+        self.sigwaits.clear();
         self.alt_stack = [0, 2, 0];
         self.current_tid = self.pid;
         self.thread_sigstate.clear();
@@ -2779,6 +2787,7 @@ impl Process {
             129 => return self.sys_kill(a),
             130 => return self.sys_tkill(a),
             131 => return self.sys_tgkill(a),
+            SYS_RT_SIGTIMEDWAIT => return self.sys_rt_sigtimedwait(a, mmu),
             138 => return self.sys_rt_sigqueueinfo(a, mmu),
             132 => self.sys_sigaltstack(a, mmu),
             SYS_CLOSE => self.close_fd(a[0] as u32),
@@ -6865,10 +6874,18 @@ impl Process {
         self.wait_on_clock(wait, "read a timerfd that expires in")
     }
 
-    /// Lets `wait` nanoseconds pass: the virtual clock moves under `--deterministic`, else the host sleeps.
-    fn wait_on_clock(&mut self, wait: u128, what: &str) -> Option<Outcome> {
+    /// `wait` nanoseconds went by: moves the virtual clock, which each process has of its own under
+    /// `--deterministic`. The host clock needs no help.
+    pub(super) fn pass_virtual_time(&mut self, wait: u128) {
         if let Some(ticks) = &mut self.deterministic_ticks {
             *ticks = ticks.saturating_add(u64::try_from(wait.div_ceil(1_000_000)).unwrap_or(u64::MAX));
+        }
+    }
+
+    /// Lets `wait` nanoseconds pass: the virtual clock moves under `--deterministic`, else the host sleeps.
+    pub(super) fn wait_on_clock(&mut self, wait: u128, what: &str) -> Option<Outcome> {
+        if self.deterministic_ticks.is_some() {
+            self.pass_virtual_time(wait);
             return None;
         }
         let total = self.real_slept_ns.saturating_add(wait);
@@ -7662,11 +7679,17 @@ impl Process {
 
     /// The clock `ITIMER_REAL` runs on. With `--deterministic` it is the virtual clock plus one nanosecond per
     /// retired instruction, so a busy loop that makes no system call still reaches its alarm.
-    fn itimer_now(&self) -> u128 {
+    pub(super) fn itimer_now(&self) -> u128 {
         match self.deterministic_ticks {
             Some(ticks) => u128::from(ticks) * 1_000_000 + u128::from(self.retired_instructions),
             None => self.started.elapsed().as_nanos(),
         }
+    }
+
+    /// How long until an armed `ITIMER_REAL` fires.
+    pub(super) fn itimer_wait(&self) -> Option<u128> {
+        let timer = self.itimer.as_ref()?;
+        Some(timer.deadline.saturating_sub(self.itimer_now()))
     }
 
     /// How long until the timer fires, if that is within `ns` and its `SIGALRM` would do something now: one that is
@@ -8069,6 +8092,7 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         134 => "rt_sigaction",
         135 => "rt_sigprocmask",
         136 => "rt_sigpending",
+        137 => "rt_sigtimedwait",
         138 => "rt_sigqueueinfo",
         139 => "rt_sigreturn",
         144 => "setgid",

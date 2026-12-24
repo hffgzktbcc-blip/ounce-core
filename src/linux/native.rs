@@ -210,6 +210,7 @@ fn drive_with_clock(
     let mut syscalls = 0u64;
     let mut last_svc = elapsed();
     loop {
+        threads.wake_signal_waiters(|tid| proc.signal_wait_ready(tid));
         proc.switch_thread(threads.current_tid());
         if proc.has_deliverable_signal() {
             match proc.deliver_raised(cpu, mmu) {
@@ -262,7 +263,13 @@ fn drive_with_clock(
                     }
                     // one task natively: timed waits expire, and only then is every thread blocked a deadlock
                     SvcAction::Blocked { pc, why } => {
-                        if threads.expire_timed_waits() {
+                        threads.wake_signal_waiters(|tid| proc.signal_wait_ready(tid));
+                        if threads.has_runnable()
+                            || threads.expire_timed_waits()
+                            || proc
+                                .first_wait_that_time_ends()
+                                .is_some_and(|(_, tid)| threads.expire_signal_wait(tid))
+                        {
                             threads.enter_first_runnable(cpu);
                         } else {
                             return Err(NativeError::Budget { pc, why });
