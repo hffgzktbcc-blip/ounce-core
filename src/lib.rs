@@ -37,6 +37,9 @@ mod cpu;
 mod disasm;
 mod diverge;
 mod fuzz_replay;
+// Framing only until the interpreter hook and `--gdb=PORT` land (#1093 M2).
+#[cfg_attr(not(test), allow(dead_code))]
+mod gdb;
 mod lab;
 mod linux;
 mod mmu;
