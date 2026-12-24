@@ -10,13 +10,16 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use seqfuzz::{MAX_LEN, Outcome, build, execute, generate, native_insns};
+use seqfuzz::{MAX_LEN, Outcome, Profile, Unit, build_profile, execute, generate_units, minimise, native_insns};
 
 const USAGE: &str = "usage: seqfuzz --ounce PATH [--seed N] [--count N] [--len N] \
-                     [--reference-runner PATH] [--keep-dir DIR]";
+                     [--reference-runner PATH] [--keep-dir DIR] \
+                     [--profile basic|structured] [--minimise]";
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// Time for minimising, over all seeds of a run.
+const MINIMISE_BUDGET: Duration = Duration::from_secs(600);
 const HARDWARE_HOST: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
 
 #[derive(Debug)]
@@ -27,12 +30,19 @@ struct Args {
     len: usize,
     reference_runner: Option<PathBuf>,
     keep_dir: Option<PathBuf>,
+    profile: Profile,
+    minimise: bool,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let (mut ounce, mut reference_runner, mut keep_dir) = (None, None, None);
     let (mut seed, mut count, mut len) = (1u64, 100u64, 48usize);
+    let (mut profile, mut minimise) = (Profile::Basic, false);
     while let Some(flag) = args.next() {
+        if flag == "--minimise" {
+            minimise = true;
+            continue;
+        }
         let value = args.next().ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?;
         let bad = || format!("bad {flag} value '{value}'");
         match flag.as_str() {
@@ -40,6 +50,10 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--seed" => seed = value.parse().map_err(|_| bad())?,
             "--count" => count = value.parse().map_err(|_| bad())?,
             "--len" => len = value.parse().map_err(|_| bad())?,
+            "--profile" => {
+                let all = [Profile::Basic, Profile::Structured];
+                profile = all.into_iter().find(|p| p.name() == value).ok_or_else(bad)?;
+            }
             "--reference-runner" => reference_runner = Some(PathBuf::from(value)),
             "--keep-dir" if value.is_empty() => return Err("--keep-dir needs a directory".into()),
             "--keep-dir" => keep_dir = Some(PathBuf::from(value)),
@@ -59,6 +73,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         len,
         reference_runner,
         keep_dir,
+        profile,
+        minimise,
     })
 }
 
@@ -132,6 +148,8 @@ struct Tally {
     /// Tier-4 instructions beyond the control's, over the agreeing seeds.
     native: u64,
     total: u64,
+    /// Time spent minimising.
+    minimising: Duration,
 }
 
 /// Tier-4 compiled none of the words of the agreeing seeds.
@@ -163,18 +181,100 @@ fn print_summary(tally: &Tally, reference: &str) {
     );
 }
 
-fn check_seed(args: &Args, seed: u64, dir: &Path, tally: &mut Tally) -> Result<(), String> {
-    let elf = dir.join(format!("seed-{seed}.elf"));
-    write_elf(&elf, &build(seed, &generate(seed, args.len)))?;
-
-    let reference = start(match &args.reference_runner {
+fn run_reference(args: &Args, elf: &Path) -> Result<Outcome, String> {
+    start(match &args.reference_runner {
         Some(runner) if !HARDWARE_HOST => {
             let mut cmd = Command::new(runner);
-            cmd.arg(&elf);
+            cmd.arg(elf);
             cmd
         }
-        _ => Command::new(&elf),
-    })?;
+        _ => Command::new(elf),
+    })
+}
+
+/// `minimise` that runs no more candidates after an error or from `deadline`
+/// on. Also says whether the deadline cut it short.
+fn minimise_until(
+    units: &[Unit],
+    deadline: Instant,
+    mut attempt: impl FnMut(&[Unit]) -> Result<bool, String>,
+) -> Result<(Vec<Unit>, bool), String> {
+    let (mut error, mut late) = (None, false);
+    let small = minimise(units, |candidate| {
+        late |= Instant::now() >= deadline;
+        if late || error.is_some() {
+            return false;
+        }
+        attempt(candidate).unwrap_or_else(|why| {
+            error = Some(why);
+            false
+        })
+    });
+    match error {
+        Some(why) => Err(why),
+        None => Ok((small, late)),
+    }
+}
+
+/// Shrinks the units of a seed on which `engine` differed, ending with status
+/// `status`. A candidate counts only if the reference still gives a digest and
+/// the same engine still differs in the same way, so the failure cannot change.
+fn report_minimised(
+    args: &Args,
+    seed: u64,
+    units: &[Unit],
+    (engine, status): (&str, &str),
+    dir: &Path,
+    deadline: Instant,
+) -> Result<(), String> {
+    let elf = dir.join(format!("min-{seed}.elf"));
+    let attempt = |units: &[Unit]| -> Result<(bool, Outcome, Outcome), String> {
+        write_elf(&elf, &build_profile(args.profile, seed, &units.concat()))?;
+        let reference = run_reference(args, &elf)?;
+        let outcome = run_engine(&args.ounce, engine, &elf)?;
+        let same = is_digest(&reference) && !agrees(&reference, &outcome) && outcome.status == status;
+        Ok((same, reference, outcome))
+    };
+    if !attempt(units)?.0 {
+        println!("seed {seed}: not reproducible: {engine} did not fail the same way again");
+        let _ = fs::remove_file(&elf);
+        return Ok(());
+    }
+    let (small, late) = minimise_until(units, deadline, |candidate| Ok(attempt(candidate)?.0))?;
+    if late {
+        println!(
+            "seed {seed}: minimisation budget of {} s used up; the words below may shrink further",
+            MINIMISE_BUDGET.as_secs()
+        );
+    }
+    // The last candidate tried may have been rejected: write and run the result.
+    let (same, reference, outcome) = attempt(&small)?;
+    println!(
+        "seed {seed}: minimised: {engine} reference={} engine={}{}",
+        show(&reference),
+        show(&outcome),
+        if same { "" } else { " (did not repeat)" }
+    );
+    for word in small.concat() {
+        println!("  .inst {word:#010x}");
+    }
+    println!("  elf: {}", elf.display());
+    Ok(())
+}
+
+fn check_seed(args: &Args, seed: u64, dir: &Path, tally: &mut Tally) -> Result<(), String> {
+    let elf = dir.join(format!("seed-{seed}.elf"));
+    let units = generate_units(args.profile, seed, args.len);
+    write_elf(&elf, &build_profile(args.profile, seed, &units.concat()))?;
+    let replay = || {
+        println!(
+            "seed {seed}: replay: --profile {} --seed {seed} --count 1 --len {}",
+            args.profile.name(),
+            args.len
+        );
+    };
+
+    let reference = run_reference(args, &elf)?;
     if !is_digest(&reference) {
         tally.unchecked += 1;
         println!("seed {seed}: could_not_check: reference={}", show(&reference));
@@ -183,16 +283,18 @@ fn check_seed(args: &Args, seed: u64, dir: &Path, tally: &mut Tally) -> Result<(
         return Ok(());
     }
 
-    let mut matched = true;
+    // The first engine that differed, and how it ended.
+    let mut failed = None;
     let mut tier4 = None;
     for engine in ["interpreter", "tier3", "tier4"] {
         let outcome = run_engine(&args.ounce, engine, &elf)?;
         if !agrees(&reference, &outcome) {
-            if matched {
-                matched = false;
+            if failed.is_none() {
+                failed = Some((engine, outcome.status.clone()));
                 // Counted and located now, in case a later engine stops the run.
                 tally.mismatch += 1;
                 println!("seed {seed}: elf kept: {}", elf.display());
+                replay();
             }
             println!(
                 "seed {seed}: MISMATCH {engine} reference={} engine={}",
@@ -205,18 +307,26 @@ fn check_seed(args: &Args, seed: u64, dir: &Path, tally: &mut Tally) -> Result<(
             tier4 = coverage(&outcome);
         }
     }
-    if !matched {
+    if let Some((engine, status)) = failed {
+        if args.minimise {
+            let begun = Instant::now();
+            let deadline = begun + MINIMISE_BUDGET.saturating_sub(tally.minimising);
+            let result = report_minimised(args, seed, &units, (engine, &status), dir, deadline);
+            tally.minimising += begun.elapsed();
+            result?;
+        }
         return Ok(());
     }
 
     // The loop's own instructions always compile: subtract a run without words.
     let control_elf = dir.join(format!("control-{seed}.elf"));
-    write_elf(&control_elf, &build(seed, &[]))?;
+    write_elf(&control_elf, &build_profile(args.profile, seed, &[]))?;
     let control = run_engine(&args.ounce, "tier4", &control_elf)?;
     // The words agreed, so a crash or hang here is Tier-4's failure.
     if !is_digest(&control) {
         tally.mismatch += 1;
         println!("seed {seed}: MISMATCH tier4 control={}", show(&control));
+        replay();
         print_stderr(&control);
         println!("  elf: {}", control_elf.display());
         return Ok(());
@@ -262,8 +372,11 @@ fn run(args: &Args) -> Result<u8, String> {
         None => return Err("no AArch64 Linux host".into()),
     };
     println!(
-        "reference={reference} seed={} count={} len={}",
-        args.seed, args.count, args.len
+        "reference={reference} profile={} seed={} count={} len={}",
+        args.profile.name(),
+        args.seed,
+        args.count,
+        args.len
     );
     let dir = work_dir(args.keep_dir.as_deref())?;
     let mut tally = Tally::default();
@@ -332,6 +445,7 @@ mod tests {
                 unchecked,
                 native,
                 total: native,
+                ..Tally::default()
             })
         };
         assert_eq!(status(0, 1, 1, 0), 1, "mismatch and unchecked");
@@ -339,6 +453,22 @@ mod tests {
         assert_eq!(status(1, 0, 0, 0), 1, "agree with no native code");
         assert_eq!(status(0, 0, 3, 0), 2, "all unchecked");
         assert_eq!(status(3, 0, 0, 5), 0, "all agree");
+    }
+
+    #[test]
+    fn minimisation_runs_nothing_after_an_error_or_the_deadline() {
+        let units = vec![vec![1], vec![2], vec![3]];
+        let mut runs = 0;
+        let later = Instant::now() + Duration::from_secs(60);
+        let result = minimise_until(&units, later, |_| {
+            runs += 1;
+            Err("gone".into())
+        });
+        assert_eq!((result, runs), (Err("gone".to_string()), 1));
+        let (small, late) = minimise_until(&units, Instant::now(), |_| panic!("ran past the deadline")).unwrap();
+        assert_eq!((small, late), (units.clone(), true));
+        let (_, late) = minimise_until(&units, later, |_| Ok(true)).unwrap();
+        assert!(!late);
     }
 
     #[test]

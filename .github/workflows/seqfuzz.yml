@@ -2,8 +2,9 @@ name: Instruction sequences vs hardware
 
 # tools/seqfuzz: N seeded A64 sequences run on the runner's own chip (the reference) and on the
 # interpreter, Tier-3 and Tier-4; a seed agrees when all four write the same 8-byte digest.
-# Pull requests that touch the engines run a fixed 100 seeds from seed 1, so an unrelated change
-# cannot fail by date. A manual run defaults to 1000 seeds from the UTC date times 1000000.
+# Pull requests that touch the engines run a fixed 100 seeds from seed 1 of each profile, so an
+# unrelated change cannot fail by date. A manual run defaults to 1000 basic seeds from the UTC date
+# times 1000000.
 # Coverage and limits: tools/seqfuzz/README.md.
 on:
   workflow_dispatch:
@@ -15,6 +16,14 @@ on:
         description: 'Number of seeds (default 1000)'
         required: false
         default: '1000'
+      profile:
+        description: 'Generator profile'
+        required: false
+        type: choice
+        options:
+          - basic
+          - structured
+        default: basic
   pull_request:
     paths:
       - 'tools/seqfuzz/**'
@@ -53,13 +62,20 @@ jobs:
         env:
           INPUT_SEED: ${{ inputs.seed }}
           INPUT_COUNT: ${{ inputs.count }}
+          INPUT_PROFILE: ${{ inputs.profile }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             seed=1
             count=100
+            profiles='basic structured'
           else
             seed=${INPUT_SEED:-$(date -u +%Y%m%d)000000}
             count=${INPUT_COUNT:-1000}
+            profiles=${INPUT_PROFILE:-basic}
           fi
-          cargo run --release --locked --manifest-path tools/seqfuzz/Cargo.toml -- \
-            --ounce target/release/ounce-core --seed "$seed" --count "$count"
+          status=0
+          for profile in $profiles; do
+            cargo run --release --locked --manifest-path tools/seqfuzz/Cargo.toml -- \
+              --ounce target/release/ounce-core --profile "$profile" --seed "$seed" --count "$count" || status=1
+          done
+          exit "$status"

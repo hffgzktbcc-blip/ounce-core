@@ -5,8 +5,12 @@
 
 mod elf;
 mod r#gen;
+mod minimise;
 mod run;
+mod structured;
 
 pub use elf::{ITERATIONS, MAX_LEN, build};
 pub use r#gen::generate;
+pub use minimise::minimise;
 pub use run::{Outcome, execute, native_insns};
+pub use structured::{Profile, Unit, build_profile, generate_units};

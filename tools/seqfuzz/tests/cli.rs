@@ -28,13 +28,21 @@ const REFERENCE: &str = "#!/bin/sh\nprintf AAAAAAAA\n";
 /// Runs `seqfuzz` over `count` seeds, with `engine` after `ENGINE` as the engine.
 /// Returns the exit status and stdout.
 fn seqfuzz(name: &str, count: u32, engine: &str) -> (i32, String) {
+    seqfuzz_with(name, count, engine, &[])
+}
+
+fn seqfuzz_with(name: &str, count: u32, engine: &str, extra: &[&str]) -> (i32, String) {
+    seqfuzz_against(REFERENCE, name, count, engine, extra)
+}
+
+fn seqfuzz_against(stand_in: &str, name: &str, count: u32, engine: &str, extra: &[&str]) -> (i32, String) {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("run-elf"), format!("{ENGINE}{engine}")).unwrap();
     let reference = dir.join("reference");
-    std::fs::write(&reference, REFERENCE).unwrap();
+    std::fs::write(&reference, stand_in).unwrap();
     let chmod = Command::new("chmod").arg("755").arg(&reference).status();
     assert!(chmod.unwrap().success());
     let output = Command::new(env!("CARGO_BIN_EXE_seqfuzz"))
@@ -44,6 +52,7 @@ fn seqfuzz(name: &str, count: u32, engine: &str) -> (i32, String) {
         .arg(&reference)
         .arg("--keep-dir")
         .arg(dir.join("elf"))
+        .args(extra)
         .output()
         .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -83,4 +92,116 @@ histogram 9
     assert_eq!(status, 1, "{out}");
     assert!(out.contains("seed 1: MISMATCH tier4 control=signal 11/"), "{out}");
     assert!(out.contains("0 agree, 1 mismatch, 0 could_not_check"), "{out}");
+}
+
+/// Writes a wrong digest for every ELF but the control.
+const WRONG: &str = r#"
+case "$1" in
+    */elf/control-*) digest "$1" ;;
+    *) printf BBBBBBBB ;;
+esac
+histogram 9
+"#;
+
+#[test]
+fn mismatch_exits_1_with_replay() {
+    let (status, out) = seqfuzz_with("mismatch", 1, WRONG, &["--profile", "structured"]);
+    assert_eq!(status, 1, "{out}");
+    assert!(
+        out.contains("replay: --profile structured --seed 1 --count 1 --len 48"),
+        "{out}"
+    );
+    assert!(!out.contains(".inst"), "not asked to minimise:\n{out}");
+}
+
+#[test]
+fn minimise_prints_words_digests_and_elf() {
+    let args = ["--profile", "structured", "--minimise", "--len", "8"];
+    let (status, out) = seqfuzz_with("minimise", 1, WRONG, &args);
+    assert_eq!(status, 1, "{out}");
+    // Every word can go, since the stand-in is wrong whatever the words are.
+    assert_eq!(out.matches(".inst 0xd503201f").count(), 8, "{out}");
+    assert!(out.contains("minimised: interpreter reference=exit 0/"), "{out}");
+    assert!(out.contains("engine=exit 0/4242424242424242"), "{out}");
+    assert!(out.contains("min-1.elf"), "{out}");
+}
+
+#[test]
+fn mismatch_that_does_not_repeat_is_not_minimised() {
+    // Wrong on the first run only.
+    let engine = r#"
+case "$1 $2" in
+    */elf/control-*) digest "$1" ;;
+    *interpreter) if [ -e first ]; then digest "$1"; else : > first; printf BBBBBBBB; fi ;;
+    *) digest "$1" ;;
+esac
+histogram 9
+"#;
+    let (status, out) = seqfuzz_with("flaky", 1, engine, &["--minimise"]);
+    assert_eq!(status, 1, "{out}");
+    assert!(out.contains("not reproducible"), "{out}");
+}
+
+#[test]
+fn minimise_does_not_switch_to_another_failure() {
+    // A wrong digest with the words, a crash without them.
+    let engine = r#"
+if LC_ALL=C grep -q -a -F "$(printf '\037\040\003\325\037\040\003\325')" "$1"; then
+    kill -SEGV $$
+fi
+printf BBBBBBBB
+histogram 9
+"#;
+    let args = ["--minimise", "--len", "2"];
+    let (status, out) = seqfuzz_with("same-failure", 1, engine, &args);
+    assert_eq!(status, 1, "{out}");
+    assert_eq!(out.matches(".inst 0xd503201f").count(), 1, "{out}");
+}
+
+/// Shell condition: the ELF `$1` holds two `NOP`s in a row.
+macro_rules! two_nops {
+    () => {
+        r#"LC_ALL=C grep -q -a -F "$(printf '\037\040\003\325\037\040\003\325')" "$1""#
+    };
+}
+
+/// With two words, the tier4 failure lasts while one of them is left. With
+/// neither, only the interpreter differs, which must not count.
+#[test]
+fn minimise_follows_the_engine_that_failed() {
+    let engine = concat!(
+        "if ",
+        two_nops!(),
+        r#"; then
+    case "$2" in *interpreter) printf BBBBBBBB ;; *) digest "$1" ;; esac
+else
+    case "$1 $2" in
+        */elf/control-*) digest "$1" ;;
+        *tier4) printf BBBBBBBB ;;
+        *) digest "$1" ;;
+    esac
+fi
+histogram 9
+"#
+    );
+    let (status, out) = seqfuzz_with("tier4-only", 1, engine, &["--minimise", "--len", "2"]);
+    assert_eq!(status, 1, "{out}");
+    assert!(out.contains("seed 1: minimised: tier4 "), "{out}");
+    assert_eq!(out.matches(".inst 0xd503201f").count(), 1, "{out}");
+}
+
+/// On AArch64 Linux the reference is the chip, which cannot be made to die.
+#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+#[test]
+fn minimise_needs_a_reference_digest() {
+    let reference = concat!(
+        "#!/bin/sh\nif ",
+        two_nops!(),
+        "; then kill -SEGV $$; fi\nprintf AAAAAAAA\n"
+    );
+    let args = ["--minimise", "--len", "2"];
+    let (status, out) = seqfuzz_against(reference, "reference-dies", 1, WRONG, &args);
+    assert_eq!(status, 1, "{out}");
+    assert_eq!(out.matches(".inst 0xd503201f").count(), 1, "{out}");
+    assert!(out.contains("minimised: interpreter reference=exit 0/"), "{out}");
 }
