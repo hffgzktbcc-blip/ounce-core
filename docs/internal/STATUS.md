@@ -30,10 +30,8 @@ Take the user's task, or else the top item. Remove it when its PR merges. Items 
 
 | PR | Area | Status |
 |---|---|---|
-| #1592 | Tier-4 M1 integer lowering (`#1089`) | 24/27 CI checks green (incl. `Tier-4 native code (ubuntu-24.04-arm)`, `Real workloads differential`, `ClusterFuzzLite`, `mutation`); `Packaged crate (native-jit, nce)` fails against published `ounce-recompiler 0.2.1` |
 | #1583 | `docs/REPRODUCE.md` (outside contributor `AbhijitK20`) | Reviewed and verified accurate; waiting on owner merge gate |
 
 ## Decisions waiting on the owner
 
 - **#1583 (owner merge gate):** outside contributor PR (`AbhijitK20`) updating `docs/REPRODUCE.md`; reviewed and accurate, ready for owner merge. <!-- done-if: none owner merge gate on outside contributor PR -->
-- **#1592 (`ounce-recompiler` packaging):** rewrite `#1089` M1 integer lowering to use existing `ounce-recompiler 0.2.1` IR ops (no crates.io publish needed), or publish `ounce-recompiler 0.2.2` first. <!-- done-if: none owner choice between IR rewrite and crates.io publish -->
