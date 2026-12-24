@@ -1,0 +1,301 @@
+//! Runs seeded sequences on an AArch64 reference and on every `ounce-core`
+//! engine, and prints whether each seed agrees.
+//!
+//! Exit status: 1 on any mismatch (or if Tier-4 compiled none of the words),
+//! else 2 if anything could not be checked, else 0.
+
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use seqfuzz::{MAX_LEN, Outcome, build, execute, generate, native_insns};
+
+const USAGE: &str = "usage: seqfuzz --ounce PATH [--seed N] [--count N] [--len N] \
+                     [--reference-runner PATH] [--keep-dir DIR]";
+const TIMEOUT: Duration = Duration::from_secs(30);
+const HARDWARE_HOST: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
+
+#[derive(Debug)]
+struct Args {
+    ounce: PathBuf,
+    seed: u64,
+    count: u64,
+    len: usize,
+    reference_runner: Option<PathBuf>,
+    keep_dir: Option<PathBuf>,
+}
+
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
+    let (mut ounce, mut reference_runner, mut keep_dir) = (None, None, None);
+    let (mut seed, mut count, mut len) = (1u64, 100u64, 48usize);
+    while let Some(flag) = args.next() {
+        let value = args.next().ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?;
+        let bad = || format!("bad {flag} value '{value}'");
+        match flag.as_str() {
+            "--ounce" => ounce = Some(PathBuf::from(value)),
+            "--seed" => seed = value.parse().map_err(|_| bad())?,
+            "--count" => count = value.parse().map_err(|_| bad())?,
+            "--len" => len = value.parse().map_err(|_| bad())?,
+            "--reference-runner" => reference_runner = Some(PathBuf::from(value)),
+            "--keep-dir" => keep_dir = Some(PathBuf::from(value)),
+            _ => return Err(format!("unknown option '{flag}'\n{USAGE}")),
+        }
+    }
+    if len == 0 || len > MAX_LEN {
+        return Err(format!("--len must be 1 to {MAX_LEN}, not {len}"));
+    }
+    if count == 0 || seed.checked_add(count - 1).is_none() {
+        return Err("--count must be at least 1, and --seed + --count must fit a u64".into());
+    }
+    Ok(Args {
+        ounce: ounce.ok_or_else(|| format!("--ounce is required\n{USAGE}"))?,
+        seed,
+        count,
+        len,
+        reference_runner,
+        keep_dir,
+    })
+}
+
+/// Both sides must finish normally with the same 8 bytes.
+fn agrees(reference: &Outcome, engine: &Outcome) -> bool {
+    is_digest(reference) && is_digest(engine) && reference.digest == engine.digest
+}
+
+fn is_digest(o: &Outcome) -> bool {
+    o.status == "exit 0" && o.digest.len() == 8
+}
+
+/// `status/hex`
+fn show(o: &Outcome) -> String {
+    let hex: String = o.digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}/{hex}", o.status)
+}
+
+fn print_stderr(o: &Outcome) {
+    let lines: Vec<&str> = o.stderr.lines().collect();
+    for line in &lines[lines.len().saturating_sub(5)..] {
+        println!("  stderr: {line}");
+    }
+}
+
+/// Tier-4's `(native, all)` instruction counts.
+fn coverage(o: &Outcome) -> Option<(u64, u64)> {
+    let native = native_insns(&o.stderr)?;
+    let (_, rest) = o.stderr.split_once("tier4-fallback-histogram (native=")?;
+    let fallback: u64 = rest.split_once("fallback=")?.1.split_once(')')?.0.parse().ok()?;
+    Some((native, native + fallback))
+}
+
+fn write_elf(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    fs::write(path, bytes)
+        .and_then(|()| fs::set_permissions(path, fs::Permissions::from_mode(0o755)))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// Runs a child; one that cannot start ends the whole run.
+fn start(cmd: Command) -> Result<Outcome, String> {
+    let name = cmd.get_program().to_string_lossy().into_owned();
+    let outcome = execute(cmd, TIMEOUT);
+    if outcome.status == "spawn failed" {
+        return Err(format!("cannot run {name}: {}", outcome.stderr));
+    }
+    Ok(outcome)
+}
+
+fn run_engine(ounce: &Path, engine: &str, elf: &Path) -> Result<Outcome, String> {
+    let mut cmd = Command::new(ounce);
+    cmd.arg("run-elf").arg(elf).arg(format!("--cpu={engine}"));
+    if engine == "tier4" {
+        cmd.env("OUNCE_TIER4_FALLBACK_HIST", "1");
+    }
+    let outcome = start(cmd)?;
+    // A run that ended normally (0) or refused its arguments (2) without the
+    // histogram means this binary cannot run Tier-4. A crash is a mismatch.
+    if engine == "tier4" && matches!(outcome.status.as_str(), "exit 0" | "exit 2") && coverage(&outcome).is_none() {
+        print_stderr(&outcome);
+        return Err("no Tier-4 histogram: build ounce-core with --features native-jit".into());
+    }
+    Ok(outcome)
+}
+
+#[derive(Default)]
+struct Tally {
+    agree: u64,
+    mismatch: u64,
+    unchecked: u64,
+    /// Tier-4 instructions beyond the control's, over the agreeing seeds.
+    native: u64,
+    total: u64,
+}
+
+fn check_seed(args: &Args, seed: u64, dir: &Path, tally: &mut Tally) -> Result<(), String> {
+    let elf = dir.join(format!("seed-{seed}.elf"));
+    write_elf(&elf, &build(seed, &generate(seed, args.len)))?;
+
+    let reference = start(match &args.reference_runner {
+        Some(runner) if !HARDWARE_HOST => {
+            let mut cmd = Command::new(runner);
+            cmd.arg(&elf);
+            cmd
+        }
+        _ => Command::new(&elf),
+    })?;
+    if !is_digest(&reference) {
+        tally.unchecked += 1;
+        println!("seed {seed}: could_not_check: reference={}", show(&reference));
+        print_stderr(&reference);
+        println!("  elf: {}", elf.display());
+        return Ok(());
+    }
+
+    let mut matched = true;
+    let mut tier4 = None;
+    for engine in ["interpreter", "tier3", "tier4"] {
+        let outcome = run_engine(&args.ounce, engine, &elf)?;
+        if !agrees(&reference, &outcome) {
+            if matched {
+                matched = false;
+                // Counted and located now, in case a later engine stops the run.
+                tally.mismatch += 1;
+                println!("seed {seed}: elf kept: {}", elf.display());
+            }
+            println!(
+                "seed {seed}: MISMATCH {engine} reference={} engine={}",
+                show(&reference),
+                show(&outcome)
+            );
+            print_stderr(&outcome);
+        }
+        if engine == "tier4" {
+            tier4 = coverage(&outcome);
+        }
+    }
+    if !matched {
+        return Ok(());
+    }
+
+    // The loop's own instructions always compile: subtract a run without words.
+    let control_elf = dir.join(format!("control-{seed}.elf"));
+    write_elf(&control_elf, &build(seed, &[]))?;
+    let control = run_engine(&args.ounce, "tier4", &control_elf)?;
+    match (tier4, coverage(&control)) {
+        (Some((native, total)), Some((control_native, control_total))) => {
+            tally.agree += 1;
+            tally.native += native.saturating_sub(control_native);
+            tally.total += total.saturating_sub(control_total);
+            println!("seed {seed}: agree");
+            let _ = fs::remove_file(&elf);
+            let _ = fs::remove_file(&control_elf);
+        }
+        _ => {
+            tally.unchecked += 1;
+            println!("seed {seed}: could_not_check: Tier-4 control={}", show(&control));
+            print_stderr(&control);
+            println!("  elf: {}", control_elf.display());
+        }
+    }
+    Ok(())
+}
+
+/// `--keep-dir`, or a new temporary directory.
+fn work_dir(keep: Option<&Path>) -> Result<PathBuf, String> {
+    let (dir, made) = match keep {
+        Some(dir) => (dir.to_path_buf(), fs::create_dir_all(dir)),
+        None => {
+            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            let dir = std::env::temp_dir().join(format!("seqfuzz-{}-{nanos}", std::process::id()));
+            let made = fs::create_dir(&dir);
+            (dir, made)
+        }
+    };
+    made.map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+fn run(args: &Args) -> Result<u8, String> {
+    let reference = match &args.reference_runner {
+        _ if HARDWARE_HOST => "host hardware".to_string(),
+        Some(runner) => format!("{} (not hardware)", runner.display()),
+        None => return Err("no AArch64 Linux host".into()),
+    };
+    println!(
+        "reference={reference} seed={} count={} len={}",
+        args.seed, args.count, args.len
+    );
+    let dir = work_dir(args.keep_dir.as_deref())?;
+    let mut tally = Tally::default();
+    let stopped = (0..args.count).try_for_each(|i| check_seed(args, args.seed + i, &dir, &mut tally));
+    if args.keep_dir.is_none() {
+        // Succeeds only if no ELF was kept.
+        let _ = fs::remove_dir(&dir);
+    }
+    if let Err(why) = stopped {
+        println!("could_not_check: {why}");
+        // A mismatch already seen still decides the exit status.
+        return Ok(if tally.mismatch > 0 { 1 } else { 2 });
+    }
+
+    println!(
+        "{} agree, {} mismatch, {} could_not_check; reference={reference}",
+        tally.agree, tally.mismatch, tally.unchecked
+    );
+    let share = 100.0 * tally.native as f64 / tally.total.max(1) as f64;
+    println!(
+        "tier4 native share of generated-word instructions, agreeing seeds: {}/{} ({share:.1}%)",
+        tally.native, tally.total
+    );
+    let no_coverage = tally.agree > 0 && tally.native == 0;
+    if no_coverage {
+        println!("FAIL: Tier-4 compiled none of the generated words");
+    }
+    Ok(if tally.mismatch > 0 || no_coverage {
+        1
+    } else if tally.unchecked > 0 {
+        2
+    } else {
+        0
+    })
+}
+
+fn main() -> ExitCode {
+    match parse_args(std::env::args().skip(1)).and_then(|args| run(&args)) {
+        Ok(status) => ExitCode::from(status),
+        Err(why) => {
+            println!("could_not_check: {why}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_equal_eight_byte_digests_agree() {
+        let outcome = |status: &str, len| Outcome {
+            status: status.into(),
+            digest: vec![7; len],
+            stderr: String::new(),
+        };
+        assert!(agrees(&outcome("exit 0", 8), &outcome("exit 0", 8)));
+        assert!(!agrees(&outcome("exit 0", 0), &outcome("exit 0", 0)));
+        assert!(!agrees(&outcome("signal 4", 8), &outcome("signal 4", 8)));
+        assert!(!agrees(&outcome("exit 0", 8), &outcome("timeout", 8)));
+    }
+
+    #[test]
+    fn oversized_len_is_rejected() {
+        let parse = |len: usize| {
+            let args = ["--ounce", "o", "--len", &len.to_string()].map(String::from);
+            parse_args(args.into_iter())
+        };
+        assert!(parse(MAX_LEN).is_ok());
+        assert!(parse(MAX_LEN + 1).unwrap_err().contains("--len"));
+    }
+}
