@@ -2,7 +2,8 @@
 //! engine, and prints whether each seed agrees.
 //!
 //! Exit status: 1 on any mismatch (or if Tier-4 compiled none of the words),
-//! else 2 if anything could not be checked, else 0.
+//! else 2 if anything could not be checked, else 0. Once the arguments are
+//! accepted, the last line is `RESULT ...` with the counts and that status.
 
 #![forbid(unsafe_code)]
 
@@ -181,6 +182,22 @@ fn print_summary(tally: &Tally, reference: &str) {
     );
 }
 
+/// The last line of every run whose arguments were accepted, for scripts.
+fn print_result(args: &Args, tally: &Tally, exit: u8) {
+    println!(
+        "RESULT profile={} seed={} count={} len={} agree={} mismatch={} unchecked={} tier4_native={}/{} exit={exit}",
+        args.profile.name(),
+        args.seed,
+        args.count,
+        args.len,
+        tally.agree,
+        tally.mismatch,
+        tally.unchecked,
+        tally.native,
+        tally.total
+    );
+}
+
 fn run_reference(args: &Args, elf: &Path) -> Result<Outcome, String> {
     start(match &args.reference_runner {
         Some(runner) if !HARDWARE_HOST => {
@@ -279,21 +296,27 @@ fn check_seed(args: &Args, seed: u64, dir: &Path, tally: &mut Tally) -> Result<(
         tally.unchecked += 1;
         println!("seed {seed}: could_not_check: reference={}", show(&reference));
         print_stderr(&reference);
+        replay();
         println!("  elf: {}", elf.display());
         return Ok(());
     }
 
     // A reference that varies cannot judge an engine.
-    let again = run_reference(args, &elf)?;
-    if !agrees(&reference, &again) {
+    let varies = |again: &Outcome, tally: &mut Tally| {
+        if agrees(&reference, again) {
+            return false;
+        }
         tally.unchecked += 1;
         println!(
             "seed {seed}: could_not_check: reference does not repeat: {} then {}",
             show(&reference),
-            show(&again)
+            show(again)
         );
         replay();
         println!("  elf: {}", elf.display());
+        true
+    };
+    if varies(&run_reference(args, &elf)?, tally) {
         return Ok(());
     }
 
@@ -304,6 +327,10 @@ fn check_seed(args: &Args, seed: u64, dir: &Path, tally: &mut Tally) -> Result<(
         let outcome = run_engine(&args.ounce, engine, &elf)?;
         if !agrees(&reference, &outcome) {
             if failed.is_none() {
+                // Once more before blaming an engine.
+                if varies(&run_reference(args, &elf)?, tally) {
+                    return Ok(());
+                }
                 failed = Some((engine, outcome.status.clone()));
                 // Counted and located now, in case a later engine stops the run.
                 tally.mismatch += 1;
@@ -358,6 +385,7 @@ fn check_seed(args: &Args, seed: u64, dir: &Path, tally: &mut Tally) -> Result<(
             tally.unchecked += 1;
             println!("seed {seed}: could_not_check: Tier-4 control={}", show(&control));
             print_stderr(&control);
+            replay();
             println!("  elf: {}", control_elf.display());
         }
     }
@@ -379,7 +407,18 @@ fn work_dir(keep: Option<&Path>) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn run(args: &Args) -> Result<u8, String> {
+fn run(args: &Args) -> u8 {
+    let mut tally = Tally::default();
+    let status = check_seeds(args, &mut tally).unwrap_or_else(|why| {
+        println!("could_not_check: {why}");
+        // A mismatch already seen still decides the exit status.
+        if tally.mismatch > 0 { 1 } else { 2 }
+    });
+    print_result(args, &tally, status);
+    status
+}
+
+fn check_seeds(args: &Args, tally: &mut Tally) -> Result<u8, String> {
     let reference = match &args.reference_runner {
         _ if HARDWARE_HOST => "host hardware".to_string(),
         Some(runner) => format!("{} (not hardware)", runner.display()),
@@ -393,29 +432,22 @@ fn run(args: &Args) -> Result<u8, String> {
         args.len
     );
     let dir = work_dir(args.keep_dir.as_deref())?;
-    let mut tally = Tally::default();
-    let stopped = (0..args.count).try_for_each(|i| check_seed(args, args.seed + i, &dir, &mut tally));
+    let stopped = (0..args.count).try_for_each(|i| check_seed(args, args.seed + i, &dir, tally));
     if args.keep_dir.is_none() {
         // Succeeds only if no ELF was kept.
         let _ = fs::remove_dir(&dir);
     }
-    if let Err(why) = stopped {
-        print_summary(&tally, &reference);
-        println!("could_not_check: {why}");
-        // A mismatch already seen still decides the exit status.
-        return Ok(if tally.mismatch > 0 { 1 } else { 2 });
-    }
-
-    print_summary(&tally, &reference);
-    if no_coverage(&tally) {
+    print_summary(tally, &reference);
+    stopped?;
+    if no_coverage(tally) {
         println!("FAIL: Tier-4 compiled none of the generated words");
     }
-    Ok(exit_status(&tally))
+    Ok(exit_status(tally))
 }
 
 fn main() -> ExitCode {
-    match parse_args(std::env::args().skip(1)).and_then(|args| run(&args)) {
-        Ok(status) => ExitCode::from(status),
+    match parse_args(std::env::args().skip(1)) {
+        Ok(args) => ExitCode::from(run(&args)),
         Err(why) => {
             println!("could_not_check: {why}");
             ExitCode::from(2)

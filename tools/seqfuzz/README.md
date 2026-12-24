@@ -2,7 +2,7 @@
 
 Each seed gives one sequence of A64 words, wrapped in a static AArch64 Linux ELF that runs the words 400 times,
 writes an 8-byte digest of the final state to stdout and exits. An AArch64 Linux host runs the ELF directly (the
-reference), twice, and a seed whose two reference runs differ is `could_not_check`; `ounce-core` runs the same file on
+reference), twice, and once more before reporting a mismatch; a seed whose reference runs differ is `could_not_check`; `ounce-core` runs the same file on
 the interpreter, Tier-3 and Tier-4. A seed agrees when the reference and all three engines exit 0 with the same 8 bytes. Each agreeing seed then runs once more on Tier-4 without the words (the control, for the
 native share); a crash or hang there is a Tier-4 mismatch. ([#1095](https://github.com/hffgzktbcc-blip/ounce-core/issues/1095) M2 to M4.)
 
@@ -48,6 +48,8 @@ says so.
 Exit status: 1 on any mismatch, or if Tier-4 compiled none of the generated words; otherwise 2 if anything could not
 be checked (including: no AArch64 host and no `--reference-runner`); otherwise 0. The last lines give the counts and
 the share of the generated words' instructions that Tier-4 ran as native code, counted over agreeing seeds only.
+Once the arguments are accepted, the very last line, also after an early stop, is for scripts:
+`RESULT profile=P seed=S count=N len=L agree=A mismatch=M unchecked=U tier4_native=X/Y exit=E`.
 
 An AArch64 build run under user-mode QEMU (for example an arm64 container on an x86 host) cannot tell, and labels
 QEMU as hardware, so such a run is not a hardware result. If `/tmp` is mounted `noexec`, pass `--keep-dir` with a
@@ -55,6 +57,8 @@ directory on an executable filesystem.
 
 The [`seqfuzz` workflow](../../.github/workflows/seqfuzz.yml) runs it on GitHub's `ubuntu-24.04-arm` runner and
 prints that chip's `CPU part`.
+The [nightly workflow](../../.github/workflows/nightly-seqfuzz.yml) runs every profile on fresh seeds there; see
+[docs/verify/seqfuzz](../../docs/verify/seqfuzz/README.md).
 
 ## What is covered
 
