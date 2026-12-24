@@ -4,7 +4,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
-## v1.3.0 (2026-12-24)
+## v1.3.0 (2026-12-28)
 
 - Added: the GDB stub serves an AArch64 core and FPU target description, so `v0`-`v31`, `fpsr` and `fpcr` can be read and written; a GDB walkthrough in [QUICKSTART.md](docs/QUICKSTART.md) ([#1093](https://github.com/hffgzktbcc-blip/ounce-core/issues/1093) M3).
 - Added: `run-elf --gdb=PORT` waits for a GDB remote debugger on `127.0.0.1` and runs the guest under it on the interpreter: registers, memory, step, continue, software breakpoints (guest memory is not patched), Ctrl-C, detach and kill. Note in [LIMITS.md](docs/LIMITS.md) ([#1093](https://github.com/hffgzktbcc-blip/ounce-core/issues/1093) M2).
