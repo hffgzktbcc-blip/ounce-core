@@ -421,7 +421,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   behaviours permitted on real Arm hardware.
 - The engines agree on the output of any program without data races, but they switch threads at different instructions,
   so instruction counts differ.
-- Futex waiters are matched by address alone (private and shared futexes are one key space, which Linux keeps apart).
+- A futex is its address together with `FUTEX_PRIVATE_FLAG`, as on Linux: private and shared waiters on one word are
+  woken apart, and the kernel's own wakes (`CLONE_CHILD_CLEARTID`, the robust list) are shared ones (`futexkeys.elf`).
+  A shared futex does not reach another process.
 - When no guest task can run (every thread of every forked process waits), timed waits expire at once; with none timed
   the run stops as a deadlock (`budget_exhausted`, status 73, diagnosis `deadlock: ...`). Timeouts that are pending
   together run out in thread order, not in the order of their deadlines, and each then takes its full time.
