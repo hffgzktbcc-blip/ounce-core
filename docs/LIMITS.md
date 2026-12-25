@@ -421,7 +421,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   so instruction counts differ.
 - Futex waiters are matched by address alone (private and shared futexes are one key space, which Linux keeps apart).
 - When no guest task can run (every thread of every forked process waits), timed waits expire at once; with none timed
-  the run stops as a deadlock (`budget_exhausted`, status 73, diagnosis `deadlock: ...`).
+  the run stops as a deadlock (`budget_exhausted`, status 73, diagnosis `deadlock: ...`). Timeouts that are pending
+  together run out in thread order, not in the order of their deadlines, and each then takes its full time.
 - `nanosleep`/`clock_nanosleep` move the clock without waiting under `--deterministic` and sleep the host otherwise, up
   to one hour of real sleep in total per run; a sleep that would pass that stops the run at once as `budget_exhausted`
   (status 73, diagnosis `real sleep limit: ...`) instead of waiting.

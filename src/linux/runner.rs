@@ -1675,6 +1675,7 @@ fn run_traced(
                                 && (nr != SYS_WAITID || ret != 0 || waitid_found_nothing(&task.mmu.borrow(), args[2]));
                         // (a thread switch inside the call has already been the yield)
                         let switched = task.threads.current_tid() != tid_before;
+                        let waited = task.threads.is_io_blocked(tid_before);
                         if polled && !switched {
                             // every system call starts a new slice, so a zero-timeout wait loop is never
                             // preempted: a sibling thread that may send the signal gets a turn here
@@ -1686,9 +1687,10 @@ fn run_traced(
                             }
                         }
                         // the call may have written to or closed a pipe or socket that a blocked
-                        // reader in another task waits on (its own task's waiters already woke inside). A `ppoll` or
-                        // `rt_sigsuspend` that began to wait did neither: waking for it has waiting threads take turns for ever
-                        if !(matches!(nr, SYS_PPOLL | SYS_RT_SIGSUSPEND) && switched) {
+                        // reader in another task waits on (its own task's waiters already woke inside). A call
+                        // that only began to wait did neither: waking for it has waiting threads take turns for
+                        // ever, and their timeouts never run out
+                        if !(switched && waited) {
                             tasks.wake_io_waiters();
                         }
                         continue;
