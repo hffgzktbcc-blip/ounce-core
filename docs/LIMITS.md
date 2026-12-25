@@ -226,7 +226,8 @@ super-block on that step, `sum(insns)` matches `fallback_insns` exactly. As of `
 (`ADC`/`ADCS`/`SBC`/`SBCS`), and `LoadLiteral` (`Wt`/`Xt`/`SW`/`St`/`Dt`/`Qt`) natively. As of M2 it also lowers vector
 loads and stores (`B`/`H`/`S`/`D`/`Q`; unscaled, pre/post-index, register offset, `S`/`D`/`Q` pairs). A `Q` store in
 those forms checks both pages before it writes, one register at a time in a pair, as the interpreter does (`STR Qt`
-with an unsigned immediate offset was already native and still writes its two halves in turn). Vector `EXT` (`.8B`
+with an unsigned immediate offset was already native and still writes its two halves in turn). `LD1R` (every
+arrangement; no offset and post-index) is native; a faulting one changes no register. Vector `EXT` (`.8B`
 and `.16B`, every index) is native too, as are `FMUL`, `FMLA` and `FMLS` by element on `.2S`, `.4S` and `.2D` and their
 scalar `S`/`D` forms (every index), and vector `FADD`, `FSUB`, `FMUL`, `FDIV`, `FMLA` and `FMLS` on `.2S`, `.4S` and
 `.2D`. Those FP forms fall back to Tier-3 while FPCR.RMode, FZ or DN is set and, because compiled FP raises no exception
@@ -243,7 +244,8 @@ As of M3 Tier-4 also lowers LSE `LD<op>`, `ST<op>` and `SWP` (`B`/`H`/`W`/`X`) a
 `LDAR`/`STLR` (with `LDLAR`/`STLLR`) to an ordinary load and/or store: guest threads run one at a time on one host
 thread and are not switched inside an instruction, so that is atomic for them; parallel guest threads
 ([#1096](https://github.com/hffgzktbcc-blip/ounce-core/issues/1096)) would need host atomics. `CAS`/`CASP`,
-exclusives, `LDAPR`/`LDAPUR`/`STLUR`, vector structure loads/stores (`LD1`-`LD4`, `ST1`-`ST4`), most vector ALU
+exclusives, `LDAPR`/`LDAPUR`/`STLUR`, the other vector structure loads/stores (`LD1`-`LD4`, `ST1`-`ST4`,
+`LD2R`-`LD4R`), most vector ALU
 classes (including the other FP three-same operations, such as `FADDP`, `FABD`, `FMAX`/`FMIN` and the compares, and
 `FMULX`, half-precision and `FMLAL`/`FMLSL` by element), `Crc32`, crypto, and SVE continue to fall back to Tier-3.
 
