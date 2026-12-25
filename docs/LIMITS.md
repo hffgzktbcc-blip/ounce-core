@@ -938,6 +938,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `REVB`/`REVH`/`REVW` and `RBIT` also run on all three.
 - The predicated shifts by vector `ASR`, `LSR` and `LSL`, their reversed forms `ASRR`, `LSRR` and `LSLR`, and the forms
   that take 64-bit shift amounts also run on all three.
+- The predicated `SDIV`, `UDIV`, `SDIVR`, `UDIVR`, `SUBR`, `SABD`, `UABD`, `SMULH` and `UMULH` also run on all three.
 - The SVE2 pointer overlap predicates `WHILEWR` and `WHILERW` also run on all three. For pointers less than one element
   apart but not equal they follow the Arm pseudocode (every element active); `qemu-aarch64` 8.2.2 makes none active
   there. The `sve-kat` harness includes these cases, so CI compares them with its `ubuntu-24.04-arm` runner.

@@ -11,6 +11,7 @@
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - Immediate operand: integer `ADD`/`SUB`/`SUBR` and saturating forms, `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FDUP`/`FCPY`, unpredicated `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN`, `FCM<cc> #0.0`
 //! - Element counts on vectors (`INC`/`DEC<H|W|D>`) and saturating `SQINC`/`UQINC`/`SQDEC`/`UQDEC` (vector and scalar)
+//! - Predicated `SUBR`, `SABD`, `UABD`, `SMULH`, `UMULH`, `SDIV`, `UDIV`, `SDIVR`, `UDIVR`
 //! - Predicated `ASR`, `LSR`, `LSL` by vector, `ASRR`, `LSRR`, `LSLR`, and the forms with 64-bit shift amounts
 //! - Predicated unary `SXTB` to `UXTW`, `CLS`, `CLZ`, `CNT`, `CNOT`, `NOT`, `REVB`, `REVH`, `REVW`, `RBIT`
 //! - `UADDV` / `SADDV`, `SMAXV` / `UMAXV` / `SMINV` / `UMINV`, `FADDV` / `FMAXNMV` / `FMINNMV` / `FMAXV` / `FMINV`
@@ -35,6 +36,15 @@ pub enum PredIntOp {
     Umax,
     Smin,
     Umin,
+    Subr,
+    Sabd,
+    Uabd,
+    Smulh,
+    Umulh,
+    Sdiv,
+    Udiv,
+    Sdivr,
+    Udivr,
 }
 
 /// Predicated integer horizontal min/max reduction kind.
@@ -1012,6 +1022,14 @@ fn sat_add(value: u64, delta: i128, bits: u32, unsigned: bool) -> u64 {
     (x + delta).clamp(min, max) as u64 & mask
 }
 
+/// `SDIV` of one lane: division by zero gives zero, and the most negative value divided by -1 gives itself.
+fn signed_div(a: u64, b: u64, bits: u32) -> u64 {
+    match sign_extend_u64(b, bits) {
+        0 => 0,
+        divisor => sign_extend_u64(a, bits).wrapping_div(divisor) as u64 & lane_mask(bits),
+    }
+}
+
 /// One lane shifted by an unsigned element amount: at `bits` or more, `LSL`/`LSR` give zero and `ASR` the sign.
 fn shift_by_amount(kind: ShiftKind, x: u64, amount: u64, bits: u32) -> u64 {
     let s = amount.min(64) as u32;
@@ -1463,6 +1481,16 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             10 => PredIntOp::Smin,
             11 => PredIntOp::Umin,
             16 => PredIntOp::Mul,
+            3 => PredIntOp::Subr,
+            12 => PredIntOp::Sabd,
+            13 => PredIntOp::Uabd,
+            18 => PredIntOp::Smulh,
+            19 => PredIntOp::Umulh,
+            // The divides have no byte or halfword forms.
+            20 if (raw >> 23) & 1 != 0 => PredIntOp::Sdiv,
+            21 if (raw >> 23) & 1 != 0 => PredIntOp::Udiv,
+            22 if (raw >> 23) & 1 != 0 => PredIntOp::Sdivr,
+            23 if (raw >> 23) & 1 != 0 => PredIntOp::Udivr,
             _ => return None,
         };
         return Some(SveOp::PredInt {
@@ -2995,6 +3023,18 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                             (sa.min(sb) as u64) & mask
                         }
                         PredIntOp::Umin => a.min(b) & mask,
+                        PredIntOp::Subr => b.wrapping_sub(a) & mask,
+                        PredIntOp::Sabd => sign_extend_u64(a, bits).abs_diff(sign_extend_u64(b, bits)) & mask,
+                        PredIntOp::Uabd => a.abs_diff(b),
+                        PredIntOp::Smulh => {
+                            let product = i128::from(sign_extend_u64(a, bits)) * i128::from(sign_extend_u64(b, bits));
+                            (product >> bits) as u64 & mask
+                        }
+                        PredIntOp::Umulh => ((u128::from(a) * u128::from(b)) >> bits) as u64,
+                        PredIntOp::Sdiv => signed_div(a, b, bits),
+                        PredIntOp::Udiv => a.checked_div(b).unwrap_or(0),
+                        PredIntOp::Sdivr => signed_div(b, a, bits),
+                        PredIntOp::Udivr => b.checked_div(a).unwrap_or(0),
                     }
                 } else {
                     a

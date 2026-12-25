@@ -30,6 +30,7 @@
  * W registers (B, H, W, D), with values next to the saturation limits.
  * It also covers the predicated unary instructions (extends, CLS, CLZ, CNT, CNOT, NOT, REVB/H/W, RBIT).
  * It also covers the predicated shifts by vector (ASR, LSR, LSL, their reversed and 64-bit-amount forms).
+ * It also covers predicated SDIV, UDIV, their reversed forms, SUBR, SABD, UABD, SMULH and UMULH.
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -2002,8 +2003,8 @@ static void run_data(const char *insn, data_fn fn, unsigned small) {
     total_cases += DATA_ITERS;
 }
 
-/* The lane width in bytes of the last operand of "op z0.T, p0/m, z0.T, z1.T". */
-static unsigned shift_lane_bytes(const char *insn) {
+/* The lane width in bytes of the last operand of "op z0.T, p0/m, z0.T, z1.T", so that z1 holds small values too. */
+static unsigned operand_lane_bytes(const char *insn) {
     switch (insn[strlen(insn) - 1]) {
     case 'b': return 1;
     case 'h': return 2;
@@ -2042,10 +2043,23 @@ SHIFT_ALL(DATA_DEF)
 SHIFT_WIDE_ALL(DATA_DEF)
 
 static void run_predicated_shifts(void) {
-#define SHIFT_CALL(NAME, INSN) run_data(INSN, NAME, shift_lane_bytes(INSN));
+#define SHIFT_CALL(NAME, INSN) run_data(INSN, NAME, operand_lane_bytes(INSN));
     SHIFT_ALL(SHIFT_CALL)
 #define SHIFT_WIDE_CALL(NAME, INSN) run_data(INSN, NAME, 8);
     SHIFT_WIDE_ALL(SHIFT_WIDE_CALL)
+}
+
+#define DIVIDE_ALL(X)                                                                                  \
+    SH(X, sdiv, s) SH(X, sdiv, d) SH(X, udiv, s) SH(X, udiv, d) SH(X, sdivr, s) SH(X, sdivr, d)       \
+    SH(X, udivr, s) SH(X, udivr, d) SH(X, subr, b) SH(X, subr, h) SH(X, subr, s) SH(X, subr, d)       \
+    SH(X, sabd, b) SH(X, sabd, h) SH(X, sabd, s) SH(X, sabd, d) SH(X, uabd, b) SH(X, uabd, h)         \
+    SH(X, uabd, s) SH(X, uabd, d) SH(X, smulh, b) SH(X, smulh, h) SH(X, smulh, s) SH(X, smulh, d)     \
+    SH(X, umulh, b) SH(X, umulh, h) SH(X, umulh, s) SH(X, umulh, d)
+DIVIDE_ALL(DATA_DEF)
+
+static void run_predicated_divides(void) {
+#define DIVIDE_CALL(NAME, INSN) run_data(INSN, NAME, operand_lane_bytes(INSN));
+    DIVIDE_ALL(DIVIDE_CALL)
 }
 
 int main(void) {
@@ -2503,6 +2517,7 @@ int main(void) {
     run_element_counts();
     run_predicated_unary();
     run_predicated_shifts();
+    run_predicated_divides();
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
