@@ -1,7 +1,9 @@
 //! Linux AArch64 signal delivery: synchronous SIGSEGV, SIGBUS, SIGILL and SIGTRAP, and signals raised with
 //! `tkill`/`tgkill`, `kill` or `rt_sigqueueinfo`. Frames follow the Linux UAPI rt_sigframe/ucontext layout; guest handlers may return or
 //! siglongjmp away.
-use super::syscalls::{E2BIG, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, ENOMEM, EPERM, ESRCH, Outcome, Process, UID};
+use super::syscalls::{
+    E2BIG, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, ENOMEM, EPERM, EPIPE, ESRCH, Outcome, Process, UID,
+};
 use crate::cpu::{Cpu, CpuError, Instruction};
 use crate::mmu::{Memory, MemoryError, Permission};
 use std::cell::Cell;
@@ -30,6 +32,7 @@ const SI_TKILL: i32 = -6;
 const SI_USER: i32 = 0;
 /// `si_code` of the kernel's own `SIGALRM`.
 const SI_KERNEL: i32 = 128;
+const SIGPIPE: u64 = 13;
 pub(super) const SIGALRM: u64 = 14;
 pub(super) const SIGCHLD: u64 = 17;
 /// `si_code` for a child that exited normally (`CLD_EXITED`).
@@ -535,6 +538,23 @@ impl Process {
             self.signals.push(PendingSignal { sig, target_tid, info });
         }
         self.deliver_pending().unwrap_or(Outcome::Return(0))
+    }
+
+    /// The outcome of a write that returned `written`. As on Linux, a write that found no reader sends `SIGPIPE` to the
+    /// writing thread, and is `EPIPE` if the process lives to see it.
+    pub(super) fn sigpipe_after(&mut self, written: i64) -> Outcome {
+        if written != -EPIPE {
+            return Outcome::Return(written);
+        }
+        let mut info = [0u8; 48];
+        info[0..4].copy_from_slice(&(SIGPIPE as i32).to_le_bytes());
+        info[8..12].copy_from_slice(&SI_USER.to_le_bytes());
+        info[16..20].copy_from_slice(&self.pid.to_le_bytes());
+        info[20..24].copy_from_slice(&(UID as u32).to_le_bytes());
+        match self.send_signal(SIGPIPE, Some(self.current_tid), Some(info)) {
+            Outcome::Return(_) => Outcome::Return(-EPIPE),
+            ended => ended,
+        }
     }
 
     /// Queues `sig` (1 to 64) on this process from another guest process — a cross-task `kill` or

@@ -35,6 +35,7 @@ commands=(
   '(bin/busybox sleep 1; bin/busybox md5sum data/text) & wait; echo status=$?; (bin/busybox sleep 1; exit 7) & wait $!; echo status=$?'
   'bin/bash-static -c "bin/busybox wc -c <data/text & wait \$!; echo status=\$?; bin/busybox false & wait \$!; echo status=\$?"'
   'bin/busybox seq 1 20000 | bin/busybox sha256sum; bin/busybox cat bin/busybox | bin/busybox wc -c'
+  'bin/bash-static -c "bin/busybox yes | bin/busybox head -n 2; echo \${PIPESTATUS[0]}"'
 )
 
 failed=0
@@ -42,7 +43,8 @@ n=0
 for command in "${commands[@]}"; do
   n=$((n + 1))
   want_status=0
-  want=$(cd "$root" && env -i bin/busybox sh -c "$command") || want_status=$?
+  # CI runners start with SIGPIPE ignored, which children inherit; the guest starts with default signals
+  want=$(cd "$root" && env --default-signal=PIPE -i bin/busybox sh -c "$command") || want_status=$?
   for engine in "${engines[@]}"; do
     status=0
     got=$("$OC" run-elf --cpu="$engine" --root="$root" "$root/bin/busybox" -- sh -c "$command" 2>"$root/err") || status=$?

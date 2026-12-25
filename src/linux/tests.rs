@@ -910,6 +910,45 @@ fn a_write_with_no_room_waits_for_the_reader_on_every_tier() {
     }
 }
 
+/// Sets `SIGPIPE` to `SIG_IGN`, as a program must on Linux to see `EPIPE` from a write with no reader.
+fn ignore_sigpipe(proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory) {
+    const ACT: u64 = 0x7000_0000;
+    mem.map_range(ACT, 0x1000, crate::mmu::Permission::READ_WRITE);
+    mem.write_u64(ACT, 1).unwrap();
+    let ignored = proc.dispatch(
+        super::syscalls::SYS_RT_SIGACTION,
+        [13, ACT, 0, 8, 0, 0],
+        mem,
+        &mut Capture::default(),
+    );
+    assert_eq!(ignored, super::syscalls::Outcome::Return(0));
+}
+
+const SIGPIPE_FIXTURE: &[u8] = include_bytes!("../../tests/linux-elf/bin/sigpipe.elf");
+
+/// `sigpipe.c`: a write with no reader raises `SIGPIPE` in the writing thread, unless `MSG_NOSIGNAL` says not to, and is
+/// `EPIPE` if the process lives to see it. `sigpipe.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn a_write_with_no_reader_raises_sigpipe_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/sigpipe.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let argv = ["sigpipe".to_string()];
+            let r = run(SIGPIPE_FIXTURE, &argv, &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
+        }
+    }
+}
+
 const WAITERS: &[u8] = include_bytes!("../../tests/linux-elf/bin/waiters.elf");
 
 /// `waiters.c` (#1632): two threads that both wait, on a pipe, an epoll instance, a timer or a timeout, each finish
@@ -10309,6 +10348,7 @@ fn pipe2_transfers_bytes_and_handles_close_flags_and_faults() {
     let mut proc = Process::new(0x10_0000);
     let mut mem = Memory::new();
     mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    ignore_sigpipe(&mut proc, &mut mem);
     let mut out = Capture::default();
 
     // Unknown flag -> EINVAL, bad pointer -> EFAULT
@@ -10429,6 +10469,7 @@ fn fork_shares_a_pipe_and_closes_it_together() {
     let mut parent = Process::new(0x10_0000);
     let mut mem = Memory::new();
     mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    ignore_sigpipe(&mut parent, &mut mem);
     let mut out = Capture::default();
     assert_eq!(
         parent.dispatch(SYS_PIPE2, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
@@ -10584,6 +10625,7 @@ fn forked_child_exec_closes_only_its_own_cloexec_descriptors() {
     let mut parent = Process::new(0x10_0000);
     let mut mem = Memory::new();
     mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    ignore_sigpipe(&mut parent, &mut mem);
     let mut out = Capture::default();
     assert_eq!(
         parent.dispatch(SYS_PIPE2, [0x1000, O_CLOEXEC, 0, 0, 0, 0], &mut mem, &mut out),
@@ -11276,6 +11318,7 @@ fn socketpair_is_a_two_way_stream_like_linux() {
     let mut proc = Process::new(0x10_0000);
     let mut mem = Memory::new();
     mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    ignore_sigpipe(&mut proc, &mut mem);
     let mut out = Capture::default();
     let mut call =
         |proc: &mut Process, mem: &mut Memory, nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, mem, &mut out) {
