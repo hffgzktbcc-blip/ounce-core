@@ -20,6 +20,8 @@ pub const SYS_SCHED_YIELD: u64 = 124;
 pub const SYS_GETTID: u64 = 178;
 pub const SYS_CLONE: u64 = 220;
 pub const SYS_PRCTL: u64 = 167;
+const SYS_SET_ROBUST_LIST: u64 = 99;
+pub const SYS_GET_ROBUST_LIST: u64 = 100;
 const SYS_NANOSLEEP: u64 = 101;
 const SYS_CLOCK_NANOSLEEP: u64 = 115;
 const PR_SET_NAME: u64 = 15;
@@ -51,6 +53,15 @@ const FUTEX_WAKE_BITSET: u64 = 10;
 /// `FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME`: neither changes anything here
 const FUTEX_OP_FLAGS: u64 = 128 | 256;
 
+/// The bits of a robust or PI futex word: the owner's tid, and two flags.
+const FUTEX_WAITERS: u32 = 0x8000_0000;
+const FUTEX_OWNER_DIED: u32 = 0x4000_0000;
+const FUTEX_TID_MASK: u32 = 0x3FFF_FFFF;
+/// `sizeof(struct robust_list_head)`: `list.next`, `futex_offset`, `list_op_pending`.
+pub const ROBUST_LIST_HEAD_SIZE: u64 = 24;
+/// The most entries one walk follows, so that a looping list ends (Linux's `ROBUST_LIST_LIMIT`).
+const ROBUST_LIST_LIMIT: u32 = 2048;
+
 const EAGAIN: i64 = 11;
 /// Most guest threads alive at once (the main thread included); `clone` beyond it is `EAGAIN`.
 pub const MAX_LIVE_THREADS: usize = 4096;
@@ -76,6 +87,8 @@ struct Thread {
     /// The thread's registers while it is not running (the running thread's live in `Cpu::regs`).
     regs: Option<Box<CpuRegisters>>,
     clear_child_tid: u64,
+    /// `set_robust_list`'s head in guest memory; 0: none.
+    robust_list: u64,
     wait: Option<Wait>,
     /// Blocked reading an empty pipe or socket; it retries once another syscall may have changed one.
     io_blocked: bool,
@@ -146,6 +159,7 @@ impl Threads {
                 tid: pid,
                 regs: None,
                 clear_child_tid: 0,
+                robust_list: 0,
                 wait: None,
                 io_blocked: false,
                 io_timed: false,
@@ -188,6 +202,7 @@ impl Threads {
                 tid: pid,
                 regs: Some(regs),
                 clear_child_tid,
+                robust_list: 0,
                 wait: None,
                 io_blocked: false,
                 io_timed: false,
@@ -286,9 +301,9 @@ impl Threads {
     /// blocked (futex, I/O, a child wait or a vfork wait): Linux kills them all, and here their table
     /// entries, saved registers and waits are dropped with them. Their `clear_child_tid` words are not
     /// zeroed first: on Linux that write lands in the old address space `exec` is discarding, so it is
-    /// unobservable in the new image, and robust-futex lists are not walked for a killed thread either
-    /// (they are not walked on thread exit either; see `set_robust_list`). The state exec clears (a
-    /// `clear_child_tid` address, a futex or I/O wait, `comm`) starts over. Tids are never reused, so
+    /// unobservable in the new image. The caller has walked their robust lists (`release_robust_lists`),
+    /// whose writes can be seen by another process. The state exec clears (a `clear_child_tid` address,
+    /// a robust list, a futex or I/O wait, `comm`) starts over. Tids are never reused, so
     /// the next id handed out stays above every one given so far. The caller has already put the new
     /// image's entry in the registers.
     pub fn exec_reset(&mut self) {
@@ -298,6 +313,7 @@ impl Threads {
             tid: self.pid,
             regs: None,
             clear_child_tid: 0,
+            robust_list: 0,
             wait: None,
             io_blocked: false,
             io_timed: false,
@@ -317,6 +333,78 @@ impl Threads {
         self.list.iter().any(|t| u64::from(t.tid) == tid)
     }
 
+    /// The robust list head of thread `tid` (0: the running one), or `None` when this process has no such thread.
+    /// A leader that exited while other threads run still answers, with no list.
+    pub fn robust_list_of(&self, tid: u32) -> Option<u64> {
+        if tid == 0 {
+            return Some(self.list[self.current].robust_list);
+        }
+        match self.list.iter().find(|t| t.tid == tid) {
+            Some(t) => Some(t.robust_list),
+            None => (tid == self.pid).then_some(0),
+        }
+    }
+
+    /// What the kernel does with every thread's robust list when the process exits, is killed or execs.
+    pub fn release_robust_lists(&mut self, mmu: &mut Memory) {
+        for i in 0..self.list.len() {
+            self.release_robust_list(i, mmu);
+        }
+    }
+
+    /// Walks the robust list of the thread at `index`, which is exiting, and drops the registration.
+    fn release_robust_list(&mut self, index: usize, mmu: &mut Memory) {
+        let head = std::mem::take(&mut self.list[index].robust_list);
+        if head != 0 {
+            // as on Linux, a fault or a misaligned futex word ends the walk and nobody is told
+            let _ = self.walk_robust_list(head, self.list[index].tid, mmu);
+        }
+    }
+
+    /// Linux's `exit_robust_list`: every listed futex that thread `tid` still owns is marked `FUTEX_OWNER_DIED`.
+    /// Bit 0 of a list pointer says that the entry it leads to is a PI futex.
+    fn walk_robust_list(&mut self, head: u64, tid: u32, mmu: &mut Memory) -> Option<()> {
+        let split = |pointer: u64| (pointer & !1, pointer & 1 != 0);
+        let (mut entry, mut pi) = split(mmu.read_u64(head).ok()?);
+        let offset = mmu.read_u64(head.wrapping_add(8)).ok()?;
+        let (pending, pending_pi) = split(mmu.read_u64(head.wrapping_add(16)).ok()?);
+        for _ in 0..ROBUST_LIST_LIMIT {
+            if entry == head {
+                break;
+            }
+            // read before the word is marked: whoever takes the lock next may link the entry elsewhere
+            let next = mmu.read_u64(entry).ok();
+            if entry != pending {
+                self.mark_owner_died(entry.wrapping_add(offset), tid, pi, false, mmu)?;
+            }
+            (entry, pi) = split(next?);
+        }
+        if pending != 0 {
+            self.mark_owner_died(pending.wrapping_add(offset), tid, pending_pi, true, mmu)?;
+        }
+        Some(())
+    }
+
+    /// Linux's `handle_futex_death` for the futex word at `addr`. `pending` marks the lock or unlock that was
+    /// under way (`list_op_pending`).
+    fn mark_owner_died(&mut self, addr: u64, tid: u32, pi: bool, pending: bool, mmu: &mut Memory) -> Option<()> {
+        if !addr.is_multiple_of(4) {
+            return None;
+        }
+        let word = mmu.read_u32(addr).ok()?;
+        let owner = word & FUTEX_TID_MASK;
+        // an unlock or a woken waiter cut off before the wake reached the next one
+        if pending && !pi && owner == 0 {
+            self.wake(addr, 1, u32::MAX);
+        } else if owner == tid {
+            mmu.write_u32(addr, (word & FUTEX_WAITERS) | FUTEX_OWNER_DIED).ok()?;
+            if !pi && word & FUTEX_WAITERS != 0 {
+                self.wake(addr, 1, u32::MAX);
+            }
+        }
+        Some(())
+    }
+
     /// Handles the thread syscalls; anything else is `Step::NotMine`.
     pub fn syscall(&mut self, nr: u64, a: [u64; 6], cpu: &mut Cpu, mmu: &mut Memory) -> Step {
         match nr {
@@ -327,6 +415,18 @@ impl Threads {
                 self.list[self.current].clear_child_tid = a[0];
                 Step::Return(i64::from(self.current_tid()))
             }
+            // the head is the thread's; `Process::dispatch` checks the length and answers the call
+            SYS_SET_ROBUST_LIST => {
+                if a[1] == ROBUST_LIST_HEAD_SIZE {
+                    self.list[self.current].robust_list = a[0];
+                }
+                Step::NotMine
+            }
+            // a pid that names no thread of this process is the runner's: it sees the other processes
+            SYS_GET_ROBUST_LIST => match self.robust_list_of(a[0] as u32) {
+                Some(head) => Step::Return(put_robust_list(head, a[1], a[2], mmu)),
+                None => Step::NotMine,
+            },
             SYS_SCHED_YIELD if self.list.len() > 1 => {
                 cpu.regs.write_x(0, 0);
                 self.switch_from_current(cpu)
@@ -480,6 +580,7 @@ impl Threads {
             tid,
             regs: Some(regs),
             clear_child_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
+            robust_list: 0,
             wait: None,
             io_blocked: false,
             io_timed: false,
@@ -638,6 +739,8 @@ impl Threads {
     }
 
     fn exit_thread(&mut self, status: i32, cpu: &mut Cpu, mmu: &mut Memory) -> Step {
+        // before the joiner is woken, as on Linux: it finds the locks already marked
+        self.release_robust_list(self.current, mmu);
         let me = &self.list[self.current];
         if me.tid == self.pid {
             self.leader_status = Some(status);
@@ -726,6 +829,15 @@ impl Threads {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^= z >> 31;
         Some(candidates[(z % candidates.len() as u64) as usize])
+    }
+}
+
+/// `get_robust_list`'s answer: the head's size to `len_ptr`, then the head to `head_ptr`, in Linux's order.
+pub fn put_robust_list(head: u64, head_ptr: u64, len_ptr: u64, mmu: &mut Memory) -> i64 {
+    if mmu.write_u64(len_ptr, ROBUST_LIST_HEAD_SIZE).is_err() || mmu.write_u64(head_ptr, head).is_err() {
+        -EFAULT
+    } else {
+        0
     }
 }
 

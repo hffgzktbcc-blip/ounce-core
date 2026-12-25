@@ -1073,6 +1073,32 @@ fn rt_sigsuspend_waits_for_a_handled_signal_on_every_tier() {
     }
 }
 
+const ROBUST: &[u8] = include_bytes!("../../tests/linux-elf/bin/robust.elf");
+
+/// `robust.c` (#1091): the locks a thread lists with `set_robust_list` are marked `FUTEX_OWNER_DIED` and a waiter is
+/// woken when the thread exits, or when its process exits, is killed or execs; `get_robust_list` answers for any
+/// thread. `qemu-aarch64` answers `set_robust_list` with `ENOSYS`, so `robust.expected` is what the same calls print
+/// on real Linux (x86_64 6.18), and CI runs this ELF on real AArch64 Linux.
+#[test]
+fn robust_futex_lists_are_walked_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/robust.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let r = run(ROBUST, &["robust".into()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
+        }
+    }
+}
+
 const WAITINTR: &[u8] = include_bytes!("../../tests/linux-elf/bin/waitintr.elf");
 
 /// `waitintr.c` (#1091): a handled signal ends a blocked `pselect6` or `epoll_pwait` with `EINTR`, whether a timer,

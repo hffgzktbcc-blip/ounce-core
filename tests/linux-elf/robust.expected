@@ -1,0 +1,45 @@
+set_bad_size=-22
+set=0
+get=0
+  head_is_ours=1
+  len=24
+get_by_tid=0
+  head_is_ours=1
+get_no_such_thread=-3
+get_negative_pid=-3
+get_bad_head_pointer=-14
+get_bad_len_pointer=-14
+new_thread_head=0
+get_other_thread=1
+held=died
+held_waited_for=died+waiters
+held_pi_entry=died+waiters
+held_by_another=other
+pending_free=free
+waiter_woken=0
+pi_entry_waiter=-110
+pending_waiter_woken=0
+faulting list
+  listed=died
+  pending=owned
+looping list
+  listed=died
+  pending=died
+child_exit
+  head_at_start=0
+  sees_parent_head=1
+  lock=died
+  status=0
+child_killed
+  head_at_start=0
+  sees_parent_head=1
+  lock=died
+  status=9
+child_exec
+  head_at_start=0
+  sees_parent_head=1
+  lock=died
+  status=0
+file_mapping
+  lock=died
+  status=9

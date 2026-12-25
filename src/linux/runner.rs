@@ -9,7 +9,7 @@ use super::syscalls::{
     SYS_PREADV2, SYS_PSELECT6, SYS_PWRITEV2, SYS_READ, SYS_READV, SYS_RT_SIGSUSPEND, SYS_RT_SIGTIMEDWAIT,
     SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID, SYS_WRITE, SYS_WRITEV, WNOHANG,
 };
-use super::threads::{Step, Threads};
+use super::threads::{SYS_GET_ROBUST_LIST, Step, Threads, put_robust_list};
 use crate::cpu::tier2_jit::BlockExit;
 use crate::cpu::{Cpu, CpuEngine, CpuError, CpuRegisters, CpuTier, StepResult};
 use crate::gdb::{Debugger, Target};
@@ -271,6 +271,12 @@ pub(super) enum SvcAction {
         sig: u64,
         info: Option<[u8; 48]>,
     },
+    /// `get_robust_list` of a thread outside this process: the runner looks the thread up in the task table.
+    RobustList {
+        tid: u32,
+        head_ptr: u64,
+        len_ptr: u64,
+    },
     /// `pidfd_open` for a target PID: the runner validates the PID exists and allocates a pidfd
     /// in the calling process's descriptor table.
     PidFdOpen {
@@ -399,6 +405,14 @@ pub(super) fn handle_svc(
     }
     proc.cur_sp = cpu.regs.sp;
     proc.wait_expired = threads.take_expired();
+    if nr == SYS_GET_ROBUST_LIST {
+        // `Threads` answered for this process's own threads: another process is in the task table
+        return SvcAction::RobustList {
+            tid: args[0] as u32,
+            head_ptr: args[1],
+            len_ptr: args[2],
+        };
+    }
     let outcome = match guarded(|| proc.dispatch(nr, args, mmu, out)) {
         Ok(o) => o,
         Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
@@ -838,6 +852,18 @@ struct Task {
     threads: Threads,
 }
 
+impl Task {
+    /// What the kernel does with robust futexes when a process exits, is killed or execs: every thread's list is
+    /// walked. The writes also go to the file behind a shared mapping, which no later system call would do.
+    fn release_robust_lists(&mut self) {
+        let mmu = &mut self.mmu.borrow_mut();
+        // an error here (the file changed size) is one the last system call has already reported
+        let _ = self.proc.sync_shared(mmu);
+        self.threads.release_robust_lists(mmu);
+        let _ = self.proc.sync_shared(mmu);
+    }
+}
+
 /// Maximum live guest processes (including the main process) allowed at once. A fork past this
 /// cap fails with `EAGAIN`, matching Linux `RLIMIT_NPROC` and keeping a fork bomb from exhausting
 /// host memory (in the spirit of `MAX_LIVE_THREADS`).
@@ -1054,6 +1080,7 @@ impl TaskTable {
     /// fork/wait loop does not keep every dead child's memory. A `CLONE_VFORK` parent sleeping on
     /// this child wakes too, exec or not, as on Linux. Returns the exiting task's pid.
     fn remove_task(&mut self, index: usize, kind: ExitKind) -> u32 {
+        self.tasks[index].release_robust_lists();
         self.tasks[index].proc.close_all_fds();
         let task = &self.tasks[index];
         let (pid, ppid) = (task.proc.pid, task.proc.ppid);
@@ -1126,6 +1153,16 @@ impl TaskTable {
         // another task to EOF (or its last reader away): let every blocked reader retry
         self.wake_io_waiters();
         pid
+    }
+
+    /// `get_robust_list` of a thread outside the caller's process (so never 0): the head it registered, 0 for a
+    /// zombie, and `ESRCH` for no such thread. A process id names that process before a later thread elsewhere.
+    fn robust_list_of(&self, tid: u32) -> Result<u64, i64> {
+        self.task_index(tid)
+            .and_then(|i| self.tasks[i].threads.robust_list_of(tid))
+            .or_else(|| self.tasks.iter().find_map(|t| t.threads.robust_list_of(tid)))
+            .or_else(|| self.tasks.iter().any(|t| t.proc.is_zombie_child(tid)).then_some(0))
+            .ok_or(-ESRCH)
     }
 
     /// The index of the live task with this pid, if any.
@@ -1370,6 +1407,8 @@ fn exec_task(
     )
     .map_err(|e| exec_errno(&e))?;
     let brk_start = loaded.image.brk_start;
+    // the old image ends here: a `CLONE_VM` parent sees what its robust locks are left as
+    task.release_robust_lists();
     task.mmu = MmuHandle::new(loaded.mmu);
     task.proc.exec_reset(brk_start, &spec.path, &spec.image, loaded.auxv);
     task.threads.exec_reset();
@@ -1815,6 +1854,14 @@ fn run_traced(
                                 );
                             }
                         }
+                    }
+                    SvcAction::RobustList { tid, head_ptr, len_ptr } => {
+                        let ret = match tasks.robust_list_of(tid) {
+                            Ok(head) => put_robust_list(head, head_ptr, len_ptr, &mut tasks.current().mmu.borrow_mut()),
+                            Err(e) => e,
+                        };
+                        cpu.regs.write_x(0, ret as u64);
+                        continue;
                     }
                     SvcAction::PidFdOpen { pid, flags } => {
                         // pidfd_open: validate the PID exists in the task table and allocate a pidfd

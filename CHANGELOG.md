@@ -9,6 +9,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 - Fixed: in `run-elf`, when the newest process killed an older one, the killer carried on inside the first process's memory: `timeout 1 sleep 5` from a shell ended in a memory fault, or the run ended early with status 0.
 - Fixed: `run-elf` has `/dev/zero`, so `dd if=/dev/zero` and `head -c N /dev/zero` work.
 - Fixed: in `run-elf`, a write to a pipe or socket with no reader now sends `SIGPIPE`, as on Linux: `yes | head` ends quietly and the shell reports 141.
+- Fixed: in `run-elf`, a robust mutex (`PTHREAD_MUTEX_ROBUST`) held by a thread that exited was never released, so the next lock stopped the run as a deadlock; the kernel's robust-list walk now marks it and the next locker gets `EOWNERDEAD`. `get_robust_list` now works.
 - Fixed: in `run-elf`, `ppoll` with no timeout (`poll(fds, n, -1)`) on pipes or `eventfd`s waits instead of answering 0, so `xz -dc | ...` no longer stops after 64 KiB with exit status 0.
 - Fixed: in `run-elf`, two threads of one process that both waited (`select`, `epoll_wait`, a pipe `read`) woke each other for ever, so neither timeout ran out and the run ended on its instruction budget (#1632). `select` on an epoll instance that watches a timer now waits for the timer.
 - Fixed: in `run-elf`, a write to a full pipe or socket now waits for the reader, as on Linux, instead of failing with `EAGAIN`; shell pipelines longer than 64 KiB (`seq 1 20000 | sha256sum`) no longer lose data.

@@ -280,6 +280,10 @@ fn drive_with_clock(
                     SvcAction::Kill { .. } => {
                         cpu.regs.write_x(0, -ESRCH as u64);
                     }
+                    // get_robust_list of a thread this process does not have: there is no other process
+                    SvcAction::RobustList { .. } => {
+                        cpu.regs.write_x(0, -ESRCH as u64);
+                    }
                     // pidfd_open: natively the guest is the only process, so only its own pid
                     // exists; a pidfd on it is valid but never signals while it runs
                     SvcAction::PidFdOpen { pid, flags } => {
