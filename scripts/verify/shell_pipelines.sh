@@ -43,7 +43,8 @@ n=0
 for command in "${commands[@]}"; do
   n=$((n + 1))
   want_status=0
-  want=$(cd "$root" && env -i bin/busybox sh -c "$command") || want_status=$?
+  # CI runners start with SIGPIPE ignored, which children inherit; the guest starts with default signals
+  want=$(cd "$root" && env --default-signal=PIPE -i bin/busybox sh -c "$command") || want_status=$?
   for engine in "${engines[@]}"; do
     status=0
     got=$("$OC" run-elf --cpu="$engine" --root="$root" "$root/bin/busybox" -- sh -c "$command" 2>"$root/err") || status=$?

@@ -710,7 +710,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `EAFNOSUPPORT`, and `SOCK_SEQPACKET` `ESOCKTNOSUPPORT`.
 - `read`, `write`, `send`, `recv`, `ppoll`, `dup` and `close` work on them; `sendmsg`/`recvmsg`, `shutdown` and the
   socket options are not implemented.
-- `read`/`readv` and `write`/`writev`/`send` block as on pipes, `ppoll` never waits on them, `EPIPE` comes with `SIGPIPE` unless `send` has `MSG_NOSIGNAL`,
+- `read`/`readv` and `write`/`writev`/`send` block as on pipes, `ppoll` never waits on them, `EPIPE` comes with `SIGPIPE` unless `send` has `MSG_NOSIGNAL` (the guest starts with `SIGPIPE` at its default even when `run-elf`'s own parent ignored it),
   and `fstatfs` reports the tmpfs.
 - `eventfd2` (`EFD_CLOEXEC`, `EFD_NONBLOCK`, `EFD_SEMAPHORE`) takes one of the same descriptors; a `read` of a zero
   counter blocks the calling guest thread like an empty pipe, as does a `write` that would overflow, and `writev` adds

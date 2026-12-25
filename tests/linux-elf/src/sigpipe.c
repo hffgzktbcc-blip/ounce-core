@@ -99,6 +99,8 @@ static int child_doing(int how) {
 void _start(void) {
     pid = sys6(SYS_getpid, 0, 0, 0, 0, 0, 0);
     char c = 'x';
+    /* a parent may have ignored it, as CI runners do, and that is inherited */
+    action(0);
 
     line("write_status", child_doing(0));
     line("writev_status", child_doing(1));
