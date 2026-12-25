@@ -291,7 +291,8 @@ Each bullet moves text unchanged from the row named in bold.
   independent outside reproduction).
 - Since #1419, `rerun-no-runner.yml` reruns the failed jobs when a CI or Differential verification job was cancelled
   because GitHub never assigned a runner ("not acquired by Runner"), up to four attempts in total (attempts 1-3 are rerun
-  automatically); that capacity rerun adds no coverage and does not change the scope limits above.
+  automatically); that capacity rerun adds no coverage and does not change the scope limits above. A run that has a
+  newer one for the same branch and event is not rerun, because the rerun could cancel the newer one.
 
 ## Known gaps in what the Linux ELF runner and CPU models execute
 

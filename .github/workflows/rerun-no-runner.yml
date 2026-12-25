@@ -13,6 +13,10 @@ name: Rerun no-runner jobs
 # (Three attempts was not enough on 2026-12-17: a macOS runner-capacity outage outlasted all three
 # auto-reruns and main stayed red ~1h17m until a manual attempt 4 went green in ~60s.)
 #
+# A run that has a newer one for the same branch and event is left alone: a rerun joins its old
+# concurrency group again, and where that group cancels in progress it cancels the newer run. On
+# 2026-12-25 a rerun of the run for one main commit cancelled the run for the next.
+#
 # Scope: CI and Differential verification, the two workflows where this was observed, and the
 # nightly instruction sequences, which run on the Arm runner. The nightly fuzz has its own watchdog (nightly-fuzz-watchdog.yml) that re-dispatches it, so it is
 # deliberately not listed here. Add a workflow name below to cover it too.
@@ -43,6 +47,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
         run: |
           set -euo pipefail
           cancelled_ids=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" --paginate \
@@ -64,6 +71,13 @@ jobs:
           done <<< "$cancelled_ids"
           if [ "$found" -eq 0 ]; then
             echo "No cancelled job in run $RUN_ID carries the 'not acquired by Runner' annotation. Nothing to do."
+            exit 0
+          fi
+          # Asked last, so that little time passes between the answer and the rerun.
+          newest=$(gh api -X GET "repos/$GH_REPO/actions/workflows/$WORKFLOW_ID/runs" \
+            -f branch="$HEAD_BRANCH" -f event="$RUN_EVENT" -f per_page=1 --jq '.workflow_runs[0].id')
+          if [ "$newest" != "$RUN_ID" ]; then
+            echo "Run $RUN_ID is superseded: the newest $RUN_EVENT run on $HEAD_BRANCH is $newest. Not rerunning."
             exit 0
           fi
           echo "Rerunning the failed jobs of run $RUN_ID (attempt $RUN_ATTEMPT)."
