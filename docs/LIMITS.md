@@ -872,6 +872,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `PTRUE`/`PTRUES`, `PFALSE`, `PTEST`, `BRKA`/`BRKB`/`BRKAS`/`BRKBS`, predicate `AND`/`BIC`/`EOR`/`ORR`/`NAND`/`NOR`/`ORN`
   (`S`), `WHILELT`/`WHILELO`/`WHILELE`/`WHILELS`, `INDEX`, `SEL`, `COMPACT`, vector and predicate
   `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, `REV` (vector and predicate),
+  `SUNPKLO`/`SUNPKHI`/`UUNPKLO`/`UUNPKHI`, `PUNPKLO`/`PUNPKHI`,
   predicated `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU`/`FCVT` (half, single, double), `MOVPRFX`, `DUP` element/GPR/imm, `CPY` imm,
   `LDR`/`STR Zt`, `LDR`/`STR Pt`, `LD1{B,H,W,D}`/`ST1{B,H,W,D}` including widening `LD1`/`LD1S{B,H,W}` and narrowing
   `ST1{B,H,W}`, unpredicated and predicated `ADD`/`SUB`/`MUL`/`MLA`/`MLS`/`MAD`/`MSB`,
@@ -891,6 +892,11 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   words of these encodings that qemu runs. Counts, from a local run that is not committed: 134,688 words
   enumerated against the decoder, and 64,738 defined words (438,720 executions) with identical results. The `sve-kat`
   harness now includes these forms.
+- The element counts on vectors (`INCH`/`INCW`/`INCD`, `DECH`/`DECW`/`DECD`) and the saturating counts `SQINC`, `UQINC`,
+  `SQDEC` and `UQDEC` (`H`/`W`/`D` on a vector; `B`/`H`/`W`/`D` on a general register, `X` and `W` forms) also run on all
+  three. From a local run that is not committed: the decoder accepts exactly the 819,200 words that `objdump` names as
+  these instructions, and 26,100 of them (156,600 executions) gave the same results in `qemu-aarch64` 8.2.2, the
+  interpreter and Tier-3. The `sve-kat` harness includes them, so CI compares them with its `ubuntu-24.04-arm` runner.
 - The SVE2 bitwise ternary instructions `EOR3`, `BCAX`, `BSL`, `BSL1N`, `BSL2N` and `NBSL`, the
   absolute-difference-and-accumulate pair `SABA`/`UABA`, and the predicated halving adds and subtracts
   `SHADD`/`UHADD`/`SHSUB`/`UHSUB`/`SRHADD`/`URHADD`/`SHSUBR`/`UHSUBR`, and the predicated saturating adds and subtracts
@@ -909,6 +915,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `SQDMLALB`/`SQDMLALT`/`SQDMLSLB`/`SQDMLSLT`, and the saturating extract narrow
   `SQXTNB`/`SQXTNT`/`UQXTNB`/`UQXTNT`/`SQXTUNB`/`SQXTUNT` (all three source sizes), and the shift right narrow
   `SHRNB`/`SHRNT`/`RSHRNB`/`RSHRNT`/`SQSHRNB`/`SQSHRNT`/`SQRSHRNB`/`SQRSHRNT`/`UQSHRNB`/`UQSHRNT`/`UQRSHRNB`/`UQRSHRNT`/`SQSHRUNB`/`SQSHRUNT`/`SQRSHRUNB`/`SQRSHRUNT` (all three source sizes and every shift amount), and the narrowing adds and subtracts `ADDHNB`/`ADDHNT`/`RADDHNB`/`RADDHNT`/`SUBHNB`/`SUBHNT`/`RSUBHNB`/`RSUBHNT` (all three source sizes), and the shift left long `SSHLLB`/`SSHLLT`/`USHLLB`/`USHLLT` (all three source sizes and every shift amount), and the shift right and accumulate `SSRA`/`USRA`/`SRSRA`/`URSRA` and shift and insert `SRI`/`SLI` (all four element sizes and every shift amount), and the polynomial multiply long `PMULLB`/`PMULLT` (H from B and D from S), also run (the first SVE2 pieces; the rest of SVE2 is not built).
+- The SVE2 pointer overlap predicates `WHILEWR` and `WHILERW` also run on all three. For pointers less than one element
+  apart but not equal they follow the Arm pseudocode (every element active); `qemu-aarch64` 8.2.2 makes none active
+  there. The `sve-kat` harness includes these cases, so CI compares them with its `ubuntu-24.04-arm` runner.
 - Remaining SVE encodings, the rest of SVE2, SME and MTE remain unimplemented, and none of these is advertised in
   `AT_HWCAP` or `AT_HWCAP2` yet.
 - Tried unimplemented encodings (e.g. `SADDV .D`, SME `ZERO`, MTE `STG` and `IRG`) stop the run as `unimplemented_insn`

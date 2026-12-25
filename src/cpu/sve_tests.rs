@@ -127,10 +127,175 @@ fn sve_decode_and_unimplemented_neighbours() {
         0x05A2_0020,    // ZIP1 Zd.Q (F64MM, not implemented)
         0x0522_5820,    // predicate ZIP/UZP/TRN with opc=6 (unallocated)
         0x0522_5C20,    // predicate ZIP/UZP/TRN with opc=7 (unallocated)
-        0x0530_4020,    // PUNPKLO (not implemented; neighbours predicate REV)
+        0x0530_4030,    // PUNPKLO with bit 4 set (unallocated; neighbours predicate REV)
         0x0560_0C20,    // SVE2 EXT (constructive two-register form)
         0x0523_2820,    // TBL (two-register, SVE2)
         0x0522_2C20,    // TBX (SVE2)
+    ] {
+        assert!(
+            matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
+            "{raw:08x} must stay Unimplemented"
+        );
+    }
+}
+
+/// `(word, source register, result)`, recorded from `qemu-aarch64` 8.2.2 at a 128-bit vector length. The source is Zn
+/// (or Pn for `PUNPK*`), the result Zd (or Pd); both registers 0 and 1 are loaded with the source.
+#[rustfmt::skip]
+const UNPACK_ROWS: &[(u32, u128, u128)] = &[
+    // sunpklo z0.h, z1.b
+    (0x05703820, 0x80017ffffedc0123ff007f8001fe8081, 0xffff0000007fff800001fffeff80ff81),
+    // sunpklo z0.h, z1.b
+    (0x05703820, 0x7f80ff001234567880000000fffffffe, 0xff80000000000000fffffffffffffffe),
+    // sunpklo z0.h, z0.b
+    (0x05703800, 0xff8180ffece8575b7f007f80fe017f7f, 0x007f0000007fff80fffe0001007f007f),
+    // sunpklo z0.s, z1.h
+    (0x05b03820, 0x80017ffffedc0123ff007f8001fe8081, 0xffffff0000007f80000001feffff8081),
+    // sunpklo z0.s, z1.h
+    (0x05b03820, 0x7f80ff001234567880000000fffffffe, 0xffff800000000000fffffffffffffffe),
+    // sunpklo z0.s, z0.h
+    (0x05b03800, 0xff8180ffece8575b7f007f80fe017f7f, 0x00007f0000007f80fffffe0100007f7f),
+    // sunpklo z0.d, z1.s
+    (0x05f03820, 0x80017ffffedc0123ff007f8001fe8081, 0xffffffffff007f800000000001fe8081),
+    // sunpklo z0.d, z1.s
+    (0x05f03820, 0x7f80ff001234567880000000fffffffe, 0xffffffff80000000fffffffffffffffe),
+    // sunpklo z0.d, z0.s
+    (0x05f03800, 0xff8180ffece8575b7f007f80fe017f7f, 0x000000007f007f80fffffffffe017f7f),
+    // sunpkhi z0.h, z1.b
+    (0x05713820, 0x80017ffffedc0123ff007f8001fe8081, 0xff800001007ffffffffeffdc00010023),
+    // sunpkhi z0.h, z1.b
+    (0x05713820, 0x7f80ff001234567880000000fffffffe, 0x007fff80ffff00000012003400560078),
+    // sunpkhi z0.h, z0.b
+    (0x05713800, 0xff8180ffece8575b7f007f80fe017f7f, 0xffffff81ff80ffffffecffe80057005b),
+    // sunpkhi z0.s, z1.h
+    (0x05b13820, 0x80017ffffedc0123ff007f8001fe8081, 0xffff800100007ffffffffedc00000123),
+    // sunpkhi z0.s, z1.h
+    (0x05b13820, 0x7f80ff001234567880000000fffffffe, 0x00007f80ffffff000000123400005678),
+    // sunpkhi z0.s, z0.h
+    (0x05b13800, 0xff8180ffece8575b7f007f80fe017f7f, 0xffffff81ffff80ffffffece80000575b),
+    // sunpkhi z0.d, z1.s
+    (0x05f13820, 0x80017ffffedc0123ff007f8001fe8081, 0xffffffff80017ffffffffffffedc0123),
+    // sunpkhi z0.d, z1.s
+    (0x05f13820, 0x7f80ff001234567880000000fffffffe, 0x000000007f80ff000000000012345678),
+    // sunpkhi z0.d, z0.s
+    (0x05f13800, 0xff8180ffece8575b7f007f80fe017f7f, 0xffffffffff8180ffffffffffece8575b),
+    // uunpklo z0.h, z1.b
+    (0x05723820, 0x80017ffffedc0123ff007f8001fe8081, 0x00ff0000007f0080000100fe00800081),
+    // uunpklo z0.h, z1.b
+    (0x05723820, 0x7f80ff001234567880000000fffffffe, 0x008000000000000000ff00ff00ff00fe),
+    // uunpklo z0.h, z0.b
+    (0x05723800, 0xff8180ffece8575b7f007f80fe017f7f, 0x007f0000007f008000fe0001007f007f),
+    // uunpklo z0.s, z1.h
+    (0x05b23820, 0x80017ffffedc0123ff007f8001fe8081, 0x0000ff0000007f80000001fe00008081),
+    // uunpklo z0.s, z1.h
+    (0x05b23820, 0x7f80ff001234567880000000fffffffe, 0x00008000000000000000ffff0000fffe),
+    // uunpklo z0.s, z0.h
+    (0x05b23800, 0xff8180ffece8575b7f007f80fe017f7f, 0x00007f0000007f800000fe0100007f7f),
+    // uunpklo z0.d, z1.s
+    (0x05f23820, 0x80017ffffedc0123ff007f8001fe8081, 0x00000000ff007f800000000001fe8081),
+    // uunpklo z0.d, z1.s
+    (0x05f23820, 0x7f80ff001234567880000000fffffffe, 0x000000008000000000000000fffffffe),
+    // uunpklo z0.d, z0.s
+    (0x05f23800, 0xff8180ffece8575b7f007f80fe017f7f, 0x000000007f007f8000000000fe017f7f),
+    // uunpkhi z0.h, z1.b
+    (0x05733820, 0x80017ffffedc0123ff007f8001fe8081, 0x00800001007f00ff00fe00dc00010023),
+    // uunpkhi z0.h, z1.b
+    (0x05733820, 0x7f80ff001234567880000000fffffffe, 0x007f008000ff00000012003400560078),
+    // uunpkhi z0.h, z0.b
+    (0x05733800, 0xff8180ffece8575b7f007f80fe017f7f, 0x00ff0081008000ff00ec00e80057005b),
+    // uunpkhi z0.s, z1.h
+    (0x05b33820, 0x80017ffffedc0123ff007f8001fe8081, 0x0000800100007fff0000fedc00000123),
+    // uunpkhi z0.s, z1.h
+    (0x05b33820, 0x7f80ff001234567880000000fffffffe, 0x00007f800000ff000000123400005678),
+    // uunpkhi z0.s, z0.h
+    (0x05b33800, 0xff8180ffece8575b7f007f80fe017f7f, 0x0000ff81000080ff0000ece80000575b),
+    // uunpkhi z0.d, z1.s
+    (0x05f33820, 0x80017ffffedc0123ff007f8001fe8081, 0x0000000080017fff00000000fedc0123),
+    // uunpkhi z0.d, z1.s
+    (0x05f33820, 0x7f80ff001234567880000000fffffffe, 0x000000007f80ff000000000012345678),
+    // uunpkhi z0.d, z0.s
+    (0x05f33800, 0xff8180ffece8575b7f007f80fe017f7f, 0x00000000ff8180ff00000000ece8575b),
+    // punpklo p0.h, p1.b
+    (0x05304020, 0xffff, 0x5555),
+    // punpklo p0.h, p1.b
+    (0x05304020, 0x0000, 0x0000),
+    // punpklo p0.h, p1.b
+    (0x05304020, 0x00ff, 0x5555),
+    // punpklo p0.h, p1.b
+    (0x05304020, 0xff00, 0x0000),
+    // punpklo p0.h, p1.b
+    (0x05304020, 0xa5c3, 0x5005),
+    // punpklo p0.h, p1.b
+    (0x05304020, 0x8001, 0x0001),
+    // punpklo p0.h, p1.b
+    (0x05304020, 0x5a3c, 0x0550),
+    // punpklo p0.h, p0.b
+    (0x05304000, 0xc3a5, 0x4411),
+    // punpkhi p0.h, p1.b
+    (0x05314020, 0xffff, 0x5555),
+    // punpkhi p0.h, p1.b
+    (0x05314020, 0x0000, 0x0000),
+    // punpkhi p0.h, p1.b
+    (0x05314020, 0x00ff, 0x0000),
+    // punpkhi p0.h, p1.b
+    (0x05314020, 0xff00, 0x5555),
+    // punpkhi p0.h, p1.b
+    (0x05314020, 0xa5c3, 0x4411),
+    // punpkhi p0.h, p1.b
+    (0x05314020, 0x8001, 0x4000),
+    // punpkhi p0.h, p1.b
+    (0x05314020, 0x5a3c, 0x1144),
+    // punpkhi p0.h, p0.b
+    (0x05314000, 0xc3a5, 0x5005),
+];
+
+#[test]
+fn sve_unpack_matches_qemu_on_all_tiers() {
+    for &(word, src, expected) in UNPACK_ROWS {
+        let predicate = word & 0xFF00_0000 == 0x0500_0000 && word & 0x0000_FC00 == 0x0000_4000;
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, SVC0], |cpu, _| {
+                for r in 0..2 {
+                    cpu.regs.write_q(r, src);
+                    cpu.regs.p[r as usize] = src as u16;
+                }
+            });
+            let got = if predicate {
+                u128::from(cpu.regs.p[0])
+            } else {
+                cpu.regs.read_q(0)
+            };
+            assert_eq!(got, expected, "tier {tier} word {word:08x} src {src:032x}");
+        }
+    }
+}
+
+#[test]
+fn sve_unpack_decode_and_unimplemented_neighbours() {
+    assert_eq!(
+        decoder::decode(0x05F2_3820), // uunpklo z0.d, z1.s
+        Instruction::Sve(SveOp::Unpack {
+            zd: 0,
+            zn: 1,
+            esize: 3,
+            unsigned: true,
+            hi: false
+        })
+    );
+    assert_eq!(
+        decoder::decode(0x0531_41EF), // punpkhi p15.h, p15.b
+        Instruction::Sve(SveOp::PredUnpack {
+            pd: 15,
+            pn: 15,
+            hi: true
+        })
+    );
+    for raw in [
+        0x0530_3820u32, // SUNPKLO with a .B destination (unallocated)
+        0x0533_3820,    // UUNPKHI with a .B destination (unallocated)
+        0x0532_4020,    // PUNPK with bit 17 set (unallocated)
+        0x0530_4230,    // PUNPK with bits 9 and 4 set (unallocated)
+        0x0570_4020,    // PUNPK with size 1 (unallocated)
     ] {
         assert!(
             matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
@@ -417,6 +582,362 @@ fn sve_compiler_autovec_add_f32_sequence_all_tiers() {
             let want = ((i + 1) * 11) as f32;
             assert_eq!(got, want, "lane {i} tier {tier}");
         }
+    }
+}
+
+/// `(word, x0, x1, result predicate, NZCV)` for `WHILEWR`/`WHILERW p0, x0, x1` (and x30, XZR below), recorded from
+/// `qemu-aarch64` 8.2.2 at a 128-bit vector length.
+#[rustfmt::skip]
+const WHILE_HAZARD_ROWS: &[(u32, u64, u64, u16, u8)] = &[
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x0000100000000100, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x0000100000000101, 0x0001, 0xa),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x0000100000000102, 0x0003, 0xa),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x000010000000010f, 0x7fff, 0xa),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x0000100000000110, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x0000100000000164, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x00001000000000ff, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x00001000000000fd, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x00001000000000f0, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x0000100000000107, 0x007f, 0xa),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x00001000000000f9, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x0000100000000111, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x00001000000000ef, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x8000100000000100, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000000000000000, 0xfffffffffffffff0, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0xfffffffffffffff0, 0x0000000000000000, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000000000000000, 0x8000000000000000, 0xffff, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x0000100000000100, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x0000100000000102, 0x0001, 0xa),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x0000100000000105, 0x0005, 0xa),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x000010000000010e, 0x1555, 0xa),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x0000100000000110, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x00001000000001c8, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x00001000000000fe, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x00001000000000f9, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x00001000000000f0, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x0000100000000107, 0x0015, 0xa),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x00001000000000f9, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x0000100000000111, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x00001000000000ef, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x8000100000000100, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000000000000000, 0xfffffffffffffff0, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0xfffffffffffffff0, 0x0000000000000000, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000000000000000, 0x8000000000000000, 0x5555, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x0000100000000100, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x0000100000000104, 0x0001, 0xa),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x000010000000010a, 0x0011, 0xa),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x000010000000010c, 0x0111, 0xa),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x0000100000000110, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x0000100000000290, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x00001000000000fc, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x00001000000000f2, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x00001000000000f0, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x0000100000000107, 0x0001, 0xa),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x00001000000000f9, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x0000100000000111, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x00001000000000ef, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x8000100000000100, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000000000000000, 0xfffffffffffffff0, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0xfffffffffffffff0, 0x0000000000000000, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000000000000000, 0x8000000000000000, 0x1111, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x0000100000000100, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x0000100000000108, 0x0001, 0xa),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x0000100000000114, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x0000100000000108, 0x0001, 0xa),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x0000100000000110, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x0000100000000420, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x00001000000000f8, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x00001000000000e4, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x00001000000000f0, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x0000100000000111, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x00001000000000ef, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x8000100000000100, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000000000000000, 0xfffffffffffffff0, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0xfffffffffffffff0, 0x0000000000000000, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000000000000000, 0x8000000000000000, 0x0101, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x0000100000000100, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x0000100000000101, 0x0001, 0xa),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x0000100000000102, 0x0003, 0xa),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x000010000000010f, 0x7fff, 0xa),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x0000100000000110, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x0000100000000164, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x00001000000000ff, 0x0001, 0xa),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x00001000000000fd, 0x0007, 0xa),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x00001000000000f0, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x0000100000000107, 0x007f, 0xa),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x00001000000000f9, 0x007f, 0xa),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x0000100000000111, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x00001000000000ef, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x8000100000000100, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000000000000000, 0xfffffffffffffff0, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0xfffffffffffffff0, 0x0000000000000000, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000000000000000, 0x8000000000000000, 0xffff, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x0000100000000100, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x0000100000000102, 0x0001, 0xa),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x0000100000000105, 0x0005, 0xa),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x000010000000010e, 0x1555, 0xa),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x0000100000000110, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x00001000000001c8, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x00001000000000fe, 0x0001, 0xa),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x00001000000000f9, 0x0015, 0xa),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x00001000000000f0, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x0000100000000107, 0x0015, 0xa),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x00001000000000f9, 0x0015, 0xa),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x0000100000000111, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x00001000000000ef, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x8000100000000100, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000000000000000, 0xfffffffffffffff0, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0xfffffffffffffff0, 0x0000000000000000, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000000000000000, 0x8000000000000000, 0x5555, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x0000100000000100, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x0000100000000104, 0x0001, 0xa),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x000010000000010a, 0x0011, 0xa),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x000010000000010c, 0x0111, 0xa),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x0000100000000110, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x0000100000000290, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x00001000000000fc, 0x0001, 0xa),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x00001000000000f2, 0x0111, 0xa),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x00001000000000f0, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x0000100000000107, 0x0001, 0xa),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x00001000000000f9, 0x0001, 0xa),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x0000100000000111, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x00001000000000ef, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x8000100000000100, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000000000000000, 0xfffffffffffffff0, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0xfffffffffffffff0, 0x0000000000000000, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000000000000000, 0x8000000000000000, 0x1111, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x0000100000000100, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x0000100000000108, 0x0001, 0xa),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x0000100000000114, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x0000100000000108, 0x0001, 0xa),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x0000100000000110, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x0000100000000420, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x00001000000000f8, 0x0001, 0xa),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x00001000000000e4, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x00001000000000f0, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x0000100000000111, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x00001000000000ef, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x8000100000000100, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000000000000000, 0xfffffffffffffff0, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0xfffffffffffffff0, 0x0000000000000000, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000000000000000, 0x8000000000000000, 0x0101, 0x8),
+];
+
+fn run_while_hazard(word: u32, x0: u64, x1: u64, expected: u16, nzcv: u8) {
+    for &tier in tiers() {
+        let (cpu, _) = run_program(tier, &[word, SVC0], |cpu, _| {
+            cpu.regs.x[0] = x0;
+            cpu.regs.x[1] = x1;
+        });
+        let f = cpu.regs.pstate;
+        let got = (u8::from(f.n) << 3) | (u8::from(f.z) << 2) | (u8::from(f.c) << 1) | u8::from(f.v);
+        assert_eq!(
+            (cpu.regs.p[0], got),
+            (expected, nzcv),
+            "tier {tier} word {word:08x} x0 {x0:#x} x1 {x1:#x}"
+        );
+    }
+}
+
+#[test]
+fn sve_whilewr_whilerw_match_qemu_on_all_tiers() {
+    for &(word, x0, x1, expected, nzcv) in WHILE_HAZARD_ROWS {
+        run_while_hazard(word, x0, x1, expected, nzcv);
+    }
+}
+
+/// Pointers closer than one element apart but not equal. The Arm pseudocode divides the distance by the element size
+/// and rounds down, so the distance is 0 (or -1) elements and every element is active. `qemu-aarch64` 8.2.2 answers
+/// none active here, so these expected values are written from the pseudocode, not recorded from it.
+#[test]
+fn sve_whilewr_whilerw_with_pointers_under_one_element_apart_are_all_active() {
+    let base = 0x1000_0000_0100u64;
+    for (esize, bytes, all) in [(1u32, 2u64, 0x5555u16), (2, 4, 0x1111), (3, 8, 0x0101)] {
+        for word in [0x2521_3000u32, 0x2521_3010] {
+            let word = word | (esize << 22);
+            for delta in [1, bytes - 1] {
+                run_while_hazard(word, base, base + delta, all, 0x8);
+                run_while_hazard(word, base + delta, base, all, 0x8);
+            }
+        }
+    }
+}
+
+#[test]
+fn sve_whilewr_whilerw_register_31_is_the_zero_register() {
+    for (word, expected, nzcv) in [
+        (0x253F_33C0u32, 0xFFFF, 0x8u8), // whilewr p0.b, x30, xzr: 0 - 5 is behind, all active
+        (0x253F_33D0, 0x001F, 0xA),      // whilerw p0.b, x30, xzr: 5 bytes apart
+        (0x2525_33E0, 0x001F, 0xA),      // whilewr p0.b, xzr, x5
+    ] {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, SVC0], |cpu, _| {
+                cpu.regs.x[5] = 5;
+                cpu.regs.x[30] = 5;
+                cpu.regs.sp = 0x2000;
+            });
+            let f = cpu.regs.pstate;
+            let got = (u8::from(f.n) << 3) | (u8::from(f.z) << 2) | (u8::from(f.c) << 1) | u8::from(f.v);
+            assert_eq!((cpu.regs.p[0], got), (expected, nzcv), "tier {tier} word {word:08x}");
+        }
+    }
+}
+
+#[test]
+fn sve_whilewr_whilerw_decode_and_unimplemented_neighbours() {
+    assert_eq!(
+        decoder::decode(0x25FF_33DF), // whilerw p15.d, x30, xzr
+        Instruction::Sve(SveOp::WhileHazard {
+            pd: 15,
+            rn: 30,
+            rm: 31,
+            esize: 3,
+            read_after_write: true
+        })
+    );
+    for raw in [
+        0x2521_3400u32, // bit 10 set (unallocated)
+        0x2521_3800,    // bit 11 set (unallocated)
+        0x2521_3C00,    // bits 11 and 10 set (unallocated)
+        0x2521_0001,    // SVE2 WHILEGE (not implemented)
+        0x2521_1811,    // SVE2 WHILEHI (not implemented)
+    ] {
+        assert!(
+            matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
+            "{raw:08x} must stay Unimplemented"
+        );
     }
 }
 
@@ -811,6 +1332,530 @@ fn sve_pr3_inc_dec_index_sel_movprfx_bitwise_shifts_execute_across_all_tiers() {
         assert_eq!((z7 >> 32) as u32, 3);
         assert_eq!((z7 >> 64) as u32, 10);
         assert_eq!((z7 >> 96) as u32, 14);
+    }
+}
+
+/// `(word, Zdn before, Zdn after)` recorded with `qemu-aarch64` 8.2.2 (`-cpu max,sve128=on`).
+const COUNT_VEC_ROWS: &[(u32, u128, u128)] = &[
+    // inch z0.h
+    (
+        0x0470c3e0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7ff880078008800ffff700070008000d,
+    ),
+    // inch z0.h, pow2, mul #16
+    (
+        0x047fc000,
+        0x7ff07fff80008007ffefffff00000005,
+        0x8070807f80808087006f007f00800085,
+    ),
+    // dech z0.h, mul3, mul #3
+    (
+        0x0472c7c0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7fde7fed7fee7ff5ffddffedffeefff3,
+    ),
+    // dech z0.h, vl32
+    (
+        0x0470c540,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7ff07fff80008007ffefffff00000005,
+    ),
+    // incw z0.s
+    (
+        0x04b0c3e0,
+        0x7ffffff080000005fffffffe00000003,
+        0x7ffffff4800000090000000200000007,
+    ),
+    // incw z0.s, vl3, mul #7
+    (
+        0x04b6c060,
+        0x7ffffff080000005fffffffe00000003,
+        0x800000058000001a0000001300000018,
+    ),
+    // decw z0.s, mul4, mul #2
+    (
+        0x04b1c7a0,
+        0x7ffffff080000005fffffffe00000003,
+        0x7fffffe87ffffffdfffffff6fffffffb,
+    ),
+    // decw z0.s, #14
+    (
+        0x04b0c5c0,
+        0x7ffffff080000005fffffffe00000003,
+        0x7ffffff080000005fffffffe00000003,
+    ),
+    // incd z0.d, all, mul #16
+    (
+        0x04ffc3e0,
+        0x7ffffffffffffff08000000000000005,
+        0x80000000000000108000000000000025,
+    ),
+    (
+        0x04ffc3e0,
+        0xfffffffffffffffd0000000000000002,
+        0x000000000000001d0000000000000022,
+    ),
+    // incd z0.d, vl1
+    (
+        0x04f0c020,
+        0x7ffffffffffffff08000000000000005,
+        0x7ffffffffffffff18000000000000006,
+    ),
+    (
+        0x04f0c020,
+        0xfffffffffffffffd0000000000000002,
+        0xfffffffffffffffe0000000000000003,
+    ),
+    // decd z0.d
+    (
+        0x04f0c7e0,
+        0x7ffffffffffffff08000000000000005,
+        0x7fffffffffffffee8000000000000003,
+    ),
+    (
+        0x04f0c7e0,
+        0xfffffffffffffffd0000000000000002,
+        0xfffffffffffffffb0000000000000000,
+    ),
+    // decd z0.d, vl2, mul #5
+    (
+        0x04f4c440,
+        0x7ffffffffffffff08000000000000005,
+        0x7fffffffffffffe67ffffffffffffffb,
+    ),
+    (
+        0x04f4c440,
+        0xfffffffffffffffd0000000000000002,
+        0xfffffffffffffff3fffffffffffffff8,
+    ),
+    // sqinch z0.h
+    (
+        0x0460c3e0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7ff87fff8008800ffff700070008000d,
+    ),
+    // sqinch z0.h, mul3, mul #16
+    (
+        0x046fc3c0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7fff7fff80608067004f005f00600065,
+    ),
+    // sqincw z0.s
+    (
+        0x04a0c3e0,
+        0x7ffffff080000005fffffffe00000003,
+        0x7ffffff4800000090000000200000007,
+    ),
+    // sqincw z0.s, vl1, mul #3
+    (
+        0x04a2c020,
+        0x7ffffff080000005fffffffe00000003,
+        0x7ffffff3800000080000000100000006,
+    ),
+    // sqincd z0.d, all, mul #16
+    (
+        0x04efc3e0,
+        0x7ffffffffffffff08000000000000005,
+        0x7fffffffffffffff8000000000000025,
+    ),
+    (
+        0x04efc3e0,
+        0xfffffffffffffffd0000000000000002,
+        0x000000000000001d0000000000000022,
+    ),
+    // sqincd z0.d, vl4
+    (
+        0x04e0c080,
+        0x7ffffffffffffff08000000000000005,
+        0x7ffffffffffffff08000000000000005,
+    ),
+    (
+        0x04e0c080,
+        0xfffffffffffffffd0000000000000002,
+        0xfffffffffffffffd0000000000000002,
+    ),
+    // uqinch z0.h
+    (
+        0x0460c7e0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7ff880078008800ffff7ffff0008000d,
+    ),
+    // uqinch z0.h, mul3, mul #16
+    (
+        0x046fc7c0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x8050805f80608067ffffffff00600065,
+    ),
+    // uqincw z0.s
+    (
+        0x04a0c7e0,
+        0x7ffffff080000005fffffffe00000003,
+        0x7ffffff480000009ffffffff00000007,
+    ),
+    // uqincw z0.s, vl1, mul #3
+    (
+        0x04a2c420,
+        0x7ffffff080000005fffffffe00000003,
+        0x7ffffff380000008ffffffff00000006,
+    ),
+    // uqincd z0.d, all, mul #16
+    (
+        0x04efc7e0,
+        0x7ffffffffffffff08000000000000005,
+        0x80000000000000108000000000000025,
+    ),
+    (
+        0x04efc7e0,
+        0xfffffffffffffffd0000000000000002,
+        0xffffffffffffffff0000000000000022,
+    ),
+    // uqincd z0.d, vl4
+    (
+        0x04e0c480,
+        0x7ffffffffffffff08000000000000005,
+        0x7ffffffffffffff08000000000000005,
+    ),
+    (
+        0x04e0c480,
+        0xfffffffffffffffd0000000000000002,
+        0xfffffffffffffffd0000000000000002,
+    ),
+    // sqdech z0.h
+    (
+        0x0460cbe0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7fe87ff780008000ffe7fff7fff8fffd,
+    ),
+    // sqdech z0.h, mul3, mul #16
+    (
+        0x046fcbc0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7f907f9f80008000ff8fff9fffa0ffa5,
+    ),
+    // sqdecw z0.s
+    (
+        0x04a0cbe0,
+        0x7ffffff080000005fffffffe00000003,
+        0x7fffffec80000001fffffffaffffffff,
+    ),
+    // sqdecw z0.s, vl1, mul #3
+    (
+        0x04a2c820,
+        0x7ffffff080000005fffffffe00000003,
+        0x7fffffed80000002fffffffb00000000,
+    ),
+    // sqdecd z0.d, all, mul #16
+    (
+        0x04efcbe0,
+        0x7ffffffffffffff08000000000000005,
+        0x7fffffffffffffd08000000000000000,
+    ),
+    (
+        0x04efcbe0,
+        0xfffffffffffffffd0000000000000002,
+        0xffffffffffffffddffffffffffffffe2,
+    ),
+    // sqdecd z0.d, vl4
+    (
+        0x04e0c880,
+        0x7ffffffffffffff08000000000000005,
+        0x7ffffffffffffff08000000000000005,
+    ),
+    (
+        0x04e0c880,
+        0xfffffffffffffffd0000000000000002,
+        0xfffffffffffffffd0000000000000002,
+    ),
+    // uqdech z0.h
+    (
+        0x0460cfe0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7fe87ff77ff87fffffe7fff700000000,
+    ),
+    // uqdech z0.h, mul3, mul #16
+    (
+        0x046fcfc0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7f907f9f7fa07fa7ff8fff9f00000000,
+    ),
+    // uqdecw z0.s
+    (
+        0x04a0cfe0,
+        0x7ffffff080000005fffffffe00000003,
+        0x7fffffec80000001fffffffa00000000,
+    ),
+    // uqdecw z0.s, vl1, mul #3
+    (
+        0x04a2cc20,
+        0x7ffffff080000005fffffffe00000003,
+        0x7fffffed80000002fffffffb00000000,
+    ),
+    // uqdecd z0.d, all, mul #16
+    (
+        0x04efcfe0,
+        0x7ffffffffffffff08000000000000005,
+        0x7fffffffffffffd07fffffffffffffe5,
+    ),
+    (
+        0x04efcfe0,
+        0xfffffffffffffffd0000000000000002,
+        0xffffffffffffffdd0000000000000000,
+    ),
+    // uqdecd z0.d, vl4
+    (
+        0x04e0cc80,
+        0x7ffffffffffffff08000000000000005,
+        0x7ffffffffffffff08000000000000005,
+    ),
+    (
+        0x04e0cc80,
+        0xfffffffffffffffd0000000000000002,
+        0xfffffffffffffffd0000000000000002,
+    ),
+];
+
+/// `(word, Xdn before, Xdn after)` from the same `qemu-aarch64`; a `w0` operand is a 32-bit operation.
+const COUNT_SAT_ROWS: &[(u32, u64, u64)] = &[
+    // sqincb x0
+    (0x0430f3e0, 0x0000000000000000, 0x0000000000000010),
+    (0x0430f3e0, 0x7ffffffffffffff5, 0x7fffffffffffffff),
+    (0x0430f3e0, 0x8000000000000003, 0x8000000000000013),
+    (0x0430f3e0, 0xfffffffffffffff7, 0x0000000000000007),
+    // sqincb x0, w0
+    (0x0420f3e0, 0x1234567800000002, 0x0000000000000012),
+    (0x0420f3e0, 0x123456787ffffff5, 0x000000007fffffff),
+    (0x0420f3e0, 0x1234567880000003, 0xffffffff80000013),
+    (0x0420f3e0, 0xfedcba98fffffff7, 0x0000000000000007),
+    // uqincb x0, pow2, mul #3
+    (0x0432f400, 0x0000000000000000, 0x0000000000000030),
+    (0x0432f400, 0x7ffffffffffffff5, 0x8000000000000025),
+    (0x0432f400, 0x8000000000000003, 0x8000000000000033),
+    (0x0432f400, 0xfffffffffffffff7, 0xffffffffffffffff),
+    // uqincb w0, pow2, mul #3
+    (0x0422f400, 0x1234567800000002, 0x0000000000000032),
+    (0x0422f400, 0x123456787ffffff5, 0x0000000080000025),
+    (0x0422f400, 0x1234567880000003, 0x0000000080000033),
+    (0x0422f400, 0xfedcba98fffffff7, 0x00000000ffffffff),
+    // sqdecb x0, mul3
+    (0x0430fbc0, 0x0000000000000000, 0xfffffffffffffff1),
+    (0x0430fbc0, 0x7ffffffffffffff5, 0x7fffffffffffffe6),
+    (0x0430fbc0, 0x8000000000000003, 0x8000000000000000),
+    (0x0430fbc0, 0xfffffffffffffff7, 0xffffffffffffffe8),
+    // sqdecb x0, w0, mul3
+    (0x0420fbc0, 0x1234567800000002, 0xfffffffffffffff3),
+    (0x0420fbc0, 0x123456787ffffff5, 0x000000007fffffe6),
+    (0x0420fbc0, 0x1234567880000003, 0xffffffff80000000),
+    (0x0420fbc0, 0xfedcba98fffffff7, 0xffffffffffffffe8),
+    // uqdecb x0, all, mul #16
+    (0x043fffe0, 0x0000000000000000, 0x0000000000000000),
+    (0x043fffe0, 0x7ffffffffffffff5, 0x7ffffffffffffef5),
+    (0x043fffe0, 0x8000000000000003, 0x7fffffffffffff03),
+    (0x043fffe0, 0xfffffffffffffff7, 0xfffffffffffffef7),
+    // uqdecb w0, all, mul #16
+    (0x042fffe0, 0x1234567800000002, 0x0000000000000000),
+    (0x042fffe0, 0x123456787ffffff5, 0x000000007ffffef5),
+    (0x042fffe0, 0x1234567880000003, 0x000000007fffff03),
+    (0x042fffe0, 0xfedcba98fffffff7, 0x00000000fffffef7),
+    // sqinch x0
+    (0x0470f3e0, 0x0000000000000000, 0x0000000000000008),
+    (0x0470f3e0, 0x7ffffffffffffff5, 0x7ffffffffffffffd),
+    (0x0470f3e0, 0x8000000000000003, 0x800000000000000b),
+    (0x0470f3e0, 0xfffffffffffffff7, 0xffffffffffffffff),
+    // sqinch x0, w0
+    (0x0460f3e0, 0x1234567800000002, 0x000000000000000a),
+    (0x0460f3e0, 0x123456787ffffff5, 0x000000007ffffffd),
+    (0x0460f3e0, 0x1234567880000003, 0xffffffff8000000b),
+    (0x0460f3e0, 0xfedcba98fffffff7, 0xffffffffffffffff),
+    // uqinch x0, pow2, mul #3
+    (0x0472f400, 0x0000000000000000, 0x0000000000000018),
+    (0x0472f400, 0x7ffffffffffffff5, 0x800000000000000d),
+    (0x0472f400, 0x8000000000000003, 0x800000000000001b),
+    (0x0472f400, 0xfffffffffffffff7, 0xffffffffffffffff),
+    // uqinch w0, pow2, mul #3
+    (0x0462f400, 0x1234567800000002, 0x000000000000001a),
+    (0x0462f400, 0x123456787ffffff5, 0x000000008000000d),
+    (0x0462f400, 0x1234567880000003, 0x000000008000001b),
+    (0x0462f400, 0xfedcba98fffffff7, 0x00000000ffffffff),
+    // sqdech x0, mul3
+    (0x0470fbc0, 0x0000000000000000, 0xfffffffffffffffa),
+    (0x0470fbc0, 0x7ffffffffffffff5, 0x7fffffffffffffef),
+    (0x0470fbc0, 0x8000000000000003, 0x8000000000000000),
+    (0x0470fbc0, 0xfffffffffffffff7, 0xfffffffffffffff1),
+    // sqdech x0, w0, mul3
+    (0x0460fbc0, 0x1234567800000002, 0xfffffffffffffffc),
+    (0x0460fbc0, 0x123456787ffffff5, 0x000000007fffffef),
+    (0x0460fbc0, 0x1234567880000003, 0xffffffff80000000),
+    (0x0460fbc0, 0xfedcba98fffffff7, 0xfffffffffffffff1),
+    // uqdech x0, all, mul #16
+    (0x047fffe0, 0x0000000000000000, 0x0000000000000000),
+    (0x047fffe0, 0x7ffffffffffffff5, 0x7fffffffffffff75),
+    (0x047fffe0, 0x8000000000000003, 0x7fffffffffffff83),
+    (0x047fffe0, 0xfffffffffffffff7, 0xffffffffffffff77),
+    // uqdech w0, all, mul #16
+    (0x046fffe0, 0x1234567800000002, 0x0000000000000000),
+    (0x046fffe0, 0x123456787ffffff5, 0x000000007fffff75),
+    (0x046fffe0, 0x1234567880000003, 0x000000007fffff83),
+    (0x046fffe0, 0xfedcba98fffffff7, 0x00000000ffffff77),
+    // sqincw x0
+    (0x04b0f3e0, 0x0000000000000000, 0x0000000000000004),
+    (0x04b0f3e0, 0x7ffffffffffffff5, 0x7ffffffffffffff9),
+    (0x04b0f3e0, 0x8000000000000003, 0x8000000000000007),
+    (0x04b0f3e0, 0xfffffffffffffff7, 0xfffffffffffffffb),
+    // sqincw x0, w0
+    (0x04a0f3e0, 0x1234567800000002, 0x0000000000000006),
+    (0x04a0f3e0, 0x123456787ffffff5, 0x000000007ffffff9),
+    (0x04a0f3e0, 0x1234567880000003, 0xffffffff80000007),
+    (0x04a0f3e0, 0xfedcba98fffffff7, 0xfffffffffffffffb),
+    // uqincw x0, pow2, mul #3
+    (0x04b2f400, 0x0000000000000000, 0x000000000000000c),
+    (0x04b2f400, 0x7ffffffffffffff5, 0x8000000000000001),
+    (0x04b2f400, 0x8000000000000003, 0x800000000000000f),
+    (0x04b2f400, 0xfffffffffffffff7, 0xffffffffffffffff),
+    // uqincw w0, pow2, mul #3
+    (0x04a2f400, 0x1234567800000002, 0x000000000000000e),
+    (0x04a2f400, 0x123456787ffffff5, 0x0000000080000001),
+    (0x04a2f400, 0x1234567880000003, 0x000000008000000f),
+    (0x04a2f400, 0xfedcba98fffffff7, 0x00000000ffffffff),
+    // sqdecw x0, mul3
+    (0x04b0fbc0, 0x0000000000000000, 0xfffffffffffffffd),
+    (0x04b0fbc0, 0x7ffffffffffffff5, 0x7ffffffffffffff2),
+    (0x04b0fbc0, 0x8000000000000003, 0x8000000000000000),
+    (0x04b0fbc0, 0xfffffffffffffff7, 0xfffffffffffffff4),
+    // sqdecw x0, w0, mul3
+    (0x04a0fbc0, 0x1234567800000002, 0xffffffffffffffff),
+    (0x04a0fbc0, 0x123456787ffffff5, 0x000000007ffffff2),
+    (0x04a0fbc0, 0x1234567880000003, 0xffffffff80000000),
+    (0x04a0fbc0, 0xfedcba98fffffff7, 0xfffffffffffffff4),
+    // uqdecw x0, all, mul #16
+    (0x04bfffe0, 0x0000000000000000, 0x0000000000000000),
+    (0x04bfffe0, 0x7ffffffffffffff5, 0x7fffffffffffffb5),
+    (0x04bfffe0, 0x8000000000000003, 0x7fffffffffffffc3),
+    (0x04bfffe0, 0xfffffffffffffff7, 0xffffffffffffffb7),
+    // uqdecw w0, all, mul #16
+    (0x04afffe0, 0x1234567800000002, 0x0000000000000000),
+    (0x04afffe0, 0x123456787ffffff5, 0x000000007fffffb5),
+    (0x04afffe0, 0x1234567880000003, 0x000000007fffffc3),
+    (0x04afffe0, 0xfedcba98fffffff7, 0x00000000ffffffb7),
+    // sqincd x0
+    (0x04f0f3e0, 0x0000000000000000, 0x0000000000000002),
+    (0x04f0f3e0, 0x7ffffffffffffff5, 0x7ffffffffffffff7),
+    (0x04f0f3e0, 0x8000000000000003, 0x8000000000000005),
+    (0x04f0f3e0, 0xfffffffffffffff7, 0xfffffffffffffff9),
+    // sqincd x0, w0
+    (0x04e0f3e0, 0x1234567800000002, 0x0000000000000004),
+    (0x04e0f3e0, 0x123456787ffffff5, 0x000000007ffffff7),
+    (0x04e0f3e0, 0x1234567880000003, 0xffffffff80000005),
+    (0x04e0f3e0, 0xfedcba98fffffff7, 0xfffffffffffffff9),
+    // uqincd x0, pow2, mul #3
+    (0x04f2f400, 0x0000000000000000, 0x0000000000000006),
+    (0x04f2f400, 0x7ffffffffffffff5, 0x7ffffffffffffffb),
+    (0x04f2f400, 0x8000000000000003, 0x8000000000000009),
+    (0x04f2f400, 0xfffffffffffffff7, 0xfffffffffffffffd),
+    // uqincd w0, pow2, mul #3
+    (0x04e2f400, 0x1234567800000002, 0x0000000000000008),
+    (0x04e2f400, 0x123456787ffffff5, 0x000000007ffffffb),
+    (0x04e2f400, 0x1234567880000003, 0x0000000080000009),
+    (0x04e2f400, 0xfedcba98fffffff7, 0x00000000fffffffd),
+    // sqdecd x0, mul3
+    (0x04f0fbc0, 0x0000000000000000, 0x0000000000000000),
+    (0x04f0fbc0, 0x7ffffffffffffff5, 0x7ffffffffffffff5),
+    (0x04f0fbc0, 0x8000000000000003, 0x8000000000000003),
+    (0x04f0fbc0, 0xfffffffffffffff7, 0xfffffffffffffff7),
+    // sqdecd x0, w0, mul3
+    (0x04e0fbc0, 0x1234567800000002, 0x0000000000000002),
+    (0x04e0fbc0, 0x123456787ffffff5, 0x000000007ffffff5),
+    (0x04e0fbc0, 0x1234567880000003, 0xffffffff80000003),
+    (0x04e0fbc0, 0xfedcba98fffffff7, 0xfffffffffffffff7),
+    // uqdecd x0, all, mul #16
+    (0x04ffffe0, 0x0000000000000000, 0x0000000000000000),
+    (0x04ffffe0, 0x7ffffffffffffff5, 0x7fffffffffffffd5),
+    (0x04ffffe0, 0x8000000000000003, 0x7fffffffffffffe3),
+    (0x04ffffe0, 0xfffffffffffffff7, 0xffffffffffffffd7),
+    // uqdecd w0, all, mul #16
+    (0x04efffe0, 0x1234567800000002, 0x0000000000000000),
+    (0x04efffe0, 0x123456787ffffff5, 0x000000007fffffd5),
+    (0x04efffe0, 0x1234567880000003, 0x000000007fffffe3),
+    (0x04efffe0, 0xfedcba98fffffff7, 0x00000000ffffffd7),
+];
+
+#[test]
+fn sve_element_count_vector_and_saturating_forms_match_qemu_on_all_tiers() {
+    for &tier in tiers() {
+        for &(word, before, after) in COUNT_VEC_ROWS {
+            let (cpu, _) = run_program(tier, &[word, SVC0], |cpu, _| cpu.regs.v[0] = before);
+            assert_eq!(cpu.regs.v[0], after, "{word:#010x} on {before:#034x}, tier {tier}");
+        }
+        for &(word, before, after) in COUNT_SAT_ROWS {
+            let (cpu, _) = run_program(tier, &[word, SVC0], |cpu, _| cpu.regs.x[0] = before);
+            assert_eq!(cpu.regs.x[0], after, "{word:#010x} on {before:#018x}, tier {tier}");
+        }
+    }
+}
+
+#[test]
+fn sve_element_count_register_31_is_the_zero_register() {
+    for &tier in tiers() {
+        // uqdecd xzr; sqincb xzr, wzr: the result is discarded and SP keeps its value.
+        let (cpu, _) = run_program(tier, &[0x04F0_FFFF, 0x0420_F3FF, SVC0], |cpu, _| cpu.regs.sp = 0x2000);
+        assert_eq!(cpu.regs.sp, 0x2000, "tier {tier}");
+        assert!(cpu.regs.x.iter().all(|&x| x == 0), "tier {tier}");
+    }
+}
+
+#[test]
+fn sve_element_count_decode_and_unimplemented_neighbours() {
+    assert_eq!(
+        decoder::decode(0x04FF_C122), // incd z2.d, vl16, mul #16
+        Instruction::Sve(SveOp::CountVec {
+            zdn: 2,
+            esize: 3,
+            pattern: 9,
+            mul: 16,
+            dec: false,
+            saturate: None
+        })
+    );
+    assert_eq!(
+        decoder::decode(0x0460_CFE9), // uqdech z9.h
+        Instruction::Sve(SveOp::CountVec {
+            zdn: 9,
+            esize: 1,
+            pattern: 31,
+            mul: 1,
+            dec: true,
+            saturate: Some(true)
+        })
+    );
+    assert_eq!(
+        decoder::decode(0x0463_F085), // sqinch x5, w5, vl4, mul #4
+        Instruction::Sve(SveOp::CountSat {
+            rdn: 5,
+            esize: 1,
+            pattern: 4,
+            mul: 4,
+            dec: false,
+            unsigned: false,
+            sf: false
+        })
+    );
+    // Each of these is SIGILL under qemu-aarch64: `.B` vector forms, and the holes beside the allocated opcodes.
+    for raw in [
+        0x0420_C000u32,
+        0x0420_C400,
+        0x0420_CC00,
+        0x0430_C000,
+        0x0430_C800,
+        0x0470_C800,
+        0x04B0_CC00,
+        0x04F0_CA00,
+        0x0460_D000,
+        0x0470_D000,
+    ] {
+        assert!(
+            matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
+            "{raw:08x} must stay Unimplemented"
+        );
     }
 }
 

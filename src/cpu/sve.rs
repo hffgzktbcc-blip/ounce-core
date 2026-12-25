@@ -3,15 +3,16 @@
 //!
 //! Implements the PR 1–6 SVE instructions from #648:
 //! - `RDVL`, `CNTB`/`CNTH`/`CNTW`/`CNTD`, `CNTP`, `INCB`/`INCH`/`INCW`/`INCD`, `DECB`/`DECH`/`DECW`/`DECD`, `ADDVL`, `ADDPL`
-//! - `PTRUE`/`PTRUES`, `PFALSE`, `PTEST`, `BRKA`/`BRKB`/`BRKAS`/`BRKBS`, `AND`/`BIC`/`EOR`/`ORR`/`NAND`/`NOR`/`ORN` (`S`) on predicates, `WHILELT`/`WHILELO`/`WHILELE`/`WHILELS`
+//! - `PTRUE`/`PTRUES`, `PFALSE`, `PTEST`, `BRKA`/`BRKB`/`BRKAS`/`BRKBS`, `AND`/`BIC`/`EOR`/`ORR`/`NAND`/`NOR`/`ORN` (`S`) on predicates, `WHILELT`/`WHILELO`/`WHILELE`/`WHILELS`, SVE2 `WHILEWR`/`WHILERW`
 //! - `INDEX`, `SEL`, `COMPACT`, `MOVPRFX` (unpredicated and `/M`/`/Z`), `DUP` element/GPR/imm, `CPY` (`Pg/{M,Z}`, imm)
 //! - `LDR`/`STR Zt`, `LDR`/`STR Pt`, `LD1{B,H,W,D}`/`ST1{B,H,W,D}` (`Pg/Z` and `Pg`), widening `LD1`/`LD1S` and narrowing `ST1`
 //! - Unpredicated and predicated (`Pg/M`) `ADD`/`SUB`/`MUL`/`MLA`/`MLS`/`MAD`/`MSB`, `ABS`/`NEG`/`SMAX`/`UMAX`/`SMIN`/`UMIN`, `AND`/`ORR`/`EOR`/`BIC`, `LSL`/`LSR`/`ASR` `#imm`
 //! - `CMP{EQ,NE,GT,GE,HI,HS}` (vector-vector and vector-imm), `CMP{LT,LE,LO,LS}` (vector-imm), `FCM{EQ,NE,GT,GE}`
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - Immediate operand: integer `ADD`/`SUB`/`SUBR` and saturating forms, `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FDUP`/`FCPY`, unpredicated `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN`, `FCM<cc> #0.0`
+//! - Element counts on vectors (`INC`/`DEC<H|W|D>`) and saturating `SQINC`/`UQINC`/`SQDEC`/`UQDEC` (vector and scalar)
 //! - `UADDV` / `SADDV`, `SMAXV` / `UMAXV` / `SMINV` / `UMINV`, `FADDV` / `FMAXNMV` / `FMINNMV` / `FMAXV` / `FMINV`
-//! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, and `REV` (vector and predicate)
+//! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, `REV` (vector and predicate), and `SUNPKLO`/`SUNPKHI`/`UUNPKLO`/`UUNPKHI`/`PUNPKLO`/`PUNPKHI`
 //! - Predicated (`Pg/M`) conversions `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU` (half, single and double, same-size and mixed-size) and `FCVT` between half, single and double (an `FCVTZS` result narrower than its container is sign-extended, as on hardware)
 
 use crate::mmu::Memory;
@@ -223,6 +224,16 @@ pub enum SveOp {
         unsigned: bool,
         eq: bool,
     },
+    /// SVE2 `WHILEWR`/`WHILERW`: a predicate of the leading elements that one vector step may take without the accesses
+    /// through the two pointers overlapping.
+    WhileHazard {
+        pd: u8,
+        rn: u8,
+        rm: u8,
+        esize: u8,
+        /// `WHILERW`: the distance counts in both directions.
+        read_after_write: bool,
+    },
     DupElem {
         zd: u8,
         zn: u8,
@@ -360,6 +371,28 @@ pub enum SveOp {
         pattern: u8,
         mul: u8,
         dec: bool,
+    },
+    /// `INC`/`DEC<H|W|D>` and `SQINC`/`UQINC`/`SQDEC`/`UQDEC<H|W|D>` (vector): the element count of the pattern, times
+    /// `mul`, is added to or subtracted from every element of `Zdn`.
+    CountVec {
+        zdn: u8,
+        esize: u8,
+        pattern: u8,
+        mul: u8,
+        dec: bool,
+        /// `None` wraps (`INC`/`DEC`), `Some(unsigned)` saturates (`SQ*`/`UQ*`).
+        saturate: Option<bool>,
+    },
+    /// `SQINC`/`UQINC`/`SQDEC`/`UQDEC<B|H|W|D>` (scalar): the same count, saturating, into a general register.
+    CountSat {
+        rdn: u8,
+        esize: u8,
+        pattern: u8,
+        mul: u8,
+        dec: bool,
+        unsigned: bool,
+        /// A 64-bit operation on `Xdn`; otherwise a 32-bit one on `Wdn`, then sign- or zero-extended into `Xdn`.
+        sf: bool,
     },
     Index {
         zd: u8,
@@ -838,6 +871,21 @@ pub enum SveOp {
         pn: u8,
         esize: u8,
     },
+    /// `SUNPKLO`/`SUNPKHI`/`UUNPKLO`/`UUNPKHI`: the low or high half of `Zn`'s narrow elements, widened into `Zd`.
+    Unpack {
+        zd: u8,
+        zn: u8,
+        /// Destination element size.
+        esize: u8,
+        unsigned: bool,
+        hi: bool,
+    },
+    /// `PUNPKLO`/`PUNPKHI`: the low or high half of `Pn`'s bits, each widened to a halfword predicate element.
+    PredUnpack {
+        pd: u8,
+        pn: u8,
+        hi: bool,
+    },
     /// `ADD`/`SUB`/`SUBR`/`SQADD`/`UQADD`/`SQSUB`/`UQSUB` (unsigned `imm8`, optionally `LSL #8`, already applied),
     /// `SMAX`/`SMIN`/`MUL` (signed `imm8`) and `UMAX`/`UMIN` (unsigned `imm8`). Unpredicated.
     IntImm {
@@ -909,6 +957,19 @@ fn sign_extend_u64(val: u64, bits: u32) -> i64 {
 
 fn lane_mask(bits: u32) -> u64 {
     if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 }
+}
+
+/// Arm `SatQ(Int(value) + delta, bits, unsigned)`: the low `bits` bits of `value` read as a signed or unsigned
+/// integer, `delta` added, the sum clamped to that type's range.
+fn sat_add(value: u64, delta: i128, bits: u32, unsigned: bool) -> u64 {
+    let mask = lane_mask(bits);
+    let (x, min, max) = if unsigned {
+        (i128::from(value & mask), 0, i128::from(mask))
+    } else {
+        let x = sign_extend_u64(value & mask, bits);
+        (i128::from(x), -(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+    };
+    (x + delta).clamp(min, max) as u64 & mask
 }
 
 /// One lane of an SVE2 shift by register: `a` shifted left by `by` (negative: right), optionally rounded on the
@@ -1166,6 +1227,16 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             set_flags: ((raw >> 16) & 1) != 0,
         });
     }
+    // SVE2 `WHILEWR` (bit 4 clear) and `WHILERW`.
+    if (raw & 0xFF20_FC00) == 0x2520_3000 {
+        return Some(SveOp::WhileHazard {
+            pd: (raw & 15) as u8,
+            rn: ((raw >> 5) & 31) as u8,
+            rm: ((raw >> 16) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            read_after_write: (raw >> 4) & 1 != 0,
+        });
+    }
     if (raw & 0xFF20_E400) == 0x2520_0400 {
         return Some(SveOp::While {
             pd: (raw & 15) as u8,
@@ -1395,6 +1466,32 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             pattern: ((raw >> 5) & 31) as u8,
             mul: (((raw >> 16) & 15) + 1) as u8,
             dec: ((raw >> 10) & 1) != 0,
+        });
+    }
+    // Element count on a vector: bit 20 set is INC/DEC (bit 11 clear), bit 20 clear is SQ*/UQ*. No `.B` form.
+    if (raw & 0xFF20_F000) == 0x0420_C000 && (raw >> 22) & 3 != 0 {
+        let wraps = (raw >> 20) & 1 != 0;
+        if !wraps || (raw >> 11) & 1 == 0 {
+            return Some(SveOp::CountVec {
+                zdn: (raw & 31) as u8,
+                esize: ((raw >> 22) & 3) as u8,
+                pattern: ((raw >> 5) & 31) as u8,
+                mul: (((raw >> 16) & 15) + 1) as u8,
+                dec: (raw >> if wraps { 10 } else { 11 }) & 1 != 0,
+                saturate: (!wraps).then_some((raw >> 10) & 1 != 0),
+            });
+        }
+    }
+    // Saturating element count on a general register: every word of this space is allocated.
+    if (raw & 0xFF20_F000) == 0x0420_F000 {
+        return Some(SveOp::CountSat {
+            rdn: (raw & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            pattern: ((raw >> 5) & 31) as u8,
+            mul: (((raw >> 16) & 15) + 1) as u8,
+            dec: (raw >> 11) & 1 != 0,
+            unsigned: (raw >> 10) & 1 != 0,
+            sf: (raw >> 20) & 1 != 0,
         });
     }
     if (raw & 0xFF20_F000) == 0x0420_4000 {
@@ -2162,6 +2259,24 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             esize,
         });
     }
+    // `SUNPKLO`/`SUNPKHI`/`UUNPKLO`/`UUNPKHI`: bit 17 is unsigned, bit 16 the high half. No `.B` destination.
+    if (raw & 0xFF3C_FC00) == 0x0530_3800 && esize != 0 {
+        return Some(SveOp::Unpack {
+            zd: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            esize,
+            unsigned: (raw >> 17) & 1 != 0,
+            hi: (raw >> 16) & 1 != 0,
+        });
+    }
+    // `PUNPKLO`/`PUNPKHI`.
+    if (raw & 0xFFFE_FE10) == 0x0530_4000 {
+        return Some(SveOp::PredUnpack {
+            pd: (raw & 15) as u8,
+            pn: ((raw >> 5) & 15) as u8,
+            hi: (raw >> 16) & 1 != 0,
+        });
+    }
     if (raw & 0xFF3F_FE10) == 0x0534_4000 {
         return Some(SveOp::RevPred {
             pd: (raw & 15) as u8,
@@ -2580,6 +2695,28 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             cpu.regs.p[pd as usize] = pred;
             pred_test_all_mask(cpu, pred, esize);
         }
+        SveOp::WhileHazard {
+            pd,
+            rn,
+            rm,
+            esize,
+            read_after_write,
+        } => {
+            let elements = i128::from(vl >> esize);
+            let bytes = 1i128 << esize;
+            let distance = i128::from(cpu.regs.read_x(rm)) - i128::from(cpu.regs.read_x(rn));
+            // Arm `WHILEWR`/`WHILERW`: the distance in whole elements, rounded down (also below zero).
+            let diff = if read_after_write {
+                distance.abs() / bytes
+            } else {
+                distance.div_euclid(bytes)
+            };
+            let all = if read_after_write { diff == 0 } else { diff <= 0 };
+            let count = if all { elements } else { diff.min(elements) };
+            let pred = pred_from_count(count as u64, esize);
+            cpu.regs.p[pd as usize] = pred;
+            pred_test_all_mask(cpu, pred, esize);
+        }
         SveOp::DupElem { zd, zn, esize, index } => {
             let q = cpu.regs.read_q(zn);
             if esize == 4 {
@@ -2840,6 +2977,48 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                     cur.wrapping_add(delta)
                 },
             );
+        }
+        SveOp::CountVec {
+            zdn,
+            esize,
+            pattern,
+            mul,
+            dec,
+            saturate,
+        } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let count = i128::from(decode_pred_count(pattern, vl >> esize) * u64::from(mul));
+            let delta = if dec { -count } else { count };
+            let src = cpu.regs.read_q(zdn);
+            let mut out = 0u128;
+            for i in 0..(vl >> esize) as u32 {
+                let lane = (src >> (i * bits)) as u64 & mask;
+                let r = match saturate {
+                    None => lane.wrapping_add(delta as u64) & mask,
+                    Some(unsigned) => sat_add(lane, delta, bits, unsigned),
+                };
+                out |= u128::from(r) << (i * bits);
+            }
+            cpu.regs.write_q(zdn, out);
+        }
+        SveOp::CountSat {
+            rdn,
+            esize,
+            pattern,
+            mul,
+            dec,
+            unsigned,
+            sf,
+        } => {
+            let count = i128::from(decode_pred_count(pattern, vl >> esize) * u64::from(mul));
+            let delta = if dec { -count } else { count };
+            let bits = if sf { 64 } else { 32 };
+            let mut r = sat_add(cpu.regs.read_x(rdn), delta, bits, unsigned);
+            if !sf && !unsigned {
+                r = sign_extend_u64(r, 32) as u64;
+            }
+            cpu.regs.write_x(rdn, r);
         }
         SveOp::Index {
             zd,
@@ -4494,6 +4673,41 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 out[e] = src[lanes - 1 - e];
             }
             cpu.regs.p[pd as usize] = join_chunks(&out, bits) as u16;
+        }
+        SveOp::Unpack {
+            zd,
+            zn,
+            esize,
+            unsigned,
+            hi,
+        } => {
+            let bits = 8u32 << esize;
+            let half = bits / 2;
+            let lanes = (vl >> esize) as u32;
+            let first = if hi { lanes } else { 0 };
+            let src = cpu.regs.read_q(zn);
+            let mut out = 0u128;
+            for i in 0..lanes {
+                let narrow = (src >> ((first + i) * half)) as u64 & lane_mask(half);
+                let wide = if unsigned {
+                    narrow
+                } else {
+                    sign_extend_u64(narrow, half) as u64 & lane_mask(bits)
+                };
+                out |= u128::from(wide) << (i * bits);
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::PredUnpack { pd, pn, hi } => {
+            // Halfword elements of the result; each takes one bit of the chosen half of `Pn`.
+            let elements = (vl / 2) as u32;
+            let first = if hi { elements } else { 0 };
+            let src = cpu.regs.p[pn as usize];
+            let mut out = 0u16;
+            for e in 0..elements {
+                out |= ((src >> (first + e)) & 1) << (2 * e);
+            }
+            cpu.regs.p[pd as usize] = out;
         }
     }
     Ok(())

@@ -2,7 +2,7 @@
  *
  * Covers vector and predicate ZIP1/ZIP2/UZP1/UZP2/TRN1/TRN2 (.b .h .s .d), EXT with all 256 imm8 values,
  * one-register TBL with crafted indices (in range, count-1, count, count+1, all ones, high bits set) and
- * vector and predicate REV, and the predicated conversions SCVTF, UCVTF, FCVTZS, FCVTZU and FCVT in every
+ * vector and predicate REV, SUNPKLO/SUNPKHI/UUNPKLO/UUNPKHI and PUNPKLO/PUNPKHI, and the predicated conversions SCVTF, UCVTF, FCVTZS, FCVTZU and FCVT in every
  * element-size pair (see the conversions section: FPCR RMode/FZ/FZ16/AHP/DN swept, FPSR flags digested).
  * It also covers the six SVE2 bitwise ternary instructions (EOR3, BCAX, BSL, BSL1N, BSL2N, NBSL) and the
  * SVE2 absolute-difference-and-accumulate pair SABA and UABA and the eight predicated halving add/subtract
@@ -22,9 +22,12 @@
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * It also covers the predicated integer compares (CMPEQ/NE/GE/GT/HS/HI with a vector, those and LT/LE/LO/LS
  * with an immediate) and WHILELT/LE/LO/LS (W and X operands), digesting the result predicate and NZCV.
+ * The same for SVE2 WHILEWR and WHILERW, with pointers under one element apart among the inputs.
  * It also covers the immediate-operand forms: integer ADD to UQSUB, SMAX to UMIN and MUL, AND/ORR/EOR/DUPM, the
  * unpredicated shifts and ASRD, FMOV (FDUP, FCPY), the predicated FP arithmetic with a constant and the FP
  * compares with #0.0 (FPCR RMode/FZ/FZ16/AHP/DN swept, FPSR flags digested).
+ * It also covers the counts by element: INC/DEC and SQINC to UQDEC on vectors (H, W, D), and SQINC to UQDEC on X and
+ * W registers (B, H, W, D), with values next to the saturation limits.
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -1450,6 +1453,59 @@ static void run_cmp_and_while(void) {
     SIZES(RUN_WHILE, lt, 0) SIZES(RUN_WHILE, le, 0) SIZES(RUN_WHILE, lo, 0) SIZES(RUN_WHILE, ls, 0)
 }
 
+/* ---- SVE2 pointer overlap predicates: WHILEWR WHILERW ------------------------------------------------ */
+
+typedef uint64_t (*hazard_fn)(uint8_t *pd, uint64_t a, uint64_t b);
+
+#define HAZARD_DEF(NAME, MN, T)                                                                        \
+    static uint64_t NAME(uint8_t *pd, uint64_t a, uint64_t b) {                                        \
+        uint64_t f;                                                                                    \
+        __asm__ volatile(SVE2_DIR MN " p2." T ", %2, %3\n\t" NZCV_OUT                                  \
+                         : "=&r"(f) : "r"(pd), "r"(a), "r"(b) : "p2", "cc", "memory");                  \
+        return f;                                                                                      \
+    }
+#define HAZARDS(X, MN, P) X(P##_b, MN, "b") X(P##_h, MN, "h") X(P##_s, MN, "s") X(P##_d, MN, "d")
+HAZARDS(HAZARD_DEF, "whilewr", wr)
+HAZARDS(HAZARD_DEF, "whilerw", rw)
+
+/* The two pointers are a few bytes to a few elements apart, in either order: the interesting range, including
+ * distances under one element. Low, high and arbitrary bases; every 16th pair is unrelated. */
+static void run_hazard(const char *name, const char *sz, hazard_fn fn) {
+    static const uint64_t APART[] = {0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 100, 4096};
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < CMP_ITERS; i++) {
+        uint64_t a = rng(), d = APART[rng() % NTAB(APART)], b;
+        if (i % 4 == 1) a %= 64;
+        if (i % 4 == 2) a = ~0ULL - a % 64;
+        b = rng() % 2 ? a + d : a - d;
+        if (i % 16 == 15) b = rng();
+        uint8_t pd[2];
+        uint64_t f = fn(pd, a, b);
+        uint8_t flags[8];
+        put_lane(flags, 0, 64, f);
+        fnv_bytes(&dg, pd, 2);
+        fnv_bytes(&dg, flags, 8);
+        if (i < DETAIL) {
+            printf("  %s.%s i=%u a=%016" PRIx64 " b=%016" PRIx64 " nzcv=%08" PRIx64, name, sz, i, a, b, f);
+            print_hex("pd", pd, 2);
+            printf("\n");
+        }
+    }
+    summary(name, sz, CMP_ITERS, &dg);
+}
+
+static void run_while_hazards(void) {
+    run_hazard("whilewr", "b", wr_b);
+    run_hazard("whilewr", "h", wr_h);
+    run_hazard("whilewr", "s", wr_s);
+    run_hazard("whilewr", "d", wr_d);
+    run_hazard("whilerw", "b", rw_b);
+    run_hazard("whilerw", "h", rw_h);
+    run_hazard("whilerw", "s", rw_s);
+    run_hazard("whilerw", "d", rw_d);
+}
+
 /* ---- predicate instructions: PTRUE/PTRUES, PFALSE, PTEST, predicate logic, CNTP, COMPACT, BRK ---- */
 
 /* NZCV is cleared first, so an instruction that must leave the flags alone shows 0 and the flags of a
@@ -1618,6 +1674,76 @@ static void run_predicate_instructions(void) {
     run_compact("d", compact_d);
 }
 
+/* ---- unpack ------------------------------------------------------------------------------------------ */
+
+#define UNPK_DEF(NAME, INSN)                                                                           \
+    static void NAME(uint8_t *d, const uint8_t *n) {                                                   \
+        __asm__ volatile(SVE_DIR "ldr q0, [%1]\n\t" INSN "\n\tstr q1, [%0]" :: "r"(d), "r"(n)           \
+                         : "v0", "v1", "memory");                                                      \
+    }
+#define PUNPK_DEF(NAME, INSN)                                                                          \
+    static void NAME(uint8_t *d, const uint8_t *n) {                                                   \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\t" INSN "\n\tstr p1, [%0]" :: "r"(d), "r"(n)           \
+                         : "p0", "p1", "memory");                                                      \
+    }
+#define UNPK_OPS(X, OP)                                                                                \
+    X(OP##_h, #OP " z1.h, z0.b") X(OP##_s, #OP " z1.s, z0.h") X(OP##_d, #OP " z1.d, z0.s")
+#define UNPK_DEF_OP(NAME, INSN) UNPK_DEF(NAME, INSN)
+UNPK_OPS(UNPK_DEF_OP, sunpklo)
+UNPK_OPS(UNPK_DEF_OP, sunpkhi)
+UNPK_OPS(UNPK_DEF_OP, uunpklo)
+UNPK_OPS(UNPK_DEF_OP, uunpkhi)
+PUNPK_DEF(punpklo_h, "punpklo p1.h, p0.b")
+PUNPK_DEF(punpkhi_h, "punpkhi p1.h, p0.b")
+
+static void run_unpk(const char *insn, void (*fn)(uint8_t *, const uint8_t *)) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < ITERS; i++) {
+        uint8_t n[16] __attribute__((aligned(16))), d[16] __attribute__((aligned(16)));
+        gen_vec(n);
+        fn(d, n);
+        fnv_bytes(&dg, d, 16);
+        if (i < DETAIL) {
+            printf("  %s i=%u", insn, i);
+            print_hex("n", n, 16);
+            print_hex("d", d, 16);
+            printf("\n");
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, ITERS, dg.h);
+    total_cases += ITERS;
+}
+
+static void run_punpk(const char *insn, void (*fn)(uint8_t *, const uint8_t *)) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < ITERS; i++) {
+        uint8_t n[2], d[2];
+        gen_pred(n);
+        fn(d, n);
+        fnv_bytes(&dg, d, 2);
+        if (i < DETAIL) {
+            printf("  %s i=%u", insn, i);
+            print_hex("n", n, 2);
+            print_hex("d", d, 2);
+            printf("\n");
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, ITERS, dg.h);
+    total_cases += ITERS;
+}
+
+static void run_unpack(void) {
+#define UNPK_CALL(NAME, INSN) run_unpk(INSN, NAME);
+    UNPK_OPS(UNPK_CALL, sunpklo)
+    UNPK_OPS(UNPK_CALL, sunpkhi)
+    UNPK_OPS(UNPK_CALL, uunpklo)
+    UNPK_OPS(UNPK_CALL, uunpkhi)
+    run_punpk("punpklo", punpklo_h);
+    run_punpk("punpkhi", punpkhi_h);
+}
+
 /* ---- immediate-operand forms ------------------------------------------------------------------------ */
 
 typedef void (*imm_fn)(uint8_t *, const uint8_t *, const uint8_t *, uint64_t, uint64_t *);
@@ -1732,6 +1858,107 @@ static void run_immediate_forms(void) {
     IMM_FP(IMM_CALL)
 }
 
+/* ---- element counts on vectors and general registers ------------------------------------------------- */
+
+#define COUNT_ITERS 200
+
+typedef void (*countv_fn)(uint8_t *, const uint8_t *);
+typedef uint64_t (*countx_fn)(uint64_t);
+
+#define COUNT_VEC(X)                                                                                     \
+    X(n00, 16, "inch z0.h") X(n01, 16, "inch z0.h, vl3, mul #16") X(n02, 32, "incw z0.s")                \
+    X(n03, 32, "incw z0.s, pow2, mul #5") X(n04, 64, "incd z0.d")                                        \
+    X(n05, 64, "incd z0.d, all, mul #16") X(n06, 16, "dech z0.h")                                        \
+    X(n07, 16, "dech z0.h, mul3, mul #3") X(n08, 32, "decw z0.s")                                        \
+    X(n09, 32, "decw z0.s, mul4, mul #2") X(n10, 64, "decd z0.d") X(n11, 64, "decd z0.d, #14")           \
+    X(n12, 16, "sqinch z0.h") X(n13, 16, "sqinch z0.h, mul3, mul #16") X(n14, 32, "sqincw z0.s")         \
+    X(n15, 32, "sqincw z0.s, vl1, mul #3") X(n16, 64, "sqincd z0.d")                                     \
+    X(n17, 64, "sqincd z0.d, vl2, mul #7") X(n18, 16, "uqinch z0.h") X(n19, 16, "uqinch z0.h, vl7")      \
+    X(n20, 32, "uqincw z0.s") X(n21, 32, "uqincw z0.s, all, mul #16") X(n22, 64, "uqincd z0.d")          \
+    X(n23, 64, "uqincd z0.d, pow2") X(n24, 16, "sqdech z0.h") X(n25, 16, "sqdech z0.h, vl8, mul #9")     \
+    X(n26, 32, "sqdecw z0.s") X(n27, 32, "sqdecw z0.s, vl32") X(n28, 64, "sqdecd z0.d")                  \
+    X(n29, 64, "sqdecd z0.d, mul4, mul #16") X(n30, 16, "uqdech z0.h")                                   \
+    X(n31, 16, "uqdech z0.h, pow2, mul #15") X(n32, 32, "uqdecw z0.s")                                   \
+    X(n33, 32, "uqdecw z0.s, vl4, mul #11") X(n34, 64, "uqdecd z0.d")                                    \
+    X(n35, 64, "uqdecd z0.d, mul3")
+
+#define COUNT_SCALAR(X)                                                                                  \
+    X(x00, "sqincb %0") X(x01, "sqincb %0, %w0, all, mul #16") X(x02, "sqinch %0, vl64")                 \
+    X(x03, "sqinch %0, %w0, pow2, mul #3") X(x04, "sqincw %0, vl5, mul #2")                              \
+    X(x05, "sqincw %0, %w0, #19, mul #4") X(x06, "sqincd %0, mul3") X(x07, "sqincd %0, %w0, mul4")       \
+    X(x08, "uqincb %0") X(x09, "uqincb %w0, all, mul #16") X(x10, "uqinch %0, vl64")                     \
+    X(x11, "uqinch %w0, pow2, mul #3") X(x12, "uqincw %0, vl5, mul #2")                                  \
+    X(x13, "uqincw %w0, #19, mul #4") X(x14, "uqincd %0, mul3") X(x15, "uqincd %w0, mul4")               \
+    X(x16, "sqdecb %0") X(x17, "sqdecb %0, %w0, all, mul #16") X(x18, "sqdech %0, vl64")                 \
+    X(x19, "sqdech %0, %w0, pow2, mul #3") X(x20, "sqdecw %0, vl5, mul #2")                              \
+    X(x21, "sqdecw %0, %w0, #19, mul #4") X(x22, "sqdecd %0, mul3") X(x23, "sqdecd %0, %w0, mul4")       \
+    X(x24, "uqdecb %0") X(x25, "uqdecb %w0, all, mul #16") X(x26, "uqdech %0, vl64")                     \
+    X(x27, "uqdech %w0, pow2, mul #3") X(x28, "uqdecw %0, vl5, mul #2")                                  \
+    X(x29, "uqdecw %w0, #19, mul #4") X(x30, "uqdecd %0, mul3") X(x31, "uqdecd %w0, mul4")
+
+#define COUNTV_DEF(TAG, BITS, INSN)                                                                    \
+    static void TAG(uint8_t *d, const uint8_t *n) {                                                    \
+        __asm__ volatile(SVE_DIR "ldr q0, [%1]\n\t" INSN "\n\tstr q0, [%0]" :: "r"(d), "r"(n)          \
+                         : "v0", "memory");                                                            \
+    }
+/* INSN names the register as %0 (X) or %w0 (W). */
+#define COUNTX_DEF(TAG, INSN)                                                                          \
+    static uint64_t TAG(uint64_t x) {                                                                  \
+        __asm__ volatile(SVE_DIR INSN : "+r"(x));                                                      \
+        return x;                                                                                      \
+    }
+COUNT_VEC(COUNTV_DEF)
+COUNT_SCALAR(COUNTX_DEF)
+
+/* A lane or register within 40 of zero, of the signed limits or of the unsigned limit. */
+static uint64_t count_edge(unsigned bits) {
+    uint64_t half = 1ULL << (bits - 1);
+    uint64_t edges[4] = {0, half - 1, half, half + (half - 1)};
+    return edges[rng() % 4] + rng() % 81 - 40;
+}
+
+static void run_countv(const char *insn, countv_fn fn, unsigned bits) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < COUNT_ITERS; i++) {
+        uint8_t n[16] __attribute__((aligned(16))), d[16] __attribute__((aligned(16)));
+        for (unsigned e = 0; e < 128 / bits; e++) put_lane(n, e, bits, rng() % 4 == 0 ? rng() : count_edge(bits));
+        fn(d, n);
+        fnv_bytes(&dg, d, 16);
+        if (i < DETAIL) {
+            printf("  %s i=%u", insn, i);
+            print_hex("n", n, 16);
+            print_hex("d", d, 16);
+            printf("\n");
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, COUNT_ITERS, dg.h);
+    total_cases += COUNT_ITERS;
+}
+
+static void run_countx(const char *insn, countx_fn fn) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < COUNT_ITERS; i++) {
+        uint64_t x = count_edge(rng() % 2 ? 32 : 64);
+        if (rng() % 2) x = (rng() << 32) | (uint32_t)x; /* a W operand ignores the upper half */
+        uint64_t r = fn(x);
+        uint8_t out[8];
+        put_lane(out, 0, 64, r);
+        fnv_bytes(&dg, out, 8);
+        if (i < DETAIL) printf("  %s i=%u x=%016" PRIx64 " r=%016" PRIx64 "\n", insn, i, x, r);
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, COUNT_ITERS, dg.h);
+    total_cases += COUNT_ITERS;
+}
+
+static void run_element_counts(void) {
+#define COUNTV_CALL(TAG, BITS, INSN) run_countv(INSN, TAG, BITS);
+#define COUNTX_CALL(TAG, INSN) run_countx(INSN, TAG);
+    COUNT_VEC(COUNTV_CALL)
+    COUNT_SCALAR(COUNTX_CALL)
+}
+
 int main(void) {
     int64_t vl = read_vl();
     printf("VL=%lld\n", (long long)vl);
@@ -1768,6 +1995,8 @@ int main(void) {
     run_prev("h", prev_h);
     run_prev("s", prev_s);
     run_prev("d", prev_d);
+
+    run_unpack();
 
     run_predicate_instructions();
 
@@ -2140,6 +2369,7 @@ int main(void) {
     run_shift("uqrshlr", "s", hv_uqrshlr_s, 4, 1);
     run_shift("uqrshlr", "d", hv_uqrshlr_d, 8, 1);
     run_cmp_and_while();
+    run_while_hazards();
 #define IMM_RUN(OP, T, I) run_tern(#OP "_imm" #I, #T, imm_##OP##_##T##_##I);
     IMM_ALL(IMM_RUN)
 #define PAIR_RUN(OP)                                                                                   \
@@ -2181,6 +2411,7 @@ int main(void) {
 #define XAC_RUN(OP, H, I, T, TN) run_tern(#OP "_imm" #I, #H, xs_##OP##_##H##_##I);
     XAC_ALL(XAC_RUN)
     run_immediate_forms();
+    run_element_counts();
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
