@@ -228,25 +228,24 @@ loads and stores (`B`/`H`/`S`/`D`/`Q`; unscaled, pre/post-index, register offset
 those forms checks both pages before it writes, one register at a time in a pair, as the interpreter does (`STR Qt`
 with an unsigned immediate offset was already native and still writes its two halves in turn). Vector `EXT` (`.8B`
 and `.16B`, every index) is native too, as are `FMUL`, `FMLA` and `FMLS` by element on `.2S`, `.4S` and `.2D` and their
-scalar `S`/`D` forms (every index), and vector `FADD` and `FSUB` on `.4S` and `.2D` and `FMUL` and `FDIV` on `.4S`.
-Those FP forms fall back to Tier-3 while FPCR.RMode, FZ or DN is set and, because compiled FP raises no exception flags,
-once the program has touched `FPSR` (what ran before is
+scalar `S`/`D` forms (every index), and vector `FADD`, `FSUB`, `FMUL`, `FDIV`, `FMLA` and `FMLS` on `.2S`, `.4S` and
+`.2D`. Those FP forms fall back to Tier-3 while FPCR.RMode, FZ or DN is set and, because compiled FP raises no exception
+flags, once the program has touched `FPSR` (what ran before is
 [not recovered](#tier-4-can-under-report-fpsr-exception-flags)); `FMLA`/`FMLS` also fall back on an x86-64 host without
 AVX and FMA3. A block and a region take at most 32 lanes of them, counted together (8 `FMLA .4S`), because compile time
-grows much faster than linearly with the lanes in one region, so longer code is split. The cap does not bound compile time when other instructions share the region: a synthetic
-257-instruction region that mixes `FMLA .4S` by element with `LDR`/`STR` of `Q` registers took 0.67 s, against 0.12 s
-with `NOP`s in their place. With FP instructions alone, operands spread over
-`v0`-`v31`, in straight runs and in blocks with back-edges, the slowest by-element region compiled in 0.12 s and a run
-of 248 `FMLA .4S` by element took about 0.4 s; without the budget one region of those took up to 17 s. Such runs of 248
-vector `FADD`, `FMUL` or `FDIV` `.4S` took under 0.2 s, and up to 6.8 s without the budget (each measured once on a
-shared x86-64 machine).
+grows much faster than linearly with the lanes in one region, so longer code is split. The cap does not bound compile
+time when other instructions share the region: synthetic 257-instruction regions that mix `FMLA`, vector or by element,
+with loads and stores of `Q` registers took 0.67 s to 2.4 s, against 0.12 s with `NOP`s in their place. With FP
+instructions alone, operands spread over `v0`-`v31`, in straight runs and in blocks with back-edges, the slowest region
+compiled in 0.12 s and a run of 248 `FMLA` or `FMLS .4S`, by element or vector, took under 0.5 s; without the budget one
+region of those took up to 17 s by element and 23 s in the vector form (measured on a shared x86-64 machine).
 As of M3 Tier-4 also lowers LSE `LD<op>`, `ST<op>` and `SWP` (`B`/`H`/`W`/`X`) and
 `LDAR`/`STLR` (with `LDLAR`/`STLLR`) to an ordinary load and/or store: guest threads run one at a time on one host
 thread and are not switched inside an instruction, so that is atomic for them; parallel guest threads
 ([#1096](https://github.com/hffgzktbcc-blip/ounce-core/issues/1096)) would need host atomics. `CAS`/`CASP`,
 exclusives, `LDAPR`/`LDAPUR`/`STLUR`, vector structure loads/stores (`LD1`-`LD4`, `ST1`-`ST4`), most vector ALU
-classes (including `FMULX`, half-precision and `FMLAL`/`FMLSL` by element), `Crc32`, crypto, and SVE continue to fall
-back to Tier-3.
+classes (including the other FP three-same operations, such as `FADDP`, `FABD`, `FMAX`/`FMIN` and the compares, and
+`FMULX`, half-precision and `FMLAL`/`FMLSL` by element), `Crc32`, crypto, and SVE continue to fall back to Tier-3.
 
 ## Detail for three long table rows
 
@@ -602,7 +601,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 ### Tier-4 can under-report `FPSR` exception flags.
 
 - Compiled FP raises no flags: scalar arithmetic, fused multiply-add, square root, compares and conversions,
-  `FMUL`/`FMLA`/`FMLS` by element, and vector `FADD`/`FSUB` (`.4S`, `.2D`) and `FMUL`/`FDIV` (`.4S`).
+  `FMUL`/`FMLA`/`FMLS` by element, and vector `FADD`/`FSUB`/`FMUL`/`FDIV`/`FMLA`/`FMLS`.
 - Flags raised only by compiled code before the program first accesses `FPSR` are lost, so that first `MRS FPSR` can
   read too few. A loop that first overflows after it has been compiled reads `0x14` (OFC, IXC) on the interpreter,
   Tier-3 and `qemu-aarch64`, and `0` on Tier-4.
