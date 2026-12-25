@@ -683,7 +683,7 @@ impl Threads {
                         None => match (t.waiting_signal, t.vfork_child) {
                             (Some(call), _) => format!("tid {} waiting {call}", t.tid),
                             (None, Some(child)) => format!("tid {} waiting for vfork child {}", t.tid, child),
-                            (None, None) => format!("tid {} waiting to read or select", t.tid),
+                            (None, None) => format!("tid {} waiting to read, write or select", t.tid),
                         },
                     })
                     .collect();

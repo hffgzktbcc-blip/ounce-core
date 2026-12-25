@@ -364,6 +364,8 @@ const NOFILE_LIMIT: u32 = 1024;
 pub const MAX_SCRATCH_FILES: usize = 256;
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PIPE_BYTES: usize = 64 * 1024;
+/// Linux's `PIPE_BUF`: a write of up to this many bytes to a pipe goes in whole or not at all.
+const PIPE_BUF: usize = 4096;
 pub const MAX_TOTAL_SCRATCH_BYTES: usize = 256 * 1024 * 1024;
 
 const AT_FDCWD: i64 = -100;
@@ -1396,7 +1398,7 @@ impl Process {
                         InodeKind::EventFd { count, .. } => *count < u64::MAX - 1,
                         InodeKind::Pipe(buf) => {
                             f.flags & O_ACCMODE != O_RDONLY
-                                && (buf.len() < MAX_PIPE_BYTES || !self.pipe_has_readers(ino))
+                                && (buf.len() + PIPE_BUF <= MAX_PIPE_BYTES || !self.pipe_has_readers(ino))
                         }
                     }
                 } else {
@@ -4799,7 +4801,7 @@ impl Process {
                             return 0;
                         }
                         let avail = MAX_PIPE_BYTES.saturating_sub(pipe_buf.len());
-                        if avail == 0 {
+                        if avail == 0 || (data.len() <= PIPE_BUF && avail < data.len()) {
                             return -EAGAIN;
                         }
                         let n = data.len().min(avail);

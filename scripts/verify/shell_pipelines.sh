@@ -34,6 +34,7 @@ commands=(
   'bin/bash-static -c "bytes=\$(bin/busybox wc -c <data/text); echo bytes=\$bytes; bin/busybox md5sum data/text"'
   '(bin/busybox sleep 1; bin/busybox md5sum data/text) & wait; echo status=$?; (bin/busybox sleep 1; exit 7) & wait $!; echo status=$?'
   'bin/bash-static -c "bin/busybox wc -c <data/text & wait \$!; echo status=\$?; bin/busybox false & wait \$!; echo status=\$?"'
+  'bin/busybox seq 1 20000 | bin/busybox sha256sum; bin/busybox cat bin/busybox | bin/busybox wc -c'
 )
 
 failed=0
