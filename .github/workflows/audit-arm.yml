@@ -1,6 +1,7 @@
-# Throwaway audit run, 25 Dec 2026, on the audit/arm-2026-12-25 branch only.
-# Runs the audit's own tests (audit-arm/) on GitHub's Linux ARM runner, with the real chip as the
-# reference. Reads nothing secret and writes nothing but its own artifacts. Delete with the branch.
+# Throwaway audit run, 25 Dec 2026 (evening recheck), on the audit/arm-2026-12-25 branch only.
+# Rechecks on GitHub's Linux ARM runner, with the real chip as the reference, what an x86 host cannot:
+# the native engine's RMIF and self-modifying-code results, the programs it got wrong this morning, and
+# the page-crossing stores. Reads nothing secret and writes nothing but its job log. Delete with the branch.
 name: Audit on ARM (throwaway, 25 Dec)
 
 on:
@@ -15,113 +16,56 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  recheck:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          path: branch
+      # The code under test is main as of this commit, not this branch's older copy.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: b729c9a1960bffec5d86a21588db653b49a812ef
+          path: src
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.99.0
       - run: cargo build --release --locked --features native-jit,nce
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ounce-core-arm
-          path: target/release/ounce-core
-          if-no-files-found: error
-
-  differential:
-    needs: build
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ounce-core-arm
-          path: bin
+        working-directory: src
       - run: sudo apt-get update -q && sudo apt-get install -y -q clang lld
-      - name: Random programs, chip against interpreter, Tier-3, Tier-4 and native
-        env:
-          SHARD: ${{ matrix.shard }}
-          GEN_FULL_LSE: '1'
+      - name: Native engine, stores and self-modifying code against the chip
         run: |
-          chmod +x bin/ounce-core
-          export OUNCE="$PWD/bin/ounce-core" OUT="$PWD/out"
+          export OUNCE="$PWD/src/target/release/ounce-core" OUT="$PWD/out"
+          cd branch
+          git -C ../src log -1 --format="code under test: %H %s"
           mkdir -p "$OUT"
+          grep -m1 'CPU part' /proc/cpuinfo
           feats=$(grep -m1 '^Features' /proc/cpuinfo)
-          echo "$feats" | tee "$OUT/cpuinfo.txt"
           m="armv8.6-a+crc+lse+rcpc+fp16fml+fp16+aes+sha2"
           for f in sha3 sm4 flagm; do case " $feats " in *" $f "*|*" ${f}2 "*) m="$m+$f";; esac; done
-          export MARCH="$m"; echo "MARCH=$MARCH" | tee -a "$OUT/cpuinfo.txt"
-          lo=$((7000000 + SHARD * 1000))
-          for p in mix int fp mem adv br; do
-            python3 -I audit-arm/arm_drive.py "$lo" "$((lo + 300))" "$p" "$OUT"
+          export MARCH="$m"; echo "MARCH=$MARCH"
+          echo "== RMIF sweep"
+          python3 -I audit-arm/rmif_sweep.py
+          echo "== this morning's 18 native-engine mismatches, rerun"
+          for s in 7005277 7001050 7001248 7003157 7003228 7003290 7000131 7000182 7004021 7002122 7002191 7002255; do
+            GEN_FULL_LSE=1 python3 -I audit-arm/arm_drive.py "$s" "$((s + 1))" adv "$OUT/re" | grep -E '^SUMMARY' || true
           done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: audit-differential-${{ matrix.shard }}
-          path: out
-
-  special:
-    needs: build
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ounce-core-arm
-          path: bin
-      - run: sudo apt-get update -q && sudo apt-get install -y -q clang lld
-      - name: ELF loader and syscall fuzz on an ARM host (targeted checks ran on the first push)
-        run: |
-          chmod +x bin/ounce-core
-          export OUNCE="$PWD/bin/ounce-core" OUT="$PWD/out" REPO="$PWD"
-          mkdir -p "$OUT"
-          python3 -I audit-arm/elffuzz.py 25 1500 2>&1 | tail -20 || true
-          python3 -I audit-arm/scfuzz.py 25 600 2>&1 | tail -20 || true
-          for f in elffuzz scfuzz; do
-            n=$(cat "$OUT"/$f/log-*.jsonl 2>/dev/null | wc -l)
-            echo "FUZZ $f host-problem runs logged: $n (the script logs only panics, host signals and hangs)"
-            cat "$OUT"/$f/log-*.jsonl 2>/dev/null | head -5 | cut -c1-600
+          for s in 7003197 7003204 7003263 7004058 7004101 7004137; do
+            GEN_FULL_LSE=1 python3 -I audit-arm/arm_drive.py "$s" "$((s + 1))" br "$OUT/re" | grep -E '^SUMMARY' || true
           done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: audit-special
-          path: out
-
-  tests:
-    # Ran green on the first push of this branch (1,112 passed); not repeated.
-    if: false
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: 1.99.0
-      - name: Full test suite on an ARM host, with Tier-4 and native execution built in
-        run: |
-          mkdir -p out
-          set -o pipefail
-          cargo test --release --locked --features native-jit,nce 2>&1 | tee out/test.log
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: audit-tests
-          path: out
+          echo "== shrink the wrong programs on the chip"
+          for s in 7003197 7003204 7003263 7004058 7004101 7004137 7005277 7002122; do
+            case $s in 7005277|7002122) p=adv;; *) p=br;; esac
+            timeout 600 python3 -I audit-arm/minimize_arm.py "$s" "$p" || echo "MIN seed=$s: shrink did not finish"
+          done
+          echo "== page-crossing stores: chip and every engine"
+          python3 -I audit-arm/forms.py "$OUNCE" chip,interpreter,tier3,tier4,native
+          echo "== self-modifying code"
+          clang -march=armv8.6-a -nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x400000 audit-arm/smc.S -o "$OUT/smc.elf"
+          echo "chip: $("$OUT/smc.elf" | tr -d '\n')"
+          for e in interpreter tier3 tier4 native; do
+            echo "$e: $("$OUNCE" run-elf "$OUT/smc.elf" --cpu=$e 2>&1 | tr '\n' ' ' | cut -c1-200)"
+          done
