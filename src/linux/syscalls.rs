@@ -5539,7 +5539,8 @@ impl Process {
         (ready, count)
     }
 
-    /// Nanoseconds until the first armed timerfd in the read set expires, or until a `SIGALRM` for a signalfd in it.
+    /// Nanoseconds until the first armed timerfd in the read set expires, or until a `SIGALRM` for a signalfd in it;
+    /// an epoll instance in the set counts with the timers and signalfds it watches.
     fn select_next_timer(&mut self, n: u32, read: &[u64]) -> Option<u128> {
         let mut first: Option<u128> = None;
         for fd in 0..n {
@@ -5549,6 +5550,9 @@ impl Process {
             let kind = self.file_of(fd).map(|f| f.kind);
             if let Some(FileKind::SignalFd(id)) = kind {
                 first = first.into_iter().chain(self.signalfd_alarm(id)).min();
+            }
+            if let Some(FileKind::Epoll(id)) = kind {
+                first = first.into_iter().chain(self.epoll_next_timer(id)).min();
             }
             let Some(FileKind::TimerFd(id)) = kind else {
                 continue;

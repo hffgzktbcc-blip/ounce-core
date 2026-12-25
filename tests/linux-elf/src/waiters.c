@@ -229,6 +229,29 @@ void _start(void) {
     close_(ep);
     close_(tfd);
 
+    /* select on an epoll instance that watches a timer, alone and beside a read */
+    tfd = (int)sys6(SYS_timerfd_create, 1, 0, 0, 0, 0, 0);
+    arm();
+    ep = epoll_of(tfd);
+    line("select_epoll_timer", select_(ep, -1));
+    close_(ep);
+    close_(tfd);
+
+    pipe_(a);
+    tfd = (int)sys6(SYS_timerfd_create, 1, 0, 0, 0, 0, 0);
+    arm();
+    ep = epoll_of(tfd);
+    got = -99;
+    spawn(read_a);
+    mine = select_(ep, -1);
+    write1(a[1], 'S');
+    join();
+    line("select_epoll_timer_beside_read", mine);
+    line("read_beside_select_epoll_timer", got);
+    close_(ep);
+    close_(tfd);
+    close_both(a);
+
     /* an alarm ends the main thread's wait with no timeout, while the other thread is blocked in read */
     struct ksigaction act = {(u64)on_alarm, SA_RESTORER, (u64)restorer, 0};
     sys6(SYS_rt_sigaction, SIGALRM, (u64)&act, 0, 8, 0, 0);
