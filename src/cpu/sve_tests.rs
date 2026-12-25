@@ -2150,6 +2150,185 @@ fn sve_predicated_byte_and_halfword_divides_stay_unimplemented() {
     }
 }
 
+/// The bytes the load tables were recorded with, over the data page at 0x2000.
+fn fill_data_page(mem: &mut Memory) {
+    for b in 0..4096u64 {
+        mem.write_u8(0x2000 + b, ((b * 167 + 13) ^ (b >> 6)) as u8).unwrap();
+    }
+}
+
+/// Runs one load or store with an unmapped base and reports whether it faulted.
+fn faults_at_unmapped_base(word: u32, p0: u16) -> bool {
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE_EXECUTE);
+    mem.write_u32(0x1000, word).unwrap();
+    let mut cpu = Cpu::new();
+    cpu.regs.pc = 0x1000;
+    cpu.regs.write_x(0, 0x9_0000);
+    cpu.regs.p[0] = p0;
+    cpu.step(&mut mem).is_err()
+}
+
+/// `(word, x0 offset into the data page, x1, Pg, Zt)`, recorded from `qemu-aarch64` 8.2.2 at a 128-bit vector length.
+#[rustfmt::skip]
+const LOAD_BROADCAST_ROWS: &[(u32, u64, u64, u16, u128)] = &[
+    // ld1rb {z0.b}, p0/z, [x0]
+    (0x84408000, 200, 0x0, 0xffff, 0x86868686868686868686868686868686),
+    // ld1rb {z0.b}, p0/z, [x0, #63]
+    (0x847f8000, 200, 0x0, 0x1d3a, 0x0000009a9a9a009a00009a9a9a009a00),
+    // ld1rb {z0.h}, p0/z, [x0]
+    (0x8440a000, 208, 0x0, 0xffff, 0x00be00be00be00be00be00be00be00be),
+    // ld1rb {z0.h}, p0/z, [x0, #63]
+    (0x847fa000, 208, 0x0, 0x1d3a, 0x000000d200d200d2000000d200000000),
+    // ld1rb {z0.s}, p0/z, [x0]
+    (0x8440c000, 216, 0x0, 0xffff, 0x000000f6000000f6000000f6000000f6),
+    // ld1rb {z0.s}, p0/z, [x0, #63]
+    (0x847fc000, 216, 0x0, 0x1d3a, 0x0000000a0000000a0000000a00000000),
+    // ld1rb {z0.d}, p0/z, [x0]
+    (0x8440e000, 224, 0x0, 0xffff, 0x000000000000002e000000000000002e),
+    // ld1rb {z0.d}, p0/z, [x0, #63]
+    (0x847fe000, 224, 0x0, 0x1d3a, 0x00000000000000420000000000000000),
+    // ld1rh {z0.h}, p0/z, [x0]
+    (0x84c0a000, 201, 0x0, 0xffff, 0xd02fd02fd02fd02fd02fd02fd02fd02f),
+    // ld1rh {z0.h}, p0/z, [x0, #126]
+    (0x84ffa000, 201, 0x0, 0x1d3a, 0x0000005b005b005b0000005b00000000),
+    // ld1rh {z0.s}, p0/z, [x0]
+    (0x84c0c000, 209, 0x0, 0xffff, 0x00000867000008670000086700000867),
+    // ld1rh {z0.s}, p0/z, [x0, #126]
+    (0x84ffc000, 209, 0x0, 0x1d3a, 0x00003893000038930000389300000000),
+    // ld1rh {z0.d}, p0/z, [x0]
+    (0x84c0e000, 217, 0x0, 0xffff, 0x000000000000409f000000000000409f),
+    // ld1rh {z0.d}, p0/z, [x0, #126]
+    (0x84ffe000, 217, 0x0, 0x1d3a, 0x00000000000070cb0000000000000000),
+    // ld1rw {z0.s}, p0/z, [x0]
+    (0x8540c000, 203, 0x0, 0xffff, 0x6ccb22796ccb22796ccb22796ccb2279),
+    // ld1rw {z0.s}, p0/z, [x0, #252]
+    (0x857fc000, 203, 0x0, 0x1d3a, 0xd42b82d9d42b82d9d42b82d900000000),
+    // ld1rw {z0.d}, p0/z, [x0]
+    (0x8540e000, 211, 0x0, 0xffff, 0x00000000a4035ab100000000a4035ab1),
+    // ld1rw {z0.d}, p0/z, [x0, #252]
+    (0x857fe000, 211, 0x0, 0x1d3a, 0x000000000c63ba110000000000000000),
+    // ld1rd {z0.d}, p0/z, [x0]
+    (0x85c0e000, 207, 0x0, 0xffff, 0xa4035ab10867be15a4035ab10867be15),
+    // ld1rd {z0.d}, p0/z, [x0, #504]
+    (0x85ffe000, 207, 0x0, 0x1d3a, 0x64c32a71d8278ed50000000000000000),
+    // ld1rsb {z0.h}, p0/z, [x0]
+    (0x85c0c000, 200, 0x0, 0xffff, 0xff86ff86ff86ff86ff86ff86ff86ff86),
+    // ld1rsb {z0.h}, p0/z, [x0, #63]
+    (0x85ffc000, 200, 0x0, 0x1d3a, 0x0000ff9aff9aff9a0000ff9a00000000),
+    // ld1rsb {z0.s}, p0/z, [x0]
+    (0x85c0a000, 208, 0x0, 0xffff, 0xffffffbeffffffbeffffffbeffffffbe),
+    // ld1rsb {z0.s}, p0/z, [x0, #63]
+    (0x85ffa000, 208, 0x0, 0x1d3a, 0xffffffd2ffffffd2ffffffd200000000),
+    // ld1rsb {z0.d}, p0/z, [x0]
+    (0x85c08000, 216, 0x0, 0xffff, 0xfffffffffffffff6fffffffffffffff6),
+    // ld1rsb {z0.d}, p0/z, [x0, #63]
+    (0x85ff8000, 216, 0x0, 0x1d3a, 0x000000000000000a0000000000000000),
+    // ld1rsh {z0.s}, p0/z, [x0]
+    (0x8540a000, 201, 0x0, 0xffff, 0xffffd02fffffd02fffffd02fffffd02f),
+    // ld1rsh {z0.s}, p0/z, [x0, #126]
+    (0x857fa000, 201, 0x0, 0x1d3a, 0x0000005b0000005b0000005b00000000),
+    // ld1rsh {z0.d}, p0/z, [x0]
+    (0x85408000, 209, 0x0, 0xffff, 0x00000000000008670000000000000867),
+    // ld1rsh {z0.d}, p0/z, [x0, #126]
+    (0x857f8000, 209, 0x0, 0x1d3a, 0x00000000000038930000000000000000),
+    // ld1rsw {z0.d}, p0/z, [x0]
+    (0x84c08000, 203, 0x0, 0xffff, 0x000000006ccb2279000000006ccb2279),
+    // ld1rsw {z0.d}, p0/z, [x0, #252]
+    (0x84ff8000, 203, 0x0, 0x1d3a, 0xffffffffd42b82d90000000000000000),
+    // ld1rd {z0.d}, p0/z, [x0, #504]
+    (0x85ffe000, 64, 0x0, 0x0100, 0x2e77d03982eb349d0000000000000000),
+    // ld1rb {z0.b}, p0/z, [x0, #1]
+    (0x84418000, 64, 0x0, 0x0000, 0x00000000000000000000000000000000),
+    // ld1rqb {z0.b}, p0/z, [x0]
+    (0xa4002000, 515, 0x0, 0xffff, 0xc32c75de2780e9329be44d96ff58a10a),
+    // ld1rqb {z0.b}, p0/z, [x0, #-128]
+    (0xa4082000, 515, 0x0, 0x0f35, 0x00000000a90e67bc0000c31800d60084),
+    // ld1rqb {z0.b}, p0/z, [x0, #112]
+    (0xa4072000, 515, 0x0, 0xffff, 0xd13e87ef3691f843aaf55ca70e69b01b),
+    // ld1rqb {z0.b}, p0/z, [x0, x1]
+    (0xa4010000, 513, 0x5, 0xffff, 0xc8117ac32c75de2780e9329be44d96ff),
+    // ld1rqb {z0.b}, p0/z, [x0, x1]
+    (0xa4010000, 513, 0xfffffffffffffff7, 0x8421, 0x960000000053000000001f00000000d2),
+    // ld1rqh {z0.h}, p0/z, [x0]
+    (0xa4802000, 515, 0x0, 0xffff, 0xc32c75de2780e9329be44d96ff58a10a),
+    // ld1rqh {z0.h}, p0/z, [x0, #-128]
+    (0xa4882000, 515, 0x0, 0x0f35, 0x00000000a90e67bc0000c31871d62f84),
+    // ld1rqh {z0.h}, p0/z, [x0, #112]
+    (0xa4872000, 515, 0x0, 0xffff, 0xd13e87ef3691f843aaf55ca70e69b01b),
+    // ld1rqh {z0.h}, p0/z, [x0, x1, lsl #1]
+    (0xa4810000, 513, 0x5, 0xffff, 0x0b54bd066fc8117ac32c75de2780e932),
+    // ld1rqh {z0.h}, p0/z, [x0, x1, lsl #1]
+    (0xa4810000, 513, 0xfffffffffffffff7, 0x8421, 0x00000000247b00000000000000009af1),
+    // ld1rqw {z0.s}, p0/z, [x0]
+    (0xa5002000, 515, 0x0, 0xffff, 0xc32c75de2780e9329be44d96ff58a10a),
+    // ld1rqw {z0.s}, p0/z, [x0, #-128]
+    (0xa5082000, 515, 0x0, 0x0f35, 0x00000000a90e67bc156ac31871d62f84),
+    // ld1rqw {z0.s}, p0/z, [x0, #112]
+    (0xa5072000, 515, 0x0, 0xffff, 0xd13e87ef3691f843aaf55ca70e69b01b),
+    // ld1rqw {z0.s}, p0/z, [x0, x1, lsl #2]
+    (0xa5010000, 513, 0x5, 0xffff, 0x81ea339ce54e97f059a20b54bd066fc8),
+    // ld1rqw {z0.s}, p0/z, [x0, x1, lsl #2]
+    (0xa5010000, 513, 0xfffffffffffffff7, 0x8421, 0x0000000000000000000000002a81d83f),
+    // ld1rqd {z0.d}, p0/z, [x0]
+    (0xa5802000, 515, 0x0, 0xffff, 0xc32c75de2780e9329be44d96ff58a10a),
+    // ld1rqd {z0.d}, p0/z, [x0, #-128]
+    (0xa5882000, 515, 0x0, 0x0f35, 0x4da2fb50a90e67bc156ac31871d62f84),
+    // ld1rqd {z0.d}, p0/z, [x0, #112]
+    (0xa5872000, 515, 0x0, 0xffff, 0xd13e87ef3691f843aaf55ca70e69b01b),
+    // ld1rqd {z0.d}, p0/z, [x0, x1, lsl #3]
+    (0xa5810000, 513, 0x5, 0xffff, 0x9de64fa8f15aa30c55be0760c9127bc4),
+    // ld1rqd {z0.d}, p0/z, [x0, x1, lsl #3]
+    (0xa5810000, 513, 0xfffffffffffffff7, 0x8421, 0x00000000000000004aa0f95eb70c65ba),
+];
+
+#[test]
+fn sve_load_and_broadcast_matches_qemu_on_all_tiers() {
+    for &(word, offset, x1, p0, expected) in LOAD_BROADCAST_ROWS {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, SVC0], |cpu, mem| {
+                fill_data_page(mem);
+                cpu.regs.write_q(0, u128::MAX);
+                cpu.regs.write_x(0, 0x2000 + offset);
+                cpu.regs.write_x(1, x1);
+                cpu.regs.p[0] = p0;
+            });
+            assert_eq!(
+                cpu.regs.read_q(0),
+                expected,
+                "tier {tier} word {word:08x} offset {offset} p0 {p0:04x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sve_load_and_broadcast_reads_memory_only_for_an_active_lane() {
+    for word in [
+        0x8440_8000u32, // ld1rb {z0.b}, p0/z, [x0]
+        0x85c0_e000,    // ld1rd {z0.d}, p0/z, [x0]
+        0xa400_2000,    // ld1rqb {z0.b}, p0/z, [x0]
+    ] {
+        assert!(!faults_at_unmapped_base(word, 0), "{word:08x} with no active lane");
+        assert!(faults_at_unmapped_base(word, 1), "{word:08x} with an active lane");
+    }
+}
+
+#[test]
+fn sve_load_and_broadcast_neighbours_stay_unimplemented() {
+    for raw in [
+        0xa41f_0000u32, // ld1rq with Rm = 31
+        0xa420_2000,    // ld1rob (octaword, needs 256-bit vectors)
+        0xa420_0000,    // ld1rob, register offset
+        0xa410_2000,    // bit 20 set in the immediate form
+    ] {
+        assert!(
+            matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
+            "{raw:08x} must stay Unimplemented"
+        );
+    }
+}
+
 #[rustfmt::skip]
 const PRED_UNARY_ROWS: &[(u32, u128, u128, u16, u128)] = &[
     // sxtb z0.h, p0/m, z1.h

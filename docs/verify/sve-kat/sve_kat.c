@@ -31,6 +31,7 @@
  * It also covers the predicated unary instructions (extends, CLS, CLZ, CNT, CNOT, NOT, REVB/H/W, RBIT).
  * It also covers the predicated shifts by vector (ASR, LSR, LSL, their reversed and 64-bit-amount forms).
  * It also covers predicated SDIV, UDIV, their reversed forms, SUBR, SABD, UABD, SMULH and UMULH.
+ * It also covers the load-and-broadcast instructions LD1R* and LD1RQ*.
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -2062,6 +2063,60 @@ static void run_predicated_divides(void) {
     DIVIDE_ALL(DIVIDE_CALL)
 }
 
+/* ---- load and broadcast ------------------------------------------------------------------------------ */
+
+typedef void (*bcast_fn)(uint8_t *d, const uint8_t *pg, const uint8_t *base, int64_t index);
+
+#define BCAST_DEF(NAME, INSN)                                                                          \
+    static void NAME(uint8_t *d, const uint8_t *pg, const uint8_t *base, int64_t index) {              \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\t" INSN "\n\tstr q0, [%0]"                            \
+                         :: "r"(d), "r"(pg), "r"(base), "r"(index) : "p0", "v0", "cc", "memory");      \
+    }
+
+static void run_bcast(const char *insn, bcast_fn fn) {
+    static uint8_t src[2048] __attribute__((aligned(16)));
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < sizeof src; i++) src[i] = (uint8_t)((i * 167 + 13) ^ (i >> 6));
+    for (unsigned i = 0; i < DATA_ITERS; i++) {
+        uint8_t d[16] __attribute__((aligned(16))), pg[2];
+        const uint8_t *base = src + 512 + rng() % 128;
+        int64_t index = (int64_t)(rng() % 64) - 32;
+        gen_pred(pg);
+        if (i % 8 == 0) put16(pg, 0xFFFF);
+        fn(d, pg, base, index);
+        fnv_bytes(&dg, d, 16);
+        if (i < DETAIL) {
+            printf("  %s i=%u", insn, i);
+            print_hex("pg", pg, 2);
+            print_hex("d", d, 16);
+            printf("\n");
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, DATA_ITERS, dg.h);
+    total_cases += DATA_ITERS;
+}
+
+#define BC(X, N, OP, T, IMM) X(N, OP " {z0." T "}, p0/z, [%2, #" IMM "]")
+#define BQ(X, N, OP, T, ADDR) X(N, OP " {z0." T "}, p0/z, [" ADDR "]")
+#define BCAST_ALL(X)                                                                                   \
+    BC(X, ld1rb_b, "ld1rb", "b", "63") BC(X, ld1rb_h, "ld1rb", "h", "0") BC(X, ld1rb_s, "ld1rb", "s", "5") \
+    BC(X, ld1rb_d, "ld1rb", "d", "1") BC(X, ld1rh_h, "ld1rh", "h", "126") BC(X, ld1rh_s, "ld1rh", "s", "2") \
+    BC(X, ld1rh_d, "ld1rh", "d", "0") BC(X, ld1rw_s, "ld1rw", "s", "252") BC(X, ld1rw_d, "ld1rw", "d", "4") \
+    BC(X, ld1rd_d, "ld1rd", "d", "504") BC(X, ld1rsb_h, "ld1rsb", "h", "3") BC(X, ld1rsb_s, "ld1rsb", "s", "0") \
+    BC(X, ld1rsb_d, "ld1rsb", "d", "7") BC(X, ld1rsh_s, "ld1rsh", "s", "6") BC(X, ld1rsh_d, "ld1rsh", "d", "8") \
+    BC(X, ld1rsw_d, "ld1rsw", "d", "12")                                                               \
+    BQ(X, ld1rqb_i, "ld1rqb", "b", "%2, #-128") BQ(X, ld1rqh_i, "ld1rqh", "h", "%2, #112")             \
+    BQ(X, ld1rqw_i, "ld1rqw", "s", "%2, #16") BQ(X, ld1rqd_i, "ld1rqd", "d", "%2")                     \
+    BQ(X, ld1rqb_r, "ld1rqb", "b", "%2, %3") BQ(X, ld1rqh_r, "ld1rqh", "h", "%2, %3, lsl #1")          \
+    BQ(X, ld1rqw_r, "ld1rqw", "s", "%2, %3, lsl #2") BQ(X, ld1rqd_r, "ld1rqd", "d", "%2, %3, lsl #3")
+BCAST_ALL(BCAST_DEF)
+
+static void run_load_broadcast(void) {
+#define BCAST_CALL(NAME, INSN) run_bcast(#NAME, NAME);
+    BCAST_ALL(BCAST_CALL)
+}
+
 int main(void) {
     int64_t vl = read_vl();
     printf("VL=%lld\n", (long long)vl);
@@ -2518,6 +2573,7 @@ int main(void) {
     run_predicated_unary();
     run_predicated_shifts();
     run_predicated_divides();
+    run_load_broadcast();
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;

@@ -11,6 +11,7 @@
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - Immediate operand: integer `ADD`/`SUB`/`SUBR` and saturating forms, `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FDUP`/`FCPY`, unpredicated `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN`, `FCM<cc> #0.0`
 //! - Element counts on vectors (`INC`/`DEC<H|W|D>`) and saturating `SQINC`/`UQINC`/`SQDEC`/`UQDEC` (vector and scalar)
+//! - `LD1RB` to `LD1RD` (load and broadcast, signed forms too) and `LD1RQB`/`H`/`W`/`D`
 //! - Predicated `SUBR`, `SABD`, `UABD`, `SMULH`, `UMULH`, `SDIV`, `UDIV`, `SDIVR`, `UDIVR`
 //! - Predicated `ASR`, `LSR`, `LSL` by vector, `ASRR`, `LSRR`, `LSLR`, and the forms with 64-bit shift amounts
 //! - Predicated unary `SXTB` to `UXTW`, `CLS`, `CLZ`, `CNT`, `CNOT`, `NOT`, `REVB`, `REVH`, `REVW`, `RBIT`
@@ -92,6 +93,13 @@ pub enum UnaryOp {
     Revh,
     Revw,
     Rbit,
+}
+
+/// The offset of an `LD1RQ*` load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuadOffset {
+    Imm(i8),
+    Reg(u8),
 }
 
 /// SVE2 bitwise ternary operation kind (`Zdn = f(Zdn, Zm, Zk)`).
@@ -811,6 +819,25 @@ pub enum SveOp {
         esize: u8,
         neg: bool,
     },
+    /// `LD1R*`: load one element and repeat it in every active lane (zeroing). `imm` counts elements of `msz`.
+    Ld1Broadcast {
+        zt: u8,
+        pg: u8,
+        rn: u8,
+        imm: u8,
+        esize: u8,
+        msz: u8,
+        signed: bool,
+    },
+    /// `LD1RQB`/`H`/`W`/`D`: load one quadword under a predicate and repeat it along the vector. The offset is
+    /// `simm4 * 16` bytes or `Xm` elements.
+    Ld1Quadword {
+        zt: u8,
+        pg: u8,
+        rn: u8,
+        offset: QuadOffset,
+        msz: u8,
+    },
     /// `ASR`/`LSR`/`LSL` by vector, their reversed forms, and the forms with 64-bit shift amounts (predicated).
     PredShiftVec {
         zdn: u8,
@@ -1442,6 +1469,36 @@ pub fn decode(raw: u32) -> Option<SveOp> {
                 esize,
                 msz,
             },
+        });
+    }
+    // LD1R*: load and broadcast one element.
+    if (raw & 0xFE40_8000) == 0x8440_8000 {
+        let (msz, esize, signed) = ld1_dtype((((raw >> 23) & 3) << 2) | ((raw >> 13) & 3));
+        return Some(SveOp::Ld1Broadcast {
+            zt: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            rn: ((raw >> 5) & 31) as u8,
+            imm: ((raw >> 16) & 63) as u8,
+            esize,
+            msz,
+            signed,
+        });
+    }
+    // LD1RQ*: load and replicate a quadword. Bits 22:21 other than 00 are the octaword forms or unallocated.
+    let quad_imm = (raw & 0xFE70_E000) == 0xA400_2000;
+    let quad_reg = (raw & 0xFE60_E000) == 0xA400_0000 && ((raw >> 16) & 31) != 31;
+    if quad_imm || quad_reg {
+        let offset = if quad_imm {
+            QuadOffset::Imm(sign_extend((raw >> 16) & 0xF, 4) as i8)
+        } else {
+            QuadOffset::Reg(((raw >> 16) & 31) as u8)
+        };
+        return Some(SveOp::Ld1Quadword {
+            zt: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            rn: ((raw >> 5) & 31) as u8,
+            offset,
+            msz: ((raw >> 23) & 3) as u8,
         });
     }
     if (raw & 0xFF20_FC00) == 0x0420_0000 || (raw & 0xFF20_FC00) == 0x0420_0400 {
@@ -2752,6 +2809,21 @@ fn imm_vl_offset(vl: u64, simm4: i8, esize: u8, msz: u8) -> u64 {
     (i64::from(simm4) * ((vl >> esize) << msz) as i64) as u64
 }
 
+/// Reads one element of `msz`, sign- or zero-extended to 64 bits.
+fn load_element(mem: &mut Memory, addr: u64, msz: u8, signed: bool) -> Result<u64, CpuError> {
+    let val = match msz {
+        0 => u64::from(mem.read_u8(addr)?),
+        1 => u64::from(mem.read_u16(addr)?),
+        2 => u64::from(mem.read_u32(addr)?),
+        _ => mem.read_u64(addr)?,
+    };
+    Ok(if signed {
+        sign_extend_u64(val, 8u32 << msz) as u64
+    } else {
+        val
+    })
+}
+
 fn exec_ld1(
     cpu: &mut Cpu,
     mem: &mut Memory,
@@ -2767,18 +2839,8 @@ fn exec_ld1(
     let mut out = 0u128;
     for i in 0..lanes {
         if lane_active(pred, i, esize) {
-            let addr = base.wrapping_add(u64::from(i) * bytes);
-            let mut val = match msz {
-                0 => u64::from(mem.read_u8(addr)?),
-                1 => u64::from(mem.read_u16(addr)?),
-                2 => u64::from(mem.read_u32(addr)?),
-                _ => mem.read_u64(addr)?,
-            };
-            if signed {
-                let shift = 64 - (8u32 << msz);
-                val = (((val << shift) as i64 >> shift) as u64) & lane_mask(bits);
-            }
-            out |= u128::from(val) << (i * bits);
+            let val = load_element(mem, base.wrapping_add(u64::from(i) * bytes), msz, signed)?;
+            out |= u128::from(val & lane_mask(bits)) << (i * bits);
         }
     }
     cpu.regs.write_q(zt, out);
@@ -4498,6 +4560,51 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 out |= u128::from(r) << shift;
             }
             cpu.regs.write_q(zd, out);
+        }
+        SveOp::Ld1Broadcast {
+            zt,
+            pg,
+            rn,
+            imm,
+            esize,
+            msz,
+            signed,
+        } => {
+            let pred = cpu.regs.p[pg as usize];
+            let bits = 8u32 << esize;
+            let lanes = (vl >> esize) as u32;
+            let mut out = 0u128;
+            // The element is read once, and only when some lane is active.
+            if (0..lanes).any(|i| lane_active(pred, i, esize)) {
+                let addr = cpu.regs.read_x_or_sp(rn).wrapping_add(u64::from(imm) << msz);
+                let val = load_element(mem, addr, msz, signed)? & lane_mask(bits);
+                for i in (0..lanes).filter(|&i| lane_active(pred, i, esize)) {
+                    out |= u128::from(val) << (i * bits);
+                }
+            }
+            cpu.regs.write_q(zt, out);
+        }
+        SveOp::Ld1Quadword {
+            zt,
+            pg,
+            rn,
+            offset,
+            msz,
+        } => {
+            let pred = cpu.regs.p[pg as usize];
+            let offset = match offset {
+                QuadOffset::Imm(simm4) => (i64::from(simm4) * 16) as u64,
+                QuadOffset::Reg(rm) => cpu.regs.read_x(rm) << msz,
+            };
+            let base = cpu.regs.read_x_or_sp(rn).wrapping_add(offset);
+            // Always 16 bytes, whatever the vector length. A longer vector repeats them; today that is the register.
+            let bits = 8u32 << msz;
+            let mut out = 0u128;
+            for i in (0..16u32 >> msz).filter(|&i| lane_active(pred, i, msz)) {
+                let val = load_element(mem, base.wrapping_add(u64::from(i) << msz), msz, false)?;
+                out |= u128::from(val) << (i * bits);
+            }
+            cpu.regs.write_q(zt, out);
         }
         SveOp::PredShiftVec {
             zdn,

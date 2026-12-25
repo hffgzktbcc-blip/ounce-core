@@ -1785,6 +1785,44 @@ mod sve {
                 let pred = if load { merge(pg, false) } else { pn(pg) };
                 one(m, &[format!("{{{}}}", z(f.u("zt")?, f.u("esize")?)), pred, address])
             }
+            "Ld1Broadcast" => {
+                let msz = f.u("msz")?;
+                let m = format!(
+                    "ld1r{}{}",
+                    if f.b("signed")? { "s" } else { "" },
+                    ["b", "h", "w", "d"].get(msz as usize)?
+                );
+                let offset = i64::from(f.u("imm")?) << msz;
+                let address = if offset == 0 {
+                    format!("[{}]", xsp(f.u("rn")?))
+                } else {
+                    format!("[{}, {}]", xsp(f.u("rn")?), imm(offset))
+                };
+                one(m, &[format!("{{{}}}", z(f.u("zt")?, f.u("esize")?)), merge(f.u("pg")?, false), address])
+            }
+            "Ld1Quadword" => {
+                let (msz, rn) = (f.u("msz")?, f.u("rn")?);
+                let offset = f.text("offset")?.strip_suffix(')')?;
+                let address = if let Some(simm4) = offset.strip_prefix("Imm(") {
+                    match simm4.parse::<i64>().ok()? * 16 {
+                        0 => format!("[{}]", xsp(rn)),
+                        bytes => format!("[{}, {}]", xsp(rn), imm(bytes)),
+                    }
+                } else {
+                    let rm = offset.strip_prefix("Reg(")?.parse().ok()?;
+                    let shift = if msz == 0 {
+                        String::new()
+                    } else {
+                        format!(", lsl #0x{msz:x}")
+                    };
+                    format!("[{}, {}{shift}]", xsp(rn), gp(rm, true))
+                };
+                let size = ["b", "h", "w", "d"].get(msz as usize)?;
+                one(
+                    format!("ld1rq{size}"),
+                    &[format!("{{{}}}", z(f.u("zt")?, msz)), merge(f.u("pg")?, false), address],
+                )
+            }
             "Add" | "Sub" | "Fadd" | "Fsub" | "Fmul" => {
                 let e = f.u("esize")?;
                 one(
