@@ -7,6 +7,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 ## v1.3.0 (2026-12-28)
 
 - Fixed: `run-elf` no longer panics (exit 101) when the reader of its report has gone away, as in `2>&1 | head`; the guest's exit status is kept.
+- Fixed: `mmap` and a moving `mremap` under `run-elf` now use freed addresses again once nothing is left above the last mapping, instead of failing with `ENOMEM`. Under `--cpu=native` the window is 1 GiB, so a program that kept allocating and freeing large blocks could run out.
 - Fixed: in `run-elf`, a guest with several processes could run another process's cached code after one of them exited: a shell pipeline of different programs (`xz -c f | xz -dc | sha256sum`) stopped with exit status 71, and a program could end with another program's status. v1.2.0 has the same fault.
 - Docs: the checked-workload claims now say what really ran (`lodepng`, not `libpng`; which `optimized-routines` functions; the limits of the secp256k1 and SGP4 results), and [DETAILS.md](docs/DETAILS.md) records the open musl libc-test and QEMU test mismatches of 25 December.
 - Fixed: `run-elf --stdin` gave the guest only the first 64 MiB of a longer input and the run reported success; it now ends with exit status 2 before the program starts.

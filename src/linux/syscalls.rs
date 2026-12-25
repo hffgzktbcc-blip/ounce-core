@@ -7573,28 +7573,17 @@ impl Process {
         } else {
             // Hints are advisory. Never overlap a live reservation or a fixed mapping.
             let hint = addr & !(PAGE - 1);
-            let mut b = if hint >= self.layout.mmap_base
+            let from = if hint >= self.layout.mmap_base
                 && hint.checked_add(len).is_some_and(|e| e <= self.layout.mmap_limit)
             {
                 hint
             } else {
                 self.mmap_next
             };
-            loop {
-                let Some(end) = b.checked_add(len).filter(|&e| e <= self.layout.mmap_limit) else {
-                    return Ok(-ENOMEM);
-                };
-                let overlap = self
-                    .mappings
-                    .iter()
-                    .filter(|m| m.start < end && m.end > b)
-                    .map(|m| m.end)
-                    .max();
-                match overlap {
-                    Some(e) => b = e,
-                    None => break b,
-                }
-            }
+            let Some(base) = self.free_span(from, len, None, mmu) else {
+                return Ok(-ENOMEM);
+            };
+            base
         };
         // Pages wholly past the end of the file are reserved but hold nothing (see `Memory::map_past_eof`).
         let in_file = match file_map {
@@ -7818,7 +7807,7 @@ impl Process {
         {
             return -ENOMEM;
         }
-        let Some(base) = self.place_moved_mapping(old, old_len, new_len) else {
+        let Some(base) = self.free_span(self.mmap_next, new_len, Some((old, old + old_len)), mmu) else {
             return -ENOMEM;
         };
         let mut data = vec![0u8; old_len as usize];
@@ -7857,26 +7846,36 @@ impl Process {
         base as i64
     }
 
-    /// A free span of `new_len` bytes at or above `mmap_next`, not overlapping `old..old+old_len`
-    /// or an existing reservation. `old + old_len` is known not to wrap.
-    fn place_moved_mapping(&self, old: u64, old_len: u64, new_len: u64) -> Option<u64> {
-        let old_end = old + old_len;
-        let mut base = self.mmap_next;
+    /// The first span of `len` bytes at or above `from` that meets no reservation and none of `also`,
+    /// or `None` when the window ends first.
+    fn span_from(&self, from: u64, len: u64, also: &[(u64, u64)]) -> Option<u64> {
+        let mut base = from;
         loop {
-            let end = base.checked_add(new_len).filter(|&e| e <= self.layout.mmap_limit)?;
-            let reserved = self
+            let end = base.checked_add(len).filter(|&e| e <= self.layout.mmap_limit)?;
+            let taken = self
                 .mappings
                 .iter()
-                .filter(|m| m.start < end && m.end > base)
-                .map(|m| m.end)
+                .map(|m| (m.start, m.end))
+                .chain(also.iter().copied())
+                .filter(|&(s, e)| s < end && e > base)
+                .map(|(_, e)| e)
                 .max();
-            let source = (old < end && old_end > base).then_some(old_end);
-            match reserved.into_iter().chain(source).max() {
-                Some(e) if e > base => base = e,
-                Some(_) => return None,
+            match taken {
+                Some(e) => base = e,
                 None => return Some(base),
             }
         }
+    }
+
+    /// A free span for a new or moved mapping: at or above `from`, and once nothing is left there,
+    /// from the bottom of the window, so that freed addresses are used again. That second search also
+    /// keeps clear of pages mapped without a reservation. `source` is the span a `mremap` moves from.
+    fn free_span(&self, from: u64, len: u64, source: Option<(u64, u64)>, mmu: &Memory) -> Option<u64> {
+        self.span_from(from, len, source.as_slice()).or_else(|| {
+            let mut taken: Vec<_> = mmu.regions().into_iter().map(|(s, e, _)| (s, e)).collect();
+            taken.extend(source);
+            self.span_from(self.layout.mmap_base, len, &taken)
+        })
     }
 
     /// `madvise(addr, len, advice)`: `MADV_DONTNEED` zeroes private anonymous pages (`MAP_PRIVATE |
