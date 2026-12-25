@@ -11,6 +11,7 @@
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - Immediate operand: integer `ADD`/`SUB`/`SUBR` and saturating forms, `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FDUP`/`FCPY`, unpredicated `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN`, `FCM<cc> #0.0`
 //! - Element counts on vectors (`INC`/`DEC<H|W|D>`) and saturating `SQINC`/`UQINC`/`SQDEC`/`UQDEC` (vector and scalar)
+//! - Predicated unary `SXTB` to `UXTW`, `CLS`, `CLZ`, `CNT`, `CNOT`, `NOT`, `REVB`, `REVH`, `REVW`, `RBIT`
 //! - `UADDV` / `SADDV`, `SMAXV` / `UMAXV` / `SMINV` / `UMINV`, `FADDV` / `FMAXNMV` / `FMINNMV` / `FMAXV` / `FMINV`
 //! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, `REV` (vector and predicate), and `SUNPKLO`/`SUNPKHI`/`UUNPKLO`/`UUNPKHI`/`PUNPKLO`/`PUNPKHI`
 //! - Predicated (`Pg/M`) conversions `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU` (half, single and double, same-size and mixed-size) and `FCVT` between half, single and double (an `FCVTZS` result narrower than its container is sign-extended, as on hardware)
@@ -60,6 +61,26 @@ pub enum BitwiseOp {
     Orr,
     Eor,
     Bic,
+}
+
+/// Predicated integer unary operation: extend from a narrower width, count bits, invert or reverse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Sxtb,
+    Uxtb,
+    Sxth,
+    Uxth,
+    Sxtw,
+    Uxtw,
+    Cls,
+    Clz,
+    Cnt,
+    Cnot,
+    Not,
+    Revb,
+    Revh,
+    Revw,
+    Rbit,
 }
 
 /// SVE2 bitwise ternary operation kind (`Zdn = f(Zdn, Zm, Zk)`).
@@ -779,6 +800,14 @@ pub enum SveOp {
         esize: u8,
         neg: bool,
     },
+    /// `SXTB` to `UXTW`, `CLS`, `CLZ`, `CNT`, `CNOT`, `NOT`, `REVB`, `REVH`, `REVW` and `RBIT` (predicated, merging).
+    PredUnary {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+        op: UnaryOp,
+    },
     PredFpSqrt {
         zd: u8,
         pg: u8,
@@ -970,6 +999,40 @@ fn sat_add(value: u64, delta: i128, bits: u32, unsigned: bool) -> u64 {
         (i128::from(x), -(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
     };
     (x + delta).clamp(min, max) as u64 & mask
+}
+
+/// One lane of a predicated unary operation; `x` holds the `bits`-bit source lane.
+fn unary_lane(op: UnaryOp, x: u64, bits: u32) -> u64 {
+    let mask = lane_mask(bits);
+    let signed = |from: u32| sign_extend_u64(x & lane_mask(from), from) as u64 & mask;
+    // Reverses the order of the `chunk`-bit pieces of the lane.
+    let reverse = |chunk: u32| {
+        let n = bits / chunk;
+        (0..n).fold(0, |out, k| {
+            out | ((x >> (k * chunk)) & lane_mask(chunk)) << ((n - 1 - k) * chunk)
+        })
+    };
+    match op {
+        UnaryOp::Sxtb => signed(8),
+        UnaryOp::Uxtb => x & 0xFF,
+        UnaryOp::Sxth => signed(16),
+        UnaryOp::Uxth => x & 0xFFFF,
+        UnaryOp::Sxtw => signed(32),
+        UnaryOp::Uxtw => x & 0xFFFF_FFFF,
+        UnaryOp::Cls => {
+            // The number of bits below the sign bit that equal it.
+            let s = sign_extend_u64(x, bits);
+            u64::from((s ^ (s >> 63)).leading_zeros() - (64 - bits) - 1)
+        }
+        UnaryOp::Clz => u64::from(x.leading_zeros() - (64 - bits)),
+        UnaryOp::Cnt => u64::from(x.count_ones()),
+        UnaryOp::Cnot => u64::from(x == 0),
+        UnaryOp::Not => !x & mask,
+        UnaryOp::Revb => reverse(8),
+        UnaryOp::Revh => reverse(16),
+        UnaryOp::Revw => reverse(32),
+        UnaryOp::Rbit => reverse(1),
+    }
 }
 
 /// One lane of an SVE2 shift by register: `a` shifted left by `by` (negative: right), optionally rounded on the
@@ -2128,6 +2191,52 @@ pub fn decode(raw: u32) -> Option<SveOp> {
                 esize,
                 imm: if sh { imm8 << 8 } else { imm8 },
                 merging: ((raw >> 14) & 1) != 0,
+            });
+        }
+    }
+    // Predicated unary: bits 19:16 select the operation, ABS/NEG/FABS/FNEG (matched below) among them.
+    if (raw & 0xFF30_E000) == 0x0410_A000 {
+        let esize = ((raw >> 22) & 3) as u8;
+        let op = match (raw >> 16) & 15 {
+            0 if esize >= 1 => Some(UnaryOp::Sxtb),
+            1 if esize >= 1 => Some(UnaryOp::Uxtb),
+            2 if esize >= 2 => Some(UnaryOp::Sxth),
+            3 if esize >= 2 => Some(UnaryOp::Uxth),
+            4 if esize == 3 => Some(UnaryOp::Sxtw),
+            5 if esize == 3 => Some(UnaryOp::Uxtw),
+            8 => Some(UnaryOp::Cls),
+            9 => Some(UnaryOp::Clz),
+            10 => Some(UnaryOp::Cnt),
+            11 => Some(UnaryOp::Cnot),
+            14 => Some(UnaryOp::Not),
+            _ => None,
+        };
+        if let Some(op) = op {
+            return Some(SveOp::PredUnary {
+                zd: (raw & 31) as u8,
+                pg: ((raw >> 10) & 7) as u8,
+                zn: ((raw >> 5) & 31) as u8,
+                esize,
+                op,
+            });
+        }
+    }
+    if (raw & 0xFF3C_E000) == 0x0524_8000 {
+        let esize = ((raw >> 22) & 3) as u8;
+        let op = match (raw >> 16) & 3 {
+            0 if esize >= 1 => Some(UnaryOp::Revb),
+            1 if esize >= 2 => Some(UnaryOp::Revh),
+            2 if esize == 3 => Some(UnaryOp::Revw),
+            3 => Some(UnaryOp::Rbit),
+            _ => None,
+        };
+        if let Some(op) = op {
+            return Some(SveOp::PredUnary {
+                zd: (raw & 31) as u8,
+                pg: ((raw >> 10) & 7) as u8,
+                zn: ((raw >> 5) & 31) as u8,
+                esize,
+                op,
             });
         }
     }
@@ -4297,6 +4406,22 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                     (res as u64) & mask
                 } else {
                     ((d >> shift) as u64) & mask
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::PredUnary { zd, pg, zn, esize, op } => {
+            let bits = 8u32 << esize;
+            let pred = cpu.regs.p[pg as usize];
+            let (d, n) = (cpu.regs.read_q(zd), cpu.regs.read_q(zn));
+            let mut out = 0u128;
+            for i in 0..(vl >> esize) as u32 {
+                let shift = i * bits;
+                let r = if lane_active(pred, i, esize) {
+                    unary_lane(op, (n >> shift) as u64 & lane_mask(bits), bits)
+                } else {
+                    (d >> shift) as u64 & lane_mask(bits)
                 };
                 out |= u128::from(r) << shift;
             }

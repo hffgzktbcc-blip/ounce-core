@@ -28,6 +28,7 @@
  * compares with #0.0 (FPCR RMode/FZ/FZ16/AHP/DN swept, FPSR flags digested).
  * It also covers the counts by element: INC/DEC and SQINC to UQDEC on vectors (H, W, D), and SQINC to UQDEC on X and
  * W registers (B, H, W, D), with values next to the saturation limits.
+ * It also covers the predicated unary instructions (extends, CLS, CLZ, CNT, CNOT, NOT, REVB/H/W, RBIT).
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -1959,6 +1960,63 @@ static void run_element_counts(void) {
     COUNT_SCALAR(COUNTX_CALL)
 }
 
+/* ---- predicated data processing: z0 is Zdn (kept where inactive), z1 the other operand ------------- */
+
+#define DATA_ITERS 400
+
+typedef void (*data_fn)(uint8_t *d, const uint8_t *pg, const uint8_t *init, const uint8_t *n);
+
+#define DATA_DEF(NAME, INSN)                                                                           \
+    static void NAME(uint8_t *d, const uint8_t *pg, const uint8_t *init, const uint8_t *n) {           \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\tldr q0, [%2]\n\tldr q1, [%3]\n\t" INSN               \
+                         "\n\tstr q0, [%0]" :: "r"(d), "r"(pg), "r"(init), "r"(n)                      \
+                         : "p0", "v0", "v1", "cc", "memory");                                          \
+    }
+
+/* `small` is a lane width in bytes: every other input then holds small values in the lanes of z1 (shift amounts,
+ * divisors). */
+static void run_data(const char *insn, data_fn fn, unsigned small) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < DATA_ITERS; i++) {
+        uint8_t init[16] __attribute__((aligned(16))), n[16] __attribute__((aligned(16))),
+            d[16] __attribute__((aligned(16))), pg[2];
+        gen_vec(init);
+        gen_vec(n);
+        if (small && i % 2)
+            for (unsigned e = 0; e < 16 / small; e++) put_lane(n, e, 8 * small, rng() % (8 * small + 4));
+        gen_pred(pg);
+        if (i % 8 == 0) put16(pg, 0xFFFF);
+        fn(d, pg, init, n);
+        fnv_bytes(&dg, d, 16);
+        if (i < DETAIL) {
+            printf("  %s i=%u", insn, i);
+            print_hex("pg", pg, 2);
+            print_hex("n", n, 16);
+            print_hex("d", d, 16);
+            printf("\n");
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, DATA_ITERS, dg.h);
+    total_cases += DATA_ITERS;
+}
+
+#define UN(X, OP, T) X(OP##_##T, #OP " z0." #T ", p0/m, z1." #T)
+#define UNARY_ALL(X)                                                                                   \
+    UN(X, sxtb, h) UN(X, sxtb, s) UN(X, sxtb, d) UN(X, uxtb, h) UN(X, uxtb, s) UN(X, uxtb, d)         \
+    UN(X, sxth, s) UN(X, sxth, d) UN(X, uxth, s) UN(X, uxth, d) UN(X, sxtw, d) UN(X, uxtw, d)         \
+    UN(X, cls, b) UN(X, cls, h) UN(X, cls, s) UN(X, cls, d) UN(X, clz, b) UN(X, clz, h)               \
+    UN(X, clz, s) UN(X, clz, d) UN(X, cnt, b) UN(X, cnt, h) UN(X, cnt, s) UN(X, cnt, d)               \
+    UN(X, cnot, b) UN(X, cnot, h) UN(X, cnot, s) UN(X, cnot, d) UN(X, not, b) UN(X, not, h)           \
+    UN(X, not, s) UN(X, not, d) UN(X, revb, h) UN(X, revb, s) UN(X, revb, d) UN(X, revh, s)           \
+    UN(X, revh, d) UN(X, revw, d) UN(X, rbit, b) UN(X, rbit, h) UN(X, rbit, s) UN(X, rbit, d)
+UNARY_ALL(DATA_DEF)
+
+static void run_predicated_unary(void) {
+#define DATA_CALL(NAME, INSN) run_data(INSN, NAME, 0);
+    UNARY_ALL(DATA_CALL)
+}
+
 int main(void) {
     int64_t vl = read_vl();
     printf("VL=%lld\n", (long long)vl);
@@ -2412,6 +2470,7 @@ int main(void) {
     XAC_ALL(XAC_RUN)
     run_immediate_forms();
     run_element_counts();
+    run_predicated_unary();
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;

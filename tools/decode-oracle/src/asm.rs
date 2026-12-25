@@ -2236,6 +2236,10 @@ mod sve {
                 let fp = float_value(f.w("imm")?, 8 << e);
                 one(m, &[z(zdn, e), merge(f.u("pg")?, true), z(zdn, e), format!("#{fp:?}")])
             }
+            "PredUnary" => {
+                let e = f.u("esize")?;
+                one(f.kind("op")?, &[z(f.u("zd")?, e), merge(f.u("pg")?, true), z(f.u("zn")?, e)])
+            }
             "Cntp" => one(
                 "cntp",
                 &[gp(f.u("rd")?, true), pn(f.u("pg")?), p(f.u("pn")?, f.u("esize")?)],
