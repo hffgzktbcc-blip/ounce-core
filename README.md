@@ -20,28 +20,14 @@ Ounce-Core is not a faster QEMU. It is a *correctness* emulator: you run an ARM6
 | **Checked against real chips** | The same instruction words run on an Apple M3, an Arm server chip and the emulator, and every difference is reported - integer scalar, atomics and branches so far. It found real bugs; they are fixed and recorded. |
 | **Real-world workloads, with receipts** | Satellite orbits from 407 real TLEs, a clinical trial's printed numbers, exoplanet ephemerides, an orbit table that *did not* reproduce, analogue Hawking runs - each with a receipt in [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts), misses included. Evidence kept with the emulator; the science receipt product is [Assay](https://github.com/hffgzktbcc-blip/assay). |
 | **Checked against itself** | Deterministic runs with exact instruction counts, a system-call trace, a JSON report and a browser playground. Engines agreeing is a regression check, never the correctness claim. |
+| **Runs real software** | 24 pure-Rust crates' own test suites give the same per-test results as a native run, also on an Arm server ([crates](docs/REAL_CRATES.md)). SQLite, Lua, QuickJS, zlib, zstd and LZ4 are among [70 differential harnesses](docs/verify/differential.json). |
 | **One download** | Release archives for Windows, macOS and Linux; no Docker, no VM. QEMU's user mode runs only on Linux and BSD hosts. |
-
-## Real programs it runs
-
-| Real software | What was checked |
-|---|---|
-| **24 pure-Rust crates, their own test suites** | The same per-test results under `run-elf` as a native run; all 24 also matched on GitHub's Arm server ([crates and counts](docs/REAL_CRATES.md)). |
-| **C libraries and VMs**: SQLite, Lua, QuickJS, wasm3, zlib, zstd, LZ4, cJSON, BLAKE3 and more | [70 differential harnesses](docs/verify/differential.json), each with a reference built for the host; LZ4, xxHash, cJSON and zlib run in CI. |
-| **Linux distribution binaries** | Alpine's `apk --version` and Ubuntu 24.04 `glibc` tools run with `--root` ([what works today](docs/WHAT_WORKS_TODAY.md)). |
-
-## New on `main`, coming in v1.3.0 (28 December)
-
-- Debug a guest program with GDB: `run-elf --gdb=PORT` (interpreter only).
-- Tier-4 now compiles vector loads and stores, vector floating-point and simple atomics.
-- More Linux signal support: `sigwait`, `signalfd`, and a signal now ends a waiting `select` or `epoll`.
-- More SVE instructions.
-
-The release download below is v1.2.0, which does not have these. To try them now: `cargo install --git https://github.com/hffgzktbcc-blip/ounce-core` (add `--features native-jit` for Tier-4). Full notes: [v1.3.0](docs/releases/v1.3.0.md).
 
 ## Quick start
 
 Zero install: **[open the playground](https://hffgzktbcc-blip.github.io/ounce-core/playground/)**.
+
+**New on `main`, due in [v1.3.0](docs/releases/v1.3.0.md) (28 December):** GDB debugging (`run-elf --gdb=PORT`), a Tier-4 that compiles vector loads, stores, floating-point and simple atomics, `signalfd` and `sigwait`, and more SVE. The archive below is v1.2.0, without these; `cargo install --git https://github.com/hffgzktbcc-blip/ounce-core` builds `main` (add `--features native-jit` for Tier-4).
 
 On your machine, with the v1.2.0 release archive (Linux x86-64 and arm64, macOS Apple Silicon, Windows x86-64; no Intel Mac archive). This Linux/macOS example is the Apple Silicon one; pick your platform's archive from [Releases](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest):
 
@@ -118,12 +104,7 @@ The long version is [VISION.md](docs/VISION.md): understand why programs fail, a
 
 ## Start here
 
-- **[Try it](#quick-start)**: the playground, or one download.
-- **[Science results](#science-you-can-check)**: every receipt, with its limits.
-- **[How it is verified](docs/verify/README.md)**: method, references, how to rerun a result ([REPRODUCE](docs/REPRODUCE.md)).
-- **[Limits](docs/LIMITS.md)**: what runs, what does not, and what a pass does not prove.
-- **[Docs index](docs/README.md)**: every other document, sorted by need.
-- **[Contributing](CONTRIBUTING.md)**: outside pull requests are welcome; start with [good first issues](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) or [fork it and try it](docs/FORK_IT.md).
+[Try it](#quick-start) · [Science results](#science-you-can-check) · [How it is verified](docs/verify/README.md) ([reproduce](docs/REPRODUCE.md)) · [Limits](docs/LIMITS.md) (what a pass does not prove) · [Docs index](docs/README.md) · [Contributing](CONTRIBUTING.md): start with [good first issues](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) or [fork it and try it](docs/FORK_IT.md).
 
 ## In CI
 
