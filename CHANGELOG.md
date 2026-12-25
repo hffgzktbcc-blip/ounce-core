@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: Tier-4 native lowering for `LDXR`/`LDAXR`, `STXR`/`STLXR` and `CLREX`, and for `CAS` (every size and ordering); the exclusive monitor moves between Tier-4 and Tier-3, and `ounce-recompiler` 0.3.0 gains `Op::StoreIf` and two monitor fields in `GuestState`. Exclusive pairs and `CASP` still run on Tier-3. Differential tests across the interpreter, Tier-3 and Tier-4: every load size against every store size, every misalignment, page faults, pairs split between engines and stores into translated code. 61 test binaries of 24 real crates (of `memchr`, the tests outside `arch::`) print the same on all three and under `qemu-aarch64`; their native share rises from 99.49% to 99.72% of instructions and wall time changes little. Note in [LIMITS.md](docs/LIMITS.md) ([#1089](https://github.com/hffgzktbcc-blip/ounce-core/issues/1089)).
+
 ## v1.3.0 (2026-12-28)
 
 - Docs: the README says which real programs are checked and what is new since v1.2.0; [WHAT_WORKS_TODAY.md](docs/WHAT_WORKS_TODAY.md) is brought up to date.

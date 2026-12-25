@@ -54,6 +54,8 @@ fn reg_offset(reg: Reg) -> i32 {
         Reg::Nzcv => offset_of!(GuestState, nzcv),
         Reg::VLo(n) => offset_of!(GuestState, v) + 16 * n as usize,
         Reg::VHi(n) => offset_of!(GuestState, v) + 16 * n as usize + 8,
+        Reg::ExclusiveAddr => offset_of!(GuestState, exclusive_addr),
+        Reg::ExclusiveSize => offset_of!(GuestState, exclusive_size),
     }) as i32
 }
 
@@ -618,6 +620,25 @@ impl Lowering<'_> {
         self.b.inst_results(call)[0]
     }
 
+    /// [`Op::Store`]: the write, the fault exit, and the note that it hit translated code.
+    fn store(&mut self, size: u8, addr: clif::Value, value: clif::Value, site: FaultSite) {
+        let status = self.mem_call(exec::mem_write_addr(), addr, size, value);
+        self.fault_check(status, site);
+        let written = self.b.ins().icmp_imm_u(IntCC::Equal, status, MEM_CODE_WRITTEN as i64);
+        let written = self.bool64(written);
+        let stop = self.b.use_var(self.stop);
+        let stop = self.b.ins().bor(stop, written);
+        self.b.def_var(self.stop, stop);
+    }
+
+    /// [`Op::CheckWrite`].
+    fn check_write(&mut self, size: u8, addr: clif::Value, site: FaultSite) {
+        // Same signature as a write; the value is unused.
+        let unused = self.b.ins().iconst(types::I64, 0);
+        let status = self.mem_call(exec::mem_check_write_addr(), addr, size, unused);
+        self.fault_check(status, site);
+    }
+
     fn binop(&mut self, op: BinOp, w: Width, a: clif::Value, bv: clif::Value) -> clif::Value {
         let a = self.narrow(w, a);
         let bv = self.narrow(w, bv);
@@ -1016,21 +1037,36 @@ impl Lowering<'_> {
             }
             Op::Store(size, addr, value, site) => {
                 let (addr, value) = (self.v(addr), self.v(value));
-                let status = self.mem_call(exec::mem_write_addr(), addr, size, value);
-                self.fault_check(status, site);
-                let written = self.b.ins().icmp_imm_u(IntCC::Equal, status, MEM_CODE_WRITTEN as i64);
-                let written = self.bool64(written);
-                let stop = self.b.use_var(self.stop);
-                let stop = self.b.ins().bor(stop, written);
-                self.b.def_var(self.stop, stop);
+                self.store(size, addr, value, site);
+                return None;
+            }
+            Op::StoreIf {
+                cond,
+                size,
+                addr,
+                value,
+                check_else,
+                site,
+            } => {
+                let (cond, addr, value) = (self.v(cond), self.v(addr), self.v(value));
+                let then = self.b.create_block();
+                let other = self.b.create_block();
+                let done = self.b.create_block();
+                self.b.ins().brif(cond, then, &[], other, &[]);
+                self.b.switch_to_block(then);
+                self.store(size, addr, value, site);
+                self.b.ins().jump(done, &[]);
+                self.b.switch_to_block(other);
+                if check_else {
+                    self.check_write(size, addr, site);
+                }
+                self.b.ins().jump(done, &[]);
+                self.b.switch_to_block(done);
                 return None;
             }
             Op::CheckWrite(size, addr, site) => {
                 let addr = self.v(addr);
-                // Same signature as a write; the value is unused.
-                let unused = self.b.ins().iconst(types::I64, 0);
-                let status = self.mem_call(exec::mem_check_write_addr(), addr, size, unused);
-                self.fault_check(status, site);
+                self.check_write(size, addr, site);
                 return None;
             }
             Op::EndInsn { next_pc, insns } => {

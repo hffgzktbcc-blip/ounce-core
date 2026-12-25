@@ -50,6 +50,10 @@ pub struct GuestState {
     pub nzcv: u64,
     /// 32 128-bit SIMD / Floating-Point registers (V0 to V31).
     pub v: [u128; 32],
+    /// Local exclusive monitor: the address that the last load-exclusive tagged ([`ir::Reg::ExclusiveAddr`]).
+    pub exclusive_addr: u64,
+    /// Bytes the monitor tags; 0 while it is open ([`ir::Reg::ExclusiveSize`]).
+    pub exclusive_size: u64,
 }
 
 /// A guest memory access that failed (unmapped or not permitted).
@@ -680,6 +684,79 @@ mod tests {
         let id = rec.compile(&checked_store(0x1000)).unwrap();
         assert_eq!(rec.run(id, &mut st, &mut bus).kind, ExitKind::Fault);
         assert_eq!(bus.page.unwrap()[..16], [0; 16]);
+    }
+
+    #[test]
+    fn store_if_writes_only_when_its_condition_holds() {
+        for check_else in [false, true] {
+            // if X0 != 0 { [X1] = 7 }; the monitor registers round-trip around it.
+            let mut b = BlockBuilder::new();
+            let cond = b.get(Reg::X(0));
+            let addr = b.get(Reg::X(1));
+            let value = b.konst(7);
+            let tagged = b.get(Reg::ExclusiveAddr);
+            b.set(Reg::ExclusiveSize, value);
+            b.set(Reg::ExclusiveAddr, addr);
+            b.set(Reg::X(3), tagged);
+            b.push(Op::StoreIf {
+                cond,
+                size: 4,
+                addr,
+                value,
+                check_else,
+                site: FaultSite { pc: 0x40, insns: 0 },
+            });
+            b.push(Op::EndInsn {
+                next_pc: 0x44,
+                insns: 1,
+            });
+            b.set(Reg::X(2), value);
+            let e = exit_to(&mut b, 0, 0x48, 2);
+            let mut rec = Recompiler::new().unwrap();
+            let id = rec.compile(&b.finish(Terminator::Exit(e))).unwrap();
+
+            let ran = (ExitKind::Code(0), 2, 0x48, 7);
+            let code_written = (ExitKind::CodeWritten, 1, 0x44, 0);
+            let fault = (ExitKind::Fault, 0, 0x40, 0);
+            for (x0, x1, expected, stored) in [
+                (1, 0x1000, ran, 7),
+                (u64::MAX, 0x1000, ran, 7),
+                (0, 0x1000, ran, 0),
+                (1, 0x2000, code_written, 7),
+                (0, 0x2000, ran, 0), // nothing was written, so the block goes on
+                (1, 0x0FFF, fault, 0),
+                (0, 0x0FFF, if check_else { fault } else { ran }, 0),
+            ] {
+                let mut st = GuestState {
+                    exclusive_addr: 5,
+                    ..GuestState::default()
+                };
+                st.x[0] = x0;
+                st.x[1] = x1;
+                let mut bus = TestBus::default();
+                let exit = rec.run(id, &mut st, &mut bus);
+                let what = format!("check_else {check_else}, x0 {x0:#x}, x1 {x1:#x}");
+                assert_eq!((exit.kind, exit.insns, st.pc, st.x[2]), expected, "{what}");
+                assert_eq!((st.x[3], st.exclusive_addr, st.exclusive_size), (5, x1, 7), "{what}");
+                assert_eq!(bus.read(x1, 4).unwrap_or(0), stored, "{what}");
+            }
+        }
+
+        let mut b = BlockBuilder::new();
+        let v = b.konst(0x1000);
+        b.push(Op::StoreIf {
+            cond: v,
+            size: 3,
+            addr: v,
+            value: v,
+            check_else: false,
+            site: FaultSite { pc: 0, insns: 0 },
+        });
+        let e = exit_to(&mut b, 0, 0, 1);
+        assert!(matches!(
+            Recompiler::new().unwrap().compile(&b.finish(Terminator::Exit(e))),
+            Err(CompileError::InvalidIr(_))
+        ));
     }
 
     #[test]
