@@ -7456,12 +7456,16 @@ impl Process {
     }
 
     fn count_mappings(&mut self) {
-        let bytes = self.mappings.len() * std::mem::size_of::<Mapping>();
+        let bytes = self.mappings.capacity() * std::mem::size_of::<Mapping>();
         self.mappings_charge = Charge::new(bytes as u64);
     }
 
     fn forget_mapping(&mut self, start: u64, end: u64) {
         self.shared_pages.retain(|&addr, _| addr < start || addr >= end);
+        // Most new mappings overlap none: keep the list, rather than build a copy of it.
+        if !self.mappings.iter().any(|m| m.start < end && m.end > start) {
+            return;
+        }
         let mut ranges = Vec::new();
         for &m in &self.mappings {
             if m.end <= start || m.start >= end {

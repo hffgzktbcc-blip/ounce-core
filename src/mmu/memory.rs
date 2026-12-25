@@ -53,15 +53,12 @@ thread_local! {
 const PAGE_ENTRY_BYTES: u64 = 80;
 
 /// Host bytes charged for remembering that an unmapped page held code.
-const UNMAPPED_ENTRY_BYTES: u64 = 24;
+const UNMAPPED_ENTRY_BYTES: u64 = 40;
 
-/// A fork's copy of a map, only as large as what it holds: a parent that has unmapped much keeps a large table.
-fn copy_map<V: Clone>(map: &U64Map<V>) -> U64Map<V> {
-    if map.capacity() > 4 * map.len() + 16 {
-        map.iter().map(|(&key, value)| (key, value.clone())).collect()
-    } else {
-        map.clone()
-    }
+/// The most entries a table keeps room for after some have gone: twice what it holds, and a little. The count
+/// above charges what a table holds, so it may not keep the room that unmapped pages leave.
+fn most_room(len: usize) -> usize {
+    2 * len + 64
 }
 
 /// Guest memory alive on this host thread: each page's 4 KiB once, however many forked address spaces
@@ -302,13 +299,23 @@ impl Clone for PageTable {
     fn clone(&self) -> Self {
         Self {
             slots: self.slots.clone(),
-            index: copy_map(&self.index),
+            index: self.index.clone(),
             hint: Cell::new(0),
         }
     }
 }
 
 impl PageTable {
+    /// Gives back the room that removed pages leave.
+    fn trim(&mut self) {
+        if self.slots.capacity() > most_room(self.slots.len()) {
+            self.slots.shrink_to_fit();
+        }
+        if self.index.capacity() > most_room(self.index.len()) {
+            self.index.shrink_to_fit();
+        }
+    }
+
     #[inline(always)]
     fn slot_of(&self, page_num: u64) -> Option<usize> {
         let guess = self.hint.get();
@@ -432,7 +439,7 @@ impl Clone for Memory {
             record_charge: self.record_charge.clone(),
             guarded_pages: self.guarded_pages,
             code_write_gen: self.code_write_gen,
-            unmapped_code_gen: copy_map(&self.unmapped_code_gen),
+            unmapped_code_gen: self.unmapped_code_gen.clone(),
             exec_map_gen: self.exec_map_gen,
             #[cfg(feature = "nce")]
             arena: None,
@@ -615,6 +622,9 @@ impl Memory {
     }
 
     fn count_records(&mut self) {
+        if self.unmapped_code_gen.capacity() > most_room(self.unmapped_code_gen.len()) {
+            self.unmapped_code_gen.shrink_to_fit();
+        }
         let past_eof = self.past_eof.len() as u64 * PAGE_ENTRY_BYTES;
         let unmapped = self.unmapped_code_gen.len() as u64 * UNMAPPED_ENTRY_BYTES;
         self.record_charge.set(past_eof + unmapped);
@@ -781,6 +791,7 @@ impl Memory {
                 }
             }
         }
+        self.pages.trim();
         self.count_records();
         #[cfg(feature = "nce")]
         if let Some(arena) = &mut self.arena {
@@ -1710,12 +1721,13 @@ mod fault_atomicity_tests {
     }
 
     #[test]
-    fn a_clone_after_a_large_unmap_keeps_a_small_page_table() {
+    fn an_unmap_gives_back_the_page_tables_room() {
         let mut memory = Memory::new();
         memory.map_range(0x10_0000, 4096 * PAGE_SIZE, Permission::READ_WRITE);
         memory.unmap_range(0x10_0000, 4095 * PAGE_SIZE);
-        assert!(memory.pages.index.capacity() >= 2048);
-        assert!(memory.clone().pages.index.capacity() < 64);
+        for table in [&memory.pages, &memory.clone().pages] {
+            assert!(table.slots.capacity() <= most_room(1) && table.index.capacity() <= most_room(1));
+        }
     }
 
     #[test]
