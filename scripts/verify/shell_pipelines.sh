@@ -36,6 +36,7 @@ commands=(
   'bin/bash-static -c "bin/busybox wc -c <data/text & wait \$!; echo status=\$?; bin/busybox false & wait \$!; echo status=\$?"'
   'bin/busybox seq 1 20000 | bin/busybox sha256sum; bin/busybox cat bin/busybox | bin/busybox wc -c'
   'bin/bash-static -c "bin/busybox yes | bin/busybox head -n 2; echo \${PIPESTATUS[0]}"'
+  'bin/busybox dd if=/dev/zero bs=4096 count=64 2>/dev/null | bin/busybox sha256sum; bin/busybox head -c 100000 /dev/zero | bin/busybox wc -c'
 )
 
 failed=0

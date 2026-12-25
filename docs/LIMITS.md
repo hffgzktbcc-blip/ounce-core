@@ -666,8 +666,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   only as files are filled); `mkdirat` creates subdirectories inside them and returns `EEXIST`, `ENOENT`, `ENOTDIR` or
   `EROFS` under `--root`), plus `open(dir, O_TMPFILE | O_RDWR)` on `/tmp`, `/var/tmp` or a scratch directory, which gives
   a nameless scratch file (not `/dev`, not a `--root` directory, and it cannot be given a name later), plus `/dev/null`,
-  `/dev/urandom` and `/dev/random` (the same stream as `getrandom`; a `--root` tree with its own `dev/urandom` or
-  `dev/random` is used instead), `/proc/self/auxv`, `/proc/self/stat` (read-only, one Linux-shaped line of 52 fields whose
+  `/dev/zero` (it cannot be mapped), `/dev/urandom` and `/dev/random` (the same stream as `getrandom`; a `--root` tree
+  with its own `dev/zero`, `dev/urandom` or `dev/random` is used instead), `/proc/self/auxv`, `/proc/self/stat` (read-only, one Linux-shaped line of 52 fields whose
   numbers are fixed zeros, not a live reading; no other file under `/proc/self` besides these) and `/proc/self/exe` (also
   `/proc/1/exe`: it opens the program image, but its inode number is not that of the program's path, and
   `O_PATH|O_NOFOLLOW` on it fails with `ELOOP`).
@@ -679,7 +679,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   lookup, then `ELOOP`).
 - `newfstatat` with `AT_SYMLINK_NOFOLLOW` reports a link itself, `readlinkat` returns its text and `O_NOFOLLOW` on a
   link is `ELOOP`.
-- `getdents64` also lists `/tmp`, `/var/tmp` and `/dev` (`.`, `..`, `null`, `random`, `urandom`; `/dev` is a read-only
+- `getdents64` also lists `/tmp`, `/var/tmp` and `/dev` (`.`, `..`, `null`, `random`, `shm`, `urandom`, `zero`; `/dev` is a read-only
   directory, and its entries show `d_type` `DT_REG` as in the reference's Docker `/dev`).
 - `lseek` `SEEK_DATA`/`SEEK_HOLE` treat every file as non-sparse: all of `[0, length)` is data and the only hole starts
   at the length, so a file grown by `ftruncate` (or a seek past the end and a write) reports no holes, where Linux reports
