@@ -1433,6 +1433,7 @@ impl Lowerer {
                 } else {
                     let lo = self.b.get(Reg::VLo(rt));
                     let hi = self.b.get(Reg::VHi(rt));
+                    self.b.push(Op::CheckWrite(16, addr, fault));
                     self.b.push(Op::Store(8, addr, lo, fault));
                     let addr_hi = self.b.bin_imm(BinOp::Add, Width::W64, addr, 8);
                     self.b.push(Op::Store(8, addr_hi, hi, fault));

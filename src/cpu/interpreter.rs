@@ -2155,6 +2155,10 @@ impl Cpu {
                     self.regs.write_q(rt, lo | (hi << 64));
                 } else {
                     let q = self.regs.read_q(rt);
+                    // One register, written whole or not at all, as `write_bytes` does for the other `Q` stores.
+                    if addr & 0xFFF > 0xFF0 {
+                        mmu.check_write(addr, 16)?;
+                    }
                     mmu.write_u64(addr, (q & 0xFFFF_FFFF_FFFF_FFFF) as u64)?;
                     mmu.write_u64(addr + 8, (q >> 64) as u64)?;
                 }

@@ -350,3 +350,75 @@ fn clz_counts_leading_zeros() {
         |c| assert_eq!(c.regs.read_w(0), 0),
     );
 }
+
+/// One register is written whole or not at all: a 16-byte store that reaches a page it cannot write leaves
+/// memory as it was, whichever its addressing form. (A pair may still write its first register whole.)
+#[test]
+fn a_faulting_16_byte_store_writes_nothing() {
+    const PAGE: u64 = 4096;
+    // (instruction, x1 relative to the address written, encoding's name); `x2` is 0
+    let stores: [(u32, u64, &str); 5] = [
+        (0x3D80_0020, 0, "str q0, [x1]"),
+        (0x3C80_0020, 0, "stur q0, [x1]"),
+        (0x3C81_0420, 0, "str q0, [x1], #16"),
+        (0x3CA2_6820, 0, "str q0, [x1, x2]"),
+        (0x4C00_7020, 0, "st1 {v0.16b}, [x1]"),
+    ];
+    for (word, pre, name) in stores {
+        // `split` bytes are in the first page, the rest in the second; either page may be the bad one.
+        for split in 1..16 {
+            for bad_first in [false, true] {
+                let base = DATA + PAGE - split - pre;
+                let what = format!("{name}, {split} bytes before the page end, first page bad: {bad_first}");
+                let mut memory = Memory::new();
+                memory.map_range(CODE, 4096, Permission::READ_WRITE_EXECUTE);
+                memory.map_range(DATA, 2 * PAGE as usize, Permission::READ_WRITE);
+                memory.write_bytes(DATA, &[0xAA; 2 * PAGE as usize]).unwrap();
+                let read_only = Permission {
+                    read: true,
+                    write: false,
+                    execute: false,
+                };
+                memory.protect_range(if bad_first { DATA } else { DATA + PAGE }, PAGE as usize, read_only);
+                memory.write_u32(CODE, word).unwrap();
+                memory.write_u32(CODE + 4, 0xd400_00e1).unwrap();
+
+                let mut tier2 = Tier2JitEngine::new();
+                let mut tier3 = CpuEngine::new(CpuTier::Tier3);
+                #[cfg(feature = "native-jit")]
+                let mut tier4 = CpuEngine::Tier4(Box::new(Tier4JitEngine::with_threshold(1)));
+                for engine in 0..4 {
+                    let mut cpu = Cpu::new();
+                    cpu.regs.x[1] = base;
+                    cpu.regs.v[0] = u128::from_le_bytes([1; 16]);
+                    cpu.regs.pc = CODE;
+                    match engine {
+                        0 => assert!(cpu.step(&mut memory).is_err(), "{what}"),
+                        1 => {
+                            let _ = tier2.run_slice(&mut cpu, &mut memory, 8);
+                        }
+                        2 => {
+                            let _ = tier3.run_slice(&mut cpu, &mut memory, 8);
+                        }
+                        _ => {
+                            #[cfg(feature = "native-jit")]
+                            {
+                                let _ = tier4.run_slice(&mut cpu, &mut memory, 8);
+                            }
+                            #[cfg(not(feature = "native-jit"))]
+                            continue;
+                        }
+                    }
+                    let mut now = [0u8; 2 * PAGE as usize];
+                    memory.read_bytes(DATA, &mut now).unwrap();
+                    assert!(
+                        now.iter().all(|&b| b == 0xAA),
+                        "engine {engine} wrote part of it: {what}"
+                    );
+                    assert_eq!(cpu.regs.x[1], base, "engine {engine} wrote back the base: {what}");
+                    assert_eq!(cpu.regs.pc, CODE, "engine {engine} did not stop at the store: {what}");
+                }
+            }
+        }
+    }
+}
