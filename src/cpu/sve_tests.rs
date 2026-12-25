@@ -814,6 +814,530 @@ fn sve_pr3_inc_dec_index_sel_movprfx_bitwise_shifts_execute_across_all_tiers() {
     }
 }
 
+/// `(word, Zdn before, Zdn after)` recorded with `qemu-aarch64` 8.2.2 (`-cpu max,sve128=on`).
+const COUNT_VEC_ROWS: &[(u32, u128, u128)] = &[
+    // inch z0.h
+    (
+        0x0470c3e0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7ff880078008800ffff700070008000d,
+    ),
+    // inch z0.h, pow2, mul #16
+    (
+        0x047fc000,
+        0x7ff07fff80008007ffefffff00000005,
+        0x8070807f80808087006f007f00800085,
+    ),
+    // dech z0.h, mul3, mul #3
+    (
+        0x0472c7c0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7fde7fed7fee7ff5ffddffedffeefff3,
+    ),
+    // dech z0.h, vl32
+    (
+        0x0470c540,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7ff07fff80008007ffefffff00000005,
+    ),
+    // incw z0.s
+    (
+        0x04b0c3e0,
+        0x7ffffff080000005fffffffe00000003,
+        0x7ffffff4800000090000000200000007,
+    ),
+    // incw z0.s, vl3, mul #7
+    (
+        0x04b6c060,
+        0x7ffffff080000005fffffffe00000003,
+        0x800000058000001a0000001300000018,
+    ),
+    // decw z0.s, mul4, mul #2
+    (
+        0x04b1c7a0,
+        0x7ffffff080000005fffffffe00000003,
+        0x7fffffe87ffffffdfffffff6fffffffb,
+    ),
+    // decw z0.s, #14
+    (
+        0x04b0c5c0,
+        0x7ffffff080000005fffffffe00000003,
+        0x7ffffff080000005fffffffe00000003,
+    ),
+    // incd z0.d, all, mul #16
+    (
+        0x04ffc3e0,
+        0x7ffffffffffffff08000000000000005,
+        0x80000000000000108000000000000025,
+    ),
+    (
+        0x04ffc3e0,
+        0xfffffffffffffffd0000000000000002,
+        0x000000000000001d0000000000000022,
+    ),
+    // incd z0.d, vl1
+    (
+        0x04f0c020,
+        0x7ffffffffffffff08000000000000005,
+        0x7ffffffffffffff18000000000000006,
+    ),
+    (
+        0x04f0c020,
+        0xfffffffffffffffd0000000000000002,
+        0xfffffffffffffffe0000000000000003,
+    ),
+    // decd z0.d
+    (
+        0x04f0c7e0,
+        0x7ffffffffffffff08000000000000005,
+        0x7fffffffffffffee8000000000000003,
+    ),
+    (
+        0x04f0c7e0,
+        0xfffffffffffffffd0000000000000002,
+        0xfffffffffffffffb0000000000000000,
+    ),
+    // decd z0.d, vl2, mul #5
+    (
+        0x04f4c440,
+        0x7ffffffffffffff08000000000000005,
+        0x7fffffffffffffe67ffffffffffffffb,
+    ),
+    (
+        0x04f4c440,
+        0xfffffffffffffffd0000000000000002,
+        0xfffffffffffffff3fffffffffffffff8,
+    ),
+    // sqinch z0.h
+    (
+        0x0460c3e0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7ff87fff8008800ffff700070008000d,
+    ),
+    // sqinch z0.h, mul3, mul #16
+    (
+        0x046fc3c0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7fff7fff80608067004f005f00600065,
+    ),
+    // sqincw z0.s
+    (
+        0x04a0c3e0,
+        0x7ffffff080000005fffffffe00000003,
+        0x7ffffff4800000090000000200000007,
+    ),
+    // sqincw z0.s, vl1, mul #3
+    (
+        0x04a2c020,
+        0x7ffffff080000005fffffffe00000003,
+        0x7ffffff3800000080000000100000006,
+    ),
+    // sqincd z0.d, all, mul #16
+    (
+        0x04efc3e0,
+        0x7ffffffffffffff08000000000000005,
+        0x7fffffffffffffff8000000000000025,
+    ),
+    (
+        0x04efc3e0,
+        0xfffffffffffffffd0000000000000002,
+        0x000000000000001d0000000000000022,
+    ),
+    // sqincd z0.d, vl4
+    (
+        0x04e0c080,
+        0x7ffffffffffffff08000000000000005,
+        0x7ffffffffffffff08000000000000005,
+    ),
+    (
+        0x04e0c080,
+        0xfffffffffffffffd0000000000000002,
+        0xfffffffffffffffd0000000000000002,
+    ),
+    // uqinch z0.h
+    (
+        0x0460c7e0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7ff880078008800ffff7ffff0008000d,
+    ),
+    // uqinch z0.h, mul3, mul #16
+    (
+        0x046fc7c0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x8050805f80608067ffffffff00600065,
+    ),
+    // uqincw z0.s
+    (
+        0x04a0c7e0,
+        0x7ffffff080000005fffffffe00000003,
+        0x7ffffff480000009ffffffff00000007,
+    ),
+    // uqincw z0.s, vl1, mul #3
+    (
+        0x04a2c420,
+        0x7ffffff080000005fffffffe00000003,
+        0x7ffffff380000008ffffffff00000006,
+    ),
+    // uqincd z0.d, all, mul #16
+    (
+        0x04efc7e0,
+        0x7ffffffffffffff08000000000000005,
+        0x80000000000000108000000000000025,
+    ),
+    (
+        0x04efc7e0,
+        0xfffffffffffffffd0000000000000002,
+        0xffffffffffffffff0000000000000022,
+    ),
+    // uqincd z0.d, vl4
+    (
+        0x04e0c480,
+        0x7ffffffffffffff08000000000000005,
+        0x7ffffffffffffff08000000000000005,
+    ),
+    (
+        0x04e0c480,
+        0xfffffffffffffffd0000000000000002,
+        0xfffffffffffffffd0000000000000002,
+    ),
+    // sqdech z0.h
+    (
+        0x0460cbe0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7fe87ff780008000ffe7fff7fff8fffd,
+    ),
+    // sqdech z0.h, mul3, mul #16
+    (
+        0x046fcbc0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7f907f9f80008000ff8fff9fffa0ffa5,
+    ),
+    // sqdecw z0.s
+    (
+        0x04a0cbe0,
+        0x7ffffff080000005fffffffe00000003,
+        0x7fffffec80000001fffffffaffffffff,
+    ),
+    // sqdecw z0.s, vl1, mul #3
+    (
+        0x04a2c820,
+        0x7ffffff080000005fffffffe00000003,
+        0x7fffffed80000002fffffffb00000000,
+    ),
+    // sqdecd z0.d, all, mul #16
+    (
+        0x04efcbe0,
+        0x7ffffffffffffff08000000000000005,
+        0x7fffffffffffffd08000000000000000,
+    ),
+    (
+        0x04efcbe0,
+        0xfffffffffffffffd0000000000000002,
+        0xffffffffffffffddffffffffffffffe2,
+    ),
+    // sqdecd z0.d, vl4
+    (
+        0x04e0c880,
+        0x7ffffffffffffff08000000000000005,
+        0x7ffffffffffffff08000000000000005,
+    ),
+    (
+        0x04e0c880,
+        0xfffffffffffffffd0000000000000002,
+        0xfffffffffffffffd0000000000000002,
+    ),
+    // uqdech z0.h
+    (
+        0x0460cfe0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7fe87ff77ff87fffffe7fff700000000,
+    ),
+    // uqdech z0.h, mul3, mul #16
+    (
+        0x046fcfc0,
+        0x7ff07fff80008007ffefffff00000005,
+        0x7f907f9f7fa07fa7ff8fff9f00000000,
+    ),
+    // uqdecw z0.s
+    (
+        0x04a0cfe0,
+        0x7ffffff080000005fffffffe00000003,
+        0x7fffffec80000001fffffffa00000000,
+    ),
+    // uqdecw z0.s, vl1, mul #3
+    (
+        0x04a2cc20,
+        0x7ffffff080000005fffffffe00000003,
+        0x7fffffed80000002fffffffb00000000,
+    ),
+    // uqdecd z0.d, all, mul #16
+    (
+        0x04efcfe0,
+        0x7ffffffffffffff08000000000000005,
+        0x7fffffffffffffd07fffffffffffffe5,
+    ),
+    (
+        0x04efcfe0,
+        0xfffffffffffffffd0000000000000002,
+        0xffffffffffffffdd0000000000000000,
+    ),
+    // uqdecd z0.d, vl4
+    (
+        0x04e0cc80,
+        0x7ffffffffffffff08000000000000005,
+        0x7ffffffffffffff08000000000000005,
+    ),
+    (
+        0x04e0cc80,
+        0xfffffffffffffffd0000000000000002,
+        0xfffffffffffffffd0000000000000002,
+    ),
+];
+
+/// `(word, Xdn before, Xdn after)` from the same `qemu-aarch64`; a `w0` operand is a 32-bit operation.
+const COUNT_SAT_ROWS: &[(u32, u64, u64)] = &[
+    // sqincb x0
+    (0x0430f3e0, 0x0000000000000000, 0x0000000000000010),
+    (0x0430f3e0, 0x7ffffffffffffff5, 0x7fffffffffffffff),
+    (0x0430f3e0, 0x8000000000000003, 0x8000000000000013),
+    (0x0430f3e0, 0xfffffffffffffff7, 0x0000000000000007),
+    // sqincb x0, w0
+    (0x0420f3e0, 0x1234567800000002, 0x0000000000000012),
+    (0x0420f3e0, 0x123456787ffffff5, 0x000000007fffffff),
+    (0x0420f3e0, 0x1234567880000003, 0xffffffff80000013),
+    (0x0420f3e0, 0xfedcba98fffffff7, 0x0000000000000007),
+    // uqincb x0, pow2, mul #3
+    (0x0432f400, 0x0000000000000000, 0x0000000000000030),
+    (0x0432f400, 0x7ffffffffffffff5, 0x8000000000000025),
+    (0x0432f400, 0x8000000000000003, 0x8000000000000033),
+    (0x0432f400, 0xfffffffffffffff7, 0xffffffffffffffff),
+    // uqincb w0, pow2, mul #3
+    (0x0422f400, 0x1234567800000002, 0x0000000000000032),
+    (0x0422f400, 0x123456787ffffff5, 0x0000000080000025),
+    (0x0422f400, 0x1234567880000003, 0x0000000080000033),
+    (0x0422f400, 0xfedcba98fffffff7, 0x00000000ffffffff),
+    // sqdecb x0, mul3
+    (0x0430fbc0, 0x0000000000000000, 0xfffffffffffffff1),
+    (0x0430fbc0, 0x7ffffffffffffff5, 0x7fffffffffffffe6),
+    (0x0430fbc0, 0x8000000000000003, 0x8000000000000000),
+    (0x0430fbc0, 0xfffffffffffffff7, 0xffffffffffffffe8),
+    // sqdecb x0, w0, mul3
+    (0x0420fbc0, 0x1234567800000002, 0xfffffffffffffff3),
+    (0x0420fbc0, 0x123456787ffffff5, 0x000000007fffffe6),
+    (0x0420fbc0, 0x1234567880000003, 0xffffffff80000000),
+    (0x0420fbc0, 0xfedcba98fffffff7, 0xffffffffffffffe8),
+    // uqdecb x0, all, mul #16
+    (0x043fffe0, 0x0000000000000000, 0x0000000000000000),
+    (0x043fffe0, 0x7ffffffffffffff5, 0x7ffffffffffffef5),
+    (0x043fffe0, 0x8000000000000003, 0x7fffffffffffff03),
+    (0x043fffe0, 0xfffffffffffffff7, 0xfffffffffffffef7),
+    // uqdecb w0, all, mul #16
+    (0x042fffe0, 0x1234567800000002, 0x0000000000000000),
+    (0x042fffe0, 0x123456787ffffff5, 0x000000007ffffef5),
+    (0x042fffe0, 0x1234567880000003, 0x000000007fffff03),
+    (0x042fffe0, 0xfedcba98fffffff7, 0x00000000fffffef7),
+    // sqinch x0
+    (0x0470f3e0, 0x0000000000000000, 0x0000000000000008),
+    (0x0470f3e0, 0x7ffffffffffffff5, 0x7ffffffffffffffd),
+    (0x0470f3e0, 0x8000000000000003, 0x800000000000000b),
+    (0x0470f3e0, 0xfffffffffffffff7, 0xffffffffffffffff),
+    // sqinch x0, w0
+    (0x0460f3e0, 0x1234567800000002, 0x000000000000000a),
+    (0x0460f3e0, 0x123456787ffffff5, 0x000000007ffffffd),
+    (0x0460f3e0, 0x1234567880000003, 0xffffffff8000000b),
+    (0x0460f3e0, 0xfedcba98fffffff7, 0xffffffffffffffff),
+    // uqinch x0, pow2, mul #3
+    (0x0472f400, 0x0000000000000000, 0x0000000000000018),
+    (0x0472f400, 0x7ffffffffffffff5, 0x800000000000000d),
+    (0x0472f400, 0x8000000000000003, 0x800000000000001b),
+    (0x0472f400, 0xfffffffffffffff7, 0xffffffffffffffff),
+    // uqinch w0, pow2, mul #3
+    (0x0462f400, 0x1234567800000002, 0x000000000000001a),
+    (0x0462f400, 0x123456787ffffff5, 0x000000008000000d),
+    (0x0462f400, 0x1234567880000003, 0x000000008000001b),
+    (0x0462f400, 0xfedcba98fffffff7, 0x00000000ffffffff),
+    // sqdech x0, mul3
+    (0x0470fbc0, 0x0000000000000000, 0xfffffffffffffffa),
+    (0x0470fbc0, 0x7ffffffffffffff5, 0x7fffffffffffffef),
+    (0x0470fbc0, 0x8000000000000003, 0x8000000000000000),
+    (0x0470fbc0, 0xfffffffffffffff7, 0xfffffffffffffff1),
+    // sqdech x0, w0, mul3
+    (0x0460fbc0, 0x1234567800000002, 0xfffffffffffffffc),
+    (0x0460fbc0, 0x123456787ffffff5, 0x000000007fffffef),
+    (0x0460fbc0, 0x1234567880000003, 0xffffffff80000000),
+    (0x0460fbc0, 0xfedcba98fffffff7, 0xfffffffffffffff1),
+    // uqdech x0, all, mul #16
+    (0x047fffe0, 0x0000000000000000, 0x0000000000000000),
+    (0x047fffe0, 0x7ffffffffffffff5, 0x7fffffffffffff75),
+    (0x047fffe0, 0x8000000000000003, 0x7fffffffffffff83),
+    (0x047fffe0, 0xfffffffffffffff7, 0xffffffffffffff77),
+    // uqdech w0, all, mul #16
+    (0x046fffe0, 0x1234567800000002, 0x0000000000000000),
+    (0x046fffe0, 0x123456787ffffff5, 0x000000007fffff75),
+    (0x046fffe0, 0x1234567880000003, 0x000000007fffff83),
+    (0x046fffe0, 0xfedcba98fffffff7, 0x00000000ffffff77),
+    // sqincw x0
+    (0x04b0f3e0, 0x0000000000000000, 0x0000000000000004),
+    (0x04b0f3e0, 0x7ffffffffffffff5, 0x7ffffffffffffff9),
+    (0x04b0f3e0, 0x8000000000000003, 0x8000000000000007),
+    (0x04b0f3e0, 0xfffffffffffffff7, 0xfffffffffffffffb),
+    // sqincw x0, w0
+    (0x04a0f3e0, 0x1234567800000002, 0x0000000000000006),
+    (0x04a0f3e0, 0x123456787ffffff5, 0x000000007ffffff9),
+    (0x04a0f3e0, 0x1234567880000003, 0xffffffff80000007),
+    (0x04a0f3e0, 0xfedcba98fffffff7, 0xfffffffffffffffb),
+    // uqincw x0, pow2, mul #3
+    (0x04b2f400, 0x0000000000000000, 0x000000000000000c),
+    (0x04b2f400, 0x7ffffffffffffff5, 0x8000000000000001),
+    (0x04b2f400, 0x8000000000000003, 0x800000000000000f),
+    (0x04b2f400, 0xfffffffffffffff7, 0xffffffffffffffff),
+    // uqincw w0, pow2, mul #3
+    (0x04a2f400, 0x1234567800000002, 0x000000000000000e),
+    (0x04a2f400, 0x123456787ffffff5, 0x0000000080000001),
+    (0x04a2f400, 0x1234567880000003, 0x000000008000000f),
+    (0x04a2f400, 0xfedcba98fffffff7, 0x00000000ffffffff),
+    // sqdecw x0, mul3
+    (0x04b0fbc0, 0x0000000000000000, 0xfffffffffffffffd),
+    (0x04b0fbc0, 0x7ffffffffffffff5, 0x7ffffffffffffff2),
+    (0x04b0fbc0, 0x8000000000000003, 0x8000000000000000),
+    (0x04b0fbc0, 0xfffffffffffffff7, 0xfffffffffffffff4),
+    // sqdecw x0, w0, mul3
+    (0x04a0fbc0, 0x1234567800000002, 0xffffffffffffffff),
+    (0x04a0fbc0, 0x123456787ffffff5, 0x000000007ffffff2),
+    (0x04a0fbc0, 0x1234567880000003, 0xffffffff80000000),
+    (0x04a0fbc0, 0xfedcba98fffffff7, 0xfffffffffffffff4),
+    // uqdecw x0, all, mul #16
+    (0x04bfffe0, 0x0000000000000000, 0x0000000000000000),
+    (0x04bfffe0, 0x7ffffffffffffff5, 0x7fffffffffffffb5),
+    (0x04bfffe0, 0x8000000000000003, 0x7fffffffffffffc3),
+    (0x04bfffe0, 0xfffffffffffffff7, 0xffffffffffffffb7),
+    // uqdecw w0, all, mul #16
+    (0x04afffe0, 0x1234567800000002, 0x0000000000000000),
+    (0x04afffe0, 0x123456787ffffff5, 0x000000007fffffb5),
+    (0x04afffe0, 0x1234567880000003, 0x000000007fffffc3),
+    (0x04afffe0, 0xfedcba98fffffff7, 0x00000000ffffffb7),
+    // sqincd x0
+    (0x04f0f3e0, 0x0000000000000000, 0x0000000000000002),
+    (0x04f0f3e0, 0x7ffffffffffffff5, 0x7ffffffffffffff7),
+    (0x04f0f3e0, 0x8000000000000003, 0x8000000000000005),
+    (0x04f0f3e0, 0xfffffffffffffff7, 0xfffffffffffffff9),
+    // sqincd x0, w0
+    (0x04e0f3e0, 0x1234567800000002, 0x0000000000000004),
+    (0x04e0f3e0, 0x123456787ffffff5, 0x000000007ffffff7),
+    (0x04e0f3e0, 0x1234567880000003, 0xffffffff80000005),
+    (0x04e0f3e0, 0xfedcba98fffffff7, 0xfffffffffffffff9),
+    // uqincd x0, pow2, mul #3
+    (0x04f2f400, 0x0000000000000000, 0x0000000000000006),
+    (0x04f2f400, 0x7ffffffffffffff5, 0x7ffffffffffffffb),
+    (0x04f2f400, 0x8000000000000003, 0x8000000000000009),
+    (0x04f2f400, 0xfffffffffffffff7, 0xfffffffffffffffd),
+    // uqincd w0, pow2, mul #3
+    (0x04e2f400, 0x1234567800000002, 0x0000000000000008),
+    (0x04e2f400, 0x123456787ffffff5, 0x000000007ffffffb),
+    (0x04e2f400, 0x1234567880000003, 0x0000000080000009),
+    (0x04e2f400, 0xfedcba98fffffff7, 0x00000000fffffffd),
+    // sqdecd x0, mul3
+    (0x04f0fbc0, 0x0000000000000000, 0x0000000000000000),
+    (0x04f0fbc0, 0x7ffffffffffffff5, 0x7ffffffffffffff5),
+    (0x04f0fbc0, 0x8000000000000003, 0x8000000000000003),
+    (0x04f0fbc0, 0xfffffffffffffff7, 0xfffffffffffffff7),
+    // sqdecd x0, w0, mul3
+    (0x04e0fbc0, 0x1234567800000002, 0x0000000000000002),
+    (0x04e0fbc0, 0x123456787ffffff5, 0x000000007ffffff5),
+    (0x04e0fbc0, 0x1234567880000003, 0xffffffff80000003),
+    (0x04e0fbc0, 0xfedcba98fffffff7, 0xfffffffffffffff7),
+    // uqdecd x0, all, mul #16
+    (0x04ffffe0, 0x0000000000000000, 0x0000000000000000),
+    (0x04ffffe0, 0x7ffffffffffffff5, 0x7fffffffffffffd5),
+    (0x04ffffe0, 0x8000000000000003, 0x7fffffffffffffe3),
+    (0x04ffffe0, 0xfffffffffffffff7, 0xffffffffffffffd7),
+    // uqdecd w0, all, mul #16
+    (0x04efffe0, 0x1234567800000002, 0x0000000000000000),
+    (0x04efffe0, 0x123456787ffffff5, 0x000000007fffffd5),
+    (0x04efffe0, 0x1234567880000003, 0x000000007fffffe3),
+    (0x04efffe0, 0xfedcba98fffffff7, 0x00000000ffffffd7),
+];
+
+#[test]
+fn sve_element_count_vector_and_saturating_forms_match_qemu_on_all_tiers() {
+    for &tier in tiers() {
+        for &(word, before, after) in COUNT_VEC_ROWS {
+            let (cpu, _) = run_program(tier, &[word, SVC0], |cpu, _| cpu.regs.v[0] = before);
+            assert_eq!(cpu.regs.v[0], after, "{word:#010x} on {before:#034x}, tier {tier}");
+        }
+        for &(word, before, after) in COUNT_SAT_ROWS {
+            let (cpu, _) = run_program(tier, &[word, SVC0], |cpu, _| cpu.regs.x[0] = before);
+            assert_eq!(cpu.regs.x[0], after, "{word:#010x} on {before:#018x}, tier {tier}");
+        }
+    }
+}
+
+#[test]
+fn sve_element_count_register_31_is_the_zero_register() {
+    for &tier in tiers() {
+        // uqdecd xzr; sqincb xzr, wzr: the result is discarded and SP keeps its value.
+        let (cpu, _) = run_program(tier, &[0x04F0_FFFF, 0x0420_F3FF, SVC0], |cpu, _| cpu.regs.sp = 0x2000);
+        assert_eq!(cpu.regs.sp, 0x2000, "tier {tier}");
+        assert!(cpu.regs.x.iter().all(|&x| x == 0), "tier {tier}");
+    }
+}
+
+#[test]
+fn sve_element_count_decode_and_unimplemented_neighbours() {
+    assert_eq!(
+        decoder::decode(0x04FF_C122), // incd z2.d, vl16, mul #16
+        Instruction::Sve(SveOp::CountVec {
+            zdn: 2,
+            esize: 3,
+            pattern: 9,
+            mul: 16,
+            dec: false,
+            saturate: None
+        })
+    );
+    assert_eq!(
+        decoder::decode(0x0460_CFE9), // uqdech z9.h
+        Instruction::Sve(SveOp::CountVec {
+            zdn: 9,
+            esize: 1,
+            pattern: 31,
+            mul: 1,
+            dec: true,
+            saturate: Some(true)
+        })
+    );
+    assert_eq!(
+        decoder::decode(0x0463_F085), // sqinch x5, w5, vl4, mul #4
+        Instruction::Sve(SveOp::CountSat {
+            rdn: 5,
+            esize: 1,
+            pattern: 4,
+            mul: 4,
+            dec: false,
+            unsigned: false,
+            sf: false
+        })
+    );
+    // Each of these is SIGILL under qemu-aarch64: `.B` vector forms, and the holes beside the allocated opcodes.
+    for raw in [
+        0x0420_C000u32,
+        0x0420_C400,
+        0x0420_CC00,
+        0x0430_C000,
+        0x0430_C800,
+        0x0470_C800,
+        0x04B0_CC00,
+        0x04F0_CA00,
+        0x0460_D000,
+        0x0470_D000,
+    ] {
+        assert!(
+            matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
+            "{raw:08x} must stay Unimplemented"
+        );
+    }
+}
+
 #[test]
 fn sve_pr3_pred_logic_ptest_and_int_fp_compares_match_across_tiers() {
     // Tests PTRUE, PFALSE, PTEST, ANDS/ORR/BIC/EOR on predicates, CMP* (reg & imm), and FCM*.

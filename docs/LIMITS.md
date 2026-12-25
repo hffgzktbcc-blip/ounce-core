@@ -891,6 +891,11 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   words of these encodings that qemu runs. Counts, from a local run that is not committed: 134,688 words
   enumerated against the decoder, and 64,738 defined words (438,720 executions) with identical results. The `sve-kat`
   harness now includes these forms.
+- The element counts on vectors (`INCH`/`INCW`/`INCD`, `DECH`/`DECW`/`DECD`) and the saturating counts `SQINC`, `UQINC`,
+  `SQDEC` and `UQDEC` (`H`/`W`/`D` on a vector; `B`/`H`/`W`/`D` on a general register, `X` and `W` forms) also run on all
+  three. From a local run that is not committed: the decoder accepts exactly the 819,200 words that `objdump` names as
+  these instructions, and 26,100 of them (156,600 executions) gave the same results in `qemu-aarch64` 8.2.2, the
+  interpreter and Tier-3. The `sve-kat` harness includes them, so CI compares them with its `ubuntu-24.04-arm` runner.
 - The SVE2 bitwise ternary instructions `EOR3`, `BCAX`, `BSL`, `BSL1N`, `BSL2N` and `NBSL`, the
   absolute-difference-and-accumulate pair `SABA`/`UABA`, and the predicated halving adds and subtracts
   `SHADD`/`UHADD`/`SHSUB`/`UHSUB`/`SRHADD`/`URHADD`/`SHSUBR`/`UHSUBR`, and the predicated saturating adds and subtracts

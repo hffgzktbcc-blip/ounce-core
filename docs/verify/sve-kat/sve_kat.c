@@ -25,6 +25,8 @@
  * It also covers the immediate-operand forms: integer ADD to UQSUB, SMAX to UMIN and MUL, AND/ORR/EOR/DUPM, the
  * unpredicated shifts and ASRD, FMOV (FDUP, FCPY), the predicated FP arithmetic with a constant and the FP
  * compares with #0.0 (FPCR RMode/FZ/FZ16/AHP/DN swept, FPSR flags digested).
+ * It also covers the counts by element: INC/DEC and SQINC to UQDEC on vectors (H, W, D), and SQINC to UQDEC on X and
+ * W registers (B, H, W, D), with values next to the saturation limits.
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -1732,6 +1734,107 @@ static void run_immediate_forms(void) {
     IMM_FP(IMM_CALL)
 }
 
+/* ---- element counts on vectors and general registers ------------------------------------------------- */
+
+#define COUNT_ITERS 200
+
+typedef void (*countv_fn)(uint8_t *, const uint8_t *);
+typedef uint64_t (*countx_fn)(uint64_t);
+
+#define COUNT_VEC(X)                                                                                     \
+    X(n00, 16, "inch z0.h") X(n01, 16, "inch z0.h, vl3, mul #16") X(n02, 32, "incw z0.s")                \
+    X(n03, 32, "incw z0.s, pow2, mul #5") X(n04, 64, "incd z0.d")                                        \
+    X(n05, 64, "incd z0.d, all, mul #16") X(n06, 16, "dech z0.h")                                        \
+    X(n07, 16, "dech z0.h, mul3, mul #3") X(n08, 32, "decw z0.s")                                        \
+    X(n09, 32, "decw z0.s, mul4, mul #2") X(n10, 64, "decd z0.d") X(n11, 64, "decd z0.d, #14")           \
+    X(n12, 16, "sqinch z0.h") X(n13, 16, "sqinch z0.h, mul3, mul #16") X(n14, 32, "sqincw z0.s")         \
+    X(n15, 32, "sqincw z0.s, vl1, mul #3") X(n16, 64, "sqincd z0.d")                                     \
+    X(n17, 64, "sqincd z0.d, vl2, mul #7") X(n18, 16, "uqinch z0.h") X(n19, 16, "uqinch z0.h, vl7")      \
+    X(n20, 32, "uqincw z0.s") X(n21, 32, "uqincw z0.s, all, mul #16") X(n22, 64, "uqincd z0.d")          \
+    X(n23, 64, "uqincd z0.d, pow2") X(n24, 16, "sqdech z0.h") X(n25, 16, "sqdech z0.h, vl8, mul #9")     \
+    X(n26, 32, "sqdecw z0.s") X(n27, 32, "sqdecw z0.s, vl32") X(n28, 64, "sqdecd z0.d")                  \
+    X(n29, 64, "sqdecd z0.d, mul4, mul #16") X(n30, 16, "uqdech z0.h")                                   \
+    X(n31, 16, "uqdech z0.h, pow2, mul #15") X(n32, 32, "uqdecw z0.s")                                   \
+    X(n33, 32, "uqdecw z0.s, vl4, mul #11") X(n34, 64, "uqdecd z0.d")                                    \
+    X(n35, 64, "uqdecd z0.d, mul3")
+
+#define COUNT_SCALAR(X)                                                                                  \
+    X(x00, "sqincb %0") X(x01, "sqincb %0, %w0, all, mul #16") X(x02, "sqinch %0, vl64")                 \
+    X(x03, "sqinch %0, %w0, pow2, mul #3") X(x04, "sqincw %0, vl5, mul #2")                              \
+    X(x05, "sqincw %0, %w0, #19, mul #4") X(x06, "sqincd %0, mul3") X(x07, "sqincd %0, %w0, mul4")       \
+    X(x08, "uqincb %0") X(x09, "uqincb %w0, all, mul #16") X(x10, "uqinch %0, vl64")                     \
+    X(x11, "uqinch %w0, pow2, mul #3") X(x12, "uqincw %0, vl5, mul #2")                                  \
+    X(x13, "uqincw %w0, #19, mul #4") X(x14, "uqincd %0, mul3") X(x15, "uqincd %w0, mul4")               \
+    X(x16, "sqdecb %0") X(x17, "sqdecb %0, %w0, all, mul #16") X(x18, "sqdech %0, vl64")                 \
+    X(x19, "sqdech %0, %w0, pow2, mul #3") X(x20, "sqdecw %0, vl5, mul #2")                              \
+    X(x21, "sqdecw %0, %w0, #19, mul #4") X(x22, "sqdecd %0, mul3") X(x23, "sqdecd %0, %w0, mul4")       \
+    X(x24, "uqdecb %0") X(x25, "uqdecb %w0, all, mul #16") X(x26, "uqdech %0, vl64")                     \
+    X(x27, "uqdech %w0, pow2, mul #3") X(x28, "uqdecw %0, vl5, mul #2")                                  \
+    X(x29, "uqdecw %w0, #19, mul #4") X(x30, "uqdecd %0, mul3") X(x31, "uqdecd %w0, mul4")
+
+#define COUNTV_DEF(TAG, BITS, INSN)                                                                    \
+    static void TAG(uint8_t *d, const uint8_t *n) {                                                    \
+        __asm__ volatile(SVE_DIR "ldr q0, [%1]\n\t" INSN "\n\tstr q0, [%0]" :: "r"(d), "r"(n)          \
+                         : "v0", "memory");                                                            \
+    }
+/* INSN names the register as %0 (X) or %w0 (W). */
+#define COUNTX_DEF(TAG, INSN)                                                                          \
+    static uint64_t TAG(uint64_t x) {                                                                  \
+        __asm__ volatile(SVE_DIR INSN : "+r"(x));                                                      \
+        return x;                                                                                      \
+    }
+COUNT_VEC(COUNTV_DEF)
+COUNT_SCALAR(COUNTX_DEF)
+
+/* A lane or register within 40 of zero, of the signed limits or of the unsigned limit. */
+static uint64_t count_edge(unsigned bits) {
+    uint64_t half = 1ULL << (bits - 1);
+    uint64_t edges[4] = {0, half - 1, half, half + (half - 1)};
+    return edges[rng() % 4] + rng() % 81 - 40;
+}
+
+static void run_countv(const char *insn, countv_fn fn, unsigned bits) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < COUNT_ITERS; i++) {
+        uint8_t n[16] __attribute__((aligned(16))), d[16] __attribute__((aligned(16)));
+        for (unsigned e = 0; e < 128 / bits; e++) put_lane(n, e, bits, rng() % 4 == 0 ? rng() : count_edge(bits));
+        fn(d, n);
+        fnv_bytes(&dg, d, 16);
+        if (i < DETAIL) {
+            printf("  %s i=%u", insn, i);
+            print_hex("n", n, 16);
+            print_hex("d", d, 16);
+            printf("\n");
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, COUNT_ITERS, dg.h);
+    total_cases += COUNT_ITERS;
+}
+
+static void run_countx(const char *insn, countx_fn fn) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < COUNT_ITERS; i++) {
+        uint64_t x = count_edge(rng() % 2 ? 32 : 64);
+        if (rng() % 2) x = (rng() << 32) | (uint32_t)x; /* a W operand ignores the upper half */
+        uint64_t r = fn(x);
+        uint8_t out[8];
+        put_lane(out, 0, 64, r);
+        fnv_bytes(&dg, out, 8);
+        if (i < DETAIL) printf("  %s i=%u x=%016" PRIx64 " r=%016" PRIx64 "\n", insn, i, x, r);
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, COUNT_ITERS, dg.h);
+    total_cases += COUNT_ITERS;
+}
+
+static void run_element_counts(void) {
+#define COUNTV_CALL(TAG, BITS, INSN) run_countv(INSN, TAG, BITS);
+#define COUNTX_CALL(TAG, INSN) run_countx(INSN, TAG);
+    COUNT_VEC(COUNTV_CALL)
+    COUNT_SCALAR(COUNTX_CALL)
+}
+
 int main(void) {
     int64_t vl = read_vl();
     printf("VL=%lld\n", (long long)vl);
@@ -2181,6 +2284,7 @@ int main(void) {
 #define XAC_RUN(OP, H, I, T, TN) run_tern(#OP "_imm" #I, #H, xs_##OP##_##H##_##I);
     XAC_ALL(XAC_RUN)
     run_immediate_forms();
+    run_element_counts();
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;

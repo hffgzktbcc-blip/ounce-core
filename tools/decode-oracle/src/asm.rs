@@ -1682,6 +1682,34 @@ mod sve {
                     &ops,
                 )
             }
+            "CountVec" => {
+                let mut ops = vec![z(f.u("zdn")?, f.u("esize")?)];
+                ops.extend(pattern(f.u("pattern")?, f.u("mul")?));
+                let stem = if f.b("dec")? { "dec" } else { "inc" };
+                let size = ["b", "h", "w", "d"].get(f.u("esize")? as usize)?;
+                let prefix = match f.text("saturate")? {
+                    "None" => "",
+                    "Some(false)" => "sq",
+                    "Some(true)" => "uq",
+                    _ => return Some(no_form()),
+                };
+                one(format!("{prefix}{stem}{size}"), &ops)
+            }
+            "CountSat" => {
+                let (rdn, unsigned, sf) = (f.u("rdn")?, f.b("unsigned")?, f.b("sf")?);
+                // The signed 32-bit form writes both views: `sqincb x0, w0`.
+                let mut ops = if sf {
+                    vec![gp(rdn, true)]
+                } else if unsigned {
+                    vec![gp(rdn, false)]
+                } else {
+                    vec![gp(rdn, true), gp(rdn, false)]
+                };
+                ops.extend(pattern(f.u("pattern")?, f.u("mul")?));
+                let stem = if f.b("dec")? { "dec" } else { "inc" };
+                let size = ["b", "h", "w", "d"].get(f.u("esize")? as usize)?;
+                one(format!("{}q{stem}{size}", su(!unsigned)), &ops)
+            }
             "Ptrue" => {
                 let pat = f.u("pattern")?;
                 let mut ops = vec![p(f.u("pd")?, f.u("esize")?)];
