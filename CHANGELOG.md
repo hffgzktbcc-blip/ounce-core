@@ -6,6 +6,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Fixed: a store of several registers or elements (`STP`, `ST1`-`ST4`) that faulted on a second page could leave the first part written; on the interpreter, Tier-3 and Tier-4 it now writes nothing, as an Arm Neoverse N2 does (`qemu-aarch64` 8.2.2 still writes the first part).
 - Fixed: a 16-byte `STR Q` (unsigned offset) that faulted on a second page left its first 8 bytes written; on the interpreter, Tier-3 and Tier-4 it now writes nothing, as the other `Q` stores do.
 - Fixed: the predicated SVE `AND`, `ORR`, `EOR` and `BIC` stopped a program as unimplemented; they now run.
 - Fixed: unallocated words in the barrier space (`0xD5033xxx`) ran as no-ops; they now raise `SIGILL`, as on Linux.

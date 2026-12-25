@@ -964,6 +964,16 @@ impl Memory {
         }
     }
 
+    /// A store made of several parts (a pair, several registers, several elements) calls this first: it
+    /// faults, writing nothing, if the parts cross a page and any byte could not be written.
+    #[inline]
+    pub(crate) fn check_write_span(&self, addr: u64, len: usize) -> Result<(), MemoryError> {
+        if len != 0 && addr >> 12 != addr.wrapping_add(len as u64 - 1) >> 12 {
+            self.check_write(addr, len)?;
+        }
+        Ok(())
+    }
+
     /// Write raw byte slice into virtual memory.
     #[inline]
     pub fn write_bytes(&mut self, addr: u64, data: &[u8]) -> Result<(), MemoryError> {

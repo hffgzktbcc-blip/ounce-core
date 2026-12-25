@@ -422,3 +422,98 @@ fn a_faulting_16_byte_store_writes_nothing() {
         }
     }
 }
+
+/// A store made of several parts (a pair, several registers, several elements) writes nothing when any part
+/// faults, as a single store that crosses into a bad page does (`Memory::write_bytes`). Base register `x1`.
+#[test]
+fn multi_part_stores_write_nothing_when_they_fault() {
+    const PAGE: u64 = 4096;
+    // (instruction, bytes stored, bytes added to x1 before the store, encoding's name)
+    let stores: [(u32, u64, u64, &str); 14] = [
+        (0xA900_0C22, 16, 0, "stp x2, x3, [x1]"),
+        (0x2900_0C22, 8, 0, "stp w2, w3, [x1]"),
+        (0x6D00_0420, 16, 0, "stp d0, d1, [x1]"),
+        (0x2D00_0420, 8, 0, "stp s0, s1, [x1]"),
+        (0xAD00_0420, 32, 0, "stp q0, q1, [x1]"),
+        (0x3D80_0020, 16, 0, "str q0, [x1]"),
+        (0xA981_0C22, 16, 16, "stp x2, x3, [x1, #16]!"),
+        (0x6C82_0420, 16, 0, "stp d0, d1, [x1], #32"),
+        (0x4C00_A020, 32, 0, "st1 {v0.16b, v1.16b}, [x1]"),
+        (0x0C00_2020, 32, 0, "st1 {v0.8b-v3.8b}, [x1]"),
+        (0x4C00_8820, 32, 0, "st2 {v0.4s, v1.4s}, [x1]"),
+        (0x4C00_0020, 64, 0, "st4 {v0.16b-v3.16b}, [x1]"),
+        (0x0D20_9020, 8, 0, "st2 {v0.s, v1.s}[1], [x1]"),
+        (0x0DBF_A420, 32, 0, "st4 {v0.d-v3.d}[0], [x1], #32"),
+    ];
+    for (word, len, pre, name) in stores {
+        // `split` bytes are in the first page, the rest in the second; either page may be the bad one.
+        for split in 1..len {
+            for bad_first in [false, true] {
+                let target = DATA + PAGE - split;
+                let base = target - pre;
+                let what = format!("{name}, {split} bytes before the page end, first page bad: {bad_first}");
+                let mut memory = Memory::new();
+                memory.map_range(CODE, 4096, Permission::READ_WRITE_EXECUTE);
+                memory.map_range(DATA, 2 * PAGE as usize, Permission::READ_WRITE);
+                memory.write_bytes(DATA, &[0xAA; 2 * PAGE as usize]).unwrap();
+                let bad = if bad_first { DATA } else { DATA + PAGE };
+                let read_only = Permission {
+                    read: true,
+                    write: false,
+                    execute: false,
+                };
+                memory.protect_range(bad, PAGE as usize, read_only);
+                memory.write_u32(CODE, word).unwrap();
+                memory.write_u32(CODE + 4, 0xd400_00e1).unwrap();
+
+                let mut tier2 = Tier2JitEngine::new();
+                let mut tier3 = CpuEngine::new(CpuTier::Tier3);
+                #[cfg(feature = "native-jit")]
+                let mut tier4 = CpuEngine::Tier4(Box::new(Tier4JitEngine::with_threshold(1)));
+                for engine in 0..4 {
+                    let mut cpu = Cpu::new();
+                    (cpu.regs.x[1], cpu.regs.x[2], cpu.regs.x[3]) =
+                        (base, 0x1111_1111_1111_1111, 0x2222_2222_2222_2222);
+                    for (i, v) in cpu.regs.v.iter_mut().enumerate().take(4) {
+                        *v = u128::from_le_bytes([i as u8 + 1; 16]);
+                    }
+                    cpu.regs.pc = CODE;
+                    match engine {
+                        0 => assert!(cpu.step(&mut memory).is_err(), "{what}"),
+                        1 => {
+                            let _ = tier2.run_slice(&mut cpu, &mut memory, 8);
+                        }
+                        2 => {
+                            let _ = tier3.run_slice(&mut cpu, &mut memory, 8);
+                        }
+                        _ => {
+                            #[cfg(feature = "native-jit")]
+                            let _ = tier4.run_slice(&mut cpu, &mut memory, 8);
+                            #[cfg(not(feature = "native-jit"))]
+                            continue;
+                        }
+                    }
+                    let mut now = [0u8; 2 * PAGE as usize];
+                    memory.read_bytes(DATA, &mut now).unwrap();
+                    assert!(
+                        now.iter().all(|&b| b == 0xAA),
+                        "engine {engine} wrote part of it: {what}"
+                    );
+                    assert_eq!(cpu.regs.x[1], base, "engine {engine} wrote back the base: {what}");
+                    assert_eq!(cpu.regs.pc, CODE, "engine {engine} did not stop at the store: {what}");
+                }
+                // Tier-4 compiles the pairs and `str q`, so those must have run natively.
+                #[cfg(feature = "native-jit")]
+                if let CpuEngine::Tier4(engine) = &tier4 {
+                    assert!(
+                        name.starts_with("st1")
+                            || name.starts_with("st2")
+                            || name.starts_with("st4")
+                            || engine.native_block_runs > 0,
+                        "{what}"
+                    );
+                }
+            }
+        }
+    }
+}
