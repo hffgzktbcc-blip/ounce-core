@@ -1582,6 +1582,63 @@ fn faulting_atomics_in_a_hot_loop_stop_alike_on_every_tier() {
     }
 }
 
+/// #1089: an exclusive pair or a `CAS` that has run in a loop long enough to be compiled and then crosses a
+/// 16-byte block (SIGBUS) or hits a page it may not access (SIGSEGV) stops with the interpreter's signal and
+/// address on every tier.
+#[test]
+fn faulting_exclusives_and_cas_in_a_hot_loop_stop_alike_on_every_tier() {
+    let crossing: &[u32] = &[0x9100_3295]; // add x21, x20, #12
+    let unmapped: &[u32] = &[0xd282_0015]; // mov x21, #4096
+    #[rustfmt::skip]
+    let read_only: &[u32] = &[
+        0xd280_0000, 0xd282_0001, 0xd280_0022, 0xd280_0443, 0x9280_0004, 0xd280_0005, // mmap(0, 4096, PROT_READ,
+        0xd280_1bc8, 0xd400_0001, 0xaa00_03f5, //   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) into x21
+    ];
+    let pair: &[u32] = &[0xc85f_fc23, 0xc804_fc23]; // ldaxr x3, [x1]; stlxr w4, x3, [x1]
+    let store: &[u32] = &[0xc804_fc23]; // stlxr w4, x3, [x1], with the monitor open
+    // x5 is 0: `casal x5, x6, [x1]` compares equal with a zero page, `casal x7, x6, [x1]` (x7 = 1) does not.
+    let cas_equal: &[u32] = &[0xd280_0005, 0xc8e5_fc26];
+    let cas_differs: &[u32] = &[0xd280_0027, 0xc8e7_fc26];
+    for (bad, insns, expected) in [
+        (crossing, pair, 135),
+        (crossing, store, 135),
+        (crossing, cas_equal, 135),
+        (unmapped, pair, 71),
+        (unmapped, store, 71),
+        (unmapped, cas_differs, 71),
+        (read_only, pair, 71),
+        (read_only, store, 71),
+        (read_only, cas_equal, 71),
+        (read_only, cas_differs, 0),
+    ] {
+        let mut code = vec![0x9100_03f4, 0xd101_0294]; // mov x20, sp; sub x20, x20, #64
+        code.extend([0xf900_029f, 0xd280_0006]); // str xzr, [x20]; mov x6, #0
+        code.extend_from_slice(bad);
+        code.push(0xd280_0c89); // mov x9, #100
+        let top = code.len();
+        code.extend([
+            0xf100_053f, // loop: cmp x9, #1
+            0x9a94_02a1, // csel x1, x21, x20, eq
+        ]);
+        code.extend_from_slice(insns);
+        code.push(0xf100_0529); // subs x9, x9, #1
+        let back = (top as i32 - code.len() as i32) as u32 & 0x7_ffff;
+        code.push(0x5400_0001 | back << 5); // b.ne loop
+        code.extend([
+            0xd280_0000, // mov x0, #0
+            0xd280_0ba8, // mov x8, #93
+            0xd400_0001, // svc #0
+        ]);
+        let elf = tiny_elf(&code);
+        let (reference, _) = go(&elf, &["excl"], CpuTier::Interpreter);
+        assert_eq!(reference.exit_status(), expected, "{insns:08x?}: {reference:?}");
+        for tier in TIERS {
+            let (r, _) = go(&elf, &["excl"], tier);
+            assert_eq!(r.stop, reference.stop, "{insns:08x?} on {tier:?}");
+        }
+    }
+}
+
 /// Issue #751: LDTR*/STTR* run at EL0 as the LDUR/STUR access. With `[sp]` = 0x8182838485868788 the Apple M3
 /// gives `ldtrb` +1 = 0x87, `ldtrsh` +3 = 0xffffffffffff8485 and `ldtrsw` +4 = 0xffffffff81828384 (ldtr2.c in the PR description),
 /// and `ldtr` then `sttr` copy the doubleword (the issue's ldtr.c).

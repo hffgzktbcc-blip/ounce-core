@@ -6,8 +6,9 @@
 //! Integer ALU, moves, logical, shifts, bitfield, extract, carry add/sub, 1-source bit ops,
 //! conditional select/compare, multiply/divide/long/high, `ADR`, literal loads, loads/stores/pairs
 //! (general and SIMD&FP registers), `LD1R`, vector `EXT`, by-element `FMUL`/`FMLA`/`FMLS`, vector
-//! `FADD`/`FSUB`/`FMUL`/`FDIV`/`FMLA`/`FMLS` (`.2S`, `.4S`, `.2D`), LSE `LD<op>`/`SWP`, `LDAR`/`STLR`, branches and
-//! `SVC` are translated. A block stops before anything else; cold code and those instructions run on Tier-3.
+//! `FADD`/`FSUB`/`FMUL`/`FDIV`/`FMLA`/`FMLS` (`.2S`, `.4S`, `.2D`), LSE `LD<op>`/`SWP`/`CAS`, `LDAR`/`STLR`,
+//! `LDXR`/`LDAXR`, `STXR`/`STLXR`, `CLREX`, branches and `SVC` are translated. A block stops before anything else;
+//! cold code and those instructions (exclusive pairs and `CASP` among them) run on Tier-3.
 //!
 //! Memory goes through [`MemoryBus`] callbacks (plan A). Guest registers live in memory while a
 //! block runs, so a fault leaves the state exactly as the interpreter would at the faulting
@@ -362,14 +363,32 @@ impl Lowerer {
     /// must fault before memory is touched if the `size` bytes are not inside one aligned 16-byte block, so
     /// it becomes `u64::MAX`, which faults for 2 to 8 bytes; `deliver_fault` re-steps and reports SIGBUS.
     fn lse_addr(&mut self, size: u8, addr: Value) -> Value {
+        self.lse_addr_and_crosses(size, addr).0
+    }
+
+    /// [`Self::lse_addr`], and a value that is non-zero if the access crosses a block (`None`: a byte, which cannot).
+    fn lse_addr_and_crosses(&mut self, size: u8, addr: Value) -> (Value, Option<Value>) {
         if size == 1 {
-            return addr;
+            return (addr, None);
         }
         let low = self.b.bin_imm(BinOp::And, Width::W64, addr, 15);
         let last = self.b.bin_imm(BinOp::Add, Width::W64, low, u64::from(size) - 1);
         let crosses = self.b.bin_imm(BinOp::And, Width::W64, last, 16);
         let fault = self.k(u64::MAX);
-        self.b.push(Op::Select(crosses, fault, addr))
+        (self.b.push(Op::Select(crosses, fault, addr)), Some(crosses))
+    }
+
+    /// Writes one half of the exclusive monitor, unless the access crosses a block: the interpreter takes that
+    /// fault before it touches the monitor.
+    fn set_monitor(&mut self, reg: Reg, v: Value, crosses: Option<Value>) {
+        let v = match crosses {
+            Some(c) => {
+                let old = self.b.get(reg);
+                self.b.push(Op::Select(c, old, v))
+            }
+            None => v,
+        };
+        self.b.set(reg, v);
     }
 
     /// What `LD<op>`/`SWP` of `size` bytes stores over `old` (zero-extended); the store drops higher bits.
@@ -1290,7 +1309,85 @@ impl Lowerer {
                 });
             }
 
-            // `LDAR` and `STLR` (and `LDLAR`, `STLLR`). The exclusives stay on the interpreter.
+            // `LDXR`/`LDAXR` and `STXR`/`STLXR`, in the interpreter's order, so that a faulting one leaves the
+            // monitor as it does there: a load tags it before it reads, and a store takes it before it writes. A
+            // failed store-exclusive writes nothing but faults as the write would.
+            Instruction::LoadStoreExclusive {
+                rt,
+                rn,
+                rs,
+                size_bytes,
+                is_load,
+                is_exclusive: true,
+            } => {
+                let base = self.x_or_sp(rn);
+                let (addr, crosses) = self.lse_addr_and_crosses(size_bytes, base);
+                let bytes = self.k(u64::from(size_bytes));
+                if is_load {
+                    self.set_monitor(Reg::ExclusiveAddr, base, crosses);
+                    self.set_monitor(Reg::ExclusiveSize, bytes, crosses);
+                    let v = self.load(size_bytes, addr, site);
+                    self.set_x(rt, v);
+                } else {
+                    // Both address and size must be the tagged ones.
+                    let tagged_addr = self.b.get(Reg::ExclusiveAddr);
+                    let tagged_size = self.b.get(Reg::ExclusiveSize);
+                    let other_addr = self.b.bin(BinOp::Xor, Width::W64, tagged_addr, base);
+                    let other_size = self.b.bin(BinOp::Xor, Width::W64, tagged_size, bytes);
+                    let differs = self.b.bin(BinOp::Or, Width::W64, other_addr, other_size);
+                    let ok = self.b.push(Op::IsZero(Width::W64, differs));
+                    let open = self.k(0);
+                    self.set_monitor(Reg::ExclusiveSize, open, crosses);
+                    let v = self.x(rt);
+                    self.b.push(Op::StoreIf {
+                        cond: ok,
+                        size: size_bytes,
+                        addr,
+                        value: v,
+                        check_else: true,
+                        site,
+                    });
+                    let status = self.b.push(Op::IsZero(Width::W64, ok));
+                    self.set_x(rs, status);
+                    self.b.push(Op::EndInsn {
+                        next_pc: pc.wrapping_add(4),
+                        insns: done,
+                    });
+                }
+            }
+
+            Instruction::Clrex => {
+                let open = self.k(0);
+                self.b.set(Reg::ExclusiveSize, open);
+            }
+
+            // `CAS`: a compare that fails writes nothing and, unlike a failed `STXR`, needs no write permission.
+            // Atomic for guest threads for the same reason as `LD<op>` above.
+            Instruction::Cas { rs, rt, rn, size_bytes } => {
+                let addr = self.x_or_sp(rn);
+                let addr = self.lse_addr(size_bytes, addr);
+                let old = self.load(size_bytes, addr, site);
+                let expected = self.x(rs);
+                let expected = self.b.push(Op::Zext(size_bytes * 8, expected));
+                let differs = self.b.bin(BinOp::Xor, Width::W64, old, expected);
+                let equal = self.b.push(Op::IsZero(Width::W64, differs));
+                let new = self.x(rt);
+                self.b.push(Op::StoreIf {
+                    cond: equal,
+                    size: size_bytes,
+                    addr,
+                    value: new,
+                    check_else: false,
+                    site,
+                });
+                self.set_x(rs, old);
+                self.b.push(Op::EndInsn {
+                    next_pc: pc.wrapping_add(4),
+                    insns: done,
+                });
+            }
+
+            // `LDAR` and `STLR` (and `LDLAR`, `STLLR`).
             Instruction::LoadStoreExclusive {
                 rt,
                 rn,
@@ -1927,7 +2024,7 @@ impl Lowerer {
                 return Err(());
             }
 
-            // System registers, exclusives, and untranslated encodings stay on Tier-3.
+            // System registers, exclusive pairs, `CASP` and untranslated encodings stay on Tier-3.
             _ => return Err(()),
         }
         Ok(None)
@@ -2537,6 +2634,8 @@ impl Tier4JitEngine {
             pc: r.pc,
             nzcv: r.pstate.to_bits() as u64,
             v: r.v,
+            exclusive_addr: cpu.exclusive.map_or(0, |(addr, _)| addr),
+            exclusive_size: cpu.exclusive.map_or(0, |(_, size)| u64::from(size)),
         };
         let mut executed = 0usize;
         let outcome = loop {
@@ -2589,6 +2688,8 @@ impl Tier4JitEngine {
         r.pc = state.pc;
         r.pstate.set_bits(state.nzcv as u32);
         r.v = state.v;
+        // The size is 1, 2, 4 or 8, or 16 for a pair that Tier-3 tagged, so it fits.
+        cpu.exclusive = (state.exclusive_size != 0).then_some((state.exclusive_addr, state.exclusive_size as u8));
         if cpu.counter_hz == 1_000_000_000 && cpu.counter_started.is_none() {
             cpu.counter_ticks = cpu.counter_ticks.wrapping_add(executed as u64);
         }
@@ -2719,6 +2820,7 @@ mod tests {
         v: [u128; 32],
         exit: BlockExit,
         data: Vec<u8>,
+        exclusive: Option<(u64, u8)>,
     }
 
     fn outcome(cpu: &Cpu, mmu: &Memory, exit: BlockExit) -> Outcome {
@@ -2739,6 +2841,7 @@ mod tests {
             v: cpu.regs.v,
             exit,
             data,
+            exclusive: cpu.exclusive,
         }
     }
 
@@ -2882,6 +2985,7 @@ mod tests {
     fn clone(cpu: &Cpu, mmu: &Memory) -> (Cpu, Memory) {
         let mut c = Cpu::new();
         c.regs = cpu.regs.clone();
+        c.exclusive = cpu.exclusive;
         let mut m = Memory::new();
         m.map_range(CODE, 0x4000, Permission::READ_WRITE_EXECUTE);
         m.map_range(DATA, 0x1000, Permission::READ_WRITE);
@@ -7011,6 +7115,380 @@ mod tests {
         }
         eprintln!("random atomics and LDAR/STLR: {native} native insns, {faults}/3000 faulted");
         assert!(native > 6_000 && faults > 100 && faults < 2_000);
+    }
+
+    /// `LDXR` and `LDAXR` in B, H, W and X with `Rn` and `Rt` clear.
+    fn load_exclusive_words() -> impl Iterator<Item = u32> {
+        (0..4u32).flat_map(|size| [0x085F_7C00 | size << 30, 0x085F_FC00 | size << 30])
+    }
+
+    /// `STXR` and `STLXR` in B, H, W and X with `Rs`, `Rn` and `Rt` clear.
+    fn store_exclusive_words() -> impl Iterator<Item = u32> {
+        (0..4u32).flat_map(|size| [0x0800_7C00 | size << 30, 0x0800_FC00 | size << 30])
+    }
+
+    /// `CAS`, `CASA`, `CASL` and `CASAL` in B, H, W and X with `Rs`, `Rn` and `Rt` clear.
+    fn cas_words() -> impl Iterator<Item = u32> {
+        (0..4u32).flat_map(|size| [0, 1 << 15, 1 << 22, 1 << 22 | 1 << 15].map(|o| 0x08A0_7C00 | size << 30 | o))
+    }
+
+    const CLREX: u32 = 0xD503_3F5F;
+    const MRS_X9_TPIDR: u32 = 0xD53B_D049; // not translated
+
+    /// A store-exclusive succeeds only for the address and size the monitor tags: every load size against every
+    /// store size, at the same and at another address, with `CLREX` or an ordinary store in between.
+    #[test]
+    fn exclusives_track_address_and_size_natively_on_all_tiers() {
+        const NOP: u32 = 0xD503_201F;
+        const STR: u32 = 0xF900_0023; // str x3, [x1]
+        for load in load_exclusive_words() {
+            for store in store_exclusive_words() {
+                for (other, between) in [(0, NOP), (8, NOP), (16, NOP), (0, CLREX), (0, STR)] {
+                    let words = [
+                        load | 1 << 5 | 2, // x2, [x1]
+                        between,
+                        store | 5 << 16 | 4 << 5 | 3, // w5, x3, [x4]
+                        store | 6 << 16 | 4 << 5 | 3, // w6, x3, [x4]
+                        0xD400_0001,
+                    ];
+                    let (out, _) = vector_mem_all_tiers(&words, |c| {
+                        c.regs.x[1] = DATA + 0x200;
+                        c.regs.x[3] = 0x1122_3344_5566_7788;
+                        c.regs.x[4] = DATA + 0x200 + other;
+                        c.regs.x[5] = 9;
+                        c.regs.x[6] = 9;
+                    });
+                    let same = load >> 30 == store >> 30 && other == 0 && between != CLREX;
+                    let what = format!("{load:08X}, {between:08X}, {store:08X} at +{other}");
+                    assert_eq!((out.x[5], out.x[6]), (u64::from(!same), 1), "{what}");
+                    assert_eq!(out.exclusive, None, "{what}");
+                }
+            }
+        }
+    }
+
+    /// Every `LDXR`, `STXR` and `CAS` form at every offset of two 16-byte blocks: one that crosses a block faults
+    /// before it touches memory or the monitor, the rest run, on all tiers with no Tier-4 fallback.
+    #[test]
+    fn exclusives_and_cas_match_at_every_offset_on_all_tiers() {
+        let tagged = Some((DATA + 0x100, 8));
+        for op in load_exclusive_words().chain(store_exclusive_words()).chain(cas_words()) {
+            let cas = matches!(decode(op | 2 << 16 | 1 << 5 | 3), Instruction::Cas { .. });
+            let load = !cas && op & 1 << 22 != 0;
+            let word = op | 1 << 5 | 3 | if load { 0 } else { 2 << 16 }; // [x1], Rt = x3, Rs = w2
+            let bytes = 1u64 << (op >> 30);
+            for offset in 0..32 {
+                let (out, _) = vector_mem_all_tiers(&[0xD280_0029, word, 0xD400_0001], |c| {
+                    c.regs.x[1] = DATA + 0x200 + offset;
+                    c.regs.x[2] = 0x8080_8080_8080_8081;
+                    c.regs.x[3] = 0x7F7F_7F7F_7F7F_7F7E;
+                    c.exclusive = tagged;
+                });
+                let what = format!("{word:08X} at offset {offset}");
+                if (offset & 15) + bytes > 16 {
+                    assert_eq!(out.exit, BlockExit::Fault { pc: CODE + 4 }, "{what}");
+                    assert_eq!((out.x[2], out.x[3]), (0x8080_8080_8080_8081, 0x7F7F_7F7F_7F7F_7F7E));
+                    assert_eq!((out.data, out.exclusive), (byte_pattern(0x1000), tagged), "{what}");
+                } else {
+                    assert_eq!(out.exit, BlockExit::Svc { svc_id: 0 }, "{what}");
+                    let expected = if cas {
+                        tagged
+                    } else if load {
+                        Some((DATA + 0x200 + offset, bytes as u8))
+                    } else {
+                        None
+                    };
+                    assert_eq!(out.exclusive, expected, "{what}");
+                }
+            }
+        }
+    }
+
+    /// The same on a read-only, write-only or inaccessible page and on unmapped addresses, with the monitor tagging
+    /// the access or open, and with a `CAS` that compares equal or not. A failed store-exclusive still needs write
+    /// permission, a failed `CAS` does not.
+    #[test]
+    fn exclusive_and_cas_page_faults_match_all_tiers() {
+        let write_only = Permission {
+            read: false,
+            write: true,
+            execute: false,
+        };
+        for op in load_exclusive_words().chain(store_exclusive_words()).chain(cas_words()) {
+            let cas = matches!(decode(op | 2 << 16 | 1 << 5 | 3), Instruction::Cas { .. });
+            let load = !cas && op & 1 << 22 != 0;
+            let word = op | 1 << 5 | 3 | if load { 0 } else { 2 << 16 };
+            let bytes = 1u8 << (op >> 30);
+            for (perm, x1) in [
+                (Permission::READ_WRITE, DATA + 0x40),
+                (Permission::READ_ONLY, DATA + 0x40),
+                (write_only, DATA + 0x40),
+                (Permission::NONE, DATA + 0x40),
+                (Permission::READ_WRITE, DATA + 0x1000),
+                (Permission::READ_WRITE, 0),
+                (Permission::READ_WRITE, u64::MAX - 7),
+            ] {
+                // `matched`: the monitor tags the access (exclusives), or Rs holds what memory holds (`CAS`).
+                for matched in [false, true] {
+                    let make = || {
+                        let (mut cpu, mut mmu) = setup(&[0xD280_0029, word, 0xD400_0001]);
+                        mmu.write_bytes(DATA, &byte_pattern(0x1000)).unwrap();
+                        let old = mmu.read_u64(DATA + 0x40).unwrap();
+                        mmu.protect_range(DATA, 0x1000, perm);
+                        cpu.regs.x[1] = x1;
+                        cpu.regs.x[2] = if matched { old } else { !old };
+                        cpu.regs.x[3] = 0x5555;
+                        cpu.exclusive = (matched && !cas).then_some((x1, bytes));
+                        (cpu, mmu)
+                    };
+                    let what = format!("{word:08X}, {perm:?} at {x1:#x}, matched {matched}");
+                    let (c, m) = make();
+                    let reference = run_interp(c, m, 100);
+                    let (c, m) = make();
+                    assert_eq!(run_tier3(c, m, 100), reference, "Tier-3, {what}");
+                    let (c, m) = make();
+                    let (t4, engine) = run_tier4(c, m, 100);
+                    assert_eq!(t4, reference, "Tier-4, {what}");
+                    assert_eq!(engine.fallback_insns, 0, "{what}");
+
+                    let mapped = x1 == DATA + 0x40;
+                    let readable = mapped && perm.read;
+                    let writable = mapped && perm.write;
+                    let ok = if cas {
+                        readable && (writable || !matched)
+                    } else if load {
+                        readable
+                    } else {
+                        writable
+                    };
+                    let exit = if ok {
+                        BlockExit::Svc { svc_id: 0 }
+                    } else {
+                        BlockExit::Fault { pc: CODE + 4 }
+                    };
+                    assert_eq!(t4.exit, exit, "{what}");
+                    if load {
+                        // A load-exclusive tags the monitor before it reads, also when the read faults.
+                        assert_eq!(t4.exclusive, Some((x1, bytes)), "{what}");
+                    } else if !cas {
+                        assert_eq!(t4.exclusive, None, "{what}");
+                    }
+                    if !ok {
+                        assert_eq!(t4.data, byte_pattern(0x1000), "{what}");
+                        assert_eq!(t4.x[3], 0x5555, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// `Rs`, `Rt` and `Rn` naming one register, `XZR` as operand or discarded result, and SP as the base.
+    #[test]
+    fn exclusive_and_cas_register_aliasing_matches_all_tiers() {
+        let run = |word: u32, rn: u32, tag: bool| {
+            let bytes = 1u8 << (word >> 30);
+            let (out, _) = vector_mem_all_tiers(&[0xD280_0029, word, 0xD400_0001], |c| {
+                c.regs.x[1] = DATA + 0x200;
+                c.regs.x[2] = 0x8080_8080_8080_8081;
+                c.regs.x[3] = 0x0123_4567_89AB_CDEF;
+                c.regs.sp = DATA + 0x300;
+                let base = if rn == 31 { c.regs.sp } else { c.regs.x[rn as usize] };
+                c.exclusive = tag.then_some((base, bytes));
+            });
+            // A base that is not a pointer into the data page faults.
+            assert!(
+                matches!(out.exit, BlockExit::Svc { .. } | BlockExit::Fault { .. }),
+                "{word:08X}"
+            );
+        };
+        #[rustfmt::skip]
+        let fields = [(1, 3, 1), (2, 1, 1), (2, 2, 1), (1, 1, 1), (31, 3, 1), (2, 31, 1), (31, 31, 1), (2, 3, 31), (31, 31, 31), (3, 3, 31)];
+        for tag in [false, true] {
+            for (rs, rt, rn) in fields {
+                for op in cas_words().chain(store_exclusive_words()) {
+                    run(op | rs << 16 | rn << 5 | rt, rn, tag);
+                }
+            }
+            for op in load_exclusive_words() {
+                for (rt, rn) in [(1, 1), (31, 1), (3, 31), (31, 31)] {
+                    run(op | rn << 5 | rt, rn, tag);
+                }
+            }
+        }
+    }
+
+    /// One half of a pair natively and the other on Tier-3: the monitor goes to `Cpu` and back.
+    #[test]
+    fn exclusive_pairs_split_between_native_code_and_tier3() {
+        const LDXR: u32 = 0xC85F_7C22; // ldxr x2, [x1]
+        const LDXR_W: u32 = 0x885F_7C22; // ldxr w2, [x1]
+        const STXR: u32 = 0xC806_7C23; // stxr w6, x3, [x1]
+        const LDXP_W: u32 = 0x887F_2027; // ldxp w7, w8, [x1]
+        const LDXP_X: u32 = 0xC87F_2027; // ldxp x7, x8, [x1]
+        const STXP_W: u32 = 0x8826_2027; // stxp w6, w7, w8, [x1]
+        const STXP_X: u32 = 0xC826_2027; // stxp w6, x7, x8, [x1]
+        const MOV: u32 = 0xD280_0029; // movz x9, #1
+        for (words, status) in [
+            (&[LDXR, MRS_X9_TPIDR, STXR][..], 0),
+            (&[LDXR, MRS_X9_TPIDR, CLREX, MRS_X9_TPIDR, STXR], 1),
+            (&[LDXP_W, STXR], 0),
+            (&[LDXP_X, STXR], 1), // 16 bytes tagged, 8 stored
+            (&[LDXR, STXP_W], 0),
+            (&[LDXR_W, STXP_W], 1),
+            (&[LDXP_X, MOV, STXP_X], 0),
+            (&[LDXP_X, CLREX, STXP_X], 1),
+        ] {
+            let mut code = words.to_vec();
+            code.push(0xD400_0001);
+            let engine = check_all_tiers(&code, |c| {
+                c.regs.x[1] = DATA + 0x200;
+                c.regs.x[6] = 9;
+            });
+            assert!(engine.fallback_insns > 0, "{words:08X?}");
+            let (mut cpu, mmu) = setup(&code);
+            cpu.regs.x[1] = DATA + 0x200;
+            let (out, _) = run_tier4(cpu, mmu, 100);
+            assert_eq!((out.x[6], out.exclusive), (status, None), "{words:08X?}");
+        }
+    }
+
+    /// An `STXR` or `CAS` over the instructions that follow it: they must run as stored.
+    #[test]
+    fn exclusive_and_cas_stores_into_translated_code_are_seen() {
+        const MOV1: u64 = 0xD280_0020; // movz x0, #1
+        const MOV2: u64 = 0xD280_0040; // movz x0, #2
+        const SVC: u64 = 0xD400_0001;
+        // (load at [x2], store at [x2], x3, x4 before, x4 after)
+        let cases = [
+            (0x885F_7C46, 0x8805_7C43, MOV2, 0, 0),             // ldxr w6; stxr w5, w3
+            (0xC85F_FC46, 0xC805_FC43, MOV2 | SVC << 32, 0, 0), // ldaxr x6; stlxr w5, x3
+            (0xD503_201F, 0x88A4_7C43, MOV2, MOV1, MOV1),       // cas w4, w3
+            (
+                0xD503_201F,
+                0xC8E4_FC43,
+                MOV2 | SVC << 32,
+                MOV1 | SVC << 32,
+                MOV1 | SVC << 32,
+            ), // casal x4, x3
+        ];
+        for (load, store, x3, x4, after) in cases {
+            #[rustfmt::skip]
+            let words = [
+                load,
+                store,
+                MOV1 as u32, // patched to movz x0, #2
+                SVC as u32,
+                SVC as u32,
+            ];
+            let (out, engine) = vector_mem_all_tiers(&words, |c| {
+                c.regs.x[2] = CODE + 8;
+                c.regs.x[3] = x3;
+                c.regs.x[4] = x4;
+                c.regs.x[5] = 9;
+            });
+            assert_eq!(out.exit, BlockExit::Svc { svc_id: 0 }, "{store:08X}");
+            assert_eq!(
+                (out.x[0], out.x[4]),
+                (2, after),
+                "{store:08X}: ran the old instructions"
+            );
+            assert!(engine.blocks_invalidated >= 1, "{store:08X}");
+        }
+    }
+
+    /// Random runs of `LDXR`, `STXR`, `CLREX` and `CAS` with any sizes and registers over pointers that are aligned,
+    /// misaligned, across a 16-byte block, at the end of the data page or unmapped: all tiers agree.
+    #[test]
+    fn random_exclusives_and_cas_match_all_tiers() {
+        let mut rng = Rng(0x5EED_E8C1_1089_0008);
+        let (mut native, mut faults, mut stored, mut swapped) = (0u64, 0u32, 0u32, 0u32);
+        for case in 0..3_000 {
+            let len = 2 + (rng.next() % 9) as usize;
+            // Most accesses of one case share a size, so that pairs meet.
+            let common = rng.next() as u32 % 4;
+            let mut words = Vec::with_capacity(len + 1);
+            while words.len() < len {
+                let size = if rng.next().is_multiple_of(4) {
+                    rng.next() as u32 % 4
+                } else {
+                    common
+                };
+                // Base x0, x1 or SP mostly, so that loads and stores name the same address.
+                let rn = match rng.next() % 16 {
+                    0 => 31,
+                    1 => rng.next() as u32 % 8,
+                    n => (n % 2) as u32,
+                };
+                let rt = 8 + rng.next() as u32 % 24;
+                let rs = 8 + rng.next() as u32 % 24;
+                let order = (rng.next() as u32 & 1) << 15;
+                words.push(match rng.next() % 16 {
+                    0 => CLREX,
+                    1..6 => 0x085F_7C00 | size << 30 | order | rn << 5 | rt,
+                    6..11 => 0x0800_7C00 | size << 30 | order | rs << 16 | rn << 5 | rt,
+                    _ => 0x08A0_7C00 | size << 30 | order | rs << 16 | rn << 5 | rt,
+                });
+            }
+            words.push(0xD4000001); // svc #0
+            let (mut cpu, mut mmu) = setup(&words);
+            // Small values, so that compares are often equal.
+            let data: Vec<u8> = (0..0x1000).map(|_| u8::from(rng.next().is_multiple_of(8))).collect();
+            mmu.write_bytes(DATA, &data).unwrap();
+            for r in 0..31 {
+                cpu.regs.x[r] = if rng.next().is_multiple_of(4) { rng.next() } else { 0 };
+            }
+            for r in 0..8 {
+                let block = DATA + 16 * (rng.next() % 256);
+                cpu.regs.x[r] = match rng.next() % 32 {
+                    0 => DATA + 0x1000 - rng.next() % 24,
+                    1 => block + rng.next() % 16,
+                    2 => rng.next(),
+                    3..8 => block + 8,
+                    _ => block,
+                };
+            }
+            // What the interpreter does with each store, to show that the cases reach the success paths.
+            let (mut c, mut m) = clone(&cpu, &mmu);
+            for _ in 0..len {
+                let base = |c: &Cpu, rn: u8| c.regs.read_x_or_sp(rn);
+                match decode(m.fetch_u32(c.regs.pc).unwrap()) {
+                    Instruction::LoadStoreExclusive {
+                        rn,
+                        size_bytes,
+                        is_load: false,
+                        ..
+                    } if c.exclusive == Some((base(&c, rn), size_bytes)) => stored += 1,
+                    Instruction::Cas { rs, rn, size_bytes, .. } => {
+                        let mut old = [0u8; 8];
+                        let at = base(&c, rn);
+                        let size = usize::from(size_bytes);
+                        if m.read_bytes(at, &mut old[..size]).is_ok()
+                            && u64::from_le_bytes(old) == c.regs.read_x(rs) & (u64::MAX >> (64 - 8 * size))
+                        {
+                            swapped += 1;
+                        }
+                    }
+                    _ => {}
+                }
+                if c.step(&mut m).is_err() {
+                    break;
+                }
+            }
+            let (c, m) = clone(&cpu, &mmu);
+            let reference = run_interp(c, m, 1_000);
+            let (c, m) = clone(&cpu, &mmu);
+            assert_eq!(run_tier3(c, m, 1_000), reference, "Tier-3, case {case}: {words:08X?}");
+            let (t4, e) = run_tier4(cpu, mmu, 1_000);
+            assert_eq!(t4, reference, "case {case}: {words:08X?}");
+            assert_eq!(e.fallback_insns, 0, "case {case}: {words:08X?}");
+            native += e.native_insns;
+            faults += u32::from(matches!(reference.exit, BlockExit::Fault { .. }));
+        }
+        eprintln!(
+            "random exclusives and CAS: {native} native insns, {faults}/3000 faulted, {stored} store-exclusives \
+             succeeded, {swapped} compares equal"
+        );
+        assert!(native > 8_000 && faults > 100 && faults < 2_000 && stored > 100 && swapped > 100);
     }
 
     /// `LD1R {Vt.<T>}, [Xn|SP]`, or with `post` post-indexed by that register (31: by the element size). `size` is

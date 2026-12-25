@@ -243,8 +243,10 @@ region of those took up to 17 s by element and 23 s in the vector form (measured
 As of M3 Tier-4 also lowers LSE `LD<op>`, `ST<op>` and `SWP` (`B`/`H`/`W`/`X`) and
 `LDAR`/`STLR` (with `LDLAR`/`STLLR`) to an ordinary load and/or store: guest threads run one at a time on one host
 thread and are not switched inside an instruction, so that is atomic for them; parallel guest threads
-([#1096](https://github.com/hffgzktbcc-blip/ounce-core/issues/1096)) would need host atomics. `CAS`/`CASP`,
-exclusives, `LDAPR`/`LDAPUR`/`STLUR`, the other vector structure loads/stores (`LD1`-`LD4`, `ST1`-`ST4`,
+([#1096](https://github.com/hffgzktbcc-blip/ounce-core/issues/1096)) would need host atomics. `CAS`, `LDXR`/`LDAXR`,
+`STXR`/`STLXR` and `CLREX` are lowered too, with the [exclusive monitor](#exclusive-monitor) carried between Tier-4 and
+Tier-3; a thread may be switched between a load-exclusive and its store-exclusive, which then fails. Exclusive pairs,
+`CASP`, `LDAPR`/`LDAPUR`/`STLUR`, the other vector structure loads/stores (`LD1`-`LD4`, `ST1`-`ST4`,
 `LD2R`-`LD4R`), most vector ALU
 classes (including the other FP three-same operations, such as `FADDP`, `FABD`, `FMAX`/`FMIN` and the compares, and
 `FMULX`, half-precision and `FMLAL`/`FMLSL` by element), `Crc32`, crypto, and SVE continue to fall back to Tier-3.

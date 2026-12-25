@@ -22,6 +22,10 @@ pub enum Reg {
     VLo(u8),
     /// High 64 bits of `V0`..`V31`.
     VHi(u8),
+    /// Address tagged by the exclusive monitor; it means nothing while [`Reg::ExclusiveSize`] is 0.
+    ExclusiveAddr,
+    /// Bytes tagged by the exclusive monitor; 0 while it is open.
+    ExclusiveSize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +120,17 @@ pub enum Op {
     Load(u8, Value, FaultSite),
     /// Writes the low `size` bytes of the value. No result.
     Store(u8, Value, Value, FaultSite),
+    /// [`Op::Store`] that happens only if `cond != 0`, for a store-exclusive or a compare-and-swap. If `cond`
+    /// is 0 nothing is written; with `check_else` it then still faults as the write would, as a failed
+    /// store-exclusive does and a failed compare-and-swap does not. No result.
+    StoreIf {
+        cond: Value,
+        size: u8,
+        addr: Value,
+        value: Value,
+        check_else: bool,
+        site: FaultSite,
+    },
     /// Faults as a write of `size` (1, 2, 4, 8 or 16) bytes would, writing nothing. It goes before
     /// the stores that make up one wider access which must write all or nothing. No result.
     CheckWrite(u8, Value, FaultSite),
@@ -131,7 +146,7 @@ impl Op {
     fn has_result(&self) -> bool {
         !matches!(
             self,
-            Op::SetReg(..) | Op::Store(..) | Op::CheckWrite(..) | Op::EndInsn { .. }
+            Op::SetReg(..) | Op::Store(..) | Op::StoreIf { .. } | Op::CheckWrite(..) | Op::EndInsn { .. }
         )
     }
 
@@ -148,6 +163,7 @@ impl Op {
             | Op::FpSqrt(_, v)
             | Op::FpCvt(_, _, v) => vec![v],
             Op::FpFma(_, n, m, a) => vec![n, m, a],
+            Op::StoreIf { cond, addr, value, .. } => vec![cond, addr, value],
             Op::Bin(_, _, a, b)
             | Op::AddFlags(_, a, b)
             | Op::SubFlags(_, a, b)
@@ -249,7 +265,9 @@ impl Block {
                 Op::Sext(bits, _) | Op::Zext(bits, _) if !matches!(bits, 8 | 16 | 32 | 64) => {
                     return Err(format!("op {i}: bad extend width {bits}"));
                 }
-                Op::Load(size, ..) | Op::Store(size, ..) if !matches!(size, 1 | 2 | 4 | 8) => {
+                Op::Load(size, ..) | Op::Store(size, ..) | Op::StoreIf { size, .. }
+                    if !matches!(size, 1 | 2 | 4 | 8) =>
+                {
                     return Err(format!("op {i}: bad access size {size}"));
                 }
                 Op::CheckWrite(size, ..) if !matches!(size, 1 | 2 | 4 | 8 | 16) => {
