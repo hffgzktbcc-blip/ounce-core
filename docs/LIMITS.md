@@ -904,7 +904,8 @@ Not established at all: running arbitrary ARM64 or Linux applications, and autom
 ## GDB remote debugging (`run-elf --gdb=PORT`)
 
 `run-elf --gdb=PORT` listens on `127.0.0.1` only (port 0 picks a free one, printed on stderr), waits for one debugger
-and runs the guest on the interpreter; asking for another engine is an error. Supported: read and write registers and
+and runs the guest on the interpreter; asking for another engine is an error. There is no access token: whichever
+local user or program connects first gets the session, with the guest's registers and memory and the power to kill it. Supported: read and write registers and
 memory, `stepi`, `continue`, software breakpoints (a PC check, guest memory is never patched), Ctrl-C, detach and kill.
 Not supported: watchpoints, hardware breakpoints, reverse execution, delivering a signal from the debugger, and more
 than one thread (the debugger sees the thread that runs next, and breakpoints apply to every guest thread and
