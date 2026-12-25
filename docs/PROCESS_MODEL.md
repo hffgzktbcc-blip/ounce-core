@@ -24,9 +24,10 @@ How the Linux runner models processes and threads, as the code implements them, 
   from the current one, and the CPU moves to another task when the running task has no runnable
   thread (all blocked), exits, or finishes a poll for another process while one is runnable: `wait4`
   or `waitid` with `WNOHANG` that found nothing, `sched_yield`, a completed sleep, an `rt_sigtimedwait`
-  that returned `EAGAIN`, or a `kill(pid, 0)` that found the process. Within a task a thread runs until it
-  blocks, yields, sleeps while another thread can run, gets `EAGAIN` from `rt_sigtimedwait`, exits, or has
-  run 20,000 instructions (`QUANTUM`) without a system call when the task has more than one thread.
+  or signalfd `read` that returned `EAGAIN`, or a `kill(pid, 0)` that found the process. Within a task a thread runs
+  until it blocks, yields, sleeps while another thread can run, gets `EAGAIN` from `rt_sigtimedwait` or a signalfd
+  `read`, exits, or has run 20,000 instructions (`QUANTUM`) without a system call when the task has more than one
+  thread.
 - `exit` ends one thread; `exit_group` ends the whole process. When the leader has exited but other
   threads live, the process keeps running and the leader's status is reported when the last thread exits.
 - When no task can run, timed waits expire; if none is timed the run stops as a deadlock
@@ -96,9 +97,10 @@ How the Linux runner models processes and threads, as the code implements them, 
 - **Delivery boundary**: raised signals are delivered after a system call returns (or after
   `rt_sigreturn`), on a thread switch, or before the next engine slice. A call blocked in `read`, `futex` or `ppoll`
   is not interrupted by a signal queued from another thread or process; it waits until the call returns. A call
-  blocked in `rt_sigtimedwait` is woken by such a signal, and takes one it waits for without running a handler.
+  blocked in `rt_sigtimedwait` or in a `read` of a signalfd is woken by such a signal, and takes one it waits for
+  without running a handler.
 - The limits: each thread has its own signal mask (inherited on `clone`), `sigaltstack` (starts `SS_DISABLE`), and
-  `tgkill`/`tkill` queue; `signalfd4`, PI futexes, and robust-futex exit walk are not
+  `tgkill`/`tkill` queue; PI futexes and the robust-futex exit walk are not
   implemented; for `SIGCHLD`, `SIG_IGN` auto-reaps an exiting child silently, while `SA_NOCLDWAIT` auto-reaps it and
   still queues `SIGCHLD`; there are no stopped/continued events; `rusage` is zeroed.
 
@@ -144,7 +146,7 @@ that is a child subreaper (`find_reaper`), else to init:
   dies, its parent reaps the signal's raw status and gets the `CLD_KILLED` exit signal; if the target is
   the main process, the run ends with `128 + signal`. A handler or a blocked signal waits for the
   target's next syscall boundary. So does a signal that a thread of the target takes with
-  `rt_sigtimedwait`: one it blocks, or one whose default action would dump core or stop.
+  `rt_sigtimedwait` or reads from a signalfd: one it blocks, or one whose default action would dump core or stop.
 - `rt_sigqueueinfo` takes the same route and delivers the sender's `siginfo`.
 - `kill(0, sig)` signals only the caller's own process. Process groups are not modelled for signal
   delivery: every negative pid (including -1) is `ESRCH`. `getpgid` and `getsid` answer the caller's
@@ -162,7 +164,7 @@ that is a child subreaper (`find_reaper`), else to init:
 ## Not modelled
 
 The short list: process groups and sessions beyond the caller's own process (`kill` by group,
-`setpgid` of a child), job control (stop/continue), ptrace, `signalfd4`,
+`setpgid` of a child), job control (stop/continue), ptrace,
 pid namespaces, descriptor-table sharing (`CLONE_FILES` is accepted but
 ignored), `CLONE_FS`/`CLONE_SIGHAND` sharing, stopped/continued wait events, fork under `--cpu=native`,
 and pid reuse. The detail - errnos, edge cases and what each limit means - is in [LIMITS.md](LIMITS.md),

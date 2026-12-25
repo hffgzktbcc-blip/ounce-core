@@ -795,6 +795,313 @@ fn a_waiting_process_gets_its_alarm_while_another_stays_active_on_every_tier() {
     }
 }
 
+const SIGNALFD: &[u8] = include_bytes!("../../tests/linux-elf/bin/signalfd.elf");
+
+/// `signalfd.c` (#1091 M4): `signalfd4`'s errno order, the records a read takes from the two queues, readiness,
+/// which thread's signals a reader sees, blocking reads ended by another thread, a timer and another process, EINTR
+/// and `SA_RESTART`. `signalfd.expected` is what this same ELF printed under `qemu-aarch64` 8.2.2 on `x86_64` Linux
+/// 6.18.
+#[test]
+fn signalfd_matches_linux_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/signalfd.expected"));
+    for tier in TIERS {
+        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                seed,
+                ..Options::default()
+            };
+            let r = run(SIGNALFD, &["signalfd".to_string()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
+            assert_eq!(
+                r.stop,
+                Stop::Exited(0),
+                "{tier:?} deterministic={deterministic} seed={seed:?}"
+            );
+        }
+    }
+}
+
+/// A signalfd read that nothing can end (`qemu-aarch64` hangs on both) stops the run as other deadlocks do. A
+/// periodic `SIGALRM` that every thread blocks and the mask leaves out ends no read.
+#[test]
+fn a_signalfd_read_that_nothing_can_end_is_a_deadlock_on_every_tier() {
+    for (mode, readers) in [("forever", 2), ("alarm", 1)] {
+        for tier in TIERS {
+            let (r, out) = go(SIGNALFD, &["signalfd", mode], tier);
+            assert_eq!(out, "", "{mode} {tier:?}: {r:?}");
+            let Stop::Failed { status, diagnosis } = &r.stop else {
+                panic!("{mode} {tier:?}: {r:?}")
+            };
+            assert_eq!(*status, 73, "{mode} {tier:?}: {diagnosis}");
+            assert!(diagnosis.starts_with("deadlock: "), "{mode} {tier:?}: {diagnosis}");
+            assert_eq!(
+                diagnosis.matches("waiting to read a signalfd").count(),
+                readers,
+                "{mode} {tier:?}: {diagnosis}"
+            );
+        }
+    }
+}
+
+/// What run-elf does not model of a signalfd stops the run, with no made-up result: a `ppoll` that would have to
+/// wait, an epoll watch used by another process than added it, and a mask changed under another process's read.
+#[test]
+fn what_run_elf_does_not_model_of_a_signalfd_stops_the_run_on_every_tier() {
+    for (mode, why) in [
+        ("ppoll", "ppoll that would wait for a signalfd"),
+        ("epoll", "epoll of a signalfd that another process added to it"),
+        (
+            "update",
+            "signalfd4 changing the mask under another process's blocked read",
+        ),
+    ] {
+        for tier in TIERS {
+            let (r, out) = go(SIGNALFD, &["signalfd", mode], tier);
+            assert_eq!(out, "", "{mode} {tier:?}: {r:?}");
+            let Stop::Failed { status, diagnosis } = &r.stop else {
+                panic!("{mode} {tier:?}: {r:?}")
+            };
+            assert_eq!(*status, 70, "{mode} {tier:?}: {diagnosis}");
+            assert!(diagnosis.contains(why), "{mode} {tier:?}: {diagnosis}");
+        }
+    }
+}
+
+/// One process with a page for the arguments and results of the `signalfd4` unit tests.
+struct SignalFdProc {
+    proc: super::syscalls::Process,
+    mem: Memory,
+    out: Capture,
+}
+
+impl SignalFdProc {
+    const MASK: u64 = 0x1_0000;
+    const IOV: u64 = 0x1_0100;
+    const SIGINFO: u64 = 0x1_0200;
+    const BUF: u64 = 0x1_0400;
+    /// The first address past the mapping.
+    const END: u64 = 0x1_1000;
+
+    fn new() -> Self {
+        let mut mem = Memory::new();
+        mem.map_range(Self::MASK, 0x1000, Permission::READ_WRITE);
+        Self {
+            proc: super::syscalls::Process::new(0x20_0000),
+            mem,
+            out: Capture::default(),
+        }
+    }
+
+    fn call(&mut self, nr: u64, a: [u64; 6]) -> i64 {
+        match self.proc.dispatch(nr, a, &mut self.mem, &mut self.out) {
+            super::syscalls::Outcome::Return(value) => value,
+            other => panic!("syscall {nr} {a:x?}: {other:?}"),
+        }
+    }
+
+    fn signalfd4(&mut self, fd: i64, mask: u64, flags: u64) -> i64 {
+        self.mem.write_u64(Self::MASK, mask).unwrap();
+        self.call(74, [fd as u64, Self::MASK, 8, flags, 0, 0])
+    }
+
+    fn block_all(&mut self) {
+        self.mem.write_u64(Self::MASK, u64::MAX).unwrap();
+        assert_eq!(self.call(135, [2, Self::MASK, 0, 8, 0, 0]), 0); // rt_sigprocmask(SIG_SETMASK)
+    }
+
+    /// `kill` of the process itself, or `tgkill` of its only thread.
+    fn raise(&mut self, sig: u64, to_thread: bool) {
+        let pid = super::syscalls::PID;
+        if to_thread {
+            assert_eq!(self.call(131, [pid, pid, sig, 0, 0, 0]), 0);
+        } else {
+            assert_eq!(self.call(129, [pid, sig, 0, 0, 0, 0]), 0);
+        }
+    }
+
+    fn pending(&mut self) -> u64 {
+        assert_eq!(self.call(136, [Self::BUF, 8, 0, 0, 0, 0]), 0);
+        self.mem.read_u64(Self::BUF).unwrap()
+    }
+
+    /// `preadv2` of one buffer of `len` bytes.
+    fn preadv2(&mut self, fd: i64, len: u64, offset: u64, flags: u64) -> i64 {
+        self.mem.write_u64(Self::IOV, Self::BUF).unwrap();
+        self.mem.write_u64(Self::IOV + 8, len).unwrap();
+        self.call(286, [fd as u64, Self::IOV, 1, offset, 0, flags])
+    }
+}
+
+/// `signalfd4`'s checks in the kernel's order: the mask's size, the mask, the flags, then the descriptor. The host
+/// kernel (`x86_64` Linux 6.18) answers so; `qemu-aarch64` 8.2.2 ignores the size and checks the flags first.
+#[test]
+fn signalfd4_checks_its_arguments_in_the_kernel_order() {
+    use super::syscalls::{EBADF, EFAULT, EINVAL};
+    let mut p = SignalFdProc::new();
+    let (mask, bad) = (SignalFdProc::MASK, 1);
+    p.mem.write_u64(mask, 1 << 9).unwrap();
+    for size in [0, 4, 16] {
+        assert_eq!(p.call(74, [u64::MAX, bad, size, 1, 0, 0]), -EINVAL, "size {size}");
+    }
+    assert_eq!(p.call(74, [u64::MAX, bad, 8, 1, 0, 0]), -EFAULT);
+    assert_eq!(p.call(74, [999, mask, 8, 1, 0, 0]), -EINVAL);
+    assert_eq!(p.call(74, [999, mask, 8, 0x10_0000, 0, 0]), -EINVAL);
+    assert_eq!(p.call(74, [999, mask, 8, 0, 0, 0]), -EBADF);
+    assert_eq!(p.call(74, [-2i64 as u64, mask, 8, 0, 0, 0]), -EBADF);
+    assert_eq!(p.call(74, [1, mask, 8, 0, 0, 0]), -EINVAL, "stdout is no signalfd");
+    p.mem.write_bytes(SignalFdProc::BUF, b"/dev/null\0").unwrap();
+    let path_only = p.call(56, [-100i64 as u64, SignalFdProc::BUF, 0o10_000_000, 0, 0, 0]); // openat O_PATH
+    assert_eq!(p.call(74, [path_only as u64, mask, 8, 0, 0, 0]), -EBADF);
+    // the descriptor is a C `int`, so this is -1
+    let fd = p.call(74, [0x1_ffff_ffff, mask, 8, 0, 0, 0]);
+    assert!(fd > 2, "{fd}");
+    assert_eq!(p.call(74, [fd as u64, mask, 8, 0, 0, 0]), fd);
+}
+
+/// What `read`, `readv`, `preadv2` and `pwritev2` refuse, as the host kernel does (`qemu-aarch64` 8.2.2 has no
+/// `preadv2`), and a read into a bad buffer, whose signal is gone, as in Linux.
+#[test]
+fn signalfd_reads_check_their_buffers() {
+    use super::syscalls::{EAGAIN, EFAULT, EINVAL, EOPNOTSUPP, ESPIPE};
+    let mut p = SignalFdProc::new();
+    p.block_all();
+    let usr = 1 << 9 | 1 << 11; // SIGUSR1, SIGUSR2
+    let fd = p.signalfd4(-1, usr, 0);
+    let at_cursor = u64::MAX;
+    assert_eq!(p.preadv2(fd, 128, at_cursor, 8), -EAGAIN, "RWF_NOWAIT does not wait");
+    assert_eq!(p.preadv2(fd, 128, at_cursor, 0x1000), -EOPNOTSUPP);
+    assert_eq!(p.preadv2(fd, 128, at_cursor, 0x10 | 0x20), -EINVAL); // RWF_APPEND with RWF_NOAPPEND
+    assert_eq!(
+        p.preadv2(fd, 0, at_cursor, 0x1000),
+        0,
+        "no flags are checked with no room"
+    );
+    assert_eq!(p.preadv2(fd, 128, 0, 0), -ESPIPE);
+    assert_eq!(p.preadv2(fd, 128, u64::MAX - 1, 0), -EINVAL);
+    assert_eq!(
+        p.preadv2(fd, u64::MAX, at_cursor, 0),
+        -EINVAL,
+        "a length past SSIZE_MAX"
+    );
+    assert_eq!(p.call(65, [fd as u64, SignalFdProc::IOV, 1025, 0, 0, 0]), -EINVAL);
+    assert_eq!(p.call(65, [fd as u64, 1, 1, 0, 0, 0]), -EFAULT);
+    assert_eq!(p.call(287, [fd as u64, SignalFdProc::IOV, 1, at_cursor, 0, 0]), -EINVAL); // pwritev2
+    assert_eq!(p.call(287, [fd as u64, SignalFdProc::IOV, 1, 0, 0, 0]), -ESPIPE);
+
+    p.raise(10, false);
+    assert_eq!(p.call(63, [fd as u64, 1, 128, 0, 0, 0]), -EFAULT);
+    assert_eq!(
+        p.pending(),
+        0,
+        "the signal is gone with the record that could not be written"
+    );
+
+    // room for two records, of which only the first is mapped
+    p.raise(10, false);
+    p.raise(12, true);
+    assert_eq!(p.call(63, [fd as u64, SignalFdProc::END - 128, 256, 0, 0, 0]), 128);
+    assert_eq!(p.mem.read_u64(SignalFdProc::END - 128).unwrap() as u32, 12);
+    assert_eq!(p.pending(), 0);
+}
+
+/// Which members of a queued `siginfo_t` reach the `signalfd_siginfo`, by signal and `si_code`, as
+/// `signalfd_copyinfo` picks them on the host kernel (`x86_64` Linux 6.18; `qemu-aarch64` 8.2.2 reshapes some).
+#[test]
+fn signalfd_records_follow_the_siginfo_layouts() {
+    // (offset in the record, offset in siginfo_t, length)
+    type Fields = &'static [(usize, usize, usize)];
+    const KILL: Fields = &[(12, 16, 4), (16, 20, 4)];
+    const TIMER: Fields = &[(24, 16, 4), (32, 20, 4), (44, 24, 4), (48, 24, 8)];
+    const POLL: Fields = &[(28, 16, 4), (20, 24, 4)];
+    const FAULT: Fields = &[(72, 16, 8)];
+    const MCEERR: Fields = &[(72, 16, 8), (80, 24, 2)];
+    const CHILD: Fields = &[(12, 16, 4), (16, 20, 4), (40, 24, 4), (56, 32, 8), (64, 40, 8)];
+    const QUEUED: Fields = &[(12, 16, 4), (16, 20, 4), (44, 24, 4), (48, 24, 8)];
+    const SYS: Fields = &[(88, 16, 8), (84, 24, 4), (96, 28, 4)];
+    let cases: &[(u64, i32, Fields)] = &[
+        (40, -1, QUEUED),
+        (40, -2, TIMER),
+        (40, -5, POLL),
+        (40, -6, QUEUED),
+        (40, -60, QUEUED),
+        (40, 0, KILL),
+        (40, 128, KILL),
+        (40, 129, KILL),
+        (40, 1, POLL),
+        (40, 6, POLL),
+        (40, 7, KILL),
+        (17, 1, CHILD),
+        (17, 6, CHILD),
+        (17, 7, KILL),
+        (11, 1, FAULT),
+        (11, 10, FAULT),
+        (11, 11, KILL),
+        (7, 3, FAULT),
+        (7, 4, MCEERR),
+        (7, 5, MCEERR),
+        (7, 6, POLL),
+        (4, 11, FAULT),
+        (4, 12, KILL),
+        (8, 15, FAULT),
+        (8, 16, KILL),
+        (5, 6, FAULT),
+        (31, 2, SYS),
+        (31, 3, POLL),
+        (29, 6, POLL),
+        (29, 7, KILL),
+        (10, 2, POLL),
+    ];
+    let mut p = SignalFdProc::new();
+    p.block_all();
+    let fd = p.signalfd4(-1, 0, 0o4000); // SFD_NONBLOCK
+    for &(sig, code, fields) in cases {
+        let mut sent: [u8; 48] = std::array::from_fn(|i| if i < 16 { 0 } else { i as u8 });
+        sent[4..8].copy_from_slice(&5i32.to_le_bytes()); // si_errno
+        sent[8..12].copy_from_slice(&code.to_le_bytes());
+        p.mem.write_bytes(SignalFdProc::SIGINFO, &sent).unwrap();
+        assert_eq!(p.signalfd4(fd, 1 << (sig - 1), 0), fd);
+        assert_eq!(
+            p.call(138, [super::syscalls::PID, sig, SignalFdProc::SIGINFO, 0, 0, 0]),
+            0
+        );
+        assert_eq!(p.call(63, [fd as u64, SignalFdProc::BUF, 128, 0, 0, 0]), 128);
+        let mut got = [0u8; 128];
+        p.mem.read_bytes(SignalFdProc::BUF, &mut got).unwrap();
+        let mut want = [0u8; 128];
+        want[0..4].copy_from_slice(&(sig as u32).to_le_bytes());
+        want[4..12].copy_from_slice(&sent[4..12]);
+        for &(to, from, len) in fields {
+            want[to..to + len].copy_from_slice(&sent[from..from + len]);
+        }
+        assert_eq!(got, want, "signal {sig} code {code}");
+    }
+}
+
+/// A read that only an alarm can end is real time, so it counts against the run's sleep limit.
+#[test]
+fn a_signalfd_read_past_the_real_sleep_limit_stops_the_run() {
+    use super::syscalls::Outcome;
+    let mut p = SignalFdProc::new();
+    p.block_all();
+    let fd = p.signalfd4(-1, 1 << 13, 0); // SIGALRM
+    p.mem.write_u64(SignalFdProc::BUF + 16, 7200).unwrap(); // it_value.tv_sec
+    assert_eq!(p.call(103, [0, SignalFdProc::BUF, 0, 0, 0, 0]), 0); // setitimer(ITIMER_REAL)
+    let read = [fd as u64, SignalFdProc::BUF, 128, 0, 0, 0];
+    assert_eq!(
+        p.proc.dispatch(63, read, &mut p.mem, &mut p.out),
+        Outcome::WaitForSignal
+    );
+    p.proc.wait_expired = true;
+    assert!(matches!(
+        p.proc.dispatch(63, read, &mut p.mem, &mut p.out),
+        Outcome::BudgetExhausted(why) if why.starts_with("real sleep limit")
+    ));
+}
+
 /// With no handler, an exclusive that crosses a 16-byte block ends in SIGBUS (status 128 + 7), as on the Apple M3
 /// (docs/verify/sigill-sigbus/). A misaligned one inside a block runs.
 #[test]
