@@ -1800,6 +1800,35 @@ mod sve {
                 };
                 one(m, &[format!("{{{}}}", z(f.u("zt")?, f.u("esize")?)), merge(f.u("pg")?, false), address])
             }
+            "LdStruct" | "StStruct" => {
+                let load = variant == "LdStruct";
+                let (msz, nregs, rn) = (f.u("msz")?, f.u("nregs")?, f.u("rn")?);
+                let zt = f.u("zt")?;
+                let offset = f.text("offset")?.strip_suffix(')')?;
+                let address = if let Some(simm4) = offset.strip_prefix("Imm(") {
+                    mul_vl(rn, simm4.parse::<i64>().ok()? * i64::from(nregs))
+                } else {
+                    let rm = offset.strip_prefix("Reg(")?.parse().ok()?;
+                    let shift = if msz == 0 {
+                        String::new()
+                    } else {
+                        format!(", lsl #0x{msz:x}")
+                    };
+                    format!("[{}, {}{shift}]", xsp(rn), gp(rm, true))
+                };
+                let registers: Vec<String> = (0..nregs).map(|r| z((zt + r) % 32, msz)).collect();
+                let pred = if load {
+                    merge(f.u("pg")?, false)
+                } else {
+                    pn(f.u("pg")?)
+                };
+                let m = format!(
+                    "{}{nregs}{}",
+                    if load { "ld" } else { "st" },
+                    ["b", "h", "w", "d"].get(msz as usize)?
+                );
+                one(m, &[format!("{{{}}}", registers.join(", ")), pred, address])
+            }
             "Ld1Quadword" => {
                 let (msz, rn) = (f.u("msz")?, f.u("rn")?);
                 let offset = f.text("offset")?.strip_suffix(')')?;

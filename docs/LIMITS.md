@@ -938,6 +938,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `REVB`/`REVH`/`REVW` and `RBIT` also run on all three.
 - The predicated shifts by vector `ASR`, `LSR` and `LSL`, their reversed forms `ASRR`, `LSRR` and `LSLR`, and the forms
   that take 64-bit shift amounts also run on all three.
+- The multi-register loads and stores `LD2`, `LD3`, `LD4`, `ST2`, `ST3` and `ST4` (B, H, W, D, immediate and register
+  offsets) also run on all three. A store among them that faults writes nothing.
 - The load-and-broadcast instructions `LD1RB` to `LD1RD` (signed forms too) and `LD1RQB`/`H`/`W`/`D` also run on all
   three.
 - The predicated `SDIV`, `UDIV`, `SDIVR`, `UDIVR`, `SUBR`, `SABD`, `UABD`, `SMULH` and `UMULH` also run on all three.

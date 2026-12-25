@@ -2169,6 +2169,365 @@ fn faults_at_unmapped_base(word: u32, p0: u16) -> bool {
     cpu.step(&mut mem).is_err()
 }
 
+/// The z0 to z3 that the multi-register tables store.
+const STRUCT_SOURCE: [u128; 4] = [
+    0x0f0e0d0c_0b0a0908_07060504_03020100,
+    0x1f1e1d1c_1b1a1918_17161514_13121110,
+    0x2f2e2d2c_2b2a2928_27262524_23222120,
+    0x3f3e3d3c_3b3a3938_37363534_33323130,
+];
+
+/// `(word, x0 offset into the data page, x1, p0, z0 to z3)`, recorded like the other load table.
+#[rustfmt::skip]
+const STRUCT_LOAD_ROWS: &[(u32, u64, u64, u16, [u128; 4])] = &[
+    // ld2b {z0.b, z1.b}, p0/z, [x0]
+    (0xa420e000, 1027, 0x0, 0xffff, [0x8456e8ba4c1ed06234c6982afc8e4012, 0x2bfd8f4113a57709db6d3ff18355e7b9, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2b {z0.b, z1.b}, p0/z, [x0, #2, mul vl]
+    (0xa421e000, 1027, 0x0, 0x1d3b, [0x0000009a2cfe00420000780adc0020f2, 0x00000021f38500e900001fd16300c799, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2b {z0.b, z1.b}, p0/z, [x0, #-4, mul vl]
+    (0xa42ee000, 1027, 0x0, 0xffff, [0xdb8937e593410fbd6b19c77523d19f4d, 0x7422d09e4cfaa85604b2602edc8a38e6, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2b {z0.b, z1.b}, p0/z, [x0, x1]
+    (0xa421c000, 1025, 0x5, 0xffff, [0x992bfd8f4113a57709db6d3ff18355e7, 0x20f28456e8ba4c1ed06234c6982afc8e, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2b {z0.b, z1.b}, p0/z, [x0, x1]
+    (0xa421c000, 1025, 0xfffffffffffffff9, 0x8421, [0xa5000000003f00000000b9000000002c, 0x4c00000000c6000000004000000000c5, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2h {z0.h, z1.h}, p0/z, [x0]
+    (0xa4a0e000, 1027, 0x0, 0xffff, [0xfd5641baa51e09626dc6f12a558eb912, 0x2b848fe8134c77d0db343f9883fce740, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2h {z0.h, z1.h}, p0/z, [x0, #2, mul vl]
+    (0xa4a1e000, 1027, 0x0, 0x1d3b, [0x0000219a85fee9420000d10a000099f2, 0x00006fc8f32c57b000001f780000c720, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2h {z0.h, z1.h}, p0/z, [x0, #-4, mul vl]
+    (0xa4aee000, 1027, 0x0, 0xffff, [0x22899ee5fa4156bdb2192e758ad1e64d, 0x74dbd0374c93a80f046b60c7dc23389f, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2h {z0.h, z1.h}, p0/z, [x0, x1, lsl #1]
+    (0xa4a1c000, 1025, 0x5, 0xffff, [0x356e99f2fd5641baa51e09626dc6f12a, 0x63dcc7202b848fe8134c77d0db343f98, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2h {z0.h, z1.h}, p0/z, [x0, x1, lsl #1]
+    (0xa4a1c000, 1025, 0xfffffffffffffff9, 0x8421, [0x00000000558e0000000000000000369d, 0x0000000083fc000000000000000088ef, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2w {z0.s, z1.s}, p0/z, [x0]
+    (0xa520e000, 1027, 0x0, 0xffff, [0x8fe841ba77d009623f98f12ae740b912, 0x2b84fd56134ca51edb346dc683fc558e, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2w {z0.s, z1.s}, p0/z, [x0, #2, mul vl]
+    (0xa521e000, 1027, 0x0, 0x1d3b, [0x6fc8219a57b0e9421f78d10ac72099f2, 0x0a65dc36f32c85febb144da663dc356e, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2w {z0.s, z1.s}, p0/z, [x0, #-4, mul vl]
+    (0xa52ee000, 1027, 0x0, 0xffff, [0xd0379ee5a80f56bd60c72e75389fe64d, 0x74db22894c93fa41046bb219dc238ad1, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2w {z0.s, z1.s}, p0/z, [x0, x1, lsl #2]
+    (0xa521c000, 1025, 0x5, 0xffff, [0x4da61f78356ec720fd568fe8a51e77d0, 0xe942bb14d10a63dc99f22b8441ba134c, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2w {z0.s, z1.s}, p0/z, [x0, x1, lsl #2]
+    (0xa521c000, 1025, 0xfffffffffffffff9, 0x8421, [0x0000000000000000000000006ab1187f, 0x0000000000000000000000000e55bc03, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2d {z0.d, z1.d}, p0/z, [x0]
+    (0xa5a0e000, 1027, 0x0, 0xffff, [0x134ca51e77d0096283fc558ee740b912, 0x2b84fd568fe841badb346dc63f98f12a, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2d {z0.d, z1.d}, p0/z, [x0, #2, mul vl]
+    (0xa5a1e000, 1027, 0x0, 0x1d3b, [0xf32c85fe57b0e94263dc356ec72099f2, 0x0a65dc366fc8219abb144da61f78d10a, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2d {z0.d, z1.d}, p0/z, [x0, #-4, mul vl]
+    (0xa5aee000, 1027, 0x0, 0xffff, [0x4c93fa41a80f56bddc238ad1389fe64d, 0x74db2289d0379ee5046bb21960c72e75, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2d {z0.d, z1.d}, p0/z, [x0, x1, lsl #3]
+    (0xa5a1c000, 1025, 0x5, 0xffff, [0xdc366fc8219af32c4da61f78d10a63dc, 0x144fa60178d30a6585fe57b0e942bb14, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld2d {z0.d, z1.d}, p0/z, [x0, x1, lsl #3]
+    (0xa5a1c000, 1025, 0xfffffffffffffff9, 0x8421, [0x0000000000000000b21960c72e75dc23, 0x0000000000000000fa41a80f56bd046b, 0x00000000000000000000000000000003, 0x00000000000000000000000000000004]),
+    // ld3b {z0.b, z1.b, z2.b}, p0/z, [x0]
+    (0xa440e000, 1027, 0x0, 0xffff, [0x4d78636e99848fbaa5d0dbc6f1fce712, 0x141f0a35202b56414c77626d98838eb9, 0xbba6d1dcc7f2fde8131e09343f2a5540, 0x00000000000000000000000000000004]),
+    // ld3b {z0.b, z1.b, z2.b}, p0/z, [x0, #3, mul vl]
+    (0xa441e000, 1027, 0x0, 0x1d3b, [0x000000dfc8f500eb00000a3621005742, 0x00000064919a00b00000d3dcc800fee9, 0x0000000d36230059000078656f0085b0, 0x00000000000000000000000000000004]),
+    // ld3b {z0.b, z1.b, z2.b}, p0/z, [x0, #-6, mul vl]
+    (0xa44ee000, 1027, 0x0, 0xffff, [0xb2c7dcd1e6fbf1041b2e25384f42596c, 0x6b60758a9f94a8bfb2c9dcd3e6fdf007, 0x04192e23384d42566d60778a8194abbe, 0x00000000000000000000000000000004]),
+    // ld3b {z0.b, z1.b, z2.b}, p0/z, [x0, x1]
+    (0xa441c000, 1025, 0x5, 0xffff, [0x424d78636e99848fbaa5d0dbc6f1fce7, 0xe9141f0a35202b56414c77626d98838e, 0xb0bba6d1dcc7f2fde8131e09343f2a55, 0x00000000000000000000000000000004]),
+    // ld3b {z0.b, z1.b, z2.b}, p0/z, [x0, x1]
+    (0xa441c000, 1025, 0xfffffffffffffff9, 0x8421, [0x6e00000000a500000000fc000000002c, 0x35000000004c000000008300000000c5, 0xdc0000000013000000002a000000007e, 0x00000000000000000000000000000004]),
+    // ld3h {z0.h, z1.h, z2.h}, p0/z, [x0]
+    (0xa4c0e000, 1027, 0x0, 0xffff, [0x1f78356e2b8441ba77d06dc683fcb912, 0x4da663dc99f28fe8a51edb34f12ae740, 0xbb14d10ac720fd56134c09623f98558e, 0x00000000000000000000000000000004]),
+    // ld3h {z0.h, z1.h, z2.h}, p0/z, [x0, #3, mul vl]
+    (0xa4c1e000, 1027, 0x0, 0x1d3b, [0x000064df9af5b0eb0000dc360000e942, 0x0000d20dc823fe5900000a65000057b0, 0x0000007b36912c87000078d3000085fe, 0x00000000000000000000000000000004]),
+    // ld3h {z0.h, z1.h, z2.h}, p0/z, [x0, #-6, mul vl]
+    (0xa4cee000, 1027, 0x0, 0xffff, [0x60c78ad194fbbf04c92ed338fd42076c, 0xb219dc23e64df1561b60258a4f9459be, 0x046b2e75389f42a86db277dc81e6abf0, 0x00000000000000000000000000000004]),
+    // ld3h {z0.h, z1.h, z2.h}, p0/z, [x0, x1, lsl #1]
+    (0xa4c1c000, 1025, 0x5, 0xffff, [0x57b04da663dc99f28fe8a51edb34f12a, 0x85febb14d10ac720fd56134c09623f98, 0xf32ce9421f78356e2b8441ba77d06dc6, 0x00000000000000000000000000000004]),
+    // ld3h {z0.h, z1.h, z2.h}, p0/z, [x0, x1, lsl #1]
+    (0xa4c1c000, 1025, 0xfffffffffffffff9, 0x8421, [0x00000000db340000000000000000369d, 0x000000000962000000000000000088ef, 0x0000000077d00000000000000000da21, 0x00000000000000000000000000000004]),
+    // ld3w {z0.s, z1.s, z2.s}, p0/z, [x0]
+    (0xa540e000, 1027, 0x0, 0xffff, [0x63dc356e8fe841badb346dc6e740b912, 0x1f78d10a2b84fd5677d0096283fc558e, 0xbb144da6c72099f2134ca51e3f98f12a, 0x00000000000000000000000000000004]),
+    // ld3w {z0.s, z1.s, z2.s}, p0/z, [x0, #3, mul vl]
+    (0xa541e000, 1027, 0x0, 0x1d3b, [0xd20d64dffe59b0eb0a65dc3657b0e942, 0x4ea9007b9af52c87a60178d3f32c85fe, 0xea45bc173691c82342bd144f6fc8219a, 0x00000000000000000000000000000004]),
+    // ld3w {z0.s, z1.s, z2.s}, p0/z, [x0, #-6, mul vl]
+    (0xa54ee000, 1027, 0x0, 0xffff, [0xdc238ad1f156bf04258ad33859be076c, 0x60c72e7594fb42a8c92e77dcfd42abf0, 0x046bb219389fe64d6db21b6081e64f94, 0x00000000000000000000000000000004]),
+    // ld3w {z0.s, z1.s, z2.s}, p0/z, [x0, x1, lsl #2]
+    (0xa541c000, 1025, 0x5, 0xffff, [0x219af32c4da61f7899f22b84a51e77d0, 0xdc366fc8e942bb14356ec72041ba134c, 0x78d30a6585fe57b0d10a63dcfd568fe8, 0x00000000000000000000000000000004]),
+    // ld3w {z0.s, z1.s, z2.s}, p0/z, [x0, x1, lsl #2]
+    (0xa541c000, 1025, 0xfffffffffffffff9, 0x8421, [0x0000000000000000000000006ab1187f, 0x0000000000000000000000000e55bc03, 0x00000000000000000000000092f940a7, 0x00000000000000000000000000000004]),
+    // ld3d {z0.d, z1.d, z2.d}, p0/z, [x0]
+    (0xa5c0e000, 1027, 0x0, 0xffff, [0x2b84fd568fe841ba83fc558ee740b912, 0x63dc356ec72099f2db346dc63f98f12a, 0xbb144da61f78d10a134ca51e77d00962, 0x00000000000000000000000000000004]),
+    // ld3d {z0.d, z1.d, z2.d}, p0/z, [x0, #3, mul vl]
+    (0xa5c1e000, 1027, 0x0, 0x1d3b, [0x9af52c87fe59b0ebf32c85fe57b0e942, 0xd20d64df3691c8230a65dc366fc8219a, 0xea45bc174ea9007b42bd144fa60178d3, 0x00000000000000000000000000000004]),
+    // ld3d {z0.d, z1.d, z2.d}, p0/z, [x0, #-6, mul vl]
+    (0xa5cee000, 1027, 0x0, 0xffff, [0x94fb42a8f156bf04fd42abf059be076c, 0xdc238ad1389fe64d258ad33881e64f94, 0x046bb21960c72e756db21b60c92e77dc, 0x00000000000000000000000000000004]),
+    // ld3d {z0.d, z1.d, z2.d}, p0/z, [x0, x1, lsl #3]
+    (0xa5c1c000, 1025, 0x5, 0xffff, [0x144fa60178d30a654da61f78d10a63dc, 0x2c87fe59b0eb42bd85fe57b0e942bb14, 0x64df3691c8239af5dc366fc8219af32c, 0x00000000000000000000000000000004]),
+    // ld3d {z0.d, z1.d, z2.d}, p0/z, [x0, x1, lsl #3]
+    (0xa5c1c000, 1025, 0xfffffffffffffff9, 0x8421, [0x0000000000000000b21960c72e75dc23, 0x0000000000000000fa41a80f56bd046b, 0x00000000000000002289d0379ee54c93, 0x00000000000000000000000000000004]),
+    // ld4b {z0.b, z1.b, z2.b, z3.b}, p0/z, [x0]
+    (0xa460e000, 1027, 0x0, 0xffff, [0x369afe42a60a6ef256ba1e62c62a8e12, 0xdc2185e94dd13599fd41a5096df155b9, 0x65c82cb01478dc2084e84cd03498fc40, 0x0a6ff357bb1f63c72b8f1377db3f83e7]),
+    // ld4b {z0.b, z1.b, z2.b, z3.b}, p0/z, [x0, #4, mul vl]
+    (0xa461e000, 1027, 0x0, 0x1d3b, [0x0000000367cb00b30000df2387004fd3, 0x000000a80c900058000064c82c001478, 0x00000071d53900e100000d91f500bd01, 0x000000167ade00860000d2369a0042a6]),
+    // ld4b {z0.b, z1.b, z2.b, z3.b}, p0/z, [x0, #-8, mul vl]
+    (0xa46ee000, 1027, 0x0, 0xffff, [0xa80460dc3894f06cc82480fc58b4108c, 0x42bf1b77d34fab0763df3b97f36fcb27, 0xfb56b22e8ae642be1a76d24eaa0662de, 0x94f16dc92581fd59b5118de945a11d79]),
+    // ld4b {z0.b, z1.b, z2.b, z3.b}, p0/z, [x0, x1]
+    (0xa461c000, 1025, 0x5, 0xffff, [0x0a6ff357bb1f63c72b8f1377db3f83e7, 0xd3369afe42a60a6ef256ba1e62c62a8e, 0x78dc2185e94dd13599fd41a5096df155, 0x0165c82cb01478dc2084e84cd03498fc]),
+    // ld4b {z0.b, z1.b, z2.b, z3.b}, p0/z, [x0, x1]
+    (0xa461c000, 1025, 0xfffffffffffffff9, 0x8421, [0x57000000002b000000003f000000002c, 0xfe00000000f200000000c600000000c5, 0x850000000099000000006d000000007e, 0x2c000000002000000000340000000017]),
+    // ld4h {z0.h, z1.h, z2.h, z3.h}, p0/z, [x0]
+    (0xa4e0e000, 1027, 0x0, 0xffff, [0x219ae942d10a99f241ba0962f12ab912, 0x6fc857b01f78c7208fe877d03f98e740, 0xdc3685fe4da6356efd56a51e6dc6558e, 0x0a65f32cbb1463dc2b84134cdb3483fc]),
+    // ld4h {z0.h, z1.h, z2.h, z3.h}, p0/z, [x0, #4, mul vl]
+    (0xa4e1e000, 1027, 0x0, 0x1d3b, [0x0000a80390cb58b30000c823000078d3, 0x00001671de3986e1000036910000a601, 0x000044bf0c67f42f000064df0000144f, 0x0000b2ed7ad5229d0000d20d000042bd]),
+    // ld4h {z0.h, z1.h, z2.h, z3.h}, p0/z, [x0, #-8, mul vl]
+    (0xa4eee000, 1027, 0x0, 0xffff, [0xbf0477dc4f94076cdf2497fc6fb4278c, 0xf156c92e81e659be1176e94ea10679de, 0x42a81b60d338abf063c83b80f358cb10, 0x94fb6db2258afd42b51a8dd245aa1d62]),
+    // ld4h {z0.h, z1.h, z2.h, z3.h}, p0/z, [x0, x1, lsl #1]
+    (0xa4e1c000, 1025, 0x5, 0xffff, [0x78d3219ae942d10a99f241ba0962f12a, 0xa6016fc857b01f78c7208fe877d03f98, 0x144fdc3685fe4da6356efd56a51e6dc6, 0x42bd0a65f32cbb1463dc2b84134cdb34]),
+    // ld4h {z0.h, z1.h, z2.h, z3.h}, p0/z, [x0, x1, lsl #1]
+    (0xa4e1c000, 1025, 0xfffffffffffffff9, 0x8421, [0x0000000041ba0000000000000000369d, 0x000000008fe8000000000000000088ef, 0x00000000fd560000000000000000da21, 0x000000002b8400000000000000002c73]),
+    // ld4w {z0.s, z1.s, z2.s, z3.s}, p0/z, [x0]
+    (0xa560e000, 1027, 0x0, 0xffff, [0x57b0e942c72099f277d00962e740b912, 0xf32c85fe63dc356e134ca51e83fc558e, 0x6fc8219a1f78d10a8fe841ba3f98f12a, 0x0a65dc36bb144da62b84fd56db346dc6]),
+    // ld4w {z0.s, z1.s, z2.s, z3.s}, p0/z, [x0, #4, mul vl]
+    (0xa561e000, 1027, 0x0, 0x1d3b, [0x1671a80386e158b33691c823a60178d3, 0xb2ed44bf229df42fd20d64df42bd144f, 0x2e89e05bde3990cb4ea9007bfe59b0eb, 0xc9269ff77ad50c67ea45bc179af52c87]),
+    // ld4w {z0.s, z1.s, z2.s, z3.s}, p0/z, [x0, #-8, mul vl]
+    (0xa56ee000, 1027, 0x0, 0xffff, [0xc92e77dc59be076ce94e97fc79de278c, 0x6db21b60fd42abf08dd23b801d62cb10, 0xf156bf0481e64f941176df24a1066fb4, 0x94fb42a8258ad338b51a63c845aaf358]),
+    // ld4w {z0.s, z1.s, z2.s, z3.s}, p0/z, [x0, x1, lsl #2]
+    (0xa561c000, 1025, 0x5, 0xffff, [0x144fa60185fe57b0356ec720a51e77d0, 0xb0eb42bd219af32cd10a63dc41ba134c, 0x2c87fe59dc366fc84da61f78fd568fe8, 0xc8239af578d30a65e942bb1499f22b84]),
+    // ld4w {z0.s, z1.s, z2.s, z3.s}, p0/z, [x0, x1, lsl #2]
+    (0xa561c000, 1025, 0xfffffffffffffff9, 0x8421, [0x0000000000000000000000006ab1187f, 0x0000000000000000000000000e55bc03, 0x00000000000000000000000092f940a7, 0x000000000000000000000000369de44b]),
+    // ld4d {z0.d, z1.d, z2.d, z3.d}, p0/z, [x0]
+    (0xa5e0e000, 1027, 0x0, 0xffff, [0x63dc356ec72099f283fc558ee740b912, 0xbb144da61f78d10adb346dc63f98f12a, 0xf32c85fe57b0e942134ca51e77d00962, 0x0a65dc366fc8219a2b84fd568fe841ba]),
+    // ld4d {z0.d, z1.d, z2.d, z3.d}, p0/z, [x0, #4, mul vl]
+    (0xa5e1e000, 1027, 0x0, 0x1d3b, [0x229df42f86e158b342bd144fa60178d3, 0x7ad50c67de3990cb9af52c87fe59b0eb, 0xb2ed44bf1671a803d20d64df3691c823, 0xc9269ff72e89e05bea45bc174ea9007b]),
+    // ld4d {z0.d, z1.d, z2.d, z3.d}, p0/z, [x0, #-8, mul vl]
+    (0xa5eee000, 1027, 0x0, 0xffff, [0xfd42abf059be076c1d62cb1079de278c, 0x258ad33881e64f9445aaf358a1066fb4, 0x6db21b60c92e77dc8dd23b80e94e97fc, 0x94fb42a8f156bf04b51a63c81176df24]),
+    // ld4d {z0.d, z1.d, z2.d, z3.d}, p0/z, [x0, x1, lsl #3]
+    (0xa5e1c000, 1025, 0x5, 0xffff, [0x2c87fe59b0eb42bd4da61f78d10a63dc, 0x64df3691c8239af585fe57b0e942bb14, 0xbc174ea9007bd20ddc366fc8219af32c, 0xf42f86e158b3ea45144fa60178d30a65]),
+    // ld4d {z0.d, z1.d, z2.d, z3.d}, p0/z, [x0, x1, lsl #3]
+    (0xa5e1c000, 1025, 0xfffffffffffffff9, 0x8421, [0x0000000000000000b21960c72e75dc23, 0x0000000000000000fa41a80f56bd046b, 0x00000000000000002289d0379ee54c93, 0x00000000000000006ab1187fc62d74db]),
+];
+
+/// `(word, x0 offset into the data page, x1, p0, FNV-1a of the data page afterwards)`.
+#[rustfmt::skip]
+const STRUCT_STORE_ROWS: &[(u32, u64, u64, u16, u64)] = &[
+    // st2b {z0.b, z1.b}, p0, [x0]
+    (0xe430e000, 1027, 0x0, 0xffff, 0x41ac45b7712e4965),
+    // st2b {z0.b, z1.b}, p0, [x0, #2, mul vl]
+    (0xe431e000, 1027, 0x0, 0x1d3b, 0xe44c3cc365055ff2),
+    // st2b {z0.b, z1.b}, p0, [x0, #-4, mul vl]
+    (0xe43ee000, 1027, 0x0, 0xffff, 0x83acccb81d625785),
+    // st2b {z0.b, z1.b}, p0, [x0, x1]
+    (0xe4216000, 1025, 0x5, 0xffff, 0x659bf91a81290305),
+    // st2b {z0.b, z1.b}, p0, [x0, x1]
+    (0xe4216000, 1025, 0xfffffffffffffff9, 0x8421, 0xa2d00ab176a5104b),
+    // st2h {z0.h, z1.h}, p0, [x0]
+    (0xe4b0e000, 1027, 0x0, 0xffff, 0x104ce864289229a5),
+    // st2h {z0.h, z1.h}, p0, [x0, #2, mul vl]
+    (0xe4b1e000, 1027, 0x0, 0x1d3b, 0xcccbf01ae9325455),
+    // st2h {z0.h, z1.h}, p0, [x0, #-4, mul vl]
+    (0xe4bee000, 1027, 0x0, 0xffff, 0xcc93f70e7f000705),
+    // st2h {z0.h, z1.h}, p0, [x0, x1, lsl #1]
+    (0xe4a16000, 1025, 0x5, 0xffff, 0xe7b442e37d4d7025),
+    // st2h {z0.h, z1.h}, p0, [x0, x1, lsl #1]
+    (0xe4a16000, 1025, 0xfffffffffffffff9, 0x8421, 0x936f47eda76cdea1),
+    // st2w {z0.s, z1.s}, p0, [x0]
+    (0xe530e000, 1027, 0x0, 0xffff, 0x8e0f0e9421e04725),
+    // st2w {z0.s, z1.s}, p0, [x0, #2, mul vl]
+    (0xe531e000, 1027, 0x0, 0x1d3b, 0xed9a28aea517f80a),
+    // st2w {z0.s, z1.s}, p0, [x0, #-4, mul vl]
+    (0xe53ee000, 1027, 0x0, 0xffff, 0xe525e0634d9f9b85),
+    // st2w {z0.s, z1.s}, p0, [x0, x1, lsl #2]
+    (0xe5216000, 1025, 0x5, 0xffff, 0xb3a22a1b4d046b05),
+    // st2w {z0.s, z1.s}, p0, [x0, x1, lsl #2]
+    (0xe5216000, 1025, 0xfffffffffffffff9, 0x8421, 0xfda475d8f9999ccd),
+    // st2d {z0.d, z1.d}, p0, [x0]
+    (0xe5b0e000, 1027, 0x0, 0xffff, 0x503c6cd6b42d4965),
+    // st2d {z0.d, z1.d}, p0, [x0, #2, mul vl]
+    (0xe5b1e000, 1027, 0x0, 0x1d3b, 0xc86dcb1b2c988eca),
+    // st2d {z0.d, z1.d}, p0, [x0, #-4, mul vl]
+    (0xe5bee000, 1027, 0x0, 0xffff, 0xc7b99af32e5a5785),
+    // st2d {z0.d, z1.d}, p0, [x0, x1, lsl #3]
+    (0xe5a16000, 1025, 0x5, 0xffff, 0x5eb0c0e2a6653754),
+    // st2d {z0.d, z1.d}, p0, [x0, x1, lsl #3]
+    (0xe5a16000, 1025, 0xfffffffffffffff9, 0x8421, 0xaee8a02aaf7d82c5),
+    // st3b {z0.b, z1.b, z2.b}, p0, [x0]
+    (0xe450e000, 1027, 0x0, 0xffff, 0x047ca96ca6f56c65),
+    // st3b {z0.b, z1.b, z2.b}, p0, [x0, #3, mul vl]
+    (0xe451e000, 1027, 0x0, 0x1d3b, 0xc5900e3a9dcc6a2d),
+    // st3b {z0.b, z1.b, z2.b}, p0, [x0, #-6, mul vl]
+    (0xe45ee000, 1027, 0x0, 0xffff, 0xbde7cfa16093a10a),
+    // st3b {z0.b, z1.b, z2.b}, p0, [x0, x1]
+    (0xe4416000, 1025, 0x5, 0xffff, 0x0521794271387b45),
+    // st3b {z0.b, z1.b, z2.b}, p0, [x0, x1]
+    (0xe4416000, 1025, 0xfffffffffffffff9, 0x8421, 0xb3c4aa3d943d6eb4),
+    // st3h {z0.h, z1.h, z2.h}, p0, [x0]
+    (0xe4d0e000, 1027, 0x0, 0xffff, 0xb7b47a7409317c75),
+    // st3h {z0.h, z1.h, z2.h}, p0, [x0, #3, mul vl]
+    (0xe4d1e000, 1027, 0x0, 0x1d3b, 0xdb61507cd96f108c),
+    // st3h {z0.h, z1.h, z2.h}, p0, [x0, #-6, mul vl]
+    (0xe4dee000, 1027, 0x0, 0xffff, 0x2073530b328a3bca),
+    // st3h {z0.h, z1.h, z2.h}, p0, [x0, x1, lsl #1]
+    (0xe4c16000, 1025, 0x5, 0xffff, 0x07e38b3b2c038635),
+    // st3h {z0.h, z1.h, z2.h}, p0, [x0, x1, lsl #1]
+    (0xe4c16000, 1025, 0xfffffffffffffff9, 0x8421, 0x501047af1f8c51df),
+    // st3w {z0.s, z1.s, z2.s}, p0, [x0]
+    (0xe550e000, 1027, 0x0, 0xffff, 0x5a9510eaa62ce7c5),
+    // st3w {z0.s, z1.s, z2.s}, p0, [x0, #3, mul vl]
+    (0xe551e000, 1027, 0x0, 0x1d3b, 0x363815fea2526c6a),
+    // st3w {z0.s, z1.s, z2.s}, p0, [x0, #-6, mul vl]
+    (0xe55ee000, 1027, 0x0, 0xffff, 0x903f612ced3bdd2a),
+    // st3w {z0.s, z1.s, z2.s}, p0, [x0, x1, lsl #2]
+    (0xe5416000, 1025, 0x5, 0xffff, 0x4e0842c38fa7bc34),
+    // st3w {z0.s, z1.s, z2.s}, p0, [x0, x1, lsl #2]
+    (0xe5416000, 1025, 0xfffffffffffffff9, 0x8421, 0xf9f6a3a56cf058fd),
+    // st3d {z0.d, z1.d, z2.d}, p0, [x0]
+    (0xe5d0e000, 1027, 0x0, 0xffff, 0x84d3ccb50490b705),
+    // st3d {z0.d, z1.d, z2.d}, p0, [x0, #3, mul vl]
+    (0xe5d1e000, 1027, 0x0, 0x1d3b, 0x54f5d6b026c72d2a),
+    // st3d {z0.d, z1.d, z2.d}, p0, [x0, #-6, mul vl]
+    (0xe5dee000, 1027, 0x0, 0xffff, 0x464dea904b5b962a),
+    // st3d {z0.d, z1.d, z2.d}, p0, [x0, x1, lsl #3]
+    (0xe5c16000, 1025, 0x5, 0xffff, 0x89047b00fc395224),
+    // st3d {z0.d, z1.d, z2.d}, p0, [x0, x1, lsl #3]
+    (0xe5c16000, 1025, 0xfffffffffffffff9, 0x8421, 0xe8c705a1e0f9458d),
+    // st4b {z0.b, z1.b, z2.b, z3.b}, p0, [x0]
+    (0xe470e000, 1027, 0x0, 0xffff, 0x9d6c5aaa04defa4a),
+    // st4b {z0.b, z1.b, z2.b, z3.b}, p0, [x0, #4, mul vl]
+    (0xe471e000, 1027, 0x0, 0x1d3b, 0xd997bcf1624e157d),
+    // st4b {z0.b, z1.b, z2.b, z3.b}, p0, [x0, #-8, mul vl]
+    (0xe47ee000, 1027, 0x0, 0xffff, 0x6355d3085ce387aa),
+    // st4b {z0.b, z1.b, z2.b, z3.b}, p0, [x0, x1]
+    (0xe4616000, 1025, 0x5, 0xffff, 0xbe891b7c88bba8eb),
+    // st4b {z0.b, z1.b, z2.b, z3.b}, p0, [x0, x1]
+    (0xe4616000, 1025, 0xfffffffffffffff9, 0x8421, 0x70ccef1951370b0d),
+    // st4h {z0.h, z1.h, z2.h, z3.h}, p0, [x0]
+    (0xe4f0e000, 1027, 0x0, 0xffff, 0x65fc2c2c74efc8ca),
+    // st4h {z0.h, z1.h, z2.h, z3.h}, p0, [x0, #4, mul vl]
+    (0xe4f1e000, 1027, 0x0, 0x1d3b, 0x76eb0d5f2985168d),
+    // st4h {z0.h, z1.h, z2.h, z3.h}, p0, [x0, #-8, mul vl]
+    (0xe4fee000, 1027, 0x0, 0xffff, 0xe52d147fa40e3f8a),
+    // st4h {z0.h, z1.h, z2.h, z3.h}, p0, [x0, x1, lsl #1]
+    (0xe4e16000, 1025, 0x5, 0xffff, 0x52407a34f900c6f2),
+    // st4h {z0.h, z1.h, z2.h, z3.h}, p0, [x0, x1, lsl #1]
+    (0xe4e16000, 1025, 0xfffffffffffffff9, 0x8421, 0xbcd833def00bda95),
+    // st4w {z0.s, z1.s, z2.s, z3.s}, p0, [x0]
+    (0xe570e000, 1027, 0x0, 0xffff, 0x91eaa363361e154a),
+    // st4w {z0.s, z1.s, z2.s, z3.s}, p0, [x0, #4, mul vl]
+    (0xe571e000, 1027, 0x0, 0x1d3b, 0x27ca63a9f8616c98),
+    // st4w {z0.s, z1.s, z2.s, z3.s}, p0, [x0, #-8, mul vl]
+    (0xe57ee000, 1027, 0x0, 0xffff, 0x1e9f93612fc1faca),
+    // st4w {z0.s, z1.s, z2.s, z3.s}, p0, [x0, x1, lsl #2]
+    (0xe5616000, 1025, 0x5, 0xffff, 0xd96df081a07092e4),
+    // st4w {z0.s, z1.s, z2.s, z3.s}, p0, [x0, x1, lsl #2]
+    (0xe5616000, 1025, 0xfffffffffffffff9, 0x8421, 0x81f1f32a960f60e5),
+    // st4d {z0.d, z1.d, z2.d, z3.d}, p0, [x0]
+    (0xe5f0e000, 1027, 0x0, 0xffff, 0xb95b70470f19d74a),
+    // st4d {z0.d, z1.d, z2.d, z3.d}, p0, [x0, #4, mul vl]
+    (0xe5f1e000, 1027, 0x0, 0x1d3b, 0x9bcd71280c96b698),
+    // st4d {z0.d, z1.d, z2.d, z3.d}, p0, [x0, #-8, mul vl]
+    (0xe5fee000, 1027, 0x0, 0xffff, 0xc6310b3c4c7e838a),
+    // st4d {z0.d, z1.d, z2.d, z3.d}, p0, [x0, x1, lsl #3]
+    (0xe5e16000, 1025, 0x5, 0xffff, 0x96ac255d3742a374),
+    // st4d {z0.d, z1.d, z2.d, z3.d}, p0, [x0, x1, lsl #3]
+    (0xe5e16000, 1025, 0xfffffffffffffff9, 0x8421, 0x6a2564cc021a4da5),
+];
+
+#[test]
+fn sve_multi_register_loads_match_qemu_on_all_tiers() {
+    for &(word, offset, x1, p0, expected) in STRUCT_LOAD_ROWS {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, SVC0], |cpu, mem| {
+                fill_data_page(mem);
+                for (r, value) in (0..4).zip([1u128, 2, 3, 4]) {
+                    cpu.regs.write_q(r, value);
+                }
+                cpu.regs.write_x(0, 0x2000 + offset);
+                cpu.regs.write_x(1, x1);
+                cpu.regs.p[0] = p0;
+            });
+            let got = [0, 1, 2, 3].map(|r| cpu.regs.read_q(r));
+            assert_eq!(got, expected, "tier {tier} word {word:08x} offset {offset} p0 {p0:04x}");
+        }
+    }
+}
+
+#[test]
+fn sve_multi_register_stores_match_qemu_on_all_tiers() {
+    for &(word, offset, x1, p0, expected) in STRUCT_STORE_ROWS {
+        for &tier in tiers() {
+            let (_, mem) = run_program(tier, &[word, SVC0], |cpu, mem| {
+                fill_data_page(mem);
+                for (r, value) in (0..4).zip(STRUCT_SOURCE) {
+                    cpu.regs.write_q(r, value);
+                }
+                cpu.regs.write_x(0, 0x2000 + offset);
+                cpu.regs.write_x(1, x1);
+                cpu.regs.p[0] = p0;
+            });
+            let hash = (0..4096u64).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(mem.read_u8(0x2000 + b).unwrap())).wrapping_mul(0x100_0000_01b3)
+            });
+            assert_eq!(
+                hash, expected,
+                "tier {tier} word {word:08x} offset {offset} p0 {p0:04x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sve_multi_register_lists_wrap_from_z31_to_z0() {
+    // ld2b {z31.b, z0.b}, p0/z, [x0]
+    for &tier in tiers() {
+        let (cpu, _) = run_program(tier, &[0xa420_e01f, SVC0], |cpu, mem| {
+            fill_data_page(mem);
+            cpu.regs.write_x(0, 0x2000);
+            cpu.regs.p[0] = 1;
+        });
+        let byte = |b: u64| u128::from(((b * 167 + 13) ^ (b >> 6)) as u8);
+        assert_eq!(
+            (cpu.regs.read_q(31), cpu.regs.read_q(0)),
+            (byte(0), byte(1)),
+            "tier {tier}"
+        );
+    }
+}
+
+#[test]
+fn sve_multi_register_store_that_faults_writes_nothing() {
+    // st2d {z0.d, z1.d}, p0, [x0]: the second structure lies on an unmapped page.
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE_EXECUTE);
+    mem.map_range(0x2000, 0x1000, Permission::READ_WRITE);
+    mem.write_u32(0x1000, 0xe5b0_e000).unwrap();
+    let mut cpu = Cpu::new();
+    cpu.regs.pc = 0x1000;
+    cpu.regs.write_x(0, 0x2ff0);
+    cpu.regs.write_q(0, u128::MAX);
+    cpu.regs.p[0] = 0xffff;
+    assert!(cpu.step(&mut mem).is_err());
+    assert_eq!(mem.read_u64(0x2ff0).unwrap(), 0);
+    assert_eq!(mem.read_u64(0x2ff8).unwrap(), 0);
+    // With only the first structure active it stores.
+    cpu.regs.p[0] = 1;
+    cpu.step(&mut mem).unwrap();
+    assert_eq!(mem.read_u64(0x2ff0).unwrap(), u64::MAX);
+}
+
+#[test]
+fn sve_multi_register_neighbours_stay_unimplemented() {
+    for raw in [
+        0xa400_e000u32, // ldnt1b, immediate
+        0xa400_c000,    // ldnt1b, register
+        0xe410_e000,    // stnt1b, immediate
+        0xe400_6000,    // stnt1b, register
+        0xa430_e000,    // bit 20 set in an ld2b immediate form
+        0xa43f_c000,    // ld2b with Rm = 31
+        0xe43f_6000,    // st2b with Rm = 31
+        0xa490_e000,    // ld2q (SVE2.1)
+    ] {
+        assert!(
+            matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
+            "{raw:08x} must stay Unimplemented"
+        );
+    }
+}
+
 /// `(word, x0 offset into the data page, x1, Pg, Zt)`, recorded from `qemu-aarch64` 8.2.2 at a 128-bit vector length.
 #[rustfmt::skip]
 const LOAD_BROADCAST_ROWS: &[(u32, u64, u64, u16, u128)] = &[

@@ -32,6 +32,7 @@
  * It also covers the predicated shifts by vector (ASR, LSR, LSL, their reversed and 64-bit-amount forms).
  * It also covers predicated SDIV, UDIV, their reversed forms, SUBR, SABD, UABD, SMULH and UMULH.
  * It also covers the load-and-broadcast instructions LD1R* and LD1RQ*.
+ * It also covers the multi-register loads and stores LD2 to LD4 and ST2 to ST4.
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -2117,6 +2118,69 @@ static void run_load_broadcast(void) {
     BCAST_ALL(BCAST_CALL)
 }
 
+/* ---- multi-register loads and stores: z0 to z3 --------------------------------------------------- */
+
+typedef void (*multi_fn)(uint8_t *regs, const uint8_t *pg, uint8_t *base, int64_t index);
+
+#define MULTI_DEF(NAME, INSN)                                                                          \
+    static void NAME(uint8_t *regs, const uint8_t *pg, uint8_t *base, int64_t index) {                 \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\t"                                                    \
+                         "ldr z0, [%0]\n\tldr z1, [%0, #1, mul vl]\n\tldr z2, [%0, #2, mul vl]\n\t"   \
+                         "ldr z3, [%0, #3, mul vl]\n\t" INSN "\n\t"                                    \
+                         "str z0, [%0]\n\tstr z1, [%0, #1, mul vl]\n\tstr z2, [%0, #2, mul vl]\n\t"   \
+                         "str z3, [%0, #3, mul vl]"                                                    \
+                         :: "r"(regs), "r"(pg), "r"(base), "r"(index)                                  \
+                         : "p0", "v0", "v1", "v2", "v3", "cc", "memory");                              \
+    }
+
+/* Loads and stores alike: the registers and the whole buffer are hashed afterwards. */
+static void run_multi(const char *insn, multi_fn fn) {
+    static uint8_t buf[2048] __attribute__((aligned(16)));
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < DATA_ITERS; i++) {
+        uint8_t regs[64] __attribute__((aligned(16))), pg[2];
+        uint8_t *base = buf + 1024 + rng() % 64;
+        int64_t index = (int64_t)(rng() % 64) - 32;
+        for (unsigned r = 0; r < 4; r++) gen_vec(regs + 16 * r);
+        for (unsigned b = 0; b < sizeof buf; b += 8) put64(buf + b, rng());
+        gen_pred(pg);
+        if (i % 8 == 0) put16(pg, 0xFFFF);
+        fn(regs, pg, base, index);
+        fnv_bytes(&dg, regs, sizeof regs);
+        fnv_bytes(&dg, buf, sizeof buf);
+        if (i < DETAIL) {
+            printf("  %s i=%u", insn, i);
+            print_hex("pg", pg, 2);
+            print_hex("regs", regs, 16);
+            printf("\n");
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, DATA_ITERS, dg.h);
+    total_cases += DATA_ITERS;
+}
+
+#define M2(t) "{z0." t ", z1." t "}"
+#define M3(t) "{z0." t ", z1." t ", z2." t "}"
+#define M4(t) "{z0." t ", z1." t ", z2." t ", z3." t "}"
+/* For each count and size: a load and a store with an immediate and with a register offset. */
+#define MS(X, N, S, T, LSL, IMM)                                                                       \
+    X(ld##N##S##_i, "ld" #N #S " " M##N(T) ", p0/z, [%2, #" IMM ", mul vl]")                          \
+    X(ld##N##S##_r, "ld" #N #S " " M##N(T) ", p0/z, [%2, %3" LSL "]")                                 \
+    X(st##N##S##_i, "st" #N #S " " M##N(T) ", p0, [%2, #" IMM ", mul vl]")                            \
+    X(st##N##S##_r, "st" #N #S " " M##N(T) ", p0, [%2, %3" LSL "]")
+#define MULTI_ALL(X)                                                                                   \
+    MS(X, 2, b, "b", "", "-4") MS(X, 2, h, "h", ", lsl #1", "2") MS(X, 2, w, "s", ", lsl #2", "0")     \
+    MS(X, 2, d, "d", ", lsl #3", "14") MS(X, 3, b, "b", "", "3") MS(X, 3, h, "h", ", lsl #1", "-24")   \
+    MS(X, 3, w, "s", ", lsl #2", "0") MS(X, 3, d, "d", ", lsl #3", "-3") MS(X, 4, b, "b", "", "0")     \
+    MS(X, 4, h, "h", ", lsl #1", "-32") MS(X, 4, w, "s", ", lsl #2", "4") MS(X, 4, d, "d", ", lsl #3", "8")
+MULTI_ALL(MULTI_DEF)
+
+static void run_multi_register(void) {
+#define MULTI_CALL(NAME, INSN) run_multi(#NAME, NAME);
+    MULTI_ALL(MULTI_CALL)
+}
+
 int main(void) {
     int64_t vl = read_vl();
     printf("VL=%lld\n", (long long)vl);
@@ -2574,6 +2638,7 @@ int main(void) {
     run_predicated_shifts();
     run_predicated_divides();
     run_load_broadcast();
+    run_multi_register();
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;

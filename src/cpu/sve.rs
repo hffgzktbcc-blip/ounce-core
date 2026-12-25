@@ -11,6 +11,7 @@
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - Immediate operand: integer `ADD`/`SUB`/`SUBR` and saturating forms, `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FDUP`/`FCPY`, unpredicated `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN`, `FCM<cc> #0.0`
 //! - Element counts on vectors (`INC`/`DEC<H|W|D>`) and saturating `SQINC`/`UQINC`/`SQDEC`/`UQDEC` (vector and scalar)
+//! - `LD2`/`LD3`/`LD4` and `ST2`/`ST3`/`ST4` (B, H, W, D), immediate and register offsets
 //! - `LD1RB` to `LD1RD` (load and broadcast, signed forms too) and `LD1RQB`/`H`/`W`/`D`
 //! - Predicated `SUBR`, `SABD`, `UABD`, `SMULH`, `UMULH`, `SDIV`, `UDIV`, `SDIVR`, `UDIVR`
 //! - Predicated `ASR`, `LSR`, `LSL` by vector, `ASRR`, `LSRR`, `LSLR`, and the forms with 64-bit shift amounts
@@ -95,9 +96,9 @@ pub enum UnaryOp {
     Rbit,
 }
 
-/// The offset of an `LD1RQ*` load.
+/// The offset from the base register of an `LD1RQ*` or a multi-register load or store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QuadOffset {
+pub enum ScalarOffset {
     Imm(i8),
     Reg(u8),
 }
@@ -829,13 +830,32 @@ pub enum SveOp {
         msz: u8,
         signed: bool,
     },
+    /// `LD2`/`LD3`/`LD4` (B, H, W, D): load `nregs` registers, one lane each from consecutive elements (zeroing).
+    LdStruct {
+        zt: u8,
+        pg: u8,
+        rn: u8,
+        offset: ScalarOffset,
+        msz: u8,
+        nregs: u8,
+    },
+    /// `ST2`/`ST3`/`ST4`: store one lane of each of `nregs` registers to consecutive elements. An immediate offset
+    /// counts `nregs` vector lengths.
+    StStruct {
+        zt: u8,
+        pg: u8,
+        rn: u8,
+        offset: ScalarOffset,
+        msz: u8,
+        nregs: u8,
+    },
     /// `LD1RQB`/`H`/`W`/`D`: load one quadword under a predicate and repeat it along the vector. The offset is
     /// `simm4 * 16` bytes or `Xm` elements.
     Ld1Quadword {
         zt: u8,
         pg: u8,
         rn: u8,
-        offset: QuadOffset,
+        offset: ScalarOffset,
         msz: u8,
     },
     /// `ASR`/`LSR`/`LSL` by vector, their reversed forms, and the forms with 64-bit shift amounts (predicated).
@@ -1471,6 +1491,46 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             },
         });
     }
+    // LD2-LD4 and ST2-ST4. Bits 22:21 hold the register count less one; 00 there is LDNT1/STNT1, not decoded.
+    let structured = (raw & 0xFE00_0000) == 0xA400_0000 || (raw & 0xFE00_0000) == 0xE400_0000;
+    if structured && (raw >> 21) & 3 != 0 {
+        let store = (raw >> 30) & 1 != 0;
+        let rm = ((raw >> 16) & 31) as u8;
+        let offset = match (store, (raw >> 13) & 7) {
+            // Scalar plus immediate: bit 20 is 0 in the loads and 1 in the stores.
+            (_, 7) if ((raw >> 20) & 1 != 0) == store => {
+                Some(ScalarOffset::Imm(sign_extend((raw >> 16) & 0xF, 4) as i8))
+            }
+            (false, 6) | (true, 3) if rm != 31 => Some(ScalarOffset::Reg(rm)),
+            _ => None,
+        };
+        if let Some(offset) = offset {
+            let zt = (raw & 31) as u8;
+            let pg = ((raw >> 10) & 7) as u8;
+            let rn = ((raw >> 5) & 31) as u8;
+            let msz = ((raw >> 23) & 3) as u8;
+            let nregs = ((raw >> 21) & 3) as u8 + 1;
+            return Some(if store {
+                SveOp::StStruct {
+                    zt,
+                    pg,
+                    rn,
+                    offset,
+                    msz,
+                    nregs,
+                }
+            } else {
+                SveOp::LdStruct {
+                    zt,
+                    pg,
+                    rn,
+                    offset,
+                    msz,
+                    nregs,
+                }
+            });
+        }
+    }
     // LD1R*: load and broadcast one element.
     if (raw & 0xFE40_8000) == 0x8440_8000 {
         let (msz, esize, signed) = ld1_dtype((((raw >> 23) & 3) << 2) | ((raw >> 13) & 3));
@@ -1489,9 +1549,9 @@ pub fn decode(raw: u32) -> Option<SveOp> {
     let quad_reg = (raw & 0xFE60_E000) == 0xA400_0000 && ((raw >> 16) & 31) != 31;
     if quad_imm || quad_reg {
         let offset = if quad_imm {
-            QuadOffset::Imm(sign_extend((raw >> 16) & 0xF, 4) as i8)
+            ScalarOffset::Imm(sign_extend((raw >> 16) & 0xF, 4) as i8)
         } else {
-            QuadOffset::Reg(((raw >> 16) & 31) as u8)
+            ScalarOffset::Reg(((raw >> 16) & 31) as u8)
         };
         return Some(SveOp::Ld1Quadword {
             zt: (raw & 31) as u8,
@@ -2863,6 +2923,70 @@ fn exec_st1(cpu: &Cpu, mem: &mut Memory, zt: u8, pg: u8, base: u64, (esize, msz)
                 1 => mem.write_u16(addr, val as u16)?,
                 2 => mem.write_u32(addr, val as u32)?,
                 _ => mem.write_u64(addr, val)?,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The address of the first element of a multi-register load or store.
+fn struct_address(cpu: &Cpu, rn: u8, offset: ScalarOffset, nregs: u8, msz: u8) -> u64 {
+    let offset = match offset {
+        ScalarOffset::Imm(simm4) => (i64::from(simm4) * i64::from(nregs) * cpu.regs.vl_bytes() as i64) as u64,
+        ScalarOffset::Reg(rm) => cpu.regs.read_x(rm) << msz,
+    };
+    cpu.regs.read_x_or_sp(rn).wrapping_add(offset)
+}
+
+fn exec_ld_struct(
+    cpu: &mut Cpu,
+    mem: &mut Memory,
+    (zt, pg, base): (u8, u8, u64),
+    (msz, nregs): (u8, u8),
+) -> Result<(), CpuError> {
+    let pred = cpu.regs.p[pg as usize];
+    let count = u64::from(nregs);
+    let mut out = [0u128; 4];
+    for e in (0..(cpu.regs.vl_bytes() >> msz) as u32).filter(|&e| lane_active(pred, e, msz)) {
+        for (r, reg) in (0..count).zip(out.iter_mut()) {
+            let addr = base.wrapping_add((u64::from(e) * count + r) << msz);
+            *reg |= u128::from(load_element(mem, addr, msz, false)?) << (e * (8u32 << msz));
+        }
+    }
+    // Registers change only when every element was read.
+    for (r, value) in (0..nregs).zip(out) {
+        cpu.regs.write_q((zt + r) % 32, value);
+    }
+    Ok(())
+}
+
+fn exec_st_struct(
+    cpu: &Cpu,
+    mem: &mut Memory,
+    (zt, pg, base): (u8, u8, u64),
+    (msz, nregs): (u8, u8),
+) -> Result<(), CpuError> {
+    let pred = cpu.regs.p[pg as usize];
+    let count = u64::from(nregs);
+    let lanes = (cpu.regs.vl_bytes() >> msz) as u32;
+    let active = |&e: &u32| lane_active(pred, e, msz);
+    // Nothing is written when an active element would fault: check the span they cover before the first write.
+    if let (Some(first), Some(last)) = ((0..lanes).find(active), (0..lanes).rev().find(active)) {
+        let structure = count << msz;
+        mem.check_write_span(
+            base.wrapping_add(u64::from(first) * structure),
+            (u64::from(last - first + 1) * structure) as usize,
+        )?;
+    }
+    for e in (0..lanes).filter(active) {
+        for r in 0..nregs {
+            let addr = base.wrapping_add((u64::from(e) * count + u64::from(r)) << msz);
+            let value = (cpu.regs.read_q((zt + r) % 32) >> (e * (8u32 << msz))) as u64;
+            match msz {
+                0 => mem.write_u8(addr, value as u8)?,
+                1 => mem.write_u16(addr, value as u16)?,
+                2 => mem.write_u32(addr, value as u32)?,
+                _ => mem.write_u64(addr, value)?,
             }
         }
     }
@@ -4561,6 +4685,28 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             }
             cpu.regs.write_q(zd, out);
         }
+        SveOp::LdStruct {
+            zt,
+            pg,
+            rn,
+            offset,
+            msz,
+            nregs,
+        } => {
+            let base = struct_address(cpu, rn, offset, nregs, msz);
+            exec_ld_struct(cpu, mem, (zt, pg, base), (msz, nregs))?;
+        }
+        SveOp::StStruct {
+            zt,
+            pg,
+            rn,
+            offset,
+            msz,
+            nregs,
+        } => {
+            let base = struct_address(cpu, rn, offset, nregs, msz);
+            exec_st_struct(cpu, mem, (zt, pg, base), (msz, nregs))?;
+        }
         SveOp::Ld1Broadcast {
             zt,
             pg,
@@ -4593,8 +4739,8 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
         } => {
             let pred = cpu.regs.p[pg as usize];
             let offset = match offset {
-                QuadOffset::Imm(simm4) => (i64::from(simm4) * 16) as u64,
-                QuadOffset::Reg(rm) => cpu.regs.read_x(rm) << msz,
+                ScalarOffset::Imm(simm4) => (i64::from(simm4) * 16) as u64,
+                ScalarOffset::Reg(rm) => cpu.regs.read_x(rm) << msz,
             };
             let base = cpu.regs.read_x_or_sp(rn).wrapping_add(offset);
             // Always 16 bytes, whatever the vector length. A longer vector repeats them; today that is the register.
