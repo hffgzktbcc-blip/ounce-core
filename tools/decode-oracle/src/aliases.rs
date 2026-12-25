@@ -78,7 +78,8 @@ pub fn intentional_hint_nop(ounce_base: &str, oracle: &str) -> bool {
 }
 
 /// Intentional decoder choice: `BTI` and the barriers `DMB`, `DSB` and `ISB` change no state on this
-/// single-core emulator, and ounce decodes them as `Nop`. Counted as `INTENTIONAL_SYSTEM_NOP`, never as a pass.
+/// single-core emulator, and `CHKFEAT` is a hint that leaves `X16` alone without the features it asks about,
+/// so ounce decodes them as `Nop`. Counted as `INTENTIONAL_SYSTEM_NOP`, never as a pass.
 pub fn intentional_system_nop(oracle: &str) -> bool {
-    matches!(oracle, "bti" | "dmb" | "dsb" | "isb")
+    matches!(oracle, "bti" | "chkfeat" | "dmb" | "dsb" | "isb")
 }

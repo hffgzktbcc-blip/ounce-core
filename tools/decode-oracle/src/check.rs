@@ -1129,6 +1129,7 @@ mod tests {
             (0xd503_3bbf, "dmb ish"),
             (0xd503_3b9f, "dsb ish"),
             (0xd503_3fdf, "isb"),
+            (0xd503_251f, "chkfeat x16"),
         ] {
             assert!(matches!(run(word).tier, Tier::IntentionalSystemNop), "{what}");
             // The bucket needs ounce to say Nop: any other decode of the word is compared as usual.
@@ -1136,9 +1137,7 @@ mod tests {
             let other = tier_of(&Instruction::Clrex, &oracle, "Clrex", word);
             assert!(matches!(other, Tier::Fail(_)), "{what} decoded as CLREX");
         }
-        // ounce gives Nop, but the oracle names neither BTI nor a barrier.
-        for (word, what) in [(0xd503_203f, "yield"), (0xd503_251f, "chkfeat x16")] {
-            assert!(matches!(run(word).tier, Tier::Fail(_)), "{what}");
-        }
+        // ounce gives Nop, but the oracle names something the bucket does not list.
+        assert!(matches!(run(0xd503_203f).tier, Tier::Fail(_)), "yield");
     }
 }
