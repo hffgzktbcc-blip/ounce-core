@@ -10841,6 +10841,25 @@ fn run_elf_cli_inherit_env_and_host_cwd() {
     }
 }
 
+/// `--stdin` holds 64 MiB. A longer input used to be cut at the limit without a word, and the guest reported
+/// success on part of its data (found with `zstd` compressing the 200 MB Silesia corpus).
+#[test]
+fn run_elf_cli_refuses_stdin_over_the_limit() {
+    use super::runner::cli;
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/hello.elf").to_string();
+    let path = std::env::temp_dir().join(format!("ounce-stdin-limit-{}", std::process::id()));
+    let file = std::fs::File::create(&path).unwrap();
+    let run = |bytes: u64| {
+        file.set_len(bytes).unwrap();
+        cli(&[format!("--stdin={}", path.display()), "--".into(), fixture.clone()])
+    };
+    let at_limit = run(64 << 20);
+    let over_limit = run((64 << 20) + 1);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(at_limit, 0);
+    assert_eq!(over_limit, 2);
+}
+
 /// Edge-triggered and nested watching are refused, with one note: level-triggered reports in their place
 /// would change what an event loop does.
 #[test]
