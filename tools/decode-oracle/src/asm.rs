@@ -2281,6 +2281,15 @@ mod sve {
                 let e = f.u("esize")?;
                 one("rev", &[p(f.u("pd")?, e), p(f.u("pn")?, e)])
             }
+            "Unpack" => {
+                let e = f.u("esize")?;
+                let m = format!("{}unpk{}", su(!f.b("unsigned")?), if f.b("hi")? { "hi" } else { "lo" });
+                one(m, &[z(f.u("zd")?, e), z(f.u("zn")?, e.checked_sub(1)?)])
+            }
+            "PredUnpack" => one(
+                if f.b("hi")? { "punpkhi" } else { "punpklo" },
+                &[p(f.u("pd")?, 1), p(f.u("pn")?, 0)],
+            ),
             _ => return None,
         })
     }

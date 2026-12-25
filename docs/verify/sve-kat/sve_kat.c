@@ -2,7 +2,7 @@
  *
  * Covers vector and predicate ZIP1/ZIP2/UZP1/UZP2/TRN1/TRN2 (.b .h .s .d), EXT with all 256 imm8 values,
  * one-register TBL with crafted indices (in range, count-1, count, count+1, all ones, high bits set) and
- * vector and predicate REV, and the predicated conversions SCVTF, UCVTF, FCVTZS, FCVTZU and FCVT in every
+ * vector and predicate REV, SUNPKLO/SUNPKHI/UUNPKLO/UUNPKHI and PUNPKLO/PUNPKHI, and the predicated conversions SCVTF, UCVTF, FCVTZS, FCVTZU and FCVT in every
  * element-size pair (see the conversions section: FPCR RMode/FZ/FZ16/AHP/DN swept, FPSR flags digested).
  * It also covers the six SVE2 bitwise ternary instructions (EOR3, BCAX, BSL, BSL1N, BSL2N, NBSL) and the
  * SVE2 absolute-difference-and-accumulate pair SABA and UABA and the eight predicated halving add/subtract
@@ -1620,6 +1620,76 @@ static void run_predicate_instructions(void) {
     run_compact("d", compact_d);
 }
 
+/* ---- unpack ------------------------------------------------------------------------------------------ */
+
+#define UNPK_DEF(NAME, INSN)                                                                           \
+    static void NAME(uint8_t *d, const uint8_t *n) {                                                   \
+        __asm__ volatile(SVE_DIR "ldr q0, [%1]\n\t" INSN "\n\tstr q1, [%0]" :: "r"(d), "r"(n)           \
+                         : "v0", "v1", "memory");                                                      \
+    }
+#define PUNPK_DEF(NAME, INSN)                                                                          \
+    static void NAME(uint8_t *d, const uint8_t *n) {                                                   \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\t" INSN "\n\tstr p1, [%0]" :: "r"(d), "r"(n)           \
+                         : "p0", "p1", "memory");                                                      \
+    }
+#define UNPK_OPS(X, OP)                                                                                \
+    X(OP##_h, #OP " z1.h, z0.b") X(OP##_s, #OP " z1.s, z0.h") X(OP##_d, #OP " z1.d, z0.s")
+#define UNPK_DEF_OP(NAME, INSN) UNPK_DEF(NAME, INSN)
+UNPK_OPS(UNPK_DEF_OP, sunpklo)
+UNPK_OPS(UNPK_DEF_OP, sunpkhi)
+UNPK_OPS(UNPK_DEF_OP, uunpklo)
+UNPK_OPS(UNPK_DEF_OP, uunpkhi)
+PUNPK_DEF(punpklo_h, "punpklo p1.h, p0.b")
+PUNPK_DEF(punpkhi_h, "punpkhi p1.h, p0.b")
+
+static void run_unpk(const char *insn, void (*fn)(uint8_t *, const uint8_t *)) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < ITERS; i++) {
+        uint8_t n[16] __attribute__((aligned(16))), d[16] __attribute__((aligned(16)));
+        gen_vec(n);
+        fn(d, n);
+        fnv_bytes(&dg, d, 16);
+        if (i < DETAIL) {
+            printf("  %s i=%u", insn, i);
+            print_hex("n", n, 16);
+            print_hex("d", d, 16);
+            printf("\n");
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, ITERS, dg.h);
+    total_cases += ITERS;
+}
+
+static void run_punpk(const char *insn, void (*fn)(uint8_t *, const uint8_t *)) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < ITERS; i++) {
+        uint8_t n[2], d[2];
+        gen_pred(n);
+        fn(d, n);
+        fnv_bytes(&dg, d, 2);
+        if (i < DETAIL) {
+            printf("  %s i=%u", insn, i);
+            print_hex("n", n, 2);
+            print_hex("d", d, 2);
+            printf("\n");
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, ITERS, dg.h);
+    total_cases += ITERS;
+}
+
+static void run_unpack(void) {
+#define UNPK_CALL(NAME, INSN) run_unpk(INSN, NAME);
+    UNPK_OPS(UNPK_CALL, sunpklo)
+    UNPK_OPS(UNPK_CALL, sunpkhi)
+    UNPK_OPS(UNPK_CALL, uunpklo)
+    UNPK_OPS(UNPK_CALL, uunpkhi)
+    run_punpk("punpklo", punpklo_h);
+    run_punpk("punpkhi", punpkhi_h);
+}
+
 /* ---- immediate-operand forms ------------------------------------------------------------------------ */
 
 typedef void (*imm_fn)(uint8_t *, const uint8_t *, const uint8_t *, uint64_t, uint64_t *);
@@ -1871,6 +1941,8 @@ int main(void) {
     run_prev("h", prev_h);
     run_prev("s", prev_s);
     run_prev("d", prev_d);
+
+    run_unpack();
 
     run_predicate_instructions();
 

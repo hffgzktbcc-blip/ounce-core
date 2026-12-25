@@ -872,6 +872,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `PTRUE`/`PTRUES`, `PFALSE`, `PTEST`, `BRKA`/`BRKB`/`BRKAS`/`BRKBS`, predicate `AND`/`BIC`/`EOR`/`ORR`/`NAND`/`NOR`/`ORN`
   (`S`), `WHILELT`/`WHILELO`/`WHILELE`/`WHILELS`, `INDEX`, `SEL`, `COMPACT`, vector and predicate
   `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, `REV` (vector and predicate),
+  `SUNPKLO`/`SUNPKHI`/`UUNPKLO`/`UUNPKHI`, `PUNPKLO`/`PUNPKHI`,
   predicated `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU`/`FCVT` (half, single, double), `MOVPRFX`, `DUP` element/GPR/imm, `CPY` imm,
   `LDR`/`STR Zt`, `LDR`/`STR Pt`, `LD1{B,H,W,D}`/`ST1{B,H,W,D}` including widening `LD1`/`LD1S{B,H,W}` and narrowing
   `ST1{B,H,W}`, unpredicated and predicated `ADD`/`SUB`/`MUL`/`MLA`/`MLS`/`MAD`/`MSB`,

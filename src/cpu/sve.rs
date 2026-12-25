@@ -12,7 +12,7 @@
 //! - Immediate operand: integer `ADD`/`SUB`/`SUBR` and saturating forms, `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FDUP`/`FCPY`, unpredicated `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN`, `FCM<cc> #0.0`
 //! - Element counts on vectors (`INC`/`DEC<H|W|D>`) and saturating `SQINC`/`UQINC`/`SQDEC`/`UQDEC` (vector and scalar)
 //! - `UADDV` / `SADDV`, `SMAXV` / `UMAXV` / `SMINV` / `UMINV`, `FADDV` / `FMAXNMV` / `FMINNMV` / `FMAXV` / `FMINV`
-//! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, and `REV` (vector and predicate)
+//! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, `REV` (vector and predicate), and `SUNPKLO`/`SUNPKHI`/`UUNPKLO`/`UUNPKHI`/`PUNPKLO`/`PUNPKHI`
 //! - Predicated (`Pg/M`) conversions `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU` (half, single and double, same-size and mixed-size) and `FCVT` between half, single and double (an `FCVTZS` result narrower than its container is sign-extended, as on hardware)
 
 use crate::mmu::Memory;
@@ -860,6 +860,21 @@ pub enum SveOp {
         pd: u8,
         pn: u8,
         esize: u8,
+    },
+    /// `SUNPKLO`/`SUNPKHI`/`UUNPKLO`/`UUNPKHI`: the low or high half of `Zn`'s narrow elements, widened into `Zd`.
+    Unpack {
+        zd: u8,
+        zn: u8,
+        /// Destination element size.
+        esize: u8,
+        unsigned: bool,
+        hi: bool,
+    },
+    /// `PUNPKLO`/`PUNPKHI`: the low or high half of `Pn`'s bits, each widened to a halfword predicate element.
+    PredUnpack {
+        pd: u8,
+        pn: u8,
+        hi: bool,
     },
     /// `ADD`/`SUB`/`SUBR`/`SQADD`/`UQADD`/`SQSUB`/`UQSUB` (unsigned `imm8`, optionally `LSL #8`, already applied),
     /// `SMAX`/`SMIN`/`MUL` (signed `imm8`) and `UMAX`/`UMIN` (unsigned `imm8`). Unpredicated.
@@ -2222,6 +2237,24 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             zd: (raw & 31) as u8,
             zn: ((raw >> 5) & 31) as u8,
             esize,
+        });
+    }
+    // `SUNPKLO`/`SUNPKHI`/`UUNPKLO`/`UUNPKHI`: bit 17 is unsigned, bit 16 the high half. No `.B` destination.
+    if (raw & 0xFF3C_FC00) == 0x0530_3800 && esize != 0 {
+        return Some(SveOp::Unpack {
+            zd: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            esize,
+            unsigned: (raw >> 17) & 1 != 0,
+            hi: (raw >> 16) & 1 != 0,
+        });
+    }
+    // `PUNPKLO`/`PUNPKHI`.
+    if (raw & 0xFFFE_FE10) == 0x0530_4000 {
+        return Some(SveOp::PredUnpack {
+            pd: (raw & 15) as u8,
+            pn: ((raw >> 5) & 15) as u8,
+            hi: (raw >> 16) & 1 != 0,
         });
     }
     if (raw & 0xFF3F_FE10) == 0x0534_4000 {
@@ -4598,6 +4631,41 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 out[e] = src[lanes - 1 - e];
             }
             cpu.regs.p[pd as usize] = join_chunks(&out, bits) as u16;
+        }
+        SveOp::Unpack {
+            zd,
+            zn,
+            esize,
+            unsigned,
+            hi,
+        } => {
+            let bits = 8u32 << esize;
+            let half = bits / 2;
+            let lanes = (vl >> esize) as u32;
+            let first = if hi { lanes } else { 0 };
+            let src = cpu.regs.read_q(zn);
+            let mut out = 0u128;
+            for i in 0..lanes {
+                let narrow = (src >> ((first + i) * half)) as u64 & lane_mask(half);
+                let wide = if unsigned {
+                    narrow
+                } else {
+                    sign_extend_u64(narrow, half) as u64 & lane_mask(bits)
+                };
+                out |= u128::from(wide) << (i * bits);
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::PredUnpack { pd, pn, hi } => {
+            // Halfword elements of the result; each takes one bit of the chosen half of `Pn`.
+            let elements = (vl / 2) as u32;
+            let first = if hi { elements } else { 0 };
+            let src = cpu.regs.p[pn as usize];
+            let mut out = 0u16;
+            for e in 0..elements {
+                out |= ((src >> (first + e)) & 1) << (2 * e);
+            }
+            cpu.regs.p[pd as usize] = out;
         }
     }
     Ok(())

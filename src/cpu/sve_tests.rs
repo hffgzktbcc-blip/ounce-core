@@ -127,10 +127,175 @@ fn sve_decode_and_unimplemented_neighbours() {
         0x05A2_0020,    // ZIP1 Zd.Q (F64MM, not implemented)
         0x0522_5820,    // predicate ZIP/UZP/TRN with opc=6 (unallocated)
         0x0522_5C20,    // predicate ZIP/UZP/TRN with opc=7 (unallocated)
-        0x0530_4020,    // PUNPKLO (not implemented; neighbours predicate REV)
+        0x0530_4030,    // PUNPKLO with bit 4 set (unallocated; neighbours predicate REV)
         0x0560_0C20,    // SVE2 EXT (constructive two-register form)
         0x0523_2820,    // TBL (two-register, SVE2)
         0x0522_2C20,    // TBX (SVE2)
+    ] {
+        assert!(
+            matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
+            "{raw:08x} must stay Unimplemented"
+        );
+    }
+}
+
+/// `(word, source register, result)`, recorded from `qemu-aarch64` 8.2.2 at a 128-bit vector length. The source is Zn
+/// (or Pn for `PUNPK*`), the result Zd (or Pd); both registers 0 and 1 are loaded with the source.
+#[rustfmt::skip]
+const UNPACK_ROWS: &[(u32, u128, u128)] = &[
+    // sunpklo z0.h, z1.b
+    (0x05703820, 0x80017ffffedc0123ff007f8001fe8081, 0xffff0000007fff800001fffeff80ff81),
+    // sunpklo z0.h, z1.b
+    (0x05703820, 0x7f80ff001234567880000000fffffffe, 0xff80000000000000fffffffffffffffe),
+    // sunpklo z0.h, z0.b
+    (0x05703800, 0xff8180ffece8575b7f007f80fe017f7f, 0x007f0000007fff80fffe0001007f007f),
+    // sunpklo z0.s, z1.h
+    (0x05b03820, 0x80017ffffedc0123ff007f8001fe8081, 0xffffff0000007f80000001feffff8081),
+    // sunpklo z0.s, z1.h
+    (0x05b03820, 0x7f80ff001234567880000000fffffffe, 0xffff800000000000fffffffffffffffe),
+    // sunpklo z0.s, z0.h
+    (0x05b03800, 0xff8180ffece8575b7f007f80fe017f7f, 0x00007f0000007f80fffffe0100007f7f),
+    // sunpklo z0.d, z1.s
+    (0x05f03820, 0x80017ffffedc0123ff007f8001fe8081, 0xffffffffff007f800000000001fe8081),
+    // sunpklo z0.d, z1.s
+    (0x05f03820, 0x7f80ff001234567880000000fffffffe, 0xffffffff80000000fffffffffffffffe),
+    // sunpklo z0.d, z0.s
+    (0x05f03800, 0xff8180ffece8575b7f007f80fe017f7f, 0x000000007f007f80fffffffffe017f7f),
+    // sunpkhi z0.h, z1.b
+    (0x05713820, 0x80017ffffedc0123ff007f8001fe8081, 0xff800001007ffffffffeffdc00010023),
+    // sunpkhi z0.h, z1.b
+    (0x05713820, 0x7f80ff001234567880000000fffffffe, 0x007fff80ffff00000012003400560078),
+    // sunpkhi z0.h, z0.b
+    (0x05713800, 0xff8180ffece8575b7f007f80fe017f7f, 0xffffff81ff80ffffffecffe80057005b),
+    // sunpkhi z0.s, z1.h
+    (0x05b13820, 0x80017ffffedc0123ff007f8001fe8081, 0xffff800100007ffffffffedc00000123),
+    // sunpkhi z0.s, z1.h
+    (0x05b13820, 0x7f80ff001234567880000000fffffffe, 0x00007f80ffffff000000123400005678),
+    // sunpkhi z0.s, z0.h
+    (0x05b13800, 0xff8180ffece8575b7f007f80fe017f7f, 0xffffff81ffff80ffffffece80000575b),
+    // sunpkhi z0.d, z1.s
+    (0x05f13820, 0x80017ffffedc0123ff007f8001fe8081, 0xffffffff80017ffffffffffffedc0123),
+    // sunpkhi z0.d, z1.s
+    (0x05f13820, 0x7f80ff001234567880000000fffffffe, 0x000000007f80ff000000000012345678),
+    // sunpkhi z0.d, z0.s
+    (0x05f13800, 0xff8180ffece8575b7f007f80fe017f7f, 0xffffffffff8180ffffffffffece8575b),
+    // uunpklo z0.h, z1.b
+    (0x05723820, 0x80017ffffedc0123ff007f8001fe8081, 0x00ff0000007f0080000100fe00800081),
+    // uunpklo z0.h, z1.b
+    (0x05723820, 0x7f80ff001234567880000000fffffffe, 0x008000000000000000ff00ff00ff00fe),
+    // uunpklo z0.h, z0.b
+    (0x05723800, 0xff8180ffece8575b7f007f80fe017f7f, 0x007f0000007f008000fe0001007f007f),
+    // uunpklo z0.s, z1.h
+    (0x05b23820, 0x80017ffffedc0123ff007f8001fe8081, 0x0000ff0000007f80000001fe00008081),
+    // uunpklo z0.s, z1.h
+    (0x05b23820, 0x7f80ff001234567880000000fffffffe, 0x00008000000000000000ffff0000fffe),
+    // uunpklo z0.s, z0.h
+    (0x05b23800, 0xff8180ffece8575b7f007f80fe017f7f, 0x00007f0000007f800000fe0100007f7f),
+    // uunpklo z0.d, z1.s
+    (0x05f23820, 0x80017ffffedc0123ff007f8001fe8081, 0x00000000ff007f800000000001fe8081),
+    // uunpklo z0.d, z1.s
+    (0x05f23820, 0x7f80ff001234567880000000fffffffe, 0x000000008000000000000000fffffffe),
+    // uunpklo z0.d, z0.s
+    (0x05f23800, 0xff8180ffece8575b7f007f80fe017f7f, 0x000000007f007f8000000000fe017f7f),
+    // uunpkhi z0.h, z1.b
+    (0x05733820, 0x80017ffffedc0123ff007f8001fe8081, 0x00800001007f00ff00fe00dc00010023),
+    // uunpkhi z0.h, z1.b
+    (0x05733820, 0x7f80ff001234567880000000fffffffe, 0x007f008000ff00000012003400560078),
+    // uunpkhi z0.h, z0.b
+    (0x05733800, 0xff8180ffece8575b7f007f80fe017f7f, 0x00ff0081008000ff00ec00e80057005b),
+    // uunpkhi z0.s, z1.h
+    (0x05b33820, 0x80017ffffedc0123ff007f8001fe8081, 0x0000800100007fff0000fedc00000123),
+    // uunpkhi z0.s, z1.h
+    (0x05b33820, 0x7f80ff001234567880000000fffffffe, 0x00007f800000ff000000123400005678),
+    // uunpkhi z0.s, z0.h
+    (0x05b33800, 0xff8180ffece8575b7f007f80fe017f7f, 0x0000ff81000080ff0000ece80000575b),
+    // uunpkhi z0.d, z1.s
+    (0x05f33820, 0x80017ffffedc0123ff007f8001fe8081, 0x0000000080017fff00000000fedc0123),
+    // uunpkhi z0.d, z1.s
+    (0x05f33820, 0x7f80ff001234567880000000fffffffe, 0x000000007f80ff000000000012345678),
+    // uunpkhi z0.d, z0.s
+    (0x05f33800, 0xff8180ffece8575b7f007f80fe017f7f, 0x00000000ff8180ff00000000ece8575b),
+    // punpklo p0.h, p1.b
+    (0x05304020, 0xffff, 0x5555),
+    // punpklo p0.h, p1.b
+    (0x05304020, 0x0000, 0x0000),
+    // punpklo p0.h, p1.b
+    (0x05304020, 0x00ff, 0x5555),
+    // punpklo p0.h, p1.b
+    (0x05304020, 0xff00, 0x0000),
+    // punpklo p0.h, p1.b
+    (0x05304020, 0xa5c3, 0x5005),
+    // punpklo p0.h, p1.b
+    (0x05304020, 0x8001, 0x0001),
+    // punpklo p0.h, p1.b
+    (0x05304020, 0x5a3c, 0x0550),
+    // punpklo p0.h, p0.b
+    (0x05304000, 0xc3a5, 0x4411),
+    // punpkhi p0.h, p1.b
+    (0x05314020, 0xffff, 0x5555),
+    // punpkhi p0.h, p1.b
+    (0x05314020, 0x0000, 0x0000),
+    // punpkhi p0.h, p1.b
+    (0x05314020, 0x00ff, 0x0000),
+    // punpkhi p0.h, p1.b
+    (0x05314020, 0xff00, 0x5555),
+    // punpkhi p0.h, p1.b
+    (0x05314020, 0xa5c3, 0x4411),
+    // punpkhi p0.h, p1.b
+    (0x05314020, 0x8001, 0x4000),
+    // punpkhi p0.h, p1.b
+    (0x05314020, 0x5a3c, 0x1144),
+    // punpkhi p0.h, p0.b
+    (0x05314000, 0xc3a5, 0x5005),
+];
+
+#[test]
+fn sve_unpack_matches_qemu_on_all_tiers() {
+    for &(word, src, expected) in UNPACK_ROWS {
+        let predicate = word & 0xFF00_0000 == 0x0500_0000 && word & 0x0000_FC00 == 0x0000_4000;
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, SVC0], |cpu, _| {
+                for r in 0..2 {
+                    cpu.regs.write_q(r, src);
+                    cpu.regs.p[r as usize] = src as u16;
+                }
+            });
+            let got = if predicate {
+                u128::from(cpu.regs.p[0])
+            } else {
+                cpu.regs.read_q(0)
+            };
+            assert_eq!(got, expected, "tier {tier} word {word:08x} src {src:032x}");
+        }
+    }
+}
+
+#[test]
+fn sve_unpack_decode_and_unimplemented_neighbours() {
+    assert_eq!(
+        decoder::decode(0x05F2_3820), // uunpklo z0.d, z1.s
+        Instruction::Sve(SveOp::Unpack {
+            zd: 0,
+            zn: 1,
+            esize: 3,
+            unsigned: true,
+            hi: false
+        })
+    );
+    assert_eq!(
+        decoder::decode(0x0531_41EF), // punpkhi p15.h, p15.b
+        Instruction::Sve(SveOp::PredUnpack {
+            pd: 15,
+            pn: 15,
+            hi: true
+        })
+    );
+    for raw in [
+        0x0530_3820u32, // SUNPKLO with a .B destination (unallocated)
+        0x0533_3820,    // UUNPKHI with a .B destination (unallocated)
+        0x0532_4020,    // PUNPK with bit 17 set (unallocated)
+        0x0530_4230,    // PUNPK with bits 9 and 4 set (unallocated)
+        0x0570_4020,    // PUNPK with size 1 (unallocated)
     ] {
         assert!(
             matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
