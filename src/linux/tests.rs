@@ -13837,3 +13837,39 @@ fn mlock_family_runs_on_every_tier() {
         assert_eq!(r.stop, Stop::Exited(0), "mlock on {tier:?}: {r:?}");
     }
 }
+
+/// Freed addresses are used again: once nothing is left above the last mapping, `mmap` and a moving
+/// `mremap` take a freed span lower in the window instead of failing.
+#[test]
+fn mmap_reuses_freed_addresses_once_the_window_is_used_up() {
+    use super::layout::Layout;
+    use super::syscalls::{Outcome, Process};
+    use crate::mmu::Memory;
+    const SYS_MUNMAP: u64 = 215;
+    const SYS_MREMAP: u64 = 216;
+    const SYS_MMAP: u64 = 222;
+    const BIG: u64 = 1 << 45; // PROT_NONE reservations hold no memory
+    const MAP: u64 = 0x22; // MAP_PRIVATE | MAP_ANONYMOUS
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    let mut call = |nr: u64, args: [u64; 6]| match proc.dispatch(nr, args, &mut mem, &mut out) {
+        Outcome::Return(v) => v,
+        _ => panic!("syscall {nr} did not return"),
+    };
+    let limit = Layout::emulated().mmap_limit;
+    let low = call(SYS_MMAP, [0, BIG, 0, MAP, u64::MAX, 0]) as u64;
+    let page = call(SYS_MMAP, [0, 0x1000, 3, MAP, u64::MAX, 0]) as u64;
+    assert_eq!(page, low + BIG);
+    let rest = limit - (page + 0x1000);
+    assert_eq!(call(SYS_MMAP, [0, rest, 0, MAP, u64::MAX, 0]) as u64, page + 0x1000);
+    assert_eq!(
+        call(SYS_MMAP, [0, 0x1000, 3, MAP, u64::MAX, 0]),
+        -12,
+        "the window is full"
+    );
+    assert_eq!(call(SYS_MUNMAP, [low, BIG, 0, 0, 0, 0]), 0);
+    assert_eq!(call(SYS_MMAP, [0, 0x1000, 3, MAP, u64::MAX, 0]) as u64, low);
+    // The page cannot grow where it is, so it moves into what was freed.
+    assert_eq!(call(SYS_MREMAP, [page, 0x1000, 0x2000, 1, 0, 0]) as u64, low + 0x1000);
+}
