@@ -53,7 +53,7 @@ for s in range(lo, hi):
         res.write(json.dumps(rec) + "\n"); res.flush(); os.remove(S); os.remove(E); continue
     bad = {}
     for cpu in ENGINES:
-        o = run([B, "run-elf", E, f"--cpu={cpu}", "--max-insns=20000000"])
+        o = run([B, "run-elf", E, f"--cpu={cpu}"] + ([] if cpu == "native" else ["--max-insns=20000000"]))
         ok = o[1] == chip[1] and (o[0] == chip[0] or (chip[0] < 0 and o[0] != 0))
         if not ok:
             fa, fb = fields(o[1]), fields(chip[1])
@@ -71,22 +71,25 @@ for s in range(lo, hi):
 
 # Summary for the job log (artifacts may not be readable where the results are collected).
 res.close()
-n = asm = sigill = mism = unstable = 0
-shown = 0
+n = asm = sigill = unstable = 0
+per = {e: 0 for e in ENGINES}
+shown = {e: 0 for e in ENGINES}
 for ln in open(os.path.join(outd, f"res-{prof}-{lo}.jsonl")):
     r = json.loads(ln); n += 1
     if "asm_error" in r: asm += 1; continue
     if r.get("chip_sigill"): sigill += 1; continue
-    if "bad" in r:
-        if not r.get("chip_stable", True): unstable += 1; continue
-        mism += 1
-        if shown < 6:
-            shown += 1
-            for cpu, b in r["bad"].items():
-                d = dict(list(b["diff"].items())[:6])
-                print(f"MISMATCH seed={r['seed']} prof={prof} engine={cpu} rc={b['rc']} err={b['err'][-160:]!r} diff={json.dumps(d)[:900]}")
+    if "bad" not in r: continue
+    if not r.get("chip_stable", True): unstable += 1; continue
+    for cpu, b in r["bad"].items():
+        per[cpu] += 1
+        if shown[cpu] < 3:
+            shown[cpu] += 1
+            d = dict(list(b["diff"].items())[:8])
+            print(f"MISMATCH seed={r['seed']} prof={prof} engine={cpu} rc={b['rc']} err={b['err'][-200:]!r} diff={json.dumps(d)[:1200]}")
             src = os.path.join(outd, "bad", f"d_{prof}_{r['seed']}.S")
-            if os.path.exists(src) and shown <= 2:
-                print("SOURCE " + open(src).read().replace("\n", " ; ")[:3000])
-print(f"SUMMARY prof={prof} seeds={lo}-{hi} programs={n} asm_errors={asm} chip_sigill={sigill} "
-      f"chip_unstable={unstable} mismatched={mism} engines={' '.join(ENGINES)}")
+            if os.path.exists(src) and shown[cpu] == 1:
+                body = open(src).read()
+                k = body.find("loop:")
+                print("SOURCE " + body[k:k + 2500].replace("\n", " ; "))
+print(f"SUMMARY prof={prof} seeds={lo}-{hi} programs={n} asm_errors={asm} chip_sigill={sigill} chip_unstable={unstable} "
+      + " ".join(f"{e}_mismatched={per[e]}" for e in ENGINES))
