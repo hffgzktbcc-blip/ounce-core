@@ -1800,6 +1800,17 @@ mod sve {
                 };
                 one(m, &[format!("{{{}}}", z(f.u("zt")?, f.u("esize")?)), merge(f.u("pg")?, false), address])
             }
+            "HistSeg" => one("histseg", &[z(f.u("zd")?, 0), z(f.u("zn")?, 0), z(f.u("zm")?, 0)]),
+            "HistCnt" => {
+                let e = f.u("esize")?;
+                let operands = [z(f.u("zd")?, e), merge(f.u("pg")?, false), z(f.u("zn")?, e), z(f.u("zm")?, e)];
+                one("histcnt", &operands)
+            }
+            "Match" => {
+                let e = f.u("esize")?;
+                let m = if f.b("negate")? { "nmatch" } else { "match" };
+                one(m, &[p(f.u("pd")?, e), merge(f.u("pg")?, false), z(f.u("zn")?, e), z(f.u("zm")?, e)])
+            }
             "CpyScalar" => {
                 let (esize, rn) = (f.u("esize")?, f.u("rn")?);
                 let src = if f.b("simd")? {

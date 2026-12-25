@@ -11,6 +11,7 @@
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - Immediate operand: integer `ADD`/`SUB`/`SUBR` and saturating forms, `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FDUP`/`FCPY`, unpredicated `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN`, `FCM<cc> #0.0`
 //! - Element counts on vectors (`INC`/`DEC<H|W|D>`) and saturating `SQINC`/`UQINC`/`SQDEC`/`UQDEC` (vector and scalar)
+//! - SVE2 `HISTSEG`, `HISTCNT`, `MATCH`, `NMATCH`
 //! - `CPY` from a general or SIMD&FP register and predicate `SEL`
 //! - Unpredicated `MUL`, `SMULH`, `UMULH`, `SQADD`, `UQADD`, `SQSUB`, `UQSUB`, two-register `TBL` and `TBX`
 //! - `LD2`/`LD3`/`LD4` and `ST2`/`ST3`/`ST4` (B, H, W, D), immediate and register offsets
@@ -845,6 +846,29 @@ pub enum SveOp {
         esize: u8,
         msz: u8,
         signed: bool,
+    },
+    /// SVE2 `HISTSEG`: for each byte of `Zn`, how often it occurs among the bytes of `Zm` in the same quadword.
+    HistSeg {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+    },
+    /// SVE2 `HISTCNT` (S and D): for each active lane of `Zn`, how many active lanes of `Zm` up to it are equal.
+    HistCnt {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+    },
+    /// SVE2 `MATCH` and `NMATCH` (B and H): which active lanes of `Zn` occur in the same quadword of `Zm`.
+    Match {
+        pd: u8,
+        pg: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        negate: bool,
     },
     /// `CPY` (`MOV Zd.<T>, Pg/M, <R><n|SP>` or `<V><n>`): write a scalar to the active lanes. `simd` takes the
     /// value from `Vn`, otherwise from `Xn|SP`.
@@ -2633,6 +2657,32 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             rn: ((raw >> 5) & 31) as u8,
             esize: ((raw >> 22) & 3) as u8,
             simd: (raw >> 19) & 1 == 0,
+        });
+    }
+    if (raw & 0xFFE0_FC00) == 0x4520_A000 {
+        return Some(SveOp::HistSeg {
+            zd: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+        });
+    }
+    if (raw & 0xFFA0_E000) == 0x45A0_C000 {
+        return Some(SveOp::HistCnt {
+            zd: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+        });
+    }
+    if (raw & 0xFFA0_E000) == 0x4520_8000 {
+        return Some(SveOp::Match {
+            pd: (raw & 15) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+            esize: ((raw >> 22) & 1) as u8,
+            negate: (raw >> 4) & 1 != 0,
         });
     }
     if (raw & 0xFF20_FC00) == 0x0520_3000 {
@@ -4775,6 +4825,51 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 out |= u128::from(r) << shift;
             }
             cpu.regs.write_q(zd, out);
+        }
+        SveOp::HistSeg { zd, zn, zm } => {
+            // One quadword segment per 128 bits; today the register is one segment.
+            let (n, m) = (cpu.regs.read_q(zn).to_le_bytes(), cpu.regs.read_q(zm).to_le_bytes());
+            let out = n.map(|x| m.iter().filter(|&&y| y == x).count() as u8);
+            cpu.regs.write_q(zd, u128::from_le_bytes(out));
+        }
+        SveOp::HistCnt { zd, pg, zn, zm, esize } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let (n, m) = (cpu.regs.read_q(zn), cpu.regs.read_q(zm));
+            let mut out = 0u128;
+            for e in (0..(vl >> esize) as u32).filter(|&e| lane_active(pred, e, esize)) {
+                let x = (n >> (e * bits)) as u64 & mask;
+                let count = (0..=e)
+                    .filter(|&i| lane_active(pred, i, esize) && (m >> (i * bits)) as u64 & mask == x)
+                    .count();
+                out |= (count as u128) << (e * bits);
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::Match {
+            pd,
+            pg,
+            zn,
+            zm,
+            esize,
+            negate,
+        } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let per_segment = 128 / bits;
+            let pred = cpu.regs.p[pg as usize];
+            let (n, m) = (cpu.regs.read_q(zn), cpu.regs.read_q(zm));
+            let mut res = 0u16;
+            for e in (0..(vl >> esize) as u32).filter(|&e| lane_active(pred, e, esize)) {
+                let x = (n >> (e * bits)) as u64 & mask;
+                let found = (0..per_segment).any(|i| (m >> (i * bits)) as u64 & mask == x);
+                if found != negate {
+                    res |= 1 << (e << esize);
+                }
+            }
+            cpu.regs.p[pd as usize] = res;
+            pred_test(cpu, pred, res, esize);
         }
         SveOp::CpyScalar {
             zd,

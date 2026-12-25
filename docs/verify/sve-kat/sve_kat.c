@@ -35,6 +35,7 @@
  * It also covers the multi-register loads and stores LD2 to LD4 and ST2 to ST4.
  * It also covers the unpredicated MUL, SMULH, UMULH and saturating add/subtract, and two-register TBL and TBX.
  * It also covers CPY from a general or SIMD&FP register, and predicate SEL.
+ * It also covers the SVE2 HISTSEG, HISTCNT, MATCH and NMATCH.
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -2243,6 +2244,58 @@ static void run_copies_and_selects(void) {
     total_cases += ITERS;
 }
 
+/* ---- SVE2 histogram and match ------------------------------------------------------------------------ */
+
+#define HISTOGRAMS_ALL(X)                                                                              \
+    X(histseg_b, "histseg z0.b, z1.b, z0.b")                                                           \
+    X(histcnt_s, "histcnt z0.s, p0/z, z1.s, z0.s")                                                     \
+    X(histcnt_d, "histcnt z0.d, p0/z, z1.d, z0.d")
+HISTOGRAMS_ALL(DATA_DEF)
+
+/* The predicate and the flags, over inputs with few distinct bytes so that lanes often match. */
+typedef void (*match_fn)(uint8_t *d, const uint8_t *pg, const uint8_t *n, const uint8_t *m);
+
+#define MATCH_DEF(NAME, INSN)                                                                          \
+    static void NAME(uint8_t *d, const uint8_t *pg, const uint8_t *n, const uint8_t *m) {              \
+        uint64_t flags;                                                                                \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\tldr q0, [%2]\n\tldr q1, [%3]\n\t" INSN               \
+                         "\n\tmrs %4, nzcv\n\tstr p1, [%0]" : "+r"(d), "+r"(pg), "+r"(n), "+r"(m),     \
+                         "=&r"(flags) :: "p0", "p1", "v0", "v1", "cc", "memory");                      \
+        d[2] = (uint8_t)(flags >> 28);                                                                 \
+    }
+#define MATCHES_ALL(X)                                                                                 \
+    X(match_b, "match p1.b, p0/z, z0.b, z1.b") X(match_h, "match p1.h, p0/z, z0.h, z1.h")             \
+    X(nmatch_b, "nmatch p1.b, p0/z, z0.b, z1.b") X(nmatch_h, "nmatch p1.h, p0/z, z0.h, z1.h")
+MATCHES_ALL(MATCH_DEF)
+
+static void gen_few(uint8_t *out) {
+    static const uint8_t values[] = {0x00, 0x41, 0x82, 0x41, 0x00, 0x07};
+    for (int i = 0; i < 16; i++) out[i] = values[rng() % sizeof values];
+}
+
+static void run_match(const char *insn, match_fn fn) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < ITERS; i++) {
+        uint8_t n[16] __attribute__((aligned(16))), m[16] __attribute__((aligned(16))), d[3], pg[2];
+        gen_few(n);
+        gen_few(m);
+        gen_pred(pg);
+        fn(d, pg, n, m);
+        fnv_bytes(&dg, d, 3);
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, ITERS, dg.h);
+    total_cases += ITERS;
+}
+
+static void run_histograms(void) {
+#define HISTOGRAM_CALL(NAME, INSN)                                                                     \
+    run_data(INSN, NAME, 0);
+    HISTOGRAMS_ALL(HISTOGRAM_CALL)
+#define MATCH_CALL(NAME, INSN) run_match(#NAME, NAME);
+    MATCHES_ALL(MATCH_CALL)
+}
+
 int main(void) {
     int64_t vl = read_vl();
     printf("VL=%lld\n", (long long)vl);
@@ -2703,6 +2756,7 @@ int main(void) {
     run_multi_register();
     run_vector_arithmetic();
     run_copies_and_selects();
+    run_histograms();
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
