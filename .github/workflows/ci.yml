@@ -382,9 +382,15 @@ jobs:
           for name in crypto_kat epoll flock_kat hwcap_kat itimer lse_kat signalfd sigwait waitintr; do
             timeout 60 "./tests/linux-elf/bin/$name.elf" < /dev/null | check "tests/linux-elf/$name.expected" "$name" || fail=1
           done
-          # select_kat asks about a closed descriptor past the end of the usual 64-entry table. This script's
-          # bash holds a high descriptor, so start the program from a shell that does not.
-          sh -c 'timeout 60 ./tests/linux-elf/bin/select_kat.elf < /dev/null; exit $?' \
+          # select_kat asks about a closed descriptor past the end of the usual 64-entry table. The runner's
+          # shells hold high descriptors, and a child's table is sized by what is open when it is forked, so
+          # close them all first and only then fork.
+          timeout 60 python3 -c 'import os, sys
+          os.closerange(3, 1 << 20)
+          pid = os.fork()
+          if pid == 0:
+              os.execv(sys.argv[1], sys.argv[1:])
+          sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))' ./tests/linux-elf/bin/select_kat.elf < /dev/null \
             | check tests/linux-elf/select_kat.expected select_kat || fail=1
           # chown and procinfo_kat expect uid and gid 1000, which the runner's own user is not; procinfo_kat
           # also expects to lead its session.
