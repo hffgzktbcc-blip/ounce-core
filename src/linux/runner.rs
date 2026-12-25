@@ -844,8 +844,9 @@ impl TaskTable {
         }
     }
 
-    /// Makes runnable the threads whose blocked `rt_sigtimedwait` or signalfd read now has something to return: a
-    /// signal was sent, a thread that would have taken one exited, or the timeout passed.
+    /// Makes runnable the threads whose blocked `rt_sigtimedwait` or signalfd read now has something to return, or
+    /// whose blocked `pselect6` or `epoll_pwait` a signal ends: a signal was sent, a thread that would have taken
+    /// one exited, or the timeout passed.
     fn wake_signal_waiters(&mut self, retired: Option<u64>) {
         for Task { proc, threads, .. } in &mut self.tasks {
             if proc.has_signal_waiters() {

@@ -369,22 +369,26 @@ impl Threads {
         self.switch_from_current(cpu)
     }
 
-    /// Lets every thread blocked for a signal whose call `ready` says can now return run it again.
+    /// Lets every thread blocked for a signal whose call `ready` says can now return run it again. A `pselect6` or
+    /// `epoll_pwait` that a signal ends is one too, blocked as for I/O.
     pub fn wake_signal_waiters(&mut self, ready: impl Fn(u32) -> bool) {
         for t in self.list.iter_mut() {
-            if t.waiting_signal.is_some() && ready(t.tid) {
+            if (t.waiting_signal.is_some() || t.io_blocked) && ready(t.tid) {
                 t.waiting_signal = None;
+                t.io_blocked = false;
             }
         }
     }
 
-    /// No guest task can run: `tid`, blocked for a signal, becomes current and runs its call again, which
-    /// lets the time pass (`take_expired` tells it). False when `tid` is not so blocked.
+    /// No guest task can run: `tid`, blocked for a signal or in a wait that a signal ends, becomes current and runs
+    /// its call again, which lets the time pass (`take_expired` tells it). False when `tid` is not so blocked.
     pub fn expire_signal_wait(&mut self, tid: u32) -> bool {
-        let Some(i) = (self.list.iter()).position(|t| t.tid == tid && t.waiting_signal.is_some()) else {
+        let Some(i) = (self.list.iter()).position(|t| t.tid == tid && (t.waiting_signal.is_some() || t.io_blocked))
+        else {
             return false;
         };
         self.list[i].waiting_signal = None;
+        self.list[i].io_blocked = false;
         self.list[i].io_expired = true;
         self.current = i;
         true

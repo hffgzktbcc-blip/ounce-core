@@ -98,7 +98,7 @@ How the Linux runner models processes and threads, as the code implements them, 
   `rt_sigreturn`), on a thread switch, or before the next engine slice. A call blocked in `read`, `futex` or `ppoll`
   is not interrupted by a signal queued from another thread or process; it waits until the call returns. A call
   blocked in `rt_sigtimedwait` or in a `read` of a signalfd is woken by such a signal, and takes one it waits for
-  without running a handler.
+  without running a handler. A waiting `pselect6` or `epoll_pwait` is woken by a handled one and returns `EINTR`.
 - The limits: each thread has its own signal mask (inherited on `clone`), `sigaltstack` (starts `SS_DISABLE`), and
   `tgkill`/`tkill` queue; PI futexes and the robust-futex exit walk are not
   implemented; for `SIGCHLD`, `SIG_IGN` auto-reaps an exiting child silently, while `SA_NOCLDWAIT` auto-reaps it and
