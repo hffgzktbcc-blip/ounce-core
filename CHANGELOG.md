@@ -6,6 +6,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Fixed: in `run-elf`, when the newest process killed an older one, the killer carried on inside the first process's memory: `timeout 1 sleep 5` from a shell ended in a memory fault, or the run ended early with status 0.
 - Fixed: `run-elf` has `/dev/zero`, so `dd if=/dev/zero` and `head -c N /dev/zero` work.
 - Fixed: in `run-elf`, a write to a pipe or socket with no reader now sends `SIGPIPE`, as on Linux: `yes | head` ends quietly and the shell reports 141.
 - Fixed: in `run-elf`, `ppoll` with no timeout (`poll(fds, n, -1)`) on pipes or `eventfd`s waits instead of answering 0, so `xz -dc | ...` no longer stops after 64 KiB with exit status 0.
