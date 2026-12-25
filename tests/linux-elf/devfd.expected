@@ -1,0 +1,22 @@
+pipe=0
+reopened_read_end=1
+read=through
+close=0
+reopened_write_end=1
+write=4
+read=back
+read_end_not_writable=-9
+exclusive=-17
+stat_is_fifo=1
+lstat_is_link=1
+access=0
+file_from_start=abcdef
+offsets_apart=6
+truncated_size=0
+not_open=-2
+not_open_stat=2
+stdout_opened=1
+through /dev/stdout
+dup_to_stderr=2
+stderr_opened=1
+read=aimed

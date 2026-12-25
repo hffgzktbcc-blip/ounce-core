@@ -395,6 +395,8 @@ const SEEK_HOLE: u64 = 4;
 /// The program image behind `/proc/self/exe`, and the inode of that link itself.
 const EXE_INO: u64 = 5;
 const EXE_LINK_INO: u64 = 6;
+/// The inodes of the `/proc/self/fd/N` links, above any a scratch file is given.
+const FD_LINK_INO: u64 = 1 << 62;
 /// The inode of `/proc/self/stat`.
 const PROC_STAT_INO: u64 = 7;
 /// What reading `/proc/self/stat` gives: one line of the 52 fields Linux prints, in its order. The guest is one
@@ -1525,6 +1527,86 @@ impl Process {
         }
     }
 
+    /// The descriptor `norm` names, for `/dev/fd/N`, `/proc/self/fd/N`, `/dev/stdin`, `/dev/stdout` and
+    /// `/dev/stderr`: links to whatever the descriptor refers to. A shell's `<(command)` opens one.
+    fn fd_link(&self, norm: &str) -> Option<u32> {
+        let number = match norm {
+            "/dev/stdin" => return Some(0),
+            "/dev/stdout" => return Some(1),
+            "/dev/stderr" => return Some(2),
+            _ => norm
+                .strip_prefix("/dev/fd/")
+                .or_else(|| norm.strip_prefix("/proc/self/fd/"))
+                .or_else(|| norm.strip_prefix(&format!("/proc/{}/fd/", self.pid)))?,
+        };
+        // the kernel's names are plain decimal: no sign and no leading zero
+        number.parse::<u32>().ok().filter(|fd| fd.to_string() == number)
+    }
+
+    /// `openat` of a [`Self::fd_link`]: Linux opens the object behind the descriptor anew, so a file starts at
+    /// offset 0 with the new flags, and a pipe gives another end of the same pipe. The runner's own standard
+    /// streams have one open file description each, which is shared instead.
+    fn open_fd_link(&mut self, fd: u32, flags: u32) -> i64 {
+        let Some((slot, file)) = self.files.get(&fd).copied().zip(self.file_of(fd)) else {
+            return -ENOENT;
+        };
+        if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
+            return -EEXIST;
+        }
+        let (kind, dir) = (file.kind, file.dir.clone());
+        let writes = flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0;
+        let cloexec = flags & O_CLOEXEC != 0;
+        match kind {
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr => {
+                if self.files.len() >= MAX_OPEN_FDS {
+                    return -EMFILE;
+                }
+                let Some(new) = (0..NOFILE_LIMIT).find(|n| !self.files.contains_key(n)) else {
+                    return -EMFILE;
+                };
+                self.files.insert(
+                    new,
+                    Fd {
+                        desc: slot.desc,
+                        cloexec,
+                    },
+                );
+                self.ref_desc(slot.desc);
+                i64::from(new)
+            }
+            FileKind::Exe => self.open_exe(flags, false),
+            FileKind::Inode(ino) => {
+                match self.inodes().get(&ino).map(|i| &i.kind) {
+                    Some(InodeKind::Socket { .. } | InodeKind::EventFd { .. }) => return -ENXIO,
+                    Some(InodeKind::HostFile(_)) if writes => return -EROFS,
+                    Some(InodeKind::Directory | InodeKind::HostDir(_)) if writes => return -EISDIR,
+                    Some(InodeKind::Directory | InodeKind::HostDir(_)) => {}
+                    Some(_) if flags & O_DIRECTORY != 0 => return -ENOTDIR,
+                    Some(_) => {}
+                    None => return -ENOENT,
+                }
+                if let Some(inode) = self.inodes_mut().get_mut(&ino)
+                    && let InodeKind::Regular(buf) = &mut inode.kind
+                    && flags & O_TRUNC != 0
+                    && flags & O_ACCMODE != O_RDONLY
+                {
+                    buf.clear();
+                }
+                let anew = OpenFile {
+                    kind: FileKind::Inode(ino),
+                    offset: 0,
+                    flags,
+                    dir,
+                };
+                match self.alloc_fd(anew, cloexec, 0) {
+                    Ok(new) => new as i64,
+                    Err(e) => e,
+                }
+            }
+            FileKind::SignalFd(_) | FileKind::TimerFd(_) | FileKind::Epoll(_) | FileKind::PidFd(_) => -ENXIO,
+        }
+    }
+
     /// `dup3(old, new, flags)`: `new` becomes another descriptor for `old`'s open file description, closing
     /// whatever `new` was. The checks run in the kernel's order.
     fn sys_dup3(&mut self, old: u64, new: u64, flags: u64) -> i64 {
@@ -2119,6 +2201,9 @@ impl Process {
                 Some(_) if mode & 2 != 0 => -EROFS,
                 Some(_) => 0,
             };
+        }
+        if let Some(fd) = self.fd_link(&norm) {
+            return if self.files.contains_key(&fd) { 0 } else { -ENOENT };
         }
         if self.is_allowed_path(&norm) {
             let known = (self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp")
@@ -3304,6 +3389,9 @@ impl Process {
         }
         if self.is_exe_link(&norm) {
             return self.open_exe(flags, path_str.ends_with('/'));
+        }
+        if let Some(fd) = self.fd_link(&norm) {
+            return self.open_fd_link(fd, flags);
         }
         if !self.is_allowed_path(&norm) {
             return if self.host_root.is_some() {
@@ -6642,6 +6730,14 @@ impl Process {
             }
             let size = self.exe_image_len().ok_or(-ENOENT)?;
             return Ok(StatMeta::new(11, EXE_INO, 0o100755, 1, 0, size as i64));
+        }
+        if let Some(fd) = self.fd_link(&norm) {
+            let target = self.stat_fd_meta(u64::from(fd)).map_err(|_| -ENOENT)?;
+            return Ok(if flags & AT_SYMLINK_NOFOLLOW != 0 {
+                StatMeta::new(6, FD_LINK_INO + u64::from(fd), 0o120700, 1, 0, 64)
+            } else {
+                target
+            });
         }
         if !self.is_allowed_path(&norm) {
             let real = self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0)?;

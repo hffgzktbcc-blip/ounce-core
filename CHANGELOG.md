@@ -7,6 +7,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 ## v1.3.0 (2026-12-28)
 
 - Fixed: in `run-elf`, when the newest process killed an older one, the killer carried on inside the first process's memory: `timeout 1 sleep 5` from a shell ended in a memory fault, or the run ended early with status 0.
+- Fixed: `run-elf` has `/dev/fd/N`, `/proc/self/fd/N`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`. Without them bash's `<(command)` gave empty input and the script still exited 0.
 - Fixed: `run-elf` has `/dev/zero`, so `dd if=/dev/zero` and `head -c N /dev/zero` work.
 - Fixed: in `run-elf`, a write to a pipe or socket with no reader now sends `SIGPIPE`, as on Linux: `yes | head` ends quietly and the shell reports 141.
 - Fixed: in `run-elf`, a robust mutex (`PTHREAD_MUTEX_ROBUST`) held by a thread that exited was never released, so the next lock stopped the run as a deadlock; the kernel's robust-list walk now marks it and the next locker gets `EOWNERDEAD`. `get_robust_list` now works.
