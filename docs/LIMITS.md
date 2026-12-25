@@ -757,7 +757,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 
 ### Standard input is empty
 
-- unless you pass `--stdin` or `--stdin=<path>` (64 MiB limit).
+- unless you pass `--stdin` or `--stdin=<path>`. The limit is 64 MiB: a longer input ends `run-elf` with exit status
+  2 before the program starts.
 
 ### `select`/`pselect` (`pselect6`)
 

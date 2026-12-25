@@ -2111,6 +2111,23 @@ fn host_cwd_in_root(root: Option<&std::path::Path>) -> Result<String, String> {
 
 const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--seed=N] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [--inherit-env] [--host-cwd] [--strict-syscalls] [--gdb=PORT] [-- args...]";
 
+/// `--stdin` holds the whole input in memory, so it has a limit.
+const MAX_STDIN_BYTES: u64 = 64 << 20;
+
+/// All of `source`, or an error. A guest given only the first part of its input would report success on it.
+fn read_stdin(source: impl std::io::Read) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    source
+        .take(MAX_STDIN_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_STDIN_BYTES {
+        return Err(format!("the input is over the {} MiB limit", MAX_STDIN_BYTES >> 20));
+    }
+    Ok(bytes)
+}
+
 /// CLI entry: `args` are everything after `run-elf`. Returns the process exit status.
 pub fn cli(args: &[String]) -> i32 {
     let mut opts = Options {
@@ -2183,15 +2200,14 @@ pub fn cli(args: &[String]) -> i32 {
         } else if a == "--dump-regs" {
             dump_regs = true;
         } else if a == "--stdin" || a == "--stdin=-" {
-            use std::io::Read;
-            let mut buf = Vec::new();
-            if let Err(e) = std::io::stdin().take(64 << 20).read_to_end(&mut buf) {
-                eprintln!("run-elf: failed to read stdin: {e}");
-                return 2;
-            }
-            stdin_bytes = buf;
+            stdin_bytes = match read_stdin(std::io::stdin().lock()) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    eprintln!("run-elf: failed to read stdin: {e}");
+                    return 2;
+                }
+            };
         } else if let Some(p) = a.strip_prefix("--stdin=") {
-            use std::io::Read;
             let f = match std::fs::File::open(p) {
                 Ok(f) => f,
                 Err(e) => {
@@ -2199,12 +2215,13 @@ pub fn cli(args: &[String]) -> i32 {
                     return 2;
                 }
             };
-            let mut buf = Vec::new();
-            if let Err(e) = f.take(64 << 20).read_to_end(&mut buf) {
-                eprintln!("run-elf: failed to read stdin file '{p}': {e}");
-                return 2;
-            }
-            stdin_bytes = buf;
+            stdin_bytes = match read_stdin(f) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    eprintln!("run-elf: failed to read stdin file '{p}': {e}");
+                    return 2;
+                }
+            };
         } else if a.starts_with("--") && path.is_none() {
             eprintln!("run-elf: unknown option '{a}'");
             return 2;
