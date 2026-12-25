@@ -154,6 +154,7 @@ pub const SYS_CLOCK_GETRES: u64 = 114;
 pub const SYS_SCHED_SETAFFINITY: u64 = 122;
 pub const SYS_SCHED_GETAFFINITY: u64 = 123;
 pub const SYS_SCHED_YIELD: u64 = 124;
+pub const SYS_RT_SIGSUSPEND: u64 = 133;
 pub const SYS_RT_SIGACTION: u64 = 134;
 pub const SYS_RT_SIGPROCMASK: u64 = 135;
 pub const SYS_RT_SIGPENDING: u64 = 136;
@@ -2953,6 +2954,10 @@ impl Process {
             SYS_MEMFD_CREATE => self.sys_memfd_create(a[0], a[1] as u32, mmu),
             SYS_PSELECT6 => {
                 let outcome = self.sys_pselect6(a, mmu);
+                return self.end_ready_wait(outcome);
+            }
+            SYS_RT_SIGSUSPEND => {
+                let outcome = self.sys_rt_sigsuspend(a[0], a[1], mmu);
                 return self.end_ready_wait(outcome);
             }
             SYS_PPOLL if a[1] == 0 && a[2] == 0 && self.itimer_interrupts_within(u128::MAX).is_some() => {
@@ -8095,6 +8100,39 @@ impl Process {
         }
     }
 
+    /// `rt_sigsuspend(mask, sigsetsize)`: waits under `mask` until a handled signal, then answers `EINTR`; the
+    /// thread's own mask comes back once the handler's frame is built (`end_ready_wait`). `EAGAIN` asks the runner to
+    /// make the thread wait and run the call again.
+    fn sys_rt_sigsuspend(&mut self, mask_ptr: u64, size: u64, mmu: &Memory) -> Outcome {
+        let expired = std::mem::take(&mut self.wait_expired);
+        if size != 8 {
+            return Outcome::Return(-EINVAL);
+        }
+        let Ok(mask) = mmu.read_u64(mask_ptr) else {
+            return Outcome::Return(-EFAULT);
+        };
+        let mut ended = self.wait_for_ready(Some(mask), false);
+        if ended.is_none() {
+            // an interval timer is what can still end the wait when no thread can run
+            let alarm = self.alarm_ending_ready_wait();
+            self.wait_timed = alarm.is_some();
+            if expired && let Some(wait) = alarm {
+                if let Some(stop) = self.wait_on_clock(wait, "asked rt_sigsuspend to wait") {
+                    return stop;
+                }
+                ended = self
+                    .alarm_before_rescan()
+                    .or_else(|| self.wait_for_ready(Some(mask), false));
+            }
+        }
+        match ended {
+            // the call is never started again: a signal whose handler this thread runs ends it
+            Some(Outcome::Restart) => Outcome::Return(-EINTR),
+            Some(outcome) => outcome,
+            None => Outcome::Return(-EAGAIN),
+        }
+    }
+
     /// `pause()` (a `ppoll` of nothing with no timeout) while a timer is due to interrupt it. Without one the
     /// call still returns at once.
     fn pause_for_alarm(&mut self) -> Outcome {
@@ -8543,6 +8581,7 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         130 => "tkill",
         131 => "tgkill",
         132 => "sigaltstack",
+        133 => "rt_sigsuspend",
         134 => "rt_sigaction",
         135 => "rt_sigprocmask",
         136 => "rt_sigpending",

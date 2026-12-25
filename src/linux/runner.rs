@@ -6,8 +6,8 @@ use super::signals::{CLD_EXITED, CLD_KILLED, SIGCHLD, SyncFault};
 use super::syscalls::{
     E2BIG, EAGAIN, EFAULT, EINVAL, ENOENT, ENOEXEC, ESRCH, ExecSpec, ForkSpec, LOCK_NB, MSG_DONTWAIT, Outcome, Output,
     PIDFD_NONBLOCK, Process, RWF_NOWAIT, SYS_CLOCK_NANOSLEEP, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_NANOSLEEP, SYS_PPOLL,
-    SYS_PREADV2, SYS_PSELECT6, SYS_READ, SYS_READV, SYS_RT_SIGTIMEDWAIT, SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID,
-    WNOHANG,
+    SYS_PREADV2, SYS_PSELECT6, SYS_READ, SYS_READV, SYS_RT_SIGSUSPEND, SYS_RT_SIGTIMEDWAIT, SYS_SCHED_YIELD, SYS_WAIT4,
+    SYS_WAITID, WNOHANG,
 };
 use super::threads::{Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
@@ -411,8 +411,9 @@ pub(super) fn handle_svc(
     // a held `flock` also waits without LOCK_NB, whatever the descriptor's O_NONBLOCK says
     let locked = nr == SYS_FLOCK && args[1] as u32 & LOCK_NB == 0;
     let blocked = outcome == Outcome::Return(-EAGAIN) && (locked || (waits && proc.is_blocking_stream(args[0])));
-    // `pselect6`, `ppoll` and `epoll_pwait` answer EAGAIN only to ask the thread to wait
-    let selecting = matches!(nr, SYS_PSELECT6 | SYS_PPOLL | SYS_EPOLL_PWAIT) && outcome == Outcome::Return(-EAGAIN);
+    // `pselect6`, `ppoll`, `epoll_pwait` and `rt_sigsuspend` answer EAGAIN only to ask the thread to wait
+    let selecting = matches!(nr, SYS_PSELECT6 | SYS_PPOLL | SYS_EPOLL_PWAIT | SYS_RT_SIGSUSPEND)
+        && outcome == Outcome::Return(-EAGAIN);
     let waiting_child = outcome == Outcome::WaitForChild;
     let waiting_signal = outcome == Outcome::WaitForSignal;
     if let Some(log) = trace {
@@ -1684,9 +1685,9 @@ fn run_traced(
                             }
                         }
                         // the call may have written to or closed a pipe or socket that a blocked
-                        // reader in another task waits on (its own task's waiters already woke inside). A `ppoll`
-                        // that began to wait did neither: waking for it has two waiting threads take turns for ever
-                        if !(nr == SYS_PPOLL && switched) {
+                        // reader in another task waits on (its own task's waiters already woke inside). A `ppoll` or
+                        // `rt_sigsuspend` that began to wait did neither: waking for it has waiting threads take turns for ever
+                        if !(matches!(nr, SYS_PPOLL | SYS_RT_SIGSUSPEND) && switched) {
                             tasks.wake_io_waiters();
                         }
                         continue;

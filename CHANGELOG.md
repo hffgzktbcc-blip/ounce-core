@@ -6,6 +6,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Fixed: `run-elf` implements `rt_sigsuspend`: a shell script that waits for a background job (`cmd & wait`) now finishes instead of looping until the instruction budget ran out.
 - Fixed: `run-elf` no longer panics (exit 101) when the reader of its report has gone away, as in `2>&1 | head`; the guest's exit status is kept.
 - Fixed: `mmap` and a moving `mremap` under `run-elf` now use freed addresses again once nothing is left above the last mapping, instead of failing with `ENOMEM`. Under `--cpu=native` the window is 1 GiB, so a program that kept allocating and freeing large blocks could run out.
 - Fixed: in `run-elf`, a `ppoll` (`poll`) of signalfds alone with no timeout and nothing ready stopped the run as unimplemented; it now waits for a signal, and a handled one ends it with `EINTR` under the call's signal mask. Every other `ppoll` behaves as before ([#1091](https://github.com/hffgzktbcc-blip/ounce-core/issues/1091)).
