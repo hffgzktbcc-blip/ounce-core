@@ -9,7 +9,7 @@ use super::syscalls::{
     SYS_PREADV2, SYS_PSELECT6, SYS_PWRITEV2, SYS_READ, SYS_READV, SYS_RT_SIGSUSPEND, SYS_RT_SIGTIMEDWAIT,
     SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID, SYS_WRITE, SYS_WRITEV, WNOHANG,
 };
-use super::threads::{SYS_GET_ROBUST_LIST, Step, Threads, put_robust_list};
+use super::threads::{SYS_FUTEX, SYS_GET_ROBUST_LIST, Step, Threads, put_robust_list};
 use crate::cpu::tier2_jit::BlockExit;
 use crate::cpu::{Cpu, CpuEngine, CpuError, CpuRegisters, CpuTier, StepResult};
 use crate::gdb::{Debugger, Target};
@@ -271,6 +271,12 @@ pub(super) enum SvcAction {
         sig: u64,
         info: Option<[u8; 48]>,
     },
+    /// A PI futex word names thread `tid`, which this process does not have: the runner looks for it.
+    PiOwnerElsewhere {
+        pc: u64,
+        tid: u32,
+        try_only: bool,
+    },
     /// `get_robust_list` of a thread outside this process: the runner looks the thread up in the task table.
     RobustList {
         tid: u32,
@@ -374,6 +380,7 @@ pub(super) fn handle_svc(
                 log(&format!("syscall {nr} {args:#x?} -> {step:?}"));
             }
             return match step {
+                Step::PiOwnerElsewhere { tid, try_only } => SvcAction::PiOwnerElsewhere { pc, tid, try_only },
                 Step::Return(v) => {
                     if nr == 220 && v > 0 {
                         proc.register_thread(v as u32);
@@ -1854,6 +1861,16 @@ fn run_traced(
                                 );
                             }
                         }
+                    }
+                    SvcAction::PiOwnerElsewhere { pc, tid, try_only } => {
+                        let alive = tasks.tasks.iter().any(|t| t.threads.is_live(u64::from(tid)));
+                        if alive && !try_only {
+                            let why = "a PI futex held by a thread of another guest process".into();
+                            let stop = SvcStop::Unimplemented { pc, nr: SYS_FUTEX, why };
+                            break svc_stop_report(stop, Some(&cpu), None, engine_name, insns, syscalls);
+                        }
+                        cpu.regs.write_x(0, -(if alive { EAGAIN } else { ESRCH }) as u64);
+                        continue;
                     }
                     SvcAction::RobustList { tid, head_ptr, len_ptr } => {
                         let ret = match tasks.robust_list_of(tid) {
