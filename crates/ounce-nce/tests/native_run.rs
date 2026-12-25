@@ -191,3 +191,24 @@ fn fault_keeps_simd_registers() {
     let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
     assert_eq!(ctx.v[14] as u64, 2.0f64.to_bits());
 }
+
+#[test]
+fn rmif_rotates_by_its_own_amount() {
+    // Rotate amounts 36 and 37 put 18 in bits 20:16, where other instructions name a register.
+    let mut vm = vm(vec![
+        0xBA12040F, // rmif x0, #36, #15
+        0xD53B4201, // mrs x1, nzcv
+        0xBA12840F, // rmif x0, #37, #15
+        0xD53B4202, // mrs x2, nzcv
+        0xD40000E1, // svc #7
+    ]);
+    {
+        let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+        ctx.sp = vm.stack_top;
+        ctx.x[0] = 0b1101 << 36;
+    }
+    let code = vm.code;
+    assert!(matches!(launch(&mut vm, code), Exit::Trampoline(_)));
+    let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+    assert_eq!((ctx.x[1], ctx.x[2]), (0b1101 << 28, 0b0110 << 28));
+}

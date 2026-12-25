@@ -298,6 +298,8 @@ fn gpr_use(w: u32) -> Use {
                 }
             } else {
                 match (w >> 21) & 0xF {
+                    // RMIF names only Rn: bits 20:16 are part of its rotate amount.
+                    0b0000 if w & 0xFFE0_7C10 == 0xBA00_0400 => u.fields = vec![f(5)],
                     0b0010 => {
                         u.fields = if (w >> 11) & 1 == 0 {
                             vec![f(5), f(16)]
@@ -1025,6 +1027,24 @@ mod tests {
             assert_eq!(p.x18_faults.len(), if rt == 18 { KEPT.len() } else { 0 });
             assert_eq!(p.areas()[0].code.len() == stubs_before, rt != 18);
         }
+    }
+
+    /// Bits 20:16 of `rmif` are part of its rotate amount, not a register: `#36` and `#37` read as
+    /// 18 there, and must reach the host CPU unchanged. Its `Rn` is a register, so `x18` still moves.
+    #[test]
+    fn rmif_rotate_amount_is_not_x18() {
+        let mut p = Patcher::new(0x10_0000, 0x1_0000).unwrap();
+        let mut words = [0xBA12_0565, 0xBA12_856D]; // rmif x11, #36, #5 ; rmif x11, #37, #13
+        let before = words;
+        assert_eq!(p.rewrite(0x20_0000, &mut words).unwrap().x18, 0);
+        assert_eq!(words, before);
+        let mut words = [0xBA12_064F]; // rmif x18, #36, #15
+        assert_eq!(p.rewrite(0x20_1000, &mut words).unwrap().x18, 1);
+        let f = p.x18_faults[0];
+        assert_eq!(
+            subst(f.word, &gpr_use(f.word), f.s.into()),
+            0xBA12_040F | u32::from(f.s) << 5
+        );
     }
 
     #[test]
