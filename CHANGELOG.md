@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- CI: `tools/decode-oracle` now compares operands for every instruction type ounce-core decodes, floating point and SVE included, where it used to count many as `UNCHECKED` (95,817 words of the Ubuntu 24.04 aarch64 libc, libm and libstdc++; now 0). Types without a field-by-field check must match the oracle's whole disassembly. BTI and `DMB`/`DSB`/`ISB` decoded as `Nop` are counted as `INTENTIONAL_SYSTEM_NOP`. The `decode-oracle` job decodes every word of those three libraries and fails on a mismatch.
+
 ## v1.3.0 (2026-12-28)
 
 - Fixed: in `run-elf`, a guest with several processes could run another process's cached code after one of them exited: a shell pipeline of different programs (`xz -c f | xz -dc | sha256sum`) stopped with exit status 71, and a program could end with another program's status. v1.2.0 has the same fault.

@@ -76,3 +76,9 @@ pub fn inverts_condition(oracle: &str) -> bool {
 pub fn intentional_hint_nop(ounce_base: &str, oracle: &str) -> bool {
     ounce_base == "nop" && matches!(oracle, "prfm" | "prfum" | "rprfm")
 }
+
+/// Intentional decoder choice: `BTI` and the barriers `DMB`, `DSB` and `ISB` change no state on this
+/// single-core emulator, and ounce decodes them as `Nop`. Counted as `INTENTIONAL_SYSTEM_NOP`, never as a pass.
+pub fn intentional_system_nop(oracle: &str) -> bool {
+    matches!(oracle, "bti" | "dmb" | "dsb" | "isb")
+}

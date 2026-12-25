@@ -121,6 +121,30 @@ jobs:
       - name: Check for decoder gaps
         # Known gaps per mnemonic live in tools/decode-oracle/known_gaps.json; lower them when gaps close.
         run: python3 scripts/check_decode_gaps.py decode-oracle-report.json decode-oracle-rolling.json
+      - name: Install the aarch64 glibc and libstdc++ to decode
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libc6-arm64-cross libstdc++6-arm64-cross
+      - name: Decode every word of the aarch64 libc, libm and libstdc++
+        # Real compiler output, unlike the random sweeps. A mismatch fails the step; UNCHECKED is printed.
+        run: |
+          set -euo pipefail
+          lib=/usr/aarch64-linux-gnu/lib
+          status=0
+          cargo run --release --locked --manifest-path tools/decode-oracle/Cargo.toml -- \
+            --sweep --seed 1 --count 0 --elf "$lib/libc.so.6" "$lib/libm.so.6" "$lib/libstdc++.so.6" \
+            --out decode-oracle-libs.json || status=$?
+          python3 - decode-oracle-libs.json <<'EOF'
+          import json, sys
+          for name, stats in json.load(open(sys.argv[1]))["elf"].items():
+              tier_b = stats["tier_b"]
+              print(f"{name}: {stats['total']} words, {tier_b.get('PASS', 0)} PASS, "
+                    f"{tier_b.get('MISMATCH', 0)} MISMATCH, {tier_b.get('UNCHECKED', 0)} UNCHECKED "
+                    f"{stats['tier_b_unchecked_variants']}")
+              for s in stats["mismatch_samples"][:10] + stats["hard_fail_samples"][:10]:
+                  print(f"  {s['word']} ounce={s['ounce']} oracle={s['oracle']!r}")
+          EOF
+          exit "$status"
       - name: Targeted decode regression words
         # Fixed Arm ARM encodings the 100k random sweeps missed (15 Dec audit): 64-bit CLS,
         # 64-bit logical ROR, 32-bit SUBS immediate and reserved ADD/SUB ROR. Deterministic,
