@@ -39,6 +39,8 @@ commands=(
   'bin/busybox dd if=/dev/zero bs=4096 count=64 2>/dev/null | bin/busybox sha256sum; bin/busybox head -c 100000 /dev/zero | bin/busybox wc -c'
   # timeout's watcher process kills an earlier one, while the shell above waits
   'bin/busybox timeout 1 bin/busybox sleep 5; echo status=$?; bin/busybox timeout 5 bin/busybox true; echo status=$?'
+  # process substitution and /dev/stdin open what a descriptor refers to
+  'bin/bash-static -c "n=0; while IFS= read -r line; do n=\$((n + 1)); done < <(bin/busybox cat data/text); echo \$n; bin/busybox diff <(bin/busybox sort data/text) <(bin/busybox sort data/text) && echo same"; echo x | bin/busybox cat /dev/stdin'
 )
 
 failed=0

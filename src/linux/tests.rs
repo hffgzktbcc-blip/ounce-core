@@ -924,6 +924,20 @@ fn dev_zero_reads_as_zeros_on_every_tier() {
     }
 }
 
+const DEVFD: &[u8] = include_bytes!("../../tests/linux-elf/bin/devfd.elf");
+
+/// `devfd.c`: `/dev/fd/N`, `/proc/self/fd/N`, `/dev/stdout` and `/dev/stderr` open what the descriptor refers to.
+/// `devfd.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn dev_fd_opens_what_the_descriptor_refers_to_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/devfd.expected"));
+    for tier in TIERS {
+        let (r, out) = go(DEVFD, &["devfd"], tier);
+        assert_eq!(out, want, "{tier:?}: {r:?}");
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+    }
+}
+
 /// Sets `SIGPIPE` to `SIG_IGN`, as a program must on Linux to see `EPIPE` from a write with no reader.
 fn ignore_sigpipe(proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory) {
     const ACT: u64 = 0x7000_0000;

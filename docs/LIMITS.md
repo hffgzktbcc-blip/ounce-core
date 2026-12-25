@@ -674,9 +674,13 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   a nameless scratch file (not `/dev`, not a `--root` directory, and it cannot be given a name later), plus `/dev/null`,
   `/dev/zero` (it cannot be mapped), `/dev/urandom` and `/dev/random` (the same stream as `getrandom`; a `--root` tree
   with its own `dev/zero`, `dev/urandom` or `dev/random` is used instead), `/proc/self/auxv`, `/proc/self/stat` (read-only, one Linux-shaped line of 52 fields whose
-  numbers are fixed zeros, not a live reading; no other file under `/proc/self` besides these) and `/proc/self/exe` (also
+  numbers are fixed zeros, not a live reading; no other file under `/proc/self` besides these and `fd/N`) and `/proc/self/exe` (also
   `/proc/1/exe`: it opens the program image, but its inode number is not that of the program's path, and
   `O_PATH|O_NOFOLLOW` on it fails with `ELOOP`).
+- `/dev/fd/N`, `/proc/self/fd/N`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr` open what descriptor N refers to, so
+  a shell's `<(command)` and `>(command)` work: a pipe gives another end of the same pipe, a file opens anew at offset
+  0, and a socket, eventfd, timerfd, signalfd, epoll or pidfd is `ENXIO`. The three standard streams are shared rather
+  than opened anew. `/dev/fd` itself cannot be listed, and `readlink` does not answer for these links.
 - Other paths fail with `ENOENT` unless `run-elf --root=DIR` is given: then they name files under `DIR`, read-only
   (writes and creates are `EROFS`; `stat` reports the host permission bits, `0444` for files and `0555` for directories on
   a host without them, while `access(X_OK)` on a file is still `EACCES`), resolved as in a chroot: ounce-core walks each
