@@ -70,8 +70,16 @@ pub fn decode(raw: u32) -> Instruction {
     }
     // Narrow NOP catch-all to HINTs (0xD5032xxx) and barriers (0xD5033xxx)
     // so unimplemented PSTATE immediates stop as unimplemented rather than silent NOPs.
-    if (raw & 0xFFFF_F01F) == 0xD503_201F || (raw & 0xFFFF_F000) == 0xD503_3000 {
+    if (raw & 0xFFFF_F01F) == 0xD503_201F {
         return Instruction::Nop;
+    }
+    // The rest of the barrier space (`CLREX` is above): `DSB`, `DMB`, `ISB`, `SB` and `DSB nXS` are allocated.
+    // Every other word there is unallocated, `TCOMMIT` included: this CPU has no TME.
+    if (raw & 0xFFFF_F000) == 0xD503_3000 {
+        return match ((raw >> 5) & 7, (raw >> 8) & 0xF) {
+            (4..=6, _) | (7, 0) | (1, 2 | 6 | 10 | 14) => Instruction::Nop,
+            _ => Instruction::Undefined { raw },
+        };
     }
     // SYS op1 = 3, CRn = 7 (0xD50B7xxx): the allocated EL0 DC/IC operations that
     // this CPU implements are silent NOPs here (cache maintenance does not change
@@ -3457,6 +3465,19 @@ mod tests {
         assert!(is_undefined(0xD503_3CAE)); // dmb with Rt = 14
         assert_eq!(decode(0xD503_31BF), Instruction::Nop); // dmb ishld
         assert_eq!(decode(0xD503_3FDF), Instruction::Nop); // isb
+        for allocated in [0xD503_30FF, 0xD503_309F, 0xD503_323F, 0xD503_3BBF] {
+            assert_eq!(decode(allocated), Instruction::Nop, "{allocated:#010x}"); // sb, dsb, dsb oshnxs, dmb ish
+        }
+        for unallocated in [
+            0xD503_301F,
+            0xD503_303F,
+            0xD503_307F,
+            0xD503_31FF,
+            0xD503_341F,
+            0xD503_343F,
+        ] {
+            assert!(is_undefined(unallocated), "{unallocated:#010x}");
+        }
     }
 
     #[test]

@@ -1283,6 +1283,23 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             SveOp::Sub { zd, zn, zm, esize }
         });
     }
+    // Predicated `ORR`/`EOR`/`AND`/`BIC`: before the predicated integer block, which shares their top bits and
+    // returns for every operation it does not know.
+    if (raw & 0xFF3C_E000) == 0x0418_0000 {
+        let op = match (raw >> 16) & 3 {
+            0 => BitwiseOp::Orr,
+            1 => BitwiseOp::Eor,
+            2 => BitwiseOp::And,
+            _ => BitwiseOp::Bic,
+        };
+        return Some(SveOp::BitwisePred {
+            zdn: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zm: ((raw >> 5) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            op,
+        });
+    }
     if (raw & 0xFF20_E000) == 0x0400_0000 {
         let op = match (raw >> 16) & 0x1F {
             0 => PredIntOp::Add,
@@ -1762,21 +1779,6 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             zm: ((raw >> 16) & 31) as u8,
             esize: ((raw >> 22) & 3) as u8,
             round: ((raw >> 10) & 1) != 0,
-        });
-    }
-    if (raw & 0xFF3C_E000) == 0x0418_0000 {
-        let op = match (raw >> 16) & 3 {
-            0 => BitwiseOp::Orr,
-            1 => BitwiseOp::Eor,
-            2 => BitwiseOp::And,
-            _ => BitwiseOp::Bic,
-        };
-        return Some(SveOp::BitwisePred {
-            zdn: (raw & 31) as u8,
-            pg: ((raw >> 10) & 7) as u8,
-            zm: ((raw >> 5) & 31) as u8,
-            esize: ((raw >> 22) & 3) as u8,
-            op,
         });
     }
     // Predicated shift by immediate: 0x04 | tszh[23:22] | 00 | opc[19:18]=00 | L[17] U[16] | 100 |
@@ -4613,5 +4615,38 @@ mod pred_shift_imm_decode_tests {
         assert!(!matches!(decode(0x0400_8000), Some(SveOp::PredShiftImm { .. })));
         // ASRD (opc = 01) is a different instruction.
         assert!(!matches!(decode(0x0414_8100), Some(SveOp::PredShiftImm { .. })));
+    }
+}
+
+#[cfg(test)]
+mod pred_bitwise_tests {
+    use super::*;
+
+    /// The words a compiler emits for `svorr_u32_m` and its siblings: `<op> z0.<T>, p2/m, z0.<T>, z1.<T>`.
+    #[test]
+    fn predicated_logical_operations_decode_and_merge() {
+        let ops = [
+            (0u32, BitwiseOp::Orr),
+            (1, BitwiseOp::Eor),
+            (2, BitwiseOp::And),
+            (3, BitwiseOp::Bic),
+        ];
+        for esize in 0u8..4 {
+            for (opc, op) in ops {
+                let raw = 0x0418_0000 | (u32::from(esize) << 22) | (opc << 16) | (2 << 10) | (1 << 5);
+                let Some(SveOp::BitwisePred {
+                    zdn: 0,
+                    pg: 2,
+                    zm: 1,
+                    esize: got,
+                    op: found,
+                }) = decode(raw)
+                else {
+                    panic!("{raw:#010x} decoded to {:?}", decode(raw));
+                };
+                assert_eq!((got, found), (esize, op), "{raw:#010x}");
+            }
+        }
+        assert_eq!(decode(0x0418_0820), decode(0x0418_0000 | (2 << 10) | (1 << 5)));
     }
 }
