@@ -465,6 +465,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   all, and asks about a signalfd (for any events) or an epoll instance that watches one stops the run as unimplemented.
   `pselect6` and `epoll_pwait` wait. When no other thread can run, the clock moves to a `SIGALRM` that a signalfd in
   them would read (every thread blocks it, or its default action ends the process), or that ends their wait.
+- `rt_sigsuspend`, which a shell's `wait` uses, waits under its mask until a handled signal, returns `EINTR` and gives
+  the thread's own mask back (`tests/linux-elf/src/sigsuspend.c`). A wait that nothing can end stops the run as a
+  deadlock.
 - A handled signal ends a waiting `pselect6` or `epoll_pwait` with `EINTR`, also with `SA_RESTART` (`waitintr.elf`). The
   call's signal mask is in force while it waits, and the thread's own comes back after the handler. `epoll_pwait` also
   ends for an ignored signal that was pending and that its mask unblocks, as in Linux. A call that does not wait does not

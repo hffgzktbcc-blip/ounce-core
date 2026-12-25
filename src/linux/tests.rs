@@ -918,6 +918,31 @@ fn a_ppoll_of_signalfds_alone_waits_and_a_timed_poll_answers_as_before_on_every_
     }
 }
 
+const SIGSUSPEND: &[u8] = include_bytes!("../../tests/linux-elf/bin/sigsuspend.elf");
+
+/// `sigsuspend.c` (#1091): `rt_sigsuspend` waits under the call's mask for a handled signal from a thread, a child, a
+/// child's exit or an interval timer, returns `EINTR` and gives the thread's own mask back; an ignored signal does not
+/// end it. `sigsuspend.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn rt_sigsuspend_waits_for_a_handled_signal_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/sigsuspend.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let r = run(SIGSUSPEND, &["sigsuspend".into()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
+        }
+    }
+}
+
 const WAITINTR: &[u8] = include_bytes!("../../tests/linux-elf/bin/waitintr.elf");
 
 /// `waitintr.c` (#1091): a handled signal ends a blocked `pselect6` or `epoll_pwait` with `EINTR`, whether a timer,
