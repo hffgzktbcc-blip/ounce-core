@@ -52,6 +52,18 @@ thread_local! {
 /// slot and index entry.
 const PAGE_ENTRY_BYTES: u64 = 80;
 
+/// Host bytes charged for remembering that an unmapped page held code.
+const UNMAPPED_ENTRY_BYTES: u64 = 24;
+
+/// A fork's copy of a map, only as large as what it holds: a parent that has unmapped much keeps a large table.
+fn copy_map<V: Clone>(map: &U64Map<V>) -> U64Map<V> {
+    if map.capacity() > 4 * map.len() + 16 {
+        map.iter().map(|(&key, value)| (key, value.clone())).collect()
+    } else {
+        map.clone()
+    }
+}
+
 /// Guest memory alive on this host thread: each page's 4 KiB once, however many forked address spaces
 /// share it, plus `PAGE_ENTRY_BYTES` for each space that maps it. `run-elf` limits the growth.
 pub(crate) fn guest_bytes() -> u64 {
@@ -290,8 +302,7 @@ impl Clone for PageTable {
     fn clone(&self) -> Self {
         Self {
             slots: self.slots.clone(),
-            // Only as large as the pages it holds: a parent that has unmapped much keeps a large table.
-            index: self.index.iter().map(|(&page, &slot)| (page, slot)).collect(),
+            index: copy_map(&self.index),
             hint: Cell::new(0),
         }
     }
@@ -388,8 +399,8 @@ pub struct Memory {
     /// Pages of a file mapping that lie wholly past the end of the file, by page number, with the
     /// mapping's permissions. They hold no bytes, so every access faults; Linux raises SIGBUS there.
     past_eof: std::collections::BTreeMap<u64, Permission>,
-    /// Counts `past_eof`'s entries in `guest_bytes`.
-    eof_charge: Charge,
+    /// Counts the entries of `past_eof` and `unmapped_code_gen` in `guest_bytes`.
+    record_charge: Charge,
     /// Number of mapped pages carrying the FEAT_BTI guarded bit.
     guarded_pages: usize,
     /// Bumped on writes and mapping changes that affect pages holding cached code.
@@ -418,10 +429,10 @@ impl Clone for Memory {
         Self {
             pages: self.pages.clone(),
             past_eof: self.past_eof.clone(),
-            eof_charge: self.eof_charge.clone(),
+            record_charge: self.record_charge.clone(),
             guarded_pages: self.guarded_pages,
             code_write_gen: self.code_write_gen,
-            unmapped_code_gen: self.unmapped_code_gen.clone(),
+            unmapped_code_gen: copy_map(&self.unmapped_code_gen),
             exec_map_gen: self.exec_map_gen,
             #[cfg(feature = "nce")]
             arena: None,
@@ -434,7 +445,7 @@ impl Memory {
         Self {
             pages: PageTable::default(),
             past_eof: Default::default(),
-            eof_charge: Charge::default(),
+            record_charge: Charge::default(),
             guarded_pages: 0,
             code_write_gen: 0,
             unmapped_code_gen: U64Map::default(),
@@ -584,7 +595,7 @@ impl Memory {
             }
             self.pages.insert(page_idx, page);
         }
-        self.count_past_eof();
+        self.count_records();
         #[cfg(feature = "nce")]
         if let Some(arena) = &mut self.arena {
             let (start, end) = (start_page << 12, (last_page + 1) << 12);
@@ -600,12 +611,13 @@ impl Memory {
         for page_idx in start >> 12..(start + size) >> 12 {
             self.past_eof.insert(page_idx, perm);
         }
-        self.count_past_eof();
+        self.count_records();
     }
 
-    fn count_past_eof(&mut self) {
-        let bytes = self.past_eof.len() as u64 * PAGE_ENTRY_BYTES;
-        self.eof_charge.set(bytes);
+    fn count_records(&mut self) {
+        let past_eof = self.past_eof.len() as u64 * PAGE_ENTRY_BYTES;
+        let unmapped = self.unmapped_code_gen.len() as u64 * UNMAPPED_ENTRY_BYTES;
+        self.record_charge.set(past_eof + unmapped);
     }
 
     /// The permissions of the page holding `addr`, if it lies past the end of a mapped file.
@@ -637,7 +649,7 @@ impl Memory {
         Some(Self {
             pages: self.pages.clone(),
             past_eof: self.past_eof.clone(),
-            eof_charge: self.eof_charge.clone(),
+            record_charge: self.record_charge.clone(),
             guarded_pages: self.guarded_pages,
             code_write_gen: self.code_write_gen,
             unmapped_code_gen: self.unmapped_code_gen.clone(),
@@ -733,6 +745,7 @@ impl Memory {
                 }
             }
         }
+        self.count_records();
         #[cfg(feature = "nce")]
         if let Some(arena) = &mut self.arena {
             let _ = arena.decommit(src, pages * PAGE_SIZE as u64);
@@ -747,7 +760,6 @@ impl Memory {
         let last = base_addr.saturating_add(size as u64 - 1) >> 12;
         let first = base_addr >> 12;
         self.past_eof.retain(|i, _| !(first..=last).contains(i));
-        self.count_past_eof();
         // A range wider than the address space holds pages visits the mapped pages, not every index.
         let doomed: Vec<u64> = if last - first >= self.pages.len() as u64 {
             self.pages
@@ -769,6 +781,7 @@ impl Memory {
                 }
             }
         }
+        self.count_records();
         #[cfg(feature = "nce")]
         if let Some(arena) = &mut self.arena {
             let start = base_addr & PAGE_MASK;
@@ -1678,6 +1691,20 @@ mod fault_atomicity_tests {
         assert_eq!(guest_bytes() - start, 32 * PAGE_ENTRY_BYTES);
         memory.unmap_range(0x10_0000, 8 * PAGE_SIZE);
         assert_eq!(guest_bytes() - start, 24 * PAGE_ENTRY_BYTES);
+        drop((memory, child));
+        assert_eq!(guest_bytes(), start);
+    }
+
+    #[test]
+    fn guest_bytes_counts_the_records_of_unmapped_code_pages() {
+        let start = guest_bytes();
+        let mut memory = Memory::new();
+        memory.map_range(0x10_0000, 4 * PAGE_SIZE, Permission::READ_WRITE_EXECUTE);
+        memory.mark_code_range(0x10_0000, 0x10_0000 + 4 * PAGE_SIZE as u64);
+        memory.unmap_range(0x10_0000, 4 * PAGE_SIZE);
+        assert_eq!(guest_bytes() - start, 4 * UNMAPPED_ENTRY_BYTES);
+        let child = memory.clone();
+        assert_eq!(guest_bytes() - start, 8 * UNMAPPED_ENTRY_BYTES);
         drop((memory, child));
         assert_eq!(guest_bytes(), start);
     }

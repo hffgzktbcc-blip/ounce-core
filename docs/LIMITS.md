@@ -577,9 +577,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - At most 1,024 live guest processes (the main process included) can exist at once; a fork beyond that fails with
   `EAGAIN`, as at a Linux process limit.
 - All of a run's processes may hold 4 GiB of guest memory together: a page that forked processes still share counts
-  once, and each process's page table counts too, as do the program images and the copies of files that shared
-  mappings keep. A run that goes over stops with status 73 (`budget_exhausted`) and
-  says so. It is checked between scheduler slices, so a run can pass 4 GiB by what one slice or system call adds.
+  once, and each process's page table counts too, as do the program images, the copies of files that shared
+  mappings keep, and the records of mappings and threads. A run that goes over stops with status 73
+  (`budget_exhausted`) and says so. It is checked between scheduler slices, so a run can pass 4 GiB by what one slice
+  or system call adds.
 - `--cpu=native` cannot fork: its address space is one host window that cannot be copied, so `clone` there fails as
   unsupported (a `kill` aimed at another pid there is `ESRCH`, the guest being the only process).
 - `pidfd_open(pid, flags)` is implemented: `pid` must be positive and exist (a live process, or a zombie of any process;
