@@ -27,8 +27,8 @@ class LinkCheckTest(unittest.TestCase):
     def test_finds_missing_and_ignores_the_rest(self):
         tmp, root = make_repo({
             'README.md': '[ok](docs/a.md) [bad](docs/missing.md) [web](https://x.invalid/y) [anchor](#top)\n'
-                         '`[code](nope.md)`\n```\n[fenced](nope2.md)\n```\n[frag](docs/a.md#section)\n',
-            'docs/a.md': '[up](../README.md) ![img](gone.png)\n',
+                         '`[code](nope.md)`\n```\n[fenced](nope2.md)\n```\n[frag](docs/a.md#section)\n# Top\n',
+            'docs/a.md': '[up](../README.md) ![img](gone.png)\n## Section\n',
         })
         with tmp:
             found = check_links.broken_links(root)
@@ -49,7 +49,7 @@ class LinkCheckTest(unittest.TestCase):
     def test_parenthesized_path_is_checked(self):
         tmp, root = make_repo({
             'README.md': '[text](docs/a(b).md) [bad](docs/a(b).md#x)\n',
-            'docs/a(b).md': 'ok\n',
+            'docs/a(b).md': '# X\n',
         })
         with tmp:
             found = check_links.broken_links(root)
@@ -60,6 +60,28 @@ class LinkCheckTest(unittest.TestCase):
         with tmp:
             found = check_links.broken_links(root)
         self.assertEqual(found, ['README.md:1: broken link -> docs/a(b).md'])
+
+    def test_checks_heading_and_html_anchors(self):
+        tmp, root = make_repo({
+            'README.md': '# Intro\n[good](docs/a.md#where-it-comes-from) [bad](docs/a.md#renamed)\n'
+                         '[id](docs/a.md#w1) [line](docs/a.md#L12) [self](#intro) [missing](#nope)\n'
+                         '[code](docs/a.md#the-run-elf-flag) [dup](docs/a.md#notes-1)\n',
+            'docs/a.md': '## Where it comes from?\n<a id="w1"></a>\n### The `run-elf` flag\n'
+                         '## Notes\n## Notes\n```\n# not a heading\n```\n',
+        })
+        with tmp:
+            found = check_links.broken_links(root)
+        self.assertEqual(sorted(found), ['README.md:2: broken anchor -> docs/a.md#renamed',
+                                         'README.md:3: broken anchor -> #nope'])
+
+    def test_fenced_heading_is_not_an_anchor(self):
+        tmp, root = make_repo({
+            'README.md': '[x](docs/a.md#not-a-heading)\n',
+            'docs/a.md': '```\n# not a heading\n```\n',
+        })
+        with tmp:
+            found = check_links.broken_links(root)
+        self.assertEqual(found, ['README.md:1: broken anchor -> docs/a.md#not-a-heading'])
 
     def test_repository_has_no_broken_links(self):
         self.assertEqual(check_links.broken_links(ROOT), [])
