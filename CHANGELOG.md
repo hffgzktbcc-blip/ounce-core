@@ -7,6 +7,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 ## v1.3.0 (2026-12-28)
 
 - Fixed: a store of several registers or elements (`STP`, `ST1`-`ST4`) that faulted on a second page could leave the first part written; on the interpreter, Tier-3 and Tier-4 it now writes nothing, as an Arm Neoverse N2 does (`qemu-aarch64` 8.2.2 still writes the first part).
+- Fixed: `--cpu=native` could take a `CASP`'s own second registers as scratch when its base was `X18`, so it compared and stored wrong values. A `CASP` with `X18` in a register pair, which used the wrong registers, now fails the run with a rewrite error.
 - Fixed: `--cpu=native` read `LDAPUR`/`STLUR` as a literal load, so one with `X18` as the base ran on the host's `x18`, and one with `X18` as `Rt` stopped the run as a `PC-relative x18 form`.
 - Fixed: `--cpu=native` took a byte lane index of `INS` (element) for a register field, so a copy from or to `V18` with an odd source index used another vector register.
 - Fixed: `--cpu=native` took part of the rotate amount of `RMIF` for a register number, so `rmif` with `#36` or `#37` rotated by another amount and set wrong NZCV flags.

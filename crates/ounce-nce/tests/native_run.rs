@@ -253,3 +253,26 @@ fn acquire_release_unscaled_uses_virtual_x18() {
     let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
     assert_eq!((ctx.x[2], ctx.x[4], ctx.x[18]), (0x1111, 0x1111, 0x1111));
 }
+
+#[test]
+fn casp_through_x18_compares_the_guests_pair() {
+    let mut vm = vm(vec![
+        0x48207E42, // casp x0, x1, x2, x3, [x18]
+        0xA9401644, // ldp x4, x5, [x18]
+        0xD40000E1, // svc #7
+    ]);
+    {
+        let pair = vm.stack_top - 0x100;
+        vm.arena
+            .write(pair, &[0xAAu64.to_le_bytes(), 0xBBu64.to_le_bytes()].concat())
+            .unwrap();
+        let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+        ctx.sp = vm.stack_top;
+        ctx.x[..4].copy_from_slice(&[0xAA, 0xBB, 0x11, 0x22]);
+        ctx.x[18] = pair;
+    }
+    let code = vm.code;
+    assert!(matches!(launch(&mut vm, code), Exit::Trampoline(_)));
+    let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+    assert_eq!(ctx.x[..6], [0xAA, 0xBB, 0x11, 0x22, 0x11, 0x22]);
+}

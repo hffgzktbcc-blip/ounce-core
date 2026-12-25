@@ -385,9 +385,17 @@ fn needs_mte(w: u32) -> bool {
     )
 }
 
-/// Two scratch registers from x0..x15 that the instruction does not name in any field.
+/// `casp`: a compare-and-swap of two register pairs, of which only the even registers are encoded.
+fn is_casp(w: u32) -> bool {
+    w & 0xBFA0_7C00 == 0x0820_7C00
+}
+
+/// Two scratch registers from x0..x15 that the instruction does not use.
 fn pick(w: u32, n: usize) -> Vec<u32> {
-    let named: Vec<u32> = [0, 5, 10, 16].iter().map(|s| (w >> s) & 31).collect();
+    let mut named: Vec<u32> = [0, 5, 10, 16].iter().map(|s| (w >> s) & 31).collect();
+    if is_casp(w) {
+        named.extend([(w & 31) + 1, ((w >> 16) & 31) + 1]);
+    }
     (0..16).filter(|r| !named.contains(r)).take(n).collect()
 }
 
@@ -823,6 +831,11 @@ impl Patcher {
                 self.mte_faults.push((at, w));
                 *word = UDF;
                 None
+            } else if is_casp(w) && [w & 31, (w >> 16) & 31].contains(&18) {
+                // The pair is x18 and x19: one scratch register cannot stand in for it.
+                return Err(NceError::Patch(format!(
+                    "{at:#x}: casp with x18 in a register pair ({w:#010x})"
+                )));
             } else if let Some(u) = uses_x18(w) {
                 stats.x18 += 1;
                 Some(if u.branch_reg {
@@ -1103,6 +1116,22 @@ mod tests {
         let mut words = [0xD95F_03F2];
         p.rewrite(0x20_1000, &mut words).unwrap();
         assert_eq!(p.x18_faults[4].save, -32);
+    }
+
+    /// `casp` names the even register of each pair; the odd one is in use as well.
+    #[test]
+    fn casp_keeps_both_registers_of_each_pair() {
+        let mut p = Patcher::new(0x10_0000, 0x1_0000).unwrap();
+        let mut words = [0x4820_7E42]; // casp x0, x1, x2, x3, [x18]
+        p.rewrite(0x20_0000, &mut words).unwrap();
+        let f = p.x18_faults[0];
+        assert!(f.s > 3 && f.t > 3, "scratch registers x{} and x{}", f.s, f.t);
+        // x18 in a pair has no scratch substitute: refused, as `br x18` is.
+        for word in [0x4832_7C82u32, 0x0862_FC92] {
+            // casp x18, x19, x2, x3, [x4] ; caspal w2, w3, w18, w19, [x4]
+            let err = p.rewrite(0x20_1000, &mut [word]).unwrap_err();
+            assert!(err.to_string().contains("casp"), "{err}");
+        }
     }
 
     #[test]
