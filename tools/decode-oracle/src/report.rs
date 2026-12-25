@@ -68,6 +68,7 @@ impl Stats {
             Tier::NotApplicable => {}
             Tier::Pass => *self.tier_b.entry("PASS").or_default() += 1,
             Tier::IntentionalHintNop => *self.tier_b.entry("INTENTIONAL_HINT_NOP").or_default() += 1,
+            Tier::IntentionalSystemNop => *self.tier_b.entry("INTENTIONAL_SYSTEM_NOP").or_default() += 1,
             Tier::Unchecked(v) => {
                 *self.tier_b.entry("UNCHECKED").or_default() += 1;
                 *self.unchecked_variants.entry(v.clone()).or_default() += 1;

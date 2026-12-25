@@ -1,6 +1,6 @@
 //! Tier A (accept/reject) and Tier B (field parity) comparison of one A64 word.
 
-use crate::aliases;
+use crate::{aliases, asm};
 use exarmo_aarch64::{DecodeError, Offset, Operand, decode_word};
 use ounce_core::decode_oracle_hook::{Instruction, decode};
 
@@ -38,6 +38,8 @@ pub enum Tier {
     Pass,
     /// Prefetch decoded as `Nop` on purpose (see `aliases::intentional_hint_nop`).
     IntentionalHintNop,
+    /// BTI or a barrier decoded as `Nop` on purpose (see `aliases::intentional_system_nop`).
+    IntentionalSystemNop,
     Fail(Vec<String>),
 }
 
@@ -74,6 +76,31 @@ struct O {
     /// Named system operation (DC/IC/AT/TLBI), e.g. `cvac` or `ivau`.
     sys_op: Option<String>,
     writes_flags: bool,
+    /// The whole assembly text, register names normalised: what `asm::spellings` is compared with.
+    text: String,
+}
+
+/// `mnemonic operands` with one space and x29 / x30 spelled as registers.
+fn norm_text(asm: &str) -> String {
+    let asm = asm.replace('\t', " ");
+    let mut out = String::with_capacity(asm.len());
+    let mut word = String::new();
+    for c in asm.chars().chain(['\0']) {
+        if c.is_ascii_alphanumeric() {
+            word.push(c);
+        } else {
+            out.push_str(match word.as_str() {
+                "fp" => "x29",
+                "lr" => "x30",
+                w => w,
+            });
+            word.clear();
+            if c != '\0' {
+                out.push(c);
+            }
+        }
+    }
+    out
 }
 
 fn norm_cond(s: &str) -> String {
@@ -127,6 +154,7 @@ fn oracle_info(i: &exarmo_aarch64::Instruction) -> O {
         mem: None,
         sys_op: None,
         writes_flags: !i.flags().writes.is_empty(),
+        text: norm_text(&i.at(0).to_string()),
     };
     for op in i.operands().as_slice() {
         match op {
@@ -313,7 +341,7 @@ fn mte_dc_op(word: u32) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// `None` when the variant is not modelled; otherwise the list of mismatches (empty = pass).
+/// `None` when the variant is not compared; otherwise the list of mismatches (empty = pass).
 fn check(inst: &Instruction, o: &O, word: u32) -> Option<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     let fam = |b: &str, out: &mut Vec<String>| {
@@ -679,7 +707,12 @@ fn check(inst: &Instruction, o: &O, word: u32) -> Option<Vec<String>> {
                 out.push(format!("immediate: ounce={imm} oracle={oi:?}"));
             }
         }
-        _ => return None,
+        _ => {
+            let want = asm::spellings(inst)?;
+            if !want.contains(&o.text) {
+                out.push(format!("assembly: ounce={want:?} oracle={:?}", o.text));
+            }
+        }
     }
     Some(out)
 }
@@ -765,6 +798,7 @@ pub fn run(word: u32) -> Outcome {
                 mem: None,
                 sys_op: None,
                 writes_flags: false,
+                text: "nop".into(),
             };
             let tier = tier_of(&inst, &o, &variant, word);
             mk(Bucket::BothOk, tier, t, Some("nop".into()))
@@ -780,6 +814,9 @@ fn tier_of(inst: &Instruction, o: &O, variant: &str, word: u32) -> Tier {
     if matches!(inst, Instruction::Nop) && aliases::intentional_hint_nop("nop", &o.mnem) {
         return Tier::IntentionalHintNop;
     }
+    if matches!(inst, Instruction::Nop) && aliases::intentional_system_nop(&o.mnem) {
+        return Tier::IntentionalSystemNop;
+    }
     match check(inst, o, word) {
         None => Tier::Unchecked(variant.to_string()),
         Some(v) if v.is_empty() => Tier::Pass,
@@ -789,7 +826,7 @@ fn tier_of(inst: &Instruction, o: &O, variant: &str, word: u32) -> Tier {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bucket, Tier, ounce_verdict, run};
+    use super::{Bucket, Tier, oracle_info, ounce_verdict, run};
 
     #[test]
     fn verdict_accepts_nop_and_add_rejects_all_ones_and_zero() {
@@ -815,6 +852,7 @@ mod tests {
             mem: None,
             sys_op: Some(op.into()),
             writes_flags: false,
+            text: String::new(),
         };
         let cvac = 0xD50B_7A20 | 9; // dc cvac, x9
         let reasons = check(&Instruction::Nop, &oracle("dc", "cvac", "x9"), cvac).unwrap();
@@ -978,6 +1016,7 @@ mod tests {
                 mem: None,
                 sys_op: Some(op.into()),
                 writes_flags: false,
+                text: String::new(),
             };
             let reasons = check(&Instruction::Nop, &o, word).unwrap();
             assert!(
@@ -1036,5 +1075,69 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Each pair is a word and a neighbour differing in one operand. The word's own decode must match
+    /// the oracle's text, and the neighbour's decode checked against that text must not.
+    #[test]
+    fn text_compared_variants_reject_a_wrong_operand() {
+        use super::tier_of;
+        use exarmo_aarch64::decode_word;
+        use ounce_core::decode_oracle_hook::decode;
+
+        let cases: &[(u32, u32, &str)] = &[
+            (0x1e62_2820, 0x1e63_2820, "fadd d0, d1, d2: rm"),
+            (0x1e62_2820, 0x1e22_2820, "fadd d0, d1, d2: size"),
+            (0x1e62_2030, 0x1e62_2020, "fcmpe d1, d2: signalling"),
+            (0x9e78_0020, 0x9e70_0020, "fcvtzs x0, d1: rounding"),
+            (0x9e78_0020, 0x9e79_0020, "fcvtzs x0, d1: signedness"),
+            (0x1e62_4020, 0x1e63_c020, "fcvt s0, d1: destination size"),
+            (0x1f42_0c20, 0x1f42_8c20, "fmadd d0, d1, d2, d3: o0"),
+            (0x1e6e_1000, 0x1e6f_1000, "fmov d0, #1.0: immediate"),
+            (0x4f07_f600, 0x6f07_f600, "fmov v0.4s, #-1.0: element size"),
+            (0xfd40_0420, 0xfd40_0820, "ldr d0, [x1, #8]: offset"),
+            (0xad41_0440, 0xad41_0840, "ldp q0, q1, [x2, #32]: second register"),
+            (0x4ea2_8420, 0x0ea2_8420, "add v0.4s, v1.4s, v2.4s: Q"),
+            (0xdac1_0020, 0xdac1_0420, "pacia x0, x1: key"),
+            (0xd53b_d040, 0xd53b_d060, "mrs x0, tpidr_el0: register number"),
+            (0x9bc2_7c20, 0x9b42_7c20, "umulh x0, x1, x2: signedness"),
+            (0x0420_e3e0, 0x0421_e3e0, "cntb x0: multiplier"),
+            (0x65a2_0020, 0x65a2_0420, "fmla z0.s, p0/m, z1.s, z2.s: predicate"),
+        ];
+        for &(word, wrong, what) in cases {
+            let oracle = oracle_info(&decode_word(word).unwrap_or_else(|e| panic!("{what}: {e}")));
+            let verdict = |w: u32| tier_of(&decode(w), &oracle, "?", word);
+            assert!(
+                matches!(verdict(word), Tier::Pass),
+                "{what}: 0x{word:08x} does not pass"
+            );
+            assert!(
+                matches!(verdict(wrong), Tier::Fail(_)),
+                "{what}: the decode of 0x{wrong:08x} is not a mismatch"
+            );
+        }
+    }
+
+    #[test]
+    fn only_bti_and_barriers_go_in_the_system_nop_bucket() {
+        use super::tier_of;
+        use exarmo_aarch64::decode_word;
+        use ounce_core::decode_oracle_hook::Instruction;
+
+        for (word, what) in [
+            (0xd503_245f, "bti c"),
+            (0xd503_3bbf, "dmb ish"),
+            (0xd503_3b9f, "dsb ish"),
+            (0xd503_3fdf, "isb"),
+            (0xd503_251f, "chkfeat x16"),
+        ] {
+            assert!(matches!(run(word).tier, Tier::IntentionalSystemNop), "{what}");
+            // The bucket needs ounce to say Nop: any other decode of the word is compared as usual.
+            let oracle = oracle_info(&decode_word(word).unwrap());
+            let other = tier_of(&Instruction::Clrex, &oracle, "Clrex", word);
+            assert!(matches!(other, Tier::Fail(_)), "{what} decoded as CLREX");
+        }
+        // ounce gives Nop, but the oracle names something the bucket does not list.
+        assert!(matches!(run(0xd503_203f).tier, Tier::Fail(_)), "yield");
     }
 }

@@ -2,9 +2,11 @@
 //!
 //! Tier A classifies each word by whether each decoder accepts it. Tier B compares mnemonic family,
 //! register indices and widths, immediates and flag-setting on words both accept, for the variant
-//! families listed in `check::MODELLED`; every other variant is counted as unchecked, never passed.
+//! families with an arm in `check`; the other compared variants must match the oracle's whole assembly
+//! text (`asm`). A variant with neither is counted as unchecked, never passed.
 
 mod aliases;
+mod asm;
 mod check;
 mod elf;
 mod report;
@@ -110,6 +112,7 @@ fn main() -> ExitCode {
             Tier::Unchecked(v) => println!("tier_b      unchecked ({v})"),
             Tier::Pass => println!("tier_b      pass"),
             Tier::IntentionalHintNop => println!("tier_b      intentional hint nop (prfm/prfum -> Nop)"),
+            Tier::IntentionalSystemNop => println!("tier_b      intentional system nop (bti/dmb/dsb/isb -> Nop)"),
             Tier::Fail(reasons) => {
                 println!("tier_b      FAIL");
                 for r in reasons {
