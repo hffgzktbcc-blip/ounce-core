@@ -940,6 +940,11 @@ engine. On macOS, `__PAGEZERO` reserves `0x0..0x100000000`, so static-PIE (`ET_D
 above 4 GiB run natively, while low-address non-PIE `ET_EXEC` binaries (e.g. `0x400000`) stop with exit status 72. What
 it does not do or show:
 
+### One `x18` form is refused.
+
+- A `CASP` with `x18` in a register pair stops the run with a rewrite error, also if the program never reaches it
+  (`casp_keeps_both_registers_of_each_pair`).
+
 ### Static executables only.
 
 - A dynamically linked program (one with `PT_INTERP`), which needs `--root`, is refused with a load error

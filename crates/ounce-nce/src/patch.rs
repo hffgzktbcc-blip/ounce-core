@@ -221,6 +221,13 @@ fn gpr_use(w: u32) -> Use {
                 }
             };
             match (w >> 27) & 7 {
+                // ldapur/stlur share these bits with the literal loads: Rt, Rn, signed offset.
+                0b011 if w & 0x3F20_0C00 == 0x1900_0000 => {
+                    u.fields = vec![f(0), fsp(5)];
+                    if (w >> 5) & 31 == 31 {
+                        u.sp_access = Some((sext((w >> 12) & 0x1FF, 9), 0));
+                    }
+                }
                 0b011 => {
                     rt(&mut u);
                     u.pc_relative = true;
@@ -298,6 +305,8 @@ fn gpr_use(w: u32) -> Use {
                 }
             } else {
                 match (w >> 21) & 0xF {
+                    // RMIF names only Rn: bits 20:16 are part of its rotate amount.
+                    0b0000 if w & 0xFFE0_7C10 == 0xBA00_0400 => u.fields = vec![f(5)],
                     0b0010 => {
                         u.fields = if (w >> 11) & 1 == 0 {
                             vec![f(5), f(16)]
@@ -326,8 +335,9 @@ fn gpr_use(w: u32) -> Use {
                     0b000 | 0b001 => vec![f(0)],
                     _ => vec![],
                 };
-            } else if w & 0x9FE0_8400 == 0x0E00_0400 {
-                // Advanced SIMD copy: dup/ins (general) read Rn, smov/umov write Rd.
+            } else if w & 0xBFE0_8400 == 0x0E00_0400 {
+                // Advanced SIMD copy: dup/ins (general) read Rn, smov/umov write Rd. With bit 29 set
+                // it is ins (element): both are vector registers and bits 14:11 are a lane index.
                 u.fields = match (w >> 11) & 0xF {
                     0b0001 | 0b0011 => vec![f(5)],
                     0b0101 | 0b0111 => vec![f(0)],
@@ -375,9 +385,17 @@ fn needs_mte(w: u32) -> bool {
     )
 }
 
-/// Two scratch registers from x0..x15 that the instruction does not name in any field.
+/// `casp`: a compare-and-swap of two register pairs, of which only the even registers are encoded.
+fn is_casp(w: u32) -> bool {
+    w & 0xBFA0_7C00 == 0x0820_7C00
+}
+
+/// Two scratch registers from x0..x15 that the instruction does not use.
 fn pick(w: u32, n: usize) -> Vec<u32> {
-    let named: Vec<u32> = [0, 5, 10, 16].iter().map(|s| (w >> s) & 31).collect();
+    let mut named: Vec<u32> = [0, 5, 10, 16].iter().map(|s| (w >> s) & 31).collect();
+    if is_casp(w) {
+        named.extend([(w & 31) + 1, ((w >> 16) & 31) + 1]);
+    }
     (0..16).filter(|r| !named.contains(r)).take(n).collect()
 }
 
@@ -813,6 +831,11 @@ impl Patcher {
                 self.mte_faults.push((at, w));
                 *word = UDF;
                 None
+            } else if is_casp(w) && [w & 31, (w >> 16) & 31].contains(&18) {
+                // The pair is x18 and x19: one scratch register cannot stand in for it.
+                return Err(NceError::Patch(format!(
+                    "{at:#x}: casp with x18 in a register pair ({w:#010x})"
+                )));
             } else if let Some(u) = uses_x18(w) {
                 stats.x18 += 1;
                 Some(if u.branch_reg {
@@ -1024,6 +1047,90 @@ mod tests {
             assert_eq!(p.mte_faults.len(), MTE.len());
             assert_eq!(p.x18_faults.len(), if rt == 18 { KEPT.len() } else { 0 });
             assert_eq!(p.areas()[0].code.len() == stubs_before, rt != 18);
+        }
+    }
+
+    /// Bits 20:16 of `rmif` are part of its rotate amount, not a register: `#36` and `#37` read as
+    /// 18 there, and must reach the host CPU unchanged. Its `Rn` is a register, so `x18` still moves.
+    #[test]
+    fn rmif_rotate_amount_is_not_x18() {
+        let mut p = Patcher::new(0x10_0000, 0x1_0000).unwrap();
+        let mut words = [0xBA12_0565, 0xBA12_856D]; // rmif x11, #36, #5 ; rmif x11, #37, #13
+        let before = words;
+        assert_eq!(p.rewrite(0x20_0000, &mut words).unwrap().x18, 0);
+        assert_eq!(words, before);
+        let mut words = [0xBA12_064F]; // rmif x18, #36, #15
+        assert_eq!(p.rewrite(0x20_1000, &mut words).unwrap().x18, 1);
+        let f = p.x18_faults[0];
+        assert_eq!(
+            subst(f.word, &gpr_use(f.word), f.s.into()),
+            0xBA12_040F | u32::from(f.s) << 5
+        );
+    }
+
+    /// `ins vd[i], vn[j]` names two vector registers; its source index sits where `dup`, `smov` and
+    /// `umov` hold their opcode. A lane of `v18` is not `x18`, while `w18` in the other copies is.
+    #[test]
+    fn vector_element_insert_is_not_x18() {
+        let mut p = Patcher::new(0x10_0000, 0x1_0000).unwrap();
+        let mut words = [
+            0x6E01_0E40, // mov v0.b[0], v18.b[1]
+            0x6E13_1E40, // mov v0.b[9], v18.b[3]
+            0x6E01_2C32, // mov v18.b[0], v1.b[5]
+            0x6E05_3C32, // mov v18.b[2], v1.b[7]
+        ];
+        let before = words;
+        assert_eq!(p.rewrite(0x20_0000, &mut words).unwrap().x18, 0);
+        assert_eq!(words, before);
+        let mut words = [
+            0x0E03_3C32, // umov w18, v1.b[1]
+            0x4E04_0E42, // dup v2.4s, w18
+            0x4E0C_1E42, // ins v2.s[1], w18
+        ];
+        assert_eq!(p.rewrite(0x20_1000, &mut words).unwrap().x18, 3);
+    }
+
+    /// `ldapur` / `stlur` share bits 29:27 with the literal loads but address memory through `Rn`.
+    #[test]
+    fn unscaled_acquire_release_has_a_base_register() {
+        let mut p = Patcher::new(0x10_0000, 0x1_0000).unwrap();
+        for (i, (word, on_scratch)) in [
+            (0xD940_0240u32, 0xD940_0000u32), // ldapur x0, [x18]
+            (0xD900_8241, 0xD900_8001),       // stlur x1, [x18, #8]
+            (0x9980_C245, 0x9980_C005),       // ldapursw x5, [x18, #12]
+            (0xD940_0072, 0xD940_0060),       // ldapur x18, [x3]
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut words = [word];
+            assert_eq!(p.rewrite(0x20_0000 + i as u64 * 4, &mut words).unwrap().x18, 1);
+            let f = p.x18_faults[i];
+            let shift = if word & 31 == 18 { 0 } else { 5 };
+            assert_eq!(
+                subst(word, &gpr_use(word), f.s.into()),
+                on_scratch | u32::from(f.s) << shift
+            );
+        }
+        // ldapur x18, [sp, #-16]: the save area goes below the bytes read.
+        let mut words = [0xD95F_03F2];
+        p.rewrite(0x20_1000, &mut words).unwrap();
+        assert_eq!(p.x18_faults[4].save, -32);
+    }
+
+    /// `casp` names the even register of each pair; the odd one is in use as well.
+    #[test]
+    fn casp_keeps_both_registers_of_each_pair() {
+        let mut p = Patcher::new(0x10_0000, 0x1_0000).unwrap();
+        let mut words = [0x4820_7E42]; // casp x0, x1, x2, x3, [x18]
+        p.rewrite(0x20_0000, &mut words).unwrap();
+        let f = p.x18_faults[0];
+        assert!(f.s > 3 && f.t > 3, "scratch registers x{} and x{}", f.s, f.t);
+        // x18 in a pair has no scratch substitute: refused, as `br x18` is.
+        for word in [0x4832_7C82u32, 0x0862_FC92] {
+            // casp x18, x19, x2, x3, [x4] ; caspal w2, w3, w18, w19, [x4]
+            let err = p.rewrite(0x20_1000, &mut [word]).unwrap_err();
+            assert!(err.to_string().contains("casp"), "{err}");
         }
     }
 

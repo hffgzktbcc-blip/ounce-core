@@ -191,3 +191,88 @@ fn fault_keeps_simd_registers() {
     let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
     assert_eq!(ctx.v[14] as u64, 2.0f64.to_bits());
 }
+
+#[test]
+fn rmif_rotates_by_its_own_amount() {
+    // Rotate amounts 36 and 37 put 18 in bits 20:16, where other instructions name a register.
+    let mut vm = vm(vec![
+        0xBA12040F, // rmif x0, #36, #15
+        0xD53B4201, // mrs x1, nzcv
+        0xBA12840F, // rmif x0, #37, #15
+        0xD53B4202, // mrs x2, nzcv
+        0xD40000E1, // svc #7
+    ]);
+    {
+        let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+        ctx.sp = vm.stack_top;
+        ctx.x[0] = 0b1101 << 36;
+    }
+    let code = vm.code;
+    assert!(matches!(launch(&mut vm, code), Exit::Trampoline(_)));
+    let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+    assert_eq!((ctx.x[1], ctx.x[2]), (0b1101 << 28, 0b0110 << 28));
+}
+
+#[test]
+fn element_insert_reads_the_vector_register_it_names() {
+    let mut vm = vm(vec![
+        0x6E131E40, // mov v0.b[9], v18.b[3]
+        0x6E012C32, // mov v18.b[0], v1.b[5]
+        0xD40000E1, // svc #7
+    ]);
+    {
+        let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+        ctx.sp = vm.stack_top;
+        ctx.v[18] = 0xAB << 24;
+        ctx.v[1] = 0xCD << 40;
+    }
+    let code = vm.code;
+    assert!(matches!(launch(&mut vm, code), Exit::Trampoline(_)));
+    let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+    assert_eq!((ctx.v[0], ctx.v[18]), (0xAB << 72, 0xAB00_00CD));
+}
+
+#[test]
+fn acquire_release_unscaled_uses_virtual_x18() {
+    let mut vm = vm(vec![
+        0xD9008241, // stlur x1, [x18, #8]
+        0xD9408242, // ldapur x2, [x18, #8]
+        0xD9400072, // ldapur x18, [x3]
+        0xAA1203E4, // mov x4, x18
+        0xD40000E1, // svc #7
+    ]);
+    {
+        let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+        ctx.sp = vm.stack_top;
+        ctx.x[1] = 0x1111;
+        ctx.x[18] = vm.stack_top - 0x100;
+        ctx.x[3] = vm.stack_top - 0x100 + 8;
+    }
+    let code = vm.code;
+    assert!(matches!(launch(&mut vm, code), Exit::Trampoline(_)));
+    let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+    assert_eq!((ctx.x[2], ctx.x[4], ctx.x[18]), (0x1111, 0x1111, 0x1111));
+}
+
+#[test]
+fn casp_through_x18_compares_the_guests_pair() {
+    let mut vm = vm(vec![
+        0x48207E42, // casp x0, x1, x2, x3, [x18]
+        0xA9401644, // ldp x4, x5, [x18]
+        0xD40000E1, // svc #7
+    ]);
+    {
+        let pair = vm.stack_top - 0x100;
+        vm.arena
+            .write(pair, &[0xAAu64.to_le_bytes(), 0xBBu64.to_le_bytes()].concat())
+            .unwrap();
+        let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+        ctx.sp = vm.stack_top;
+        ctx.x[..4].copy_from_slice(&[0xAA, 0xBB, 0x11, 0x22]);
+        ctx.x[18] = pair;
+    }
+    let code = vm.code;
+    assert!(matches!(launch(&mut vm, code), Exit::Trampoline(_)));
+    let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+    assert_eq!(ctx.x[..6], [0xAA, 0xBB, 0x11, 0x22, 0x11, 0x22]);
+}
