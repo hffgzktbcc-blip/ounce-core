@@ -32,6 +32,8 @@ commands=(
   'bin/bash-static -c "bin/busybox tr A-Z a-z <data/text | bin/busybox sort | bin/busybox uniq -c | bin/busybox sort -rn | bin/busybox head -n 5"'
   'for i in 1 2 3; do bin/bash-static -c "echo $((i * 7))" | bin/busybox cat; bin/busybox sha256sum data/text; done'
   'bin/bash-static -c "bytes=\$(bin/busybox wc -c <data/text); echo bytes=\$bytes; bin/busybox md5sum data/text"'
+  '(bin/busybox sleep 1; bin/busybox md5sum data/text) & wait; echo status=$?; (bin/busybox sleep 1; exit 7) & wait $!; echo status=$?'
+  'bin/bash-static -c "bin/busybox wc -c <data/text & wait \$!; echo status=\$?; bin/busybox false & wait \$!; echo status=\$?"'
 )
 
 failed=0
