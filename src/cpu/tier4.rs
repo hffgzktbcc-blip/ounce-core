@@ -5,7 +5,7 @@
 //! Lowering mirrors `Cpu::step` instruction by instruction (the interpreter is the reference), so
 //! Integer ALU, moves, logical, shifts, bitfield, extract, carry add/sub, 1-source bit ops,
 //! conditional select/compare, multiply/divide/long/high, `ADR`, literal loads, loads/stores/pairs
-//! (general and SIMD&FP registers), vector `EXT`, by-element `FMUL`/`FMLA`/`FMLS`, vector
+//! (general and SIMD&FP registers), `LD1R`, vector `EXT`, by-element `FMUL`/`FMLA`/`FMLS`, vector
 //! `FADD`/`FSUB`/`FMUL`/`FDIV`/`FMLA`/`FMLS` (`.2S`, `.4S`, `.2D`), LSE `LD<op>`/`SWP`, `LDAR`/`STLR`, branches and
 //! `SVC` are translated. A block stops before anything else; cold code and those instructions run on Tier-3.
 //!
@@ -1101,6 +1101,38 @@ impl Lowerer {
                         next_pc: pc.wrapping_add(4),
                         insns: done,
                     });
+                }
+            }
+
+            // `LD1R`. `LD2R`-`LD4R` and the one-lane `LD1`/`ST1` stay on the interpreter.
+            Instruction::SimdLoadStoreSingle {
+                rt,
+                rn,
+                rm,
+                esize,
+                q,
+                replicate: true,
+                post_index,
+                nregs: 1,
+                ..
+            } => {
+                let base = self.x_or_sp(rn);
+                let bytes = esize / 8;
+                // The load comes before any register write, so a fault changes nothing.
+                let mut lanes = self.load(bytes, base, site);
+                if esize < 64 {
+                    // A copy of the zero-extended element in every lane of the 64 bits.
+                    let ones = u64::MAX / ((1u64 << esize) - 1);
+                    lanes = self.b.bin_imm(BinOp::Mul, Width::W64, lanes, ones);
+                }
+                let hi = if q { lanes } else { self.k(0) };
+                self.b.set(Reg::VLo(rt), lanes);
+                self.b.set(Reg::VHi(rt), hi);
+                if post_index {
+                    // `Rm` = 31 means the element size. `Rm` is read before the base is written: it may be the base.
+                    let step = if rm == 31 { self.k(u64::from(bytes)) } else { self.x(rm) };
+                    let updated = self.b.bin(BinOp::Add, Width::W64, base, step);
+                    self.set_x_or_sp(rn, updated);
                 }
             }
 
@@ -6979,5 +7011,142 @@ mod tests {
         }
         eprintln!("random atomics and LDAR/STLR: {native} native insns, {faults}/3000 faulted");
         assert!(native > 6_000 && faults > 100 && faults < 2_000);
+    }
+
+    /// `LD1R {Vt.<T>}, [Xn|SP]`, or with `post` post-indexed by that register (31: by the element size). `size` is
+    /// the log2 of the element's bytes.
+    fn ld1r(q: u32, size: u32, post: Option<u32>, rn: u32, rt: u32) -> u32 {
+        let form = match post {
+            None => 0x0D40_C000,
+            Some(rm) => 0x0DC0_C000 | rm << 16,
+        };
+        form | q << 30 | size << 10 | rn << 5 | rt
+    }
+
+    /// Every arrangement of `LD1R` in every addressing form, from `Xn` and from a misaligned `SP` (which the
+    /// interpreter does not check). The expected registers are built from the data bytes here, not by an engine.
+    #[test]
+    fn ld1r_matches_all_tiers() {
+        assert_eq!(ld1r(1, 2, None, 1, 0), 0x4D40_C820); // ld1r {v0.4s}, [x1]
+        assert_eq!(ld1r(0, 1, Some(31), 1, 0), 0x0DDF_C420); // ld1r {v0.4h}, [x1], #2
+        assert_eq!(ld1r(1, 2, Some(30), 31, 31), 0x4DDE_CBFF); // ld1r {v31.4s}, [sp], x30
+        assert_eq!(ld1r(1, 0, Some(6), 6, 7), 0x4DC6_C0C7); // ld1r {v7.16b}, [x6], x6
+        for (q, size) in (0..2u32).flat_map(|q| (0..4u32).map(move |size| (q, size))) {
+            let e = 1u64 << size;
+            // (word, rt, offset in the data page of the element it reads)
+            let loads = [
+                (ld1r(q, size, None, 1, 0), 0, 0x201),
+                (ld1r(q, size, Some(31), 1, 1), 1, 0x201),
+                (ld1r(q, size, Some(2), 1, 2), 2, 0x201 + e),
+                (ld1r(q, size, Some(3), 1, 3), 3, 0x201 + e + 24), // a negative step
+                (ld1r(q, size, None, 1, 4), 4, 0x201 + e + 19),
+                (ld1r(q, size, Some(6), 6, 8), 8, 0x100), // the step register is the base
+                (ld1r(q, size, None, 31, 9), 9, 0x803),
+                (ld1r(q, size, Some(31), 31, 10), 10, 0x803),
+                (ld1r(q, size, Some(30), 31, 31), 31, 0x803 + e),
+            ];
+            let mut words: Vec<u32> = loads.iter().map(|l| l.0).collect();
+            words.push(0xD4000001); // svc #0
+            let (out, engine) = vector_mem_all_tiers(&words, |c| {
+                c.regs.x[1] = DATA + 0x201;
+                c.regs.x[2] = 24;
+                c.regs.x[3] = -5i64 as u64;
+                c.regs.x[6] = DATA + 0x100;
+                c.regs.x[30] = 32;
+                c.regs.sp = DATA + 0x803;
+            });
+            assert_eq!(out.exit, BlockExit::Svc { svc_id: 0 }, "q {q} size {size}");
+            assert_eq!(engine.native_insns, words.len() as u64, "q {q} size {size}");
+            let mut v = [u128::MAX; 32];
+            for (word, rt, at) in loads {
+                let element = &out.data[at as usize..(at + e) as usize];
+                let mut bytes = [0u8; 16];
+                for (b, &from) in bytes[..8 << q].iter_mut().zip(element.iter().cycle()) {
+                    *b = from;
+                }
+                v[rt] = u128::from_le_bytes(bytes);
+                assert_eq!(out.v[rt], v[rt], "{word:08X}");
+            }
+            assert_eq!(out.v, v, "q {q} size {size}: other registers");
+            assert_eq!(out.x[1], DATA + 0x201 + e + 19, "q {q} size {size}");
+            assert_eq!(out.x[6], 2 * (DATA + 0x100), "q {q} size {size}");
+            assert_eq!(out.sp, DATA + 0x803 + e + 32, "q {q} size {size}");
+        }
+    }
+
+    /// An `LD1R` whose element is not all mapped faults and changes no register, the base included.
+    #[test]
+    fn ld1r_faults_match_all_tiers() {
+        for (q, size) in (0..2u32).flat_map(|q| (0..4u32).map(move |size| (q, size))) {
+            let e = 1u64 << size;
+            // (post-index register, base register)
+            for (post, rn) in [
+                (None, 1),
+                (Some(31), 1),
+                (Some(2), 1),
+                (Some(1), 1),
+                (None, 31),
+                (Some(31), 31),
+                (Some(2), 31),
+            ] {
+                let word = ld1r(q, size, post, rn, 0);
+                // `short` bytes of the element are past the end of the data page.
+                for short in 0..=e {
+                    let base = DATA + 0x1000 - e + short;
+                    // movz x9, #1; ld1r; svc #0
+                    let (out, engine) = vector_mem_all_tiers(&[0xD2800029, word, 0xD4000001], |c| {
+                        distinct_v(c);
+                        c.regs.x[2] = 16;
+                        if rn == 31 {
+                            c.regs.sp = base;
+                        } else {
+                            c.regs.x[1] = base;
+                        }
+                    });
+                    assert!(engine.native_insns > 0, "{word:08X} short {short}");
+                    let mut before = Cpu::new();
+                    distinct_v(&mut before);
+                    let written_back = if rn == 31 { out.sp } else { out.x[1] };
+                    if short == 0 {
+                        assert_eq!(out.exit, BlockExit::Svc { svc_id: 0 }, "{word:08X}");
+                        let step = match post {
+                            None => 0,
+                            Some(31) => e,
+                            Some(2) => 16,
+                            Some(_) => base,
+                        };
+                        assert_eq!(written_back, base + step, "{word:08X}");
+                        assert_ne!(out.v[0], before.regs.v[0], "{word:08X}");
+                    } else {
+                        assert_eq!(out.exit, BlockExit::Fault { pc: CODE + 4 }, "{word:08X} short {short}");
+                        assert_eq!(written_back, base, "{word:08X} short {short}: writeback");
+                        assert_eq!(out.v, before.regs.v, "{word:08X} short {short}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Of the single-structure forms only `LD1R` is lowered: a block ends before `LD2R`-`LD4R` and before the
+    /// one-lane `LD1`/`ST1`.
+    #[test]
+    fn other_single_structure_forms_are_not_lowered() {
+        for word in [
+            0x4D60_C820, // ld2r {v0.4s, v1.4s}, [x1]
+            0x4D40_E820, // ld3r {v0.4s, v1.4s, v2.4s}, [x1]
+            0x4D60_E820, // ld4r {v0.4s, v1.4s, v2.4s, v3.4s}, [x1]
+            0x0D40_9020, // ld1 {v0.s}[1], [x1]
+            0x0D00_9020, // st1 {v0.s}[1], [x1]
+            0x0DE2_C020, // ld2r {v0.8b, v1.8b}, [x1], x2
+            0x0DDF_0C20, // ld1 {v0.b}[3], [x1], #1
+            0x4D82_8420, // st1 {v0.d}[1], [x1], x2
+        ] {
+            assert!(
+                matches!(decode(word), Instruction::SimdLoadStoreSingle { .. }),
+                "{word:08X}"
+            );
+            let (_, mmu) = setup(&[word]);
+            assert!(lower_block(CODE, &mmu).is_none(), "{word:08X}");
+        }
     }
 }
