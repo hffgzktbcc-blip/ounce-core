@@ -102,7 +102,7 @@ How the Linux runner models processes and threads, as the code implements them, 
   returns `EINTR`.
 - The limits: each thread has its own signal mask (inherited on `clone`), `sigaltstack` (starts `SS_DISABLE`), and
   `tgkill`/`tkill` queue; robust futex lists are walked when a thread exits and when its process exits, is killed or
-  execs; PI futexes are not implemented; for `SIGCHLD`, `SIG_IGN` auto-reaps an exiting child silently, while `SA_NOCLDWAIT` auto-reaps it and
+  execs; PI futexes work between the threads of one process; for `SIGCHLD`, `SIG_IGN` auto-reaps an exiting child silently, while `SA_NOCLDWAIT` auto-reaps it and
   still queues `SIGCHLD`; there are no stopped/continued events; `rusage` is zeroed.
 
 ## Orphans

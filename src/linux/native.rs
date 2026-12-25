@@ -280,8 +280,8 @@ fn drive_with_clock(
                     SvcAction::Kill { .. } => {
                         cpu.regs.write_x(0, -ESRCH as u64);
                     }
-                    // get_robust_list of a thread this process does not have: there is no other process
-                    SvcAction::RobustList { .. } => {
+                    // a PI futex owner or a get_robust_list pid that is no thread of this process: there is no other
+                    SvcAction::PiOwnerElsewhere { .. } | SvcAction::RobustList { .. } => {
                         cpu.regs.write_x(0, -ESRCH as u64);
                     }
                     // pidfd_open: natively the guest is the only process, so only its own pid

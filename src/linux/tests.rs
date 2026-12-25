@@ -1113,6 +1113,81 @@ fn robust_futex_lists_are_walked_on_every_tier() {
     }
 }
 
+const PIFUTEX: &[u8] = include_bytes!("../../tests/linux-elf/bin/pifutex.elf");
+
+/// `pifutex.c` (#1091): the PI futex operations, their error codes, the hand-over to the longest waiter, and what an
+/// owner that exits leaves behind. `pifutex.expected` is what this same ELF printed under `qemu-aarch64` 8.2.2 on
+/// `x86_64` Linux 6.18, and CI runs it on real `AArch64` Linux.
+#[test]
+fn pi_futexes_behave_as_on_linux_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/pifutex.expected"));
+    for tier in TIERS {
+        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                seed,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let r = run(PIFUTEX, &["pifutex".into()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
+            assert_eq!(
+                r.stop,
+                Stop::Exited(0),
+                "{tier:?} deterministic={deterministic} seed={seed:?}"
+            );
+        }
+    }
+}
+
+/// A PI futex word that names a thread of another guest process: `TRYLOCK_PI` answers `EAGAIN` as on Linux, and a
+/// lock, with no futex wake across processes, stops the run with that reason instead of waiting for ever.
+#[test]
+fn a_pi_futex_owned_by_another_process_stops_the_run_on_every_tier() {
+    let mut g = GuestAsm::new();
+    let lock = g.scratch(4);
+    let status = g.scratch(4);
+    let lock_pi = |g: &mut GuestAsm, op: u16| {
+        g.addr(0, lock);
+        g.movz(1, op);
+        g.zero(2);
+        g.zero(3);
+        g.syscall(98); // futex
+    };
+    lock_pi(&mut g, 6); // FUTEX_LOCK_PI
+    // fork: clone(SIGCHLD), so the child's copy of the word names the parent
+    g.movz(0, 0x11);
+    for reg in 1..=4 {
+        g.zero(reg);
+    }
+    g.syscall(220); // clone
+    let to_child = g.branch_if_zero(0);
+    wait4_and_exit_status(&mut g, status);
+    let child = g.code.len();
+    g.patch_branch(to_child, child);
+    lock_pi(&mut g, 8); // FUTEX_TRYLOCK_PI
+    g.word(0x9100_2C00); // add x0, x0, #11 (EAGAIN)
+    g.expect_zero(0, 5);
+    lock_pi(&mut g, 6);
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let elf = g.elf();
+    for tier in TIERS {
+        let (r, out) = go(&elf, &["piowner"], tier);
+        let Stop::Failed { diagnosis, .. } = &r.stop else {
+            panic!("{tier:?}: {r:?}");
+        };
+        assert!(
+            diagnosis.contains("a PI futex held by a thread of another guest process"),
+            "{tier:?}: {diagnosis}"
+        );
+        assert!(out.is_empty(), "{tier:?}");
+    }
+}
+
 const WAITINTR: &[u8] = include_bytes!("../../tests/linux-elf/bin/waitintr.elf");
 
 /// `waitintr.c` (#1091): a handled signal ends a blocked `pselect6` or `epoll_pwait` with `EINTR`, whether a timer,

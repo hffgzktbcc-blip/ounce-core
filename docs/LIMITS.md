@@ -404,8 +404,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 ### Threads are scheduled, not parallel.
 
 - Guest threads run on one host thread, one at a time: `clone` with `pthread_create`'s flags, `futex` (`WAIT`, `WAKE`,
-  the `BITSET` forms, `REQUEUE`, `CMP_REQUEUE`, `WAKE_OP`), `CLONE_CHILD_CLEARTID` joins, per-thread `TPIDR_EL0`, `gettid`
-  and `prctl(PR_SET_NAME)`.
+  the `BITSET` forms, `REQUEUE`, `CMP_REQUEUE`, `WAKE_OP`, the PI locks), `CLONE_CHILD_CLEARTID` joins, per-thread
+  `TPIDR_EL0`, `gettid` and `prctl(PR_SET_NAME)`.
 - A thread runs until it blocks, yields, sleeps while another can run, exits, or has run 20,000 instructions without a
   system call, so the schedule is the same on every run. An `rt_sigtimedwait` or signalfd `read` that returns `EAGAIN`
   also gives the next thread a turn, so that a polling loop lets the sender run.
@@ -437,7 +437,14 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   mapping or under `CLONE_VM`. Across processes, thread ids are not unique (a forked child's second thread can have
   another process's pid). Checked with glibc 2.39's `tst-robust1` to `tst-robust11`; `qemu-aarch64` answers
   `set_robust_list` with `ENOSYS`, so the reference was real `x86_64` Linux 6.18.
-- Not supported: `clone3` (ENOSYS; glibc falls back to `clone`), PI futexes, and restartable sequences (`rseq` returns
+- PI futexes (`FUTEX_LOCK_PI`, `LOCK_PI2`, `TRYLOCK_PI`, `UNLOCK_PI`) behave and fail as on Linux between the threads
+  of one process (`tests/linux-elf/src/pifutex.c`). There are no thread priorities, so nothing is inherited: the lock
+  goes to the longest waiter. A lock whose owner is a thread of another live process stops the run as unimplemented
+  (status 70). `FUTEX_WAIT_REQUEUE_PI` and `FUTEX_CMP_REQUEUE_PI` return `ENOSYS`, and a blocked `FUTEX_LOCK_PI` is not
+  interrupted by a signal. Checked with glibc 2.39's `tst-mutexpi*` and `tst-robustpi*`: all `robustpi` tests pass, and
+  the `mutexpi` tests that fail need one of these: a lock shared with a forked child (`4`, `9`), a timeout that moves
+  the clock to its deadline (`5`, `11`), `pthread_cancel` of a blocked thread (`8`), or `CLOCK_REALTIME_COARSE` (`10`).
+- Not supported: `clone3` (ENOSYS; glibc falls back to `clone`), and restartable sequences (`rseq` returns
   ENOSYS, as on a kernel built without `CONFIG_RSEQ`; no registration is kept and no `cpu_id` is written).
 - Each thread owns its signal mask (inherited on `clone(CLONE_THREAD)`), its `sigaltstack` (starts `SS_DISABLE` on new
   threads, matching Linux 6.18.65), and its `tgkill`/`tkill` queue; raised signals with guest handlers are delivered to
