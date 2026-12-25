@@ -242,6 +242,41 @@ static void errors(void) {
     close_(fds[1]);
 }
 
+/* A buffer outside user space is refused before anything else is looked at, and no signal is taken for it. */
+static void bad_buffers(i64 pid) {
+    void *bad = (void *)-4096L;
+    static char buf[256];
+    struct iovec iov[2] = {{bad, 128}, {buf, 1UL << 62}};
+    setmask(BIT(SIGUSR1));
+    i64 fd = new_fd(BIT(SIGUSR1), 0);
+    line("bad_address", read_(fd, bad, 128));
+    line("bad_address_short", read_(fd, bad, 127));
+    line("bad_address_nothing", read_(fd, bad, 0));
+    line("length_past_user_space", read_(fd, buf, 1UL << 62));
+    line("readv_bad_address", readv_(fd, iov, 1));
+    iov[0] = iov[1];
+    line("readv_huge", readv_(fd, iov, 2));
+    kill_(pid, SIGUSR1);
+    line("bad_address_with_one_pending", read_(fd, bad, 128));
+    line("bad_address_keeps_it", pending() == BIT(SIGUSR1));
+    line("then_read", take(fd, 0));
+    close_(fd);
+}
+
+/* With one thread, a signal sent to the thread is as readable through epoll as any. */
+static void directed_alone(i64 pid) {
+    setmask(BIT(SIGUSR1));
+    i64 fd = new_fd(BIT(SIGUSR1), SFD_NONBLOCK);
+    i64 ep = epoll_on(fd, POLLIN);
+    struct event got[4];
+    tgkill_(pid, pid, SIGUSR1);
+    line("epoll_directed_alone", epoll_wait_(ep, got, 0));
+    line("poll_of_epoll_directed_alone", poll_(ep, POLLIN, 0));
+    line("directed_alone_read", take(fd, 0));
+    close_(ep);
+    close_(fd);
+}
+
 static void record(const char *name, const struct ssi *s, i64 pid) {
     put(name);
     put(" signo=");
@@ -720,6 +755,25 @@ static void polls(i64 pid) {
     close_(fd);
 }
 
+static volatile i64 shared_ep;
+
+/* waits on the instance that the main thread set up, for as long as `msleep(300)` */
+static void epoll_waiter(int id) {
+    struct event got[4];
+    reader_tid[id] = sys6(SYS_gettid, 0, 0, 0, 0, 0, 0);
+    __atomic_store_n(&about_to_read[id], 1, __ATOMIC_RELEASE);
+    result[id] = epoll_wait_(shared_ep, got, 300);
+}
+
+static void start_epoll_waiter(void) {
+    about_to_read[0] = 0;
+    spawn(0, epoll_waiter);
+    while (!__atomic_load_n(&about_to_read[0], __ATOMIC_ACQUIRE)) {
+        yield();
+    }
+    msleep(30);
+}
+
 /* Waits that nothing can ever end, on which Linux hangs, and what run-elf does not model: not part of the
  * recorded run. */
 static void unrecorded(const char *mode, i64 pid) {
@@ -752,6 +806,48 @@ static void unrecorded(const char *mode, i64 pid) {
         }
         reap(child);
     }
+    if (mode[0] == 't') { /* timeout: a ppoll that a sibling's signal ends before its timeout */
+        spawn(0, late_kill);
+        line("returned", poll_(fd, POLLIN, 2000));
+    }
+    if (mode[0] == 'n') { /* nested: a ppoll of an epoll instance that watches the signalfd */
+        i64 ep = epoll_on(fd, POLLIN);
+        spawn(0, late_kill);
+        line("returned", poll_(ep, POLLIN, -1));
+    }
+    if (mode[0] == 'r') { /* rdnorm: a signalfd never reports it, so only the alarm ends this */
+        alarm_in(20);
+        line("returned", poll_(fd, 0x40, -1));
+    }
+    if (mode[0] == 'd') { /* directed: sent to a waiting thread before another adds the watch; Linux says 0 */
+        shared_ep = sys6(SYS_epoll_create1, 0, 0, 0, 0, 0, 0);
+        start_epoll_waiter();
+        tgkill_(pid, reader_tid[0], SIGUSR1);
+        struct event e = {POLLIN, 77};
+        sys6(SYS_epoll_ctl, (u64)shared_ep, EPOLL_CTL_ADD, (u64)fd, (u64)&e, 0, 0);
+        join(0);
+        line("returned", result[0]);
+    }
+    if (mode[0] == 'l') { /* later: a sibling that cannot read it looks first; Linux then says 0 here too */
+        shared_ep = epoll_on(fd, POLLIN);
+        start_epoll_waiter();
+        tgkill_(pid, pid, SIGUSR1);
+        join(0);
+        struct event got[4];
+        line("returned", epoll_wait_(shared_ep, got, 100));
+    }
+    if (mode[0] == 'c') { /* child: another process that cannot read it looks first; Linux then says 0 */
+        i64 ep = epoll_on(fd, POLLIN);
+        struct event got[4];
+        kill_(pid, SIGUSR1);
+        i64 child = fork_();
+        if (child == 0) {
+            epoll_wait_(ep, got, 0);
+            quit(0);
+        }
+        reap(child);
+        line("returned", epoll_wait_(ep, got, 0));
+    }
     if (mode[0] == 'u') { /* update: a mask changed under another process's read */
         i64 child = fork_();
         if (child == 0) {
@@ -762,7 +858,6 @@ static void unrecorded(const char *mode, i64 pid) {
         kill_(child, SIGUSR1);
         reap(child);
     }
-    (void)pid;
 }
 
 void __attribute__((naked)) _start(void) { __asm__ volatile("mov x0, sp\nbl cmain"); }
@@ -774,6 +869,8 @@ void cmain(const u64 *stack) {
         quit(1);
     }
     errors();
+    bad_buffers(pid);
+    directed_alone(pid);
     one_thread(pid);
     threads(pid);
     timer();

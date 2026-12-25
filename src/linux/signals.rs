@@ -302,6 +302,7 @@ impl Process {
     /// `sigaltstack` disabled (`SS_DISABLE`), matching Linux 6.18.65.
     pub(super) fn register_thread(&mut self, tid: u32) {
         self.thread_sigstate.insert(tid, (self.signal_mask, [0, SS_DISABLE, 0]));
+        self.had_threads = true;
     }
 
     /// Saves the outgoing thread's `(signal_mask, alt_stack)` and loads `tid`'s state.
@@ -855,6 +856,13 @@ impl Process {
     /// Whether a signalfd with `mask` is readable by the current thread.
     pub(super) fn signalfd_ready(&self, mask: u64) -> bool {
         self.next_dequeued_signal(self.current_tid, mask).is_some()
+    }
+
+    /// Whether a signal in `mask` is pending for the process as a whole, which every thread's signalfd can read.
+    pub(super) fn process_signal_pending(&self, mask: u64) -> bool {
+        self.signals
+            .iter()
+            .any(|p| p.target_tid.is_none() && mask & (1 << (p.sig - 1)) != 0)
     }
 
     /// How long until `ITIMER_REAL` fires, if its `SIGALRM` then ends a `select` or `epoll` wait on a signalfd with

@@ -570,6 +570,8 @@ const EPOLLET: u32 = 1 << 31;
 struct EpollWatch {
     /// The process that added it: Linux ties a watch on a signalfd to that process's signals.
     pid: u32,
+    /// A call of another process asked about it, which on Linux can take it off the instance's ready list.
+    seen_elsewhere: bool,
     fd: u32,
     desc: u64,
     events: u32,
@@ -669,6 +671,23 @@ const MAX_MMAP_CALL: u64 = 512 << 20;
 const MAX_MMAP_TOTAL: u64 = 1 << 30;
 const MAX_IO_CALL: u64 = 64 << 20;
 const MAX_IOV: u64 = 1024;
+/// Linux's `MAX_RW_COUNT` with 4 KiB pages.
+const MAX_RW_COUNT: u64 = 0x7fff_f000;
+/// The first address past an `AArch64` process's 48-bit address space (`TASK_SIZE`).
+const USER_END: u64 = 1 << 48;
+
+/// Whether a `ppoll` timeout pointer asks for a wait: none at all, or a time that is not zero.
+fn has_time_to_wait(tmo_ptr: u64, mmu: &Memory) -> bool {
+    tmo_ptr == 0
+        || [0, 8]
+            .iter()
+            .any(|&at| mmu.read_u64(tmo_ptr.wrapping_add(at)).is_ok_and(|v| v != 0))
+}
+
+/// Linux's `access_ok`: the buffer lies in user space, mapped or not.
+fn access_ok(base: u64, len: u64) -> bool {
+    len <= USER_END && base <= USER_END - len
+}
 // `preadv2`/`pwritev2` flags
 const RWF_HIPRI: u32 = 0x1;
 const RWF_DSYNC: u32 = 0x2;
@@ -840,6 +859,8 @@ pub struct Process {
     pub(super) signals: Vec<PendingSignal>,
     /// The threads blocked in `rt_sigtimedwait` or in a signalfd read, by tid.
     pub(super) sigwaits: BTreeMap<u32, SigWait>,
+    /// Whether the process has had a second thread, which on Linux may have pruned an epoll instance's ready list.
+    pub(super) had_threads: bool,
     /// `[ss_sp, ss_flags, ss_size]` as `sigaltstack` stored them; a disabled stack is `[0, SS_DISABLE, 0]`.
     pub(super) alt_stack: [u64; 3],
     /// Tid owning `signal_mask` and `alt_stack` (the currently running guest thread).
@@ -1136,6 +1157,7 @@ impl Process {
             signal_mask: 0,
             signals: Vec::new(),
             sigwaits: BTreeMap::new(),
+            had_threads: false,
             alt_stack: [0, 2, 0],
             current_tid: PID as u32,
             thread_sigstate: BTreeMap::new(),
@@ -2120,6 +2142,7 @@ impl Process {
         child.children.clear();
         child.signals.clear();
         child.sigwaits.clear();
+        child.had_threads = false;
         child.current_tid = pid;
         child.thread_sigstate.clear();
         child.itimer = None;
@@ -2693,6 +2716,11 @@ impl Process {
         if nr == TEST_PANIC_SYSCALL {
             panic!("test-only panic syscall");
         }
+        if matches!(nr, SYS_PSELECT6 | SYS_PPOLL | SYS_EPOLL_PWAIT)
+            && let Some(why) = self.epoll_signalfd_unmodelled(nr, a, mmu)
+        {
+            return Outcome::Unimplemented(why.into());
+        }
         let r = match nr {
             SYS_WRITE => self.sys_write(a, mmu, out),
             SYS_WRITEV => self.sys_writev(a, mmu, out),
@@ -2886,16 +2914,13 @@ impl Process {
             SYS_PWRITE64 => self.sys_pwrite64(a[0], a[1], a[2], a[3], mmu),
             SYS_COPY_FILE_RANGE => self.sys_copy_file_range(a, mmu),
             SYS_MEMFD_CREATE => self.sys_memfd_create(a[0], a[1] as u32, mmu),
-            SYS_PSELECT6 | SYS_PPOLL | SYS_EPOLL_PWAIT if self.foreign_signalfd_ready() => {
-                return Outcome::Unimplemented("epoll of a signalfd that another process added to it".into());
-            }
             SYS_PSELECT6 => return self.sys_pselect6(a, mmu),
             SYS_PPOLL if a[1] == 0 && a[2] == 0 && self.itimer_interrupts_within(u128::MAX).is_some() => {
                 return self.pause_for_alarm();
             }
             SYS_PPOLL => match self.sys_ppoll(a, mmu) {
-                // `ppoll` does not wait here, and on Linux this one would not return with nothing ready
-                0 if a[2] == 0 && self.polls_signalfd(a[0], a[1], mmu) => {
+                // `ppoll` does not wait here, so with time left to wait "nothing ready" is not yet Linux's answer
+                0 if has_time_to_wait(a[2], mmu) && self.polls_signalfd(a[0], a[1], mmu) => {
                     return Outcome::Unimplemented("ppoll that would wait for a signalfd".into());
                 }
                 count => count,
@@ -5662,6 +5687,10 @@ impl Process {
             return Err(if offset > i64::MAX as u64 { -EINVAL } else { -ESPIPE });
         }
         if nr == SYS_READ {
+            // `vfs_read` checks the whole buffer before the file sees the call
+            if !access_ok(buf, len) {
+                return Err(-EFAULT);
+            }
             let bufs = vec![(buf, len.min(MAX_IO_CALL))];
             return Ok((SignalRead { mask, bufs }, nonblock));
         }
@@ -5680,7 +5709,17 @@ impl Process {
             if (len as i64) < 0 {
                 return Err(-EINVAL);
             }
-            bufs.push((base, len.min(MAX_IO_CALL)));
+            bufs.push((base, len));
+        }
+        // `import_iovec` checks every buffer's address, used or not; a single one is cut to `MAX_RW_COUNT` first
+        if let [(_, len)] = bufs.as_mut_slice() {
+            *len = (*len).min(MAX_RW_COUNT);
+        }
+        if !bufs.iter().all(|&(base, len)| access_ok(base, len)) {
+            return Err(-EFAULT);
+        }
+        for (_, len) in &mut bufs {
+            *len = (*len).min(MAX_IO_CALL);
         }
         // with no room at all `readv` returns 0, where `read` is `EINVAL`
         if bufs.iter().all(|&(_, len)| len == 0) {
@@ -5714,34 +5753,85 @@ impl Process {
         Some(self.fire_itimer()).filter(|fired| *fired != Outcome::Return(0))
     }
 
-    /// Linux ties an epoll watch on a signalfd to the signals of the process that added it, which is not modelled:
-    /// whether this process holds such a watch of another's that would be ready for its own signals.
-    fn foreign_signalfd_ready(&self) -> bool {
-        let readable = |id| self.signalfds().get(&id).is_some_and(|m| self.signalfd_ready(m.get()));
-        let foreign = |w: &EpollWatch| {
-            w.pid != self.pid
-                && !w.spent
-                && w.events & EPOLLIN != 0
-                && matches!(self.descs().get(&w.desc).map(|f| f.kind), Some(FileKind::SignalFd(id)) if readable(id))
+    /// The mask of the signalfd that `desc` is, if it is one.
+    fn signalfd_mask(&self, desc: u64) -> Option<u64> {
+        let FileKind::SignalFd(id) = self.descs().get(&desc)?.kind else {
+            return None;
         };
-        self.has_signalfds()
-            && self
-                .files
-                .values()
-                .any(|fd| match self.descs().get(&fd.desc).map(|f| f.kind) {
-                    Some(FileKind::Epoll(id)) => self.epolls().get(&id).is_some_and(|list| list.iter().any(foreign)),
-                    _ => false,
-                })
+        self.signalfds().get(&id).map(|mask| mask.get())
     }
 
-    /// Whether the `pollfd` array asks for `POLLIN` of a signalfd.
+    /// The descriptors a `pollfd` array names; a negative one is skipped, as `poll` does.
+    fn polled_fds<'a>(fds: u64, nfds: u64, mmu: &'a Memory) -> impl Iterator<Item = u32> + 'a {
+        (0..nfds.min(u64::from(NOFILE_LIMIT)))
+            .filter_map(move |i| u32::try_from(mmu.read_u64(fds.wrapping_add(i * 8)).ok()? as i32).ok())
+    }
+
+    /// The epoll instances whose readiness an `epoll_pwait`, `ppoll` or `pselect6` call asks about.
+    fn epolls_asked(&self, nr: u64, a: [u64; 6], mmu: &Memory) -> Vec<u64> {
+        let epoll = |fd: u32| match self.file_of(fd)?.kind {
+            FileKind::Epoll(id) => Some(id),
+            _ => None,
+        };
+        match nr {
+            SYS_EPOLL_PWAIT => epoll(a[0] as u32).into_iter().collect(),
+            SYS_PPOLL => Self::polled_fds(a[0], a[1], mmu).filter_map(epoll).collect(),
+            _ => {
+                let in_a_set = |fd: u32| {
+                    let (at, bit) = (u64::from(fd / 64) * 8, 1u64 << (fd % 64));
+                    i64::from(fd) < i64::from(a[0] as i32)
+                        && [a[1], a[2], a[3]]
+                            .iter()
+                            .any(|&set| set != 0 && mmu.read_u64(set.wrapping_add(at)).is_ok_and(|w| w & bit != 0))
+                };
+                (self.files.keys().copied().filter(|&fd| in_a_set(fd)))
+                    .filter_map(epoll)
+                    .collect()
+            }
+        }
+    }
+
+    /// Linux keeps a list of an epoll instance's ready watches, filled when one is added or a signal is sent and pruned
+    /// by whoever looks and cannot read it, where this layer asks afresh what the calling thread can read. `Some` says
+    /// that the call asks about a signalfd for which the two answers may differ.
+    fn epoll_signalfd_unmodelled(&self, nr: u64, a: [u64; 6], mmu: &Memory) -> Option<&'static str> {
+        if !self.has_signalfds() {
+            return None;
+        }
+        for id in self.epolls_asked(nr, a, mmu) {
+            let mut epolls = self.epolls_mut();
+            for w in epolls.get_mut(&id).into_iter().flatten() {
+                if w.spent || w.events & EPOLLIN == 0 {
+                    continue;
+                }
+                let Some(mask) = self.signalfd_mask(w.desc) else {
+                    continue;
+                };
+                let ready = self.signalfd_ready(mask);
+                if w.pid != self.pid {
+                    // Linux also ties the watch to the signals of the process that added it
+                    w.seen_elsewhere = true;
+                    if ready {
+                        return Some("epoll of a signalfd that another process added to it");
+                    }
+                } else if ready && w.seen_elsewhere {
+                    return Some("epoll of a signalfd that another process has asked about");
+                } else if ready && self.had_threads && !self.process_signal_pending(mask) {
+                    return Some("epoll of a signalfd readable only by a signal sent to a thread");
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether a `pollfd` array names a signalfd, or an epoll instance that watches one.
     fn polls_signalfd(&self, fds: u64, nfds: u64, mmu: &Memory) -> bool {
-        (0..nfds.min(u64::from(NOFILE_LIMIT))).any(|i| {
-            let Ok(entry) = mmu.read_u64(fds.wrapping_add(i * 8)) else {
-                return false;
-            };
-            let (fd, events) = (entry as i32, (entry >> 32) as u16);
-            fd >= 0 && events & 0x0001 != 0 && self.is_signalfd(fd as u64)
+        Self::polled_fds(fds, nfds, mmu).any(|fd| match self.file_of(fd).map(|f| f.kind) {
+            Some(FileKind::SignalFd(_)) => true,
+            Some(FileKind::Epoll(id)) => {
+                (self.epolls().get(&id)).is_some_and(|list| list.iter().any(|w| self.signalfd_mask(w.desc).is_some()))
+            }
+            _ => false,
         })
     }
 
@@ -5837,6 +5927,7 @@ impl Process {
         let at = list.iter().position(|w| w.fd == fd && w.desc == slot.desc);
         let watch = EpollWatch {
             pid: self.pid,
+            seen_elsewhere: false,
             fd,
             desc: slot.desc,
             events,

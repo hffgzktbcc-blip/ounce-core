@@ -450,15 +450,21 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   process's, in the `sigtimedwait` order, one 128-byte `signalfd_siginfo` each, and runs no handler for them. A blocking
   one waits for a signal as `sigtimedwait` does; a delivered handler ends it with `EINTR`, or with `SA_RESTART` has it
   run again (`signalfd.elf`). `dup` and forked processes share the mask, and each reader sees its own signals.
-- `ppoll` does not wait here: one with a timeout returns 0 at once when nothing is pending, and one with no timeout that
-  asks about a signalfd and finds nothing ready stops the run as unimplemented. `pselect6` and `epoll_pwait` wait. When
-  no other thread can run, the clock moves to a `SIGALRM` that a signalfd in them would read (every thread blocks it, or
-  its default action ends the process).
+- `ppoll` does not wait here. One that finds nothing ready, has a timeout other than zero or none at all, and asks about
+  a signalfd (for any events) or an epoll instance that watches one stops the run as unimplemented. `pselect6` and
+  `epoll_pwait` wait. When no other thread can run, the clock moves to a `SIGALRM` that a signalfd in them would read
+  (every thread blocks it, or its default action ends the process).
 - A handler does not end a blocked `pselect6` or `epoll_pwait` with `EINTR`, on a signalfd or any other descriptor: it
   runs and the wait goes on.
-- Two more cases stop the run as unimplemented: `ppoll`, `pselect6` or `epoll_pwait` in a process holding an epoll watch
-  that another process added on a signalfd now readable to this one (Linux ties the watch to the process that added it),
-  and a `signalfd4` mask change while another process's read of that signalfd is blocked.
+- A signalfd `read` or `readv` with a buffer outside the 48-bit user address space is `EFAULT` before its length or the
+  pending signals are looked at, and takes no signal.
+- Linux keeps a list of an epoll instance's ready watches, filled as signals arrive and pruned as threads look, where
+  this layer asks what the calling thread can read. So an `epoll_pwait`, `ppoll` or `pselect6` that asks an instance
+  about a readable signalfd stops the run as unimplemented in these cases: the process has had a second thread and only
+  signals sent to a thread (`tgkill`, `pthread_kill`, `raise`) make it readable, which also stops a thread waiting for a
+  `pthread_kill` to itself, where Linux reports it; another process added the watch (Linux ties it to that process's
+  signals); or another process has asked the instance about it.
+- A `signalfd4` mask change while another process's read of that signalfd is blocked stops the run too.
 - NUMA memory policy syscalls (`mbind`, `get_mempolicy`, `set_mempolicy`, `set_mempolicy_home_node`) return `ENOSYS`, as
   on a kernel built without `CONFIG_NUMA`.
 - `epoll` (`epoll_create1`, `epoll_ctl`, `epoll_pwait`) watches pipes, sockets, eventfds, timerfds, signalfds and the

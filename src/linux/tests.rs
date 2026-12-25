@@ -848,12 +848,25 @@ fn a_signalfd_read_that_nothing_can_end_is_a_deadlock_on_every_tier() {
 }
 
 /// What run-elf does not model of a signalfd stops the run, with no made-up result: a `ppoll` that would have to
-/// wait, an epoll watch used by another process than added it, and a mask changed under another process's read.
+/// wait, an epoll readiness that Linux's ready list may answer differently, and a mask changed under another
+/// process's read. `signalfd.elf` says what Linux does in each mode.
 #[test]
 fn what_run_elf_does_not_model_of_a_signalfd_stops_the_run_on_every_tier() {
     for (mode, why) in [
         ("ppoll", "ppoll that would wait for a signalfd"),
+        ("timeout", "ppoll that would wait for a signalfd"),
+        ("nested", "ppoll that would wait for a signalfd"),
+        ("rdnorm", "ppoll that would wait for a signalfd"),
         ("epoll", "epoll of a signalfd that another process added to it"),
+        (
+            "directed",
+            "epoll of a signalfd readable only by a signal sent to a thread",
+        ),
+        (
+            "later",
+            "epoll of a signalfd readable only by a signal sent to a thread",
+        ),
+        ("child", "epoll of a signalfd that another process has asked about"),
         (
             "update",
             "signalfd4 changing the mask under another process's blocked read",
@@ -926,6 +939,42 @@ impl SignalFdProc {
     fn pending(&mut self) -> u64 {
         assert_eq!(self.call(136, [Self::BUF, 8, 0, 0, 0, 0]), 0);
         self.mem.read_u64(Self::BUF).unwrap()
+    }
+
+    /// The outcome of a call that need not return.
+    fn outcome(&mut self, nr: u64, a: [u64; 6]) -> super::syscalls::Outcome {
+        self.proc.dispatch(nr, a, &mut self.mem, &mut self.out)
+    }
+
+    /// `readv` of the buffers, as (address, length).
+    fn readv(&mut self, fd: i64, bufs: &[(u64, u64)]) -> i64 {
+        for (i, &(base, len)) in (0u64..).zip(bufs) {
+            self.mem.write_u64(Self::IOV + i * 16, base).unwrap();
+            self.mem.write_u64(Self::IOV + i * 16 + 8, len).unwrap();
+        }
+        self.call(65, [fd as u64, Self::IOV, bufs.len() as u64, 0, 0, 0])
+    }
+
+    /// A new epoll instance that watches `fd` for `EPOLLIN`.
+    fn epoll_on(&mut self, fd: i64) -> i64 {
+        let ep = self.call(20, [0; 6]); // epoll_create1
+        self.mem.write_u64(Self::IOV, 1).unwrap(); // events
+        self.mem.write_u64(Self::IOV + 8, 0).unwrap(); // data
+        assert_eq!(self.call(21, [ep as u64, 1, fd as u64, Self::IOV, 0, 0]), 0);
+        ep
+    }
+
+    /// `ppoll` of one descriptor, with no timeout or one of `timeout` (seconds, nanoseconds).
+    fn ppoll(&mut self, fd: i64, events: u16, timeout: Option<(u64, u64)>) -> super::syscalls::Outcome {
+        self.mem
+            .write_u64(Self::IOV, u64::from(fd as u32) | u64::from(events) << 32)
+            .unwrap();
+        let tmo = timeout.map_or(0, |(sec, nsec)| {
+            self.mem.write_u64(Self::IOV + 16, sec).unwrap();
+            self.mem.write_u64(Self::IOV + 24, nsec).unwrap();
+            Self::IOV + 16
+        });
+        self.outcome(73, [Self::IOV, 1, tmo, 0, 8, 0])
     }
 
     /// `preadv2` of one buffer of `len` bytes.
@@ -1006,6 +1055,127 @@ fn signalfd_reads_check_their_buffers() {
     assert_eq!(p.call(63, [fd as u64, SignalFdProc::END - 128, 256, 0, 0, 0]), 128);
     assert_eq!(p.mem.read_u64(SignalFdProc::END - 128).unwrap() as u32, 12);
     assert_eq!(p.pending(), 0);
+}
+
+/// The buffer's address is checked first, as the host kernel does (`x86_64` Linux 6.18): a buffer outside user space is
+/// `EFAULT` whatever its length, with nothing taken and no wait. `qemu-aarch64` 8.2.2 differs for several `iovec`s.
+#[test]
+fn a_signalfd_read_checks_the_buffer_address_before_anything_else() {
+    use super::syscalls::{EFAULT, EINVAL, ESPIPE};
+    const USER_END: u64 = 1 << 48;
+    let mut p = SignalFdProc::new();
+    p.block_all();
+    let fd = p.signalfd4(-1, 1 << 9, 0); // blocking, and nothing is pending at first
+    let (buf, bad, huge) = (SignalFdProc::BUF, -4096i64 as u64, 1u64 << 62);
+    for pending in [false, true] {
+        if pending {
+            p.raise(10, false);
+        }
+        for (addr, len) in [(bad, 128), (bad, 127), (bad, 0), (USER_END - 64, 128), (buf, huge)] {
+            assert_eq!(
+                p.call(63, [fd as u64, addr, len, 0, 0, 0]),
+                -EFAULT,
+                "{addr:#x} {len:#x}"
+            );
+        }
+        assert_eq!(p.readv(fd, &[(bad, 128)]), -EFAULT);
+        assert_eq!(p.readv(fd, &[(buf, 128), (buf, huge)]), -EFAULT);
+        assert_eq!(p.readv(fd, &[(buf, 128), (bad, 0)]), -EFAULT, "an unused buffer too");
+        assert_eq!(
+            p.readv(fd, &[(bad, 128), (buf, u64::MAX)]),
+            -EINVAL,
+            "a negative length first"
+        );
+        p.mem.write_u64(SignalFdProc::IOV, bad).unwrap();
+        p.mem.write_u64(SignalFdProc::IOV + 8, 128).unwrap();
+        let iov = SignalFdProc::IOV;
+        assert_eq!(p.call(286, [fd as u64, iov, 1, u64::MAX, 0, 0x1000]), -EFAULT); // preadv2, unknown flag
+        assert_eq!(p.call(286, [fd as u64, iov, 1, 0, 0, 0]), -ESPIPE, "the offset first");
+    }
+    assert_eq!(p.pending(), 1 << 9, "a refused read takes no signal");
+    assert_eq!(
+        p.readv(fd, &[(buf, huge)]),
+        128,
+        "one buffer is cut before its address is checked"
+    );
+    assert_eq!(p.pending(), 0);
+}
+
+/// `ppoll` never waits here, so where Linux would it stops the run: with any timeout but zero, whatever events are
+/// asked of the signalfd, and through an epoll instance that watches it.
+#[test]
+fn a_ppoll_that_would_wait_for_a_signalfd_stops_the_run() {
+    use super::syscalls::Outcome;
+    let stop = Outcome::Unimplemented("ppoll that would wait for a signalfd".into());
+    let mut p = SignalFdProc::new();
+    p.block_all();
+    let fd = p.signalfd4(-1, 1 << 9, 0);
+    let ep = p.epoll_on(fd);
+    for of in [fd, ep] {
+        assert_eq!(p.ppoll(of, 1, Some((0, 0))), Outcome::Return(0));
+        for timeout in [None, Some((0, 1)), Some((2, 0))] {
+            assert_eq!(p.ppoll(of, 1, timeout), stop, "{of} {timeout:?}");
+        }
+    }
+    for events in [0, 0x40] {
+        assert_eq!(p.ppoll(fd, events, None), stop, "events {events:#x}"); // none, POLLRDNORM
+    }
+    assert_eq!(
+        p.ppoll(-1, 1, None),
+        Outcome::Return(0),
+        "a negative descriptor is skipped"
+    );
+    p.raise(10, false);
+    assert_eq!(p.ppoll(fd, 1, None), Outcome::Return(1));
+    assert_eq!(p.ppoll(ep, 1, Some((2, 0))), Outcome::Return(1));
+}
+
+/// Linux fills an epoll instance's ready list as signals arrive and prunes it as threads look, where this layer asks
+/// what the calling thread can read. Once a process has had a second thread, a signalfd readable only by a signal sent
+/// to a thread stops the run, in `epoll_pwait`, `ppoll` and `pselect6` of the instance.
+#[test]
+fn an_epoll_of_a_signalfd_stops_where_the_ready_list_could_answer_otherwise() {
+    use super::syscalls::Outcome;
+    let stop = Outcome::Unimplemented("epoll of a signalfd readable only by a signal sent to a thread".into());
+    let mut p = SignalFdProc::new();
+    p.block_all();
+    let fd = p.signalfd4(-1, 1 << 9, 0);
+    let ep = p.epoll_on(fd);
+    let wait = [ep as u64, SignalFdProc::BUF, 1, 0, 0, 0]; // epoll_pwait, timeout 0
+    let select = |p: &mut SignalFdProc| {
+        p.mem.write_u64(SignalFdProc::IOV, 1 << ep).unwrap(); // the read set
+        p.mem.write_u64(SignalFdProc::IOV + 16, 0).unwrap();
+        p.mem.write_u64(SignalFdProc::IOV + 24, 0).unwrap();
+        let tmo = SignalFdProc::IOV + 16;
+        p.outcome(72, [ep as u64 + 1, SignalFdProc::IOV, 0, 0, tmo, 0])
+    };
+    p.raise(10, true);
+    assert_eq!(p.call(22, wait), 1, "with one thread it is as readable as any");
+    assert_eq!(select(&mut p), Outcome::Return(1));
+
+    p.proc.register_thread(2);
+    assert_eq!(p.outcome(22, wait), stop);
+    assert_eq!(p.ppoll(ep, 1, Some((0, 0))), stop);
+    assert_eq!(select(&mut p), stop);
+    assert_eq!(
+        p.ppoll(1, 4, None),
+        Outcome::Return(1),
+        "a call that does not ask the instance"
+    );
+    // poll of the signalfd itself asks about the calling thread on Linux too
+    assert_eq!(p.ppoll(fd, 1, None), Outcome::Return(1));
+    p.raise(10, false);
+    assert_eq!(
+        p.call(22, wait),
+        1,
+        "every thread can read a signal sent to the process"
+    );
+
+    assert_eq!(p.call(63, [fd as u64, SignalFdProc::BUF, 256, 0, 0, 0]), 256);
+    assert_eq!(p.call(22, wait), 0, "nothing to differ about");
+    p.proc.retire_thread(2, super::syscalls::PID as u32);
+    p.raise(10, true);
+    assert_eq!(p.outcome(22, wait), stop, "the thread that is gone may have looked");
 }
 
 /// Which members of a queued `siginfo_t` reach the `signalfd_siginfo`, by signal and `si_code`, as
