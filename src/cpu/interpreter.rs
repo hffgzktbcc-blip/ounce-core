@@ -1109,12 +1109,15 @@ impl Cpu {
                             self.regs.write_w(rt2, v2);
                         }
                     }
-                } else if is_64 {
-                    mmu.write_u64(eff_addr, self.regs.read_x(rt1))?;
-                    mmu.write_u64(eff_addr.wrapping_add(stride), self.regs.read_x(rt2))?;
                 } else {
-                    mmu.write_u32(eff_addr, self.regs.read_w(rt1))?;
-                    mmu.write_u32(eff_addr.wrapping_add(stride), self.regs.read_w(rt2))?;
+                    mmu.check_write_span(eff_addr, 2 * stride as usize)?;
+                    if is_64 {
+                        mmu.write_u64(eff_addr, self.regs.read_x(rt1))?;
+                        mmu.write_u64(eff_addr.wrapping_add(stride), self.regs.read_x(rt2))?;
+                    } else {
+                        mmu.write_u32(eff_addr, self.regs.read_w(rt1))?;
+                        mmu.write_u32(eff_addr.wrapping_add(stride), self.regs.read_w(rt2))?;
+                    }
                 }
 
                 if writeback || post_index {
@@ -2472,6 +2475,9 @@ impl Cpu {
                 let updated = (base as i64).wrapping_add(offset) as u64;
                 let addr = if post_index { base } else { updated };
                 let n = size_bytes as usize;
+                if !is_load {
+                    mmu.check_write_span(addr, 2 * n)?;
+                }
                 for (i, rt) in [rt1, rt2].into_iter().enumerate() {
                     let at = addr.wrapping_add((i * n) as u64);
                     if is_load {
@@ -2596,6 +2602,7 @@ impl Cpu {
                         let r = ((rt as usize + i) % 32) as u8;
                         *val = simd::lane(self.regs.read_q(r), esize as u32, index as usize);
                     }
+                    mmu.check_write_span(base, n * nregs as usize)?;
                     for (i, v) in vals.iter().enumerate().take(nregs as usize) {
                         mmu.write_bytes(base.wrapping_add((i * n) as u64), &v.to_le_bytes()[..n])?;
                     }
@@ -2928,6 +2935,9 @@ impl Cpu {
             } => {
                 let base = self.regs.read_x_or_sp(rn);
                 let per_reg = if q { 16 } else { 8 };
+                if !is_load {
+                    mmu.check_write_span(base, regs as usize * per_reg)?;
+                }
                 for r in 0..regs as u64 {
                     let addr = base.wrapping_add(r * per_reg as u64);
                     let reg = (rt + r as u8) % 32;
@@ -2970,6 +2980,9 @@ impl Cpu {
                 } else {
                     regs.iter().map(|&r| self.regs.read_q(r)).collect()
                 };
+                if !is_load {
+                    mmu.check_write_span(base, selem as usize * elements * ebytes)?;
+                }
                 for e in 0..elements {
                     for (s, val) in vals.iter_mut().enumerate() {
                         let addr = base.wrapping_add(((e * selem as usize + s) * ebytes) as u64);

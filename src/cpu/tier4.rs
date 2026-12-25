@@ -1026,6 +1026,7 @@ impl Lowerer {
                 } else {
                     let v1 = self.x(rt1);
                     let v2 = self.x(rt2);
+                    self.b.push(Op::CheckWrite(2 * size, addr, site));
                     self.store(size, addr, v1, site);
                     self.store(size, addr2, v2, site);
                 }
@@ -1109,6 +1110,13 @@ impl Lowerer {
                     self.load_v(rt1, size_bytes, addr, site);
                     self.load_v(rt2, size_bytes, addr2, site);
                 } else {
+                    // The pair writes all or nothing; a 32-byte one is checked as two halves.
+                    if size_bytes == 16 {
+                        self.b.push(Op::CheckWrite(16, addr, site));
+                        self.b.push(Op::CheckWrite(16, addr2, site));
+                    } else {
+                        self.b.push(Op::CheckWrite(2 * size_bytes, addr, site));
+                    }
                     self.store_v(rt1, size_bytes, addr, site);
                     self.store_v(rt2, size_bytes, addr2, site);
                 }
@@ -6589,7 +6597,7 @@ mod tests {
     }
 
     /// Unlike integer `LDP`, a vector load pair writes its first register before it reads the second
-    /// (each register all or nothing); a store pair writes its first element before it tries the second.
+    /// (each register all or nothing). A store pair that faults writes neither element, as on a Neoverse N2.
     #[test]
     fn vector_pair_faults_match_all_tiers() {
         // (word, bytes per register, pre-index offset)
@@ -6619,12 +6627,20 @@ mod tests {
                     let (v0, v1) = (untouched.regs.v[0], untouched.regs.v[1]);
                     assert_eq!(out.v[0] != v0, first_fits, "{word:08X} short {short}: first register");
                     assert_eq!(out.v[1], v1, "{word:08X} short {short}: second register");
-                } else if first_fits {
-                    let mut registers = Cpu::new();
-                    distinct_v(&mut registers);
-                    let n = size as usize;
+                } else {
+                    let in_bounds = access_at_page_end(word, 2 * size, 0, pre);
                     let at = (0x1000 - 2 * size + short) as usize;
-                    assert_eq!(out.data[at..at + n], registers.regs.v[0].to_le_bytes()[..n]);
+                    // Nothing from the store's first byte to the end of the page changed.
+                    let untouched = vector_mem_all_tiers(&[0xD4000001], distinct_v).0;
+                    assert_eq!(
+                        out.data[at..0x1000],
+                        untouched.data[at..0x1000],
+                        "{word:08X} short {short}"
+                    );
+                    assert_ne!(
+                        in_bounds.data, untouched.data,
+                        "{word:08X}: the store changes memory when it fits"
+                    );
                 }
             }
         }
@@ -6741,8 +6757,8 @@ mod tests {
     /// The 16-byte store `word` (of `registers` registers, `v0` then `v1`) starting `k` bytes below the end of
     /// the data page, with that page and the next mapped as given (`None`: the next is unmapped). `pre` is the
     /// pre-index offset and `writeback` what a successful store adds to `x1`. All tiers must agree, Tier-4
-    /// without fallback; memory must hold exactly the registers that could be written whole, and `x1` is only
-    /// written back if both could.
+    /// without fallback; memory changes only if every register can be written, and `x1` is only written back
+    /// then.
     fn q_store_across_pages(
         (word, registers, pre, writeback): (u32, u64, u64, u64),
         k: u64,
@@ -6785,16 +6801,14 @@ mod tests {
             _ => second.is_some_and(|p| p.write),
         };
         let mut expected = byte_pattern(len);
-        let mut stored = 0;
+        let ok = (start..start + 16 * registers).all(writable);
         for i in 0..registers {
-            let at = start + 16 * i;
-            if !(at..at + 16).all(writable) {
+            if !ok {
                 break;
             }
-            expected[at as usize..at as usize + 16].copy_from_slice(&registers_before[i as usize].to_le_bytes());
-            stored += 1;
+            let at = (start + 16 * i) as usize;
+            expected[at..at + 16].copy_from_slice(&registers_before[i as usize].to_le_bytes());
         }
-        let ok = stored == registers;
         assert_eq!(t4.data, expected, "{what}");
         assert_eq!(t4.v, registers_before, "{what}");
         let exit = if ok {
