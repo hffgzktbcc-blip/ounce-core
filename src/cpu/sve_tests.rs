@@ -2854,6 +2854,113 @@ fn sve_unpredicated_multiply_neighbours_stay_unimplemented() {
     }
 }
 
+/// `(word, x0, z0, z1, p0, z0 afterwards)`, recorded from `qemu-aarch64` 8.2.2 at a 128-bit vector length.
+#[rustfmt::skip]
+const COPY_SCALAR_ROWS: &[(u32, u64, u128, u128, u16, u128)] = &[
+    // mov z0.b, p0/m, w0
+    (0x0528a000, 0x1122334455667788, 0xdeadbeefcafef00d0123456789abcdef, 0x00000000000000000000000000000000, 0x1d3b, 0xdeadbe888888f0880123888888ab8888),
+    // mov z0.b, p0/m, b1
+    (0x05208020, 0x0, 0xdeadbeefcafef00d0123456789abcdef, 0x7f80ff001234567880000000fffffffe, 0x8ad1, 0xfeadbeeffefefe0dfefe45fe89abcdfe),
+    // mov z0.b, p0/m, b0
+    (0x05208000, 0x0, 0x7f80ff001234567880000000fffffffe, 0x00000000000000000000000000000000, 0xf0f0, 0xfefefefe12345678fefefefefffffffe),
+    // mov z0.h, p0/m, w0
+    (0x0568a000, 0x1122334455667788, 0xdeadbeefcafef00d0123456789abcdef, 0x00000000000000000000000000000000, 0x1d3b, 0xdead7788778877880123778889ab7788),
+    // mov z0.h, p0/m, h1
+    (0x05608020, 0x0, 0xdeadbeefcafef00d0123456789abcdef, 0x7f80ff001234567880000000fffffffe, 0x8ad1, 0xdeadbeefcafef00dfffefffe89abfffe),
+    // mov z0.h, p0/m, h0
+    (0x05608000, 0x0, 0x7f80ff001234567880000000fffffffe, 0x00000000000000000000000000000000, 0xf0f0, 0xfffefffe12345678fffefffefffffffe),
+    // mov z0.s, p0/m, w0
+    (0x05a8a000, 0x1122334455667788, 0xdeadbeefcafef00d0123456789abcdef, 0x00000000000000000000000000000000, 0x1d3b, 0x55667788556677885566778855667788),
+    // mov z0.s, p0/m, s1
+    (0x05a08020, 0x0, 0xdeadbeefcafef00d0123456789abcdef, 0x7f80ff001234567880000000fffffffe, 0x8ad1, 0xdeadbeefcafef00dfffffffefffffffe),
+    // mov z0.s, p0/m, s0
+    (0x05a08000, 0x0, 0x7f80ff001234567880000000fffffffe, 0x00000000000000000000000000000000, 0xf0f0, 0xfffffffe12345678fffffffefffffffe),
+    // mov z0.d, p0/m, x0
+    (0x05e8a000, 0x1122334455667788, 0xdeadbeefcafef00d0123456789abcdef, 0x00000000000000000000000000000000, 0x1d3b, 0x11223344556677881122334455667788),
+    // mov z0.d, p0/m, d1
+    (0x05e08020, 0x0, 0xdeadbeefcafef00d0123456789abcdef, 0x7f80ff001234567880000000fffffffe, 0x8ad1, 0xdeadbeefcafef00d80000000fffffffe),
+    // mov z0.d, p0/m, d0
+    (0x05e08000, 0x0, 0x7f80ff001234567880000000fffffffe, 0x00000000000000000000000000000000, 0xf0f0, 0x7f80ff001234567880000000fffffffe),
+];
+
+/// `(word, p0, p1, p0 afterwards, p1 afterwards)`.
+#[rustfmt::skip]
+const PRED_SELECT_ROWS: &[(u32, u16, u16, u16, u16)] = &[
+    // sel p0.b, p0, p0.b, p1.b
+    (0x25014210, 0xf0f0, 0x3c5a, 0xfcfa, 0x3c5a),
+    // sel p0.b, p0, p0.b, p1.b
+    (0x25014210, 0x1234, 0xffff, 0xffff, 0xffff),
+    // sel p0.b, p0, p0.b, p1.b
+    (0x25014210, 0xbeef, 0x0000, 0xbeef, 0x0000),
+    // sel p0.b, p1, p0.b, p1.b
+    (0x25014610, 0xf0f0, 0x3c5a, 0x3050, 0x3c5a),
+    // sel p0.b, p1, p0.b, p1.b
+    (0x25014610, 0x1234, 0xffff, 0x1234, 0xffff),
+    // sel p0.b, p1, p0.b, p1.b
+    (0x25014610, 0xbeef, 0x0000, 0x0000, 0x0000),
+    // sel p1.b, p0, p0.b, p1.b
+    (0x25014211, 0xf0f0, 0x3c5a, 0xf0f0, 0xfcfa),
+    // sel p1.b, p0, p0.b, p1.b
+    (0x25014211, 0x1234, 0xffff, 0x1234, 0xffff),
+    // sel p1.b, p0, p0.b, p1.b
+    (0x25014211, 0xbeef, 0x0000, 0xbeef, 0xbeef),
+    // mov p0.b, p1/m, p1.b
+    (0x25004630, 0xf0f0, 0x3c5a, 0xfcfa, 0x3c5a),
+    // mov p0.b, p1/m, p1.b
+    (0x25004630, 0x1234, 0xffff, 0xffff, 0xffff),
+    // mov p0.b, p1/m, p1.b
+    (0x25004630, 0xbeef, 0x0000, 0xbeef, 0x0000),
+];
+
+#[test]
+fn sve_copy_scalar_and_predicate_select_match_qemu_on_all_tiers() {
+    for &(word, x0, z0, z1, p0, expected) in COPY_SCALAR_ROWS {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, SVC0], |cpu, _| {
+                cpu.regs.write_x(0, x0);
+                cpu.regs.write_q(0, z0);
+                cpu.regs.write_q(1, z1);
+                cpu.regs.p[0] = p0;
+            });
+            assert_eq!(cpu.regs.read_q(0), expected, "tier {tier} word {word:08x} p0 {p0:04x}");
+        }
+    }
+    for &(word, p0, p1, out0, out1) in PRED_SELECT_ROWS {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, SVC0], |cpu, _| {
+                cpu.regs.p[0] = p0;
+                cpu.regs.p[1] = p1;
+            });
+            assert_eq!(
+                (cpu.regs.p[0], cpu.regs.p[1]),
+                (out0, out1),
+                "tier {tier} word {word:08x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sve_copy_from_sp_and_select_neighbours() {
+    // mov z0.d, p0/m, sp
+    for &tier in tiers() {
+        let (cpu, _) = run_program(tier, &[0x05e8_a3e0, SVC0], |cpu, _| {
+            cpu.regs.sp = 0x1234_5678;
+            cpu.regs.p[0] = 0x0101;
+        });
+        assert_eq!(cpu.regs.read_q(0), 0x1234_5678_0000_0000_1234_5678, "tier {tier}");
+    }
+    for raw in [
+        0x2540_4210u32, // SEL with the flag-setting bit
+        0x05a8_8000,    // bit 19 set in the SIMD&FP copy
+    ] {
+        assert!(
+            matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
+            "{raw:08x} must stay Unimplemented"
+        );
+    }
+}
+
 #[rustfmt::skip]
 const PRED_UNARY_ROWS: &[(u32, u128, u128, u16, u128)] = &[
     // sxtb z0.h, p0/m, z1.h

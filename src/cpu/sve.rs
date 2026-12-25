@@ -11,6 +11,7 @@
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - Immediate operand: integer `ADD`/`SUB`/`SUBR` and saturating forms, `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FDUP`/`FCPY`, unpredicated `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN`, `FCM<cc> #0.0`
 //! - Element counts on vectors (`INC`/`DEC<H|W|D>`) and saturating `SQINC`/`UQINC`/`SQDEC`/`UQDEC` (vector and scalar)
+//! - `CPY` from a general or SIMD&FP register and predicate `SEL`
 //! - Unpredicated `MUL`, `SMULH`, `UMULH`, `SQADD`, `UQADD`, `SQSUB`, `UQSUB`, two-register `TBL` and `TBX`
 //! - `LD2`/`LD3`/`LD4` and `ST2`/`ST3`/`ST4` (B, H, W, D), immediate and register offsets
 //! - `LD1RB` to `LD1RD` (load and broadcast, signed forms too) and `LD1RQB`/`H`/`W`/`D`
@@ -145,6 +146,8 @@ pub enum PredLogicOp {
     Orn,
     Nor,
     Nand,
+    /// Predicate `SEL`: the governing predicate chooses between `Pn` and `Pm`.
+    Sel,
 }
 
 /// Floating-point horizontal reduction kind.
@@ -842,6 +845,15 @@ pub enum SveOp {
         esize: u8,
         msz: u8,
         signed: bool,
+    },
+    /// `CPY` (`MOV Zd.<T>, Pg/M, <R><n|SP>` or `<V><n>`): write a scalar to the active lanes. `simd` takes the
+    /// value from `Vn`, otherwise from `Xn|SP`.
+    CpyScalar {
+        zd: u8,
+        pg: u8,
+        rn: u8,
+        esize: u8,
+        simd: bool,
     },
     /// SVE2 unpredicated `MUL`, `SMULH`, `UMULH`, and `SQADD`, `UQADD`, `SQSUB`, `UQSUB` (vectors).
     VecInt {
@@ -2275,6 +2287,8 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             0 => Some(PredLogicOp::And),
             1 => Some(PredLogicOp::Bic),
             2 => Some(PredLogicOp::Eor),
+            // `SEL` has no flag-setting form.
+            3 if (raw >> 22) & 1 == 0 => Some(PredLogicOp::Sel),
             4 => Some(PredLogicOp::Orr),
             5 => Some(PredLogicOp::Orn),
             6 => Some(PredLogicOp::Nor),
@@ -2610,6 +2624,15 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             SveOp::Tbl2 { zd, zn, zm, esize }
         } else {
             SveOp::Tbx { zd, zn, zm, esize }
+        });
+    }
+    if (raw & 0xFF3F_E000) == 0x0528_A000 || (raw & 0xFF3F_E000) == 0x0520_8000 {
+        return Some(SveOp::CpyScalar {
+            zd: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            rn: ((raw >> 5) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            simd: (raw >> 19) & 1 == 0,
         });
     }
     if (raw & 0xFF20_FC00) == 0x0520_3000 {
@@ -4380,8 +4403,10 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 PredLogicOp::Orn => n | !m,
                 PredLogicOp::Nor => !(n | m),
                 PredLogicOp::Nand => !(n & m),
+                PredLogicOp::Sel => (n & g) | (m & !g),
             };
-            let res = raw & g;
+            // `SEL` takes `Pm` where `Pg` is false; every other operation gives false there.
+            let res = if op == PredLogicOp::Sel { raw } else { raw & g };
             cpu.regs.p[pd as usize] = res;
             if set_flags {
                 pred_test(cpu, g, res, 0);
@@ -4748,6 +4773,27 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                     ((d >> shift) as u64) & mask
                 };
                 out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::CpyScalar {
+            zd,
+            pg,
+            rn,
+            esize,
+            simd,
+        } => {
+            let bits = 8u32 << esize;
+            let value = if simd {
+                cpu.regs.read_q(rn) as u64
+            } else {
+                cpu.regs.read_x_or_sp(rn)
+            } & lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let mut out = cpu.regs.read_q(zd);
+            for i in (0..(vl >> esize) as u32).filter(|&i| lane_active(pred, i, esize)) {
+                let shift = i * bits;
+                out = out & !(u128::from(lane_mask(bits)) << shift) | u128::from(value) << shift;
             }
             cpu.regs.write_q(zd, out);
         }

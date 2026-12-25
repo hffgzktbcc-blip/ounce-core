@@ -1800,6 +1800,17 @@ mod sve {
                 };
                 one(m, &[format!("{{{}}}", z(f.u("zt")?, f.u("esize")?)), merge(f.u("pg")?, false), address])
             }
+            "CpyScalar" => {
+                let (esize, rn) = (f.u("esize")?, f.u("rn")?);
+                let src = if f.b("simd")? {
+                    v(rn, esize)
+                } else if rn == 31 {
+                    if esize == 3 { "sp".into() } else { "wsp".into() }
+                } else {
+                    gp(rn, esize == 3)
+                };
+                one("mov", &[z(f.u("zd")?, esize), merge(f.u("pg")?, true), src])
+            }
             "VecInt" => {
                 let e = f.u("esize")?;
                 one(f.kind("op")?, &[z(f.u("zd")?, e), z(f.u("zn")?, e), z(f.u("zm")?, e)])
@@ -2227,6 +2238,8 @@ mod sve {
                 let s = if f.b("set_flags")? { "s" } else { "" };
                 let b = |r: u8| p(r, 0);
                 match op.as_str() {
+                    "sel" if pd == m => one("mov", &[b(pd), merge(pg, true), b(n)]),
+                    "sel" => one("sel", &[b(pd), pn(pg), b(n), b(m)]),
                     "orr" if n == m && n == pg => one(format!("mov{s}"), &[b(pd), b(n)]),
                     "and" if n == m => one(format!("mov{s}"), &[b(pd), merge(pg, false), b(n)]),
                     "eor" if m == pg => one(format!("not{s}"), &[b(pd), merge(pg, false), b(n)]),

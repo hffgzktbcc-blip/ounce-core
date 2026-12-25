@@ -34,6 +34,7 @@
  * It also covers the load-and-broadcast instructions LD1R* and LD1RQ*.
  * It also covers the multi-register loads and stores LD2 to LD4 and ST2 to ST4.
  * It also covers the unpredicated MUL, SMULH, UMULH and saturating add/subtract, and two-register TBL and TBX.
+ * It also covers CPY from a general or SIMD&FP register, and predicate SEL.
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -2205,6 +2206,43 @@ static void run_vector_arithmetic(void) {
     TABLES_ALL(TABLES_CALL)
 }
 
+/* ---- copy a scalar into the active lanes, and predicate select ---------------------------------------- */
+
+#define CP(X, T, R)                                                                                    \
+    X(cpy_gpr_##T, "fmov x9, d1\n\tmov z0." #T ", p0/m, " R)                                           \
+    X(cpy_fp_##T, "mov z0." #T ", p0/m, " #T "1")
+#define COPIES_ALL(X) CP(X, b, "w9") CP(X, h, "w9") CP(X, s, "w9") CP(X, d, "x9")
+
+#define COPY_DEF(NAME, INSN)                                                                           \
+    static void NAME(uint8_t *d, const uint8_t *pg, const uint8_t *init, const uint8_t *n) {           \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\tldr q0, [%2]\n\tldr q1, [%3]\n\t" INSN               \
+                         "\n\tstr q0, [%0]" :: "r"(d), "r"(pg), "r"(init), "r"(n)                      \
+                         : "x9", "p0", "v0", "v1", "cc", "memory");                                    \
+    }
+COPIES_ALL(COPY_DEF)
+
+static void psel(uint8_t *d, const uint8_t *pg, const uint8_t *n, const uint8_t *m) {
+    __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\tldr p1, [%2]\n\tldr p2, [%3]\n\tsel p3.b, p0, p1.b, p2.b\n\t"
+                     "str p3, [%0]" :: "r"(d), "r"(pg), "r"(n), "r"(m) : "p0", "p1", "p2", "p3", "memory");
+}
+
+static void run_copies_and_selects(void) {
+#define COPY_CALL(NAME, INSN) run_data(#NAME, NAME, 0);
+    COPIES_ALL(COPY_CALL)
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < ITERS; i++) {
+        uint8_t pg[2], n[2], m[2], d[2];
+        gen_pred(pg);
+        gen_pred(n);
+        gen_pred(m);
+        psel(d, pg, n, m);
+        fnv_bytes(&dg, d, 2);
+    }
+    printf("sel_predicate n=%u fnv=%016" PRIx64 "\n", ITERS, dg.h);
+    total_cases += ITERS;
+}
+
 int main(void) {
     int64_t vl = read_vl();
     printf("VL=%lld\n", (long long)vl);
@@ -2664,6 +2702,7 @@ int main(void) {
     run_load_broadcast();
     run_multi_register();
     run_vector_arithmetic();
+    run_copies_and_selects();
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
