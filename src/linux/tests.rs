@@ -910,6 +910,20 @@ fn a_write_with_no_room_waits_for_the_reader_on_every_tier() {
     }
 }
 
+const DEVZERO: &[u8] = include_bytes!("../../tests/linux-elf/bin/devzero.elf");
+
+/// `devzero.c`: `/dev/zero` reads as zeros, discards writes, answers 0 to a seek and is character device 1:5.
+/// `devzero.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn dev_zero_reads_as_zeros_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/devzero.expected"));
+    for tier in TIERS {
+        let (r, out) = go(DEVZERO, &["devzero"], tier);
+        assert_eq!(out, want, "{tier:?}: {r:?}");
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+    }
+}
+
 /// Sets `SIGPIPE` to `SIG_IGN`, as a program must on Linux to see `EPIPE` from a write with no reader.
 fn ignore_sigpipe(proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory) {
     const ACT: u64 = 0x7000_0000;
@@ -12739,10 +12753,10 @@ fn lseek_seek_data_and_seek_hole_on_non_regular_files_match_linux() {
 }
 
 /// `/dev` is a directory that lists the virtual device nodes, and those entries open. Reference: Linux 6.x arm64
-/// in Docker on Apple M3 (`stat("/dev")` is a `drwxr-xr-x` directory, `readdir` shows `.`, `..`, `null`, `random`, `urandom`;
+/// in Docker on Apple M3 (`stat("/dev")` is a `drwxr-xr-x` directory, `readdir` shows `.`, `..`, `null`, `random`, `urandom`, `zero`;
 /// the real `/dev` has more entries, in a different order, so only the presence of these is compared).
 #[test]
-fn dev_is_a_virtual_directory_listing_null_random_and_urandom() {
+fn dev_is_a_virtual_directory_listing_its_device_nodes() {
     use super::syscalls::{EISDIR, Outcome, Process, SYS_FSTAT, SYS_GETDENTS64, SYS_NEWFSTATAT, SYS_OPENAT, SYS_READ};
     use crate::mmu::{Memory, Permission};
     const AT_FDCWD: u64 = -100i64 as u64;
@@ -12793,6 +12807,7 @@ fn dev_is_a_virtual_directory_listing_null_random_and_urandom() {
         ("random", 8),
         ("shm", 4),
         ("urandom", 8),
+        ("zero", 8),
     ]
     .iter()
     .map(|&(n, t)| (n.to_string(), t))
@@ -12804,8 +12819,8 @@ fn dev_is_a_virtual_directory_listing_null_random_and_urandom() {
         "end of directory"
     );
 
-    // both listed entries open from their absolute path
-    for path in [&b"/dev/urandom\0"[..], b"/dev/random\0", b"/dev/null\0"] {
+    // the listed entries open from their absolute path
+    for path in [&b"/dev/urandom\0"[..], b"/dev/random\0", b"/dev/null\0", b"/dev/zero\0"] {
         mem.write_bytes(0x10000, path).unwrap();
         let fd = call(SYS_OPENAT, [AT_FDCWD, 0x10000, 0, 0, 0, 0], &mut mem);
         assert!(fd >= 3, "{path:?}");

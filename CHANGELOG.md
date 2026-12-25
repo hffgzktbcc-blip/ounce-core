@@ -6,6 +6,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Fixed: `run-elf` has `/dev/zero`, so `dd if=/dev/zero` and `head -c N /dev/zero` work.
 - Fixed: in `run-elf`, a write to a pipe or socket with no reader now sends `SIGPIPE`, as on Linux: `yes | head` ends quietly and the shell reports 141.
 - Fixed: in `run-elf`, `ppoll` with no timeout (`poll(fds, n, -1)`) on pipes or `eventfd`s waits instead of answering 0, so `xz -dc | ...` no longer stops after 64 KiB with exit status 0.
 - Fixed: in `run-elf`, two threads of one process that both waited (`select`, `epoll_wait`, a pipe `read`) woke each other for ever, so neither timeout ran out and the run ended on its instruction budget (#1632). `select` on an epoll instance that watches a timer now waits for the timer.
