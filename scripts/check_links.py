@@ -99,9 +99,10 @@ def links_in_line(line):
 
 def slug(text):
     """Return GitHub's anchor for a heading's text."""
+    # drop HTML tags, but keep the <...> that a code span shows literally
+    text = re.sub(r'(`[^`]*`)|<[^>]+>', lambda m: m.group(1) or '', text)
     text = re.sub(r'`([^`]*)`', r'\1', text)
     text = re.sub(r'!?\[([^\]]*)\]\([^)]*\)', r'\1', text)
-    text = re.sub(r'<[^>]+>', '', text)
     text = text.strip().lower()
     text = ''.join(c for c in text if c in '-_ ' or unicodedata.category(c)[0] in 'LM' or unicodedata.category(c) == 'Nd')
     return text.replace(' ', '-')

@@ -74,6 +74,15 @@ class LinkCheckTest(unittest.TestCase):
         self.assertEqual(sorted(found), ['README.md:2: broken anchor -> docs/a.md#renamed',
                                          'README.md:3: broken anchor -> #nope'])
 
+    def test_angle_brackets_in_a_code_span_are_part_of_the_anchor(self):
+        tmp, root = make_repo({
+            'README.md': '[code](docs/a.md#the-vect-type) [tag](docs/a.md#a-tag)\n',
+            'docs/a.md': '## The `Vec<T>` type\n## A <sub>tag</sub>\n',
+        })
+        with tmp:
+            found = check_links.broken_links(root)
+        self.assertEqual(found, [])
+
     def test_fenced_heading_is_not_an_anchor(self):
         tmp, root = make_repo({
             'README.md': '[x](docs/a.md#not-a-heading)\n',
