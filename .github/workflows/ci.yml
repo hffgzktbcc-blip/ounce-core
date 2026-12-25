@@ -379,7 +379,7 @@ jobs:
           set -o pipefail
           fail=0
           check() { if diff -u "$1" -; then echo "same as real Linux: $2"; else echo "DIFFERS from real Linux: $2"; return 1; fi; }
-          for name in crypto_kat epoll flock_kat hwcap_kat itimer lse_kat signalfd sigwait waitintr; do
+          for name in crypto_kat epoll flock_kat hwcap_kat itimer lse_kat pollsig signalfd sigwait waitintr; do
             timeout 60 "./tests/linux-elf/bin/$name.elf" < /dev/null | check "tests/linux-elf/$name.expected" "$name" || fail=1
           done
           # select_kat asks about a closed descriptor past the end of the usual 64-entry table. The runner's

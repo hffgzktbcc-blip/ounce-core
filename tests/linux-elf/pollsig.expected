@@ -1,0 +1,12 @@
+poll_times_out_beside_a_sleeping_process=0
+poll_times_out_beside_a_timed_select=0
+from_a_thread ready=1 signal=10
+a_child_exits ready=1 signal=17
+from_a_child ready=1 signal=10
+handled_signal error=4
+handler_runs=1
+mask_restored=1
+pending_and_unblocked_by_the_mask error=4
+handler_runs=2
+beside_a_blocked_read ready=1 signal=17
+thread_read=1

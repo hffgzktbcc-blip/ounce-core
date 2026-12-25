@@ -75,8 +75,8 @@ pub(super) enum SigWait {
     },
     /// A blocking `read` of a signalfd.
     Read(SignalRead),
-    /// A `pselect6` or `epoll_pwait` with nothing ready, which takes no signal. The call's mask is in force while
-    /// it waits; `saved` is the thread's own.
+    /// A `pselect6`, `epoll_pwait` or signalfd `ppoll` with nothing ready, which takes no signal. The call's mask is in
+    /// force while it waits; `saved` is the thread's own.
     Ready { saved: u64 },
 }
 
@@ -866,8 +866,8 @@ impl Process {
         Outcome::Return(result)
     }
 
-    /// For a `pselect6` or `epoll_pwait` that found nothing ready and has time left: puts the call's `mask` in force,
-    /// once however often the call runs again, and says how a signal ends the wait, if one does.
+    /// For a `pselect6`, `epoll_pwait` or signalfd `ppoll` that found nothing ready and has time left: puts the call's
+    /// `mask` in force, once however often the call runs again, and says how a signal ends the wait, if one does.
     pub(super) fn wait_for_ready(&mut self, mask: Option<u64>, epoll: bool) -> Option<Outcome> {
         let tid = self.current_tid;
         let entering = !matches!(self.sigwaits.get(&tid), Some(SigWait::Ready { .. }));
