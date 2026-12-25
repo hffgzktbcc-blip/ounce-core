@@ -5,9 +5,9 @@
 //! Lowering mirrors `Cpu::step` instruction by instruction (the interpreter is the reference), so
 //! Integer ALU, moves, logical, shifts, bitfield, extract, carry add/sub, 1-source bit ops,
 //! conditional select/compare, multiply/divide/long/high, `ADR`, literal loads, loads/stores/pairs
-//! (general and SIMD&FP registers), vector `EXT`, by-element `FMUL`/`FMLA`/`FMLS`, vector `FADD`/`FSUB` (`.4S`,
-//! `.2D`) and `FMUL`/`FDIV` (`.4S`), LSE `LD<op>`/`SWP`, `LDAR`/`STLR`, branches and `SVC` are translated. A block
-//! stops before anything else; cold code and those instructions run on Tier-3.
+//! (general and SIMD&FP registers), vector `EXT`, by-element `FMUL`/`FMLA`/`FMLS`, vector
+//! `FADD`/`FSUB`/`FMUL`/`FDIV`/`FMLA`/`FMLS` (`.2S`, `.4S`, `.2D`), LSE `LD<op>`/`SWP`, `LDAR`/`STLR`, branches and
+//! `SVC` are translated. A block stops before anything else; cold code and those instructions run on Tier-3.
 //!
 //! Memory goes through [`MemoryBus`] callbacks (plan A). Guest registers live in memory while a
 //! block runs, so a fault leaves the state exactly as the interpreter would at the faulting
@@ -17,7 +17,7 @@
 use super::decoder::decode;
 use super::instructions::{
     AtomicOp, BranchRegOp, Condition, DataProc1Op, FpOp2, Instruction, LogicalOp, MoveWideOp, ShiftType,
-    SimdFpElementOp, SimdImmOp, SimdOp2, SimdOp3, SimdShiftOp,
+    SimdFpElementOp, SimdFpOp3, SimdImmOp, SimdOp2, SimdOp3, SimdShiftOp,
 };
 use super::interpreter::Cpu;
 use super::tier2_jit::BlockExit;
@@ -1862,6 +1862,33 @@ impl Lowerer {
                 self.lower_fp_lanes(LaneOp::Bin(bin), double, shape, rd, rn, LaneOperand::Register(rm));
             }
 
+            // The other vector `FADD`/`FSUB`/`FMUL`/`FDIV`, and `FMLA`/`FMLS`. Every other FP three-same operation
+            // stays in the interpreter.
+            Instruction::SimdFpThreeSame {
+                rd,
+                rn,
+                rm,
+                op,
+                double,
+                q,
+            } => {
+                let lane_op = match op {
+                    SimdFpOp3::Fadd => LaneOp::Bin(FpBinOp::Fadd),
+                    SimdFpOp3::Fsub => LaneOp::Bin(FpBinOp::Fsub),
+                    SimdFpOp3::Fmul => LaneOp::Bin(FpBinOp::Fmul),
+                    SimdFpOp3::Fdiv => LaneOp::Bin(FpBinOp::Fdiv),
+                    SimdFpOp3::Fmla | SimdFpOp3::Fmls if host_has_fma() => LaneOp::Fma {
+                        negate: op == SimdFpOp3::Fmls,
+                    },
+                    _ => return Err(()),
+                };
+                if self.exact_fp {
+                    return Err(());
+                }
+                let shape = (1 + usize::from(q), if double { 1 } else { 2 });
+                self.lower_fp_lanes(lane_op, double, shape, rd, rn, LaneOperand::Register(rm));
+            }
+
             // FEAT_SHA3, the other crypto forms, FEAT_SM3, and SVE use the decoded Tier-3 implementation on every
             // host. Returning before emitting IR preserves all source registers when Vd/Zd aliases a source.
             Instruction::Sha3 { .. } | Instruction::Crypto { .. } | Instruction::Sm3 { .. } | Instruction::Sve(_) => {
@@ -3685,6 +3712,15 @@ mod tests {
                     op: FpOp2::Fadd | FpOp2::Fsub | FpOp2::Fmul | FpOp2::Fdiv,
                     ..
                 }
+                | Instruction::SimdFpThreeSame {
+                    op: SimdFpOp3::Fadd
+                        | SimdFpOp3::Fsub
+                        | SimdFpOp3::Fmul
+                        | SimdFpOp3::Fdiv
+                        | SimdFpOp3::Fmla
+                        | SimdFpOp3::Fmls,
+                    ..
+                }
         )
     }
 
@@ -5168,7 +5204,8 @@ mod tests {
         }
     }
 
-    /// One vector `FADD`, `FSUB`, `FMUL` or `FDIV` (`op` 0..=3) on `esize`-bit lanes, in both halves if `q`.
+    /// One vector `FADD`, `FSUB`, `FMUL`, `FDIV`, `FMLA` or `FMLS` (`op` 0..=5) on `esize`-bit lanes, in both halves
+    /// if `q`.
     #[derive(Clone, Copy, Debug)]
     struct VecFp {
         op: u8,
@@ -5179,14 +5216,26 @@ mod tests {
         rm: u8,
     }
 
-    /// `(op, esize, q)` of the forms the decoder gives `SimdVec4S` and `SimdVec2D`.
-    const VEC_FP_FORMS: [(u8, u32, bool); 6] = [
+    /// `(op, esize, q)`: every operation on `.2S`, `.4S` and `.2D`.
+    const VEC_FP_FORMS: [(u8, u32, bool); 18] = [
+        (0, 32, false),
         (0, 32, true),
-        (1, 32, true),
-        (2, 32, true),
-        (3, 32, true),
         (0, 64, true),
+        (1, 32, false),
+        (1, 32, true),
         (1, 64, true),
+        (2, 32, false),
+        (2, 32, true),
+        (2, 64, true),
+        (3, 32, false),
+        (3, 32, true),
+        (3, 64, true),
+        (4, 32, false),
+        (4, 32, true),
+        (4, 64, true),
+        (5, 32, false),
+        (5, 32, true),
+        (5, 64, true),
     ];
 
     /// `FADD`, `FSUB`, `FMUL` or `FDIV` (`op` 0..=3) on one lane under the default FPCR, apart from the
@@ -5214,8 +5263,14 @@ mod tests {
     impl VecFp {
         fn word(self) -> u32 {
             // U, bit 23 and the opcode
-            let (u, a, opcode) =
-                [(0, 0, 0b11010), (0, 1, 0b11010), (1, 0, 0b11011), (1, 0, 0b11111)][usize::from(self.op)];
+            let (u, a, opcode) = [
+                (0, 0, 0b11010),
+                (0, 1, 0b11010),
+                (1, 0, 0b11011),
+                (1, 0, 0b11111),
+                (0, 0, 0b11001),
+                (0, 1, 0b11001),
+            ][usize::from(self.op)];
             0x0E20_0400
                 | u32::from(self.q) << 30
                 | u << 29
@@ -5231,18 +5286,25 @@ mod tests {
             if self.q { 128 / self.esize } else { 64 / self.esize }
         }
 
-        /// `(n, m)` of lane `i`.
-        fn operands(self, v: &[u128; 32], i: u32) -> (u64, u64) {
+        /// `(addend, n, m)` of lane `i`, before `FMLS` negates `n`.
+        fn operands(self, v: &[u128; 32], i: u32) -> (Option<u64>, u64, u64) {
             let lane = |r: u8| (v[usize::from(r)] >> (i * self.esize)) as u64 & (u64::MAX >> (64 - self.esize));
-            (lane(self.rn), lane(self.rm))
+            ((self.op >= 4).then(|| lane(self.rd)), lane(self.rn), lane(self.rm))
         }
 
         /// The instruction lane by lane: every source is read before `Vd` is written.
         fn model(self, v: &mut [u128; 32]) {
             let mut out = 0u128;
             for i in 0..self.lanes() {
-                let (n, m) = self.operands(v, i);
-                out |= u128::from(arm_two_operand(self.esize, self.op, n, m)) << (i * self.esize);
+                let (acc, mut n, m) = self.operands(v, i);
+                if self.op == 5 {
+                    n ^= 1 << (self.esize - 1);
+                }
+                let lane = match acc {
+                    Some(_) => arm_lane(self.esize, acc, n, m),
+                    None => arm_two_operand(self.esize, self.op, n, m),
+                };
+                out |= u128::from(lane) << (i * self.esize);
             }
             v[usize::from(self.rd)] = out;
         }
@@ -5278,6 +5340,18 @@ mod tests {
             (0x6E26_FCA4, (3, 32, true, 4, 5, 6)),    // fdiv v4.4s, v5.4s, v6.4s
             (0x4E6C_D56A, (0, 64, true, 10, 11, 12)), // fadd v10.2d, v11.2d, v12.2d
             (0x4EFF_D600, (1, 64, true, 0, 16, 31)),  // fsub v0.2d, v16.2d, v31.2d
+            (0x0E23_D441, (0, 32, false, 1, 2, 3)),   // fadd v1.2s, v2.2s, v3.2s
+            (0x0EBD_D7DF, (1, 32, false, 31, 30, 29)), // fsub v31.2s, v30.2s, v29.2s
+            (0x2E29_DD07, (2, 32, false, 7, 8, 9)),   // fmul v7.2s, v8.2s, v9.2s
+            (0x2E26_FCA4, (3, 32, false, 4, 5, 6)),   // fdiv v4.2s, v5.2s, v6.2s
+            (0x6E6F_DDCD, (2, 64, true, 13, 14, 15)), // fmul v13.2d, v14.2d, v15.2d
+            (0x6E73_FE51, (3, 64, true, 17, 18, 19)), // fdiv v17.2d, v18.2d, v19.2d
+            (0x0E23_CC41, (4, 32, false, 1, 2, 3)),   // fmla v1.2s, v2.2s, v3.2s
+            (0x4E2C_CD6A, (4, 32, true, 10, 11, 12)), // fmla v10.4s, v11.4s, v12.4s
+            (0x4E76_CEB4, (4, 64, true, 20, 21, 22)), // fmla v20.2d, v21.2d, v22.2d
+            (0x0EB9_CF17, (5, 32, false, 23, 24, 25)), // fmls v23.2s, v24.2s, v25.2s
+            (0x4EBC_CF7A, (5, 32, true, 26, 27, 28)), // fmls v26.4s, v27.4s, v28.4s
+            (0x4EFF_CE00, (5, 64, true, 0, 16, 31)),  // fmls v0.2d, v16.2d, v31.2d
         ];
         for (word, (op, esize, q, rd, rn, rm)) in assembled {
             let inst = VecFp {
@@ -5317,13 +5391,16 @@ mod tests {
         }
     }
 
-    /// NaN choice and signs, invalid operations, signed zeros, overflow and subnormals, each with its expected bits.
+    /// NaN choice and signs, invalid operations, signed zeros, overflow, fusion and subnormals, each with its expected
+    /// bits.
     #[test]
     fn vector_fp_special_operands_match_all_tiers() {
         const ADD: u8 = 0;
         const SUB: u8 = 1;
         const MUL: u8 = 2;
         const DIV: u8 = 3;
+        const MLA: u8 = 4;
+        const MLS: u8 = 5;
         for esize in [32, 64] {
             let (inf, q, _) = fp_bits(esize);
             let neg = 1u64 << (esize - 1);
@@ -5333,11 +5410,18 @@ mod tests {
                 0x3ff0_0000_0000_0000
             };
             // quiet and signalling NaNs, told apart by payload and sign
-            let (qa, qb) = (inf | q | 0xa, neg | inf | q | 0xb);
+            let (qa, qb, qc) = (inf | q | 0xa, neg | inf | q | 0xb, inf | q | 0xc);
             let (sb, sc) = (inf | 0xb, neg | inf | 0xc);
             let dn = inf | q;
             let (min_normal, max_sub, max) = (2 * q, 2 * q - 1, inf - 1);
             let (half, two) = (one - 2 * q, one + 2 * q);
+            // 1 + ulp(1) and 1 - ulp(1): their product rounds to 1 unless the add is fused, leaving `tiny`
+            let (above, below) = (one + 1, one - 2);
+            let tiny = if esize == 32 {
+                0x2880_0000
+            } else {
+                0x3970_0000_0000_0000
+            };
             // (op, n, m, result)
             let mut rows = Vec::new();
             for op in [ADD, SUB, MUL, DIV] {
@@ -5385,7 +5469,34 @@ mod tests {
                 (DIV, min_normal, two, q),
                 (DIV, max, half, inf),
             ]);
-            for (op, n, m, want) in rows {
+            // (op, addend, n, m, result); only FMLA and FMLS read the addend
+            let fused = [
+                (MLA, qa, inf, 0, dn),
+                (MLA, qa, 0, inf, dn),
+                (MLA, qa, neg | inf, neg, dn),
+                (MLS, qa, inf, 0, dn),
+                (MLS, qa, 0, neg | inf, dn),
+                (MLA, sc, inf, 0, sc | q),
+                (MLA, one, inf, 0, dn),
+                (MLA, qa, qb, qc, qa),
+                (MLA, one, qb, qc, qb),
+                (MLA, qa, sb, qc, sb | q),
+                (MLA, qa, qb, sc, sc | q),
+                (MLA, qa, sb, sc, sb | q),
+                (MLA, one, one, sc, sc | q),
+                (MLS, one, qc, one, neg | qc),
+                (MLS, one, sb, qc, neg | sb | q),
+                (MLS, qa, qb, qc, qa),
+                (MLS, one, one, qc, qc),
+                (MLA, neg | one, above, below, neg | tiny),
+                (MLS, one, above, below, tiny),
+                (MLA, 1, 1, one, 2),
+            ];
+            let rows = rows
+                .into_iter()
+                .map(|(op, n, m, want)| (op, qa, n, m, want))
+                .chain(fused);
+            for (op, acc, n, m, want) in rows {
                 for (_, _, q) in VEC_FP_FORMS.into_iter().filter(|f| f.0 == op && f.1 == esize) {
                     let inst = VecFp {
                         op,
@@ -5398,11 +5509,11 @@ mod tests {
                     let mut v = [0u128; 32];
                     v[0] = lanes_of(esize, |_| n);
                     v[1] = lanes_of(esize, |_| m);
-                    v[2] = lanes_of(esize, |_| qa);
+                    v[2] = lanes_of(esize, |_| acc);
                     let mut after = v;
                     inst.model(&mut after);
                     let lanes = lanes_of(esize, |i| if i < inst.lanes() { want } else { 0 });
-                    let case = format!("n {n:#x}, m {m:#x}");
+                    let case = format!("addend {acc:#x}, n {n:#x}, m {m:#x}");
                     assert_eq!(after[2], lanes, "model, {case}: {inst:?}");
                     check_vector_fp(&[inst], v, &case);
                 }
@@ -5426,12 +5537,18 @@ mod tests {
         magnitudes.into_iter().flat_map(|v| [v, neg | v]).chain(nans).collect()
     }
 
-    /// Every pair of edge lanes in every form.
+    /// Every pair of edge lanes in every two-operand form, and every `(addend, n, m)` triple for `FMLA` and `FMLS`.
     #[test]
     fn vector_fp_edge_lanes_match_all_tiers() {
         for (op, esize, q) in VEC_FP_FORMS {
             let edges = fp_edges(esize);
-            let pairs: Vec<(u64, u64)> = edges.iter().flat_map(|&n| edges.iter().map(move |&m| (n, m))).collect();
+            // Only FMLA and FMLS read `Vd`: one filler addend for the others.
+            let addends = if op >= 4 { edges.clone() } else { vec![u64::MAX] };
+            let cases: Vec<(u64, u64, u64)> = addends
+                .iter()
+                .flat_map(|&d| edges.iter().map(move |&n| (d, n)))
+                .flat_map(|(d, n)| edges.iter().map(move |&m| (d, n, m)))
+                .collect();
             let lanes = VecFp {
                 op,
                 esize,
@@ -5442,7 +5559,7 @@ mod tests {
             }
             .lanes() as usize;
             // Ten instructions a run, each with its own three registers.
-            for run in pairs.chunks(10 * lanes) {
+            for run in cases.chunks(10 * lanes) {
                 let mut v = [0u128; 32];
                 let insts: Vec<VecFp> = run
                     .chunks(lanes)
@@ -5458,9 +5575,9 @@ mod tests {
                             rm: rd + 2,
                         };
                         let lane = |i: u32| chunk[i as usize % chunk.len()];
-                        v[usize::from(inst.rd)] = u128::MAX;
-                        v[usize::from(inst.rn)] = lanes_of(esize, |i| lane(i).0);
-                        v[usize::from(inst.rm)] = lanes_of(esize, |i| lane(i).1);
+                        v[usize::from(inst.rd)] = lanes_of(esize, |i| lane(i).0 & (u64::MAX >> (64 - esize)));
+                        v[usize::from(inst.rn)] = lanes_of(esize, |i| lane(i).1);
+                        v[usize::from(inst.rm)] = lanes_of(esize, |i| lane(i).2);
                         inst
                     })
                     .collect();
@@ -5474,8 +5591,9 @@ mod tests {
     #[test]
     fn random_vector_fp_chains_match_all_tiers() {
         let mut rng = Rng(0x5E17_3A3E_0000_0001);
-        // Lanes run with: two NaNs, a signalling NaN, a subnormal, a default NaN from no NaN.
-        let mut seen = [0u32; 4];
+        // Lanes run with: two NaNs, a signalling NaN, a subnormal, a default NaN from no NaN, inf * 0 and a quiet-NaN
+        // addend, three NaNs.
+        let mut seen = [0u32; 6];
         for case in 0..2_000 {
             let esize = if rng.next() & 1 == 0 { 32 } else { 64 };
             let forms: Vec<_> = VEC_FP_FORMS.into_iter().filter(|f| f.1 == esize).collect();
@@ -5495,18 +5613,38 @@ mod tests {
                     }
                 })
                 .collect();
-            let v: [u128; 32] = std::array::from_fn(|_| lanes_of(esize, |_| edge_lane(&mut rng, esize)));
+            let mut v: [u128; 32] = std::array::from_fn(|_| lanes_of(esize, |_| edge_lane(&mut rng, esize)));
+            // Half the cases start with inf * 0 under a quiet-NaN addend in one lane of the first instruction.
+            if rng.next() & 1 == 0 {
+                let first = insts[0];
+                let (inf, quiet, _) = fp_bits(esize);
+                let lane = rng.next() as u32 % first.lanes();
+                let (n, m) = if rng.next() & 1 == 0 { (inf, 0) } else { (0, inf) };
+                let mut plant = |r: u8, bits: u64| {
+                    let shift = lane * esize;
+                    let mask = u128::from(u64::MAX >> (64 - esize)) << shift;
+                    v[usize::from(r)] = v[usize::from(r)] & !mask | u128::from(bits) << shift;
+                };
+                plant(first.rd, inf | quiet | 0xbeef);
+                plant(first.rn, n);
+                plant(first.rm, m);
+            }
             let mut state = v;
             for inst in &insts {
                 let (inf, quiet, abs) = fp_bits(esize);
                 let is_nan = |v: u64| v & abs > inf;
                 for i in 0..inst.lanes() {
-                    let (n, m) = inst.operands(&state, i);
-                    seen[0] += u32::from(is_nan(n) && is_nan(m));
-                    seen[1] += u32::from([n, m].into_iter().any(|v| is_nan(v) && v & quiet == 0));
-                    seen[2] += u32::from([n, m].into_iter().any(|v| v & abs != 0 && v & abs < 2 * quiet));
-                    let invalid = !is_nan(n) && !is_nan(m) && is_nan(arm_two_operand(esize, inst.op, n, m));
+                    let (acc, n, m) = inst.operands(&state, i);
+                    let ops = || acc.into_iter().chain([n, m]);
+                    let nans = ops().filter(|&v| is_nan(v)).count();
+                    let inf_zero = (n & abs == inf && m & abs == 0) || (n & abs == 0 && m & abs == inf);
+                    seen[0] += u32::from(nans == 2);
+                    seen[1] += u32::from(ops().any(|v| is_nan(v) && v & quiet == 0));
+                    seen[2] += u32::from(ops().any(|v| v & abs != 0 && v & abs < 2 * quiet));
+                    let invalid = acc.is_none() && nans == 0 && is_nan(arm_two_operand(esize, inst.op, n, m));
                     seen[3] += u32::from(invalid);
+                    seen[4] += u32::from(inf_zero && acc.is_some_and(|a| is_nan(a) && a & quiet != 0));
+                    seen[5] += u32::from(nans == 3);
                 }
                 inst.model(&mut state);
             }
@@ -5526,8 +5664,12 @@ mod tests {
             0x6e25fc04, // fdiv v4.4s, v0.4s, v5.4s
             0x4ea1d4c6, // fsub v6.4s, v6.4s, v1.4s
             0x4e68d4e7, // fadd v7.2d, v7.2d, v8.2d
+            0x4e21cc0a, // fmla v10.4s, v0.4s, v1.4s
+            0x4ee8cceb, // fmls v11.2d, v7.2d, v8.2d
+            0x2e25dc0c, // fmul v12.2s, v0.2s, v5.2s
+            0x6e69fced, // fdiv v13.2d, v7.2d, v9.2d
             0xf1000442, // subs x2, x2, #1
-            0x54ffff41, // b.ne loop
+            0x54fffec1, // b.ne loop
             0xd4000001, // svc #0
         ];
         let quad = |lanes: [u32; 4]| lanes_of(32, |i| u64::from(lanes[i as usize]));
@@ -5546,9 +5688,12 @@ mod tests {
             cpu.regs.v[6] = quad([0x3f80_0000, 0xbf80_0000, 0, 0]);
             cpu.regs.v[7] = pair([0x3ff0_0000_0000_0000, 0x7ff8_0000_dead_beef]);
             cpu.regs.v[8] = pair([0x3cb8_0000_0000_0000, 0x3ff0_0000_0000_0000]); // 1.5 * 2^-52
+            cpu.regs.v[9] = pair([0x4008_0000_0000_0000; 2]); // 3.0
+            cpu.regs.v[10] = quad([0x3f80_0000, 0xbf80_0000, 0x3f80_0000, 0x3f80_0000]);
+            cpu.regs.v[11] = pair([0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000]);
             let (c, m) = clone(&cpu, &mmu);
             let reference = run_interp(c, m, 100_000);
-            let results = [2, 3, 4, 6, 7].map(|r| reference.v[r]);
+            let results = [2, 3, 4, 6, 7, 10, 11, 12, 13].map(|r| reference.v[r]);
             assert!(default != Some(results), "fpcr {fpcr:#x} changes nothing");
             default.get_or_insert(results);
             let (c, m) = clone(&cpu, &mmu);
@@ -5565,27 +5710,34 @@ mod tests {
     /// Compiled FP raises no FPSR flags: once FPSR is tracked, lowering stops before vector FP too.
     #[test]
     fn vector_fp_raises_flags_once_fpsr_is_tracked() {
-        // add x1, x1, #1; fadd v2.4s, v0.4s, v1.4s; svc #0
-        let (mut cpu, mut mmu) = setup(&[0x9100_0421, 0x4E21_D402, 0xD4000001]);
-        let mut e = Tier4JitEngine::with_threshold(1);
-        if e.unavailable.is_some() {
-            return; // no native code on this host: nothing to compare
+        // (word, every lane of v1): with infinity in v0, each is invalid (IOC)
+        for (word, m) in [
+            (0x4E21_D402, 0xff80_0000), // fadd v2.4s, v0.4s, v1.4s: inf + -inf
+            (0x0E21_D402, 0xff80_0000), // fadd v2.2s, v0.2s, v1.2s: inf + -inf
+            (0x4E21_CC02, 0),           // fmla v2.4s, v0.4s, v1.4s: inf * 0
+        ] {
+            // add x1, x1, #1; <word>; svc #0
+            let (mut cpu, mut mmu) = setup(&[0x9100_0421, word, 0xD4000001]);
+            let mut e = Tier4JitEngine::with_threshold(1);
+            if e.unavailable.is_some() {
+                return; // no native code on this host: nothing to compare
+            }
+            cpu.regs.v[0] = lanes_of(32, |_| 0x7f80_0000);
+            cpu.regs.v[1] = lanes_of(32, |_| m);
+            e.run_slice(&mut cpu, &mut mmu, 10);
+            assert_eq!(
+                (cpu.regs.fpsr, e.fallback_insns),
+                (0, 0),
+                "{word:08X}: compiled vector FP raises no flags"
+            );
+            cpu.fp_flags_tracked = true;
+            cpu.regs.pc = CODE;
+            e.run_slice(&mut cpu, &mut mmu, 10);
+            assert!(e.blocks_invalidated > 0, "{word:08X}: the translation was dropped");
+            assert_eq!(cpu.regs.fpsr, crate::cpu::softfp::IOC, "{word:08X}");
+            assert_eq!(lower_block_with(CODE, &mmu, true, false).unwrap().insns, 3);
+            assert_eq!(lower_block_with(CODE, &mmu, true, true).unwrap().insns, 1);
         }
-        cpu.regs.v[0] = lanes_of(32, |_| 0x7f80_0000); // inf + -inf: IOC
-        cpu.regs.v[1] = lanes_of(32, |_| 0xff80_0000);
-        e.run_slice(&mut cpu, &mut mmu, 10);
-        assert_eq!(
-            (cpu.regs.fpsr, e.fallback_insns),
-            (0, 0),
-            "compiled FADD raises no flags"
-        );
-        cpu.fp_flags_tracked = true;
-        cpu.regs.pc = CODE;
-        e.run_slice(&mut cpu, &mut mmu, 10);
-        assert!(e.blocks_invalidated > 0, "the translation containing FADD was dropped");
-        assert_eq!(cpu.regs.fpsr, crate::cpu::softfp::IOC);
-        assert_eq!(lower_block_with(CODE, &mmu, true, false).unwrap().insns, 3);
-        assert_eq!(lower_block_with(CODE, &mmu, true, true).unwrap().insns, 1);
     }
 
     /// Lanes of scalarised FP the instruction `word` compiles to.
@@ -5593,6 +5745,7 @@ mod tests {
         match decode(word) {
             Instruction::SimdVec4S { .. } => 4,
             Instruction::SimdVec2D { .. } => 2,
+            Instruction::SimdFpThreeSame { double, q, .. } => (64 << u32::from(q)) / (32 << u32::from(double)),
             Instruction::SimdFpByElement { esize, q, scalar, .. } => ByElem {
                 op: 0,
                 esize: u32::from(esize),
@@ -5612,8 +5765,6 @@ mod tests {
     /// of vector and by-element forms mixed, are split, still run natively and match the interpreter.
     #[test]
     fn many_vector_fp_lanes_are_split_into_small_regions() {
-        // `FMLA` by element where the host has it, else `FMUL`.
-        let by_elem_op = u8::from(host_has_fma());
         // `None` mixes the forms.
         for form in VEC_FP_FORMS.into_iter().map(Some).chain([None]) {
             let word = |i: u32| {
@@ -5621,7 +5772,7 @@ mod tests {
                 if form.is_none() && i.is_multiple_of(3) {
                     let (esize, q, scalar) = BY_ELEM_FORMS[(i / 3) as usize % BY_ELEM_FORMS.len()];
                     return ByElem {
-                        op: by_elem_op,
+                        op: 1,
                         esize,
                         q,
                         scalar,
@@ -5696,12 +5847,55 @@ mod tests {
     fn vector_and_by_element_fp_count_against_one_budget() {
         const FADD: u32 = 0x4E21_D402; // fadd v2.4s, v0.4s, v1.4s
         const FMUL: u32 = 0x4F81_9002; // fmul v2.4s, v0.4s, v1.s[0]
+        const FMLA: u32 = 0x4E21_CC02; // fmla v2.4s, v0.4s, v1.4s
         let insns = |words: &[u32]| lower_block(CODE, &setup(words).1).unwrap().insns;
-        for (first, then) in [(FADD, FMUL), (FMUL, FADD)] {
+        for (first, then) in [(FADD, FMUL), (FMUL, FADD), (FMLA, FMUL), (FADD, FMLA)] {
             let mut words = vec![first; 4];
             words.extend([then; 4]);
             words.extend([first, 0xD4000001]);
             assert_eq!(insns(&words), 8);
+        }
+    }
+
+    /// As for the by-element form: the code before a vector `FMLA` compiles on every host.
+    #[test]
+    fn vector_fmla_never_fails_a_block() {
+        // add x1, x1, #1; fmla v2.4s, v0.4s, v1.4s; svc #0
+        let (cpu, mmu) = setup(&[0x9100_0421, 0x4E21_CC02, 0xD4000001]);
+        let (c, m) = clone(&cpu, &mmu);
+        let reference = run_interp(c, m, 10);
+        let (t4, e) = run_tier4(cpu, mmu, 10);
+        assert_eq!(t4, reference);
+        assert_eq!(e.compile_failures, 0);
+        assert!(e.native_insns > 0, "the ADD must compile");
+    }
+
+    /// The other FP three-same operations, half precision and `FMLAL` stay in the interpreter.
+    #[test]
+    fn other_vector_fp_forms_are_not_lowered() {
+        // faddp v0.4s, fabd v0.2d, fmax v0.4s, fminnm v0.2s, fcmeq v0.4s, fmulx v0.2d, frecps v0.4s,
+        // fadd v0.4h, fmla v0.8h, fmlal v0.2s
+        for word in [
+            0x6E22_D420,
+            0x6EE2_D420,
+            0x4E22_F420,
+            0x0EA2_C420,
+            0x4E22_E420,
+            0x4E62_DC20,
+            0x4E22_FC20,
+            0x0E42_1420,
+            0x4E42_0C20,
+            0x0E22_EC20,
+        ] {
+            assert!(
+                matches!(
+                    decode(word),
+                    Instruction::SimdFpThreeSame { .. } | Instruction::SimdFpThreeSameHalf { .. }
+                ),
+                "{word:08X}"
+            );
+            let (_, mmu) = setup(&[word, 0xD4000001]);
+            assert!(lower_block(CODE, &mmu).is_none(), "{word:08X}");
         }
     }
 
