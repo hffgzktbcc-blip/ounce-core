@@ -1116,10 +1116,11 @@ impl TaskTable {
             parent.threads.wake_vfork_waiters(pid);
         }
         self.tasks.remove(index);
-        if self.current >= self.tasks.len() {
-            self.current = 0;
-        } else if self.current > index {
+        // the running task may sit after the removed one (a `kill`): it moves down with the table
+        if self.current > index {
             self.current -= 1;
+        } else if self.current >= self.tasks.len() {
+            self.current = 0;
         }
         // the exiting task's descriptors just closed, which may have brought a pipe or socket in
         // another task to EOF (or its last reader away): let every blocked reader retry
@@ -2908,6 +2909,24 @@ mod fork_tests {
         assert_eq!(tasks.tasks.len(), MAX_LIVE_TASKS - 1);
         assert_eq!(tasks.fork_current(&mut cpu, plain_fork_spec()), Ok(next_pid));
         assert_eq!(tasks.tasks.len(), MAX_LIVE_TASKS);
+    }
+
+    /// The last process of the table kills an earlier one (`busybox timeout`'s watcher does): it stays the running
+    /// process. It used to become the first one, whose memory the killer's registers then ran on.
+    #[test]
+    fn killing_an_earlier_process_leaves_the_killer_running() {
+        let mut cpu = Cpu::new();
+        let mut tasks = TaskTable::new(Task {
+            mmu: MmuHandle::new(Memory::new()),
+            proc: Process::new(0x10_000),
+            threads: Threads::new(1),
+        });
+        for expected_pid in [2, 3] {
+            assert_eq!(tasks.fork_current(&mut cpu, plain_fork_spec()), Ok(expected_pid));
+        }
+        tasks.current = 2;
+        assert!(matches!(tasks.resolve_kill(2, 9, None), KillResolution::Returned(0)));
+        assert_eq!(tasks.current().proc.pid, 3);
     }
 
     fn plain_fork_spec() -> ForkSpec {
