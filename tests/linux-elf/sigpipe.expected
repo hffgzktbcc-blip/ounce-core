@@ -1,0 +1,16 @@
+write_status=13
+writev_status=13
+send_status=13
+send_nosignal_status=1792
+waiting_writer_status=13
+handled_write=-32
+handled=1
+si_code=0
+si_pid_is_self=1
+blocked_write=-32
+handled_while_blocked=1
+handled_after_unblock=2
+ignored_write=-32
+empty_write_to_pipe=0
+empty_write_to_socket=-32
+handled_at_end=2

@@ -11,6 +11,7 @@
 #define SYS_openat 56
 #define SYS_clone 220
 #define SYS_wait4 260
+#define SYS_rt_sigaction 134
 #define AT_FDCWD (-100)
 #define SIGCHLD 17
 
@@ -68,7 +69,7 @@ void _start(void) {
     if (status != 7 << 8) fail("status");
 
     /* Case 2: one shared offset, so AB (parent) then CD (child) make one file ABCD. */
-    i64 fd = sys6(SYS_openat, AT_FDCWD, (u64)"/tmp/forkpipe", 0o102, 0644, 0, 0);
+    i64 fd = sys6(SYS_openat, AT_FDCWD, (u64)"/tmp/forkpipe", 0102, 0644, 0, 0);
     if (fd < 0) fail("openat");
     if (sys3(SYS_write, fd, "AB", 2) != 2) fail("write AB");
     pid = fork_();
@@ -87,7 +88,9 @@ void _start(void) {
     if (buf[0] != 'A' || buf[1] != 'B' || buf[2] != 'C' || buf[3] != 'D') fail("file contents");
 
     /* Case 3: with every read end closed (the child's by its exit, the parent's by the close
-     * after reaping it), a write answers EPIPE. */
+     * after reaping it), a write answers EPIPE. SIGPIPE is ignored: by default it would end the process. */
+    u64 ignore[4] = {1, 0, 0, 0};
+    sys6(SYS_rt_sigaction, 13, (u64)ignore, 0, 8, 0, 0);
     int q[2];
     if (sys3(SYS_pipe2, q, 0, 0) != 0) fail("pipe2 again");
     pid = fork_();

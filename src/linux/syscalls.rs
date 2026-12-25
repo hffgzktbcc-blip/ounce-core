@@ -2767,8 +2767,14 @@ impl Process {
             return Outcome::Unimplemented(why.into());
         }
         let r = match nr {
-            SYS_WRITE => self.sys_write(a, mmu, out),
-            SYS_WRITEV => self.sys_writev(a, mmu, out),
+            SYS_WRITE => {
+                let written = self.sys_write(a, mmu, out);
+                return self.sigpipe_after(written);
+            }
+            SYS_WRITEV => {
+                let written = self.sys_writev(a, mmu, out);
+                return self.sigpipe_after(written);
+            }
             SYS_EXIT | SYS_EXIT_GROUP => return Outcome::Exit(a[0] as i32),
             SYS_BRK => self.sys_brk(a[0], mmu),
             SYS_MMAP => match self.sys_mmap(a, mmu) {
@@ -2941,7 +2947,10 @@ impl Process {
                 }
                 self.sys_preadv2(false, a, mmu, out)
             }
-            SYS_PWRITEV2 => self.sys_preadv2(true, a, mmu, out),
+            SYS_PWRITEV2 => {
+                let written = self.sys_preadv2(true, a, mmu, out);
+                return self.sigpipe_after(written);
+            }
             SYS_LSEEK => self.sys_lseek(a[0], a[1] as i64, a[2]),
             SYS_READ => {
                 if let Some(stop) = self.timerfd_wait(a[0], a[2]) {
@@ -3599,7 +3608,11 @@ impl Process {
         if a[4] != 0 {
             return Outcome::Unimplemented("sendto with a destination address".to_string());
         }
-        Outcome::Return(self.sys_write(a, mmu, out))
+        let written = self.sys_write(a, mmu, out);
+        if a[3] & MSG_NOSIGNAL != 0 {
+            return Outcome::Return(written);
+        }
+        self.sigpipe_after(written)
     }
 
     /// `recvfrom(fd, buf, len, flags, addr, addrlen)` on a socketpair end; the peer has no address.
@@ -4788,11 +4801,12 @@ impl Process {
                         8
                     }
                     InodeKind::Pipe(pipe_buf) => {
-                        if !has_readers {
-                            return -EPIPE;
-                        }
+                        // an empty write succeeds even with no reader
                         if data.is_empty() {
                             return 0;
+                        }
+                        if !has_readers {
+                            return -EPIPE;
                         }
                         let avail = MAX_PIPE_BYTES.saturating_sub(pipe_buf.len());
                         if avail < room_needed(data.len(), blocking, true) {

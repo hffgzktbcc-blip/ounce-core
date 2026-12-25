@@ -703,14 +703,14 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   blocking write waits until all of it fits, and one over 64 KiB returns a short count, where Linux waits until all of it
   is in; a run in which every
   guest thread is blocked stops as a deadlock, closing the last write end yields EOF, and closing the last read end
-  yields `EPIPE` on write).
+  yields `EPIPE` on write and sends `SIGPIPE`).
 - `socketpair` creates connected `AF_UNIX` stream or datagram ends only, each pair taking two of the 1024 descriptors; a
   stream buffers 64 KiB each way.
 - `AF_INET` and `AF_INET6` answer as Linux does for families that cannot pair (`EOPNOTSUPP`), other families
   `EAFNOSUPPORT`, and `SOCK_SEQPACKET` `ESOCKTNOSUPPORT`.
 - `read`, `write`, `send`, `recv`, `ppoll`, `dup` and `close` work on them; `sendmsg`/`recvmsg`, `shutdown` and the
   socket options are not implemented.
-- `read`/`readv` and `write`/`writev`/`send` block as on pipes, `ppoll` never waits on them, `EPIPE` comes without `SIGPIPE`,
+- `read`/`readv` and `write`/`writev`/`send` block as on pipes, `ppoll` never waits on them, `EPIPE` comes with `SIGPIPE` unless `send` has `MSG_NOSIGNAL`,
   and `fstatfs` reports the tmpfs.
 - `eventfd2` (`EFD_CLOEXEC`, `EFD_NONBLOCK`, `EFD_SEMAPHORE`) takes one of the same descriptors; a `read` of a zero
   counter blocks the calling guest thread like an empty pipe, as does a `write` that would overflow, and `writev` adds

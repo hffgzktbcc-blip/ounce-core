@@ -1,6 +1,6 @@
 # Shell pipelines of real programs
 
-`scripts/verify/shell_pipelines.sh` runs eight shell commands (pipelines, and background jobs that the shell waits for) of a distribution's static `busybox` and
+`scripts/verify/shell_pipelines.sh` runs nine shell commands (pipelines, and background jobs that the shell waits for) of a distribution's static `busybox` and
 `bash` under `run-elf` on the interpreter, Tier-3 and Tier-4, and compares standard output and exit
 status with the same binaries run natively. The input is a real text file, the GPL version 3 that the
 distribution ships.
