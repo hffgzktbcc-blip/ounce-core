@@ -29,6 +29,7 @@
  * It also covers the counts by element: INC/DEC and SQINC to UQDEC on vectors (H, W, D), and SQINC to UQDEC on X and
  * W registers (B, H, W, D), with values next to the saturation limits.
  * It also covers the predicated unary instructions (extends, CLS, CLZ, CNT, CNOT, NOT, REVB/H/W, RBIT).
+ * It also covers the predicated shifts by vector (ASR, LSR, LSL, their reversed and 64-bit-amount forms).
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -2001,6 +2002,16 @@ static void run_data(const char *insn, data_fn fn, unsigned small) {
     total_cases += DATA_ITERS;
 }
 
+/* The lane width in bytes of the last operand of "op z0.T, p0/m, z0.T, z1.T". */
+static unsigned shift_lane_bytes(const char *insn) {
+    switch (insn[strlen(insn) - 1]) {
+    case 'b': return 1;
+    case 'h': return 2;
+    case 's': return 4;
+    default: return 8;
+    }
+}
+
 #define UN(X, OP, T) X(OP##_##T, #OP " z0." #T ", p0/m, z1." #T)
 #define UNARY_ALL(X)                                                                                   \
     UN(X, sxtb, h) UN(X, sxtb, s) UN(X, sxtb, d) UN(X, uxtb, h) UN(X, uxtb, s) UN(X, uxtb, d)         \
@@ -2015,6 +2026,26 @@ UNARY_ALL(DATA_DEF)
 static void run_predicated_unary(void) {
 #define DATA_CALL(NAME, INSN) run_data(INSN, NAME, 0);
     UNARY_ALL(DATA_CALL)
+}
+
+#define SH(X, OP, T) X(OP##_##T, #OP " z0." #T ", p0/m, z0." #T ", z1." #T)
+#define SHW(X, OP, T) X(OP##_wide_##T, #OP " z0." #T ", p0/m, z0." #T ", z1.d")
+#define SHIFT_ALL(X)                                                                                   \
+    SH(X, asr, b) SH(X, asr, h) SH(X, asr, s) SH(X, asr, d) SH(X, lsr, b) SH(X, lsr, h)               \
+    SH(X, lsr, s) SH(X, lsr, d) SH(X, lsl, b) SH(X, lsl, h) SH(X, lsl, s) SH(X, lsl, d)               \
+    SH(X, asrr, b) SH(X, asrr, h) SH(X, asrr, s) SH(X, asrr, d) SH(X, lsrr, b) SH(X, lsrr, h)         \
+    SH(X, lsrr, s) SH(X, lsrr, d) SH(X, lslr, b) SH(X, lslr, h) SH(X, lslr, s) SH(X, lslr, d)
+#define SHIFT_WIDE_ALL(X)                                                                              \
+    SHW(X, asr, b) SHW(X, asr, h) SHW(X, asr, s) SHW(X, lsr, b) SHW(X, lsr, h) SHW(X, lsr, s)         \
+    SHW(X, lsl, b) SHW(X, lsl, h) SHW(X, lsl, s)
+SHIFT_ALL(DATA_DEF)
+SHIFT_WIDE_ALL(DATA_DEF)
+
+static void run_predicated_shifts(void) {
+#define SHIFT_CALL(NAME, INSN) run_data(INSN, NAME, shift_lane_bytes(INSN));
+    SHIFT_ALL(SHIFT_CALL)
+#define SHIFT_WIDE_CALL(NAME, INSN) run_data(INSN, NAME, 8);
+    SHIFT_WIDE_ALL(SHIFT_WIDE_CALL)
 }
 
 int main(void) {
@@ -2471,6 +2502,7 @@ int main(void) {
     run_immediate_forms();
     run_element_counts();
     run_predicated_unary();
+    run_predicated_shifts();
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;

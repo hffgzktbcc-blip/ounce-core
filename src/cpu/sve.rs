@@ -11,6 +11,7 @@
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - Immediate operand: integer `ADD`/`SUB`/`SUBR` and saturating forms, `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FDUP`/`FCPY`, unpredicated `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN`, `FCM<cc> #0.0`
 //! - Element counts on vectors (`INC`/`DEC<H|W|D>`) and saturating `SQINC`/`UQINC`/`SQDEC`/`UQDEC` (vector and scalar)
+//! - Predicated `ASR`, `LSR`, `LSL` by vector, `ASRR`, `LSRR`, `LSLR`, and the forms with 64-bit shift amounts
 //! - Predicated unary `SXTB` to `UXTW`, `CLS`, `CLZ`, `CNT`, `CNOT`, `NOT`, `REVB`, `REVH`, `REVW`, `RBIT`
 //! - `UADDV` / `SADDV`, `SMAXV` / `UMAXV` / `SMINV` / `UMINV`, `FADDV` / `FMAXNMV` / `FMINNMV` / `FMAXV` / `FMINV`
 //! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, `REV` (vector and predicate), and `SUNPKLO`/`SUNPKHI`/`UUNPKLO`/`UUNPKHI`/`PUNPKLO`/`PUNPKHI`
@@ -800,6 +801,16 @@ pub enum SveOp {
         esize: u8,
         neg: bool,
     },
+    /// `ASR`/`LSR`/`LSL` by vector, their reversed forms, and the forms with 64-bit shift amounts (predicated).
+    PredShiftVec {
+        zdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+        kind: ShiftKind,
+        wide: bool,
+        reversed: bool,
+    },
     /// `SXTB` to `UXTW`, `CLS`, `CLZ`, `CNT`, `CNOT`, `NOT`, `REVB`, `REVH`, `REVW` and `RBIT` (predicated, merging).
     PredUnary {
         zd: u8,
@@ -999,6 +1010,18 @@ fn sat_add(value: u64, delta: i128, bits: u32, unsigned: bool) -> u64 {
         (i128::from(x), -(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
     };
     (x + delta).clamp(min, max) as u64 & mask
+}
+
+/// One lane shifted by an unsigned element amount: at `bits` or more, `LSL`/`LSR` give zero and `ASR` the sign.
+fn shift_by_amount(kind: ShiftKind, x: u64, amount: u64, bits: u32) -> u64 {
+    let s = amount.min(64) as u32;
+    let r = match kind {
+        ShiftKind::Lsl if s < bits => x << s,
+        ShiftKind::Lsr if s < bits => x >> s,
+        ShiftKind::Lsl | ShiftKind::Lsr => 0,
+        ShiftKind::Asr => (sign_extend_u64(x, bits) >> s.min(bits - 1)) as u64,
+    };
+    r & lane_mask(bits)
 }
 
 /// One lane of a predicated unary operation; `x` holds the `bits`-bit source lane.
@@ -2191,6 +2214,31 @@ pub fn decode(raw: u32) -> Option<SveOp> {
                 esize,
                 imm: if sh { imm8 << 8 } else { imm8 },
                 merging: ((raw >> 14) & 1) != 0,
+            });
+        }
+    }
+    // Predicated shifts by vector: bit 19 selects 64-bit shift amounts, bit 18 the reversed form.
+    if (raw & 0xFF30_E000) == 0x0410_8000 {
+        let esize = ((raw >> 22) & 3) as u8;
+        let wide = (raw >> 19) & 1 != 0;
+        let reversed = (raw >> 18) & 1 != 0;
+        let kind = match (raw >> 16) & 3 {
+            0 => Some(ShiftKind::Asr),
+            1 => Some(ShiftKind::Lsr),
+            3 => Some(ShiftKind::Lsl),
+            _ => None,
+        };
+        if let Some(kind) = kind
+            && !(wide && (reversed || esize == 3))
+        {
+            return Some(SveOp::PredShiftVec {
+                zdn: (raw & 31) as u8,
+                pg: ((raw >> 10) & 7) as u8,
+                zm: ((raw >> 5) & 31) as u8,
+                esize,
+                kind,
+                wide,
+                reversed,
             });
         }
     }
@@ -4410,6 +4458,36 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 out |= u128::from(r) << shift;
             }
             cpu.regs.write_q(zd, out);
+        }
+        SveOp::PredShiftVec {
+            zdn,
+            pg,
+            zm,
+            esize,
+            kind,
+            wide,
+            reversed,
+        } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let (dn, m) = (cpu.regs.read_q(zdn), cpu.regs.read_q(zm));
+            let mut out = 0u128;
+            for i in 0..(vl >> esize) as u32 {
+                let shift = i * bits;
+                let a = (dn >> shift) as u64 & mask;
+                let r = if lane_active(pred, i, esize) {
+                    let b = (m >> shift) as u64 & mask;
+                    let (value, amount) = if reversed { (b, a) } else { (a, b) };
+                    // The wide forms take the amount from the 64-bit element that holds the lane.
+                    let amount = if wide { (m >> (shift & !63)) as u64 } else { amount };
+                    shift_by_amount(kind, value, amount, bits)
+                } else {
+                    a
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zdn, out);
         }
         SveOp::PredUnary { zd, pg, zn, esize, op } => {
             let bits = 8u32 << esize;

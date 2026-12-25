@@ -2236,6 +2236,13 @@ mod sve {
                 let fp = float_value(f.w("imm")?, 8 << e);
                 one(m, &[z(zdn, e), merge(f.u("pg")?, true), z(zdn, e), format!("#{fp:?}")])
             }
+            "PredShiftVec" => {
+                let (zdn, e) = (f.u("zdn")?, f.u("esize")?);
+                let reversed = if f.b("reversed")? { "r" } else { "" };
+                let m = format!("{}{reversed}", f.kind("kind")?);
+                let amount = if f.b("wide")? { 3 } else { e };
+                one(m, &[z(zdn, e), merge(f.u("pg")?, true), z(zdn, e), z(f.u("zm")?, amount)])
+            }
             "PredUnary" => {
                 let e = f.u("esize")?;
                 one(f.kind("op")?, &[z(f.u("zd")?, e), merge(f.u("pg")?, true), z(f.u("zn")?, e)])
