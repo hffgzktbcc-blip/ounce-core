@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Fail if a tracked Markdown file links to a file that does not exist.
 
-Checks relative links only (external URLs and pure #anchors are skipped), ignores fenced code blocks and
-inline code, and strips #fragments and ?queries. Inline links and images are found with a small scanner
+Checks relative links only (external URLs are skipped), ignores fenced code blocks and inline code, and
+strips ?queries. A #fragment on a link to a Markdown file, or a pure #anchor in the same file, must match a
+heading's GitHub-style slug (duplicate headings get -1, -2, ...) or an explicit <a id="..."> / <a name="...">
+anchor; line fragments such as #L12 are not checked. Setext (underlined) headings and anchors made by raw
+HTML other than <a id>/<a name> are not recognised. Inline links and images are found with a small scanner
 rather than one regex, so a link whose text is an image (`[![alt](img)](target)`) checks both the image
 and the target, and a destination may contain balanced parentheses (`docs/a(b).md`). Unbalanced
 parentheses in a destination are not supported. Usage: python3 scripts/check_links.py [repo_root]
@@ -10,12 +13,16 @@ parentheses in a destination are not supported. Usage: python3 scripts/check_lin
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 from urllib.parse import unquote
 
 FENCE = re.compile(r'^\s*(```|~~~)')
 INLINE_CODE = re.compile(r'`[^`\n]*`')
-SKIP = ('http://', 'https://', 'mailto:', 'tel:', 'data:', '#', '//')
+SKIP = ('http://', 'https://', 'mailto:', 'tel:', 'data:', '//')
+HEADING = re.compile(r'^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$')
+HTML_ANCHOR = re.compile(r'<a\s[^>]*?\b(?:id|name)\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
+LINE_FRAGMENT = re.compile(r'^L\d+(-L\d+)?$')
 
 
 def _destination(line, start):
@@ -90,6 +97,48 @@ def links_in_line(line):
         i += 1
 
 
+def slug(text):
+    """Return GitHub's anchor for a heading's text."""
+    text = re.sub(r'`([^`]*)`', r'\1', text)
+    text = re.sub(r'!?\[([^\]]*)\]\([^)]*\)', r'\1', text)
+    text = re.sub(r'<[^>]+>', '', text)
+    text = text.strip().lower()
+    text = ''.join(c for c in text if c in '-_ ' or unicodedata.category(c)[0] in 'LM' or unicodedata.category(c) == 'Nd')
+    return text.replace(' ', '-')
+
+
+def anchors(md, cache):
+    """Return the set of anchors a Markdown file defines (heading slugs and explicit <a id/name>)."""
+    if md in cache:
+        return cache[md]
+    found = set()
+    seen = {}
+    in_fence = False
+    for line in md.read_text(encoding='utf-8', errors='replace').splitlines():
+        if FENCE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        found.update(HTML_ANCHOR.findall(line))
+        match = HEADING.match(line)
+        if match:
+            base = slug(match.group(2))
+            count = seen.get(base, 0)
+            seen[base] = count + 1
+            found.add(base if count == 0 else f'{base}-{count}')
+    cache[md] = found
+    return found
+
+
+def fragment_ok(md, fragment, cache):
+    fragment = unquote(fragment)
+    if not fragment or LINE_FRAGMENT.match(fragment):
+        return True
+    defined = anchors(md, cache)
+    return fragment in defined or fragment.lower() in defined
+
+
 def tracked_markdown(root):
     out = subprocess.run(['git', '-C', str(root), 'ls-files', '*.md'], capture_output=True, text=True, check=True).stdout
     return [root / line for line in out.splitlines() if line]
@@ -98,6 +147,7 @@ def tracked_markdown(root):
 def broken_links(root):
     root = Path(root).resolve()
     problems = []
+    cache = {}
     for md in tracked_markdown(root):
         if not md.exists():
             continue
@@ -111,12 +161,19 @@ def broken_links(root):
             for target in links_in_line(INLINE_CODE.sub('', line)):
                 if target.startswith(SKIP):
                     continue
-                path = unquote(re.split(r'[#?]', target, maxsplit=1)[0])
+                without_query = target.split('?', 1)[0] if '#' not in target.split('?', 1)[0] else target
+                path_part, _, fragment = without_query.partition('#')
+                path = unquote(path_part.split('?', 1)[0])
                 if not path:
+                    if fragment and not fragment_ok(md, fragment, cache):
+                        problems.append(f'{md.relative_to(root)}:{number}: broken anchor -> {target}')
                     continue
                 base = root if path.startswith('/') else md.parent
-                if not (base / path.lstrip('/')).exists():
+                dest = base / path.lstrip('/')
+                if not dest.exists():
                     problems.append(f'{md.relative_to(root)}:{number}: broken link -> {target}')
+                elif fragment and dest.is_file() and dest.suffix.lower() == '.md' and not fragment_ok(dest, fragment, cache):
+                    problems.append(f'{md.relative_to(root)}:{number}: broken anchor -> {target}')
     return problems
 
 
