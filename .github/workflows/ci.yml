@@ -371,6 +371,22 @@ jobs:
           ./tests/linux-elf/bin/pipeline.elf | diff -u tests/linux-elf/pipeline.expected -
           ./tests/linux-elf/bin/pipeline.elf ext ./tests/linux-elf/bin/hello.elf ./tests/linux-elf/bin/pipeline.elf | diff -u tests/linux-elf/pipeline_ext.expected -
 
+      - name: Check the other fixtures' expected output on the host kernel
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        # Each tests/linux-elf/*.expected is what the emulator tiers must print in the Rust suite. Running the
+        # same ELF on real AArch64 Linux fails here when a file says something a real kernel does not.
+        run: |
+          set -o pipefail
+          fail=0
+          check() { if diff -u "$1" -; then echo "same as real Linux: $2"; else echo "DIFFERS from real Linux: $2"; return 1; fi; }
+          for name in crypto_kat epoll flock_kat hwcap_kat itimer lse_kat procinfo_kat select_kat signalfd sigwait waitintr; do
+            timeout 60 "./tests/linux-elf/bin/$name.elf" < /dev/null | check "tests/linux-elf/$name.expected" "$name" || fail=1
+          done
+          # chown.expected is for uid and gid 1000, which the runner's own user is not.
+          cp tests/linux-elf/bin/chown.elf /tmp/chown.elf
+          sudo setpriv --reuid=1000 --regid=1000 --clear-groups sh -c 'cd /tmp && exec ./chown.elf' < /dev/null | check tests/linux-elf/chown.expected chown || fail=1
+          exit $fail
+
   # Workspace builds take the helper crates from crates/, so they cannot see that a published helper version is older
   # than that source. AArch64 Linux, where both optional features compile their native code.
   packaged-crate:
