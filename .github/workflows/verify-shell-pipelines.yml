@@ -1,0 +1,34 @@
+name: verify-shell-pipelines
+
+# Runs shell pipelines of the distribution's static busybox and bash natively on this ARM64 runner,
+# then on ounce-core's interpreter, Tier-3 and Tier-4, and compares.
+
+on:
+  pull_request:
+    paths:
+      - src/linux/**
+      - scripts/verify/shell_pipelines.sh
+      - docs/verify/shell-pipelines/**
+      - .github/workflows/verify-shell-pipelines.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Install static busybox and bash
+        run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static bash-static
+      - name: Build ounce-core (Tier-4)
+        run: cargo build --release --locked --features native-jit
+      - name: shellcheck
+        run: shellcheck scripts/verify/shell_pipelines.sh
+      - name: Run the pipelines
+        run: OUNCE_CORE=target/release/ounce-core bash scripts/verify/shell_pipelines.sh
