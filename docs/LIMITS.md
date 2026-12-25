@@ -725,6 +725,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   stream buffers 64 KiB each way.
 - `AF_INET` and `AF_INET6` answer as Linux does for families that cannot pair (`EOPNOTSUPP`), other families
   `EAFNOSUPPORT`, and `SOCK_SEQPACKET` `ESOCKTNOSUPPORT`.
+- `getsockname` and `getpeername` answer on them with the family alone (a pair has no name).
 - `read`, `write`, `send`, `recv`, `ppoll`, `dup` and `close` work on them; `sendmsg`/`recvmsg`, `shutdown` and the
   socket options are not implemented.
 - `read`/`readv` and `write`/`writev`/`send` block as on pipes, `ppoll` never waits on them, `EPIPE` comes with `SIGPIPE` unless `send` has `MSG_NOSIGNAL` (the guest starts with `SIGPIPE` at its default even when `run-elf`'s own parent ignored it),

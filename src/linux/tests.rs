@@ -924,6 +924,20 @@ fn dev_zero_reads_as_zeros_on_every_tier() {
     }
 }
 
+const SOCKNAME: &[u8] = include_bytes!("../../tests/linux-elf/bin/sockname.elf");
+
+/// `sockname.c`: getsockname and getpeername on a socketpair, and what they refuse.
+/// `sockname.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn getsockname_and_getpeername_answer_as_on_linux_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/sockname.expected"));
+    for tier in TIERS {
+        let (r, out) = go(SOCKNAME, &["sockname"], tier);
+        assert_eq!(out, want, "{tier:?}: {r:?}");
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+    }
+}
+
 const DEVFD: &[u8] = include_bytes!("../../tests/linux-elf/bin/devfd.elf");
 
 /// `devfd.c`: `/dev/fd/N`, `/proc/self/fd/N`, `/dev/stdout` and `/dev/stderr` open what the descriptor refers to.
