@@ -43,25 +43,152 @@ impl Permission {
     };
 }
 
+thread_local! {
+    /// What guest pages alive on this host thread cost: see [`guest_bytes`].
+    static GUEST_BYTES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Host bytes charged for one address space's entry for a page, shared bytes or not: its page-table
+/// slot and index entry.
+const PAGE_ENTRY_BYTES: u64 = 80;
+
+/// Guest memory alive on this host thread: each page's 4 KiB once, however many forked address spaces
+/// share it, plus `PAGE_ENTRY_BYTES` for each space that maps it. `run-elf` limits the growth.
+pub(crate) fn guest_bytes() -> u64 {
+    GUEST_BYTES.get()
+}
+
+fn charge(bytes: u64) {
+    GUEST_BYTES.set(GUEST_BYTES.get().saturating_add(bytes));
+}
+
+fn release(bytes: u64) {
+    GUEST_BYTES.set(GUEST_BYTES.get().saturating_sub(bytes));
+}
+
+/// Bytes counted in `guest_bytes` for as long as this lives; a clone counts them again.
+#[derive(Debug, Default)]
+pub(crate) struct Charge(u64);
+
+impl Charge {
+    pub(crate) fn new(bytes: u64) -> Self {
+        charge(bytes);
+        Self(bytes)
+    }
+
+    /// The record one address space keeps for one page.
+    pub(crate) fn page_entry() -> Self {
+        Self::new(PAGE_ENTRY_BYTES)
+    }
+
+    fn set(&mut self, bytes: u64) {
+        *self = Self::new(bytes);
+    }
+}
+
+impl Clone for Charge {
+    fn clone(&self) -> Self {
+        Self::new(self.0)
+    }
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        release(self.0);
+    }
+}
+
+/// Bytes the guest makes the emulator hold outside its pages (a program image, a shared mapping's copy of
+/// its file), counted with them.
+#[derive(Debug)]
+pub(crate) struct Held {
+    bytes: Vec<u8>,
+    _charge: Charge,
+}
+
+impl Held {
+    pub(crate) fn new(bytes: Vec<u8>) -> Self {
+        let _charge = Charge::new(bytes.len() as u64);
+        Self { bytes, _charge }
+    }
+}
+
+impl Clone for Held {
+    fn clone(&self) -> Self {
+        Self::new(self.bytes.clone())
+    }
+}
+
+impl std::ops::Deref for Held {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl std::ops::DerefMut for Held {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.bytes
+    }
+}
+
+/// The bytes of one page, counted while they exist.
+#[derive(Debug)]
+struct Frame([u8; PAGE_SIZE]);
+
+impl Frame {
+    fn new(bytes: [u8; PAGE_SIZE]) -> Self {
+        charge(PAGE_SIZE as u64);
+        Self(bytes)
+    }
+}
+
+impl Clone for Frame {
+    fn clone(&self) -> Self {
+        Self::new(self.0)
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        release(PAGE_SIZE as u64);
+    }
+}
+
 /// A page's 4 KiB of bytes. Cloning shares them (one refcount bump); a write to shared bytes copies
 /// the page first, so address spaces forked from one another never see each other's stores.
-#[derive(Debug, Clone)]
-struct PageData(Arc<[u8; PAGE_SIZE]>);
+#[derive(Debug)]
+struct PageData(Arc<Frame>);
+
+impl Clone for PageData {
+    fn clone(&self) -> Self {
+        charge(PAGE_ENTRY_BYTES);
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl Drop for PageData {
+    fn drop(&mut self) {
+        release(PAGE_ENTRY_BYTES);
+    }
+}
 
 impl PageData {
     fn zeroed() -> Self {
-        Self(Arc::new([0u8; PAGE_SIZE]))
+        charge(PAGE_ENTRY_BYTES);
+        Self(Arc::new(Frame::new([0u8; PAGE_SIZE])))
     }
 
     #[inline]
     fn read(&self) -> &[u8; PAGE_SIZE] {
-        &self.0
+        &self.0.0
     }
 
     /// The bytes for writing, copied first if another address space shares them.
     #[inline]
     fn write(&mut self) -> &mut [u8; PAGE_SIZE] {
-        Arc::make_mut(&mut self.0)
+        &mut Arc::make_mut(&mut self.0).0
     }
 }
 
@@ -163,7 +290,8 @@ impl Clone for PageTable {
     fn clone(&self) -> Self {
         Self {
             slots: self.slots.clone(),
-            index: self.index.clone(),
+            // Only as large as the pages it holds: a parent that has unmapped much keeps a large table.
+            index: self.index.iter().map(|(&page, &slot)| (page, slot)).collect(),
             hint: Cell::new(0),
         }
     }
@@ -260,6 +388,8 @@ pub struct Memory {
     /// Pages of a file mapping that lie wholly past the end of the file, by page number, with the
     /// mapping's permissions. They hold no bytes, so every access faults; Linux raises SIGBUS there.
     past_eof: std::collections::BTreeMap<u64, Permission>,
+    /// Counts `past_eof`'s entries in `guest_bytes`.
+    eof_charge: Charge,
     /// Number of mapped pages carrying the FEAT_BTI guarded bit.
     guarded_pages: usize,
     /// Bumped on writes and mapping changes that affect pages holding cached code.
@@ -288,6 +418,7 @@ impl Clone for Memory {
         Self {
             pages: self.pages.clone(),
             past_eof: self.past_eof.clone(),
+            eof_charge: self.eof_charge.clone(),
             guarded_pages: self.guarded_pages,
             code_write_gen: self.code_write_gen,
             unmapped_code_gen: self.unmapped_code_gen.clone(),
@@ -303,6 +434,7 @@ impl Memory {
         Self {
             pages: PageTable::default(),
             past_eof: Default::default(),
+            eof_charge: Charge::default(),
             guarded_pages: 0,
             code_write_gen: 0,
             unmapped_code_gen: U64Map::default(),
@@ -452,6 +584,7 @@ impl Memory {
             }
             self.pages.insert(page_idx, page);
         }
+        self.count_past_eof();
         #[cfg(feature = "nce")]
         if let Some(arena) = &mut self.arena {
             let (start, end) = (start_page << 12, (last_page + 1) << 12);
@@ -467,6 +600,12 @@ impl Memory {
         for page_idx in start >> 12..(start + size) >> 12 {
             self.past_eof.insert(page_idx, perm);
         }
+        self.count_past_eof();
+    }
+
+    fn count_past_eof(&mut self) {
+        let bytes = self.past_eof.len() as u64 * PAGE_ENTRY_BYTES;
+        self.eof_charge.set(bytes);
     }
 
     /// The permissions of the page holding `addr`, if it lies past the end of a mapped file.
@@ -498,6 +637,7 @@ impl Memory {
         Some(Self {
             pages: self.pages.clone(),
             past_eof: self.past_eof.clone(),
+            eof_charge: self.eof_charge.clone(),
             guarded_pages: self.guarded_pages,
             code_write_gen: self.code_write_gen,
             unmapped_code_gen: self.unmapped_code_gen.clone(),
@@ -607,6 +747,7 @@ impl Memory {
         let last = base_addr.saturating_add(size as u64 - 1) >> 12;
         let first = base_addr >> 12;
         self.past_eof.retain(|i, _| !(first..=last).contains(i));
+        self.count_past_eof();
         // A range wider than the address space holds pages visits the mapped pages, not every index.
         let doomed: Vec<u64> = if last - first >= self.pages.len() as u64 {
             self.pages
@@ -1519,5 +1660,54 @@ mod fault_atomicity_tests {
         copy.map_range(0x20_000, PAGE_SIZE, Permission::READ_ONLY);
         assert!(original.read_u64(0x20_000).is_err());
         assert_eq!(copy.read_u64(0x20_000).unwrap(), 0);
+    }
+
+    /// The count behind `run-elf`'s memory limit: bytes a fork shares are counted once, a write copies and
+    /// counts the page, and dropping an address space gives back what only it held.
+    #[test]
+    fn guest_bytes_counts_held_copies_and_past_eof_entries() {
+        let start = guest_bytes();
+        let held = Held::new(vec![0; 10_000]);
+        let copy = held.clone();
+        assert_eq!(guest_bytes() - start, 20_000);
+        drop((held, copy));
+        let mut memory = Memory::new();
+        memory.map_past_eof(0x10_0000, 16 * PAGE_SIZE as u64, Permission::READ_WRITE);
+        assert_eq!(guest_bytes() - start, 16 * PAGE_ENTRY_BYTES);
+        let child = memory.clone();
+        assert_eq!(guest_bytes() - start, 32 * PAGE_ENTRY_BYTES);
+        memory.unmap_range(0x10_0000, 8 * PAGE_SIZE);
+        assert_eq!(guest_bytes() - start, 24 * PAGE_ENTRY_BYTES);
+        drop((memory, child));
+        assert_eq!(guest_bytes(), start);
+    }
+
+    #[test]
+    fn a_clone_after_a_large_unmap_keeps_a_small_page_table() {
+        let mut memory = Memory::new();
+        memory.map_range(0x10_0000, 4096 * PAGE_SIZE, Permission::READ_WRITE);
+        memory.unmap_range(0x10_0000, 4095 * PAGE_SIZE);
+        assert!(memory.pages.index.capacity() >= 2048);
+        assert!(memory.clone().pages.index.capacity() < 64);
+    }
+
+    #[test]
+    fn guest_bytes_counts_shared_pages_once_and_copies_when_written() {
+        let start = guest_bytes();
+        let held = || guest_bytes() - start;
+        let (page, entry) = (PAGE_SIZE as u64, PAGE_ENTRY_BYTES);
+        let mut original = Memory::new();
+        original.map_range(0x10_000, 2 * PAGE_SIZE, Permission::READ_WRITE);
+        assert_eq!(held(), 2 * (page + entry));
+        let mut copy = original.clone();
+        assert_eq!(held(), 2 * (page + entry) + 2 * entry);
+        copy.write_u8(0x10_000, 1).unwrap();
+        assert_eq!(held(), 3 * page + 4 * entry);
+        copy.write_u8(0x10_001, 2).unwrap();
+        assert_eq!(held(), 3 * page + 4 * entry, "a page is copied once");
+        drop(copy);
+        assert_eq!(held(), 2 * (page + entry));
+        drop(original);
+        assert_eq!(held(), 0);
     }
 }
