@@ -393,13 +393,15 @@ static void one_thread(i64 pid) {
 }
 
 static char stacks[2][16384] __attribute__((aligned(16)));
-static volatile int ptids[2], ctids[2];
+static volatile int ctids[2];
 
+/* The tid goes to ctids before clone returns (parent-tid), so join cannot pass a thread that has not run yet:
+ * on Linux the child-tid store happens in the child. */
 static void spawn(int id, void (*fn)(int)) {
     register u64 x8 __asm__("x8") = SYS_clone;
     register u64 x0 __asm__("x0") = THREAD_FLAGS;
     register u64 x1 __asm__("x1") = (u64)(stacks[id] + sizeof stacks[0]);
-    register u64 x2 __asm__("x2") = (u64)&ptids[id];
+    register u64 x2 __asm__("x2") = (u64)&ctids[id];
     register u64 x3 __asm__("x3") = 0x3000 + (u64)id;
     register u64 x4 __asm__("x4") = (u64)&ctids[id];
     register u64 x9 __asm__("x9") = (u64)id;

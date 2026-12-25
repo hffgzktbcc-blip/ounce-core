@@ -379,12 +379,20 @@ jobs:
           set -o pipefail
           fail=0
           check() { if diff -u "$1" -; then echo "same as real Linux: $2"; else echo "DIFFERS from real Linux: $2"; return 1; fi; }
-          for name in crypto_kat epoll flock_kat hwcap_kat itimer lse_kat procinfo_kat select_kat signalfd sigwait waitintr; do
+          for name in crypto_kat epoll flock_kat hwcap_kat itimer lse_kat signalfd sigwait waitintr; do
             timeout 60 "./tests/linux-elf/bin/$name.elf" < /dev/null | check "tests/linux-elf/$name.expected" "$name" || fail=1
           done
-          # chown.expected is for uid and gid 1000, which the runner's own user is not.
-          cp tests/linux-elf/bin/chown.elf /tmp/chown.elf
-          sudo setpriv --reuid=1000 --regid=1000 --clear-groups sh -c 'cd /tmp && exec ./chown.elf' < /dev/null | check tests/linux-elf/chown.expected chown || fail=1
+          # select_kat asks about a closed descriptor past the end of the usual 64-entry table. This script's
+          # bash holds a high descriptor, so start the program from a shell that does not.
+          sh -c 'timeout 60 ./tests/linux-elf/bin/select_kat.elf < /dev/null; exit $?' \
+            | check tests/linux-elf/select_kat.expected select_kat || fail=1
+          # chown and procinfo_kat expect uid and gid 1000, which the runner's own user is not; procinfo_kat
+          # also expects to lead its session.
+          for name in chown procinfo_kat; do
+            cp "tests/linux-elf/bin/$name.elf" "/tmp/$name.elf"
+            sudo setpriv --reuid=1000 --regid=1000 --clear-groups sh -c "cd /tmp && exec setsid --wait ./$name.elf" < /dev/null \
+              | check "tests/linux-elf/$name.expected" "$name" || fail=1
+          done
           exit $fail
 
   # Workspace builds take the helper crates from crates/, so they cannot see that a published helper version is older
