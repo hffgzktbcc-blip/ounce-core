@@ -6,8 +6,8 @@ use super::signals::{CLD_EXITED, CLD_KILLED, SIGCHLD, SyncFault};
 use super::syscalls::{
     E2BIG, EAGAIN, EFAULT, EINVAL, ENOENT, ENOEXEC, ESRCH, ExecSpec, ForkSpec, LOCK_NB, MSG_DONTWAIT, Outcome, Output,
     PIDFD_NONBLOCK, Process, RWF_NOWAIT, SYS_CLOCK_NANOSLEEP, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_NANOSLEEP, SYS_PPOLL,
-    SYS_PREADV2, SYS_PSELECT6, SYS_READ, SYS_READV, SYS_RT_SIGSUSPEND, SYS_RT_SIGTIMEDWAIT, SYS_SCHED_YIELD, SYS_WAIT4,
-    SYS_WAITID, WNOHANG,
+    SYS_PREADV2, SYS_PSELECT6, SYS_PWRITEV2, SYS_READ, SYS_READV, SYS_RT_SIGSUSPEND, SYS_RT_SIGTIMEDWAIT,
+    SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID, SYS_WRITE, SYS_WRITEV, WNOHANG,
 };
 use super::threads::{Step, Threads};
 use crate::cpu::tier2_jit::BlockExit;
@@ -403,11 +403,12 @@ pub(super) fn handle_svc(
         Ok(o) => o,
         Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
     };
-    // `dispatch` answers EAGAIN for any empty pipe or socket; without O_NONBLOCK the thread waits instead
-    // (207 is `recvfrom`, which MSG_DONTWAIT keeps from waiting; RWF_NOWAIT does the same for `preadv2`)
-    let waits = matches!(nr, SYS_READ | SYS_READV)
-        || (nr == 207 && args[3] & MSG_DONTWAIT == 0)
-        || (nr == SYS_PREADV2 && args[5] as u32 & RWF_NOWAIT == 0);
+    // `dispatch` answers EAGAIN for any empty or full pipe or socket; without O_NONBLOCK the thread waits instead
+    // (206 and 207 are `sendto` and `recvfrom`, which MSG_DONTWAIT keeps from waiting; RWF_NOWAIT does the same for
+    // `preadv2` and `pwritev2`)
+    let waits = matches!(nr, SYS_READ | SYS_READV | SYS_WRITE | SYS_WRITEV)
+        || (matches!(nr, 206 | 207) && args[3] & MSG_DONTWAIT == 0)
+        || (matches!(nr, SYS_PREADV2 | SYS_PWRITEV2) && args[5] as u32 & RWF_NOWAIT == 0);
     // a held `flock` also waits without LOCK_NB, whatever the descriptor's O_NONBLOCK says
     let locked = nr == SYS_FLOCK && args[1] as u32 & LOCK_NB == 0;
     let blocked = outcome == Outcome::Return(-EAGAIN) && (locked || (waits && proc.is_blocking_stream(args[0])));
@@ -424,7 +425,7 @@ pub(super) fn handle_svc(
         }
     }
     if blocked || selecting {
-        // x0 still holds the descriptor: back up onto the `svc` so the read runs again when the thread resumes
+        // x0 still holds the descriptor: back up onto the `svc` so the call runs again when the thread resumes
         cpu.regs.pc = pc;
         *syscalls -= 1;
         return match threads.block_on_io(cpu, selecting && proc.wait_timed) {
@@ -1674,6 +1675,7 @@ fn run_traced(
                                 && (nr != SYS_WAITID || ret != 0 || waitid_found_nothing(&task.mmu.borrow(), args[2]));
                         // (a thread switch inside the call has already been the yield)
                         let switched = task.threads.current_tid() != tid_before;
+                        let waited = task.threads.is_io_blocked(tid_before);
                         if polled && !switched {
                             // every system call starts a new slice, so a zero-timeout wait loop is never
                             // preempted: a sibling thread that may send the signal gets a turn here
@@ -1685,9 +1687,10 @@ fn run_traced(
                             }
                         }
                         // the call may have written to or closed a pipe or socket that a blocked
-                        // reader in another task waits on (its own task's waiters already woke inside). A `ppoll` or
-                        // `rt_sigsuspend` that began to wait did neither: waking for it has waiting threads take turns for ever
-                        if !(matches!(nr, SYS_PPOLL | SYS_RT_SIGSUSPEND) && switched) {
+                        // reader in another task waits on (its own task's waiters already woke inside). A call
+                        // that only began to wait did neither: waking for it has waiting threads take turns for
+                        // ever, and their timeouts never run out
+                        if !(switched && waited) {
                             tasks.wake_io_waiters();
                         }
                         continue;

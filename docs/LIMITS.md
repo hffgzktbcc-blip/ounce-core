@@ -421,7 +421,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   so instruction counts differ.
 - Futex waiters are matched by address alone (private and shared futexes are one key space, which Linux keeps apart).
 - When no guest task can run (every thread of every forked process waits), timed waits expire at once; with none timed
-  the run stops as a deadlock (`budget_exhausted`, status 73, diagnosis `deadlock: ...`).
+  the run stops as a deadlock (`budget_exhausted`, status 73, diagnosis `deadlock: ...`). Timeouts that are pending
+  together run out in thread order, not in the order of their deadlines, and each then takes its full time.
 - `nanosleep`/`clock_nanosleep` move the clock without waiting under `--deterministic` and sleep the host otherwise, up
   to one hour of real sleep in total per run; a sleep that would pass that stops the run at once as `budget_exhausted`
   (status 73, diagnosis `real sleep limit: ...`) instead of waiting.
@@ -549,8 +550,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   disposition then in force);
 - `SIG_IGN` or `SA_NOCLDWAIT` also makes the kernel auto-reap the exiting child, so `wait4` blocks while a child still
   runs and then reports `ECHILD` (a zombie the parent already had stays waitable).
-- Limits: a parent blocked in `read` (other than of a signalfd), `futex`, `ppoll`/`pause` or a similar wait is not woken
-  by it, as for `SIGALRM` (a waiting `pselect6`, `epoll_pwait` or signalfd `ppoll` is);
+- Limits: a parent blocked in `read` (other than of a signalfd), `write`, `futex`, `ppoll`/`pause` or a similar wait is not
+  woken by it, as for `SIGALRM` (a waiting `pselect6`, `epoll_pwait` or signalfd `ppoll` is);
 - tasks switch when one blocks or exits, and also when a guest polls for another process - a `wait4` or `waitid` with
   `WNOHANG` that found nothing to reap, a `waitid(P_PIDFD)` that returned `EAGAIN`, a `kill(pid, 0)` that found another
   guest process, an `rt_sigtimedwait` or signalfd `read` that returned `EAGAIN`, `sched_yield`, or a completed
@@ -695,20 +696,23 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   with its own close-on-exec flag, as on Linux; descriptors above 1023 are refused.
 - `pipe2` creates an in-memory 64 KiB pipe sharing the 256-file / 1024-descriptor scratch limits (`O_CLOEXEC` and
   `O_NONBLOCK` are accepted; `read`/`readv` of an empty pipe while a write end is still open blocks the calling guest
-  thread, or returns `EAGAIN` with `O_NONBLOCK` (set by `pipe2` or `fcntl(F_SETFL)`; `ioctl(FIONBIO)` is `ENOTTY`); a run
-  in which every guest thread is blocked stops as a deadlock, closing the last write end yields EOF, and closing the last
-  read end yields `EPIPE` on write).
+  thread, or returns `EAGAIN` with `O_NONBLOCK` (set by `pipe2` or `fcntl(F_SETFL)`; `ioctl(FIONBIO)` is `ENOTTY`); a
+  write with no room waits or returns `EAGAIN` the same way, and one of up to 4096 bytes goes in whole or not at all; a
+  blocking write waits until all of it fits, and one over 64 KiB returns a short count, where Linux waits until all of it
+  is in; a run in which every
+  guest thread is blocked stops as a deadlock, closing the last write end yields EOF, and closing the last read end
+  yields `EPIPE` on write).
 - `socketpair` creates connected `AF_UNIX` stream or datagram ends only, each pair taking two of the 1024 descriptors; a
   stream buffers 64 KiB each way.
 - `AF_INET` and `AF_INET6` answer as Linux does for families that cannot pair (`EOPNOTSUPP`), other families
   `EAFNOSUPPORT`, and `SOCK_SEQPACKET` `ESOCKTNOSUPPORT`.
 - `read`, `write`, `send`, `recv`, `ppoll`, `dup` and `close` work on them; `sendmsg`/`recvmsg`, `shutdown` and the
   socket options are not implemented.
-- `read`/`readv` block as on pipes; a `write` with no room, on either, returns `EAGAIN` even without `O_NONBLOCK`,
-  `ppoll` does not wait, `EPIPE` comes without `SIGPIPE`, and `fstatfs` reports the tmpfs.
+- `read`/`readv` and `write`/`writev`/`send` block as on pipes, `ppoll` does not wait, `EPIPE` comes without `SIGPIPE`,
+  and `fstatfs` reports the tmpfs.
 - `eventfd2` (`EFD_CLOEXEC`, `EFD_NONBLOCK`, `EFD_SEMAPHORE`) takes one of the same descriptors; a `read` of a zero
-  counter blocks the calling guest thread like an empty pipe, but a `write` that would overflow returns `EAGAIN` even
-  without `EFD_NONBLOCK`, and `writev` adds only the first 8 bytes.
+  counter blocks the calling guest thread like an empty pipe, as does a `write` that would overflow, and `writev` adds
+  only the first 8 bytes.
 - `timerfd_create` (`CLOCK_REALTIME`, `CLOCK_MONOTONIC`, `CLOCK_BOOTTIME`; `TFD_CLOEXEC`, `TFD_NONBLOCK`),
   `timerfd_settime` (relative or `TFD_TIMER_ABSTIME`; `TFD_TIMER_CANCEL_ON_SET` is accepted and does nothing, since the
   guest never sets the clock) and `timerfd_gettime` follow Linux's argument checks and errnos, `read` returns the 8-byte
@@ -750,7 +754,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - `alarm`, `setitimer` and `getitimer` work for `ITIMER_REAL`: `SIGALRM` is noticed at system calls and at least every
   200,000 instructions, and it cuts short `nanosleep`, `clock_nanosleep` and `pause`, and a waiting `pselect6` or
   `epoll_pwait`, with `EINTR`.
-- It does not interrupt a blocked `read` (other than of a signalfd) or `futex` wait, a sleep while another thread can
+- It does not interrupt a blocked `read` (other than of a signalfd), `write` or `futex` wait, a sleep while another thread can
   run, or `ppoll` with descriptors or a timeout.
 - With several threads, a `SIGALRM` that one thread takes can also make another thread's `pause` or `nanosleep` return
   `EINTR` with no handler run on that thread, where Linux leaves it waiting.
@@ -980,8 +984,7 @@ it does not do or show:
 - The guest is the only process, so `kill` reaches it by its pid or `0`.
 - `socketpair` makes `AF_UNIX` stream and datagram pairs, not `SOCK_SEQPACKET`; `send`/`recv` take no destination
   address and few flags, and other uses stop the run.
-- A write to a full pipe or socket returns `EAGAIN` even without `O_NONBLOCK`, and one datagram end queues at most 256
-  datagrams or 212960 bytes.
+- One datagram end queues at most 256 datagrams or 212960 bytes.
 
 ### `rt_sigqueueinfo` (`sigqueue`) is partial.
 

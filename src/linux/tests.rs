@@ -884,6 +884,58 @@ fn what_run_elf_does_not_model_of_a_signalfd_stops_the_run_on_every_tier() {
     }
 }
 
+const PIPEFULL: &[u8] = include_bytes!("../../tests/linux-elf/bin/pipefull.elf");
+
+/// `pipefull.c`: a write to a full pipe, socket pair or eventfd waits for the reader unless the descriptor is
+/// non-blocking, and a write of up to 4096 bytes to a pipe goes in whole or not at all. `pipefull.expected` is what this
+/// same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn a_write_with_no_room_waits_for_the_reader_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/pipefull.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let argv = ["pipefull".to_string()];
+            let r = run(PIPEFULL, &argv, &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
+        }
+    }
+}
+
+const WAITERS: &[u8] = include_bytes!("../../tests/linux-elf/bin/waiters.elf");
+
+/// `waiters.c` (#1632): two threads that both wait, on a pipe, an epoll instance, a timer or a timeout, each finish
+/// their own wait. They used to wake each other for ever, so no timeout ran out. `waiters.expected` is what this same
+/// ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn two_waiting_threads_each_finish_their_own_wait_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/waiters.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let argv = ["waiters".to_string()];
+            let r = run(WAITERS, &argv, &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
+        }
+    }
+}
+
 const POLLSIG: &[u8] = include_bytes!("../../tests/linux-elf/bin/pollsig.elf");
 
 /// `pollsig.c` (#1091): a `ppoll` of signalfds alone with no timeout waits for a signal from a thread or a child, or a

@@ -6,6 +6,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Fixed: in `run-elf`, two threads of one process that both waited (`select`, `epoll_wait`, a pipe `read`) woke each other for ever, so neither timeout ran out and the run ended on its instruction budget (#1632). `select` on an epoll instance that watches a timer now waits for the timer.
+- Fixed: in `run-elf`, a write to a full pipe or socket now waits for the reader, as on Linux, instead of failing with `EAGAIN`; shell pipelines longer than 64 KiB (`seq 1 20000 | sha256sum`) no longer lose data.
 - Fixed: `run-elf` implements `rt_sigsuspend`: a shell script that waits for a background job (`cmd & wait`) now finishes instead of looping until the instruction budget ran out.
 - Fixed: `run-elf` no longer panics (exit 101) when the reader of its report has gone away, as in `2>&1 | head`; the guest's exit status is kept.
 - Fixed: `mmap` and a moving `mremap` under `run-elf` now use freed addresses again once nothing is left above the last mapping, instead of failing with `ENOMEM`. Under `--cpu=native` the window is 1 GiB, so a program that kept allocating and freeing large blocks could run out.

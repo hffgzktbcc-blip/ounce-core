@@ -363,6 +363,11 @@ impl Threads {
         self.switch_from_current(cpu)
     }
 
+    /// Whether thread `tid` is waiting for a descriptor, a lock or a timeout.
+    pub fn is_io_blocked(&self, tid: u32) -> bool {
+        self.list.iter().any(|t| t.tid == tid && t.io_blocked)
+    }
+
     /// The running thread found no exited child in `wait4` while its children still run. The caller has
     /// already pointed `pc` back at the `svc`; a child's exit wakes the thread and the call retries.
     pub fn block_on_wait(&mut self, cpu: &mut Cpu) -> Step {
@@ -683,7 +688,7 @@ impl Threads {
                         None => match (t.waiting_signal, t.vfork_child) {
                             (Some(call), _) => format!("tid {} waiting {call}", t.tid),
                             (None, Some(child)) => format!("tid {} waiting for vfork child {}", t.tid, child),
-                            (None, None) => format!("tid {} waiting to read or select", t.tid),
+                            (None, None) => format!("tid {} waiting to read, write or select", t.tid),
                         },
                     })
                     .collect();

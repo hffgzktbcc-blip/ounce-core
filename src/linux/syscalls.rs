@@ -364,6 +364,19 @@ const NOFILE_LIMIT: u32 = 1024;
 pub const MAX_SCRATCH_FILES: usize = 256;
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PIPE_BYTES: usize = 64 * 1024;
+/// Linux's `PIPE_BUF`: a write of up to this many bytes to a pipe goes in whole or not at all.
+const PIPE_BUF: usize = 4096;
+
+/// The room a write of `len` bytes needs in a pipe or a stream socket before any of it goes in. A blocking write waits
+/// until all of it fits (up to the buffer's size), where Linux puts it in piece by piece: the reader gets the same
+/// bytes and the writer the same count. `whole` is the pipe rule that holds with `O_NONBLOCK` too.
+fn room_needed(len: usize, blocking: bool, whole: bool) -> usize {
+    if blocking || (whole && len <= PIPE_BUF) {
+        len.min(MAX_PIPE_BYTES)
+    } else {
+        1
+    }
+}
 pub const MAX_TOTAL_SCRATCH_BYTES: usize = 256 * 1024 * 1024;
 
 const AT_FDCWD: i64 = -100;
@@ -1396,7 +1409,7 @@ impl Process {
                         InodeKind::EventFd { count, .. } => *count < u64::MAX - 1,
                         InodeKind::Pipe(buf) => {
                             f.flags & O_ACCMODE != O_RDONLY
-                                && (buf.len() < MAX_PIPE_BYTES || !self.pipe_has_readers(ino))
+                                && (buf.len() + PIPE_BUF <= MAX_PIPE_BYTES || !self.pipe_has_readers(ino))
                         }
                     }
                 } else {
@@ -4700,6 +4713,7 @@ impl Process {
             return -EBADF;
         }
         let count = data.len() as u64;
+        let blocking = file.flags & O_NONBLOCK == 0;
         match file.kind {
             FileKind::Stdin => -EBADF,
             FileKind::Exe => -EBADF,
@@ -4763,10 +4777,11 @@ impl Process {
                         if data.is_empty() {
                             return 0;
                         }
-                        let n = data.len().min(MAX_PIPE_BYTES.saturating_sub(rx.len()));
-                        if n == 0 {
+                        let avail = MAX_PIPE_BYTES.saturating_sub(rx.len());
+                        if avail < room_needed(data.len(), blocking, false) {
                             return -EAGAIN;
                         }
+                        let n = data.len().min(avail);
                         if total_scratch + n > MAX_TOTAL_SCRATCH_BYTES {
                             return -ENOSPC;
                         }
@@ -4799,7 +4814,7 @@ impl Process {
                             return 0;
                         }
                         let avail = MAX_PIPE_BYTES.saturating_sub(pipe_buf.len());
-                        if avail == 0 {
+                        if avail < room_needed(data.len(), blocking, true) {
                             return -EAGAIN;
                         }
                         let n = data.len().min(avail);
@@ -5524,7 +5539,8 @@ impl Process {
         (ready, count)
     }
 
-    /// Nanoseconds until the first armed timerfd in the read set expires, or until a `SIGALRM` for a signalfd in it.
+    /// Nanoseconds until the first armed timerfd in the read set expires, or until a `SIGALRM` for a signalfd in it;
+    /// an epoll instance in the set counts with the timers and signalfds it watches.
     fn select_next_timer(&mut self, n: u32, read: &[u64]) -> Option<u128> {
         let mut first: Option<u128> = None;
         for fd in 0..n {
@@ -5534,6 +5550,9 @@ impl Process {
             let kind = self.file_of(fd).map(|f| f.kind);
             if let Some(FileKind::SignalFd(id)) = kind {
                 first = first.into_iter().chain(self.signalfd_alarm(id)).min();
+            }
+            if let Some(FileKind::Epoll(id)) = kind {
+                first = first.into_iter().chain(self.epoll_next_timer(id)).min();
             }
             let Some(FileKind::TimerFd(id)) = kind else {
                 continue;
