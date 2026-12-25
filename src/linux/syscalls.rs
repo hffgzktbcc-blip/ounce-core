@@ -571,6 +571,8 @@ const MAX_EPOLL_WATCHES: usize = 65_536;
 const EPOLLIN: u32 = 0x1;
 const EPOLLOUT: u32 = 0x4;
 const EPOLLERR: u32 = 0x8;
+/// `poll`'s answer for a descriptor it cannot use
+const POLLNVAL: u16 = 0x20;
 const EPOLLHUP: u32 = 0x10;
 const EPOLLRDNORM: u32 = 0x40;
 const EPOLLWRNORM: u32 = 0x100;
@@ -690,14 +692,6 @@ const MAX_IOV: u64 = 1024;
 const MAX_RW_COUNT: u64 = 0x7fff_f000;
 /// The first address past an `AArch64` process's 48-bit address space (`TASK_SIZE`).
 const USER_END: u64 = 1 << 48;
-
-/// Whether a `ppoll` timeout pointer asks for a wait: none at all, or a time that is not zero.
-fn has_time_to_wait(tmo_ptr: u64, mmu: &Memory) -> bool {
-    tmo_ptr == 0
-        || [0, 8]
-            .iter()
-            .any(|&at| mmu.read_u64(tmo_ptr.wrapping_add(at)).is_ok_and(|v| v != 0))
-}
 
 /// Linux's `access_ok`: the buffer lies in user space, mapped or not.
 fn access_ok(base: u64, len: u64) -> bool {
@@ -2977,20 +2971,7 @@ impl Process {
                 return self.pause_for_alarm();
             }
             SYS_PPOLL => {
-                let outcome = match self.sys_ppoll(a, mmu) {
-                    // `ppoll` answers at once, so with time left to wait "nothing ready" is not yet Linux's answer. The
-                    // one wait it makes is for signalfds alone, with no timeout and no interval timer
-                    0 if has_time_to_wait(a[2], mmu) && self.polls_signalfd(a[0], a[1], mmu) => {
-                        if a[2] != 0 || self.itimer.is_some() || !self.polls_only_signalfds(a[0], a[1], mmu) {
-                            return Outcome::Unimplemented("ppoll that would wait for a signalfd".into());
-                        }
-                        let mask = (a[3] != 0).then(|| mmu.read_u64(a[3]).unwrap_or_default());
-                        self.wait_timed = false;
-                        // `EAGAIN` asks the runner to make the thread wait and run the call again
-                        self.wait_for_ready(mask, false).unwrap_or(Outcome::Return(-EAGAIN))
-                    }
-                    count => Outcome::Return(count),
-                };
+                let outcome = self.sys_ppoll(a, mmu);
                 return self.end_ready_wait(outcome);
             }
             SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
@@ -5479,6 +5460,27 @@ impl Process {
         n as i64
     }
 
+    /// Whether a file has no readiness of its own, so that Linux calls it readable and writable, whatever its open mode.
+    fn is_always_ready(&self, kind: FileKind) -> bool {
+        match kind {
+            FileKind::Exe => true,
+            FileKind::Inode(ino) => matches!(
+                self.inodes().get(&ino).map(|i| &i.kind),
+                Some(
+                    InodeKind::Regular(_)
+                        | InodeKind::Directory
+                        | InodeKind::HostFile(_)
+                        | InodeKind::HostDir(_)
+                        | InodeKind::ProcAuxv
+                        | InodeKind::ProcStat
+                        | InodeKind::DevNull
+                        | InodeKind::Urandom
+                )
+            ),
+            _ => false,
+        }
+    }
+
     /// Whether `fd` counts as ready in `select`'s read, write and except sets.
     fn select_ready(&self, fd: u32) -> [bool; 3] {
         let Some(f) = self.file_of(fd) else {
@@ -5488,21 +5490,8 @@ impl Process {
         if f.flags & O_PATH != 0 {
             return [true; 3];
         }
-        if let FileKind::Inode(ino) = f.kind {
-            // files with no readiness of their own are always ready, whatever their open mode
-            if let Some(
-                InodeKind::Regular(_)
-                | InodeKind::Directory
-                | InodeKind::HostFile(_)
-                | InodeKind::HostDir(_)
-                | InodeKind::ProcAuxv
-                | InodeKind::ProcStat
-                | InodeKind::DevNull
-                | InodeKind::Urandom,
-            ) = self.inodes().get(&ino).map(|i| &i.kind)
-            {
-                return [true, true, false];
-            }
+        if self.is_always_ready(f.kind) {
+            return [true, true, false];
         }
         // the write end of a pipe nobody reads is in error, which `select` reports as readable too
         let broken_pipe = matches!(f.kind, FileKind::Inode(ino)
@@ -6239,78 +6228,119 @@ impl Process {
         Outcome::Return(done.len() as i64)
     }
 
-    fn sys_ppoll(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
-        let (fds_ptr, nfds, tmo_ptr, sigmask_ptr, sigsetsize) = (a[0], a[1], a[2], a[3], a[4]);
-        if nfds > u64::from(NOFILE_LIMIT) {
-            return -EINVAL;
+    /// What `ppoll` finds true of `fd`: what `epoll` finds, except that a file with no readiness of its own is always
+    /// ready and an `O_PATH` descriptor is invalid.
+    fn poll_state(&self, fd: u32) -> u32 {
+        match self.file_of(fd) {
+            Some(f) if f.flags & O_PATH != 0 => u32::from(POLLNVAL),
+            Some(f) if self.is_always_ready(f.kind) => EPOLLIN | EPOLLOUT | EPOLLRDNORM | EPOLLWRNORM,
+            Some(_) => self.epoll_state(fd),
+            None => u32::from(POLLNVAL),
         }
+    }
+
+    /// The `revents` of each `(fd, events)` pair `ppoll` was given; an error or a hang-up is reported unasked.
+    fn poll_scan(&self, polled: &[(i32, u16)]) -> Vec<u16> {
+        let unasked = EPOLLERR | EPOLLHUP | u32::from(POLLNVAL);
+        polled
+            .iter()
+            .map(|&(fd, events)| {
+                u32::try_from(fd).map_or(0, |fd| (self.poll_state(fd) & (u32::from(events) | unasked)) as u16)
+            })
+            .collect()
+    }
+
+    /// Whether a `ppoll` with no timeout can wait for what it asks about: pipes and `eventfd`s, which only another
+    /// thread or process changes, and no interval timer armed. Not sockets: `shutdown`, which ends such a wait on
+    /// Linux, is not implemented. Timed waits run out together and a `SIGALRM`
+    /// with a handler ends no parked wait, so anything that depends on the clock still answers at once.
+    fn waits_for_peers(&self, polled: &[(i32, u16)]) -> bool {
+        let mut fds = polled.iter().filter_map(|&(fd, _)| u32::try_from(fd).ok()).peekable();
+        self.itimer.is_none()
+            && fds.peek().is_some()
+            && fds.all(|fd| {
+                let Some(FileKind::Inode(ino)) = self.file_of(fd).map(|f| f.kind) else {
+                    return false;
+                };
+                matches!(
+                    self.inodes().get(&ino).map(|i| &i.kind),
+                    Some(InodeKind::Pipe(_) | InodeKind::EventFd { .. })
+                )
+            })
+    }
+
+    /// `ppoll`, which is what `poll` is on AArch64. With nothing ready and no timeout, on what `waits_for_peers` or on
+    /// signalfds, it returns `EAGAIN` and the runner makes the thread wait, under the call's signal mask until a handled
+    /// signal ends it with `EINTR`, as for `pselect6`. Otherwise it answers at once.
+    fn sys_ppoll(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
+        let [fds_ptr, nfds, tmo_ptr, sigmask_ptr, sigsetsize, _] = a;
+        let fail = |e: i64| Outcome::Return(-e);
+        if nfds > u64::from(NOFILE_LIMIT) {
+            return fail(EINVAL);
+        }
+        let mut mask = None;
         if sigmask_ptr != 0 {
             if sigsetsize != 8 {
-                return -EINVAL;
+                return fail(EINVAL);
             }
-            let mut mask = [0u8; 8];
-            if mmu.read_bytes(sigmask_ptr, &mut mask).is_err() {
-                return -EFAULT;
-            }
+            let Ok(m) = mmu.read_u64(sigmask_ptr) else {
+                return fail(EFAULT);
+            };
+            mask = Some(m);
         }
+        let mut no_wait = false;
         if tmo_ptr != 0 {
             let mut ts = [0u8; 16];
             if mmu.read_bytes(tmo_ptr, &mut ts).is_err() {
-                return -EFAULT;
+                return fail(EFAULT);
             }
             let sec = i64::from_le_bytes(ts[0..8].try_into().unwrap());
             let nsec = i64::from_le_bytes(ts[8..16].try_into().unwrap());
             if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
-                return -EINVAL;
+                return fail(EINVAL);
             }
+            no_wait = sec == 0 && nsec == 0;
         }
-        let mut count = 0i64;
+        let mut polled = Vec::with_capacity(nfds as usize);
         for i in 0..nfds {
-            let entry_addr = match fds_ptr.checked_add(i * 8) {
-                Some(addr) => addr,
-                None => return -EFAULT,
-            };
             let mut buf = [0u8; 8];
-            if mmu.read_bytes(entry_addr, &mut buf).is_err() {
-                return -EFAULT;
+            if fds_ptr
+                .checked_add(i * 8)
+                .is_none_or(|at| mmu.read_bytes(at, &mut buf).is_err())
+            {
+                return fail(EFAULT);
             }
             let fd = i32::from_le_bytes(buf[0..4].try_into().unwrap());
-            let events = i16::from_le_bytes(buf[4..6].try_into().unwrap());
-            let revents: i16 = if fd < 0 {
-                0
-            } else if !self.is_fd_open(fd as u64) {
-                0x0020
-            } else {
-                let mut r = 0i16;
-                if let Some(pidfd) = self.pidfd_poll(fd as u64) {
-                    // a pidfd reports POLLIN|POLLRDNORM once its target exited and POLLHUP once
-                    // reaped, the hang-up whatever was asked for
-                    r |= pidfd & (events | 0x010);
-                } else {
-                    if self.is_fd_readable(fd as u64) {
-                        // a timerfd's or signalfd's poll reports POLLIN alone, where other readable files also say
-                        // POLLRDNORM
-                        let mask = if self.is_timerfd(fd as u64) || self.is_signalfd(fd as u64) {
-                            0x0001
-                        } else {
-                            0x0001 | 0x0040
-                        };
-                        r |= events & mask;
-                    }
-                    if self.is_fd_writable(fd as u64) {
-                        r |= events & (0x0004 | 0x0100);
-                    }
-                }
-                r | self.socket_poll_flags(fd as u64)
-            };
-            if mmu.write_bytes(entry_addr + 6, &revents.to_le_bytes()).is_err() {
-                return -EFAULT;
+            polled.push((fd, u16::from_le_bytes(buf[4..6].try_into().unwrap())));
+        }
+        let revents = self.poll_scan(&polled);
+        let mut ended = None;
+        if revents.iter().all(|&r| r == 0) && !no_wait {
+            // the one wait on a signalfd that is modelled is for signalfds alone, with no timeout and no interval timer
+            let signalfd = self.polls_signalfd(fds_ptr, nfds, mmu);
+            if signalfd && (tmo_ptr != 0 || self.itimer.is_some() || !self.polls_only_signalfds(fds_ptr, nfds, mmu)) {
+                return Outcome::Unimplemented("ppoll that would wait for a signalfd".into());
             }
-            if revents != 0 {
-                count += 1;
+            if tmo_ptr == 0 && (signalfd || self.waits_for_peers(&polled)) {
+                ended = self.wait_for_ready(mask, false);
+                if ended.is_none() {
+                    self.wait_timed = false;
+                    return fail(EAGAIN);
+                }
             }
         }
-        count
+        match ended {
+            // an interrupted call still says that nothing was ready
+            None => {}
+            Some(Outcome::Return(e)) if e == -EINTR => {}
+            Some(other) => return other,
+        }
+        for (i, r) in revents.iter().enumerate() {
+            if mmu.write_bytes(fds_ptr + i as u64 * 8 + 6, &r.to_le_bytes()).is_err() {
+                return fail(EFAULT);
+            }
+        }
+        ended.unwrap_or_else(|| Outcome::Return(revents.iter().filter(|&&r| r != 0).count() as i64))
     }
 
     #[allow(clippy::too_many_arguments)]

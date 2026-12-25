@@ -6,6 +6,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Fixed: in `run-elf`, `ppoll` with no timeout (`poll(fds, n, -1)`) on pipes or `eventfd`s waits instead of answering 0, so `xz -dc | ...` no longer stops after 64 KiB with exit status 0.
 - Fixed: in `run-elf`, two threads of one process that both waited (`select`, `epoll_wait`, a pipe `read`) woke each other for ever, so neither timeout ran out and the run ended on its instruction budget (#1632). `select` on an epoll instance that watches a timer now waits for the timer.
 - Fixed: in `run-elf`, a write to a full pipe or socket now waits for the reader, as on Linux, instead of failing with `EAGAIN`; shell pipelines longer than 64 KiB (`seq 1 20000 | sha256sum`) no longer lose data.
 - Fixed: `run-elf` implements `rt_sigsuspend`: a shell script that waits for a background job (`cmd & wait`) now finishes instead of looping until the instruction budget ran out.

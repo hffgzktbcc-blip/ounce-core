@@ -1,0 +1,20 @@
+wait_for_data=1 revents=1
+data_ready=1 revents=1
+data_and_hangup=1 revents=17
+hangup_only=1 revents=16
+hangup_unasked=1 revents=16
+wait_for_hangup=1 revents=16
+no_reader=1 revents=12
+no_reader_unasked=1 revents=8
+full_now=0 revents=0
+wait_for_room=1 revents=4
+empty_now=0 revents=0
+wait_for_thread=1 revents=1
+interrupted=-4
+handled=1
+timed_wait_beside_timer=0
+wait_for_eventfd=1 revents=1
+read_only_file=1 revents=5
+directory=1 revents=5
+closed=1 revents=32
+negative=0 revents=0
