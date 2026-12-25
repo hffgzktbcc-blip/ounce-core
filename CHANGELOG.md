@@ -64,7 +64,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 - Docs: the 2202.03401 receipt checks its TrES-3 source table against Saha et al. (2021) Table 8: all four released rows match at their released precision, and the cause of the residual remains open ([#1582](https://github.com/hffgzktbcc-blip/ounce-core/pull/1582)).
 - Verify: `tools/decode-oracle --encodings` walks every encoding whose opcode sits in bits 31..10 and records the known gaps in `tools/decode-oracle/known_encoding_gaps.json` ([#1581](https://github.com/hffgzktbcc-blip/ounce-core/pull/1581)).
 - CI: a commit check rejects AI co-author and "Generated with" trailers and AI bot authors ([#1579](https://github.com/hffgzktbcc-blip/ounce-core/pull/1579), [#1580](https://github.com/hffgzktbcc-blip/ounce-core/pull/1580)); workflow write permissions are set per job and the Docker base images are pinned by digest ([#1576](https://github.com/hffgzktbcc-blip/ounce-core/pull/1576)).
-- Verify: `scripts/verify/tier4-speed.sh` times Tier-4 against a baseline commit. Against 7517e8de on `ubuntu-24.04-arm` (Neoverse-N2), XSBench takes 51.0% less time and RSBench 68.9% less, with identical output (reduced problems, median of 3) ([#1089](https://github.com/hffgzktbcc-blip/ounce-core/issues/1089)).
+- Verify: `scripts/verify/tier4-speed.sh` times Tier-4 against a baseline commit ([#1089](https://github.com/hffgzktbcc-blip/ounce-core/issues/1089)).
 
 ## v1.2.0 (2026-12-21)
 
