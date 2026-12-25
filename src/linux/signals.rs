@@ -64,7 +64,7 @@ pub(super) struct PendingSignal {
     info: Option<[u8; 48]>,
 }
 
-/// A thread blocked until there is a signal for it to take.
+/// A thread blocked until there is a signal for it to take, or one whose wait a handled signal ends.
 #[derive(Clone)]
 pub(super) enum SigWait {
     /// `rt_sigtimedwait`
@@ -75,6 +75,9 @@ pub(super) enum SigWait {
     },
     /// A blocking `read` of a signalfd.
     Read(SignalRead),
+    /// A `pselect6` or `epoll_pwait` with nothing ready, which takes no signal. The call's mask is in force while
+    /// it waits; `saved` is the thread's own.
+    Ready { saved: u64 },
 }
 
 /// A `read`, `readv` or `preadv2` of a signalfd.
@@ -92,13 +95,14 @@ impl SigWait {
         match self {
             Self::Timed { set, .. } => *set,
             Self::Read(read) => read.mask.get(),
+            Self::Ready { .. } => 0,
         }
     }
 
     fn deadline(&self) -> Option<u128> {
         match self {
             Self::Timed { deadline, .. } => *deadline,
-            Self::Read(_) => None,
+            Self::Read(_) | Self::Ready { .. } => None,
         }
     }
 }
@@ -705,11 +709,20 @@ impl Process {
     /// frame saves the registers as they are and uses the current thread's `signal_mask` and
     /// `alt_stack`. As in the kernel, the lowest number is framed first, so the highest runs first.
     pub(super) fn deliver_raised(&mut self, cpu: &mut Cpu, mmu: &mut Memory) -> Option<Outcome> {
+        let outcome = self.frame_raised(cpu, mmu);
+        // no handler's frame took the mask that an interrupted wait left to be restored: it comes back now
+        if let Some(mask) = self.restore_mask.take() {
+            self.signal_mask = mask;
+        }
+        outcome
+    }
+
+    fn frame_raised(&mut self, cpu: &mut Cpu, mmu: &mut Memory) -> Option<Outcome> {
         loop {
             if let Some(outcome) = self.deliver_pending() {
                 return Some(outcome);
             }
-            // the thread is about to run its `rt_sigtimedwait` or signalfd `read` again, which decides what ends it
+            // the thread is about to run its wait again, which decides what ends it
             if self.sigwaits.contains_key(&self.current_tid) {
                 return None;
             }
@@ -853,6 +866,69 @@ impl Process {
         Outcome::Return(result)
     }
 
+    /// For a `pselect6` or `epoll_pwait` that found nothing ready and has time left: puts the call's `mask` in force,
+    /// once however often the call runs again, and says how a signal ends the wait, if one does.
+    pub(super) fn wait_for_ready(&mut self, mask: Option<u64>, epoll: bool) -> Option<Outcome> {
+        let tid = self.current_tid;
+        let entering = !matches!(self.sigwaits.get(&tid), Some(SigWait::Ready { .. }));
+        let mut woken = false;
+        if entering {
+            let saved = self.signal_mask;
+            let during = mask.map_or(saved, |m| m & !UNBLOCKABLE);
+            // Linux's `ep_poll` returns for any pending signal, also one that is then ignored; `select` starts over
+            woken = epoll
+                && self.signals.iter().any(|p| {
+                    let handler = u64::from_le_bytes(self.sigactions[p.sig as usize][0..8].try_into().unwrap());
+                    saved & !during & (1 << (p.sig - 1)) != 0
+                        && p.target_tid.is_none_or(|t| t == tid)
+                        && (handler == 1 || handler == 0 && matches!(p.sig, 17 | 18 | 23 | 28))
+                });
+            self.signal_mask = during;
+            self.sigwaits.insert(tid, SigWait::Ready { saved });
+        }
+        if let Some(outcome) = self.deliver_pending() {
+            return Some(outcome);
+        }
+        if let Some(outcome) = self.alarm_before_rescan() {
+            return Some(outcome);
+        }
+        if woken || self.wait_interrupted(tid) {
+            return Some(Outcome::Return(-EINTR));
+        }
+        // A handled signal that another thread is due to take and has not (one in `futex` cannot) runs here. On entry
+        // Linux would end this wait with it too; later it would not, so the call runs again after the handler.
+        self.next_signal_for_current(!self.signal_mask).map(|_| {
+            if entering {
+                Outcome::Return(-EINTR)
+            } else {
+                Outcome::Restart
+            }
+        })
+    }
+
+    /// Once a `pselect6` or `epoll_pwait` has an answer, its mask goes: at once, or, when a signal ended the wait,
+    /// after the handlers are picked under it, the first frame saving the thread's own (`restore_saved_sigmask`).
+    pub(super) fn end_ready_wait(&mut self, outcome: Outcome) -> Outcome {
+        if outcome != Outcome::Return(-EAGAIN)
+            && let Some(&SigWait::Ready { saved }) = self.sigwaits.get(&self.current_tid)
+        {
+            self.sigwaits.remove(&self.current_tid);
+            if matches!(outcome, Outcome::Restart) || outcome == Outcome::Return(-EINTR) {
+                self.restore_mask = Some(saved);
+            } else {
+                self.signal_mask = saved;
+            }
+        }
+        outcome
+    }
+
+    /// How long until `ITIMER_REAL` fires, if its `SIGALRM` would then end the current thread's `pselect6` or
+    /// `epoll_pwait`, or the process.
+    pub(super) fn alarm_ending_ready_wait(&self) -> Option<u128> {
+        self.alarm_ending_a_wait()
+            .filter(|_| self.alarm_waiter() == Some(self.current_tid))
+    }
+
     /// Whether a signalfd with `mask` is readable by the current thread.
     pub(super) fn signalfd_ready(&self, mask: u64) -> bool {
         self.next_dequeued_signal(self.current_tid, mask).is_some()
@@ -988,7 +1064,8 @@ impl Process {
         !self.sigwaits.is_empty()
     }
 
-    /// Whether the blocked `rt_sigtimedwait` or signalfd `read` of `tid` has something to return now.
+    /// Whether the blocked `rt_sigtimedwait` or signalfd `read` of `tid` has something to return now, or a signal
+    /// ends its blocked `pselect6` or `epoll_pwait`.
     pub(super) fn signal_wait_ready(&self, tid: u32) -> bool {
         self.sigwaits.get(&tid).is_some_and(|wait| {
             self.next_dequeued_signal(tid, wait.set()).is_some()
@@ -1049,6 +1126,8 @@ impl Process {
         let (timeout, what) = match self.sigwaits.get(&tid)? {
             SigWait::Timed { deadline, .. } => (deadline.map(|d| d.saturating_sub(now)), "asked sigtimedwait to wait"),
             SigWait::Read(_) => (None, "asked a signalfd read to wait"),
+            // `pselect6` and `epoll_pwait` let their own time pass
+            SigWait::Ready { .. } => return None,
         };
         let wait = timeout.into_iter().chain(self.alarm_ending_a_wait()).min()?;
         self.wait_on_clock(wait, what)
@@ -1188,7 +1267,11 @@ impl Process {
         put(&mut data, 128 + 16, alt[0]);
         put(&mut data, 128 + 24, alt[1]); // `__save_altstack` stores the flags as stored, not SS_ONSTACK
         put(&mut data, 128 + 32, alt[2]);
-        put(&mut data, 128 + 40, self.signal_mask);
+        put(
+            &mut data,
+            128 + 40,
+            self.restore_mask.take().unwrap_or(self.signal_mask),
+        );
         put(&mut data, MC, fault_address);
         for i in 0..31 {
             put(&mut data, MC + 8 + i * 8, cpu.regs.x[i as usize]);

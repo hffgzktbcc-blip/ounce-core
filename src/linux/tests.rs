@@ -884,6 +884,223 @@ fn what_run_elf_does_not_model_of_a_signalfd_stops_the_run_on_every_tier() {
     }
 }
 
+const WAITINTR: &[u8] = include_bytes!("../../tests/linux-elf/bin/waitintr.elf");
+
+/// `waitintr.c` (#1091): a handled signal ends a blocked `pselect6` or `epoll_pwait` with `EINTR`, whether a timer,
+/// a thread or a child process sends it, under the call's signal mask. `waitintr.expected` is what this same ELF
+/// printed under `qemu-aarch64` 8.2.2 on `x86_64` Linux 6.18.
+#[test]
+fn a_handled_signal_ends_select_and_epoll_waits_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/waitintr.expected"));
+    for tier in TIERS {
+        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                seed,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let r = run(WAITINTR, &["waitintr".to_string()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
+            assert_eq!(
+                r.stop,
+                Stop::Exited(0),
+                "{tier:?} deterministic={deterministic} seed={seed:?}"
+            );
+        }
+    }
+}
+
+/// Where `qemu-aarch64` 8.2.2 differs: an interrupted `pselect6` writes back the time left, and a signal that the
+/// call's mask blocked runs its handler once the call returns. The same calls print this on the host kernel
+/// (`x86_64` Linux 6.18).
+#[test]
+fn a_wait_with_a_signal_mask_leaves_what_linux_leaves_on_every_tier() {
+    let want = "select interrupted=-4\nselect time_left_written=1\n\
+                select alarm_blocked_by_the_call=0\nselect handler_runs_after=1\n\
+                epoll alarm_blocked_by_the_call=0\nepoll handler_runs_after=1\n\
+                select ready_after_a_blocked_signal=1\nselect handler_runs=1\nselect mask_after=0\n\
+                epoll ready_after_a_blocked_signal=1\nepoll handler_runs=1\nepoll mask_after=0\n";
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let args = ["waitintr".to_string(), "linux".to_string()];
+            let r = run(WAITINTR, &args, &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
+        }
+    }
+}
+
+/// A periodic `SIGALRM` that is ignored, or that the call's mask blocks, ends no wait: the run stops as a deadlock,
+/// where Linux waits on.
+#[test]
+fn a_wait_that_no_signal_can_end_is_a_deadlock_on_every_tier() {
+    for mode in ["select-ignored", "epoll-blocked"] {
+        for tier in TIERS {
+            let (r, out) = go(WAITINTR, &["waitintr", mode], tier);
+            assert_eq!(out, "", "{mode} {tier:?}: {r:?}");
+            let Stop::Failed { status, diagnosis } = &r.stop else {
+                panic!("{mode} {tier:?}: {r:?}")
+            };
+            assert_eq!(*status, 73, "{mode} {tier:?}: {diagnosis}");
+            assert!(diagnosis.starts_with("deadlock: "), "{mode} {tier:?}: {diagnosis}");
+        }
+    }
+}
+
+/// A process with a pipe and a `SIGUSR1` handler, for the unit tests of an interrupted `pselect6` or `epoll_pwait`.
+struct WaitProc {
+    p: SignalFdProc,
+    read: i64,
+    write: i64,
+}
+
+impl WaitProc {
+    const SET: u64 = SignalFdProc::BUF + 0x100;
+    const TIMEOUT: u64 = SignalFdProc::BUF + 0x120;
+    const SIG: u64 = SignalFdProc::BUF + 0x140;
+    const HANDLER: u64 = 0x40_8000;
+    const STACK: u64 = 0x10_0000;
+    const USR1: u64 = 1 << 9;
+
+    fn new(handler: u64) -> Self {
+        let mut p = SignalFdProc::new();
+        p.mem.map_range(Self::STACK, 0x8000, Permission::READ_WRITE);
+        for (i, word) in [handler, 0, 0, 0].into_iter().enumerate() {
+            p.mem.write_u64(SignalFdProc::BUF + i as u64 * 8, word).unwrap();
+        }
+        assert_eq!(p.call(134, [10, SignalFdProc::BUF, 0, 8, 0, 0]), 0); // rt_sigaction
+        assert_eq!(p.call(59, [SignalFdProc::BUF, 0, 0, 0, 0, 0]), 0); // pipe2
+        let fds = p.mem.read_u64(SignalFdProc::BUF).unwrap();
+        Self {
+            p,
+            read: i64::from(fds as u32),
+            write: (fds >> 32) as i64,
+        }
+    }
+
+    /// `pselect6` of the pipe's read end, with a 5 s timeout and `mask`.
+    fn select(&mut self, mask: u64) -> super::syscalls::Outcome {
+        for (at, word) in [
+            (Self::SET, 1 << self.read),
+            (Self::TIMEOUT, 5),
+            (Self::TIMEOUT + 8, 0),
+            (Self::SIG, Self::SIG + 16),
+            (Self::SIG + 8, 8),
+            (Self::SIG + 16, mask),
+        ] {
+            self.p.mem.write_u64(at, word).unwrap();
+        }
+        let nfds = self.read as u64 + 1;
+        self.p.outcome(72, [nfds, Self::SET, 0, 0, Self::TIMEOUT, Self::SIG])
+    }
+
+    /// Delivers what is raised, and the `uc_sigmask` of the frame if a handler was entered.
+    fn deliver(&mut self) -> Option<u64> {
+        let mut cpu = crate::cpu::Cpu::new();
+        cpu.regs.sp = Self::STACK + 0x8000;
+        assert_eq!(self.p.proc.deliver_raised(&mut cpu, &mut self.p.mem), None);
+        (cpu.regs.pc == Self::HANDLER).then(|| self.p.mem.read_u64(cpu.regs.sp + 128 + 40).unwrap())
+    }
+}
+
+/// The call's mask is put in force when it first has to wait, stays while it runs again, and goes with its answer.
+#[test]
+fn a_waiting_select_holds_its_mask_until_it_answers() {
+    use super::syscalls::{EAGAIN, Outcome};
+    let mut w = WaitProc::new(WaitProc::HANDLER);
+    w.p.proc.signal_mask = 1 << 11;
+    for _ in 0..2 {
+        assert_eq!(w.select(1 << 27), Outcome::Return(-EAGAIN));
+        assert_eq!(w.p.proc.signal_mask, 1 << 27);
+    }
+    assert_eq!(w.p.call(64, [w.write as u64, SignalFdProc::BUF, 1, 0, 0, 0]), 1);
+    assert_eq!(w.select(1 << 27), Outcome::Return(1));
+    assert_eq!(w.p.proc.signal_mask, 1 << 11);
+    assert!(!w.p.proc.has_signal_waiters());
+}
+
+/// A pending signal that the call's mask unblocks ends it: the set stays, the time left is written, and the handler's
+/// frame saves the thread's own mask.
+#[test]
+fn a_select_that_a_signal_ends_saves_the_threads_mask_in_the_frame() {
+    use super::syscalls::{EINTR, Outcome};
+    let mut w = WaitProc::new(WaitProc::HANDLER);
+    w.p.proc.signal_mask = WaitProc::USR1;
+    w.p.raise(10, false);
+    assert_eq!(w.select(0), Outcome::Return(-EINTR));
+    assert_eq!(w.p.mem.read_u64(WaitProc::SET).unwrap(), 1 << w.read);
+    assert_eq!(w.p.mem.read_u64(WaitProc::TIMEOUT).unwrap(), 5);
+    assert_eq!(w.deliver(), Some(WaitProc::USR1));
+    assert_eq!(w.p.proc.signal_mask, WaitProc::USR1, "the handler's own signal");
+    assert_eq!(w.p.proc.restore_mask, None);
+    assert!(!w.p.proc.has_signal_waiters());
+}
+
+/// A pending signal that is ignored ends an `epoll_pwait` with `EINTR` and leaves a `select` waiting, as on Linux;
+/// neither runs a handler, and it is gone.
+#[test]
+fn an_ignored_pending_signal_ends_epoll_and_not_select() {
+    use super::syscalls::{EAGAIN, EINTR, Outcome};
+    for epoll in [false, true] {
+        let mut w = WaitProc::new(1); // SIG_IGN
+        w.p.proc.signal_mask = WaitProc::USR1;
+        w.p.raise(10, false);
+        if epoll {
+            let ep = w.p.epoll_on(w.read);
+            w.p.mem.write_u64(WaitProc::SIG, 0).unwrap();
+            let wait = [ep as u64, WaitProc::SET, 1, u64::MAX, WaitProc::SIG, 8];
+            assert_eq!(w.p.outcome(22, wait), Outcome::Return(-EINTR));
+            assert_eq!(w.deliver(), None);
+            assert_eq!(w.p.proc.signal_mask, WaitProc::USR1);
+        } else {
+            assert_eq!(w.select(0), Outcome::Return(-EAGAIN));
+        }
+        assert_eq!(w.p.proc.pending_set(), 0);
+    }
+}
+
+/// A signal for the process goes to the leader while it waits, so no other thread takes it. One that the leader is
+/// due to take but is not waiting for runs on the waiting thread, whose call then runs again.
+#[test]
+fn a_process_signal_ends_only_the_wait_of_the_thread_it_is_for() {
+    use super::syscalls::{EAGAIN, EINTR, Outcome};
+    let mut w = WaitProc::new(WaitProc::HANDLER);
+    w.p.proc.register_thread(2);
+    assert_eq!(w.select(0), Outcome::Return(-EAGAIN));
+    w.p.proc.switch_thread(2);
+    w.p.raise(10, false);
+    assert!(!w.p.proc.has_deliverable_signal());
+    assert_eq!(w.deliver(), None);
+    assert!(w.p.proc.signal_wait_ready(1));
+    w.p.proc.switch_thread(1);
+    assert_eq!(w.select(0), Outcome::Return(-EINTR));
+    assert_eq!(w.deliver(), Some(0));
+
+    let mut w = WaitProc::new(WaitProc::HANDLER);
+    w.p.proc.register_thread(2);
+    w.p.proc.switch_thread(2);
+    assert_eq!(w.select(0), Outcome::Return(-EAGAIN));
+    w.p.proc.switch_thread(1);
+    w.p.raise(10, false);
+    // the leader has not run its handler yet
+    w.p.proc.switch_thread(2);
+    assert!(!w.p.proc.signal_wait_ready(2));
+    assert_eq!(w.select(0), Outcome::Restart);
+    assert_eq!(w.deliver(), Some(0));
+}
+
 /// One process with a page for the arguments and results of the `signalfd4` unit tests.
 struct SignalFdProc {
     proc: super::syscalls::Process,

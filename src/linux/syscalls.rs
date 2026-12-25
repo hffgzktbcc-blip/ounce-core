@@ -859,6 +859,9 @@ pub struct Process {
     pub(super) signals: Vec<PendingSignal>,
     /// The threads blocked in `rt_sigtimedwait` or in a signalfd read, by tid.
     pub(super) sigwaits: BTreeMap<u32, SigWait>,
+    /// Linux's `saved_sigmask`: the mask to come back once the handlers of a signal that ended a `pselect6` or
+    /// `epoll_pwait` are framed. Set only between such a call and that delivery.
+    pub(super) restore_mask: Option<u64>,
     /// Whether the process has had a second thread, which on Linux may have pruned an epoll instance's ready list.
     pub(super) had_threads: bool,
     /// `[ss_sp, ss_flags, ss_size]` as `sigaltstack` stored them; a disabled stack is `[0, SS_DISABLE, 0]`.
@@ -1157,6 +1160,7 @@ impl Process {
             signal_mask: 0,
             signals: Vec::new(),
             sigwaits: BTreeMap::new(),
+            restore_mask: None,
             had_threads: false,
             alt_stack: [0, 2, 0],
             current_tid: PID as u32,
@@ -2914,7 +2918,10 @@ impl Process {
             SYS_PWRITE64 => self.sys_pwrite64(a[0], a[1], a[2], a[3], mmu),
             SYS_COPY_FILE_RANGE => self.sys_copy_file_range(a, mmu),
             SYS_MEMFD_CREATE => self.sys_memfd_create(a[0], a[1] as u32, mmu),
-            SYS_PSELECT6 => return self.sys_pselect6(a, mmu),
+            SYS_PSELECT6 => {
+                let outcome = self.sys_pselect6(a, mmu);
+                return self.end_ready_wait(outcome);
+            }
             SYS_PPOLL if a[1] == 0 && a[2] == 0 && self.itimer_interrupts_within(u128::MAX).is_some() => {
                 return self.pause_for_alarm();
             }
@@ -3144,7 +3151,10 @@ impl Process {
             SYS_WAITID => return self.sys_waitid(a, mmu),
             SYS_EPOLL_CREATE1 => self.sys_epoll_create1(a[0]),
             SYS_EPOLL_CTL => self.sys_epoll_ctl(a, mmu, out),
-            SYS_EPOLL_PWAIT => return self.sys_epoll_pwait(a, mmu),
+            SYS_EPOLL_PWAIT => {
+                let outcome = self.sys_epoll_pwait(a, mmu);
+                return self.end_ready_wait(outcome);
+            }
             _ => return Outcome::UnknownSyscall(describe_unimplemented(nr, &a)),
         };
         Outcome::Return(r)
@@ -5490,8 +5500,8 @@ impl Process {
         first
     }
 
-    /// `pselect6`, which is what `select` and `pselect` are on AArch64. The signal mask is checked but not
-    /// applied. With nothing ready it returns `EAGAIN` and the runner makes the thread wait.
+    /// `pselect6`, which is what `select` and `pselect` are on AArch64. With nothing ready it returns `EAGAIN` and
+    /// the runner makes the thread wait, under the call's signal mask until a handled signal ends it with `EINTR`.
     fn sys_pselect6(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
         let expired = std::mem::take(&mut self.wait_expired);
         let [nfds, read_ptr, write_ptr, except_ptr, tmo_ptr, sig_ptr] = a;
@@ -5513,13 +5523,15 @@ impl Process {
             }
             timeout = Some(u128::from(sec) * 1_000_000_000 + u128::from(nsec));
         }
+        let mut mask = None;
         if mask_ptr != 0 {
             if mask_len != 8 {
                 return fail(EINVAL);
             }
-            if mmu.read_u64(mask_ptr).is_err() {
+            let Ok(m) = mmu.read_u64(mask_ptr) else {
                 return fail(EFAULT);
-            }
+            };
+            mask = Some(m);
         }
         let n = nfds as i32;
         if n < 0 {
@@ -5553,41 +5565,58 @@ impl Process {
         }
         let (mut ready, mut count) = self.select_scan(n, &want);
         let mut waited = 0;
+        let mut ended = None;
         if count == 0 && timeout != Some(0) {
-            let timer = self.select_next_timer(n, &want[0]);
-            if !expired {
-                self.wait_timed = timeout.is_some() || timer.is_some();
-                return fail(EAGAIN);
+            ended = self.wait_for_ready(mask, false);
+            if ended.is_none() {
+                let timer = self.select_next_timer(n, &want[0]);
+                if !expired {
+                    self.wait_timed = timeout.is_some() || timer.is_some();
+                    return fail(EAGAIN);
+                }
+                // no other thread can run: the first of the timer, an alarm and the timeout ends the wait
+                let alarm = self.alarm_ending_ready_wait();
+                let Some(wait) = timer.into_iter().chain(alarm).chain(timeout).min() else {
+                    self.wait_timed = false;
+                    return fail(EAGAIN);
+                };
+                if let Some(stop) = self.wait_on_clock(wait, "asked select to wait") {
+                    return stop;
+                }
+                if let Some(stop) = self.alarm_before_rescan() {
+                    return stop;
+                }
+                waited = wait;
+                (ready, count) = self.select_scan(n, &want);
+                // the time has passed, so only a signal that ends this wait still counts: nothing starts it over
+                if count == 0 {
+                    ended = self.wait_for_ready(mask, false).filter(|end| *end != Outcome::Restart);
+                }
             }
-            // no other thread can run: the first of the timer and the timeout ends the wait
-            let Some(wait) = timer.into_iter().chain(timeout).min() else {
-                self.wait_timed = false;
-                return fail(EAGAIN);
-            };
-            if let Some(stop) = self.wait_on_clock(wait, "asked select to wait") {
-                return stop;
-            }
-            if let Some(stop) = self.alarm_before_rescan() {
-                return stop;
-            }
-            waited = wait;
-            (ready, count) = self.select_scan(n, &want);
         }
-        for (set, &ptr) in ready.iter().zip(&ptrs) {
-            let bytes: Vec<u8> = set.iter().flat_map(|w| w.to_le_bytes()).collect();
-            if ptr != 0 && mmu.write_bytes(ptr, &bytes).is_err() {
-                return fail(EFAULT);
+        match ended {
+            None => {
+                for (set, &ptr) in ready.iter().zip(&ptrs) {
+                    let bytes: Vec<u8> = set.iter().flat_map(|w| w.to_le_bytes()).collect();
+                    if ptr != 0 && mmu.write_bytes(ptr, &bytes).is_err() {
+                        return fail(EFAULT);
+                    }
+                }
             }
+            // an interrupted call leaves the sets as they were and still reports the time left
+            Some(Outcome::Return(e)) if e == -EINTR => {}
+            Some(other) => return other,
         }
         // the raw system call leaves the time not slept in the timeout; Linux ignores a failure to write it
         if let Some(limit) = timeout.filter(|&t| t != 0) {
-            let left = if count == 0 { 0 } else { limit.saturating_sub(waited) };
+            let timed_out = count == 0 && ended.is_none();
+            let left = if timed_out { 0 } else { limit.saturating_sub(waited) };
             let mut ts = [0u8; 16];
             ts[0..8].copy_from_slice(&((left / 1_000_000_000) as u64).to_le_bytes());
             ts[8..16].copy_from_slice(&((left % 1_000_000_000) as u64).to_le_bytes());
             let _ = mmu.write_bytes(tmo_ptr, &ts);
         }
-        Outcome::Return(count)
+        ended.unwrap_or(Outcome::Return(count))
     }
 
     /// `signalfd4(fd, mask, sizemask, flags)`, with the kernel's errno order: a new signalfd for `fd` -1, else a new
@@ -5746,8 +5775,8 @@ impl Process {
 
     /// A `select` or `epoll` wait may have been for a `SIGALRM` that a signalfd reads: fires it, so that the look
     /// that follows finds it. `Some` ends the call.
-    fn alarm_before_rescan(&mut self) -> Option<Outcome> {
-        if !self.has_signalfds() || !self.itimer_due() {
+    pub(super) fn alarm_before_rescan(&mut self) -> Option<Outcome> {
+        if !self.itimer_due() {
             return None;
         }
         Some(self.fire_itimer()).filter(|fired| *fired != Outcome::Return(0))
@@ -6053,21 +6082,23 @@ impl Process {
         first
     }
 
-    /// `epoll_pwait`, which is what `epoll_wait` is on AArch64. The signal mask is checked but not applied.
-    /// With nothing ready it returns `EAGAIN` and the runner makes the thread wait, as for `pselect6`.
+    /// `epoll_pwait`, which is what `epoll_wait` is on AArch64. With nothing ready it returns `EAGAIN` and the runner
+    /// makes the thread wait, under the call's signal mask until a handled signal ends it, as for `pselect6`.
     /// Ready entries are listed in the order they were added; one that has reported goes to the back, so a
     /// small `maxevents` cannot starve the rest. (Linux lists them in the order they became ready.)
     fn sys_epoll_pwait(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
         let expired = std::mem::take(&mut self.wait_expired);
         let [epfd, ptr, max, ms, mask_ptr, mask_len] = a;
         let fail = |e: i64| Outcome::Return(-e);
+        let mut mask = None;
         if mask_ptr != 0 {
             if mask_len != 8 {
                 return fail(EINVAL);
             }
-            if mmu.read_u64(mask_ptr).is_err() {
+            let Ok(m) = mmu.read_u64(mask_ptr) else {
                 return fail(EFAULT);
-            }
+            };
+            mask = Some(m);
         }
         let max = max as i32;
         if max <= 0 || max > i32::MAX / 16 {
@@ -6081,13 +6112,17 @@ impl Process {
         let timeout = (ms >= 0).then(|| u128::from(ms.unsigned_abs()) * 1_000_000);
         let mut ready = self.epoll_scan(id, max as usize);
         if ready.is_empty() && timeout != Some(0) {
+            if let Some(ended) = self.wait_for_ready(mask, true) {
+                return ended;
+            }
             let timer = self.epoll_next_timer(id);
             if !expired {
                 self.wait_timed = timeout.is_some() || timer.is_some();
                 return fail(EAGAIN);
             }
-            // no other thread can run: the first of the timer and the timeout ends the wait
-            let Some(wait) = timer.into_iter().chain(timeout).min() else {
+            // no other thread can run: the first of the timer, an alarm and the timeout ends the wait
+            let alarm = self.alarm_ending_ready_wait();
+            let Some(wait) = timer.into_iter().chain(alarm).chain(timeout).min() else {
                 self.wait_timed = false;
                 return fail(EAGAIN);
             };
@@ -6098,6 +6133,11 @@ impl Process {
                 return stop;
             }
             ready = self.epoll_scan(id, max as usize);
+            if ready.is_empty()
+                && let Some(ended) = self.wait_for_ready(mask, true).filter(|end| *end != Outcome::Restart)
+            {
+                return ended;
+            }
         }
         let mut epolls = self.epolls_mut();
         let Some(list) = epolls.get_mut(&id) else {
