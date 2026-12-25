@@ -279,6 +279,22 @@ fn run_elf_unreadable_stdin_file_names_the_path() {
     );
 }
 
+/// A reader that goes away (`run-elf prog 2>&1 | head -c0`) does not change the guest's exit status.
+#[test]
+fn run_elf_keeps_the_guest_exit_status_when_stderr_is_closed() {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/exitcode.elf");
+    let open = run_cli(&["run-elf", fixture]).status.code();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let closed = Command::new(env!("CARGO_BIN_EXE_ounce-core"))
+        .args(["run-elf", fixture, "--dump-regs"])
+        .stdout(std::process::Stdio::null())
+        .stderr(writer)
+        .status()
+        .unwrap();
+    assert_eq!(closed.code(), open);
+}
+
 #[test]
 fn bare_command_prints_a_start_screen_and_runs_nothing() {
     let output = run_cli(&[]);

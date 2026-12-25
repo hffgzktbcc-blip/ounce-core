@@ -2130,6 +2130,15 @@ fn read_stdin(source: impl std::io::Read) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// A line of the report on stderr. A reader that has gone away (`2>&1 | head`) must not turn the
+/// guest's exit status into a panic, so a failed write is dropped.
+macro_rules! report_line {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 /// CLI entry: `args` are everything after `run-elf`. Returns the process exit status.
 pub fn cli(args: &[String]) -> i32 {
     let mut opts = Options {
@@ -2283,7 +2292,7 @@ pub fn cli(args: &[String]) -> i32 {
             let mut argv = vec![path.clone()];
             argv.extend(guest);
             run_with_stdin(&bytes, &argv, &opts, &stdin_bytes, &mut HostOutput, &mut |l| {
-                eprintln!("[run-elf] {l}")
+                report_line!("[run-elf] {l}")
             })
         }
         Err(e) => fail(
@@ -2300,28 +2309,29 @@ pub fn cli(args: &[String]) -> i32 {
     } else {
         report.instructions.to_string()
     };
-    eprintln!(
+    report_line!(
         "[run-elf] engine={} instructions={instructions} syscalls={}",
-        report.engine, report.syscalls
+        report.engine,
+        report.syscalls
     );
     if let Some(hist) = &report.tier4_fallback_hist {
         let native = report.insns_native.unwrap_or(0);
         let fallback = report.insns_fallback.unwrap_or(0);
-        eprintln!("[run-elf] tier4-fallback-histogram (native={native} fallback={fallback}):");
+        report_line!("[run-elf] tier4-fallback-histogram (native={native} fallback={fallback}):");
         for &(name, events, insns) in hist {
             let pct = if fallback > 0 {
                 (insns as f64) * 100.0 / (fallback as f64)
             } else {
                 0.0
             };
-            eprintln!("  {name}: events={events} insns={insns} ({pct:.2}%)");
+            report_line!("  {name}: events={events} insns={insns} ({pct:.2}%)");
         }
     }
     if let Stop::Failed { diagnosis, .. } = &report.stop {
-        eprintln!("run-elf: DIAGNOSIS: {diagnosis}");
+        report_line!("run-elf: DIAGNOSIS: {diagnosis}");
     }
     if dump_regs {
-        eprintln!("[run-elf] {}", describe_regs(report.detail.regs));
+        report_line!("[run-elf] {}", describe_regs(report.detail.regs));
     }
     run_report::write_if_configured(&report.to_run_report(opts.tier));
     report.exit_status()
