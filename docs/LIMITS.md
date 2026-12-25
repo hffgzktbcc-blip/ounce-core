@@ -233,7 +233,9 @@ Those FP forms fall back to Tier-3 while FPCR.RMode, FZ or DN is set and, becaus
 once the program has touched `FPSR` (what ran before is
 [not recovered](#tier-4-can-under-report-fpsr-exception-flags)); `FMLA`/`FMLS` also fall back on an x86-64 host without
 AVX and FMA3. A block and a region take at most 32 lanes of them, counted together (8 `FMLA .4S`), because compile time
-grows much faster than linearly with the lanes in one region, so longer code is split. With operands spread over
+grows much faster than linearly with the lanes in one region, so longer code is split. The cap does not bound compile time when other instructions share the region: a synthetic
+257-instruction region that mixes `FMLA .4S` by element with `LDR`/`STR` of `Q` registers took 0.67 s, against 0.12 s
+with `NOP`s in their place. With FP instructions alone, operands spread over
 `v0`-`v31`, in straight runs and in blocks with back-edges, the slowest by-element region compiled in 0.12 s and a run
 of 248 `FMLA .4S` by element took about 0.4 s; without the budget one region of those took up to 17 s. Such runs of 248
 vector `FADD`, `FMUL` or `FDIV` `.4S` took under 0.2 s, and up to 6.8 s without the budget (each measured once on a
