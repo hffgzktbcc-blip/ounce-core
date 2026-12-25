@@ -396,6 +396,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 
 - `--deterministic` starts `CLOCK_REALTIME` at `1700000000.000000000` and the monotonic-family clocks at `0.001000000`
   on their first successful read; each later successful wall/monotonic read advances 1 ms.
+- `CLOCK_REALTIME_COARSE` and `CLOCK_MONOTONIC_COARSE` read the same time as the fine clocks, so they do not lag by up
+  to a tick as on Linux; `clock_getres` answers 4 ms for them (`coarse.elf`).
 - `CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_THREAD_CPUTIME_ID` are available as Linux specifies in
   [`clock_gettime(2)`](https://man7.org/linux/man-pages/man2/clock_gettime.2.html); this runner reports
   retired-instruction-derived CPU time in deterministic mode, at one nanosecond per instruction.

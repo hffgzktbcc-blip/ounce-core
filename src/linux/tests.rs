@@ -1216,6 +1216,32 @@ fn a_pi_futex_owned_by_another_process_stops_the_run_on_every_tier() {
     }
 }
 
+const COARSE: &[u8] = include_bytes!("../../tests/linux-elf/bin/coarse.elf");
+
+/// `coarse.c`: `CLOCK_REALTIME_COARSE` and `CLOCK_MONOTONIC_COARSE` can be read and have a tick's resolution, and
+/// cannot be slept on or made a timer. `coarse.expected` is what the same calls print on real `x86_64` Linux 6.18
+/// (`qemu-aarch64` differs: it reads a sleep's request before the kernel refuses the clock), and CI runs this ELF on
+/// real `AArch64` Linux.
+#[test]
+fn the_coarse_clocks_answer_as_on_linux_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/coarse.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let r = run(COARSE, &["coarse".into()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
+        }
+    }
+}
+
 const WAITINTR: &[u8] = include_bytes!("../../tests/linux-elf/bin/waitintr.elf");
 
 /// `waitintr.c` (#1091): a handled signal ends a blocked `pselect6` or `epoll_pwait` with `EINTR`, whether a timer,
