@@ -1273,6 +1273,83 @@ fn private_and_shared_futexes_are_apart_on_every_tier() {
     }
 }
 
+const STOPCONT: &[u8] = include_bytes!("../../tests/linux-elf/bin/stopcont.elf");
+
+/// `stopcont.c` (#1091): `SIGSTOP`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` stop a process, `SIGCONT` resumes it, and
+/// `wait4`, `waitid` and `SIGCHLD` report both. `stopcont.expected` is what the same calls print on real Linux
+/// (x86_64 6.18; `qemu-aarch64` 8.2.2 loses a stop's `si_status` and ignores `SA_NOCLDSTOP`), and CI runs this ELF
+/// on real AArch64 Linux.
+#[test]
+fn processes_stop_and_continue_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/stopcont.expected"));
+    for tier in TIERS {
+        for (deterministic, seed) in [(false, None), (true, None), (false, Some(7))] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                seed,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let r = run(STOPCONT, &["stopcont".into()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
+            assert_eq!(
+                r.stop,
+                Stop::Exited(0),
+                "{tier:?} deterministic={deterministic} seed={seed:?}"
+            );
+        }
+    }
+}
+
+/// Nothing in the run can send `SIGCONT` to a first process that stopped itself, or continue the child a plain wait
+/// is for: the run stops as other deadlocks do, where a shell would leave the job stopped.
+#[test]
+fn a_stop_that_nothing_can_end_is_a_deadlock_on_every_tier() {
+    let mut alone = GuestAsm::new();
+    alone.syscall(172); // getpid
+    alone.movz(1, 19);
+    alone.syscall(129); // kill(pid, SIGSTOP)
+    alone.movz(0, 0);
+    alone.syscall(93); // exit
+
+    let mut waiting = GuestAsm::new();
+    waiting.movz(0, 17);
+    for reg in 1..=4 {
+        waiting.zero(reg);
+    }
+    waiting.syscall(220); // clone(SIGCHLD)
+    let child = waiting.branch_if_zero(0);
+    waiting.zero(0); // any child
+    for reg in 1..=3 {
+        waiting.zero(reg);
+    }
+    waiting.syscall(260); // wait4, without WUNTRACED
+    waiting.movz(0, 1);
+    waiting.syscall(93);
+    let here = waiting.code.len();
+    waiting.patch_branch(child, here);
+    waiting.syscall(172);
+    waiting.movz(1, 19);
+    waiting.syscall(129);
+    waiting.movz(0, 0);
+    waiting.syscall(93);
+
+    for (name, elf) in [("alone", alone.elf()), ("waiting", waiting.elf())] {
+        for tier in TIERS {
+            let (r, _) = go(&elf, &[name], tier);
+            let Stop::Failed { status, diagnosis } = &r.stop else {
+                panic!("{name} {tier:?}: {r:?}")
+            };
+            assert_eq!(*status, 73, "{name} {tier:?}: {diagnosis}");
+            assert!(diagnosis.starts_with("deadlock: "), "{name} {tier:?}: {diagnosis}");
+            assert!(diagnosis.contains("SIGCONT"), "{name} {tier:?}: {diagnosis}");
+        }
+    }
+}
+
 const WAITINTR: &[u8] = include_bytes!("../../tests/linux-elf/bin/waitintr.elf");
 
 /// `waitintr.c` (#1091): a handled signal ends a blocked `pselect6` or `epoll_pwait` with `EINTR`, whether a timer,

@@ -4,7 +4,7 @@
 
 use super::elf::{PAGE, align_up};
 use super::layout::Layout;
-use super::signals::{PendingSignal, SigWait, SignalRead, UNBLOCKABLE};
+use super::signals::{CLD_CONTINUED, CLD_STOPPED, JobEvent, PendingSignal, SigWait, SignalRead, UNBLOCKABLE};
 use crate::mmu::memory::{Charge, Held};
 use crate::mmu::{Memory, Permission};
 use std::cell::{Cell, Ref, RefCell, RefMut};
@@ -242,14 +242,14 @@ const CLONE_FORK_KNOWN: u64 = 0xFF
     | CLONE_CHILD_CLEARTID
     | CLONE_DETACHED
     | CLONE_CHILD_SETTID;
-/// `wait4`/`waitid` options: `WNOHANG` returns 0 instead of waiting. Stopped/continued children are
-/// never reported, so `WUNTRACED`/`WSTOPPED` and `WCONTINUED` only make the wait not hang.
+/// `wait4`/`waitid` options: `WNOHANG` returns 0 instead of waiting; `WUNTRACED`/`WSTOPPED` and `WCONTINUED` also
+/// report a child that a stop signal stopped and one that `SIGCONT` resumed.
 pub const WNOHANG: u32 = 1;
 const WUNTRACED: u32 = 2;
 /// `waitid`'s name for `WUNTRACED`.
 const WSTOPPED: u32 = WUNTRACED;
 const WCONTINUED: u32 = 8;
-/// `waitid` option: report exit events (the only event this model can produce).
+/// `waitid` option: report exit events (`wait4` always does).
 pub const WEXITED: u32 = 4;
 /// `waitid` option: report the child but leave it waitable for a later call.
 pub const WNOWAIT: u32 = 0x0100_0000;
@@ -847,6 +847,10 @@ struct Child {
     status: Option<i32>,
     /// The clone low byte: the signal queued on this process when the child exits.
     exit_signal: u64,
+    /// The signal that stopped it, until a wait reports that or it is continued.
+    stop: Option<u64>,
+    /// It was continued, until a wait reports that or it is stopped again.
+    continued: bool,
 }
 
 /// File state shared by a process and the children it forks, as Linux shares open file descriptions:
@@ -940,6 +944,10 @@ pub struct Process {
     pub(super) wait_timed: bool,
     /// Set by the runner on the retry of a timed wait that no other thread can end.
     pub(super) wait_expired: bool,
+    /// Job control: set while a stop signal's default action holds the process, until `SIGCONT` or `SIGKILL`.
+    pub(super) stopped: bool,
+    /// A stop or continue that the runner has not yet told the parent of.
+    pub(super) job_event: Option<JobEvent>,
     /// `MAX_HOST_FILES_TOTAL`, lowered by unit tests so they need not hold a gigabyte.
     host_files_limit: u64,
     rng: u64,
@@ -1261,6 +1269,8 @@ impl Process {
             }),
             wait_timed: false,
             wait_expired: false,
+            stopped: false,
+            job_event: None,
             host_files_limit: MAX_HOST_FILES_TOTAL,
             rng: super::host_entropy(),
             warned_epoll: false,
@@ -2305,6 +2315,8 @@ impl Process {
         child.signals.clear();
         child.sigwaits.clear();
         child.had_threads = false;
+        child.stopped = false;
+        child.job_event = None;
         child.current_tid = pid;
         child.thread_sigstate.clear();
         child.itimer = None;
@@ -2371,7 +2383,19 @@ impl Process {
             pid,
             status: None,
             exit_signal,
+            stop: None,
+            continued: false,
         });
+    }
+
+    /// Records that the running child `pid` stopped or was continued, for `WUNTRACED` and `WCONTINUED`.
+    pub(super) fn record_child_job(&mut self, pid: u32, event: JobEvent) {
+        if let Some(child) = self.children.iter_mut().find(|c| c.pid == pid) {
+            (child.stop, child.continued) = match event {
+                JobEvent::Stopped(sig) => (Some(sig), false),
+                JobEvent::Continued => (None, true),
+            };
+        }
     }
 
     /// The clone exit signal recorded for `pid`, if this process forked it.
@@ -2706,27 +2730,52 @@ impl Process {
         std::fs::read(&real).map_err(|_| -EACCES)
     }
 
-    /// Takes the first exited child that `matches`, removing it from the table unless `keep`, and returns
-    /// its pid and recorded status. `None` when no matching child has exited.
-    fn take_exited_child(&mut self, matches: impl Fn(&Child) -> bool, keep: bool) -> Option<(u32, i32)> {
-        let index = self.children.iter().position(|c| matches(c) && c.status.is_some())?;
-        if keep {
-            let child = &self.children[index];
-            return Some((child.pid, child.status.unwrap_or(0)));
+    /// The first child, oldest first, that `matches` and has something `options` asks for, with the raw wait
+    /// status: an exit (`WEXITED`), a stop not yet reported (`WUNTRACED`) or a continue (`WCONTINUED`). An
+    /// exit removes the child and a stop or continue is reported once, unless `keep`.
+    fn take_child_report(&mut self, matches: impl Fn(&Child) -> bool, options: u32, keep: bool) -> Option<(u32, i32)> {
+        for index in 0..self.children.len() {
+            let child = &mut self.children[index];
+            if !matches(child) {
+                continue;
+            }
+            let pid = child.pid;
+            if let Some(status) = child.status {
+                if options & WEXITED == 0 {
+                    continue;
+                }
+                if !keep {
+                    self.children.remove(index);
+                    self.note_pid_exit(pid, true);
+                }
+                return Some((pid, status));
+            }
+            if options & WUNTRACED != 0
+                && let Some(sig) = child.stop
+            {
+                if !keep {
+                    child.stop = None;
+                }
+                return Some((pid, (sig as i32) << 8 | 0x7f));
+            }
+            if options & WCONTINUED != 0 && child.continued {
+                if !keep {
+                    child.continued = false;
+                }
+                return Some((pid, CONTINUED_STATUS));
+            }
         }
-        let child = self.children.remove(index);
-        self.note_pid_exit(child.pid, true);
-        Some((child.pid, child.status.unwrap_or(0)))
+        None
     }
 
     /// `wait4(pid, status, options, rusage)`: reaps one exited child, `WaitForChild` when a child still runs
     /// and the caller did not ask `WNOHANG`, or `ECHILD` when there is nothing to wait for. Without a real
-    /// process group, `pid <= 0` means any child, and only exits are reported (`WUNTRACED`/`WCONTINUED` never
-    /// have anything to say). The child set is Linux's `eligible_child`: a child cloned with an exit signal
+    /// process group, `pid <= 0` means any child; exits are always reported, stops and continues with
+    /// `WUNTRACED` and `WCONTINUED`. The child set is Linux's `eligible_child`: a child cloned with an exit signal
     /// other than `SIGCHLD` (0 included) is a "clone child", reported only with `__WCLONE` and skipped
     /// otherwise; `__WALL` reports both kinds (see `clone_child_matches`). The status is Linux's 16-bit wait
-    /// status as recorded: a normal exit's `code << 8` or a signal death's signal number
-    /// (`WIFSIGNALED`/`WTERMSIG`); `rusage` is zeroed.
+    /// status: a normal exit's `code << 8`, a signal death's signal number (`WIFSIGNALED`/`WTERMSIG`),
+    /// `sig << 8 | 0x7f` for a stop or `0xffff` for a continue; `rusage` is zeroed.
     fn sys_wait4(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
         let pid = a[0] as i64;
         let options = a[2] as u32;
@@ -2738,14 +2787,14 @@ impl Process {
         if !self.children.iter().any(matches) {
             return Outcome::Return(-ECHILD);
         }
-        let Some((child_pid, child_status)) = self.take_exited_child(matches, false) else {
+        let Some((child_pid, child_status)) = self.take_child_report(matches, options | WEXITED, false) else {
             return if options & WNOHANG != 0 {
                 Outcome::Return(0)
             } else {
                 Outcome::WaitForChild
             };
         };
-        // the raw wait status, as recorded: a normal exit's code << 8 or a signal's number
+        // the raw wait status
         let status = child_status as u32;
         if a[1] != 0 && mmu.write_u32(a[1], status).is_err() {
             // Linux reaps the child before copying the status out, so the error does not undo the reap
@@ -2758,9 +2807,9 @@ impl Process {
     }
 
     /// `waitid(idtype, id, infop, options[, rusage])`: reports one waitable child in Linux's 128-byte
-    /// `siginfo_t`, reaping it unless `WNOWAIT`. Only exits are events in this model, so only `WEXITED` can
-    /// report anything; `WSTOPPED`/`WCONTINUED` are accepted as Linux accepts them but never match, since
-    /// no stopped or continued state exists (as `wait4`'s `WUNTRACED`/`WCONTINUED`). With `WNOHANG` and
+    /// `siginfo_t`, reaping an exit unless `WNOWAIT`. `WEXITED`, `WSTOPPED` and `WCONTINUED` say which events
+    /// are asked for; a wait that would block with only exited children left and no `WEXITED` is `ECHILD`. With
+    /// `WNOHANG` and
     /// nothing waitable, `infop` is zeroed (POSIX requires `si_signo`/`si_pid` to read 0) and 0 returned;
     /// for `P_PIDFD` with a `PIDFD_NONBLOCK` descriptor and a running child, `infop` is likewise zeroed
     /// and `EAGAIN` returned (matching Linux 6.18.65). A null `infop` is accepted, as Linux accepts it
@@ -2770,8 +2819,8 @@ impl Process {
     /// ignores the id: the `__WCLONE`/`__WALL` child filter still applies, as `kernel/exit.c`'s
     /// `eligible_child` runs for every child whatever the id type (its man page: these options work
     /// with `waitid` since Linux 4.7). The `siginfo`'s `si_code`/`si_status` decode the child's raw wait
-    /// status as Linux's `wait_task_zombie` does: `CLD_EXITED` with `status >> 8`, or
-    /// `CLD_KILLED`/`CLD_DUMPED` with the signal.
+    /// status as Linux does: `CLD_EXITED` with `status >> 8`, `CLD_KILLED`/`CLD_DUMPED` with the signal,
+    /// `CLD_STOPPED` with the stop signal or `CLD_CONTINUED` with `SIGCONT`.
     fn sys_waitid(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
         const P_ALL: u32 = 0;
         const P_PID: u32 = 1;
@@ -2817,15 +2866,11 @@ impl Process {
             };
             id_matches && clone_child_matches(c, options)
         };
-        if !self.children.iter().any(matches) {
+        // as on Linux, an exited child is nothing to wait for without `WEXITED`; with `WNOHANG` the answer stays 0
+        if !(self.children.iter()).any(|c| matches(c) && (c.status.is_none() || options & (WEXITED | WNOHANG) != 0)) {
             return Outcome::Return(-ECHILD);
         }
-        let exited = if options & WEXITED != 0 {
-            self.take_exited_child(matches, options & WNOWAIT != 0)
-        } else {
-            None
-        };
-        let Some((child_pid, child_status)) = exited else {
+        let Some((child_pid, child_status)) = self.take_child_report(matches, options, options & WNOWAIT != 0) else {
             if options & WNOHANG == 0 {
                 if pidfd_nonblock {
                     if infop != 0 && mmu.write_bytes(infop, &[0u8; SIGINFO_SIZE]).is_err() {
@@ -8559,10 +8604,14 @@ impl Process {
 /// fourteen 8-byte longs (`ru_maxrss` .. `ru_nivcsw`).
 const RUSAGE_SIZE: usize = 2 * 16 + 14 * 8;
 
+/// The wait status of a continued child (`WIFCONTINUED`).
+const CONTINUED_STATUS: i32 = 0xffff;
+
 /// Size of the AArch64 Linux `siginfo_t`.
 const SIGINFO_SIZE: usize = 128;
 /// `si_signo` of a child state change.
 const SIGCHLD: i32 = 17;
+const SIGCONT: i32 = 18;
 /// `si_code` of a `SIGCHLD` siginfo for a child that exited normally.
 const CLD_EXITED: i32 = 1;
 /// `si_code` of a `SIGCHLD` siginfo for a child killed by a signal.
@@ -8582,13 +8631,17 @@ fn clone_child_matches(child: &Child, options: u32) -> bool {
     (child.exit_signal != super::signals::SIGCHLD) == (options & WCLONE != 0)
 }
 
-/// Linux's 128-byte `SIGCHLD` `siginfo_t` for an exited child: `si_code`/`si_status` decoded from the raw
-/// wait status as `wait_task_zombie` does, and the `_sigchld` fields at their arm64 offsets (`si_pid` 16,
-/// `si_uid` 20, `si_status` 24); everything else is zero. A normal exit (`code << 8`) is `CLD_EXITED` with
-/// the exit code, and a signal death (the signal number, core-dump bit 0x80) is `CLD_KILLED`/`CLD_DUMPED`
-/// with the signal.
+/// Linux's 128-byte `SIGCHLD` `siginfo_t` for a child a wait reports: `si_code`/`si_status` decoded from the raw
+/// wait status, and the `_sigchld` fields at their arm64 offsets (`si_pid` 16, `si_uid` 20, `si_status` 24);
+/// everything else is zero. A normal exit (`code << 8`) is `CLD_EXITED` with the exit code, a signal death (the
+/// signal number, core-dump bit 0x80) is `CLD_KILLED`/`CLD_DUMPED` with the signal, a stop (`sig << 8 | 0x7f`) is
+/// `CLD_STOPPED` and a continue (`0xffff`) `CLD_CONTINUED`.
 fn child_siginfo(pid: u32, status: i32) -> [u8; SIGINFO_SIZE] {
-    let (code, si_status) = if status & 0x7f == 0 {
+    let (code, si_status) = if status == CONTINUED_STATUS {
+        (CLD_CONTINUED, SIGCONT)
+    } else if status & 0xff == 0x7f {
+        (CLD_STOPPED, status >> 8)
+    } else if status & 0x7f == 0 {
         (CLD_EXITED, status >> 8)
     } else if status & 0x80 != 0 {
         (CLD_DUMPED, status & 0x7f)

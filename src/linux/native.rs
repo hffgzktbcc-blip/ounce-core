@@ -239,6 +239,14 @@ fn drive_with_clock(
                 }
             }
         }
+        // natively the guest is the only process, so nothing could send it SIGCONT
+        if proc.stopped {
+            return Err(NativeError::Unimplemented {
+                pc: cpu.regs.pc,
+                nr: 0,
+                why: "a stop signal stopped the only guest process, and nothing can continue it".into(),
+            });
+        }
         match engine.run(cpu, mmu, &tick) {
             NceExit::Svc(id) => {
                 last_svc = elapsed();
