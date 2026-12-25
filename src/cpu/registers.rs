@@ -60,8 +60,10 @@ pub struct CpuRegisters {
     pub tpidrro_el0: u64,
     /// 32 128-bit SIMD / Floating-Point registers (V0 to V31)
     pub v: [u128; 32],
-    /// 16 SVE predicate registers (P0 to P15), 16 bits each for fixed 128-bit VL (1 bit per byte).
+    /// 16 SVE predicate registers (P0 to P15), 16 bits each for a 128-bit vector length (1 bit per byte).
     pub p: [u16; 16],
+    /// SVE vector length in bytes. Only [`VL_BYTES_128`] is implemented (`Z0..Z31` are `V0..V31`), so nothing changes it.
+    vl_bytes: u16,
     /// FPSR: the cumulative `QC` bit (27, see [`FPSR_QC`]) and the floating-point exception flags IOC DZC OFC UFC
     /// IXC IDC, which the interpreter and Tier-3 set as the Arm pseudocode does (`softfp`). Tier-4 compiled FP
     /// does not set them until the program touches FPSR (`Cpu::fp_flags_tracked`).
@@ -70,6 +72,9 @@ pub struct CpuRegisters {
     /// (`softfp`); the trap enables (IOE..IDE) are stored but never trap.
     pub fpcr: u32,
 }
+
+/// The one SVE vector length implemented: 16 bytes (128 bits).
+pub const VL_BYTES_128: u16 = 16;
 
 /// `FPSR.QC`: cumulative saturation, sticky until software clears it.
 pub const FPSR_QC: u32 = 1 << 27;
@@ -93,9 +98,16 @@ impl CpuRegisters {
             tpidrro_el0: 0,
             v: [0; 32],
             p: [0; 16],
+            vl_bytes: VL_BYTES_128,
             fpsr: 0,
             fpcr: 0,
         }
+    }
+
+    /// The SVE vector length in bytes.
+    #[inline(always)]
+    pub fn vl_bytes(&self) -> u64 {
+        u64::from(self.vl_bytes)
     }
 
     /// Read a 64-bit general-purpose register.

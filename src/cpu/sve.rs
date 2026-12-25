@@ -1,5 +1,5 @@
-//! SVE auto-vectorisation subset (fixed 128-bit VL = 16 bytes, `Z0..Z31` aliasing `V0..V31`,
-//! `P0..P15` with 16 predicate bits).
+//! SVE auto-vectorisation subset. The vector length is CPU state (`CpuRegisters::vl_bytes`); only 16 bytes (128 bits)
+//! is implemented, so `Z0..Z31` alias `V0..V31` and `P0..P15` have 16 predicate bits.
 //!
 //! Implements the PR 1–6 SVE instructions from #648:
 //! - `RDVL`, `CNTB`/`CNTH`/`CNTW`/`CNTD`, `CNTP`, `INCB`/`INCH`/`INCW`/`INCD`, `DECB`/`DECH`/`DECW`/`DECD`, `ADDVL`, `ADDPL`
@@ -21,9 +21,6 @@ use super::interpreter::{Cpu, CpuError};
 use super::registers::FPSR_MASK;
 use super::simd::fp_env;
 use super::softfp::{self, BinOp, Env, Fmt};
-
-/// Fixed SVE vector length in bytes for this implementation (`VL = 128 bits = 16 bytes`).
-const VL_BYTES: u64 = 16;
 
 /// Predicated integer binary operation kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2358,7 +2355,7 @@ fn pred_from_count(count: u64, esize: u8) -> u16 {
 /// of each `esize` element counts, so garbage in the other predicate bits is ignored.
 fn pred_test(cpu: &mut Cpu, mask: u16, res: u16, esize: u8) {
     let (mut n, mut z, mut last, mut seen_first) = (false, true, false, false);
-    for lane in 0..(VL_BYTES >> esize) as u32 {
+    for lane in 0..(cpu.regs.vl_bytes() >> esize) as u32 {
         if lane_active(mask, lane, esize) {
             let set = lane_active(res, lane, esize);
             if !seen_first {
@@ -2377,7 +2374,7 @@ fn pred_test(cpu: &mut Cpu, mask: u16, res: u16, esize: u8) {
 
 /// `PredTest` with every element active in the mask (instructions that have no governing predicate).
 fn pred_test_all_mask(cpu: &mut Cpu, res: u16, esize: u8) {
-    let elements = (VL_BYTES >> esize) as u32;
+    let elements = (cpu.regs.vl_bytes() >> esize) as u32;
     let mut n = false;
     let mut z = true;
     let mut c = true;
@@ -2451,8 +2448,8 @@ fn lane_fp_op(cpu: &mut Cpu, zd: u8, zn: u8, zm: u8, esize: u8, op: BinOp, pg: O
 }
 
 /// Byte offset of a `[Xn, #imm, MUL VL]` access: `imm` whole vectors' worth of memory elements.
-fn imm_vl_offset(simm4: i8, esize: u8, msz: u8) -> u64 {
-    (i64::from(simm4) * ((VL_BYTES >> esize) << msz) as i64) as u64
+fn imm_vl_offset(vl: u64, simm4: i8, esize: u8, msz: u8) -> u64 {
+    (i64::from(simm4) * ((vl >> esize) << msz) as i64) as u64
 }
 
 fn exec_ld1(
@@ -2466,7 +2463,7 @@ fn exec_ld1(
     let pred = cpu.regs.p[pg as usize];
     let bytes = 1u64 << msz;
     let bits = 8u32 << esize;
-    let lanes = (VL_BYTES >> esize) as u32;
+    let lanes = (cpu.regs.vl_bytes() >> esize) as u32;
     let mut out = 0u128;
     for i in 0..lanes {
         if lane_active(pred, i, esize) {
@@ -2493,7 +2490,7 @@ fn exec_st1(cpu: &Cpu, mem: &mut Memory, zt: u8, pg: u8, base: u64, (esize, msz)
     let bytes = 1u64 << msz;
     let bits = 8u32 << esize;
     let mask = lane_mask(bits);
-    let lanes = (VL_BYTES >> esize) as u32;
+    let lanes = (cpu.regs.vl_bytes() >> esize) as u32;
     let src = cpu.regs.read_q(zt);
     for i in 0..lanes {
         if lane_active(pred, i, esize) {
@@ -2512,10 +2509,11 @@ fn exec_st1(cpu: &Cpu, mem: &mut Memory, zt: u8, pg: u8, base: u64, (esize, msz)
 
 /// Execute a decoded [`SveOp`] on `cpu` and `mem`.
 pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
+    let vl = cpu.regs.vl_bytes();
     match op {
         SveOp::Rdvl { rd, imm6 } => {
             if rd != 31 {
-                cpu.regs.write_x(rd, (i64::from(imm6) * VL_BYTES as i64) as u64);
+                cpu.regs.write_x(rd, (i64::from(imm6) * vl as i64) as u64);
             }
         }
         SveOp::Cnt {
@@ -2525,13 +2523,13 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             mul,
         } => {
             if rd != 31 {
-                let elements = VL_BYTES >> esize;
+                let elements = vl >> esize;
                 let count = decode_pred_count(pattern, elements) * u64::from(mul);
                 cpu.regs.write_x(rd, count);
             }
         }
         SveOp::Addvl { rd, rn, imm6, pl } => {
-            let step = if pl { 2i64 } else { VL_BYTES as i64 };
+            let step = if pl { vl / 8 } else { vl } as i64;
             let val = cpu.regs.read_x_or_sp(rn).wrapping_add((i64::from(imm6) * step) as u64);
             cpu.regs.write_x_or_sp(rd, val);
         }
@@ -2541,7 +2539,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             pattern,
             set_flags,
         } => {
-            let count = decode_pred_count(pattern, VL_BYTES >> esize);
+            let count = decode_pred_count(pattern, vl >> esize);
             let pred = pred_from_count(count, esize);
             cpu.regs.p[pd as usize] = pred;
             if set_flags {
@@ -2558,7 +2556,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             unsigned,
             eq,
         } => {
-            let elements = VL_BYTES >> esize;
+            let elements = vl >> esize;
             // Operands are `rsize` bits wide and the running operand wraps at that width (`operand1 + 1` in the Arm
             // pseudocode): whilele w0, w1 with w0 = 0x7fffffff goes on to compare 0x80000000, a negative number.
             let (rbits, rmask) = if sf { (64, u64::MAX) } else { (32, u64::from(u32::MAX)) };
@@ -2601,7 +2599,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             let addr = cpu
                 .regs
                 .read_x_or_sp(rn)
-                .wrapping_add((i64::from(simm9) * VL_BYTES as i64) as u64);
+                .wrapping_add((i64::from(simm9) * vl as i64) as u64);
             let lo = u128::from(mem.read_u64(addr)?);
             let hi = u128::from(mem.read_u64(addr.wrapping_add(8))?);
             cpu.regs.write_q(zt, lo | (hi << 64));
@@ -2610,7 +2608,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             let addr = cpu
                 .regs
                 .read_x_or_sp(rn)
-                .wrapping_add((i64::from(simm9) * VL_BYTES as i64) as u64);
+                .wrapping_add((i64::from(simm9) * vl as i64) as u64);
             let q = cpu.regs.read_q(zt);
             mem.write_u64(addr, q as u64)?;
             mem.write_u64(addr.wrapping_add(8), (q >> 64) as u64)?;
@@ -2647,7 +2645,10 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             msz,
             signed,
         } => {
-            let base = cpu.regs.read_x_or_sp(rn).wrapping_add(imm_vl_offset(simm4, esize, msz));
+            let base = cpu
+                .regs
+                .read_x_or_sp(rn)
+                .wrapping_add(imm_vl_offset(vl, simm4, esize, msz));
             exec_ld1(cpu, mem, zt, pg, base, (esize, msz, signed))?;
         }
         SveOp::St1Imm {
@@ -2658,7 +2659,10 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             esize,
             msz,
         } => {
-            let base = cpu.regs.read_x_or_sp(rn).wrapping_add(imm_vl_offset(simm4, esize, msz));
+            let base = cpu
+                .regs
+                .read_x_or_sp(rn)
+                .wrapping_add(imm_vl_offset(vl, simm4, esize, msz));
             exec_st1(cpu, mem, zt, pg, base, (esize, msz))?;
         }
         SveOp::Add { zd, zn, zm, esize } => {
@@ -2826,7 +2830,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             mul,
             dec,
         } => {
-            let delta = decode_pred_count(pattern, VL_BYTES >> esize).wrapping_mul(u64::from(mul));
+            let delta = decode_pred_count(pattern, vl >> esize).wrapping_mul(u64::from(mul));
             let cur = cpu.regs.read_x(rd);
             cpu.regs.write_x(
                 rd,
@@ -3898,14 +3902,14 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             let addr = cpu
                 .regs
                 .read_x_or_sp(rn)
-                .wrapping_add((i64::from(simm9) * (VL_BYTES as i64 / 8)) as u64);
+                .wrapping_add((i64::from(simm9) * (vl as i64 / 8)) as u64);
             cpu.regs.p[pt as usize] = mem.read_u16(addr)?;
         }
         SveOp::StrP { pt, rn, simm9 } => {
             let addr = cpu
                 .regs
                 .read_x_or_sp(rn)
-                .wrapping_add((i64::from(simm9) * (VL_BYTES as i64 / 8)) as u64);
+                .wrapping_add((i64::from(simm9) * (vl as i64 / 8)) as u64);
             mem.write_u16(addr, cpu.regs.p[pt as usize])?;
         }
         SveOp::IntImm { zdn, esize, op, imm } => {
@@ -4347,7 +4351,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             cpu.regs.write_q(vd, u128::from(res));
         }
         SveOp::Cntp { rd, pg, pn, esize } => {
-            let elements = (VL_BYTES >> esize) as u32;
+            let elements = (vl >> esize) as u32;
             let active = cpu.regs.p[pg as usize] & cpu.regs.p[pn as usize];
             let mut count = 0u64;
             for i in 0..elements {
@@ -4446,7 +4450,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
         }
         SveOp::Ext { zdn, zm, imm } => {
             // Bytes [pos, pos + 16) of Zm:Zdn (Zdn is the low half); imm8 >= 16 behaves as 0.
-            let pos = if u64::from(imm) < VL_BYTES { u32::from(imm) } else { 0 };
+            let pos = if u64::from(imm) < vl { u32::from(imm) } else { 0 };
             let lo = cpu.regs.read_q(zdn);
             let hi = cpu.regs.read_q(zm);
             let out = if pos == 0 {
