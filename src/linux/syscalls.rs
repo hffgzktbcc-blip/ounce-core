@@ -6431,8 +6431,8 @@ impl Process {
             })
     }
 
-    /// `ppoll`, which is what `poll` is on AArch64. With nothing ready and no timeout, on what `waits_for_peers` or on
-    /// signalfds, it returns `EAGAIN` and the runner makes the thread wait, under the call's signal mask until a handled
+    /// `ppoll`, which is what `poll` is on AArch64. With nothing ready and no timeout, on what `waits_for_peers`, on
+    /// signalfds or with no descriptors (`pause`), it returns `EAGAIN` and the runner makes the thread wait, under the call's signal mask until a handled
     /// signal ends it with `EINTR`, as for `pselect6`. Otherwise it answers at once.
     fn sys_ppoll(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
         let [fds_ptr, nfds, tmo_ptr, sigmask_ptr, sigsetsize, _] = a;
@@ -6477,19 +6477,25 @@ impl Process {
         }
         let revents = self.poll_scan(&polled);
         let mut ended = None;
+        // `pause()`: no descriptor and no timeout, so only a signal can end it
+        let pause = nfds == 0 && tmo_ptr == 0 && self.itimer.is_none();
         if revents.iter().all(|&r| r == 0) && !no_wait {
             // the one wait on a signalfd that is modelled is for signalfds alone, with no timeout and no interval timer
             let signalfd = self.polls_signalfd(fds_ptr, nfds, mmu);
             if signalfd && (tmo_ptr != 0 || self.itimer.is_some() || !self.polls_only_signalfds(fds_ptr, nfds, mmu)) {
                 return Outcome::Unimplemented("ppoll that would wait for a signalfd".into());
             }
-            if tmo_ptr == 0 && (signalfd || self.waits_for_peers(&polled)) {
+            if tmo_ptr == 0 && (signalfd || pause || self.waits_for_peers(&polled)) {
                 ended = self.wait_for_ready(mask, false);
                 if ended.is_none() {
                     self.wait_timed = false;
                     return fail(EAGAIN);
                 }
             }
+        }
+        // a handler that has run ends a `pause` for good, `SA_RESTART` or not
+        if pause && matches!(ended, Some(Outcome::Restart)) {
+            ended = Some(Outcome::Return(-EINTR));
         }
         match ended {
             // an interrupted call still says that nothing was ready
@@ -8357,8 +8363,8 @@ impl Process {
         }
     }
 
-    /// `pause()` (a `ppoll` of nothing with no timeout) while a timer is due to interrupt it. Without one the
-    /// call still returns at once.
+    /// `pause()` (a `ppoll` of nothing with no timeout) while a timer is due to interrupt it. `sys_ppoll` waits
+    /// when no timer is armed; with an armed one that cannot interrupt, the call still returns at once.
     fn pause_for_alarm(&mut self) -> Outcome {
         let Some(wait) = self.itimer_interrupts_within(u128::MAX) else {
             return Outcome::Return(0);
