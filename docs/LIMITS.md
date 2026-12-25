@@ -321,6 +321,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   ([`sm3-sm4-kat`](verify/sm3-sm4-kat/sm3_sm4_kat.c), [run
   48511539359](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/48511539359)), so `HWCAP_SM3` and `HWCAP_SM4`
   are advertised.
+- PAC and BTI are not advertised in `AT_HWCAP` or `AT_HWCAP2`, as on a chip without them: instructions that sign or
+  authenticate a pointer leave it unchanged, so a forged pointer does not fault, and `mprotect` with `PROT_BTI` fails
+  with `EINVAL`.
 
 ### Linux system-register ABI:
 
@@ -592,6 +595,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `POLLIN|POLLRDNORM|POLLHUP` once it is reaped, whichever process holds the fd; the fd is not readable or writable.
   `waitid(P_PIDFD)` and `pidfd_send_signal(pidfd, sig, info, 0)` are supported; non-zero `pidfd_send_signal` flags
   (`EINVAL`) and passing a pidfd over a socket (`SCM_RIGHTS`) are not supported.
+- A process's `nanosleep` is slept in full before another process runs, so sleeps side by side add up: four `sleep 1`
+  in one pipeline take 4 s, where Linux takes 1 s.
 
 ### `execve`/`execveat` replace the process image.
 
@@ -750,6 +755,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   no system call the engines can run the handler at different instructions.
 - Arming `ITIMER_VIRTUAL` or `ITIMER_PROF` stops the run; `ITIMER_REAL`'s `SIGALRM` handler is delivered to an unblocked
   thread when more than one thread exists.
+- Stored file times do not change: `utimensat` (`touch -d`, `cp -p`, `tar`) reports success, and scratch and `--root`
+  files still read `1700000000` for every time.
 
 ### File locks:
 
