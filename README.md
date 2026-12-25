@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/ounce-core-banner.svg" alt="ounce-core, part of the Ounce ecosystem with ounce-artifacts and assay" width="100%">
+
 # Ounce-Core
 
 **Run 64-bit ARM Linux programs on your laptop - then check the answer.**
