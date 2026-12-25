@@ -2844,8 +2844,8 @@ impl Process {
             }
             SYS_SET_TID_ADDRESS => i64::from(self.pid),
             // set_robust_list(head, len): Linux accepts any head and checks only that len is the size of
-            // `struct robust_list_head` (24 on AArch64). The list is not walked when a thread exits, so a
-            // robust mutex held by a dying thread is not marked FUTEX_OWNER_DIED.
+            // `struct robust_list_head` (24 on AArch64). `Threads` has already kept the head, which it walks
+            // when the thread or its process ends.
             99 => {
                 if a[1] == 24 {
                     0
@@ -7478,7 +7478,7 @@ impl Process {
 
     /// Merges each shared page with its file: bytes the guest stored go to the file, and the rest of the page takes
     /// the file's bytes. The bytes of the last page past the end of the file stay in memory only, as on Linux.
-    fn sync_shared(&mut self, mmu: &mut Memory) -> Result<(), String> {
+    pub(super) fn sync_shared(&mut self, mmu: &mut Memory) -> Result<(), String> {
         let mut inodes = self.shared_files.inodes.borrow_mut();
         for (&addr, page) in &mut self.shared_pages {
             // A file that is unlinked and closed is gone: nothing can look at it any more.

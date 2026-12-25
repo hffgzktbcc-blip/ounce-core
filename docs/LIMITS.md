@@ -429,10 +429,16 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - At most 4,096 threads, the main thread included, are alive at once; `clone` beyond that fails with `EAGAIN`, as at a
   Linux thread limit.
 - Thread ids are never reused, so once they run out at `u32::MAX` a further `clone` also fails with `EAGAIN`.
-- Not supported: `clone3` (ENOSYS; glibc falls back to `clone`), PI futexes, robust-futex recovery
-  (`set_robust_list` returns 0, or EINVAL for a size other than 24, but the list is never walked at thread exit, so no
-  mutex is marked `FUTEX_OWNER_DIED`), and restartable sequences (`rseq` returns ENOSYS, as on a kernel built without
-  `CONFIG_RSEQ`; no registration is kept and no `cpu_id` is written).
+- Robust futex lists work as on Linux (`tests/linux-elf/src/robust.c`): `set_robust_list` keeps a head for each
+  thread, `get_robust_list` reads it, and when a thread exits, or its process exits, is killed or execs, every listed
+  futex the thread still owns is marked `FUTEX_OWNER_DIED` and one waiter is woken. A process shares no anonymous
+  `MAP_SHARED` memory with a forked child, and a futex wake reaches only the waking process's own threads, so robust
+  mutexes shared between processes work only where the owner has ended before another process locks: in a shared file
+  mapping or under `CLONE_VM`. Across processes, thread ids are not unique (a forked child's second thread can have
+  another process's pid). Checked with glibc 2.39's `tst-robust1` to `tst-robust11`; `qemu-aarch64` answers
+  `set_robust_list` with `ENOSYS`, so the reference was real `x86_64` Linux 6.18.
+- Not supported: `clone3` (ENOSYS; glibc falls back to `clone`), PI futexes, and restartable sequences (`rseq` returns
+  ENOSYS, as on a kernel built without `CONFIG_RSEQ`; no registration is kept and no `cpu_id` is written).
 - Each thread owns its signal mask (inherited on `clone(CLONE_THREAD)`), its `sigaltstack` (starts `SS_DISABLE` on new
   threads, matching Linux 6.18.65), and its `tgkill`/`tkill` queue; raised signals with guest handlers are delivered to
   the targeted thread (or an unblocked thread for process-directed signals) at syscall and slice boundaries on every
@@ -629,8 +635,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   (`gettid` is the pid again) and every other thread is terminated, however it was blocked (futex, I/O, a child wait or a
   vfork wait), taking its tid with it; a failed exec leaves every thread running.
 - The terminated threads' `clear_child_tid` words are not zeroed (on Linux that write lands in the old address space
-  exec discards, so it is unobservable in the new image) and robust-futex lists are not walked for them, as they are not
-  walked at thread exit either (see the threads bullet: no mutex is marked `FUTEX_OWNER_DIED`).
+  exec discards, so it is unobservable in the new image); every thread's robust futex list is walked first (see the
+  threads bullet).
 - `--cpu=native` still cannot exec because its address space is one host window.
 - The execute permission bits are checked, as Linux's `do_open_execat` checks `MAY_EXEC` before it reads the image: a
   file, or a `#!` interpreter, without the caller's execute permission is `EACCES`.
