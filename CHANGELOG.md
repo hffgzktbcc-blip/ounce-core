@@ -7,6 +7,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 ## v1.3.0 (2026-12-28)
 
 - Fixed: a store of several registers or elements (`STP`, `ST1`-`ST4`) that faulted on a second page could leave the first part written; on the interpreter, Tier-3 and Tier-4 it now writes nothing, as an Arm Neoverse N2 does (`qemu-aarch64` 8.2.2 still writes the first part).
+- Fixed: `--cpu=native` took a byte lane index of `INS` (element) for a register field, so a copy from or to `V18` with an odd source index used another vector register.
 - Fixed: `--cpu=native` took part of the rotate amount of `RMIF` for a register number, so `rmif` with `#36` or `#37` rotated by another amount and set wrong NZCV flags.
 - Fixed: a 16-byte `STR Q` (unsigned offset) that faulted on a second page left its first 8 bytes written; on the interpreter, Tier-3 and Tier-4 it now writes nothing, as the other `Q` stores do.
 - Fixed: the predicated SVE `AND`, `ORR`, `EOR` and `BIC` stopped a program as unimplemented; they now run.

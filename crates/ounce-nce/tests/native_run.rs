@@ -212,3 +212,22 @@ fn rmif_rotates_by_its_own_amount() {
     let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
     assert_eq!((ctx.x[1], ctx.x[2]), (0b1101 << 28, 0b0110 << 28));
 }
+
+#[test]
+fn element_insert_reads_the_vector_register_it_names() {
+    let mut vm = vm(vec![
+        0x6E131E40, // mov v0.b[9], v18.b[3]
+        0x6E012C32, // mov v18.b[0], v1.b[5]
+        0xD40000E1, // svc #7
+    ]);
+    {
+        let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+        ctx.sp = vm.stack_top;
+        ctx.v[18] = 0xAB << 24;
+        ctx.v[1] = 0xCD << 40;
+    }
+    let code = vm.code;
+    assert!(matches!(launch(&mut vm, code), Exit::Trampoline(_)));
+    let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+    assert_eq!((ctx.v[0], ctx.v[18]), (0xAB << 72, 0xAB00_00CD));
+}

@@ -328,8 +328,9 @@ fn gpr_use(w: u32) -> Use {
                     0b000 | 0b001 => vec![f(0)],
                     _ => vec![],
                 };
-            } else if w & 0x9FE0_8400 == 0x0E00_0400 {
-                // Advanced SIMD copy: dup/ins (general) read Rn, smov/umov write Rd.
+            } else if w & 0xBFE0_8400 == 0x0E00_0400 {
+                // Advanced SIMD copy: dup/ins (general) read Rn, smov/umov write Rd. With bit 29 set
+                // it is ins (element): both are vector registers and bits 14:11 are a lane index.
                 u.fields = match (w >> 11) & 0xF {
                     0b0001 | 0b0011 => vec![f(5)],
                     0b0101 | 0b0111 => vec![f(0)],
@@ -1045,6 +1046,28 @@ mod tests {
             subst(f.word, &gpr_use(f.word), f.s.into()),
             0xBA12_040F | u32::from(f.s) << 5
         );
+    }
+
+    /// `ins vd[i], vn[j]` names two vector registers; its source index sits where `dup`, `smov` and
+    /// `umov` hold their opcode. A lane of `v18` is not `x18`, while `w18` in the other copies is.
+    #[test]
+    fn vector_element_insert_is_not_x18() {
+        let mut p = Patcher::new(0x10_0000, 0x1_0000).unwrap();
+        let mut words = [
+            0x6E01_0E40, // mov v0.b[0], v18.b[1]
+            0x6E13_1E40, // mov v0.b[9], v18.b[3]
+            0x6E01_2C32, // mov v18.b[0], v1.b[5]
+            0x6E05_3C32, // mov v18.b[2], v1.b[7]
+        ];
+        let before = words;
+        assert_eq!(p.rewrite(0x20_0000, &mut words).unwrap().x18, 0);
+        assert_eq!(words, before);
+        let mut words = [
+            0x0E03_3C32, // umov w18, v1.b[1]
+            0x4E04_0E42, // dup v2.4s, w18
+            0x4E0C_1E42, // ins v2.s[1], w18
+        ];
+        assert_eq!(p.rewrite(0x20_1000, &mut words).unwrap().x18, 3);
     }
 
     #[test]
