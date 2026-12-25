@@ -731,6 +731,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `epoll_pwait`, with `EINTR`.
 - It does not interrupt a blocked `read` (other than of a signalfd) or `futex` wait, a sleep while another thread can
   run, or `ppoll` with descriptors or a timeout.
+- With several threads, a `SIGALRM` that one thread takes can also make another thread's `pause` or `nanosleep` return
+  `EINTR` with no handler run on that thread, where Linux leaves it waiting.
 - With `--deterministic` the timer counts one nanosecond per instruction on top of the virtual clock, so in a loop with
   no system call the engines can run the handler at different instructions.
 - Arming `ITIMER_VIRTUAL` or `ITIMER_PROF` stops the run; `ITIMER_REAL`'s `SIGALRM` handler is delivered to an unblocked
