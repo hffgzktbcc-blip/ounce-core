@@ -6250,8 +6250,9 @@ impl Process {
             .collect()
     }
 
-    /// Whether a `ppoll` with no timeout can wait for what it asks about: pipes, sockets and `eventfd`s, which only
-    /// another thread or process changes, and no interval timer armed. Timed waits run out together and a `SIGALRM`
+    /// Whether a `ppoll` with no timeout can wait for what it asks about: pipes and `eventfd`s, which only another
+    /// thread or process changes, and no interval timer armed. Not sockets: `shutdown`, which ends such a wait on
+    /// Linux, is not implemented. Timed waits run out together and a `SIGALRM`
     /// with a handler ends no parked wait, so anything that depends on the clock still answers at once.
     fn waits_for_peers(&self, polled: &[(i32, u16)]) -> bool {
         let mut fds = polled.iter().filter_map(|&(fd, _)| u32::try_from(fd).ok()).peekable();
@@ -6263,7 +6264,7 @@ impl Process {
                 };
                 matches!(
                     self.inodes().get(&ino).map(|i| &i.kind),
-                    Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
+                    Some(InodeKind::Pipe(_) | InodeKind::EventFd { .. })
                 )
             })
     }

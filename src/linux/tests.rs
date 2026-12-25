@@ -1478,6 +1478,9 @@ fn a_ppoll_waits_only_without_a_timeout_and_for_what_can_end_the_wait() {
     let pipe = i64::from(p.mem.read_u64(SignalFdProc::BUF).unwrap() as u32);
     assert_eq!(p.ppoll(pipe, 1, Some((2, 0))), Outcome::Return(0), "a timed poll");
     assert_eq!(p.ppoll(pipe, 1, None), wait, "with no timeout it waits");
+    assert_eq!(p.call(199, [1, 1, 0, SignalFdProc::BUF, 0, 0]), 0); // socketpair
+    let socket = i64::from(p.mem.read_u64(SignalFdProc::BUF).unwrap() as u32);
+    assert_eq!(p.ppoll(socket, 1, None), Outcome::Return(0), "a socket");
     // these depend on the clock or on what is not modelled, so they answer at once
     assert_eq!(p.ppoll(0, 4, None), Outcome::Return(0), "standard input, for writing");
     let of_pipe = p.epoll_on(pipe);

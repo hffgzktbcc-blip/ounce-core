@@ -460,9 +460,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   process's, in the `sigtimedwait` order, one 128-byte `signalfd_siginfo` each, and runs no handler for them. A blocking
   one waits for a signal as `sigtimedwait` does; a delivered handler ends it with `EINTR`, or with `SA_RESTART` has it
   run again (`signalfd.elf`). `dup` and forked processes share the mask, and each reader sees its own signals.
-- `ppoll` with nothing ready and no timeout waits when it asks only about pipes, sockets and `eventfd`s and no interval
+- `ppoll` with nothing ready and no timeout waits when it asks only about pipes and `eventfd`s and no interval
   timer is armed (`tests/linux-elf/src/pollwait.c`), under the call's mask, and a handled signal ends it with `EINTR`.
-  Anything else (a timeout, a timerfd, an epoll instance, standard input, no descriptor at all) is answered at once,
+  Anything else (a timeout, a socket, a timerfd, an epoll instance, standard input, no descriptor at all) is answered at once,
   except signalfds: with no timeout, nothing but signalfds in the array and no interval timer armed it waits for a signal
   (`tests/linux-elf/src/pollsig.c`), and any other one that finds nothing ready, has a timeout other than zero or none at
   all, and asks about a signalfd (for any events) or an epoll instance that watches one stops the run as unimplemented.
@@ -710,7 +710,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `EAFNOSUPPORT`, and `SOCK_SEQPACKET` `ESOCKTNOSUPPORT`.
 - `read`, `write`, `send`, `recv`, `ppoll`, `dup` and `close` work on them; `sendmsg`/`recvmsg`, `shutdown` and the
   socket options are not implemented.
-- `read`/`readv` and `write`/`writev`/`send` block as on pipes, `ppoll` waits only with no timeout and no interval timer, `EPIPE` comes without `SIGPIPE`,
+- `read`/`readv` and `write`/`writev`/`send` block as on pipes, `ppoll` never waits on them, `EPIPE` comes without `SIGPIPE`,
   and `fstatfs` reports the tmpfs.
 - `eventfd2` (`EFD_CLOEXEC`, `EFD_NONBLOCK`, `EFD_SEMAPHORE`) takes one of the same descriptors; a `read` of a zero
   counter blocks the calling guest thread like an empty pipe, as does a `write` that would overflow, and `writev` adds
@@ -757,7 +757,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   200,000 instructions, and it cuts short `nanosleep`, `clock_nanosleep` and `pause`, and a waiting `pselect6` or
   `epoll_pwait`, with `EINTR`.
 - It does not interrupt a blocked `read` (other than of a signalfd), `write` or `futex` wait, or a sleep while another
-  thread can run; while it is armed, a `ppoll` of pipes or sockets does not wait.
+  thread can run; while it is armed, a `ppoll` of pipes or `eventfd`s does not wait.
 - With several threads, a `SIGALRM` that one thread takes can also make another thread's `pause` or `nanosleep` return
   `EINTR` with no handler run on that thread, where Linux leaves it waiting.
 - With `--deterministic` the timer counts one nanosecond per instruction on top of the virtual clock, so in a loop with
