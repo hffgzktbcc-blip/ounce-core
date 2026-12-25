@@ -915,6 +915,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `SQDMLALB`/`SQDMLALT`/`SQDMLSLB`/`SQDMLSLT`, and the saturating extract narrow
   `SQXTNB`/`SQXTNT`/`UQXTNB`/`UQXTNT`/`SQXTUNB`/`SQXTUNT` (all three source sizes), and the shift right narrow
   `SHRNB`/`SHRNT`/`RSHRNB`/`RSHRNT`/`SQSHRNB`/`SQSHRNT`/`SQRSHRNB`/`SQRSHRNT`/`UQSHRNB`/`UQSHRNT`/`UQRSHRNB`/`UQRSHRNT`/`SQSHRUNB`/`SQSHRUNT`/`SQRSHRUNB`/`SQRSHRUNT` (all three source sizes and every shift amount), and the narrowing adds and subtracts `ADDHNB`/`ADDHNT`/`RADDHNB`/`RADDHNT`/`SUBHNB`/`SUBHNT`/`RSUBHNB`/`RSUBHNT` (all three source sizes), and the shift left long `SSHLLB`/`SSHLLT`/`USHLLB`/`USHLLT` (all three source sizes and every shift amount), and the shift right and accumulate `SSRA`/`USRA`/`SRSRA`/`URSRA` and shift and insert `SRI`/`SLI` (all four element sizes and every shift amount), and the polynomial multiply long `PMULLB`/`PMULLT` (H from B and D from S), also run (the first SVE2 pieces; the rest of SVE2 is not built).
+- The SVE2 pointer overlap predicates `WHILEWR` and `WHILERW` also run on all three. For pointers less than one element
+  apart but not equal they follow the Arm pseudocode (every element active); `qemu-aarch64` 8.2.2 makes none active
+  there. The `sve-kat` harness includes these cases, so CI compares them with its `ubuntu-24.04-arm` runner.
 - Remaining SVE encodings, the rest of SVE2, SME and MTE remain unimplemented, and none of these is advertised in
   `AT_HWCAP` or `AT_HWCAP2` yet.
 - Tried unimplemented encodings (e.g. `SADDV .D`, SME `ZERO`, MTE `STG` and `IRG`) stop the run as `unimplemented_insn`

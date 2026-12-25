@@ -22,6 +22,7 @@
  * It also covers every contiguous LD1/LD1S and ST1 size pair, [Xn, Xm] and [Xn, #-1|#1, MUL VL].
  * It also covers the predicated integer compares (CMPEQ/NE/GE/GT/HS/HI with a vector, those and LT/LE/LO/LS
  * with an immediate) and WHILELT/LE/LO/LS (W and X operands), digesting the result predicate and NZCV.
+ * The same for SVE2 WHILEWR and WHILERW, with pointers under one element apart among the inputs.
  * It also covers the immediate-operand forms: integer ADD to UQSUB, SMAX to UMIN and MUL, AND/ORR/EOR/DUPM, the
  * unpredicated shifts and ASRD, FMOV (FDUP, FCPY), the predicated FP arithmetic with a constant and the FP
  * compares with #0.0 (FPCR RMode/FZ/FZ16/AHP/DN swept, FPSR flags digested).
@@ -1452,6 +1453,59 @@ static void run_cmp_and_while(void) {
     SIZES(RUN_WHILE, lt, 0) SIZES(RUN_WHILE, le, 0) SIZES(RUN_WHILE, lo, 0) SIZES(RUN_WHILE, ls, 0)
 }
 
+/* ---- SVE2 pointer overlap predicates: WHILEWR WHILERW ------------------------------------------------ */
+
+typedef uint64_t (*hazard_fn)(uint8_t *pd, uint64_t a, uint64_t b);
+
+#define HAZARD_DEF(NAME, MN, T)                                                                        \
+    static uint64_t NAME(uint8_t *pd, uint64_t a, uint64_t b) {                                        \
+        uint64_t f;                                                                                    \
+        __asm__ volatile(SVE2_DIR MN " p2." T ", %2, %3\n\t" NZCV_OUT                                  \
+                         : "=&r"(f) : "r"(pd), "r"(a), "r"(b) : "p2", "cc", "memory");                  \
+        return f;                                                                                      \
+    }
+#define HAZARDS(X, MN, P) X(P##_b, MN, "b") X(P##_h, MN, "h") X(P##_s, MN, "s") X(P##_d, MN, "d")
+HAZARDS(HAZARD_DEF, "whilewr", wr)
+HAZARDS(HAZARD_DEF, "whilerw", rw)
+
+/* The two pointers are a few bytes to a few elements apart, in either order: the interesting range, including
+ * distances under one element. Low, high and arbitrary bases; every 16th pair is unrelated. */
+static void run_hazard(const char *name, const char *sz, hazard_fn fn) {
+    static const uint64_t APART[] = {0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 100, 4096};
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < CMP_ITERS; i++) {
+        uint64_t a = rng(), d = APART[rng() % NTAB(APART)], b;
+        if (i % 4 == 1) a %= 64;
+        if (i % 4 == 2) a = ~0ULL - a % 64;
+        b = rng() % 2 ? a + d : a - d;
+        if (i % 16 == 15) b = rng();
+        uint8_t pd[2];
+        uint64_t f = fn(pd, a, b);
+        uint8_t flags[8];
+        put_lane(flags, 0, 64, f);
+        fnv_bytes(&dg, pd, 2);
+        fnv_bytes(&dg, flags, 8);
+        if (i < DETAIL) {
+            printf("  %s.%s i=%u a=%016" PRIx64 " b=%016" PRIx64 " nzcv=%08" PRIx64, name, sz, i, a, b, f);
+            print_hex("pd", pd, 2);
+            printf("\n");
+        }
+    }
+    summary(name, sz, CMP_ITERS, &dg);
+}
+
+static void run_while_hazards(void) {
+    run_hazard("whilewr", "b", wr_b);
+    run_hazard("whilewr", "h", wr_h);
+    run_hazard("whilewr", "s", wr_s);
+    run_hazard("whilewr", "d", wr_d);
+    run_hazard("whilerw", "b", rw_b);
+    run_hazard("whilerw", "h", rw_h);
+    run_hazard("whilerw", "s", rw_s);
+    run_hazard("whilerw", "d", rw_d);
+}
+
 /* ---- predicate instructions: PTRUE/PTRUES, PFALSE, PTEST, predicate logic, CNTP, COMPACT, BRK ---- */
 
 /* NZCV is cleared first, so an instruction that must leave the flags alone shows 0 and the flags of a
@@ -2315,6 +2369,7 @@ int main(void) {
     run_shift("uqrshlr", "s", hv_uqrshlr_s, 4, 1);
     run_shift("uqrshlr", "d", hv_uqrshlr_d, 8, 1);
     run_cmp_and_while();
+    run_while_hazards();
 #define IMM_RUN(OP, T, I) run_tern(#OP "_imm" #I, #T, imm_##OP##_##T##_##I);
     IMM_ALL(IMM_RUN)
 #define PAIR_RUN(OP)                                                                                   \

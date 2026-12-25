@@ -585,6 +585,362 @@ fn sve_compiler_autovec_add_f32_sequence_all_tiers() {
     }
 }
 
+/// `(word, x0, x1, result predicate, NZCV)` for `WHILEWR`/`WHILERW p0, x0, x1` (and x30, XZR below), recorded from
+/// `qemu-aarch64` 8.2.2 at a 128-bit vector length.
+#[rustfmt::skip]
+const WHILE_HAZARD_ROWS: &[(u32, u64, u64, u16, u8)] = &[
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x0000100000000100, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x0000100000000101, 0x0001, 0xa),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x0000100000000102, 0x0003, 0xa),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x000010000000010f, 0x7fff, 0xa),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x0000100000000110, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x0000100000000164, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x00001000000000ff, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x00001000000000fd, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x00001000000000f0, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x0000100000000107, 0x007f, 0xa),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x00001000000000f9, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x0000100000000111, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x00001000000000ef, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000100000000100, 0x8000100000000100, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000000000000000, 0xfffffffffffffff0, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0xfffffffffffffff0, 0x0000000000000000, 0xffff, 0x8),
+    // whilewr p0.b, x0, x1
+    (0x25213000, 0x0000000000000000, 0x8000000000000000, 0xffff, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x0000100000000100, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x0000100000000102, 0x0001, 0xa),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x0000100000000105, 0x0005, 0xa),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x000010000000010e, 0x1555, 0xa),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x0000100000000110, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x00001000000001c8, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x00001000000000fe, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x00001000000000f9, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x00001000000000f0, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x0000100000000107, 0x0015, 0xa),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x00001000000000f9, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x0000100000000111, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x00001000000000ef, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000100000000100, 0x8000100000000100, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000000000000000, 0xfffffffffffffff0, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0xfffffffffffffff0, 0x0000000000000000, 0x5555, 0x8),
+    // whilewr p0.h, x0, x1
+    (0x25613000, 0x0000000000000000, 0x8000000000000000, 0x5555, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x0000100000000100, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x0000100000000104, 0x0001, 0xa),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x000010000000010a, 0x0011, 0xa),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x000010000000010c, 0x0111, 0xa),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x0000100000000110, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x0000100000000290, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x00001000000000fc, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x00001000000000f2, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x00001000000000f0, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x0000100000000107, 0x0001, 0xa),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x00001000000000f9, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x0000100000000111, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x00001000000000ef, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000100000000100, 0x8000100000000100, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000000000000000, 0xfffffffffffffff0, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0xfffffffffffffff0, 0x0000000000000000, 0x1111, 0x8),
+    // whilewr p0.s, x0, x1
+    (0x25a13000, 0x0000000000000000, 0x8000000000000000, 0x1111, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x0000100000000100, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x0000100000000108, 0x0001, 0xa),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x0000100000000114, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x0000100000000108, 0x0001, 0xa),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x0000100000000110, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x0000100000000420, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x00001000000000f8, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x00001000000000e4, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x00001000000000f0, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x0000100000000111, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x00001000000000ef, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000100000000100, 0x8000100000000100, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000000000000000, 0xfffffffffffffff0, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0xfffffffffffffff0, 0x0000000000000000, 0x0101, 0x8),
+    // whilewr p0.d, x0, x1
+    (0x25e13000, 0x0000000000000000, 0x8000000000000000, 0x0101, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x0000100000000100, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x0000100000000101, 0x0001, 0xa),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x0000100000000102, 0x0003, 0xa),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x000010000000010f, 0x7fff, 0xa),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x0000100000000110, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x0000100000000164, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x00001000000000ff, 0x0001, 0xa),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x00001000000000fd, 0x0007, 0xa),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x00001000000000f0, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x0000100000000107, 0x007f, 0xa),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x00001000000000f9, 0x007f, 0xa),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x0000100000000111, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x00001000000000ef, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000100000000100, 0x8000100000000100, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000000000000000, 0xfffffffffffffff0, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0xfffffffffffffff0, 0x0000000000000000, 0xffff, 0x8),
+    // whilerw p0.b, x0, x1
+    (0x25213010, 0x0000000000000000, 0x8000000000000000, 0xffff, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x0000100000000100, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x0000100000000102, 0x0001, 0xa),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x0000100000000105, 0x0005, 0xa),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x000010000000010e, 0x1555, 0xa),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x0000100000000110, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x00001000000001c8, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x00001000000000fe, 0x0001, 0xa),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x00001000000000f9, 0x0015, 0xa),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x00001000000000f0, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x0000100000000107, 0x0015, 0xa),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x00001000000000f9, 0x0015, 0xa),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x0000100000000111, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x00001000000000ef, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000100000000100, 0x8000100000000100, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000000000000000, 0xfffffffffffffff0, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0xfffffffffffffff0, 0x0000000000000000, 0x5555, 0x8),
+    // whilerw p0.h, x0, x1
+    (0x25613010, 0x0000000000000000, 0x8000000000000000, 0x5555, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x0000100000000100, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x0000100000000104, 0x0001, 0xa),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x000010000000010a, 0x0011, 0xa),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x000010000000010c, 0x0111, 0xa),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x0000100000000110, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x0000100000000290, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x00001000000000fc, 0x0001, 0xa),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x00001000000000f2, 0x0111, 0xa),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x00001000000000f0, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x0000100000000107, 0x0001, 0xa),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x00001000000000f9, 0x0001, 0xa),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x0000100000000111, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x00001000000000ef, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000100000000100, 0x8000100000000100, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000000000000000, 0xfffffffffffffff0, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0xfffffffffffffff0, 0x0000000000000000, 0x1111, 0x8),
+    // whilerw p0.s, x0, x1
+    (0x25a13010, 0x0000000000000000, 0x8000000000000000, 0x1111, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x0000100000000100, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x0000100000000108, 0x0001, 0xa),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x0000100000000114, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x0000100000000108, 0x0001, 0xa),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x0000100000000110, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x0000100000000420, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x00001000000000f8, 0x0001, 0xa),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x00001000000000e4, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x00001000000000f0, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x0000100000000111, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x00001000000000ef, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000100000000100, 0x8000100000000100, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000000000000000, 0xfffffffffffffff0, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0xfffffffffffffff0, 0x0000000000000000, 0x0101, 0x8),
+    // whilerw p0.d, x0, x1
+    (0x25e13010, 0x0000000000000000, 0x8000000000000000, 0x0101, 0x8),
+];
+
+fn run_while_hazard(word: u32, x0: u64, x1: u64, expected: u16, nzcv: u8) {
+    for &tier in tiers() {
+        let (cpu, _) = run_program(tier, &[word, SVC0], |cpu, _| {
+            cpu.regs.x[0] = x0;
+            cpu.regs.x[1] = x1;
+        });
+        let f = cpu.regs.pstate;
+        let got = (u8::from(f.n) << 3) | (u8::from(f.z) << 2) | (u8::from(f.c) << 1) | u8::from(f.v);
+        assert_eq!(
+            (cpu.regs.p[0], got),
+            (expected, nzcv),
+            "tier {tier} word {word:08x} x0 {x0:#x} x1 {x1:#x}"
+        );
+    }
+}
+
+#[test]
+fn sve_whilewr_whilerw_match_qemu_on_all_tiers() {
+    for &(word, x0, x1, expected, nzcv) in WHILE_HAZARD_ROWS {
+        run_while_hazard(word, x0, x1, expected, nzcv);
+    }
+}
+
+/// Pointers closer than one element apart but not equal. The Arm pseudocode divides the distance by the element size
+/// and rounds down, so the distance is 0 (or -1) elements and every element is active. `qemu-aarch64` 8.2.2 answers
+/// none active here, so these expected values are written from the pseudocode, not recorded from it.
+#[test]
+fn sve_whilewr_whilerw_with_pointers_under_one_element_apart_are_all_active() {
+    let base = 0x1000_0000_0100u64;
+    for (esize, bytes, all) in [(1u32, 2u64, 0x5555u16), (2, 4, 0x1111), (3, 8, 0x0101)] {
+        for word in [0x2521_3000u32, 0x2521_3010] {
+            let word = word | (esize << 22);
+            for delta in [1, bytes - 1] {
+                run_while_hazard(word, base, base + delta, all, 0x8);
+                run_while_hazard(word, base + delta, base, all, 0x8);
+            }
+        }
+    }
+}
+
+#[test]
+fn sve_whilewr_whilerw_register_31_is_the_zero_register() {
+    for (word, expected, nzcv) in [
+        (0x253F_33C0u32, 0xFFFF, 0x8u8), // whilewr p0.b, x30, xzr: 0 - 5 is behind, all active
+        (0x253F_33D0, 0x001F, 0xA),      // whilerw p0.b, x30, xzr: 5 bytes apart
+        (0x2525_33E0, 0x001F, 0xA),      // whilewr p0.b, xzr, x5
+    ] {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, SVC0], |cpu, _| {
+                cpu.regs.x[5] = 5;
+                cpu.regs.x[30] = 5;
+                cpu.regs.sp = 0x2000;
+            });
+            let f = cpu.regs.pstate;
+            let got = (u8::from(f.n) << 3) | (u8::from(f.z) << 2) | (u8::from(f.c) << 1) | u8::from(f.v);
+            assert_eq!((cpu.regs.p[0], got), (expected, nzcv), "tier {tier} word {word:08x}");
+        }
+    }
+}
+
+#[test]
+fn sve_whilewr_whilerw_decode_and_unimplemented_neighbours() {
+    assert_eq!(
+        decoder::decode(0x25FF_33DF), // whilerw p15.d, x30, xzr
+        Instruction::Sve(SveOp::WhileHazard {
+            pd: 15,
+            rn: 30,
+            rm: 31,
+            esize: 3,
+            read_after_write: true
+        })
+    );
+    for raw in [
+        0x2521_3400u32, // bit 10 set (unallocated)
+        0x2521_3800,    // bit 11 set (unallocated)
+        0x2521_3C00,    // bits 11 and 10 set (unallocated)
+        0x2521_0001,    // SVE2 WHILEGE (not implemented)
+        0x2521_1811,    // SVE2 WHILEHI (not implemented)
+    ] {
+        assert!(
+            matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
+            "{raw:08x} must stay Unimplemented"
+        );
+    }
+}
+
 #[test]
 fn sve_ptrue_ptrues_and_while_all_tiers() {
     // ptrue p0.b (0x2518_e3e0); ptrue p1.h, vl4 (0x2558_e081); ptrue p2.s (0x2598_e3e2);

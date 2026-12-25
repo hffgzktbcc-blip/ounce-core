@@ -1731,6 +1731,10 @@ mod sve {
                     &[p(f.u("pd")?, f.u("esize")?), gp(f.u("rn")?, sf), gp(f.u("rm")?, sf)],
                 )
             }
+            "WhileHazard" => one(
+                if f.b("read_after_write")? { "whilerw" } else { "whilewr" },
+                &[p(f.u("pd")?, f.u("esize")?), gp(f.u("rn")?, true), gp(f.u("rm")?, true)],
+            ),
             "DupElem" => {
                 let (esize, index) = (f.u("esize")?, f.u("index")?);
                 let zn = f.u("zn")?;

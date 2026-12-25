@@ -3,7 +3,7 @@
 //!
 //! Implements the PR 1–6 SVE instructions from #648:
 //! - `RDVL`, `CNTB`/`CNTH`/`CNTW`/`CNTD`, `CNTP`, `INCB`/`INCH`/`INCW`/`INCD`, `DECB`/`DECH`/`DECW`/`DECD`, `ADDVL`, `ADDPL`
-//! - `PTRUE`/`PTRUES`, `PFALSE`, `PTEST`, `BRKA`/`BRKB`/`BRKAS`/`BRKBS`, `AND`/`BIC`/`EOR`/`ORR`/`NAND`/`NOR`/`ORN` (`S`) on predicates, `WHILELT`/`WHILELO`/`WHILELE`/`WHILELS`
+//! - `PTRUE`/`PTRUES`, `PFALSE`, `PTEST`, `BRKA`/`BRKB`/`BRKAS`/`BRKBS`, `AND`/`BIC`/`EOR`/`ORR`/`NAND`/`NOR`/`ORN` (`S`) on predicates, `WHILELT`/`WHILELO`/`WHILELE`/`WHILELS`, SVE2 `WHILEWR`/`WHILERW`
 //! - `INDEX`, `SEL`, `COMPACT`, `MOVPRFX` (unpredicated and `/M`/`/Z`), `DUP` element/GPR/imm, `CPY` (`Pg/{M,Z}`, imm)
 //! - `LDR`/`STR Zt`, `LDR`/`STR Pt`, `LD1{B,H,W,D}`/`ST1{B,H,W,D}` (`Pg/Z` and `Pg`), widening `LD1`/`LD1S` and narrowing `ST1`
 //! - Unpredicated and predicated (`Pg/M`) `ADD`/`SUB`/`MUL`/`MLA`/`MLS`/`MAD`/`MSB`, `ABS`/`NEG`/`SMAX`/`UMAX`/`SMIN`/`UMIN`, `AND`/`ORR`/`EOR`/`BIC`, `LSL`/`LSR`/`ASR` `#imm`
@@ -223,6 +223,16 @@ pub enum SveOp {
         sf: bool,
         unsigned: bool,
         eq: bool,
+    },
+    /// SVE2 `WHILEWR`/`WHILERW`: a predicate of the leading elements that one vector step may take without the accesses
+    /// through the two pointers overlapping.
+    WhileHazard {
+        pd: u8,
+        rn: u8,
+        rm: u8,
+        esize: u8,
+        /// `WHILERW`: the distance counts in both directions.
+        read_after_write: bool,
     },
     DupElem {
         zd: u8,
@@ -1215,6 +1225,16 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             esize: ((raw >> 22) & 3) as u8,
             pattern: ((raw >> 5) & 31) as u8,
             set_flags: ((raw >> 16) & 1) != 0,
+        });
+    }
+    // SVE2 `WHILEWR` (bit 4 clear) and `WHILERW`.
+    if (raw & 0xFF20_FC00) == 0x2520_3000 {
+        return Some(SveOp::WhileHazard {
+            pd: (raw & 15) as u8,
+            rn: ((raw >> 5) & 31) as u8,
+            rm: ((raw >> 16) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            read_after_write: (raw >> 4) & 1 != 0,
         });
     }
     if (raw & 0xFF20_E400) == 0x2520_0400 {
@@ -2672,6 +2692,28 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 cur = cur.wrapping_add(1) & rmask;
             }
             let pred = pred_from_count(count, esize);
+            cpu.regs.p[pd as usize] = pred;
+            pred_test_all_mask(cpu, pred, esize);
+        }
+        SveOp::WhileHazard {
+            pd,
+            rn,
+            rm,
+            esize,
+            read_after_write,
+        } => {
+            let elements = i128::from(vl >> esize);
+            let bytes = 1i128 << esize;
+            let distance = i128::from(cpu.regs.read_x(rm)) - i128::from(cpu.regs.read_x(rn));
+            // Arm `WHILEWR`/`WHILERW`: the distance in whole elements, rounded down (also below zero).
+            let diff = if read_after_write {
+                distance.abs() / bytes
+            } else {
+                distance.div_euclid(bytes)
+            };
+            let all = if read_after_write { diff == 0 } else { diff <= 0 };
+            let count = if all { elements } else { diff.min(elements) };
+            let pred = pred_from_count(count as u64, esize);
             cpu.regs.p[pd as usize] = pred;
             pred_test_all_mask(cpu, pred, esize);
         }
