@@ -68,3 +68,25 @@ for s in range(lo, hi):
     else:
         os.remove(S); os.remove(E)
     res.write(json.dumps(rec) + "\n"); res.flush()
+
+# Summary for the job log (artifacts may not be readable where the results are collected).
+res.close()
+n = asm = sigill = mism = unstable = 0
+shown = 0
+for ln in open(os.path.join(outd, f"res-{prof}-{lo}.jsonl")):
+    r = json.loads(ln); n += 1
+    if "asm_error" in r: asm += 1; continue
+    if r.get("chip_sigill"): sigill += 1; continue
+    if "bad" in r:
+        if not r.get("chip_stable", True): unstable += 1; continue
+        mism += 1
+        if shown < 6:
+            shown += 1
+            for cpu, b in r["bad"].items():
+                d = dict(list(b["diff"].items())[:6])
+                print(f"MISMATCH seed={r['seed']} prof={prof} engine={cpu} rc={b['rc']} err={b['err'][-160:]!r} diff={json.dumps(d)[:900]}")
+            src = os.path.join(outd, "bad", f"d_{prof}_{r['seed']}.S")
+            if os.path.exists(src) and shown <= 2:
+                print("SOURCE " + open(src).read().replace("\n", " ; ")[:3000])
+print(f"SUMMARY prof={prof} seeds={lo}-{hi} programs={n} asm_errors={asm} chip_sigill={sigill} "
+      f"chip_unstable={unstable} mismatched={mism} engines={' '.join(ENGINES)}")

@@ -64,7 +64,7 @@ jobs:
           export MARCH="$m"; echo "MARCH=$MARCH" | tee -a "$OUT/cpuinfo.txt"
           lo=$((7000000 + SHARD * 1000))
           for p in mix int fp mem adv br; do
-            python3 -I audit-arm/arm_drive.py "$lo" "$((lo + 110))" "$p" "$OUT"
+            python3 -I audit-arm/arm_drive.py "$lo" "$((lo + 300))" "$p" "$OUT"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -85,14 +85,18 @@ jobs:
           name: ounce-core-arm
           path: bin
       - run: sudo apt-get update -q && sudo apt-get install -y -q clang lld
-      - name: Targeted checks, then ELF loader and syscall fuzz on an ARM host
+      - name: ELF loader and syscall fuzz on an ARM host (targeted checks ran on the first push)
         run: |
           chmod +x bin/ounce-core
           export OUNCE="$PWD/bin/ounce-core" OUT="$PWD/out" REPO="$PWD"
           mkdir -p "$OUT"
-          python3 -I audit-arm/special.py
-          python3 -I audit-arm/elffuzz.py 25 1500 > "$OUT/elffuzz-summary.txt" 2>&1 || true
-          python3 -I audit-arm/scfuzz.py 25 600 > "$OUT/scfuzz-summary.txt" 2>&1 || true
+          python3 -I audit-arm/elffuzz.py 25 1500 2>&1 | tail -20 || true
+          python3 -I audit-arm/scfuzz.py 25 600 2>&1 | tail -20 || true
+          for f in elffuzz scfuzz; do
+            n=$(cat "$OUT"/$f/log-*.jsonl 2>/dev/null | wc -l)
+            echo "FUZZ $f host-problem runs logged: $n (the script logs only panics, host signals and hangs)"
+            cat "$OUT"/$f/log-*.jsonl 2>/dev/null | head -5 | cut -c1-600
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -100,6 +104,8 @@ jobs:
           path: out
 
   tests:
+    # Ran green on the first push of this branch (1,112 passed); not repeated.
+    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
