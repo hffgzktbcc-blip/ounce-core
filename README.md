@@ -22,6 +22,23 @@ Ounce-Core is not a faster QEMU. It is a *correctness* emulator: you run an ARM6
 | **Checked against itself** | Deterministic runs with exact instruction counts, a system-call trace, a JSON report and a browser playground. Engines agreeing is a regression check, never the correctness claim. |
 | **One download** | Release archives for Windows, macOS and Linux; no Docker, no VM. QEMU's user mode runs only on Linux and BSD hosts. |
 
+## Real programs it runs
+
+| Real software | What was checked |
+|---|---|
+| **24 pure-Rust crates, their own test suites** | The same per-test results under `run-elf` as a native run; all 24 also matched on GitHub's Arm server ([crates and counts](docs/REAL_CRATES.md)). |
+| **C libraries and VMs**: SQLite, Lua, QuickJS, wasm3, zlib, zstd, LZ4, cJSON, BLAKE3 and more | [70 differential harnesses](docs/verify/differential.json), each with a reference built for the host; LZ4, xxHash, cJSON and zlib run in CI. |
+| **Linux distribution binaries** | Alpine's `apk --version` and Ubuntu 24.04 `glibc` tools run with `--root` ([what works today](docs/WHAT_WORKS_TODAY.md)). |
+
+## New on `main`, coming in v1.3.0 (28 December)
+
+- Debug a guest program with GDB: `run-elf --gdb=PORT` (interpreter only).
+- Tier-4 now compiles vector loads and stores, vector floating-point and simple atomics.
+- More Linux signal support: `sigwait`, `signalfd`, and a signal now ends a waiting `select` or `epoll`.
+- More SVE instructions.
+
+The release download below is v1.2.0, which does not have these. To try them now: `cargo install --git https://github.com/hffgzktbcc-blip/ounce-core` (add `--features native-jit` for Tier-4). Full notes: [v1.3.0](docs/releases/v1.3.0.md).
+
 ## Quick start
 
 Zero install: **[open the playground](https://hffgzktbcc-blip.github.io/ounce-core/playground/)**.
