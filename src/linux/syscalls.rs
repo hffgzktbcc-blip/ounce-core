@@ -3234,6 +3234,8 @@ impl Process {
             // /etc/passwd, as without nscd)
             198 => -EAFNOSUPPORT,
             199 => self.sys_socketpair(a[0], a[1], a[2], a[3], mmu),
+            // getsockname and getpeername
+            204 | 205 => self.sys_sockname(a[0], a[1], a[2], mmu),
             206 => return self.sys_sendto(a, mmu, out),
             207 => return self.sys_recvfrom(a, mmu),
             // sendfile(2) between two files copies; for anything else (pipes, terminals) EINVAL, which is what Linux
@@ -3782,6 +3784,28 @@ impl Process {
     }
 
     /// `socketpair(domain, type, protocol, sv)`: connected `AF_UNIX` stream or datagram ends.
+    /// getsockname and getpeername. Every socket here is one end of an `AF_UNIX` pair, which has no name, so both
+    /// answer with the address family alone.
+    fn sys_sockname(&self, fd: u64, addr: u64, addr_len: u64, mmu: &mut Memory) -> i64 {
+        if let Err(e) = self.socket_of(fd) {
+            return e;
+        }
+        let Ok(room) = mmu.read_u32(addr_len) else {
+            return -EFAULT;
+        };
+        if (room as i32) < 0 {
+            return -EINVAL;
+        }
+        let family = 1u16.to_le_bytes(); // AF_UNIX
+        let n = family.len().min(room as usize);
+        if (n > 0 && mmu.write_bytes(addr, &family[..n]).is_err())
+            || mmu.write_u32(addr_len, family.len() as u32).is_err()
+        {
+            return -EFAULT;
+        }
+        0
+    }
+
     fn sys_socketpair(&mut self, domain: u64, kind: u64, protocol: u64, sv: u64, mmu: &mut Memory) -> i64 {
         let kind = kind as u32;
         let flags = kind & !0xf;
@@ -8821,6 +8845,8 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         201 => "listen",
         202 => "accept",
         203 => "connect",
+        204 => "getsockname",
+        205 => "getpeername",
         206 => "sendto",
         207 => "recvfrom",
         211 => "sendmsg",
