@@ -2958,13 +2958,23 @@ impl Process {
             SYS_PPOLL if a[1] == 0 && a[2] == 0 && self.itimer_interrupts_within(u128::MAX).is_some() => {
                 return self.pause_for_alarm();
             }
-            SYS_PPOLL => match self.sys_ppoll(a, mmu) {
-                // `ppoll` does not wait here, so with time left to wait "nothing ready" is not yet Linux's answer
-                0 if has_time_to_wait(a[2], mmu) && self.polls_signalfd(a[0], a[1], mmu) => {
-                    return Outcome::Unimplemented("ppoll that would wait for a signalfd".into());
-                }
-                count => count,
-            },
+            SYS_PPOLL => {
+                let outcome = match self.sys_ppoll(a, mmu) {
+                    // `ppoll` answers at once, so with time left to wait "nothing ready" is not yet Linux's answer. The
+                    // one wait it makes is for signalfds alone, with no timeout and no interval timer
+                    0 if has_time_to_wait(a[2], mmu) && self.polls_signalfd(a[0], a[1], mmu) => {
+                        if a[2] != 0 || self.itimer.is_some() || !self.polls_only_signalfds(a[0], a[1], mmu) {
+                            return Outcome::Unimplemented("ppoll that would wait for a signalfd".into());
+                        }
+                        let mask = (a[3] != 0).then(|| mmu.read_u64(a[3]).unwrap_or_default());
+                        self.wait_timed = false;
+                        // `EAGAIN` asks the runner to make the thread wait and run the call again
+                        self.wait_for_ready(mask, false).unwrap_or(Outcome::Return(-EAGAIN))
+                    }
+                    count => Outcome::Return(count),
+                };
+                return self.end_ready_wait(outcome);
+            }
             SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_FSTAT => self.sys_fstat(a[0], a[1], mmu),
@@ -5895,6 +5905,11 @@ impl Process {
             }
             _ => false,
         })
+    }
+
+    /// Whether every descriptor a `pollfd` array names is a signalfd.
+    fn polls_only_signalfds(&self, fds: u64, nfds: u64, mmu: &Memory) -> bool {
+        Self::polled_fds(fds, nfds, mmu).all(|fd| self.is_signalfd(fd.into()))
     }
 
     fn sys_epoll_create1(&mut self, flags: u64) -> i64 {
