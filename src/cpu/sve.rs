@@ -11,6 +11,7 @@
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - Immediate operand: integer `ADD`/`SUB`/`SUBR` and saturating forms, `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FDUP`/`FCPY`, unpredicated `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN`, `FCM<cc> #0.0`
 //! - Element counts on vectors (`INC`/`DEC<H|W|D>`) and saturating `SQINC`/`UQINC`/`SQDEC`/`UQDEC` (vector and scalar)
+//! - Unpredicated `MUL`, `SMULH`, `UMULH`, `SQADD`, `UQADD`, `SQSUB`, `UQSUB`, two-register `TBL` and `TBX`
 //! - `LD2`/`LD3`/`LD4` and `ST2`/`ST3`/`ST4` (B, H, W, D), immediate and register offsets
 //! - `LD1RB` to `LD1RD` (load and broadcast, signed forms too) and `LD1RQB`/`H`/`W`/`D`
 //! - Predicated `SUBR`, `SABD`, `UABD`, `SMULH`, `UMULH`, `SDIV`, `UDIV`, `SDIVR`, `UDIVR`
@@ -94,6 +95,18 @@ pub enum UnaryOp {
     Revh,
     Revw,
     Rbit,
+}
+
+/// Unpredicated integer operation on two vectors, beyond `ADD` and `SUB`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VecIntOp {
+    Mul,
+    Smulh,
+    Umulh,
+    Sqadd,
+    Uqadd,
+    Sqsub,
+    Uqsub,
 }
 
 /// The offset from the base register of an `LD1RQ*` or a multi-register load or store.
@@ -829,6 +842,28 @@ pub enum SveOp {
         esize: u8,
         msz: u8,
         signed: bool,
+    },
+    /// SVE2 unpredicated `MUL`, `SMULH`, `UMULH`, and `SQADD`, `UQADD`, `SQSUB`, `UQSUB` (vectors).
+    VecInt {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        op: VecIntOp,
+    },
+    /// SVE2 `TBL` with a two-register table (`Zn`, `Zn+1`): an index past both gives zero.
+    Tbl2 {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+    },
+    /// SVE2 `TBX`: like `TBL`, but an index past the table leaves the lane of `Zd`.
+    Tbx {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
     },
     /// `LD2`/`LD3`/`LD4` (B, H, W, D): load `nregs` registers, one lane each from consecutive elements (zeroing).
     LdStruct {
@@ -1571,6 +1606,28 @@ pub fn decode(raw: u32) -> Option<SveOp> {
         } else {
             SveOp::Sub { zd, zn, zm, esize }
         });
+    }
+    // Unpredicated MUL/SMULH/UMULH (SVE2) and saturating add/subtract: opcode in bits 12:10 under 0x04.
+    if (raw & 0xFF20_E000) == 0x0420_0000 || (raw & 0xFF20_E000) == 0x0420_6000 {
+        let op = match (raw >> 10) & 63 {
+            0b00_0100 => Some(VecIntOp::Sqadd),
+            0b00_0101 => Some(VecIntOp::Uqadd),
+            0b00_0110 => Some(VecIntOp::Sqsub),
+            0b00_0111 => Some(VecIntOp::Uqsub),
+            0b01_1000 => Some(VecIntOp::Mul),
+            0b01_1010 => Some(VecIntOp::Smulh),
+            0b01_1011 => Some(VecIntOp::Umulh),
+            _ => None,
+        };
+        if let Some(op) = op {
+            return Some(SveOp::VecInt {
+                zd: (raw & 31) as u8,
+                zn: ((raw >> 5) & 31) as u8,
+                zm: ((raw >> 16) & 31) as u8,
+                esize: ((raw >> 22) & 3) as u8,
+                op,
+            });
+        }
     }
     // Predicated `ORR`/`EOR`/`AND`/`BIC`: before the predicated integer block, which shares their top bits and
     // returns for every operation it does not know.
@@ -2544,6 +2601,15 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             zdn: (raw & 31) as u8,
             zm: ((raw >> 5) & 31) as u8,
             imm: ((((raw >> 16) & 31) << 3) | ((raw >> 10) & 7)) as u8,
+        });
+    }
+    if (raw & 0xFF20_F800) == 0x0520_2800 {
+        let (zd, zn, zm) = ((raw & 31) as u8, ((raw >> 5) & 31) as u8, ((raw >> 16) & 31) as u8);
+        let esize = ((raw >> 22) & 3) as u8;
+        return Some(if (raw >> 10) & 1 == 0 {
+            SveOp::Tbl2 { zd, zn, zm, esize }
+        } else {
+            SveOp::Tbx { zd, zn, zm, esize }
         });
     }
     if (raw & 0xFF20_FC00) == 0x0520_3000 {
@@ -4680,6 +4746,52 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                     (res as u64) & mask
                 } else {
                     ((d >> shift) as u64) & mask
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::VecInt { zd, zn, zm, esize, op } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let (n, m) = (cpu.regs.read_q(zn), cpu.regs.read_q(zm));
+            let mut out = 0u128;
+            for i in 0..(vl >> esize) as u32 {
+                let shift = i * bits;
+                let (a, b) = ((n >> shift) as u64 & mask, (m >> shift) as u64 & mask);
+                let (sa, sb) = (sign_extend_u64(a, bits), sign_extend_u64(b, bits));
+                let r = match op {
+                    VecIntOp::Mul => a.wrapping_mul(b) & mask,
+                    VecIntOp::Smulh => ((i128::from(sa) * i128::from(sb)) >> bits) as u64 & mask,
+                    VecIntOp::Umulh => ((u128::from(a) * u128::from(b)) >> bits) as u64,
+                    VecIntOp::Sqadd => sat_add(a, i128::from(sb), bits, false),
+                    VecIntOp::Uqadd => sat_add(a, i128::from(b), bits, true),
+                    VecIntOp::Sqsub => sat_add(a, -i128::from(sb), bits, false),
+                    VecIntOp::Uqsub => sat_add(a, -i128::from(b), bits, true),
+                };
+                out |= u128::from(r) << shift;
+            }
+            cpu.regs.write_q(zd, out);
+        }
+        SveOp::Tbl2 { zd, zn, zm, esize } | SveOp::Tbx { zd, zn, zm, esize } => {
+            let extends = matches!(op, SveOp::Tbx { .. });
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let lanes = vl >> esize;
+            let table = [cpu.regs.read_q(zn), cpu.regs.read_q((zn + 1) % 32)];
+            // `TBX` indexes one register and keeps the lane of `Zd` past it; `TBL` indexes both and gives zero.
+            let entries = if extends { lanes } else { 2 * lanes };
+            let (old, indices) = (cpu.regs.read_q(zd), cpu.regs.read_q(zm));
+            let mut out = 0u128;
+            for i in 0..lanes as u32 {
+                let shift = i * bits;
+                let index = (indices >> shift) as u64 & mask;
+                let r = if index < entries {
+                    (table[(index / lanes) as usize] >> ((index % lanes) as u32 * bits)) as u64 & mask
+                } else if extends {
+                    (old >> shift) as u64 & mask
+                } else {
+                    0
                 };
                 out |= u128::from(r) << shift;
             }

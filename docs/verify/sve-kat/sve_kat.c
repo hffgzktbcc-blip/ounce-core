@@ -33,6 +33,7 @@
  * It also covers predicated SDIV, UDIV, their reversed forms, SUBR, SABD, UABD, SMULH and UMULH.
  * It also covers the load-and-broadcast instructions LD1R* and LD1RQ*.
  * It also covers the multi-register loads and stores LD2 to LD4 and ST2 to ST4.
+ * It also covers the unpredicated MUL, SMULH, UMULH and saturating add/subtract, and two-register TBL and TBX.
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -2181,6 +2182,29 @@ static void run_multi_register(void) {
     MULTI_ALL(MULTI_CALL)
 }
 
+/* ---- unpredicated multiplies, saturating arithmetic and the SVE2 table lookups ----------------------- */
+
+#define VB(X, OP, T) X(OP##_##T##_vectors, #OP " z0." #T ", z0." #T ", z1." #T)
+#define VECTORS_ALL(X)                                                                                 \
+    VB(X, mul, b) VB(X, mul, h) VB(X, mul, s) VB(X, mul, d) VB(X, smulh, b) VB(X, smulh, h)           \
+    VB(X, smulh, s) VB(X, smulh, d) VB(X, umulh, b) VB(X, umulh, h) VB(X, umulh, s) VB(X, umulh, d)   \
+    VB(X, sqadd, b) VB(X, sqadd, h) VB(X, sqadd, s) VB(X, sqadd, d) VB(X, uqadd, b) VB(X, uqadd, h)   \
+    VB(X, uqadd, s) VB(X, uqadd, d) VB(X, sqsub, b) VB(X, sqsub, h) VB(X, sqsub, s) VB(X, sqsub, d)   \
+    VB(X, uqsub, b) VB(X, uqsub, h) VB(X, uqsub, s) VB(X, uqsub, d)
+#define TB(X, T)                                                                                       \
+    X(tbl2_##T, "tbl z0." #T ", {z0." #T ", z1." #T "}, z1." #T)                                      \
+    X(tbx_##T, "tbx z0." #T ", z1." #T ", z1." #T)
+#define TABLES_ALL(X) TB(X, b) TB(X, h) TB(X, s) TB(X, d)
+VECTORS_ALL(DATA_DEF)
+TABLES_ALL(DATA_DEF)
+
+static void run_vector_arithmetic(void) {
+#define VECTORS_CALL(NAME, INSN) run_data(INSN, NAME, 0);
+    VECTORS_ALL(VECTORS_CALL)
+#define TABLES_CALL(NAME, INSN) run_data(INSN, NAME, operand_lane_bytes(INSN));
+    TABLES_ALL(TABLES_CALL)
+}
+
 int main(void) {
     int64_t vl = read_vl();
     printf("VL=%lld\n", (long long)vl);
@@ -2639,6 +2663,7 @@ int main(void) {
     run_predicated_divides();
     run_load_broadcast();
     run_multi_register();
+    run_vector_arithmetic();
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;

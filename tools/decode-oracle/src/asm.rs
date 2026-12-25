@@ -1800,6 +1800,19 @@ mod sve {
                 };
                 one(m, &[format!("{{{}}}", z(f.u("zt")?, f.u("esize")?)), merge(f.u("pg")?, false), address])
             }
+            "VecInt" => {
+                let e = f.u("esize")?;
+                one(f.kind("op")?, &[z(f.u("zd")?, e), z(f.u("zn")?, e), z(f.u("zm")?, e)])
+            }
+            "Tbl2" => {
+                let (e, zn) = (f.u("esize")?, f.u("zn")?);
+                let table = format!("{{{}, {}}}", z(zn, e), z((zn + 1) % 32, e));
+                one("tbl", &[z(f.u("zd")?, e), table, z(f.u("zm")?, e)])
+            }
+            "Tbx" => {
+                let e = f.u("esize")?;
+                one("tbx", &[z(f.u("zd")?, e), z(f.u("zn")?, e), z(f.u("zm")?, e)])
+            }
             "LdStruct" | "StStruct" => {
                 let load = variant == "LdStruct";
                 let (msz, nregs, rn) = (f.u("msz")?, f.u("nregs")?, f.u("rn")?);
