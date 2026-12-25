@@ -5528,28 +5528,30 @@ impl Process {
         (ready, count)
     }
 
-    /// Nanoseconds until `fd` becomes readable by time alone: its timer or a `SIGALRM` for it, or those of what the
-    /// epoll instance it is watches.
-    fn fd_next_timer(&mut self, fd: u32) -> Option<u128> {
-        match self.file_of(fd).map(|f| f.kind)? {
-            FileKind::SignalFd(id) => self.signalfd_alarm(id),
-            FileKind::Epoll(id) => self.epoll_next_timer(id),
-            FileKind::TimerFd(id) => {
-                self.timerfd_sync(id);
-                let expiry = self.timerfds().get(&id).and_then(|t| t.next_expiry_ns)?;
-                Some(expiry.saturating_sub(self.timerfd_now(id)))
-            }
-            _ => None,
-        }
-    }
-
-    /// Nanoseconds until the first descriptor in `select`'s read set becomes readable by time alone.
+    /// Nanoseconds until the first armed timerfd in the read set expires, or until a `SIGALRM` for a signalfd in it;
+    /// an epoll instance in the set counts with the timers and signalfds it watches.
     fn select_next_timer(&mut self, n: u32, read: &[u64]) -> Option<u128> {
         let mut first: Option<u128> = None;
         for fd in 0..n {
-            if read[fd as usize / 64] & (1 << (fd % 64)) != 0 {
-                first = first.into_iter().chain(self.fd_next_timer(fd)).min();
+            if read[fd as usize / 64] & (1 << (fd % 64)) == 0 {
+                continue;
             }
+            let kind = self.file_of(fd).map(|f| f.kind);
+            if let Some(FileKind::SignalFd(id)) = kind {
+                first = first.into_iter().chain(self.signalfd_alarm(id)).min();
+            }
+            if let Some(FileKind::Epoll(id)) = kind {
+                first = first.into_iter().chain(self.epoll_next_timer(id)).min();
+            }
+            let Some(FileKind::TimerFd(id)) = kind else {
+                continue;
+            };
+            self.timerfd_sync(id);
+            let Some(expiry) = self.timerfds().get(&id).and_then(|t| t.next_expiry_ns) else {
+                continue;
+            };
+            let wait = expiry.saturating_sub(self.timerfd_now(id));
+            first = Some(first.map_or(wait, |f| f.min(wait)));
         }
         first
     }
@@ -6248,24 +6250,28 @@ impl Process {
             .collect()
     }
 
-    /// Nanoseconds until the first polled descriptor that is waited for becomes readable by time alone.
-    fn poll_next_timer(&mut self, polled: &[(i32, u16)]) -> Option<u128> {
-        let mut first: Option<u128> = None;
-        for &(fd, events) in polled {
-            // POLLIN, POLLRDNORM
-            let Some(fd) = u32::try_from(fd).ok().filter(|_| events & 0x0041 != 0) else {
-                continue;
-            };
-            first = first.into_iter().chain(self.fd_next_timer(fd)).min();
-        }
-        first
+    /// Whether a `ppoll` with no timeout can wait for what it asks about: pipes, sockets and `eventfd`s, which only
+    /// another thread or process changes, and no interval timer armed. Timed waits run out together and a `SIGALRM`
+    /// with a handler ends no parked wait, so anything that depends on the clock still answers at once.
+    fn waits_for_peers(&self, polled: &[(i32, u16)]) -> bool {
+        let mut fds = polled.iter().filter_map(|&(fd, _)| u32::try_from(fd).ok()).peekable();
+        self.itimer.is_none()
+            && fds.peek().is_some()
+            && fds.all(|fd| {
+                let Some(FileKind::Inode(ino)) = self.file_of(fd).map(|f| f.kind) else {
+                    return false;
+                };
+                matches!(
+                    self.inodes().get(&ino).map(|i| &i.kind),
+                    Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
+                )
+            })
     }
 
-    /// `ppoll`, which is what `poll` is on AArch64. With nothing ready and no timeout it returns `EAGAIN` and the runner
-    /// makes the thread wait, under the call's signal mask until a handled signal ends it with `EINTR`, as for
-    /// `pselect6`. With a timeout it answers at once: time beside a sleeping process is not kept well enough to run out.
+    /// `ppoll`, which is what `poll` is on AArch64. With nothing ready and no timeout, on what `waits_for_peers` or on
+    /// signalfds, it returns `EAGAIN` and the runner makes the thread wait, under the call's signal mask until a handled
+    /// signal ends it with `EINTR`, as for `pselect6`. Otherwise it answers at once.
     fn sys_ppoll(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
-        let expired = std::mem::take(&mut self.wait_expired);
         let [fds_ptr, nfds, tmo_ptr, sigmask_ptr, sigsetsize, _] = a;
         let fail = |e: i64| Outcome::Return(-e);
         if nfds > u64::from(NOFILE_LIMIT) {
@@ -6306,40 +6312,19 @@ impl Process {
             let fd = i32::from_le_bytes(buf[0..4].try_into().unwrap());
             polled.push((fd, u16::from_le_bytes(buf[4..6].try_into().unwrap())));
         }
-        let mut revents = self.poll_scan(&polled);
+        let revents = self.poll_scan(&polled);
         let mut ended = None;
         if revents.iter().all(|&r| r == 0) && !no_wait {
             // the one wait on a signalfd that is modelled is for signalfds alone, with no timeout and no interval timer
-            if self.polls_signalfd(fds_ptr, nfds, mmu)
-                && (tmo_ptr != 0 || self.itimer.is_some() || !self.polls_only_signalfds(fds_ptr, nfds, mmu))
-            {
+            let signalfd = self.polls_signalfd(fds_ptr, nfds, mmu);
+            if signalfd && (tmo_ptr != 0 || self.itimer.is_some() || !self.polls_only_signalfds(fds_ptr, nfds, mmu)) {
                 return Outcome::Unimplemented("ppoll that would wait for a signalfd".into());
             }
-            if tmo_ptr == 0 {
+            if tmo_ptr == 0 && (signalfd || self.waits_for_peers(&polled)) {
                 ended = self.wait_for_ready(mask, false);
                 if ended.is_none() {
-                    let timer = self.poll_next_timer(&polled);
-                    if !expired {
-                        self.wait_timed = timer.is_some();
-                        return fail(EAGAIN);
-                    }
-                    // no other thread can run: the first of the timer and an alarm ends the wait
-                    let alarm = self.alarm_ending_ready_wait();
-                    let Some(wait) = timer.into_iter().chain(alarm).min() else {
-                        self.wait_timed = false;
-                        return fail(EAGAIN);
-                    };
-                    if let Some(stop) = self.wait_on_clock(wait, "asked poll to wait") {
-                        return stop;
-                    }
-                    if let Some(stop) = self.alarm_before_rescan() {
-                        return stop;
-                    }
-                    revents = self.poll_scan(&polled);
-                    // the time has passed, so only a signal that ends this wait still counts: nothing starts it over
-                    if revents.iter().all(|&r| r == 0) {
-                        ended = self.wait_for_ready(mask, false).filter(|end| *end != Outcome::Restart);
-                    }
+                    self.wait_timed = false;
+                    return fail(EAGAIN);
                 }
             }
         }

@@ -1,10 +1,8 @@
 /* ppoll, which is poll on AArch64, with no timeout waits for what it asks about: a pipe to fill or drain, a hang-up, a
- * timer, an epoll instance, a signal or another thread. Every line is what Linux and qemu-aarch64 8.2.2 print. */
+ * signal or another thread. A timer is polled as before, beside a timed wait it must not end. Every line is what Linux and qemu-aarch64 8.2.2 print. */
 #include "common.h"
 
 #define SYS_eventfd2 19
-#define SYS_epoll_create1 20
-#define SYS_epoll_ctl 21
 #define SYS_openat 56
 #define SYS_close 57
 #define SYS_pipe2 59
@@ -39,10 +37,6 @@ struct timespec {
 };
 struct itimerspec {
     struct timespec interval, value;
-};
-struct epoll_event {
-    unsigned int events, pad;
-    u64 data;
 };
 struct ksigaction {
     u64 handler, flags, restorer, mask;
@@ -96,6 +90,19 @@ static void on_usr1(int sig) {
     handled++;
 }
 
+static volatile int timer_done;
+static void poll_timer(void) {
+    int timer = (int)sys6(SYS_timerfd_create, 1, 0, 0, 0, 0, 0);
+    struct itimerspec in = {{0, 0}, {0, 1000000L}};
+    sys6(SYS_timerfd_settime, (u64)timer, 0, (u64)&in, 0, 0, 0);
+    struct pollfd p = {timer, POLLIN, 0};
+    while (sys6(SYS_ppoll, (u64)&p, 1, 0, 0, 8, 0) == 0) {
+        sleep_ms(1);
+    }
+    timer_done = 1;
+    sys6(SYS_futex, (u64)&timer_done, 1 /* FUTEX_WAKE */, 1, 0, 0, 0);
+    close_(timer);
+}
 static char stack[16384] __attribute__((aligned(16)));
 static volatile int ctid;
 static void spawn(void (*fn)(void)) {
@@ -220,29 +227,15 @@ void _start(void) {
     close_(fds[0]);
     close_(fds[1]);
 
-    /* a timer */
-    int timer = (int)sys6(SYS_timerfd_create, 1, 0, 0, 0, 0, 0);
-    struct itimerspec in = {{0, 0}, {0, 20000000L}};
-    sys6(SYS_timerfd_settime, (u64)timer, 0, (u64)&in, 0, 0, 0);
-    poll1("wait_for_timer", timer, POLLIN);
-    close_(timer);
-
-    /* an epoll instance that watches a pipe */
-    pipe_(fds, 0);
-    int ep = (int)sys6(SYS_epoll_create1, 0, 0, 0, 0, 0, 0);
-    struct epoll_event e = {POLLIN, 0, 0};
-    sys6(SYS_epoll_ctl, (u64)ep, 1, (u64)fds[0], (u64)&e, 0, 0);
-    child = fork_();
-    if (child == 0) {
-        sleep_ms(20);
-        sys3(SYS_write, fds[1], "z", 1);
-        quit(0);
+    /* a thread polls a timer until it fires, beside this thread's futex wait with a long timeout */
+    spawn(poll_timer);
+    struct timespec long_wait = {5, 0};
+    i64 woken = 0;
+    while (!timer_done && woken == 0) {
+        woken = sys6(SYS_futex, (u64)&timer_done, 0 /* FUTEX_WAIT */, 0, (u64)&long_wait, 0, 0);
     }
-    poll1("wait_for_epoll", ep, POLLIN);
-    reap(child);
-    close_(ep);
-    close_(fds[0]);
-    close_(fds[1]);
+    line("timed_wait_beside_timer", woken);
+    join();
 
     /* an eventfd */
     int counter = (int)sys6(SYS_eventfd2, 0, 0, 0, 0, 0, 0);

@@ -12,8 +12,7 @@ empty_now=0 revents=0
 wait_for_thread=1 revents=1
 interrupted=-4
 handled=1
-wait_for_timer=1 revents=1
-wait_for_epoll=1 revents=1
+timed_wait_beside_timer=0
 wait_for_eventfd=1 revents=1
 read_only_file=1 revents=5
 directory=1 revents=5

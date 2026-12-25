@@ -1456,10 +1456,10 @@ fn a_signalfd_read_checks_the_buffer_address_before_anything_else() {
 
 /// Where Linux would wait for a signalfd, `ppoll` stops the run: with a timeout other than zero, with an interval timer
 /// armed, beside another kind of descriptor and through an epoll instance that watches it. With none of those it asks
-/// the runner to make the thread wait. A `ppoll` of no signalfd waits when it has no timeout and answers at once when it
-/// has one.
+/// the runner to make the thread wait. A `ppoll` of a pipe waits when it has no timeout and no interval timer is armed,
+/// and answers at once otherwise.
 #[test]
-fn a_ppoll_waits_only_for_signalfds_alone_without_a_timeout() {
+fn a_ppoll_waits_only_without_a_timeout_and_for_what_can_end_the_wait() {
     use super::syscalls::{EAGAIN, Outcome};
     let stop = Outcome::Unimplemented("ppoll that would wait for a signalfd".into());
     let wait = Outcome::Return(-EAGAIN);
@@ -1478,6 +1478,12 @@ fn a_ppoll_waits_only_for_signalfds_alone_without_a_timeout() {
     let pipe = i64::from(p.mem.read_u64(SignalFdProc::BUF).unwrap() as u32);
     assert_eq!(p.ppoll(pipe, 1, Some((2, 0))), Outcome::Return(0), "a timed poll");
     assert_eq!(p.ppoll(pipe, 1, None), wait, "with no timeout it waits");
+    // these depend on the clock or on what is not modelled, so they answer at once
+    assert_eq!(p.ppoll(0, 4, None), Outcome::Return(0), "standard input, for writing");
+    let of_pipe = p.epoll_on(pipe);
+    assert_eq!(p.ppoll(of_pipe, 1, None), Outcome::Return(0), "an epoll instance");
+    let timer = p.call(85, [1, 0, 0, 0, 0, 0]); // timerfd_create
+    assert_eq!(p.ppoll(timer, 1, None), Outcome::Return(0), "a timer");
     p.mem
         .write_u64(SignalFdProc::IOV + 8, u64::from(pipe as u32) | 1 << 32)
         .unwrap();
@@ -1491,10 +1497,15 @@ fn a_ppoll_waits_only_for_signalfds_alone_without_a_timeout() {
     }
     assert_eq!(p.call(103, [0, SignalFdProc::BUF, 0, 0, 0, 0]), 0); // setitimer: ten seconds from now
     assert_eq!(p.ppoll(fd, 1, None), stop, "an interval timer");
+    assert_eq!(
+        p.ppoll(pipe, 1, None),
+        Outcome::Return(0),
+        "a pipe beside an interval timer"
+    );
     p.mem.write_u64(SignalFdProc::BUF + 16, 0).unwrap();
     assert_eq!(p.call(103, [0, SignalFdProc::BUF, 0, 0, 0, 0]), 0);
     assert_eq!(
-        p.ppoll(-1, 1, Some((0, 0))),
+        p.ppoll(-1, 1, None),
         Outcome::Return(0),
         "a negative descriptor is skipped"
     );
@@ -2323,8 +2334,7 @@ fn pidfd_poll_reports_a_non_child_target_and_survives_its_reaping() {
     use super::syscalls::{Outcome, Process, SYS_PPOLL};
     use crate::mmu::{Memory, Permission};
     fn poll_once(proc: &mut Process, mem: &mut Memory, out: &mut Capture) -> (i64, i16) {
-        // a zero timeout, at 0x1100 where the page is still zero: look without waiting
-        let r = proc.dispatch(SYS_PPOLL, [0x1000, 1, 0x1100, 0, 0, 0], mem, out);
+        let r = proc.dispatch(SYS_PPOLL, [0x1000, 1, 0, 0, 0, 0], mem, out);
         let Outcome::Return(n) = r else { panic!("ppoll: {r:?}") };
         let mut rev = [0u8; 2];
         mem.read_bytes(0x1006, &mut rev).unwrap();
@@ -2668,8 +2678,7 @@ fn pidfd_poll_reports_pollrdnorm_and_masks_by_requested_events() {
     fn poll_with(proc: &mut Process, mem: &mut Memory, out: &mut Capture, fd: u32, events: i16) -> (i64, i16) {
         mem.write_bytes(0x1000, &(fd as i32).to_le_bytes()).unwrap();
         mem.write_bytes(0x1004, &events.to_le_bytes()).unwrap();
-        // a zero timeout, at 0x1100 where the page is still zero: look without waiting
-        let r = proc.dispatch(SYS_PPOLL, [0x1000, 1, 0x1100, 0, 0, 0], mem, out);
+        let r = proc.dispatch(SYS_PPOLL, [0x1000, 1, 0, 0, 0, 0], mem, out);
         let Outcome::Return(n) = r else { panic!("ppoll: {r:?}") };
         let mut rev = [0u8; 2];
         mem.read_bytes(0x1006, &mut rev).unwrap();
