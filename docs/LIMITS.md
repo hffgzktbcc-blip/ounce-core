@@ -952,6 +952,11 @@ it does not do or show:
 - `--root`, `--deterministic`, `--max-insns`, `--trace-syscalls`, `--dump-regs` and `OUNCE_TRACE_SUMMARY` are refused
   with exit status 2.
 
+### Code that rewrites itself is refused.
+
+- A program that changes a code page the engine has already rewritten (self-modifying code, or a just-in-time compiler
+  reusing a page) stops with exit status 71 (`native rewritten code changed`). The other engines run it.
+
 ### No instruction count.
 
 - `instructions=n/a` on stderr, and `insns_counted` is `false` in the report with `insns_executed` `0`.

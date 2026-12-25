@@ -4,7 +4,7 @@ This directory contains public evidence bundles for paper receipts verified by o
 
 ## 2202.03401 - Ephemerides of Ivshina & Winn (2022)
 
-**File:** `2202.03401-evidence-bundle.zip` (1,243,844 bytes, about 1.2 MB)
+**File:** `2202.03401-evidence-bundle.zip` (1,255,002 bytes, about 1.2 MB)
 **SHA-256:** `7c76be1e1fa9b3a1c3349f41e7a3fe87e6984e36f9da7870841822b658444a59`
 
 ### Download, check, run
