@@ -866,7 +866,7 @@ impl Process {
         Outcome::Return(result)
     }
 
-    /// For a `pselect6`, `epoll_pwait` or signalfd `ppoll` that found nothing ready and has time left: puts the call's
+    /// For a `pselect6`, `ppoll` or `epoll_pwait` that found nothing ready and has time left: puts the call's
     /// `mask` in force, once however often the call runs again, and says how a signal ends the wait, if one does.
     pub(super) fn wait_for_ready(&mut self, mask: Option<u64>, epoll: bool) -> Option<Outcome> {
         let tid = self.current_tid;

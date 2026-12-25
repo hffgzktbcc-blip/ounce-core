@@ -936,6 +936,31 @@ fn two_waiting_threads_each_finish_their_own_wait_on_every_tier() {
     }
 }
 
+const POLLWAIT: &[u8] = include_bytes!("../../tests/linux-elf/bin/pollwait.elf");
+
+/// `pollwait.c`: a `ppoll` with no timeout waits for a pipe to fill or drain, a hang-up, a timer, an epoll instance, an
+/// eventfd, a signal or another thread. `pollwait.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn a_ppoll_with_no_timeout_waits_for_what_it_asks_about_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/pollwait.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let argv = ["pollwait".to_string()];
+            let r = run(POLLWAIT, &argv, &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
+        }
+    }
+}
+
 const POLLSIG: &[u8] = include_bytes!("../../tests/linux-elf/bin/pollsig.elf");
 
 /// `pollsig.c` (#1091): a `ppoll` of signalfds alone with no timeout waits for a signal from a thread or a child, or a
@@ -1429,9 +1454,10 @@ fn a_signalfd_read_checks_the_buffer_address_before_anything_else() {
     assert_eq!(p.pending(), 0);
 }
 
-/// `ppoll` answers at once, so where Linux would wait for a signalfd it stops the run: with a timeout other than zero,
-/// with an interval timer armed, beside another kind of descriptor and through an epoll instance that watches it. With
-/// none of those it asks the runner to make the thread wait. A `ppoll` of no signalfd answers at once, timed or not.
+/// Where Linux would wait for a signalfd, `ppoll` stops the run: with a timeout other than zero, with an interval timer
+/// armed, beside another kind of descriptor and through an epoll instance that watches it. With none of those it asks
+/// the runner to make the thread wait. A `ppoll` of no signalfd waits when it has no timeout and answers at once when it
+/// has one.
 #[test]
 fn a_ppoll_waits_only_for_signalfds_alone_without_a_timeout() {
     use super::syscalls::{EAGAIN, Outcome};
@@ -1450,9 +1476,8 @@ fn a_ppoll_waits_only_for_signalfds_alone_without_a_timeout() {
     assert_eq!(p.ppoll(ep, 1, None), stop, "through an epoll instance");
     assert_eq!(p.call(59, [SignalFdProc::BUF, 0, 0, 0, 0, 0]), 0); // pipe2
     let pipe = i64::from(p.mem.read_u64(SignalFdProc::BUF).unwrap() as u32);
-    for timeout in [None, Some((2, 0))] {
-        assert_eq!(p.ppoll(pipe, 1, timeout), Outcome::Return(0), "{timeout:?}");
-    }
+    assert_eq!(p.ppoll(pipe, 1, Some((2, 0))), Outcome::Return(0), "a timed poll");
+    assert_eq!(p.ppoll(pipe, 1, None), wait, "with no timeout it waits");
     p.mem
         .write_u64(SignalFdProc::IOV + 8, u64::from(pipe as u32) | 1 << 32)
         .unwrap();
@@ -1469,7 +1494,7 @@ fn a_ppoll_waits_only_for_signalfds_alone_without_a_timeout() {
     p.mem.write_u64(SignalFdProc::BUF + 16, 0).unwrap();
     assert_eq!(p.call(103, [0, SignalFdProc::BUF, 0, 0, 0, 0]), 0);
     assert_eq!(
-        p.ppoll(-1, 1, None),
+        p.ppoll(-1, 1, Some((0, 0))),
         Outcome::Return(0),
         "a negative descriptor is skipped"
     );
@@ -2298,7 +2323,8 @@ fn pidfd_poll_reports_a_non_child_target_and_survives_its_reaping() {
     use super::syscalls::{Outcome, Process, SYS_PPOLL};
     use crate::mmu::{Memory, Permission};
     fn poll_once(proc: &mut Process, mem: &mut Memory, out: &mut Capture) -> (i64, i16) {
-        let r = proc.dispatch(SYS_PPOLL, [0x1000, 1, 0, 0, 0, 0], mem, out);
+        // a zero timeout, at 0x1100 where the page is still zero: look without waiting
+        let r = proc.dispatch(SYS_PPOLL, [0x1000, 1, 0x1100, 0, 0, 0], mem, out);
         let Outcome::Return(n) = r else { panic!("ppoll: {r:?}") };
         let mut rev = [0u8; 2];
         mem.read_bytes(0x1006, &mut rev).unwrap();
@@ -2642,7 +2668,8 @@ fn pidfd_poll_reports_pollrdnorm_and_masks_by_requested_events() {
     fn poll_with(proc: &mut Process, mem: &mut Memory, out: &mut Capture, fd: u32, events: i16) -> (i64, i16) {
         mem.write_bytes(0x1000, &(fd as i32).to_le_bytes()).unwrap();
         mem.write_bytes(0x1004, &events.to_le_bytes()).unwrap();
-        let r = proc.dispatch(SYS_PPOLL, [0x1000, 1, 0, 0, 0, 0], mem, out);
+        // a zero timeout, at 0x1100 where the page is still zero: look without waiting
+        let r = proc.dispatch(SYS_PPOLL, [0x1000, 1, 0x1100, 0, 0, 0], mem, out);
         let Outcome::Return(n) = r else { panic!("ppoll: {r:?}") };
         let mut rev = [0u8; 2];
         mem.read_bytes(0x1006, &mut rev).unwrap();
