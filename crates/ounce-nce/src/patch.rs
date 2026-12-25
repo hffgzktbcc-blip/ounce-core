@@ -221,6 +221,13 @@ fn gpr_use(w: u32) -> Use {
                 }
             };
             match (w >> 27) & 7 {
+                // ldapur/stlur share these bits with the literal loads: Rt, Rn, signed offset.
+                0b011 if w & 0x3F20_0C00 == 0x1900_0000 => {
+                    u.fields = vec![f(0), fsp(5)];
+                    if (w >> 5) & 31 == 31 {
+                        u.sp_access = Some((sext((w >> 12) & 0x1FF, 9), 0));
+                    }
+                }
                 0b011 => {
                     rt(&mut u);
                     u.pc_relative = true;
@@ -1068,6 +1075,34 @@ mod tests {
             0x4E0C_1E42, // ins v2.s[1], w18
         ];
         assert_eq!(p.rewrite(0x20_1000, &mut words).unwrap().x18, 3);
+    }
+
+    /// `ldapur` / `stlur` share bits 29:27 with the literal loads but address memory through `Rn`.
+    #[test]
+    fn unscaled_acquire_release_has_a_base_register() {
+        let mut p = Patcher::new(0x10_0000, 0x1_0000).unwrap();
+        for (i, (word, on_scratch)) in [
+            (0xD940_0240u32, 0xD940_0000u32), // ldapur x0, [x18]
+            (0xD900_8241, 0xD900_8001),       // stlur x1, [x18, #8]
+            (0x9980_C245, 0x9980_C005),       // ldapursw x5, [x18, #12]
+            (0xD940_0072, 0xD940_0060),       // ldapur x18, [x3]
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut words = [word];
+            assert_eq!(p.rewrite(0x20_0000 + i as u64 * 4, &mut words).unwrap().x18, 1);
+            let f = p.x18_faults[i];
+            let shift = if word & 31 == 18 { 0 } else { 5 };
+            assert_eq!(
+                subst(word, &gpr_use(word), f.s.into()),
+                on_scratch | u32::from(f.s) << shift
+            );
+        }
+        // ldapur x18, [sp, #-16]: the save area goes below the bytes read.
+        let mut words = [0xD95F_03F2];
+        p.rewrite(0x20_1000, &mut words).unwrap();
+        assert_eq!(p.x18_faults[4].save, -32);
     }
 
     #[test]

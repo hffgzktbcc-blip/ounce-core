@@ -231,3 +231,25 @@ fn element_insert_reads_the_vector_register_it_names() {
     let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
     assert_eq!((ctx.v[0], ctx.v[18]), (0xAB << 72, 0xAB00_00CD));
 }
+
+#[test]
+fn acquire_release_unscaled_uses_virtual_x18() {
+    let mut vm = vm(vec![
+        0xD9008241, // stlur x1, [x18, #8]
+        0xD9408242, // ldapur x2, [x18, #8]
+        0xD9400072, // ldapur x18, [x3]
+        0xAA1203E4, // mov x4, x18
+        0xD40000E1, // svc #7
+    ]);
+    {
+        let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+        ctx.sp = vm.stack_top;
+        ctx.x[1] = 0x1111;
+        ctx.x[18] = vm.stack_top - 0x100;
+        ctx.x[3] = vm.stack_top - 0x100 + 8;
+    }
+    let code = vm.code;
+    assert!(matches!(launch(&mut vm, code), Exit::Trampoline(_)));
+    let ctx = vm.arena.context_mut(vm.patcher.context()).unwrap();
+    assert_eq!((ctx.x[2], ctx.x[4], ctx.x[18]), (0x1111, 0x1111, 0x1111));
+}
