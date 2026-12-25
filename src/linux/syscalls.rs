@@ -4,7 +4,7 @@
 
 use super::elf::{PAGE, align_up};
 use super::layout::Layout;
-use super::signals::{PendingSignal, SigWait};
+use super::signals::{PendingSignal, SigWait, SignalRead, UNBLOCKABLE};
 use crate::mmu::{Memory, Permission};
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, VecDeque};
@@ -74,6 +74,7 @@ pub const SYS_SYNCFS: u64 = 267;
 pub const SYS_CLOSE_RANGE: u64 = 436;
 pub const SYS_OPENAT: u64 = 56;
 pub const SYS_EVENTFD2: u64 = 19;
+pub const SYS_SIGNALFD4: u64 = 74;
 pub const SYS_TIMERFD_CREATE: u64 = 85;
 pub const SYS_TIMERFD_SETTIME: u64 = 86;
 pub const SYS_TIMERFD_GETTIME: u64 = 87;
@@ -538,6 +539,8 @@ enum FileKind {
     /// read-only and seekable. Unlike [`FileKind::Inode`] it is not shared through `SharedFiles`.
     Exe,
     Inode(u64),
+    /// `signalfd4`: the key of its mask in `SharedFiles::signalfds`
+    SignalFd(u64),
     /// `timerfd_create`: the key of its `TimerFdState` in `Process::timerfds`
     TimerFd(u64),
     /// `epoll_create1`: the key of its watch list in `Process::epolls`
@@ -565,6 +568,10 @@ const EPOLLET: u32 = 1 << 31;
 /// lasts as long as the description does, through any `dup` of it.
 #[derive(Debug, Clone, Copy)]
 struct EpollWatch {
+    /// The process that added it: Linux ties a watch on a signalfd to that process's signals.
+    pid: u32,
+    /// A call of another process asked about it, which on Linux can take it off the instance's ready list.
+    seen_elsewhere: bool,
     fd: u32,
     desc: u64,
     events: u32,
@@ -664,6 +671,23 @@ const MAX_MMAP_CALL: u64 = 512 << 20;
 const MAX_MMAP_TOTAL: u64 = 1 << 30;
 const MAX_IO_CALL: u64 = 64 << 20;
 const MAX_IOV: u64 = 1024;
+/// Linux's `MAX_RW_COUNT` with 4 KiB pages.
+const MAX_RW_COUNT: u64 = 0x7fff_f000;
+/// The first address past an `AArch64` process's 48-bit address space (`TASK_SIZE`).
+const USER_END: u64 = 1 << 48;
+
+/// Whether a `ppoll` timeout pointer asks for a wait: none at all, or a time that is not zero.
+fn has_time_to_wait(tmo_ptr: u64, mmu: &Memory) -> bool {
+    tmo_ptr == 0
+        || [0, 8]
+            .iter()
+            .any(|&at| mmu.read_u64(tmo_ptr.wrapping_add(at)).is_ok_and(|v| v != 0))
+}
+
+/// Linux's `access_ok`: the buffer lies in user space, mapped or not.
+fn access_ok(base: u64, len: u64) -> bool {
+    len <= USER_END && base <= USER_END - len
+}
 // `preadv2`/`pwritev2` flags
 const RWF_HIPRI: u32 = 0x1;
 const RWF_DSYNC: u32 = 0x2;
@@ -719,8 +743,10 @@ pub enum Outcome {
     },
     /// `wait4` found no exited child while its children still run: block the calling thread until one exits.
     WaitForChild,
-    /// `rt_sigtimedwait` has nothing to return yet: block the calling thread until it does.
+    /// `rt_sigtimedwait` or a signalfd read has nothing to return yet: block the calling thread until it does.
     WaitForSignal,
+    /// A handler interrupted a call that `SA_RESTART` restarts: the thread runs it again once the handler returns.
+    Restart,
     /// Syscall mode (or signal delivery) this layer does not implement; the string says which. Stops the run.
     Unimplemented(String),
     /// A syscall number this layer does not implement. The runner answers `-ENOSYS`, or stops under
@@ -791,6 +817,8 @@ struct SharedFiles {
     flocks: RefCell<BTreeMap<u64, bool>>,
     timerfds: RefCell<BTreeMap<u64, TimerFdState>>,
     next_timerfd: Cell<u64>,
+    /// The mask of each signalfd, which a blocked read holds too, so that it outlives the last `close`.
+    signalfds: RefCell<BTreeMap<u64, Rc<Cell<u64>>>>,
     inodes: RefCell<BTreeMap<u64, Inode>>,
     dentries: RefCell<BTreeMap<String, u64>>,
     next_desc: Cell<u64>,
@@ -829,8 +857,10 @@ pub struct Process {
     pub(super) signal_mask: u64,
     /// Signals sent and not yet delivered or discarded, oldest first (see `signals.rs`).
     pub(super) signals: Vec<PendingSignal>,
-    /// The threads blocked in `rt_sigtimedwait`, by tid.
+    /// The threads blocked in `rt_sigtimedwait` or in a signalfd read, by tid.
     pub(super) sigwaits: BTreeMap<u32, SigWait>,
+    /// Whether the process has had a second thread, which on Linux may have pruned an epoll instance's ready list.
+    pub(super) had_threads: bool,
     /// `[ss_sp, ss_flags, ss_size]` as `sigaltstack` stored them; a disabled stack is `[0, SS_DISABLE, 0]`.
     pub(super) alt_stack: [u64; 3],
     /// Tid owning `signal_mask` and `alt_stack` (the currently running guest thread).
@@ -919,6 +949,14 @@ impl Process {
 
     fn timerfds_mut(&self) -> RefMut<'_, BTreeMap<u64, TimerFdState>> {
         self.shared_files.timerfds.borrow_mut()
+    }
+
+    fn signalfds(&self) -> Ref<'_, BTreeMap<u64, Rc<Cell<u64>>>> {
+        self.shared_files.signalfds.borrow()
+    }
+
+    fn signalfds_mut(&self) -> RefMut<'_, BTreeMap<u64, Rc<Cell<u64>>>> {
+        self.shared_files.signalfds.borrow_mut()
     }
 
     fn epolls(&self) -> Ref<'_, BTreeMap<u64, Vec<EpollWatch>>> {
@@ -1119,6 +1157,7 @@ impl Process {
             signal_mask: 0,
             signals: Vec::new(),
             sigwaits: BTreeMap::new(),
+            had_threads: false,
             alt_stack: [0, 2, 0],
             current_tid: PID as u32,
             thread_sigstate: BTreeMap::new(),
@@ -1147,6 +1186,7 @@ impl Process {
                 descs: RefCell::new(std_files),
                 flocks: RefCell::new(BTreeMap::new()),
                 timerfds: RefCell::new(BTreeMap::new()),
+                signalfds: RefCell::new(BTreeMap::new()),
                 next_timerfd: Cell::new(1),
                 pid_exits: RefCell::new(BTreeMap::new()),
                 inodes: RefCell::new(inodes),
@@ -1259,6 +1299,7 @@ impl Process {
             // the program image is a regular file, opened read-only
             FileKind::Exe => true,
             FileKind::TimerFd(id) => self.timerfd_readable(id),
+            FileKind::SignalFd(id) => self.signalfds().get(&id).is_some_and(|m| self.signalfd_ready(m.get())),
             // an epoll instance is never watched by another, so this cannot recurse
             FileKind::Epoll(id) => !self.epoll_scan(id, 1).is_empty(),
             // A pidfd is readable (POLLIN) once its target has exited, whoever holds the fd and
@@ -1296,7 +1337,7 @@ impl Process {
             FileKind::Stdin => false,
             FileKind::Stdout | FileKind::Stderr => true,
             FileKind::Exe => false,
-            FileKind::TimerFd(_) | FileKind::Epoll(_) => false,
+            FileKind::TimerFd(_) | FileKind::SignalFd(_) | FileKind::Epoll(_) => false,
             FileKind::PidFd(_) => false,
             FileKind::Inode(ino) => {
                 if let Some(inode) = self.inodes().get(&ino) {
@@ -1398,6 +1439,9 @@ impl Process {
                 FileKind::Inode(ino) => self.cleanup_inode(ino),
                 FileKind::TimerFd(id) => {
                     self.timerfds_mut().remove(&id);
+                }
+                FileKind::SignalFd(id) => {
+                    self.signalfds_mut().remove(&id);
                 }
                 FileKind::Epoll(id) => {
                     self.epolls_mut().remove(&id);
@@ -2098,6 +2142,7 @@ impl Process {
         child.children.clear();
         child.signals.clear();
         child.sigwaits.clear();
+        child.had_threads = false;
         child.current_tid = pid;
         child.thread_sigstate.clear();
         child.itimer = None;
@@ -2671,6 +2716,11 @@ impl Process {
         if nr == TEST_PANIC_SYSCALL {
             panic!("test-only panic syscall");
         }
+        if matches!(nr, SYS_PSELECT6 | SYS_PPOLL | SYS_EPOLL_PWAIT)
+            && let Some(why) = self.epoll_signalfd_unmodelled(nr, a, mmu)
+        {
+            return Outcome::Unimplemented(why.into());
+        }
         let r = match nr {
             SYS_WRITE => self.sys_write(a, mmu, out),
             SYS_WRITEV => self.sys_writev(a, mmu, out),
@@ -2826,9 +2876,14 @@ impl Process {
             SYS_OPENAT => self.sys_openat(a, mmu),
             SYS_PIPE2 => self.sys_pipe2(a[0], a[1], mmu),
             SYS_EVENTFD2 => self.sys_eventfd2(a[0] as u32, a[1] as u32),
+            SYS_SIGNALFD4 => return self.sys_signalfd4(a, mmu),
             SYS_TIMERFD_CREATE => self.sys_timerfd_create(a[0], a[1]),
             SYS_TIMERFD_SETTIME => self.sys_timerfd_settime(a[0], a[1], a[2], a[3], mmu),
             SYS_TIMERFD_GETTIME => self.sys_timerfd_gettime(a[0], a[1], mmu),
+            // a signalfd read may wait, and a blocked one runs again whatever its descriptor names by now
+            SYS_READ | SYS_READV | SYS_PREADV2 if self.reads_signalfd(a[0]) => {
+                return self.sys_signalfd_read(nr, a, mmu);
+            }
             SYS_PREADV => self.sys_preadv(a[0], a[1], a[2], a[3], mmu),
             SYS_PWRITEV => self.sys_pwritev(a[0], a[1], a[2], a[3], mmu, out),
             SYS_PREADV2 => {
@@ -2863,7 +2918,13 @@ impl Process {
             SYS_PPOLL if a[1] == 0 && a[2] == 0 && self.itimer_interrupts_within(u128::MAX).is_some() => {
                 return self.pause_for_alarm();
             }
-            SYS_PPOLL => self.sys_ppoll(a, mmu),
+            SYS_PPOLL => match self.sys_ppoll(a, mmu) {
+                // `ppoll` does not wait here, so with time left to wait "nothing ready" is not yet Linux's answer
+                0 if has_time_to_wait(a[2], mmu) && self.polls_signalfd(a[0], a[1], mmu) => {
+                    return Outcome::Unimplemented("ppoll that would wait for a signalfd".into());
+                }
+                count => count,
+            },
             SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_FSTAT => self.sys_fstat(a[0], a[1], mmu),
@@ -2878,7 +2939,9 @@ impl Process {
             // An open descriptor (stdio or a scratch inode) returns 0; a closed or unknown one is EBADF.
             // A read-only descriptor is allowed, as on Linux; do not return EROFS.
             SYS_FSYNC | SYS_FDATASYNC => {
-                if self.is_fd_open(a[0]) {
+                if self.is_signalfd(a[0]) {
+                    -EINVAL
+                } else if self.is_fd_open(a[0]) {
                     0
                 } else {
                     -EBADF
@@ -4258,7 +4321,8 @@ impl Process {
                 avail as i64
             }
             FileKind::Stdout | FileKind::Stderr => -EBADF,
-            FileKind::Epoll(_) => -EINVAL,
+            // `sys_signalfd_read` takes these before any caller gets here
+            FileKind::SignalFd(_) | FileKind::Epoll(_) => -EINVAL,
             FileKind::PidFd(_) => -EINVAL,
             FileKind::TimerFd(id) => self.timerfd_read(id, count as u64).map_or_else(
                 |e| e,
@@ -4429,9 +4493,12 @@ impl Process {
                 }
                 avail as i64
             }
-            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) | FileKind::PidFd(_) => {
-                -ESPIPE
-            }
+            FileKind::Stdout
+            | FileKind::Stderr
+            | FileKind::TimerFd(_)
+            | FileKind::SignalFd(_)
+            | FileKind::Epoll(_)
+            | FileKind::PidFd(_) => -ESPIPE,
             FileKind::Exe => {
                 let Some(image) = &self.exe_image else {
                     return -EBADF;
@@ -4586,7 +4653,7 @@ impl Process {
                 out.write(2, data);
                 count as i64
             }
-            FileKind::TimerFd(_) | FileKind::Epoll(_) => -EINVAL,
+            FileKind::TimerFd(_) | FileKind::SignalFd(_) | FileKind::Epoll(_) => -EINVAL,
             FileKind::PidFd(_) => -EINVAL,
             FileKind::Inode(ino) => {
                 let is_append = file.flags & O_APPEND != 0;
@@ -4730,9 +4797,12 @@ impl Process {
         }
         match file.kind {
             FileKind::Stdin => -EBADF,
-            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) | FileKind::PidFd(_) => {
-                -ESPIPE
-            }
+            FileKind::Stdout
+            | FileKind::Stderr
+            | FileKind::TimerFd(_)
+            | FileKind::SignalFd(_)
+            | FileKind::Epoll(_)
+            | FileKind::PidFd(_) => -ESPIPE,
             FileKind::Exe => -EBADF,
             FileKind::Inode(ino) => {
                 let total_scratch = self.total_scratch_bytes();
@@ -4824,6 +4894,7 @@ impl Process {
             | FileKind::Stderr
             | FileKind::Exe
             | FileKind::TimerFd(_)
+            | FileKind::SignalFd(_)
             | FileKind::Epoll(_)
             | FileKind::PidFd(_) => {
                 return -EINVAL;
@@ -4842,6 +4913,7 @@ impl Process {
             | FileKind::Stderr
             | FileKind::Exe
             | FileKind::TimerFd(_)
+            | FileKind::SignalFd(_)
             | FileKind::Epoll(_)
             | FileKind::PidFd(_) => {
                 return -EINVAL;
@@ -5010,6 +5082,9 @@ impl Process {
             FileKind::Stdin => self.stdin_data.len() as i64,
             FileKind::Stdout | FileKind::Stderr => return -ESPIPE,
             FileKind::TimerFd(_) | FileKind::Epoll(_) => return 0,
+            // `noop_llseek`, after the syscall's own check of `whence`
+            FileKind::SignalFd(_) if whence > 4 => return -EINVAL,
+            FileKind::SignalFd(_) => return 0,
             FileKind::PidFd(_) => return -ESPIPE,
             FileKind::Exe => self.exe_image.as_ref().map_or(0, |i| i.len()) as i64,
             FileKind::Inode(ino) => {
@@ -5391,14 +5466,18 @@ impl Process {
         (ready, count)
     }
 
-    /// Nanoseconds until the first armed timerfd in the read set expires.
+    /// Nanoseconds until the first armed timerfd in the read set expires, or until a `SIGALRM` for a signalfd in it.
     fn select_next_timer(&mut self, n: u32, read: &[u64]) -> Option<u128> {
         let mut first: Option<u128> = None;
         for fd in 0..n {
             if read[fd as usize / 64] & (1 << (fd % 64)) == 0 {
                 continue;
             }
-            let Some(FileKind::TimerFd(id)) = self.file_of(fd).map(|f| f.kind) else {
+            let kind = self.file_of(fd).map(|f| f.kind);
+            if let Some(FileKind::SignalFd(id)) = kind {
+                first = first.into_iter().chain(self.signalfd_alarm(id)).min();
+            }
+            let Some(FileKind::TimerFd(id)) = kind else {
                 continue;
             };
             self.timerfd_sync(id);
@@ -5488,6 +5567,9 @@ impl Process {
             if let Some(stop) = self.wait_on_clock(wait, "asked select to wait") {
                 return stop;
             }
+            if let Some(stop) = self.alarm_before_rescan() {
+                return stop;
+            }
             waited = wait;
             (ready, count) = self.select_scan(n, &want);
         }
@@ -5506,6 +5588,251 @@ impl Process {
             let _ = mmu.write_bytes(tmo_ptr, &ts);
         }
         Outcome::Return(count)
+    }
+
+    /// `signalfd4(fd, mask, sizemask, flags)`, with the kernel's errno order: a new signalfd for `fd` -1, else a new
+    /// mask for the one `fd` names, whose flags stay. `SIGKILL` and `SIGSTOP` leave the mask without a word.
+    fn sys_signalfd4(&mut self, a: [u64; 6], mmu: &Memory) -> Outcome {
+        let [fd, mask_ptr, size, flags, ..] = a;
+        let fail = |e: i64| Outcome::Return(-e);
+        if size != 8 {
+            return fail(EINVAL);
+        }
+        let Ok(mask) = mmu.read_u64(mask_ptr) else {
+            return fail(EFAULT);
+        };
+        let flags = flags as u32;
+        if flags & !(O_CLOEXEC | O_NONBLOCK) != 0 {
+            return fail(EINVAL);
+        }
+        let mask = mask & !UNBLOCKABLE;
+        let fd = fd as i32;
+        if fd == -1 {
+            let id = self.shared_files.next_desc.get();
+            let file = OpenFile {
+                kind: FileKind::SignalFd(id),
+                offset: 0,
+                flags: O_RDWR | flags & O_NONBLOCK,
+                dir: None,
+            };
+            return match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
+                Ok(fd) => {
+                    self.signalfds_mut().insert(id, Rc::new(Cell::new(mask)));
+                    Outcome::Return(i64::from(fd))
+                }
+                Err(e) => Outcome::Return(e),
+            };
+        }
+        let Some(file) = u32::try_from(fd).ok().and_then(|fd| self.file_of(fd)) else {
+            return fail(EBADF);
+        };
+        if file.flags & O_PATH != 0 {
+            return fail(EBADF);
+        }
+        let FileKind::SignalFd(id) = file.kind else {
+            return fail(EINVAL);
+        };
+        let Some(shared) = self.signalfds().get(&id).cloned() else {
+            return fail(EINVAL);
+        };
+        // Linux wakes only the caller's own reads. One of another process would sleep on with the new mask, which is
+        // not modelled. The other references are the map's and this function's.
+        let here = (self.sigwaits.values())
+            .filter(|w| matches!(w, SigWait::Read(read) if Rc::ptr_eq(&read.mask, &shared)))
+            .count();
+        if Rc::strong_count(&shared) > here + 2 {
+            return Outcome::Unimplemented("signalfd4 changing the mask under another process's blocked read".into());
+        }
+        shared.set(mask);
+        Outcome::Return(i64::from(fd))
+    }
+
+    pub(super) fn is_signalfd(&self, fd: u64) -> bool {
+        matches!(self.fd_kind(fd), Some(FileKind::SignalFd(_)))
+    }
+
+    /// Whether any process of the run has a signalfd open.
+    pub(super) fn has_signalfds(&self) -> bool {
+        !self.signalfds().is_empty()
+    }
+
+    /// Whether `read`, `readv` or `preadv2` of `fd` is a signalfd read: of a signalfd, or a blocked one running again.
+    fn reads_signalfd(&self, fd: u64) -> bool {
+        matches!(self.sigwaits.get(&self.current_tid), Some(SigWait::Read(_))) || self.is_signalfd(fd)
+    }
+
+    /// `read`, `readv` and `preadv2` of a signalfd. A blocked one that runs again keeps the file and the buffers it
+    /// started with.
+    fn sys_signalfd_read(&mut self, nr: u64, a: [u64; 6], mmu: &mut Memory) -> Outcome {
+        if let Some(SigWait::Read(read)) = self.sigwaits.get(&self.current_tid) {
+            let read = read.clone();
+            return self.signalfd_read(read, false, mmu);
+        }
+        match self.new_signalfd_read(nr, a, mmu) {
+            Ok((read, nonblock)) => self.signalfd_read(read, nonblock, mmu),
+            Err(result) => Outcome::Return(result),
+        }
+    }
+
+    /// The buffers of a signalfd read and whether it may wait, or the result of one that ends here.
+    fn new_signalfd_read(&self, nr: u64, a: [u64; 6], mmu: &Memory) -> Result<(SignalRead, bool), i64> {
+        let [fd, buf, len, offset, _, rwf] = a;
+        let file = u32::try_from(fd).ok().and_then(|fd| self.file_of(fd)).ok_or(-EBADF)?;
+        let FileKind::SignalFd(id) = file.kind else {
+            return Err(-EINVAL);
+        };
+        let mask = self.signalfds().get(&id).cloned().ok_or(-EINVAL)?;
+        let mut nonblock = file.flags & O_NONBLOCK != 0;
+        if nr == SYS_PREADV2 && offset != u64::MAX {
+            return Err(if offset > i64::MAX as u64 { -EINVAL } else { -ESPIPE });
+        }
+        if nr == SYS_READ {
+            // `vfs_read` checks the whole buffer before the file sees the call
+            if !access_ok(buf, len) {
+                return Err(-EFAULT);
+            }
+            let bufs = vec![(buf, len.min(MAX_IO_CALL))];
+            return Ok((SignalRead { mask, bufs }, nonblock));
+        }
+        let (iov, cnt) = (buf, len);
+        if cnt > MAX_IOV {
+            return Err(-EINVAL);
+        }
+        let mut bufs = Vec::new();
+        for i in 0..cnt {
+            let (Ok(base), Ok(len)) = (
+                mmu.read_u64(iov.wrapping_add(i * 16)),
+                mmu.read_u64(iov.wrapping_add(i * 16 + 8)),
+            ) else {
+                return Err(-EFAULT);
+            };
+            if (len as i64) < 0 {
+                return Err(-EINVAL);
+            }
+            bufs.push((base, len));
+        }
+        // `import_iovec` checks every buffer's address, used or not; a single one is cut to `MAX_RW_COUNT` first
+        if let [(_, len)] = bufs.as_mut_slice() {
+            *len = (*len).min(MAX_RW_COUNT);
+        }
+        if !bufs.iter().all(|&(base, len)| access_ok(base, len)) {
+            return Err(-EFAULT);
+        }
+        for (_, len) in &mut bufs {
+            *len = (*len).min(MAX_IO_CALL);
+        }
+        // with no room at all `readv` returns 0, where `read` is `EINVAL`
+        if bufs.iter().all(|&(_, len)| len == 0) {
+            return Err(0);
+        }
+        if nr == SYS_PREADV2 {
+            let rwf = rwf as u32;
+            if rwf & !RWF_KNOWN != 0 {
+                return Err(-EOPNOTSUPP);
+            }
+            if rwf & RWF_APPEND != 0 && rwf & RWF_NOAPPEND != 0 {
+                return Err(-EINVAL);
+            }
+            nonblock |= rwf & RWF_NOWAIT != 0;
+        }
+        Ok((SignalRead { mask, bufs }, nonblock))
+    }
+
+    /// How long until a `SIGALRM` for the signalfd `id` ([`Process::alarm_for_signalfd`]).
+    fn signalfd_alarm(&self, id: u64) -> Option<u128> {
+        let mask = self.signalfds().get(&id)?.get();
+        self.alarm_for_signalfd(mask)
+    }
+
+    /// A `select` or `epoll` wait may have been for a `SIGALRM` that a signalfd reads: fires it, so that the look
+    /// that follows finds it. `Some` ends the call.
+    fn alarm_before_rescan(&mut self) -> Option<Outcome> {
+        if !self.has_signalfds() || !self.itimer_due() {
+            return None;
+        }
+        Some(self.fire_itimer()).filter(|fired| *fired != Outcome::Return(0))
+    }
+
+    /// The mask of the signalfd that `desc` is, if it is one.
+    fn signalfd_mask(&self, desc: u64) -> Option<u64> {
+        let FileKind::SignalFd(id) = self.descs().get(&desc)?.kind else {
+            return None;
+        };
+        self.signalfds().get(&id).map(|mask| mask.get())
+    }
+
+    /// The descriptors a `pollfd` array names; a negative one is skipped, as `poll` does.
+    fn polled_fds<'a>(fds: u64, nfds: u64, mmu: &'a Memory) -> impl Iterator<Item = u32> + 'a {
+        (0..nfds.min(u64::from(NOFILE_LIMIT)))
+            .filter_map(move |i| u32::try_from(mmu.read_u64(fds.wrapping_add(i * 8)).ok()? as i32).ok())
+    }
+
+    /// The epoll instances whose readiness an `epoll_pwait`, `ppoll` or `pselect6` call asks about.
+    fn epolls_asked(&self, nr: u64, a: [u64; 6], mmu: &Memory) -> Vec<u64> {
+        let epoll = |fd: u32| match self.file_of(fd)?.kind {
+            FileKind::Epoll(id) => Some(id),
+            _ => None,
+        };
+        match nr {
+            SYS_EPOLL_PWAIT => epoll(a[0] as u32).into_iter().collect(),
+            SYS_PPOLL => Self::polled_fds(a[0], a[1], mmu).filter_map(epoll).collect(),
+            _ => {
+                let in_a_set = |fd: u32| {
+                    let (at, bit) = (u64::from(fd / 64) * 8, 1u64 << (fd % 64));
+                    i64::from(fd) < i64::from(a[0] as i32)
+                        && [a[1], a[2], a[3]]
+                            .iter()
+                            .any(|&set| set != 0 && mmu.read_u64(set.wrapping_add(at)).is_ok_and(|w| w & bit != 0))
+                };
+                (self.files.keys().copied().filter(|&fd| in_a_set(fd)))
+                    .filter_map(epoll)
+                    .collect()
+            }
+        }
+    }
+
+    /// Linux keeps a list of an epoll instance's ready watches, filled when one is added or a signal is sent and pruned
+    /// by whoever looks and cannot read it, where this layer asks afresh what the calling thread can read. `Some` says
+    /// that the call asks about a signalfd for which the two answers may differ.
+    fn epoll_signalfd_unmodelled(&self, nr: u64, a: [u64; 6], mmu: &Memory) -> Option<&'static str> {
+        if !self.has_signalfds() {
+            return None;
+        }
+        for id in self.epolls_asked(nr, a, mmu) {
+            let mut epolls = self.epolls_mut();
+            for w in epolls.get_mut(&id).into_iter().flatten() {
+                if w.spent || w.events & EPOLLIN == 0 {
+                    continue;
+                }
+                let Some(mask) = self.signalfd_mask(w.desc) else {
+                    continue;
+                };
+                let ready = self.signalfd_ready(mask);
+                if w.pid != self.pid {
+                    // Linux also ties the watch to the signals of the process that added it
+                    w.seen_elsewhere = true;
+                    if ready {
+                        return Some("epoll of a signalfd that another process added to it");
+                    }
+                } else if ready && w.seen_elsewhere {
+                    return Some("epoll of a signalfd that another process has asked about");
+                } else if ready && self.had_threads && !self.process_signal_pending(mask) {
+                    return Some("epoll of a signalfd readable only by a signal sent to a thread");
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether a `pollfd` array names a signalfd, or an epoll instance that watches one.
+    fn polls_signalfd(&self, fds: u64, nfds: u64, mmu: &Memory) -> bool {
+        Self::polled_fds(fds, nfds, mmu).any(|fd| match self.file_of(fd).map(|f| f.kind) {
+            Some(FileKind::SignalFd(_)) => true,
+            Some(FileKind::Epoll(id)) => {
+                (self.epolls().get(&id)).is_some_and(|list| list.iter().any(|w| self.signalfd_mask(w.desc).is_some()))
+            }
+            _ => false,
+        })
     }
 
     fn sys_epoll_create1(&mut self, flags: u64) -> i64 {
@@ -5599,6 +5926,8 @@ impl Process {
         };
         let at = list.iter().position(|w| w.fd == fd && w.desc == slot.desc);
         let watch = EpollWatch {
+            pid: self.pid,
+            seen_elsewhere: false,
             fd,
             desc: slot.desc,
             events,
@@ -5610,7 +5939,12 @@ impl Process {
             (ADD, None) if total >= MAX_EPOLL_WATCHES => return -ENOSPC,
             (ADD, None) => list.push(watch),
             (MOD, Some(_)) if events & EPOLLEXCLUSIVE != 0 => return -EINVAL,
-            (MOD, Some(i)) => list[i] = watch,
+            (MOD, Some(i)) => {
+                list[i] = EpollWatch {
+                    pid: list[i].pid,
+                    ..watch
+                }
+            }
             (DEL, Some(i)) => {
                 list.remove(i);
             }
@@ -5640,7 +5974,7 @@ impl Process {
         let mut r = 0;
         if self.is_fd_readable(fd64) {
             r |= EPOLLIN;
-            if !self.is_timerfd(fd64) {
+            if !self.is_timerfd(fd64) && !self.is_signalfd(fd64) {
                 r |= EPOLLRDNORM;
             }
         }
@@ -5688,7 +6022,8 @@ impl Process {
             .collect()
     }
 
-    /// Nanoseconds until the first watched timer expires, if one is armed.
+    /// Nanoseconds until the first watched timer expires, if one is armed, or until a `SIGALRM` for a watched
+    /// signalfd.
     fn epoll_next_timer(&mut self, id: u64) -> Option<u128> {
         let timers: Vec<u64> = self
             .epolls()
@@ -5700,7 +6035,13 @@ impl Process {
                 _ => None,
             })
             .collect();
-        let mut first: Option<u128> = None;
+        let mut first: Option<u128> = (self.epolls().get(&id)?.iter())
+            .filter(|w| !w.spent && w.events & EPOLLIN != 0 && w.pid == self.pid)
+            .filter_map(|w| match self.descs().get(&w.desc)?.kind {
+                FileKind::SignalFd(s) => self.signalfd_alarm(s),
+                _ => None,
+            })
+            .min();
         for t in timers {
             self.timerfd_sync(t);
             let Some(expiry) = self.timerfds().get(&t).and_then(|s| s.next_expiry_ns) else {
@@ -5751,6 +6092,9 @@ impl Process {
                 return fail(EAGAIN);
             };
             if let Some(stop) = self.wait_on_clock(wait, "asked epoll to wait") {
+                return stop;
+            }
+            if let Some(stop) = self.alarm_before_rescan() {
                 return stop;
             }
             ready = self.epoll_scan(id, max as usize);
@@ -5832,8 +6176,9 @@ impl Process {
                     r |= pidfd & (events | 0x010);
                 } else {
                     if self.is_fd_readable(fd as u64) {
-                        // a timerfd's poll reports POLLIN alone, where other readable files also say POLLRDNORM
-                        let mask = if self.is_timerfd(fd as u64) {
+                        // a timerfd's or signalfd's poll reports POLLIN alone, where other readable files also say
+                        // POLLRDNORM
+                        let mask = if self.is_timerfd(fd as u64) || self.is_signalfd(fd as u64) {
                             0x0001
                         } else {
                             0x0001 | 0x0040
@@ -5947,7 +6292,7 @@ impl Process {
         Some(match file.kind {
             FileKind::Stdin => GuestFs::Scratch,
             FileKind::Stdout | FileKind::Stderr => GuestFs::Terminal,
-            FileKind::TimerFd(_) | FileKind::Epoll(_) => GuestFs::Scratch,
+            FileKind::TimerFd(_) | FileKind::SignalFd(_) | FileKind::Epoll(_) => GuestFs::Scratch,
             FileKind::PidFd(_) => GuestFs::Scratch,
             FileKind::Exe => GuestFs::Root,
             FileKind::Inode(ino) => match self.inodes().get(&ino)?.kind {
@@ -6035,7 +6380,9 @@ impl Process {
             FileKind::Stdin => Ok(StatMeta::new(1, 0, 0o100644, 1, 0, self.stdin_data.len() as i64)),
             FileKind::Stdout => Ok(StatMeta::new(2, 1, 0o20620, 1, 0x0501, 0)),
             FileKind::Stderr => Ok(StatMeta::new(2, 2, 0o20620, 1, 0x0501, 0)),
-            FileKind::TimerFd(id) | FileKind::Epoll(id) => Ok(StatMeta::new(7, id, 0o600, 1, 0, 0)),
+            FileKind::TimerFd(id) | FileKind::SignalFd(id) | FileKind::Epoll(id) => {
+                Ok(StatMeta::new(7, id, 0o600, 1, 0, 0))
+            }
             FileKind::PidFd(_) => Ok(StatMeta::new(7, 0, 0o600, 1, 0, 0)),
             FileKind::Exe => Ok(StatMeta::new(
                 11,
@@ -6247,6 +6594,7 @@ impl Process {
             | FileKind::Stdout
             | FileKind::Stderr
             | FileKind::TimerFd(_)
+            | FileKind::SignalFd(_)
             | FileKind::Epoll(_)
             | FileKind::PidFd(_) => 0,
             FileKind::Exe => -EROFS,
@@ -6286,6 +6634,7 @@ impl Process {
             | FileKind::Stdout
             | FileKind::Stderr
             | FileKind::TimerFd(_)
+            | FileKind::SignalFd(_)
             | FileKind::Epoll(_)
             | FileKind::PidFd(_) => {
                 if keeps_owner(uid, gid) {
@@ -6506,6 +6855,7 @@ impl Process {
         let unseekable = match file.kind {
             FileKind::Stdin => false,
             FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => true,
+            FileKind::SignalFd(_) => true,
             FileKind::PidFd(_) => true,
             FileKind::Exe => false,
             FileKind::Inode(ino) => matches!(

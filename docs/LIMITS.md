@@ -399,8 +399,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   the `BITSET` forms, `REQUEUE`, `CMP_REQUEUE`, `WAKE_OP`), `CLONE_CHILD_CLEARTID` joins, per-thread `TPIDR_EL0`, `gettid`
   and `prctl(PR_SET_NAME)`.
 - A thread runs until it blocks, yields, sleeps while another can run, exits, or has run 20,000 instructions without a
-  system call, so the schedule is the same on every run. An `rt_sigtimedwait` that returns `EAGAIN` also gives the next
-  thread a turn, so that a zero-timeout loop lets the sender run.
+  system call, so the schedule is the same on every run. An `rt_sigtimedwait` or signalfd `read` that returns `EAGAIN`
+  also gives the next thread a turn, so that a polling loop lets the sender run.
 - `run-elf --seed=N` replaces that fixed creation-order choice with a seeded one among the runnable threads: the same
   seed replays the same interleaving and a different seed explores a different one (reproducible race exploration),
   while the quantum, blocking and wake rules are unchanged; without the flag the schedule is exactly the old one.
@@ -422,12 +422,13 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - Thread ids are never reused, so once they run out at `u32::MAX` a further `clone` also fails with `EAGAIN`.
 - Not supported: `clone3` (ENOSYS; glibc falls back to `clone`), PI futexes, robust-futex recovery
   (`set_robust_list` returns 0, or EINVAL for a size other than 24, but the list is never walked at thread exit, so no
-  mutex is marked `FUTEX_OWNER_DIED`), restartable sequences (`rseq` returns ENOSYS, as on a kernel built without
-  `CONFIG_RSEQ`; no registration is kept and no `cpu_id` is written), and `signalfd4`.
+  mutex is marked `FUTEX_OWNER_DIED`), and restartable sequences (`rseq` returns ENOSYS, as on a kernel built without
+  `CONFIG_RSEQ`; no registration is kept and no `cpu_id` is written).
 - Each thread owns its signal mask (inherited on `clone(CLONE_THREAD)`), its `sigaltstack` (starts `SS_DISABLE` on new
   threads, matching Linux 6.18.65), and its `tgkill`/`tkill` queue; raised signals with guest handlers are delivered to
   the targeted thread (or an unblocked thread for process-directed signals) at syscall and slice boundaries on every
-  engine (`mt_signals.elf`). Blocked `read`/`futex`/`ppoll` calls are still not interrupted by a raised signal.
+  engine (`mt_signals.elf`). Blocked `read`/`futex`/`ppoll` calls are still not interrupted by a raised signal (a `read`
+  of a signalfd is).
 - `rt_sigtimedwait` (`sigwait`, `sigwaitinfo`, `sigtimedwait`) takes a signal from the thread's queue or the process's,
   in Linux's order, with its `siginfo`. A process-directed signal goes to the first thread in creation order that waits
   for it or does not block it, and a handled signal that is not waited for ends the wait with `EINTR` (`sigwait.elf`).
@@ -445,11 +446,30 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   handler.
 - Linux can also end a second thread's wait for the same process-directed signal with `EINTR` (seen on `x86_64` Linux
   6.18); here that wait goes on.
+- A signalfd (`signalfd4`) `read`, `readv` or `preadv2` takes signals in the mask from the thread's queue and the
+  process's, in the `sigtimedwait` order, one 128-byte `signalfd_siginfo` each, and runs no handler for them. A blocking
+  one waits for a signal as `sigtimedwait` does; a delivered handler ends it with `EINTR`, or with `SA_RESTART` has it
+  run again (`signalfd.elf`). `dup` and forked processes share the mask, and each reader sees its own signals.
+- `ppoll` does not wait here. One that finds nothing ready, has a timeout other than zero or none at all, and asks about
+  a signalfd (for any events) or an epoll instance that watches one stops the run as unimplemented. `pselect6` and
+  `epoll_pwait` wait. When no other thread can run, the clock moves to a `SIGALRM` that a signalfd in them would read
+  (every thread blocks it, or its default action ends the process).
+- A handler does not end a blocked `pselect6` or `epoll_pwait` with `EINTR`, on a signalfd or any other descriptor: it
+  runs and the wait goes on.
+- A signalfd `read` or `readv` with a buffer outside the 48-bit user address space is `EFAULT` before its length or the
+  pending signals are looked at, and takes no signal.
+- Linux keeps a list of an epoll instance's ready watches, filled as signals arrive and pruned as threads look, where
+  this layer asks what the calling thread can read. So an `epoll_pwait`, `ppoll` or `pselect6` that asks an instance
+  about a readable signalfd stops the run as unimplemented in these cases: the process has had a second thread and only
+  signals sent to a thread (`tgkill`, `pthread_kill`, `raise`) make it readable, which also stops a thread waiting for a
+  `pthread_kill` to itself, where Linux reports it; another process added the watch (Linux ties it to that process's
+  signals); or another process has asked the instance about it.
+- A `signalfd4` mask change while another process's read of that signalfd is blocked stops the run too.
 - NUMA memory policy syscalls (`mbind`, `get_mempolicy`, `set_mempolicy`, `set_mempolicy_home_node`) return `ENOSYS`, as
   on a kernel built without `CONFIG_NUMA`.
-- `epoll` (`epoll_create1`, `epoll_ctl`, `epoll_pwait`) watches pipes, sockets, eventfds, timerfds and the standard
-  streams, level-triggered and one-shot only: `EPOLLET` and an epoll instance inside another are `EINVAL` with one note on
-  stderr, so an event loop that needs edge triggering (Go, Rust's `mio`) cannot use it.
+- `epoll` (`epoll_create1`, `epoll_ctl`, `epoll_pwait`) watches pipes, sockets, eventfds, timerfds, signalfds and the
+  standard streams, level-triggered and one-shot only: `EPOLLET` and an epoll instance inside another are `EINVAL` with
+  one note on stderr, so an event loop that needs edge triggering (Go, Rust's `mio`) cannot use it.
 - Ready entries are listed in the order they were added and one that has reported goes to the back, where Linux lists
   them in the order they became ready; the signal mask of `epoll_pwait` is checked but not applied; `epoll_pwait2` is not
   implemented.
@@ -511,12 +531,13 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   disposition then in force);
 - `SIG_IGN` or `SA_NOCLDWAIT` also makes the kernel auto-reap the exiting child, so `wait4` blocks while a child still
   runs and then reports `ECHILD` (a zombie the parent already had stays waitable).
-- Limits: a parent blocked in `read`, `futex`, `ppoll`/`pause` or a similar wait is not woken by it, as for `SIGALRM`;
+- Limits: a parent blocked in `read` (other than of a signalfd), `futex`, `ppoll`/`pause` or a similar wait is not woken
+  by it, as for `SIGALRM`;
 - tasks switch when one blocks or exits, and also when a guest polls for another process - a `wait4` or `waitid` with
   `WNOHANG` that found nothing to reap, a `waitid(P_PIDFD)` that returned `EAGAIN`, a `kill(pid, 0)` that found another
-  guest process, an `rt_sigtimedwait` that returned `EAGAIN`, `sched_yield`, or a completed `nanosleep`/`clock_nanosleep`
-  hands the CPU to the next runnable task - so a poll loop lets its child run, but a parent that spins on plain
-  instructions never does;
+  guest process, an `rt_sigtimedwait` or signalfd `read` that returned `EAGAIN`, `sched_yield`, or a completed
+  `nanosleep`/`clock_nanosleep` hands the CPU to the next runnable task - so a poll loop lets its child run, but a
+  parent that spins on plain instructions never does;
 - a `SIGCHLD` disposition of `SIG_IGN`, or `SA_NOCLDWAIT`, makes the kernel reap an exiting child itself, as Linux's
   `do_notify_parent` does (a child cloned with another exit signal is not affected): no zombie stays, so a later
   `wait4`/`waitid` blocks while a child still runs and then says `ECHILD`, and `kill(pid, 0)` on the gone child is
@@ -527,7 +548,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - `kill` and `rt_sigqueueinfo` (`sigqueue`) aimed at another guest process resolve against the task table: a live target
   gets the signal, a default-terminate action (`SIGKILL` included, which no handler can take) ends it at once — its parent
   reaps the signalled wait status and gets the `CLD_KILLED` exit signal above — while a handler or a blocked signal waits
-  for the target's next syscall boundary and a blocked `read`/`futex`/`ppoll` is not interrupted (the `SIGALRM` limit).
+  for the target's next syscall boundary and a blocked `read`/`futex`/`ppoll` is not interrupted (the `SIGALRM` limit; a
+  signalfd `read` is).
 - A pid that neither lives nor lingers as an unreaped child is `ESRCH`; a zombie's pid answers 0 and drops the signal,
   as on Linux.
 - Process groups and sessions are only data for the caller: the first process leads group and session 1, a forked child
@@ -701,8 +723,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   table) work.
 - `alarm`, `setitimer` and `getitimer` work for `ITIMER_REAL`: `SIGALRM` is noticed at system calls and at least every
   200,000 instructions, and it cuts short `nanosleep`, `clock_nanosleep` and `pause` with `EINTR`.
-- It does not interrupt a blocked `read` or `futex` wait, a sleep while another thread can run, or `ppoll` with
-  descriptors or a timeout.
+- It does not interrupt a blocked `read` (other than of a signalfd) or `futex` wait, a sleep while another thread can
+  run, or `ppoll` with descriptors or a timeout.
 - With `--deterministic` the timer counts one nanosecond per instruction on top of the virtual clock, so in a loop with
   no system call the engines can run the handler at different instructions.
 - Arming `ITIMER_VIRTUAL` or `ITIMER_PROF` stops the run; `ITIMER_REAL`'s `SIGALRM` handler is delivered to an unblocked
@@ -721,7 +743,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 ### `select`/`pselect` (`pselect6`)
 
 - answer for the descriptors above as Linux 7.0 does (`tests/linux-elf/src/select_kat.c`) and, unlike `ppoll`, wait: for
-  another guest thread, a timerfd in the read set or the timeout.
+  another guest thread, a timerfd in the read set, a `SIGALRM` for a signalfd in it, or the timeout.
 - The limits: a timeout runs out only once no other guest thread can run (as for timed futex waits), so a program with a
   thread that never blocks can wait past it;
 - the time left in the timeout is not reduced by time spent waiting for another thread;
@@ -930,7 +952,7 @@ it does not do or show:
   `a_raised_signal_with_a_handler_and_two_threads_delivers_to_the_target_thread`,
   `raised_signals_and_brk_reach_guest_handlers_on_every_tier`).
 - Delivery happens at syscall return (`rt_sigreturn` included), thread switches, and slice boundaries; blocked `read`,
-  `futex`, and `ppoll` calls are not interrupted.
+  `futex`, and `ppoll` calls are not interrupted (a `read` of a signalfd is).
 - `--cpu=native` delivers raised signals the same way but not a `BRK`'s `SIGTRAP`
   (`raised_signals_reach_guest_handlers_natively_but_brk_does_not`).
 - Synchronous `SIGILL`, `SIGBUS`, and guarded `SIGSEGV` faults reach guest handlers natively

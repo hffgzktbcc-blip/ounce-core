@@ -432,7 +432,7 @@ pub(super) fn handle_svc(
             cpu.regs.pc = pc;
             *syscalls -= 1;
             let step = if waiting_signal {
-                threads.block_on_signal(cpu)
+                threads.block_on_signal(cpu, proc.signal_wait_name())
             } else {
                 threads.block_on_wait(cpu)
             };
@@ -444,6 +444,12 @@ pub(super) fn handle_svc(
                 }
                 _ => SvcAction::Continue,
             }
+        }
+        // back up onto the `svc`, so that the handler's frame returns there and the call runs again
+        Outcome::Restart => {
+            cpu.regs.pc = pc;
+            *syscalls -= 1;
+            run_raised_handlers(pc, nr, cpu, mmu, proc)
         }
         Outcome::Fork(spec) => SvcAction::Forked(spec),
         // as on Linux, every other thread dies on exec and only the caller survives, as the leader;
@@ -838,8 +844,8 @@ impl TaskTable {
         }
     }
 
-    /// Makes runnable the threads whose blocked `rt_sigtimedwait` now has something to return: a signal was sent,
-    /// a thread that would have taken one exited, or the timeout passed.
+    /// Makes runnable the threads whose blocked `rt_sigtimedwait` or signalfd read now has something to return: a
+    /// signal was sent, a thread that would have taken one exited, or the timeout passed.
     fn wake_signal_waiters(&mut self, retired: Option<u64>) {
         for Task { proc, threads, .. } in &mut self.tasks {
             if proc.has_signal_waiters() {
@@ -1475,6 +1481,10 @@ fn run_traced(
             cpu.exclusive = None;
             Some(match outcome {
                 Outcome::Return(0) => {
+                    // a `select` or `epoll` wait on a signalfd may now find the `SIGALRM`
+                    if task.proc.has_signalfds() {
+                        task.threads.io_changed();
+                    }
                     run_raised_handlers(cpu.regs.pc, 103, &mut cpu, &mut task.mmu.borrow_mut(), &mut task.proc)
                 }
                 Outcome::Exit(code) => SvcAction::Stop(SvcStop::Exited { code, pc: cpu.regs.pc }),
@@ -1614,13 +1624,19 @@ fn run_traced(
                         // a sleep) lets it run: tasks otherwise switch only when one blocks or exits, so
                         // a poll loop would spin until the budget ran out with the child never running
                         let ret = cpu.regs.read_x(0);
-                        let polled = is_poll_for_other_task(nr, args, ret)
-                            && (nr != SYS_WAITID || ret != 0 || waitid_found_nothing(&task.mmu.borrow(), args[2]));
+                        // a non-blocking signalfd read that found nothing is a poll, as a zero-timeout
+                        // `rt_sigtimedwait` is
+                        let empty_signalfd = matches!(nr, SYS_READ | SYS_READV | SYS_PREADV2)
+                            && ret == (-EAGAIN) as u64
+                            && task.proc.is_signalfd(args[0]);
+                        let polled = empty_signalfd
+                            || is_poll_for_other_task(nr, args, ret)
+                                && (nr != SYS_WAITID || ret != 0 || waitid_found_nothing(&task.mmu.borrow(), args[2]));
                         // (a thread switch inside the call has already been the yield)
                         if polled && task.threads.current_tid() == tid_before {
                             // every system call starts a new slice, so a zero-timeout wait loop is never
                             // preempted: a sibling thread that may send the signal gets a turn here
-                            if nr == SYS_RT_SIGTIMEDWAIT {
+                            if nr == SYS_RT_SIGTIMEDWAIT || empty_signalfd {
                                 task.threads.preempt(&mut cpu);
                             }
                             if tasks.other_task_runnable() {
@@ -1701,6 +1717,11 @@ fn run_traced(
                         match tasks.resolve_kill(pid, sig, info) {
                             KillResolution::Returned(v) => {
                                 cpu.regs.write_x(0, v as u64);
+                                // the signal may have made another task's signalfd readable for a
+                                // `select` or `epoll` wait
+                                if tasks.current().proc.has_signalfds() {
+                                    tasks.wake_io_waiters();
+                                }
                                 // `kill(pid, 0)` finding the process is a liveness poll: let it run
                                 if sig == 0 && v == 0 && tasks.other_task_runnable() {
                                     tasks.switch_to_runnable(&mut cpu);
