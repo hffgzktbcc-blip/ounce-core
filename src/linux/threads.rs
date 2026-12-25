@@ -11,7 +11,7 @@
 use super::syscalls::{PR_GET_CHILD_SUBREAPER, PR_SET_CHILD_SUBREAPER};
 use crate::cpu::interpreter::Cpu;
 use crate::cpu::registers::CpuRegisters;
-use crate::mmu::memory::Memory;
+use crate::mmu::memory::{Charge, Memory};
 
 pub const SYS_FUTEX: u64 = 98;
 pub const SYS_EXIT: u64 = 93;
@@ -54,6 +54,9 @@ const FUTEX_OP_FLAGS: u64 = 128 | 256;
 const EAGAIN: i64 = 11;
 /// Most guest threads alive at once (the main thread included); `clone` beyond it is `EAGAIN`.
 pub const MAX_LIVE_THREADS: usize = 4096;
+
+/// Host bytes charged for one thread: its record and saved registers.
+const THREAD_RECORD_BYTES: u64 = 1024;
 const EFAULT: i64 = 14;
 const EINVAL: i64 = 22;
 const ENOSYS: i64 = 38;
@@ -89,6 +92,8 @@ struct Thread {
     vfork_child: Option<u32>,
     /// `prctl(PR_SET_NAME)`: at most 15 bytes, NUL-padded as the kernel keeps `comm`
     name: [u8; 16],
+    /// Counts this record and its saved registers in `guest_bytes`.
+    _record: Charge,
 }
 
 impl Thread {
@@ -149,6 +154,7 @@ impl Threads {
                 waiting_signal: None,
                 vfork_child: None,
                 name: [0; 16],
+                _record: Charge::new(THREAD_RECORD_BYTES),
             }],
             current: 0,
             next_tid: pid + 1,
@@ -190,6 +196,7 @@ impl Threads {
                 waiting_signal: None,
                 vfork_child: None,
                 name,
+                _record: Charge::new(THREAD_RECORD_BYTES),
             }],
             current: 0,
             next_tid: pid + 1,
@@ -299,6 +306,7 @@ impl Threads {
             waiting_signal: None,
             vfork_child: None,
             name: [0; 16],
+            _record: Charge::new(THREAD_RECORD_BYTES),
         }];
         self.current = 0;
         self.leader_status = None;
@@ -475,6 +483,7 @@ impl Threads {
             waiting_signal: None,
             vfork_child: None,
             name,
+            _record: Charge::new(THREAD_RECORD_BYTES),
         });
         Step::Return(i64::from(tid))
     }

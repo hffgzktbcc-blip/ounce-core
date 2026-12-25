@@ -5,6 +5,7 @@
 use super::elf::{PAGE, align_up};
 use super::layout::Layout;
 use super::signals::{PendingSignal, SigWait, SignalRead, UNBLOCKABLE};
+use crate::mmu::memory::{Charge, Held};
 use crate::mmu::{Memory, Permission};
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, VecDeque};
@@ -779,6 +780,9 @@ struct Mapping {
     file: Option<u64>,
 }
 
+/// The most unknown syscall numbers one process reports.
+const MAX_NOTED_UNKNOWN: usize = 256;
+
 /// One page of a `MAP_SHARED` mapping of a file opened for writing. Guest memory holds a copy of the file, kept
 /// coherent by `Process::sync_shared` around every system call: only a system call can look at the file.
 #[derive(Clone)]
@@ -789,8 +793,31 @@ struct SharedPage {
     writable: bool,
     /// The file's size at `mmap`; the mapping cannot follow a change.
     file_len: usize,
-    /// The page's file bytes at the last sync (none for a page past the end of the file).
-    shadow: Vec<u8>,
+    /// The page's file bytes at the last sync (none for a page past the end of the file), shared with
+    /// forked processes until a sync changes them.
+    shadow: Rc<Held>,
+    /// Each process has its own entry.
+    _entry: Charge,
+}
+
+/// The program image for `image`: the one another live process already holds, if the bytes are the same.
+fn shared_image(image: &[u8]) -> Rc<Held> {
+    thread_local! {
+        static LIVE: RefCell<Vec<std::rc::Weak<Held>>> = const { RefCell::new(Vec::new()) };
+    }
+    LIVE.with_borrow_mut(|live| {
+        live.retain(|held| held.strong_count() > 0);
+        if let Some(held) = live
+            .iter()
+            .filter_map(std::rc::Weak::upgrade)
+            .find(|held| held[..] == *image)
+        {
+            return held;
+        }
+        let held = Rc::new(Held::new(image.to_vec()));
+        live.push(Rc::downgrade(&held));
+        held
+    })
 }
 
 /// A child process made with fork, and its raw Linux wait status once it has exited (`None` while
@@ -852,6 +879,8 @@ pub struct Process {
     mmap_total: u64,
     /// Virtual mappings (anonymous and file-backed), including unbacked PROT_NONE reservations.
     mappings: Vec<Mapping>,
+    /// Counts `mappings` in `guest_bytes`: a `PROT_NONE` reservation has a record here and no pages.
+    mappings_charge: Charge,
     /// Pages to keep coherent with their files, by address.
     shared_pages: BTreeMap<u64, SharedPage>,
     pub(super) signal_mask: u64,
@@ -883,7 +912,8 @@ pub struct Process {
     /// The nice value `setpriority` set, -20 to 19. It changes no scheduling.
     nice: i32,
     pub auxv_data: Vec<u8>,
-    pub stdin_data: Vec<u8>,
+    /// Shared by forked processes; each has only its own position in it.
+    pub stdin_data: Rc<[u8]>,
     files: BTreeMap<u32, Fd>,
     /// Open file descriptions, inodes and the rest shared with forked children (see [`SharedFiles`]);
     /// `forked` clones this handle and bumps each inherited descriptor's reference count.
@@ -909,7 +939,7 @@ pub struct Process {
     /// The bytes opening `/proc/self/exe` reads: this process's own executable image. It is per
     /// process, not shared through [`SharedFiles`]: a forked child's exec replaces only its own
     /// (the `Rc` keeps a fork from copying the image).
-    exe_image: Option<Rc<[u8]>>,
+    exe_image: Option<Rc<Held>>,
     /// The file mode creation mask (`umask`); new scratch files get `mode & !umask`
     umask: u32,
     /// `membarrier(REGISTER_PRIVATE_EXPEDITED)` has been called.
@@ -1155,6 +1185,7 @@ impl Process {
             layout: Layout::emulated(),
             mmap_total: 0,
             mappings: Vec::new(),
+            mappings_charge: Charge::default(),
             shared_pages: BTreeMap::new(),
             sigactions: [[0; 32]; 65],
             signal_mask: 0,
@@ -1173,7 +1204,7 @@ impl Process {
             retired_instructions: 0,
             nice: 0,
             auxv_data: Vec::new(),
-            stdin_data: Vec::new(),
+            stdin_data: Rc::from(&[][..]),
             files: (0..3)
                 .map(|fd| {
                     (
@@ -1223,7 +1254,7 @@ impl Process {
 
     /// Sets the bytes that opening `/proc/self/exe` reads.
     pub(super) fn set_exe_image(&mut self, image: &[u8]) {
-        self.exe_image = Some(Rc::from(image));
+        self.exe_image = Some(shared_image(image));
     }
 
     /// Whether `norm` names the program's own `/proc/<self or pid>/exe` link.
@@ -1279,7 +1310,7 @@ impl Process {
     }
 
     pub fn set_stdin(&mut self, data: Vec<u8>) {
-        self.stdin_data = data;
+        self.stdin_data = data.into();
     }
 
     pub fn set_retired_instructions(&mut self, retired: u64) {
@@ -2178,6 +2209,7 @@ impl Process {
         self.mmap_next = self.layout.mmap_base;
         self.mmap_total = 0;
         self.mappings.clear();
+        self.count_mappings();
         self.shared_pages.clear();
         // as Linux's exec: caught handlers go back to default (ignored ones stay ignored), pending
         // signals are dropped and the alternate stack is disabled; the blocked mask is kept
@@ -2693,7 +2725,8 @@ impl Process {
 
     /// The default answer to an unknown syscall: one stderr line per number, so a guest loop cannot flood it.
     pub(super) fn refuse_unknown(&mut self, nr: u64, out: &mut dyn Output) -> i64 {
-        if self.noted_unknown.insert(nr) {
+        // Past the cap, no more lines and no more memory.
+        if self.noted_unknown.len() < MAX_NOTED_UNKNOWN && self.noted_unknown.insert(nr) {
             let name = syscall_name(nr).map(|n| format!(" ({n})")).unwrap_or_default();
             let msg = format!("[run-elf] unimplemented Linux syscall {nr}{name}: returning -ENOSYS\n");
             out.write(2, msg.as_bytes());
@@ -7349,15 +7382,15 @@ impl Process {
             }
             read.map_err(|e| format!("syncing a MAP_SHARED mapping: {e}"))?;
             let memory = &memory[..len];
-            if memory == page.shadow && file == page.shadow {
+            if memory == &page.shadow[..] && file == &page.shadow[..] {
                 continue;
             }
-            for ((byte, &mem), &was) in file.iter_mut().zip(memory).zip(&page.shadow) {
+            for ((byte, &mem), &was) in file.iter_mut().zip(memory).zip(page.shadow.iter()) {
                 if mem != was {
                     *byte = mem;
                 }
             }
-            page.shadow.copy_from_slice(file);
+            Rc::make_mut(&mut page.shadow).copy_from_slice(file);
             if memory != file {
                 if !perm.write {
                     mmu.protect_range(addr, PAGE as usize, Permission::READ_WRITE);
@@ -7422,8 +7455,17 @@ impl Process {
         Ok(())
     }
 
+    fn count_mappings(&mut self) {
+        let bytes = self.mappings.capacity() * std::mem::size_of::<Mapping>();
+        self.mappings_charge = Charge::new(bytes as u64);
+    }
+
     fn forget_mapping(&mut self, start: u64, end: u64) {
         self.shared_pages.retain(|&addr, _| addr < start || addr >= end);
+        // Most new mappings overlap none: keep the list, rather than build a copy of it.
+        if !self.mappings.iter().any(|m| m.start < end && m.end > start) {
+            return;
+        }
         let mut ranges = Vec::new();
         for &m in &self.mappings {
             if m.end <= start || m.start >= end {
@@ -7448,6 +7490,7 @@ impl Process {
             }
         }
         self.mappings = ranges;
+        self.count_mappings();
     }
 
     pub(super) fn covered(&self, start: u64, end: u64, mmu: &Memory) -> bool {
@@ -7594,6 +7637,7 @@ impl Process {
             private_anon: file_map.is_none() && flags & MAP_SHARED == 0,
             file: file_map.map(|(ino, ..)| ino),
         });
+        self.count_mappings();
         if let Some((ino, start, end, shared)) = file_map {
             let bytes: Vec<u8> = match self.inodes().get(&ino).map(|inode| &inode.kind) {
                 Some(InodeKind::Regular(data) | InodeKind::HostFile(data)) => data[start..end].to_vec(),
@@ -7608,6 +7652,8 @@ impl Process {
                     _ => 0,
                 };
                 let mut chunks = bytes.chunks(PAGE as usize);
+                // The pages past the end of the file share one empty copy.
+                let past_end = Rc::new(Held::new(Vec::new()));
                 for at in (0..len).step_by(PAGE as usize) {
                     self.shared_pages.insert(
                         base + at,
@@ -7616,7 +7662,10 @@ impl Process {
                             offset: (offset + at) as usize,
                             writable: prot & PROT_WRITE != 0,
                             file_len,
-                            shadow: chunks.next().unwrap_or_default().to_vec(),
+                            shadow: chunks
+                                .next()
+                                .map_or_else(|| past_end.clone(), |chunk| Rc::new(Held::new(chunk.to_vec()))),
+                            _entry: Charge::page_entry(),
                         },
                     );
                 }
@@ -7789,6 +7838,7 @@ impl Process {
             private_anon: true,
             file,
         });
+        self.count_mappings();
         self.mmap_next = base + new_len;
         mmu.map_range(
             base,

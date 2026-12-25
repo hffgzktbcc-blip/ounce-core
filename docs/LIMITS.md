@@ -576,6 +576,11 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - Pids are never reused.
 - At most 1,024 live guest processes (the main process included) can exist at once; a fork beyond that fails with
   `EAGAIN`, as at a Linux process limit.
+- All of a run's processes may hold 4 GiB of guest memory together: a page that forked processes still share counts
+  once, and each process's page table counts too, as do the program images, the copies of files that shared
+  mappings keep, and the records of mappings and threads. A run that goes over stops with status 73
+  (`budget_exhausted`) and says so. It is checked between scheduler slices, so a run can pass 4 GiB by what one slice
+  or system call adds.
 - `--cpu=native` cannot fork: its address space is one host window that cannot be copied, so `clone` there fails as
   unsupported (a `kill` aimed at another pid there is `ESRCH`, the guest being the only process).
 - `pidfd_open(pid, flags)` is implemented: `pid` must be positive and exist (a live process, or a zombie of any process;
@@ -624,7 +629,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   Tier-3, Tier-4 and the interpreter share a decode cache of about 1,048,576 instructions; Tier-4 keeps at most 131,072
   compiled regions and 1,048,576 hot counters.
 - Each is freed whole at its cap, so a program with more hot code than a cap runs slower, not differently.
-- These are caps on counts, not a memory limit on the whole process: guest memory comes on top.
+- These are caps on counts, not a memory limit on the whole process: guest memory (4 GiB at most, see processes) comes
+  on top.
 - Measured on one Apple M3 (peak memory footprint, programs of 1,000,000 and 4,000,000 basic blocks run 6 times,
   [script](../scripts/verify/tier3_memory.sh)): Tier-3 292 MB and 280 MB, Tier-4 357 MB and 348 MB.
 - With hot code (run 70 times) Tier-4's compiled regions cost much more: about 2.3 GB at 500,000 blocks.
