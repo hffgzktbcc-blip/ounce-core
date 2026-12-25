@@ -3,8 +3,9 @@
 #
 # Clones ARM-software/optimized-routines at a pinned commit, builds Arm's
 # hand-written AArch64 assembly string/memory/checksum libraries and test
-# harnesses as static aarch64-linux-musl ELFs with Zig 0.17.1, and verifies
-# them across interpreter, tier3, and tier4.
+# harnesses as static aarch64-linux-musl ELFs with Zig 0.17.1. By default it
+# checks the mtag tag regions and strlen on interpreter, tier3 and tier4, and
+# memset and chksum on tier3 and tier4.
 #
 # Usage:
 #   ZIG=/path/to/zig OUNCE_CORE=/path/to/ounce-core bash scripts/verify/arm-routines.sh
@@ -103,4 +104,4 @@ for cpu in tier3 tier4; do
   done
 done
 
-echo "PASS: ARM-software/optimized-routines verification passed across interpreter, tier3, and tier4"
+echo "PASS: optimized-routines: mtag tag regions and strlen on interpreter, tier3 and tier4; memset and chksum on tier3 and tier4"

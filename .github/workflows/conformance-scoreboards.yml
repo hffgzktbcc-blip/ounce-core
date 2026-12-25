@@ -22,6 +22,7 @@ permissions:
 
 jobs:
   scoreboards:
+    name: scoreboards (records mismatches, does not fail on them)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 300
     steps:
