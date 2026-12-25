@@ -1,0 +1,42 @@
+name: verify-tier4-speed-real
+
+# Run time of this build against a baseline commit on cwebp, zstd and simdjson fed real public data, on a
+# native ARM64 runner. Fails only when a run's output differs from the native run's.
+
+on:
+  pull_request:
+    paths:
+      - scripts/verify/tier4-speed-real.sh
+      - docs/verify/tier4-speed-real/**
+      - .github/workflows/verify-tier4-speed-real.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Install Zig 0.17.1
+        run: |
+          python3 -m pip install --break-system-packages ziglang==0.17.1
+          zig=$(python3 -c "import os, ziglang; print(os.path.join(os.path.dirname(ziglang.__file__), 'zig'))")
+          echo "ZIG=$zig" >> "$GITHUB_ENV"
+      - name: Build ounce-core (Tier-4)
+        run: cargo build --release --locked --features native-jit
+      - name: shellcheck
+        run: shellcheck scripts/verify/tier4-speed-real.sh
+      - name: Cache the pinned data files
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: target/tier4-speed-real/data
+          key: tier4-speed-real-${{ hashFiles('docs/verify/tier4-speed-real/inputs.sha256') }}
+      - name: Time the real programs
+        run: |
+          WORK="$PWD/target/tier4-speed-real" bash scripts/verify/tier4-speed-real.sh
