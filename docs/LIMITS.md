@@ -697,8 +697,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - `pipe2` creates an in-memory 64 KiB pipe sharing the 256-file / 1024-descriptor scratch limits (`O_CLOEXEC` and
   `O_NONBLOCK` are accepted; `read`/`readv` of an empty pipe while a write end is still open blocks the calling guest
   thread, or returns `EAGAIN` with `O_NONBLOCK` (set by `pipe2` or `fcntl(F_SETFL)`; `ioctl(FIONBIO)` is `ENOTTY`); a
-  write to a full pipe waits or returns `EAGAIN` the same way, and one of up to 4096 bytes goes in whole or not at all; a
-  larger one to a partly full pipe returns a short count, where Linux waits until all of it is in; a run in which every
+  write with no room waits or returns `EAGAIN` the same way, and one of up to 4096 bytes goes in whole or not at all; a
+  blocking write waits until all of it fits, and one over 64 KiB returns a short count, where Linux waits until all of it
+  is in; a run in which every
   guest thread is blocked stops as a deadlock, closing the last write end yields EOF, and closing the last read end
   yields `EPIPE` on write).
 - `socketpair` creates connected `AF_UNIX` stream or datagram ends only, each pair taking two of the 1024 descriptors; a

@@ -173,6 +173,32 @@ void _start(void) {
     line("writev_short_status", reap(child));
     close_(fds[0]);
 
+    /* a blocking write that fits the buffer waits until all of it is in: no short counts */
+    for (int socket = 0; socket < 2; socket++) {
+        if (socket) {
+            sys6(SYS_socketpair, 1, 1, 0, (u64)fds, 0, 0);
+        } else {
+            pipe_(fds, 0);
+        }
+        child = fork_();
+        if (child == 0) {
+            close_(fds[0]);
+            int shorts = 0;
+            for (int i = 0; i < 30; i++) {
+                shorts += sys3(SYS_write, fds[1], out, 10000) != 10000;
+            }
+            quit(shorts);
+        }
+        close_(fds[1]);
+        drained = 0;
+        while ((n = sys3(SYS_read, fds[0], in, 3000)) > 0) {
+            drained += n;
+        }
+        line(socket ? "socket_large_writes_bytes" : "pipe_large_writes_bytes", drained);
+        line("large_writes_short_status", reap(child));
+        close_(fds[0]);
+    }
+
     pipe_(fds, O_NONBLOCK);
     int whole = 1;
     while ((n = sys3(SYS_write, fds[1], out, 3000)) > 0) {

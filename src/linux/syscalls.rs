@@ -366,6 +366,17 @@ pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PIPE_BYTES: usize = 64 * 1024;
 /// Linux's `PIPE_BUF`: a write of up to this many bytes to a pipe goes in whole or not at all.
 const PIPE_BUF: usize = 4096;
+
+/// The room a write of `len` bytes needs in a pipe or a stream socket before any of it goes in. A blocking write waits
+/// until all of it fits (up to the buffer's size), where Linux puts it in piece by piece: the reader gets the same
+/// bytes and the writer the same count. `whole` is the pipe rule that holds with `O_NONBLOCK` too.
+fn room_needed(len: usize, blocking: bool, whole: bool) -> usize {
+    if blocking || (whole && len <= PIPE_BUF) {
+        len.min(MAX_PIPE_BYTES)
+    } else {
+        1
+    }
+}
 pub const MAX_TOTAL_SCRATCH_BYTES: usize = 256 * 1024 * 1024;
 
 const AT_FDCWD: i64 = -100;
@@ -4702,6 +4713,7 @@ impl Process {
             return -EBADF;
         }
         let count = data.len() as u64;
+        let blocking = file.flags & O_NONBLOCK == 0;
         match file.kind {
             FileKind::Stdin => -EBADF,
             FileKind::Exe => -EBADF,
@@ -4765,10 +4777,11 @@ impl Process {
                         if data.is_empty() {
                             return 0;
                         }
-                        let n = data.len().min(MAX_PIPE_BYTES.saturating_sub(rx.len()));
-                        if n == 0 {
+                        let avail = MAX_PIPE_BYTES.saturating_sub(rx.len());
+                        if avail < room_needed(data.len(), blocking, false) {
                             return -EAGAIN;
                         }
+                        let n = data.len().min(avail);
                         if total_scratch + n > MAX_TOTAL_SCRATCH_BYTES {
                             return -ENOSPC;
                         }
@@ -4801,7 +4814,7 @@ impl Process {
                             return 0;
                         }
                         let avail = MAX_PIPE_BYTES.saturating_sub(pipe_buf.len());
-                        if avail == 0 || (data.len() <= PIPE_BUF && avail < data.len()) {
+                        if avail < room_needed(data.len(), blocking, true) {
                             return -EAGAIN;
                         }
                         let n = data.len().min(avail);
