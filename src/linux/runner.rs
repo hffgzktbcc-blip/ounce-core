@@ -1452,8 +1452,9 @@ fn run_traced(
     .with_seed(opts.seed);
     // While a trace records, the engine runs one instruction at a time; the thread quantum still counts whole slices.
     let mut quantum_used = 0usize;
-    // The task whose code is in the engines' caches (each task has its own address space).
-    let mut running = 0usize;
+    // The process whose code is in the engines' caches (each has its own address space). By pid, not by
+    // place in the table: removing an exited task moves the others into its place.
+    let mut running = pid;
     let mut debugger = match opts.gdb.map(Debugger::accept).transpose() {
         Ok(debugger) => debugger,
         Err(e) => {
@@ -1468,8 +1469,9 @@ fn run_traced(
         // The engines cache decoded and compiled code by pc alone, but each task has its own address
         // space: after an exec the child and its parent share pcs with different code. Never let one
         // task's cached code run in another.
-        if tasks.current != running {
-            running = tasks.current;
+        let current = tasks.current().proc.pid;
+        if current != running {
+            running = current;
             cpu.jit.invalidate_all();
             engine.flush_after_exec();
         }

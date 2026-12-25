@@ -3630,6 +3630,80 @@ fn execve_replaces_the_image_and_runs_it_with_new_args() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Each process runs its own code, also after another one has exited. The first child execs a program
+/// with other instructions at the address where the second child resumes, runs them and exits. The
+/// second child then takes its place in the task table and must not run them.
+#[test]
+fn a_process_never_runs_the_cached_code_of_one_that_exited() {
+    const CODE: u64 = 0x40_0000 + 120;
+    const WORDS: u64 = 36;
+    const RESUME: usize = 11;
+    let data = CODE + WORDS * 4;
+    let argv = data + 8;
+    let mut code: Vec<u32> = vec![
+        0xD280_0220, // mov x0, #17 (SIGCHLD)
+        0xD280_0001, // mov x1, #0
+        0xD280_0002, // mov x2, #0
+        0xD280_0003, // mov x3, #0
+        0xD280_0004, // mov x4, #0
+        0xD280_1B88, // mov x8, #220 (clone)
+        0xD400_0001, // svc #0: fork the first child
+        0xB400_0240, // cbz x0, +18 words (first child)
+        0xD280_0220, // mov x0, #17
+        0xD280_1B88, // mov x8, #220
+        0xD400_0001, // svc #0: fork the second child
+        0xB400_0160, // cbz x0, +11 words (second child), at RESUME
+        0xD100_43FF, // sub sp, sp, #16
+        0x9100_03E1, // mov x1, sp
+        0xD280_0002, // mov x2, #0
+        0xD280_0003, // mov x3, #0
+        0xD280_2088, // mov x8, #260 (wait4)
+        0xD400_0001, // svc #0: wait for the second child
+        0xB940_03E0, // ldr w0, [sp]
+        0x5308_7C00, // lsr w0, w0, #8
+        0xD280_0BA8, // mov x8, #93 (exit)
+        0xD400_0001, // svc #0: exit with the second child's status
+        0xD280_0060, // mov x0, #3 (second child)
+        0xD280_0BA8, // mov x8, #93
+        0xD400_0001, // svc #0
+    ];
+    code.extend(load_imm(0, data)); // first child
+    code.extend(load_imm(1, argv));
+    code.extend([
+        0xD280_0002, // mov x2, #0 (envp = NULL)
+        0xD280_1BA8, // mov x8, #221 (execve)
+        0xD400_0001, // svc #0
+        0xD280_0BA8, // mov x8, #93
+        0xD400_0001, // svc #0
+    ]);
+    assert_eq!(code.len() as u64, WORDS);
+    code.push(u32::from_le_bytes(*b"/p\0\0"));
+    code.push(0);
+    for word in [data, 0] {
+        code.extend([word as u32, (word >> 32) as u32]);
+    }
+
+    // The exec'd program: a branch to RESUME, where it exits 7.
+    let mut other = vec![0xD503_201F; RESUME]; // nop
+    other[0] = 0x1400_000B; // b +11 words
+    other.extend([0xD280_00E0, 0xD280_0BA8, 0xD400_0001]); // mov x0, #7; exit
+    let dir = std::env::temp_dir().join(format!("ounce_task_cache_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    write_exec(&dir, "p", &tiny_elf(&other));
+
+    let elf = tiny_elf(&code);
+    for tier in TIERS {
+        let opts = Options {
+            tier,
+            root: Some(dir.clone()),
+            ..Options::default()
+        };
+        let r = run(&elf, &["t".to_string()], &opts, &mut Capture::default(), &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(3), "{tier:?}: {r:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A file that is not a runnable ELF: `execve` returns `ENOEXEC` and the old program keeps running.
 #[test]
 fn execve_of_a_non_elf_returns_enoexec_and_the_old_image_runs() {
