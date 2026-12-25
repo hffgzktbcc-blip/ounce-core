@@ -6,6 +6,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Fixed: in `run-elf`, a guest with several processes could run another process's cached code after one of them exited: a shell pipeline of different programs (`xz -c f | xz -dc | sha256sum`) stopped with exit status 71, and a program could end with another program's status. v1.2.0 has the same fault.
 - Fixed: `run-elf --stdin` gave the guest only the first 64 MiB of a longer input and the run reported success; it now ends with exit status 2 before the program starts.
 - Fixed: a store of several registers or elements (`STP`, `ST1`-`ST4`) that faulted on a second page could leave the first part written; on the interpreter, Tier-3 and Tier-4 it now writes nothing, as an Arm Neoverse N2 does (`qemu-aarch64` 8.2.2 still writes the first part).
 - Fixed: `--cpu=native` could take a `CASP`'s own second registers as scratch when its base was `X18`, so it compared and stored wrong values. A `CASP` with `X18` in a register pair, which used the wrong registers, now fails the run with a rewrite error.
