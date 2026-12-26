@@ -478,10 +478,11 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   process's, in the `sigtimedwait` order, one 128-byte `signalfd_siginfo` each, and runs no handler for them. A blocking
   one waits for a signal as `sigtimedwait` does; a delivered handler ends it with `EINTR`, or with `SA_RESTART` has it
   run again (`signalfd.elf`). `dup` and forked processes share the mask, and each reader sees its own signals.
-- `ppoll` with nothing ready and no timeout waits when it asks only about pipes and `eventfd`s and no interval
-  timer is armed (`tests/linux-elf/src/pollwait.c`), under the call's mask, and a handled signal ends it with `EINTR`.
-  With no descriptor at all (`pause`) it waits the same way (`tests/linux-elf/src/pausewait.c`).
-  Anything else (a timeout, a socket, a timerfd, an epoll instance, standard input, only negative descriptors) is answered at once,
+- `ppoll` with nothing ready waits, for its timeout or for ever, when it asks only about pipes, `eventfd`s and
+  sockets (`tests/linux-elf/src/polltimeout.c`, `pollwait.c`), under the call's mask; a handled signal ends it with
+  `EINTR`, and the time left is written back. With no descriptor at all (a sleep, or `pause` with no timeout) it waits
+  the same way (`tests/linux-elf/src/pausewait.c`).
+  Anything else (a timerfd, an epoll instance, standard input, a file) is answered at once,
   except signalfds: with no timeout, nothing but signalfds in the array and no interval timer armed it waits for a signal
   (`tests/linux-elf/src/pollsig.c`), and any other one that finds nothing ready, has a timeout other than zero or none at
   all, and asks about a signalfd (for any events) or an epoll instance that watches one stops the run as unimplemented.
@@ -754,7 +755,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - `getsockname` and `getpeername` answer on them with the family alone (a pair has no name).
 - `read`, `write`, `send`, `recv`, `ppoll`, `dup` and `close` work on them; `sendmsg`/`recvmsg`, `shutdown` and the
   socket options are not implemented.
-- `read`/`readv` and `write`/`writev`/`send` block as on pipes, `ppoll` never waits on them, `EPIPE` comes with `SIGPIPE` unless `send` has `MSG_NOSIGNAL` (the guest starts with `SIGPIPE` at its default even when `run-elf`'s own parent ignored it),
+- `read`/`readv` and `write`/`writev`/`send` block as on pipes, `ppoll` waits on them as on pipes, `EPIPE` comes with `SIGPIPE` unless `send` has `MSG_NOSIGNAL` (the guest starts with `SIGPIPE` at its default even when `run-elf`'s own parent ignored it),
   and `fstatfs` reports the tmpfs.
 - `eventfd2` (`EFD_CLOEXEC`, `EFD_NONBLOCK`, `EFD_SEMAPHORE`) takes one of the same descriptors; a `read` of a zero
   counter blocks the calling guest thread like an empty pipe, as does a `write` that would overflow, and `writev` adds
@@ -804,7 +805,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - `alarm`, `setitimer` and `getitimer` work for `ITIMER_REAL`: `SIGALRM` is noticed at system calls and at least every
   200,000 instructions, and it cuts short `nanosleep`, `clock_nanosleep` and `pause`, and a waiting `pselect6`,
   `epoll_pwait`, `read`, `write` or `flock`, with `EINTR` (`read`, `write` and `flock` run again under `SA_RESTART`).
-- It does not interrupt a blocked `futex` wait, or a sleep while another thread can run; while it is armed, a `ppoll` of pipes or `eventfd`s does not wait.
+- It does not interrupt a blocked `futex` wait, or a sleep while another thread can run.
 - With several threads, a `SIGALRM` that one thread takes can also make another thread's `pause` or `nanosleep` return
   `EINTR` with no handler run on that thread, where Linux leaves it waiting.
 - With `--deterministic` the timer counts one nanosecond per instruction on top of the virtual clock, so in a loop with

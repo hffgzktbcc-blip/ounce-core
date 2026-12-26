@@ -1180,6 +1180,29 @@ fn processes_sleep_side_by_side_as_on_linux_on_every_tier() {
     }
 }
 
+const POLLTIMEOUT: &[u8] = include_bytes!("../../tests/linux-elf/bin/polltimeout.elf");
+
+/// `polltimeout.c`: `ppoll` with a timeout on pipes, sockets and no descriptor, ended by another process, a thread or
+/// an alarm. `polltimeout.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn a_poll_waits_on_sockets_and_for_its_timeout_as_on_linux_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/polltimeout.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                ..Options::default()
+            };
+            let r = run(POLLTIMEOUT, &["polltimeout".to_string()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
+        }
+    }
+}
+
 const CNTVCT: &[u8] = include_bytes!("../../tests/linux-elf/bin/cntvct.elf");
 
 /// `cntvct.c`: under `--deterministic` the virtual counter counts retired instructions, so every engine reads the
@@ -2136,10 +2159,11 @@ fn a_signalfd_read_checks_the_buffer_address_before_anything_else() {
 
 /// Where Linux would wait for a signalfd, `ppoll` stops the run: with a timeout other than zero, with an interval timer
 /// armed, beside another kind of descriptor and through an epoll instance that watches it. With none of those it asks
-/// the runner to make the thread wait. A `ppoll` of a pipe waits when it has no timeout and no interval timer is armed,
-/// and answers at once otherwise.
+/// the runner to make the thread wait. A `ppoll` of a pipe, a socket or only negative descriptors waits too, with no
+/// timeout or one other than zero, beside an interval timer or not; of standard input, an epoll instance or a timer it
+/// answers at once.
 #[test]
-fn a_ppoll_waits_only_without_a_timeout_and_for_what_can_end_the_wait() {
+fn a_ppoll_waits_only_for_what_can_end_the_wait() {
     use super::syscalls::{EAGAIN, Outcome};
     let stop = Outcome::Unimplemented("ppoll that would wait for a signalfd".into());
     let wait = Outcome::Return(-EAGAIN);
@@ -2156,11 +2180,12 @@ fn a_ppoll_waits_only_without_a_timeout_and_for_what_can_end_the_wait() {
     assert_eq!(p.ppoll(ep, 1, None), stop, "through an epoll instance");
     assert_eq!(p.call(59, [SignalFdProc::BUF, 0, 0, 0, 0, 0]), 0); // pipe2
     let pipe = i64::from(p.mem.read_u64(SignalFdProc::BUF).unwrap() as u32);
-    assert_eq!(p.ppoll(pipe, 1, Some((2, 0))), Outcome::Return(0), "a timed poll");
+    assert_eq!(p.ppoll(pipe, 1, Some((0, 0))), Outcome::Return(0), "a zero timeout");
+    assert_eq!(p.ppoll(pipe, 1, Some((2, 0))), wait, "with a timeout it waits");
     assert_eq!(p.ppoll(pipe, 1, None), wait, "with no timeout it waits");
     assert_eq!(p.call(199, [1, 1, 0, SignalFdProc::BUF, 0, 0]), 0); // socketpair
     let socket = i64::from(p.mem.read_u64(SignalFdProc::BUF).unwrap() as u32);
-    assert_eq!(p.ppoll(socket, 1, None), Outcome::Return(0), "a socket");
+    assert_eq!(p.ppoll(socket, 1, None), wait, "a socket");
     // these depend on the clock or on what is not modelled, so they answer at once
     assert_eq!(p.ppoll(0, 4, None), Outcome::Return(0), "standard input, for writing");
     let of_pipe = p.epoll_on(pipe);
@@ -2180,18 +2205,10 @@ fn a_ppoll_waits_only_without_a_timeout_and_for_what_can_end_the_wait() {
     }
     assert_eq!(p.call(103, [0, SignalFdProc::BUF, 0, 0, 0, 0]), 0); // setitimer: ten seconds from now
     assert_eq!(p.ppoll(fd, 1, None), stop, "an interval timer");
-    assert_eq!(
-        p.ppoll(pipe, 1, None),
-        Outcome::Return(0),
-        "a pipe beside an interval timer"
-    );
+    assert_eq!(p.ppoll(pipe, 1, None), wait, "a pipe beside an interval timer");
     p.mem.write_u64(SignalFdProc::BUF + 16, 0).unwrap();
     assert_eq!(p.call(103, [0, SignalFdProc::BUF, 0, 0, 0, 0]), 0);
-    assert_eq!(
-        p.ppoll(-1, 1, None),
-        Outcome::Return(0),
-        "a negative descriptor is skipped"
-    );
+    assert_eq!(p.ppoll(-1, 1, None), wait, "a negative descriptor is skipped");
     for events in [1, 0, 0x40] {
         assert_eq!(p.ppoll(fd, events, None), wait, "events {events:#x}"); // POLLIN, none, POLLRDNORM
     }
