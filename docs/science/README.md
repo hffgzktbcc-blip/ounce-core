@@ -8,6 +8,7 @@ This is the front door to the evidence. Each section says what the check is, whe
 | Satellite orbit maths (SGP4) | [SGP4](#sgp4-satellite-orbits) |
 | Tests against real ARM chips | [Hardware fuzzing](#hardware-fuzzing) |
 | A physics simulation (Hawking analogue) | [Analogue Hawking](#analogue-hawking-radiation) |
+| A quantum simulation (atoms) | [Rydberg blockade](#rydberg-atom-blockade) |
 | Dated receipts for every run | [ounce-artifacts site map](https://github.com/hffgzktbcc-blip/ounce-artifacts/blob/main/SITEMAP.md) |
 
 To rerun results with only the release download, see [three copy-paste checks](../REPRODUCE.md#three-checks-with-the-release-download-no-rust-build).
@@ -43,6 +44,12 @@ Random instruction words run on real chips (Apple M3, Neoverse-N2) and in the em
 - Method and results: [instruction fuzzer](../verify/insn-fuzzer/README.md).
 - Tools: [`tools/hwcheck`](../../tools/hwcheck/), [`tools/stepcheck`](../../tools/stepcheck/), [`tools/testfloat`](../../tools/testfloat/) (Berkeley TestFloat).
 - Real-chip program comparisons: [`docs/verify/differential.json`](../verify/differential.json) and the [verify index](../verify/README.md).
+
+## Rydberg atom blockade
+
+A classical computer simulation of 2 and 6 neutral atoms driven by a laser pulse, compared with Pasqal's free cloud
+simulator `EMU_FREE`. No quantum hardware. The [receipt](paper-receipts/pasqal-rydberg/RECEIPT.md) gives the scripts,
+their hashes and what cannot be rerun.
 
 ## Analogue Hawking radiation
 
