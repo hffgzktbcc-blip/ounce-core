@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Verify: a published known-answer check for tunnelling, [`barrier-tunnelling`](docs/verify/paper-checks/barrier-tunnelling/tunnel.c): the Schrödinger equation for a rectangular barrier solved numerically in C (a classical simulation, no quantum hardware), compared with the closed-form transmission coefficient of OpenStax University Physics Volume 3, section 7.6, within 1e-10. There are now 109 checks.
+
 ## v1.3.0 (2026-12-28)
 
 - Docs: the lab page's Analogue Hawking card put the correlation dip at rho=1.60; it is at rho=1.25. The card and `tools/analogue-hawking` now cover the full-length run (t = 150): 480 of its 6,000 trajectories ran under Ounce Core and matched the chip.

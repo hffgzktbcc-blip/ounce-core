@@ -1,0 +1,36 @@
+{
+  "schema": "ounce.paper-check.v0",
+  "paper": {
+    "title": "University Physics Volume 3, section 7.6: The Quantum Tunneling of Particles through Potential Barriers",
+    "authors": ["Samuel J. Ling", "Jeff Sanny", "William Moebs"],
+    "venue": "OpenStax (textbook)",
+    "year": 2016,
+    "text_read": "https://openstax.org/books/university-physics-volume-3/pages/7-6-the-quantum-tunneling-of-particles-through-potential-barriers (fetched 2026-12-26)"
+  },
+  "program": {
+    "source": "tunnel.c",
+    "how": "written for ounce-core: the time-independent Schrodinger equation in units hbar = m = 1 is integrated with classical fourth-order Runge-Kutta from the transmitted wave at x = L back to x = 0, where the solution is split into incident and reflected waves; sin, cos, sinh and cosh by Taylor series; no libm and no third-party code. This is a classical simulation of quantum mechanics; no quantum hardware is involved",
+    "target": "static freestanding aarch64 Linux ELF, run with `ounce-core run-elf --cpu=tier3`; the same source also builds natively (-DHOST) for a bit-for-bit comparison"
+  },
+  "claims_checked": [
+    "U0 = 10, widths L = 1 and 3, E = 1, 2.5, 5, 7.5, 9 (below the barrier): the numerical transmission equals equations 7.79-7.80, T = 1/(cosh^2(beta L) + (gamma/2)^2 sinh^2(beta L)), beta^2 = 2(U0 - E), gamma = beta/k - k/beta",
+    "E = 11, 15, 20 and E = U0 + pi^2/(2 L^2) (above the barrier): the numerical transmission equals T = 1/(cos^2(qL) + (q/k + k/q)^2 sin^2(qL)/4). The textbook section gives E < U0 only; this form is its expression with beta = i q, worked out here and not quoted",
+    "at qL = pi the barrier is transparent, T = 1",
+    "flux is conserved, R + T = 1"
+  ],
+  "expected_values_source": {
+    "what": "the closed-form transmission coefficient of the textbook section (and its continuation above the barrier)",
+    "url": "https://openstax.org/books/university-physics-volume-3/pages/7-6-the-quantum-tunneling-of-particles-through-potential-barriers",
+    "fetched": "2026-12-26",
+    "tolerance": "fixed before the first run: 1e-10 relative on T and 1e-10 absolute on R+T-1, with 8192 steps. Truncation: one Runge-Kutta step applies the degree-4 Taylor polynomial of the exact propagator, relative error z^5/120 per step with z = mu L/8192, mu = sqrt(2|E - U0|); over all steps, and with the split into two waves at x = 0, the leading relative error of T is at most 2 (mu/k + k/mu) mu L z^4/120, k = sqrt(2E), which is at most 4.2e-12 for these cases. Rounding, estimated at 2u per step (u = 2^-53), accumulated linearly and amplified by the same factors: at most 1.7e-11. Together 2.1e-11 on T, and at most three times that on R+T-1."
+  },
+  "negative_control": "tried on scratch copies, not committed: with the integrator using a barrier height of 10.001, and with the Runge-Kutta weight 1/6 changed to 1/6.0001, all 18 cases print FAIL and the program exits 1 (ounce-core Tier-3, qemu-aarch64 and native x86-64 builds)",
+  "not_checked": [
+    "E = U0 and energies closer to U0 than those listed, barriers wider than L = 3 or other heights",
+    "the wide-barrier approximation (equation 7.81) and the worked examples of the section",
+    "time-dependent wave packets, other barrier shapes, and anything about quantum hardware",
+    "the order of convergence of the Runge-Kutta method (only one step count is run)",
+    "Tier-4 and native ARM64 execution in this script"
+  ],
+  "what_a_pass_means": "the Runge-Kutta solution computed on ounce-core agrees with the closed form within 1e-10 for the listed energies and widths. It is a classical simulation: evidence about ounce-core's floating-point arithmetic and about these cases, not about quantum hardware and not for every barrier."
+}

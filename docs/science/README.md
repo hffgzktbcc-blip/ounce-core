@@ -4,7 +4,7 @@ This is the front door to the evidence. Each section says what the check is, whe
 
 | I want to see... | Start here |
 |---|---|
-| Published vectors and results rebuilt and checked | [Known-answer checks](#published-known-answer-checks-108-programs) and [paper receipts](#paper-receipts-three-full-write-ups) |
+| Published vectors and results rebuilt and checked | [Known-answer checks](#published-known-answer-checks-109-programs) and [paper receipts](#paper-receipts-three-full-write-ups) |
 | Satellite orbit maths (SGP4) | [SGP4](#sgp4-satellite-orbits) |
 | Tests against real ARM chips | [Hardware fuzzing](#hardware-fuzzing) |
 | A physics simulation (Hawking analogue) | [Analogue Hawking](#analogue-hawking-radiation) |
@@ -15,9 +15,9 @@ To rerun results with only the release download, see [three copy-paste checks](.
 
 The headline table with outcomes is in the [README](../../README.md#science-you-can-check). Read [LIMITS](../LIMITS.md) for what none of this proves.
 
-## Published known-answer checks: 108 programs
+## Published known-answer checks: 109 programs
 
-[`docs/verify/paper-checks/`](../verify/paper-checks/README.md) holds small ARM64 programs with published expected values, compared with a native build. **This is not a count of 108 paper reproductions.** Specification/reference vectors (RFCs, standards, format specifications, OEIS, Crypto++ and reference implementations) are distinct from checks of numeric results printed in papers; three AI entries are own-C machine checks only. Run them all with `docs/verify/paper-checks/run_all.sh`. The check README and each `paper.json` identify the evidence for every entry.
+[`docs/verify/paper-checks/`](../verify/paper-checks/README.md) holds small ARM64 programs with published expected values, compared with a native build. **This is not a count of 109 paper reproductions.** Specification/reference vectors (RFCs, standards, format specifications, OEIS, Crypto++ and reference implementations) are distinct from checks of numeric results printed in papers; three AI entries are own-C machine checks only. Run them all with `docs/verify/paper-checks/run_all.sh`. The check README and each `paper.json` identify the evidence for every entry.
 
 ## Paper receipts: three full write-ups
 
