@@ -895,8 +895,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - The vector length is 128 bits on every engine. `run-elf --sve-vl=256` (experimental) runs the instructions below at
   256 bits, on the interpreter only: `--cpu=tier3`, `tier4` and `native` are refused with it.
   [`scripts/verify/sve_programs.sh`](../scripts/verify/sve_programs.sh) builds lz4, zstd, zlib's `minigzip`, `xxhsum`, the
-  `sqlite3` shell and Lua with `-march=armv8.2-a+sve`, and requires each to exit 0 and print the same bytes under
-  ounce-core at 128 and at 256 bits as natively on an `ubuntu-24.04-arm` runner.
+  `sqlite3` shell and Lua with gcc for `-march=armv8.2-a+sve`, and with gcc and clang for `armv9-a` (SVE2), and requires
+  each to exit 0 and print the same bytes under ounce-core at 128 and at 256 bits as natively on an `ubuntu-24.04-arm`
+  runner.
   [`scripts/verify/sve_string_routines.sh`](../scripts/verify/sve_string_routines.sh) does the same with Arm's test
   programs for the SVE string functions of ARM-software/optimized-routines (`strlen`, `strcmp`, `memchr` and eight
   more), which use first-fault loads.
@@ -969,6 +970,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - `LASTA`, `LASTB`, `CLASTA` and `CLASTB` also run on all three.
 - The SVE2 `HISTSEG`, `HISTCNT`, `MATCH` and `NMATCH` also run on all three.
 - `CPY` from a general or SIMD&FP register (`MOV Zd.T, Pg/M, ...`) and predicate `SEL` also run on all three.
+- `ADR` (vector address calculation, all four forms) also runs on all three at both vector lengths.
 - The unpredicated `MUL`, `SMULH`, `UMULH`, `SQADD`, `UQADD`, `SQSUB` and `UQSUB` on vectors, and the SVE2
   two-register `TBL` and `TBX`, also run on all three.
 - The multi-register loads and stores `LD2`, `LD3`, `LD4`, `ST2`, `ST3` and `ST4` (B, H, W, D, immediate and register
@@ -990,7 +992,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   with writable data: native mode runs the interpreter there, and an undefined instruction stops the run with a fault
   instead of reaching a guest `SIGILL` handler.
 - Builds targeting up to `armv8.6-a`, including the default, do not emit SVE/SVE2 and run.
-- Builds targeting `armv9-a` (SVE2 is on by default) may hit rejected instructions.
+- Builds targeting `armv9-a` (SVE2 is on by default) may hit rejected instructions; the six programs
+  `scripts/verify/sve_programs.sh` builds that way, with gcc and with clang, run.
 - Feature-gated SVE paths in glibc and the Rust standard library are unused, because the feature is not advertised.
 - Implementation is tracked in [#648](https://github.com/hffgzktbcc-blip/ounce-core/issues/648).
 - The SVE subset is checked against values derived from the Arm specification, not against SVE hardware, with
