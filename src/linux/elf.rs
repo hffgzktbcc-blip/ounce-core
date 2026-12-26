@@ -669,7 +669,7 @@ pub fn build_stack_with_auxv(
     execfn: &str,
     at_random: [u8; 16],
 ) -> Result<(u64, Vec<u8>), ElfError> {
-    mmu.map_range(
+    mmu.map_untouched(
         layout.stack_bottom(),
         layout.stack_size as usize,
         Permission::READ_WRITE,
@@ -683,7 +683,7 @@ pub fn build_stack_with_auxv(
     };
     let strings_size: usize = argv.iter().chain(envp).map(|s| s.len() + 1).sum::<usize>() + execfn.len() + 1 + 64;
     if strings_size > (layout.stack_size / 2) as usize {
-        return Err(ElfError::Unsupported("argv/envp too large for the 2 MiB stack".into()));
+        return Err(ElfError::Unsupported("argv/envp too large for the 8 MiB stack".into()));
     }
     let execfn_p = push_bytes(mmu, &mut sp, &[execfn.as_bytes(), b"\0"].concat())?;
     let platform_p = push_bytes(mmu, &mut sp, b"aarch64\0")?;

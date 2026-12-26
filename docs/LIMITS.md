@@ -779,7 +779,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   or `stat`ing it reaches the program image.
 - `getrlimit`, `setrlimit` and `prlimit64` answer `RLIMIT_CPU`, `RLIMIT_FSIZE`, `RLIMIT_DATA`, `RLIMIT_NPROC` and
   `RLIMIT_AS` as infinite, `RLIMIT_CORE` as 0, `RLIMIT_MEMLOCK` as 65536, `RLIMIT_NOFILE` as the 1024-descriptor cap and
-  `RLIMIT_STACK` as the guest stack size. A guest can lower its own limits (`rlim_cur <= rlim_max`, and `rlim_max` not
+  `RLIMIT_STACK` as the guest stack size, which is 8 MiB, Linux's default. A guest can lower its own limits (`rlim_cur <= rlim_max`, and `rlim_max` not
   above the hard limit in force) and read them back; lowering a hard limit is one-way, and the other resources return
   `EINVAL`. The lowered values are reported only: they do not change the descriptor cap or the address-space layout.
 - The working directory starts at `/`: `chdir` (to `/tmp`, `/var/tmp` or a directory under `--root`), `fchdir` and

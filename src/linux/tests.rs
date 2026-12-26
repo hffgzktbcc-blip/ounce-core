@@ -1065,6 +1065,20 @@ fn a_large_mapping_partly_written_works_as_on_linux_on_every_tier() {
     }
 }
 
+const DEEPSTACK: &[u8] = include_bytes!("../../tests/linux-elf/bin/deepstack.elf");
+
+/// `deepstack.c`: about 6 MiB of stack, as deep recursion uses, and the stack limit a program reads.
+/// `deepstack.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn a_program_has_the_stack_linux_gives_it_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/deepstack.expected"));
+    for tier in TIERS {
+        let (r, out) = go(DEEPSTACK, &["deepstack"], tier);
+        assert_eq!(out, want, "{tier:?}: {r:?}");
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+    }
+}
+
 const CNTVCT: &[u8] = include_bytes!("../../tests/linux-elf/bin/cntvct.elf");
 
 /// `cntvct.c`: under `--deterministic` the virtual counter counts retired instructions, so every engine reads the

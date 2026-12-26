@@ -41,7 +41,7 @@ const NATIVE_MMAP_ROOM: u64 = 1 << 30;
 #[cfg(any(feature = "nce", test))]
 const NATIVE_GUARD: u64 = 1 << 20;
 #[cfg(any(feature = "nce", test))]
-const NATIVE_STACK: u64 = 2 << 20;
+const NATIVE_STACK: u64 = 8 << 20;
 
 #[cfg(any(feature = "nce", test))]
 /// The host window a native guest lives in: `[lo, hi)`, with the patch area's context page at `ctx_va`.
@@ -56,13 +56,14 @@ impl Layout {
     /// The layout used by the interpreter, Tier-3 and Tier-4.
     pub const fn emulated() -> Self {
         const STACK_TOP: u64 = 0x0000_7fff_0000_0000;
-        const STACK_SIZE: u64 = 2 * 1024 * 1024;
+        const STACK_SIZE: u64 = 8 * 1024 * 1024; // as `ulimit -s` on Linux
         const MMAP_BASE: u64 = 0x0000_4000_0000_0000;
+        const MMAP_LIMIT: u64 = 0x0000_7ffd_ffe0_0000; // 4 GiB and more below the stack
         Self {
             stack_top: STACK_TOP,
             stack_size: STACK_SIZE,
             mmap_base: MMAP_BASE,
-            mmap_limit: STACK_TOP - STACK_SIZE - (1 << 32),
+            mmap_limit: MMAP_LIMIT,
             pie_base: 0x0000_0055_5555_0000,
             interp_base: 0x0000_3f00_0000_0000,
             trampoline: MMAP_BASE - PAGE,
@@ -128,8 +129,8 @@ mod tests {
     fn emulated_matches_historic_constants() {
         let l = Layout::emulated();
         assert_eq!(l.stack_top, 0x0000_7fff_0000_0000);
-        assert_eq!(l.stack_size, 2 * 1024 * 1024);
-        assert_eq!(l.stack_bottom(), 0x0000_7ffe_ffe0_0000);
+        assert_eq!(l.stack_size, 8 * 1024 * 1024);
+        assert_eq!(l.stack_bottom(), 0x0000_7ffe_ff80_0000);
         assert_eq!(l.mmap_base, 0x0000_4000_0000_0000);
         assert_eq!(l.mmap_limit, 0x0000_7ffd_ffe0_0000);
         assert_eq!(l.pie_base, 0x0000_0055_5555_0000);
