@@ -150,7 +150,7 @@ does **not** show.
 - One GitHub `ubuntu-24.04-arm` run of four single-threaded drivers.
 - Only Tier-4 ran the full sizes; the interpreter and Tier-3 ran 1/16 sizes.
 - Correctness only, no speed claim.
-- Each workload fits under `run-elf`'s memory limits (1 GiB `mmap` in total, 512 MiB per `mmap` call, 512 MiB `brk`
+- Each workload fits under `run-elf`'s memory limits (1 GiB `mmap` in total, 512 MiB `brk`
   growth); a program needing more fails with `ENOMEM`.
 - `mremap` with `MREMAP_MAYMOVE` can move `brk` pages, as on Linux, and the moved block then counts toward the 1 GiB
   `mmap` total.

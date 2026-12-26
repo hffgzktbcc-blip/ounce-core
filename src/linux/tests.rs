@@ -1012,6 +1012,20 @@ fn access_x_ok_under_root_follows_the_execute_bit_on_every_tier() {
     }
 }
 
+const BIGMAP: &[u8] = include_bytes!("../../tests/linux-elf/bin/bigmap.elf");
+
+/// `bigmap.c`: one `mmap` of 768 MiB that is only partly written, as `samtools sort` makes. `bigmap.expected` is what
+/// this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn a_large_mapping_partly_written_works_as_on_linux_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/bigmap.expected"));
+    for tier in TIERS {
+        let (r, out) = go(BIGMAP, &["bigmap"], tier);
+        assert_eq!(out, want, "{tier:?}: {r:?}");
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+    }
+}
+
 const DEVFD: &[u8] = include_bytes!("../../tests/linux-elf/bin/devfd.elf");
 
 /// `devfd.c`: `/dev/fd/N`, `/proc/self/fd/N`, `/dev/stdout` and `/dev/stderr` open what the descriptor refers to.
