@@ -1,0 +1,14 @@
+root_mtime=1000000000
+statx_agrees=1
+fstat_agrees=1
+new_file_is_dated_now=1
+new_file_is_newer=1
+read_keeps_date=1
+write_moves_date=1
+truncate_moves_date=1
+chmod_keeps_mtime=1
+chmod_moves_ctime=1
+set_date_kept=1
+touch_is_dated_now=1
+new_entry_moves_dir_date=1
+removed_entry_moves_dir_date=1

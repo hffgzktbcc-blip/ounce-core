@@ -120,6 +120,70 @@ pub const SYS_EXIT_GROUP: u64 = 94;
 pub const SYS_SET_TID_ADDRESS: u64 = 96;
 pub const SYS_EXECVE: u64 = 221;
 pub const SYS_EXECVEAT: u64 = 281;
+/// A file's access, modification and change times, each `(seconds since 1970, nanoseconds)`.
+#[derive(Debug, Clone, Copy)]
+struct FileTimes {
+    atime: (i64, u32),
+    mtime: (i64, u32),
+    ctime: (i64, u32),
+}
+
+impl FileTimes {
+    const fn at(when: (i64, u32)) -> Self {
+        Self {
+            atime: when,
+            mtime: when,
+            ctime: when,
+        }
+    }
+
+    fn now() -> Self {
+        Self::at(time_now())
+    }
+
+    /// A host file's own times. Where the host keeps no change time, the modification time stands for it.
+    fn of_host(meta: &std::fs::Metadata) -> Self {
+        let mtime = meta.modified().map_or((0, 0), since_epoch);
+        let atime = meta.accessed().map_or(mtime, since_epoch);
+        #[cfg(unix)]
+        let ctime = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.ctime(), meta.ctime_nsec() as u32)
+        };
+        #[cfg(not(unix))]
+        let ctime = mtime;
+        Self { atime, mtime, ctime }
+    }
+
+    /// The contents changed.
+    fn wrote(&mut self) {
+        self.mtime = time_now();
+        self.ctime = self.mtime;
+    }
+
+    /// Only the mode or owner changed.
+    fn changed(&mut self) {
+        self.ctime = time_now();
+    }
+}
+
+fn since_epoch(t: std::time::SystemTime) -> (i64, u32) {
+    match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => (after.as_secs() as i64, after.subsec_nanos()),
+        Err(e) => {
+            let before = e.duration();
+            match before.subsec_nanos() {
+                0 => (-(before.as_secs() as i64), 0),
+                nanos => (-(before.as_secs() as i64) - 1, 1_000_000_000 - nanos),
+            }
+        }
+    }
+}
+
+fn time_now() -> (i64, u32) {
+    since_epoch(std::time::SystemTime::now())
+}
+
 #[derive(Clone, Copy)]
 struct StatMeta {
     dev: u64,
@@ -128,6 +192,8 @@ struct StatMeta {
     nlink: u32,
     rdev: u64,
     size: i64,
+    /// `None` where there is no file of its own to date: a terminal, a timer descriptor, `/proc`.
+    times: Option<FileTimes>,
 }
 
 impl StatMeta {
@@ -139,7 +205,13 @@ impl StatMeta {
             nlink,
             rdev,
             size,
+            times: None,
         }
+    }
+
+    const fn dated(mut self, times: FileTimes) -> Self {
+        self.times = Some(times);
+        self
     }
 }
 
@@ -553,6 +625,7 @@ struct Inode {
     ino: u64,
     mode: u32,
     nlink: u32,
+    times: FileTimes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -943,6 +1016,8 @@ pub struct Process {
     pub(super) cur_sp: u64,
     pub(super) sigactions: [[u8; 32]; 65],
     started: Instant,
+    /// The host's time when this run started, the date of whatever has none of its own.
+    started_at: (i64, u32),
     deterministic_ticks: Option<u64>,
     /// Real host nanoseconds slept so far (outside `--deterministic`), checked against `MAX_REAL_SLEEP_NS`.
     real_slept_ns: u128,
@@ -1148,6 +1223,7 @@ impl Process {
             },
         );
 
+        let started_at = time_now();
         let mut inodes = std::collections::BTreeMap::new();
         let mut dentries = std::collections::BTreeMap::new();
 
@@ -1158,6 +1234,7 @@ impl Process {
                 ino: 1,
                 mode: 0o20666,
                 nlink: 1,
+                times: FileTimes::at(started_at),
             },
         );
         dentries.insert("/dev/null".to_string(), 1);
@@ -1169,6 +1246,7 @@ impl Process {
                 ino: 2,
                 mode: 0o100444,
                 nlink: 1,
+                times: FileTimes::at(started_at),
             },
         );
         dentries.insert("/proc/self/auxv".to_string(), 2);
@@ -1180,6 +1258,7 @@ impl Process {
                 ino: PROC_STAT_INO,
                 mode: 0o100444,
                 nlink: 1,
+                times: FileTimes::at(started_at),
             },
         );
         dentries.insert("/proc/self/stat".to_string(), PROC_STAT_INO);
@@ -1191,6 +1270,7 @@ impl Process {
                 ino: URANDOM_INO,
                 mode: 0o20666,
                 nlink: 1,
+                times: FileTimes::at(started_at),
             },
         );
         dentries.insert("/dev/urandom".to_string(), URANDOM_INO);
@@ -1202,6 +1282,7 @@ impl Process {
                 ino: RANDOM_INO,
                 mode: 0o20666,
                 nlink: 1,
+                times: FileTimes::at(started_at),
             },
         );
         dentries.insert("/dev/random".to_string(), RANDOM_INO);
@@ -1213,6 +1294,7 @@ impl Process {
                 ino: ZERO_INO,
                 mode: 0o20666,
                 nlink: 1,
+                times: FileTimes::at(started_at),
             },
         );
         dentries.insert("/dev/zero".to_string(), ZERO_INO);
@@ -1224,6 +1306,7 @@ impl Process {
                 ino: 3,
                 mode: 0o40777,
                 nlink: 2,
+                times: FileTimes::at(started_at),
             },
         );
         dentries.insert("/tmp".to_string(), 3);
@@ -1257,6 +1340,7 @@ impl Process {
             thread_sigstate: BTreeMap::new(),
             cur_sp: 0,
             started: Instant::now(),
+            started_at,
             deterministic_ticks: None,
             real_slept_ns: 0,
             itimer: None,
@@ -1628,6 +1712,7 @@ impl Process {
                     && flags & O_ACCMODE != O_RDONLY
                 {
                     buf.clear();
+                    inode.times.wrote();
                 }
                 let anew = OpenFile {
                     kind: FileKind::Inode(ino),
@@ -1994,6 +2079,7 @@ impl Process {
                 ino: host_ino(&meta),
                 mode,
                 nlink: 0,
+                times: FileTimes::of_host(&meta),
             },
         );
         let file = OpenFile {
@@ -3618,6 +3704,7 @@ impl Process {
                 && (flags & O_ACCMODE == O_WRONLY || flags & O_ACCMODE == O_RDWR)
             {
                 buf.clear();
+                inode.times.wrote();
             }
             let cloexec = flags & O_CLOEXEC != 0;
             match self.alloc_fd(
@@ -3652,8 +3739,10 @@ impl Process {
                     ino,
                     mode: 0o100000 | (mode & 0o777 & !self.umask),
                     nlink: 1,
+                    times: FileTimes::now(),
                 },
             );
+            self.entry_changed(&norm);
             self.dentries_mut().insert(norm, ino);
             let cloexec = flags & O_CLOEXEC != 0;
             match self.alloc_fd(
@@ -3686,6 +3775,7 @@ impl Process {
                 ino,
                 mode: 0o100000 | (mode & 0o777 & !self.umask),
                 nlink: 0,
+                times: FileTimes::now(),
             },
         );
         let cloexec = flags & O_CLOEXEC != 0;
@@ -3738,6 +3828,7 @@ impl Process {
                 ino,
                 mode: 0o100777,
                 nlink: 0,
+                times: FileTimes::now(),
             },
         );
         let cloexec = flags & MFD_CLOEXEC != 0;
@@ -3931,6 +4022,7 @@ impl Process {
                     ino,
                     mode: 0o140777,
                     nlink: 0,
+                    times: FileTimes::now(),
                 },
             );
         }
@@ -3984,6 +4076,7 @@ impl Process {
                 ino,
                 mode: 0o010600,
                 nlink: 0,
+                times: FileTimes::now(),
             },
         );
         let cloexec = (flags & u64::from(O_CLOEXEC)) != 0;
@@ -4089,8 +4182,10 @@ impl Process {
                 ino,
                 mode: 0o40000 | (mode & 0o777 & !self.umask),
                 nlink: 2,
+                times: FileTimes::now(),
             },
         );
+        self.entry_changed(&norm);
         self.dentries_mut().insert(norm, ino);
         0
     }
@@ -4135,6 +4230,7 @@ impl Process {
             return -EISDIR;
         }
         self.dentries_mut().remove(&norm);
+        self.entry_changed(&norm);
         if let Some(inode) = self.inodes_mut().get_mut(&ino) {
             inode.nlink = if is_dir { 0 } else { inode.nlink.saturating_sub(1) };
         }
@@ -4204,8 +4300,10 @@ impl Process {
                 ino,
                 mode: 0o120777,
                 nlink: 1,
+                times: FileTimes::now(),
             },
         );
+        self.entry_changed(&norm);
         self.dentries_mut().insert(norm, ino);
         0
     }
@@ -4375,8 +4473,20 @@ impl Process {
         if let Some(inode) = self.inodes_mut().get_mut(&old_ino) {
             inode.nlink = inode.nlink.saturating_add(1);
         }
+        self.entry_changed(&new_norm);
         self.dentries_mut().insert(new_norm, old_ino);
         0
+    }
+
+    /// A name added to or taken from a scratch directory moves that directory's date.
+    fn entry_changed(&self, path: &str) {
+        let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let Some(ino) = self.dentries().get(parent).copied() else {
+            return;
+        };
+        if let Some(directory) = self.inodes_mut().get_mut(&ino) {
+            directory.times.wrote();
+        }
     }
 
     fn scratch_ancestor_not_dir(&self, norm: &str) -> bool {
@@ -4520,6 +4630,8 @@ impl Process {
                     .unwrap_or(k);
                 self.dentries_mut().insert(mapped, ino);
             }
+            self.entry_changed(&old_norm);
+            self.entry_changed(&new_norm);
             if let Some(mapped) =
                 remap_path(&self.cwd, &old_norm, &new_norm).or_else(|| remap_path(&self.cwd, &new_norm, &old_norm))
             {
@@ -4575,6 +4687,8 @@ impl Process {
             let mapped = remap_path(&k, &old_norm, &new_norm).unwrap_or(k);
             self.dentries_mut().insert(mapped, ino);
         }
+        self.entry_changed(&old_norm);
+        self.entry_changed(&new_norm);
         if let Some(mapped) = remap_path(&self.cwd, &old_norm, &new_norm) {
             self.cwd = mapped;
         }
@@ -5045,6 +5159,9 @@ impl Process {
                         n as i64
                     }
                     InodeKind::Regular(content) => {
+                        if count > 0 {
+                            inode.times.wrote();
+                        }
                         let write_at = if is_append { content.len() as u64 } else { cur_offset };
                         let Some(new_end) = write_at.checked_add(count) else {
                             return -EFBIG;
@@ -5133,6 +5250,9 @@ impl Process {
                             content.resize(new_end as usize, 0);
                         }
                         content[write_at as usize..new_end as usize].copy_from_slice(&data);
+                        if count > 0 {
+                            inode.times.wrote();
+                        }
                         count as i64
                     }
                 }
@@ -5288,11 +5408,14 @@ impl Process {
             }
             return -EFAULT;
         }
-        if let InodeKind::Regular(dst) = &mut self.inodes_mut().get_mut(&out_ino).unwrap().kind {
+        if let Some(inode) = self.inodes_mut().get_mut(&out_ino)
+            && let InodeKind::Regular(dst) = &mut inode.kind
+        {
             if (new_end as usize) > dst.len() {
                 dst.resize(new_end as usize, 0);
             }
             dst[out_off as usize..new_end as usize].copy_from_slice(&copied);
+            inode.times.wrote();
         }
         if off_in_ptr == 0 {
             desc_mut(&self.files, &mut self.descs_mut(), in_fd32).unwrap().offset = in_off + n;
@@ -5456,6 +5579,7 @@ impl Process {
             }
         }
         data.resize(length as usize, 0);
+        inode.times.wrote();
         0
     }
 
@@ -5510,6 +5634,7 @@ impl Process {
             let stop = (end as u64).min(data.len() as u64) as usize;
             let start = (offset as u64).min(stop as u64) as usize;
             data[start..stop].fill(0);
+            inode.times.wrote();
         } else if mode == 0 {
             if end as u64 > MAX_FILE_BYTES as u64 {
                 return -EFBIG;
@@ -5520,6 +5645,7 @@ impl Process {
                     return -ENOSPC;
                 }
                 data.resize(end as usize, 0);
+                inode.times.wrote();
             }
         }
         0
@@ -6628,11 +6754,12 @@ impl Process {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn stat_timestamps(&self) -> (u64, u64) {
-        if let Some(ticks) = self.deterministic_ticks {
-            (1_700_000_000 + ticks / 1000, (ticks % 1000) * 1_000_000)
-        } else {
-            (1_700_000_000, 0)
+    /// The times a `stat` reports. Under `--deterministic` every file reads the virtual clock. Otherwise a file reads
+    /// its own, and what has none of its own reads the time this run started.
+    fn reported_times(&self, own: Option<FileTimes>) -> FileTimes {
+        match self.deterministic_ticks {
+            Some(ticks) => FileTimes::at((1_700_000_000 + (ticks / 1000) as i64, (ticks % 1000) as u32 * 1_000_000)),
+            None => own.unwrap_or(FileTimes::at(self.started_at)),
         }
     }
 
@@ -6649,13 +6776,11 @@ impl Process {
         b[56..60].copy_from_slice(&4096i32.to_le_bytes());
         let blocks = (m.size.max(0) + 511) / 512;
         b[64..72].copy_from_slice(&blocks.to_le_bytes());
-        let (sec, nsec) = self.stat_timestamps();
-        b[72..80].copy_from_slice(&sec.to_le_bytes());
-        b[80..88].copy_from_slice(&nsec.to_le_bytes());
-        b[88..96].copy_from_slice(&sec.to_le_bytes());
-        b[96..104].copy_from_slice(&nsec.to_le_bytes());
-        b[104..112].copy_from_slice(&sec.to_le_bytes());
-        b[112..120].copy_from_slice(&nsec.to_le_bytes());
+        let times = self.reported_times(m.times);
+        for (off, (sec, nsec)) in [(72, times.atime), (88, times.mtime), (104, times.ctime)] {
+            b[off..off + 8].copy_from_slice(&sec.to_le_bytes());
+            b[off + 8..off + 16].copy_from_slice(&u64::from(nsec).to_le_bytes());
+        }
         if mmu.write_bytes(statbuf, &b).is_err() {
             -EFAULT
         } else {
@@ -6667,7 +6792,7 @@ impl Process {
         let mut b = [0u8; 256];
         let size_u64 = m.size.max(0) as u64;
         let blocks = size_u64.div_ceil(512);
-        let (sec, nsec) = self.stat_timestamps();
+        let times = self.reported_times(m.times);
         b[0x00..0x04].copy_from_slice(&0x07ffu32.to_le_bytes()); // STATX_BASIC_STATS
         b[0x04..0x08].copy_from_slice(&4096u32.to_le_bytes()); // stx_blksize
         b[0x10..0x14].copy_from_slice(&m.nlink.to_le_bytes());
@@ -6677,9 +6802,10 @@ impl Process {
         b[0x20..0x28].copy_from_slice(&m.ino.to_le_bytes());
         b[0x28..0x30].copy_from_slice(&size_u64.to_le_bytes());
         b[0x30..0x38].copy_from_slice(&blocks.to_le_bytes());
-        for off in [0x40usize, 0x60, 0x70] {
-            b[off..off + 8].copy_from_slice(&(sec as i64).to_le_bytes());
-            b[off + 8..off + 12].copy_from_slice(&(nsec as u32).to_le_bytes());
+        // atime, ctime, mtime
+        for (off, (sec, nsec)) in [(0x40, times.atime), (0x60, times.ctime), (0x70, times.mtime)] {
+            b[off..off + 8].copy_from_slice(&sec.to_le_bytes());
+            b[off + 8..off + 12].copy_from_slice(&nsec.to_le_bytes());
         }
         b[0x80..0x84].copy_from_slice(&(((m.rdev >> 8) & 0xfff) as u32).to_le_bytes());
         b[0x84..0x88].copy_from_slice(&((m.rdev & 0xff) as u32).to_le_bytes());
@@ -6824,7 +6950,7 @@ impl Process {
                 let Some(inode) = inodes.get(&ino) else {
                     return Err(-EBADF);
                 };
-                match &inode.kind {
+                let meta = match &inode.kind {
                     InodeKind::DevNull => Ok(StatMeta::new(5, 1, 0o20666, 1, 0x0103, 0)),
                     InodeKind::ProcAuxv => Ok(StatMeta::new(6, 2, 0o100444, 1, 0, self.auxv_data.len() as i64)),
                     InodeKind::ProcStat => Ok(StatMeta::new(6, PROC_STAT_INO, 0o100444, 1, 0, 0)),
@@ -6843,6 +6969,12 @@ impl Process {
                         Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, target.len() as i64))
                     }
                     InodeKind::HostDir(_) => Ok(StatMeta::new(11, inode.ino, inode.mode, 2, 0, 4096)),
+                };
+                // `/dev` is one with the scratch directory here, whose date moves with the files made in it
+                if file.dir.as_deref() == Some("/dev") {
+                    meta
+                } else {
+                    meta.map(|m: StatMeta| m.dated(inode.times))
                 }
             }
         }
@@ -6899,7 +7031,7 @@ impl Process {
             } else {
                 (0o100000 | host_perm(&meta, 0o444), 1, meta.len() as i64)
             };
-            return Ok(StatMeta::new(11, ino, mode, nlink, 0, size));
+            return Ok(StatMeta::new(11, ino, mode, nlink, 0, size).dated(FileTimes::of_host(&meta)));
         }
         if norm == "/dev/null" {
             return Ok(StatMeta::new(5, 1, 0o20666, 1, 0x0103, 0));
@@ -6920,7 +7052,8 @@ impl Process {
             return Ok(StatMeta::new(6, PROC_STAT_INO, 0o100444, 1, 0, 0));
         }
         if norm == "/tmp" || norm == "/var/tmp" {
-            return Ok(StatMeta::new(10, 3, 0o40777, 2, 0, 4096));
+            let tmp = StatMeta::new(10, 3, 0o40777, 2, 0, 4096);
+            return Ok(self.inodes().get(&3).map_or(tmp, |inode| tmp.dated(inode.times)));
         }
         if norm == "/dev" {
             return Ok(StatMeta::new(5, 3, 0o40755, 2, 0, 4096));
@@ -6934,7 +7067,7 @@ impl Process {
                 InodeKind::Symlink(target) => target.len() as i64,
                 _ => 0,
             };
-            return Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, size));
+            return Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, size).dated(inode.times));
         }
         Err(-ENOENT)
     }
@@ -6966,16 +7099,23 @@ impl Process {
         if flags & !AT_SYMLINK_NOFOLLOW != 0 {
             return -EINVAL;
         }
+        // access and modification time: `None` leaves one as it is
+        let now = time_now();
+        let mut wanted = [Some(now), Some(now)];
         if times_ptr != 0 {
             let mut raw = [0u8; 32];
             if mmu.read_bytes(times_ptr, &mut raw).is_err() {
                 return -EFAULT;
             }
-            for chunk in [8..16, 24..32] {
-                let nsec = i64::from_le_bytes(raw[chunk].try_into().unwrap());
-                if !((0..1_000_000_000).contains(&nsec) || nsec == UTIME_NOW || nsec == UTIME_OMIT) {
-                    return -EINVAL;
-                }
+            for (slot, at) in wanted.iter_mut().zip([0, 16]) {
+                let sec = i64::from_le_bytes(raw[at..at + 8].try_into().unwrap());
+                let nsec = i64::from_le_bytes(raw[at + 8..at + 16].try_into().unwrap());
+                *slot = match nsec {
+                    UTIME_NOW => Some(now),
+                    UTIME_OMIT => None,
+                    0..1_000_000_000 => Some((sec, nsec as u32)),
+                    _ => return -EINVAL,
+                };
             }
         }
         if path_ptr == 0 {
@@ -6984,7 +7124,13 @@ impl Process {
             }
             return match self.fd_fs(dirfd as u64) {
                 Some(GuestFs::Root | GuestFs::Proc) => -EROFS,
-                Some(GuestFs::Scratch | GuestFs::Terminal) => 0,
+                Some(GuestFs::Scratch) => {
+                    if let Some(FileKind::Inode(ino)) = self.file_of(dirfd as u32).map(|f| f.kind) {
+                        self.set_times(ino, wanted);
+                    }
+                    0
+                }
+                Some(GuestFs::Terminal) => 0,
                 None => -EBADF,
             };
         }
@@ -7011,15 +7157,29 @@ impl Process {
         if norm == "/proc/self/auxv" || norm == "/proc/self/stat" {
             return -EROFS;
         }
-        if norm == "/dev/null"
-            || norm == "/dev"
-            || norm == "/tmp"
-            || norm == "/var/tmp"
-            || self.dentries().contains_key(&norm)
-        {
-            0
+        if norm == "/dev/null" || norm == "/dev" {
+            return 0;
+        }
+        let ino = if norm == "/tmp" || norm == "/var/tmp" {
+            Some(3)
         } else {
-            -ENOENT
+            self.dentries().get(&norm).copied()
+        };
+        let Some(ino) = ino else {
+            return -ENOENT;
+        };
+        self.set_times(ino, wanted);
+        0
+    }
+
+    fn set_times(&self, ino: u64, [atime, mtime]: [Option<(i64, u32)>; 2]) {
+        if atime.is_none() && mtime.is_none() {
+            return;
+        }
+        if let Some(inode) = self.inodes_mut().get_mut(&ino) {
+            inode.times.atime = atime.unwrap_or(inode.times.atime);
+            inode.times.mtime = mtime.unwrap_or(inode.times.mtime);
+            inode.times.changed();
         }
     }
 
@@ -7054,6 +7214,7 @@ impl Process {
                     | InodeKind::Socket { .. }
                     | InodeKind::EventFd { .. } => {
                         inode.mode = (inode.mode & !0o7777) | (mode & 0o7777);
+                        inode.times.changed();
                         0
                     }
                 }
@@ -7114,6 +7275,7 @@ impl Process {
                 inode.mode &= !0o2000;
             }
         }
+        inode.times.changed();
         0
     }
 
@@ -7206,6 +7368,7 @@ impl Process {
                 return -EOPNOTSUPP;
             }
             inode.mode = (inode.mode & !0o7777) | (mode & 0o7777);
+            inode.times.changed();
             0
         } else {
             -ENOENT
@@ -7413,6 +7576,7 @@ impl Process {
                 ino,
                 mode: 0o600,
                 nlink: 0,
+                times: FileTimes::now(),
             },
         );
         let file = OpenFile {
@@ -7750,7 +7914,10 @@ impl Process {
         let mut inodes = self.shared_files.inodes.borrow_mut();
         for (&addr, page) in &mut self.shared_pages {
             // A file that is unlinked and closed is gone: nothing can look at it any more.
-            let Some(InodeKind::Regular(data)) = inodes.get_mut(&page.ino).map(|inode| &mut inode.kind) else {
+            let Some(inode) = inodes.get_mut(&page.ino) else {
+                continue;
+            };
+            let InodeKind::Regular(data) = &mut inode.kind else {
                 continue;
             };
             if data.len() != page.file_len {
@@ -7781,6 +7948,7 @@ impl Process {
             for ((byte, &mem), &was) in file.iter_mut().zip(memory).zip(shadow.iter()) {
                 if mem != was {
                     *byte = mem;
+                    inode.times.wrote();
                 }
             }
             shadow.copy_from_slice(file);

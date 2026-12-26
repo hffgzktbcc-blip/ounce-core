@@ -804,8 +804,11 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   no system call the engines can run the handler at different instructions.
 - Arming `ITIMER_VIRTUAL` or `ITIMER_PROF` stops the run; `ITIMER_REAL`'s `SIGALRM` handler is delivered to an unblocked
   thread when more than one thread exists.
-- Stored file times do not change: `utimensat` (`touch -d`, `cp -p`, `tar`) reports success, and scratch and `--root`
-  files still read `1700000000` for every time.
+- File times: a file under `--root` reads its times from the host, and a scratch file reads when it was made or last
+  changed, or what `utimensat` (`touch -d`, `cp -p`, `tar`) set. What has no file of its own (a terminal, `/proc`)
+  reads the time the run started. Renaming or linking a scratch file does not move its change time, and reading one
+  does not move its access time. Under `--deterministic` every file reads the virtual clock, from `1700000000`, and
+  set times are not kept.
 
 ### File locks:
 
