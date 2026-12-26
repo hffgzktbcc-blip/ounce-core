@@ -899,7 +899,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   ounce-core at 128 and at 256 bits as natively on an `ubuntu-24.04-arm` runner.
   [`scripts/verify/sve_string_routines.sh`](../scripts/verify/sve_string_routines.sh) does the same with Arm's test
   programs for the SVE string functions of ARM-software/optimized-routines (`strlen`, `strcmp`, `memchr` and eight
-  more), which use first-fault loads. **No 256-bit chip has run this**: the
+  more), which use first-fault loads.
+  [`scripts/verify/sve_math_routines.sh`](../scripts/verify/sve_math_routines.sh) does the same with Arm's SVE maths
+  routines and its `ulp` tool, in all four rounding modes, at the test intervals Arm gives. **No 256-bit chip has run this**: the
   runner's vectors are 128 bits, and a correct program prints the same at any length. Only the instructions those builds
   use are covered. `prctl(PR_SVE_SET_VL)` and `PR_SVE_GET_VL` fail with `EINVAL`, and `AT_HWCAP` does not advertise SVE.
 - Unpredicated and predicated SVE auto-vectorisation subsets (`P0..P15`, `RDVL`,
@@ -920,13 +922,15 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - The forms with an immediate operand also run on all three: `ADD`/`SUB`/`SUBR`/`SQADD`/`UQADD`/`SQSUB`/`UQSUB`,
   `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FMOV` (`FDUP`, and predicated `FCPY`), unpredicated
   `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN` with their
-  constant, and `FCM{GE,GT,LT,LE,EQ,NE}` with `#0.0`. Wide-element shifts and `FTMAD` are not implemented. These were
+  constant, and `FCM{GE,GT,LT,LE,EQ,NE}` with `#0.0`. Wide-element shifts are not implemented. These were
   checked against `qemu-aarch64` 8.2.2 (`-cpu max,sve128=on`), **not against SVE hardware**: every immediate value of
   every encoding, with mostly fixed register fields and random plus edge-case inputs (`FPCR` `RMode`/`FZ`/`FZ16`/`DN`
   swept for the FP forms), gave the same results, `FPSR` and NZCV on all three, and the decoder accepts exactly the
   words of these encodings that qemu runs. Counts, from a local run that is not committed: 134,688 words
   enumerated against the decoder, and 64,738 defined words (438,720 executions) with identical results. The `sve-kat`
   harness now includes these forms.
+- The floating-point forms that Arm's SVE maths routines use (indexed `FMLA`/`FMLS`/`FMUL`, predicated `FSUBR`/`FDIV`/`FDIVR`/`FABD`/`FSCALE`/`FMULX`, `FRINTN`/`P`/`M`/`Z`/`A`/`X`/`I`, `FRECPE`/`FRSQRTE`, `FRECPS`/`FRSQRTS`, `FTSMUL`/`FTSSEL`/`FTMAD`, `FEXPA`, `FCMUO`, `FACGE`/`FACGT`) and `PFIRST` also run on all three at both
+  vector lengths.
 - The element counts on vectors (`INCH`/`INCW`/`INCD`, `DECH`/`DECW`/`DECD`) and the saturating counts `SQINC`, `UQINC`,
   `SQDEC` and `UQDEC` (`H`/`W`/`D` on a vector; `B`/`H`/`W`/`D` on a general register, `X` and `W` forms) also run on all
   three. From a local run that is not committed: the decoder accepts exactly the 819,200 words that `objdump` names as
