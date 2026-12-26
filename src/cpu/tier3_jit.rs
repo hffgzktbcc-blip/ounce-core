@@ -231,9 +231,6 @@ impl Tier3JitEngine {
 
                 self.total_super_block_executions += 1;
                 let (insn_count, exit) = super_block.execute(cpu, mmu);
-                if cpu.counter_hz == 1_000_000_000 && cpu.counter_started.is_none() {
-                    cpu.counter_ticks = cpu.counter_ticks.wrapping_add(insn_count as u64);
-                }
                 executed += insn_count;
                 self.total_super_block_insns += insn_count as u64;
 

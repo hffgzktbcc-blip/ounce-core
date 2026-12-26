@@ -1026,6 +1026,25 @@ fn a_large_mapping_partly_written_works_as_on_linux_on_every_tier() {
     }
 }
 
+const CNTVCT: &[u8] = include_bytes!("../../tests/linux-elf/bin/cntvct.elf");
+
+/// `cntvct.c`: under `--deterministic` the virtual counter counts retired instructions, so every engine reads the
+/// same value. Tier-3 used to count an instruction twice when its block handed it to the interpreter.
+#[test]
+fn the_deterministic_counter_counts_each_instruction_once_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/cntvct.expected"));
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            deterministic: true,
+            ..Options::default()
+        };
+        let r = run(CNTVCT, &["cntvct".to_string()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(String::from_utf8_lossy(&cap.out), want, "{tier:?}: {r:?}");
+    }
+}
+
 const DEVFD: &[u8] = include_bytes!("../../tests/linux-elf/bin/devfd.elf");
 
 /// `devfd.c`: `/dev/fd/N`, `/proc/self/fd/N`, `/dev/stdout` and `/dev/stderr` open what the descriptor refers to.

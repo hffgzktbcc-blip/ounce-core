@@ -138,11 +138,13 @@ impl Tier2Block {
     pub fn execute(&self, cpu: &mut Cpu, mmu: &mut Memory) -> (usize, BlockExit) {
         let mut executed = 0usize;
         let code_gen = mmu.code_write_gen();
+        let tick = cpu.ticks_per_instruction();
 
         // An indirect branch into a guarded page left a BTI check for this block's first insn.
         if cpu.regs.pstate.btype != 0 {
             cpu.regs.pc = self.start_pc;
             if cpu.check_landing_pad(mmu).is_err() {
+                cpu.counter_ticks = cpu.counter_ticks.wrapping_add(tick);
                 return (0, BlockExit::Fault { pc: self.start_pc });
             }
         }
@@ -150,6 +152,8 @@ impl Tier2Block {
         for &(pc, inst) in &self.insns {
             cpu.regs.pc = pc;
             executed += 1;
+            // one tick per instruction, before it runs, as `Cpu::step` does
+            cpu.counter_ticks = cpu.counter_ticks.wrapping_add(tick);
 
             match inst {
                 Instruction::AddSubImm {
@@ -210,7 +214,7 @@ impl Tier2Block {
 
                 Instruction::AddSubReg { is_extended: true, .. } => {
                     // Fall back to interpreter for extended-register variants
-                    if cpu.step(mmu).is_err() {
+                    if cpu.step_unticked(mmu).is_err() {
                         return (executed, BlockExit::Fault { pc });
                     }
                     if mmu.code_write_gen() != code_gen {
@@ -397,7 +401,7 @@ impl Tier2Block {
 
                 Instruction::BranchReg { op, .. } | Instruction::BranchRegAuth { op, .. } => {
                     // The interpreter sets X30 for BLR, authenticates, and sets PSTATE.BTYPE.
-                    if cpu.step(mmu).is_err() {
+                    if cpu.step_unticked(mmu).is_err() {
                         return (executed, BlockExit::Fault { pc });
                     }
                     let target = cpu.regs.pc;
@@ -415,7 +419,7 @@ impl Tier2Block {
 
                 _ => {
                     // Fall back to interpreter for complex/uncommon instructions
-                    if cpu.step(mmu).is_err() {
+                    if cpu.step_unticked(mmu).is_err() {
                         return (executed, BlockExit::Fault { pc });
                     }
                     // A store into cached code may have changed the rest of this block: stop here
