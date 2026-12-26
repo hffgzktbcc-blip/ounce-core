@@ -536,10 +536,12 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   pidfd is `ECHILD`), requires one of
   `WEXITED`/`WSTOPPED`/`WCONTINUED` (`EINVAL` otherwise, and for a `P_PID` id of 0 or less or a negative
   `P_PGID`/`P_PIDFD` id, checked before any child lookup), fills Linux's 128-byte `siginfo` (`SIGCHLD`, `CLD_EXITED` with
-  the exit code or `CLD_KILLED`/`CLD_DUMPED` with the signal, decoded from the same raw status, the child's pid, uid 1000
-  and `si_status`) and honours `WNOWAIT` (the child stays waitable) and `WNOHANG` (0 and a zeroed `siginfo` when nothing
-  has exited);
-- only exits are events, so `WSTOPPED`/`WCONTINUED` are accepted but never report.
+  the exit code, `CLD_KILLED`/`CLD_DUMPED` with the signal, `CLD_STOPPED` or `CLD_CONTINUED`, decoded from the same raw
+  status, the child's pid, uid 1000 and `si_status`) and honours `WNOWAIT` (the child stays waitable) and `WNOHANG` (0
+  and a zeroed `siginfo` when there is nothing to report);
+- a child that a stop signal stopped or `SIGCONT` resumed is reported with `WUNTRACED`/`WSTOPPED` and `WCONTINUED`,
+  once per change unless `WNOWAIT`. `waitid` without `WEXITED` is `ECHILD` when only exited children are left, except
+  that with `WNOHANG` it returns 0, where Linux says `ECHILD`;
 - Tasks take turns: when every thread of a task blocks, or a child exits, the next runnable task runs;
 - the main process is init (pid 1) - when any other process exits, its children (running tasks and unreaped exits alike)
   are reparented to the nearest ancestor that called `prctl(PR_SET_CHILD_SUBREAPER, 1)` (`PR_GET_CHILD_SUBREAPER` reads
@@ -599,7 +601,16 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - `setpgid` of a child or into another process's group stops the run as unimplemented.
 - Signals do not follow groups: `kill(0)` signals only the caller's own process, every negative pid (`-1` included) is
   `ESRCH`, and `waitid` with `P_PGID` still treats every child as in the caller's group.
-- A stop signal (19–22) aimed at another process stops the run as unimplemented; there is no job control.
+- Job control: the default action of `SIGSTOP`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` stops a process with all its
+  threads, `SIGCONT` resumes it (blocked, ignored or caught), `SIGKILL` ends it and other signals stay pending while it
+  is stopped. The parent gets `SIGCHLD` (`CLD_STOPPED`, `CLD_CONTINUED`) unless it ignores it or set `SA_NOCLDSTOP`
+  (`tests/linux-elf/src/stopcont.c`). Limits:
+  - nothing outside the run can send `SIGCONT`, so a run in which no process can go on (the first one stopped itself,
+    say) ends as a deadlock (`budget_exhausted`, status 73), where a shell would leave the job stopped;
+  - `epoll_wait` and `rt_sigtimedwait` go on waiting after `SIGCONT`, where Linux ends them with `EINTR`;
+  - `SIGTSTP`, `SIGTTIN` and `SIGTTOU` stop a process even where Linux drops them for an orphaned process group, and
+    no terminal sends them;
+  - there is no `/proc/<pid>/status` to read a child's state from.
 - `tgkill`/`tkill` still reach only the caller's own threads.
 - Pids and thread ids come from separate counters, so in a multi-thread process a forked child's pid can equal one of
   its thread ids, and `kill`/`tkill` aimed at that pid reach the process instead of the child.

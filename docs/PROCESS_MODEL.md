@@ -83,7 +83,7 @@ How the Linux runner models processes and threads, as the code implements them, 
 - **`wait4`** (`sys_wait4`, `src/linux/syscalls.rs`): `pid > 0` matches that child and `pid <= 0` any
   child (the pid is not read as a process group, so 0 and -1 act alike); `WNOHANG` returns 0 when nothing
   has exited, no matching child is `ECHILD`, and otherwise the calling thread blocks until a child exits.
-  `rusage` is zeroed; `WUNTRACED`/`WCONTINUED` are accepted but never report, since only exits are events.
+  `rusage` is zeroed; `WUNTRACED` and `WCONTINUED` also report a child that was stopped or continued.
 - **`waitid`**: `P_ALL`, `P_PID`, `P_PGID` and `P_PIDFD` (for `P_PGID`, id 0 or the caller's pid matches every
   child: the caller's real group id is not compared; a `PIDFD_NONBLOCK` pidfd returns `EAGAIN` with a zeroed
   `siginfo` while its target runs, a bad/non-pidfd descriptor is `EBADF`, and a non-child pidfd is `ECHILD`). One of
@@ -102,8 +102,8 @@ How the Linux runner models processes and threads, as the code implements them, 
   returns `EINTR`.
 - The limits: each thread has its own signal mask (inherited on `clone`), `sigaltstack` (starts `SS_DISABLE`), and
   `tgkill`/`tkill` queue; robust futex lists are walked when a thread exits and when its process exits, is killed or
-  execs; PI futexes work between the threads of one process; for `SIGCHLD`, `SIG_IGN` auto-reaps an exiting child silently, while `SA_NOCLDWAIT` auto-reaps it and
-  still queues `SIGCHLD`; there are no stopped/continued events; `rusage` is zeroed.
+  execs; PI futexes work between the threads of one process; for `SIGCHLD`, `SIG_IGN` auto-reaps an exiting child
+  silently, while `SA_NOCLDWAIT` auto-reaps it and still queues `SIGCHLD`; `rusage` is zeroed.
 
 ## Orphans
 
@@ -160,14 +160,24 @@ that is a child subreaper (`find_reaper`), else to init:
   layer cannot see the task table. A forked child starts in its parent's group and session.
 - `tgkill`/`tkill` target the named live thread of the caller's process (with its own signal mask,
   `sigaltstack`, and queue); `kill`/`rt_sigqueueinfo` with a live thread id remain process-directed.
-- A stop signal aimed at another process stops the run as unimplemented: there is no job control.
+
+## Job control
+
+- A default stop action (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`), for a signal from itself or another process,
+  sets `Process::stopped`. The scheduler passes over a stopped task, so no thread of it runs and none of its timed
+  waits expires; other signals stay pending, and `SIGKILL` still ends it.
+- Sending `SIGCONT`, blocked, ignored or caught, clears it at once and drops pending stop signals; sending a stop
+  signal drops a pending `SIGCONT` (`Process::prepare_signal`).
+- Each change leaves a `JobEvent`, which the runner hands to the parent before the next slice
+  (`TaskTable::report_job_events`): the child record holds it for `WUNTRACED`/`WCONTINUED`, a blocked wait wakes,
+  and `SIGCHLD` is queued unless the parent ignores it or set `SA_NOCLDSTOP`.
 
 ## Not modelled
 
 The short list: process groups and sessions beyond the caller's own process (`kill` by group,
-`setpgid` of a child), job control (stop/continue), ptrace,
+`setpgid` of a child), stops sent by a terminal, ptrace,
 pid namespaces, descriptor-table sharing (`CLONE_FILES` is accepted but
-ignored), `CLONE_FS`/`CLONE_SIGHAND` sharing, stopped/continued wait events, fork under `--cpu=native`,
+ignored), `CLONE_FS`/`CLONE_SIGHAND` sharing, fork under `--cpu=native`,
 and pid reuse. The detail - errnos, edge cases and what each limit means - is in [LIMITS.md](LIMITS.md),
 under "Forked processes are copies, scheduled one at a time", "execve/execveat replace the process
 image" and "Threads are scheduled, not parallel".

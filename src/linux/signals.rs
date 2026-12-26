@@ -35,6 +35,12 @@ const SI_KERNEL: i32 = 128;
 const SIGPIPE: u64 = 13;
 pub(super) const SIGALRM: u64 = 14;
 pub(super) const SIGCHLD: u64 = 17;
+const SIGKILL: u64 = 9;
+const SIGCONT: u64 = 18;
+/// `si_code` for a child that a stop signal stopped (`CLD_STOPPED`).
+pub(super) const CLD_STOPPED: i32 = 5;
+/// `si_code` for a stopped child that `SIGCONT` resumed (`CLD_CONTINUED`).
+pub(super) const CLD_CONTINUED: i32 = 6;
 /// `si_code` for a child that exited normally (`CLD_EXITED`).
 pub(super) const CLD_EXITED: i32 = 1;
 /// `si_code` for a child killed by a signal (`CLD_KILLED`).
@@ -54,6 +60,15 @@ const SYNCHRONOUS: u64 = 1 << 3 | 1 << 4 | 1 << 6 | 1 << 7 | 1 << 10 | 1 << 30;
 /// or stops (`SIGTSTP`, `SIGTTIN`, `SIGTTOU`). A wait for one takes it even from a thread that does not block it,
 /// where the default action of any other fatal signal ends the process first.
 const WAIT_BEATS_DEFAULT: u64 = SYNCHRONOUS | 1 << 2 | 1 << 5 | 1 << 23 | 1 << 24 | 1 << 19 | 1 << 20 | 1 << 21;
+
+/// A change that job control made to a process, which its parent is told of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum JobEvent {
+    /// This stop signal stopped it.
+    Stopped(u64),
+    /// `SIGCONT` resumed it.
+    Continued,
+}
 
 /// One signal waiting to be delivered. As in Linux there are two queues, the thread's own (`tkill`, `tgkill`) and
 /// the process's (`kill`, `rt_sigqueueinfo`). Each holds a standard signal at most once and a real-time signal once
@@ -528,6 +543,7 @@ impl Process {
 
     /// Queues `sig` (1 to 64) and acts on it if it is not blocked.
     fn send_signal(&mut self, sig: u64, target_tid: Option<u32>, info: Option<[u8; 48]>) -> Outcome {
+        self.prepare_signal(sig);
         let queued = self.signals.iter().any(|p| p.sig == sig && p.target_tid == target_tid);
         let full = sig >= 32 && self.signals.iter().filter(|p| p.sig >= 32).count() >= SIGNAL_QUEUE_LIMIT;
         // over the limit Linux refuses `tkill` and `sigqueue`; a `kill` succeeds and the signal is pending once
@@ -566,6 +582,7 @@ impl Process {
     /// (`0` once the signal is pending); acting on it is the caller's job, so the disposition can
     /// remove this task from the runner's table.
     pub(super) fn queue_foreign_signal(&mut self, sig: u64, info: Option<[u8; 48]>) -> i64 {
+        self.prepare_signal(sig);
         let queued = self.signals.iter().any(|p| p.sig == sig && p.target_tid.is_none());
         let full = sig >= 32 && self.signals.iter().filter(|p| p.sig >= 32).count() >= SIGNAL_QUEUE_LIMIT;
         if full && info.is_some() {
@@ -580,6 +597,28 @@ impl Process {
             });
         }
         0
+    }
+
+    /// What sending `sig` does at once, blocked, ignored or handled, as Linux's `prepare_signal` does: a stop
+    /// signal drops a pending `SIGCONT`, and `SIGCONT` drops pending stop signals and resumes a stopped process.
+    fn prepare_signal(&mut self, sig: u64) {
+        if matches!(sig, 19..=22) {
+            self.signals.retain(|p| p.sig != SIGCONT);
+        } else if sig == SIGCONT {
+            self.signals.retain(|p| !matches!(p.sig, 19..=22));
+            if std::mem::take(&mut self.stopped) {
+                self.job_event = Some(JobEvent::Continued);
+            }
+        }
+    }
+
+    /// Whether the parent of a child that stops or resumes gets `SIGCHLD`: not with `SIG_IGN` or `SA_NOCLDSTOP`.
+    pub(super) fn wants_child_stop_signal(&self) -> bool {
+        const SA_NOCLDSTOP: u64 = 1;
+        let action = &self.sigactions[SIGCHLD as usize];
+        let handler = u64::from_le_bytes(action[0..8].try_into().unwrap());
+        let flags = u64::from_le_bytes(action[8..16].try_into().unwrap());
+        handler != 1 && flags & SA_NOCLDSTOP == 0
     }
 
     /// Whether `sig` sent now would run a handler or take a default action that ends the process.
@@ -609,6 +648,7 @@ impl Process {
         if !(1..=64).contains(&exit_signal) {
             return;
         }
+        self.prepare_signal(exit_signal);
         if exit_signal < 32
             && self
                 .signals
@@ -644,6 +684,10 @@ impl Process {
     pub(super) fn has_deliverable_signal(&self) -> bool {
         if self.signals.is_empty() {
             return false;
+        }
+        // a stopped process runs nothing; only `SIGKILL` still reaches it
+        if self.stopped {
+            return self.signals.iter().any(|p| p.sig == SIGKILL);
         }
         self.signals.iter().any(|p| {
             let bit = 1u64 << (p.sig - 1);
@@ -691,11 +735,15 @@ impl Process {
     /// Acts on pending unblocked signals whose disposition is ignore or default (`SIG_DFL`/`SIG_IGN`).
     /// A default action that terminates the process is [`Outcome::Signalled`]: the runner ends the
     /// guest with status `128 + signal`, and a forked child's parent reaps the signal's number as
-    /// its wait status. Caught handlers stay pending for [`Process::deliver_raised`], which skips
+    /// its wait status. A default stop action sets [`Process::stopped`] and leaves the rest pending until
+    /// `SIGCONT` or `SIGKILL`. Caught handlers stay pending for [`Process::deliver_raised`], which skips
     /// signals targeted at another thread until that thread runs.
     pub(super) fn deliver_pending(&mut self) -> Option<Outcome> {
         loop {
             let idx = self.signals.iter().position(|p| {
+                if self.stopped && p.sig != SIGKILL {
+                    return false;
+                }
                 let bit = 1u64 << (p.sig - 1);
                 let handler = u64::from_le_bytes(self.sigactions[p.sig as usize][0..8].try_into().unwrap());
                 if handler > 1 || self.waiter_keeps(p) {
@@ -716,9 +764,9 @@ impl Process {
             }
             self.signals.retain(|p| p.sig != sig);
             if matches!(sig, 19..=22) {
-                return Some(Outcome::Unimplemented(format!(
-                    "default stop action of signal {sig} (tgkill)"
-                )));
+                self.stopped = true;
+                self.job_event = Some(JobEvent::Stopped(sig));
+                return None;
             }
             return Some(Outcome::Signalled(sig));
         }
@@ -741,6 +789,10 @@ impl Process {
         loop {
             if let Some(outcome) = self.deliver_pending() {
                 return Some(outcome);
+            }
+            // handlers are entered once the process is continued
+            if self.stopped {
+                return None;
             }
             // the thread is about to run its wait again, which decides what ends it
             if self.sigwaits.contains_key(&self.current_tid) {

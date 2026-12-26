@@ -1,0 +1,71 @@
+cont of a running child=0
+continued, none yet: none
+running child: none
+stop=0
+stopped: status=4991
+stop told once: none
+stop told once (waitid): none
+stop again=0
+no second stop: none
+cont=0
+continued, kept: code=6 status=18
+continued: code=6 status=18
+continued told once: none
+stopped, kept: code=5 status=19
+plain wait ignores a stop: none
+stopped, taken: code=5 status=19
+stopped, gone: none
+a continue replaces an unread stop: status=65535
+then nothing: none
+a stop replaces an unread continue: status=4991
+then nothing: none
+SIGTERM to a stopped child=0
+it stays stopped: none
+continued, SIGTERM ends it: status=15
+stopped: status=4991
+SIGKILL to a stopped child=0
+killed: status=9
+a zombie: code=1 status=0
+a zombie has no stop: error 10
+reaped: status=0
+stopped: status=4991
+stop: SIGCHLD seen=1 code=5 status=19
+continued: status=65535
+continue: SIGCHLD seen=1 code=6 status=18
+stopped with SA_NOCLDSTOP: status=4991
+stop with SA_NOCLDSTOP: SIGCHLD seen=0
+continued with SA_NOCLDSTOP: status=65535
+continue with SA_NOCLDSTOP: SIGCHLD seen=0
+killed: status=9
+death with SA_NOCLDSTOP: SIGCHLD seen=1 code=2 status=9
+child stopped itself: status=4991
+parent: continuing
+child: SIGUSR1 handled
+child: resumed
+child exit: status=10752
+stopped, SIGCONT blocked: status=4991
+resumed: status=11264
+stopped, SIGCONT ignored: status=4991
+resumed: status=11008
+SIGTSTP pending=1
+after SIGCONT, SIGTSTP pending=0
+SIGCONT pending=1
+after SIGTSTP, SIGCONT pending=0
+after SIGTSTP, SIGTSTP pending=1
+ignored, SIGTSTP pending=0
+discards: status=0
+signal=20
+stopped: status=5247
+killed: status=9
+signal=21
+stopped: status=5503
+killed: status=9
+signal=22
+stopped: status=5759
+killed: status=9
+group leader: status=0
+two threads stopped: status=4991
+the other thread was stopped as well: status=11520
+first process stops and is continued=0
+helper: status=9
+stopcont: done
