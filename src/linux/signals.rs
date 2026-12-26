@@ -940,7 +940,7 @@ impl Process {
         })
     }
 
-    /// A sleep of `ns` while other processes run: the thread waits, as in an `rt_sigtimedwait` of no signals, until
+    /// A sleep of `ns` while other threads or processes run: the thread waits, as in an `rt_sigtimedwait` of no signals, until
     /// the time has passed or a handled signal ends it with `EINTR`, writing the time left to `rem` (0: nowhere).
     pub(super) fn sleep_beside(&mut self, ns: u128, rem: u64, mmu: &mut Memory) -> Outcome {
         let tid = self.current_tid;

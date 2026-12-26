@@ -23,8 +23,6 @@ pub const SYS_CLONE: u64 = 220;
 pub const SYS_PRCTL: u64 = 167;
 const SYS_SET_ROBUST_LIST: u64 = 99;
 pub const SYS_GET_ROBUST_LIST: u64 = 100;
-const SYS_NANOSLEEP: u64 = 101;
-const SYS_CLOCK_NANOSLEEP: u64 = 115;
 const PR_SET_NAME: u64 = 15;
 const PR_GET_NAME: u64 = 16;
 
@@ -695,17 +693,17 @@ impl Threads {
                 cpu.regs.write_x(0, 0);
                 self.switch_from_current(cpu)
             }
-            // while another thread can run, a sleep lets it: the sleeper continues after a turn
-            SYS_NANOSLEEP | SYS_CLOCK_NANOSLEEP if self.runnable_count() > 1 => {
-                cpu.regs.write_x(0, 0);
-                self.switch_from_current(cpu)
-            }
             SYS_EXIT => self.exit_thread(a[0] as i32, cpu, mmu),
             // the subreaper options are the process's, not a thread's
             SYS_PRCTL if matches!(a[0], PR_SET_CHILD_SUBREAPER | PR_GET_CHILD_SUBREAPER) => Step::NotMine,
             SYS_PRCTL => self.prctl(a, mmu),
             _ => Step::NotMine,
         }
+    }
+
+    /// Whether the process has a thread besides the running one.
+    pub fn has_others(&self) -> bool {
+        self.list.len() > 1
     }
 
     /// Counts `n` instructions to the running thread's turn.

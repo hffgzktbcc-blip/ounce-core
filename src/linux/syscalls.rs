@@ -1045,9 +1045,9 @@ pub struct Process {
     pub(super) wait_timed: bool,
     /// Set by the runner on the retry of a timed wait that no other thread can end.
     pub(super) wait_expired: bool,
-    /// The run has another process, set by the runner before each call.
+    /// Another process or another thread of this one exists, set by the runner before each call.
     pub(super) beside: bool,
-    /// The call that just finished was a sleep that other processes ran beside, so it owes them no turn.
+    /// The call that just finished was a sleep that others ran beside, so it owes them no turn.
     pub(super) slept: bool,
     /// The scheduler took the CPU from this process while it could still run, so it is owed a turn.
     pub(super) preempted: bool,
@@ -8885,7 +8885,7 @@ impl Process {
                 ns = ns.saturating_sub(u128::from(now_s) * 1_000_000_000 + u128::from(now_ns));
             }
         }
-        // beside other processes the sleep is a wait, so that they run meanwhile
+        // beside other threads or processes the sleep is a wait, so that they run meanwhile
         if self.beside || self.is_asleep(self.current_tid) {
             return self.sleep_beside(ns, if flags & TIMER_ABSTIME == 0 { rem } else { 0 }, mmu);
         }
