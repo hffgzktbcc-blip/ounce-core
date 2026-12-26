@@ -475,7 +475,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   run again (`signalfd.elf`). `dup` and forked processes share the mask, and each reader sees its own signals.
 - `ppoll` with nothing ready and no timeout waits when it asks only about pipes and `eventfd`s and no interval
   timer is armed (`tests/linux-elf/src/pollwait.c`), under the call's mask, and a handled signal ends it with `EINTR`.
-  Anything else (a timeout, a socket, a timerfd, an epoll instance, standard input, no descriptor at all) is answered at once,
+  With no descriptor at all (`pause`) it waits the same way (`tests/linux-elf/src/pausewait.c`).
+  Anything else (a timeout, a socket, a timerfd, an epoll instance, standard input, only negative descriptors) is answered at once,
   except signalfds: with no timeout, nothing but signalfds in the array and no interval timer armed it waits for a signal
   (`tests/linux-elf/src/pollsig.c`), and any other one that finds nothing ready, has a timeout other than zero or none at
   all, and asks about a signalfd (for any events) or an epoll instance that watches one stops the run as unimplemented.
@@ -565,7 +566,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   disposition then in force);
 - `SIG_IGN` or `SA_NOCLDWAIT` also makes the kernel auto-reap the exiting child, so `wait4` blocks while a child still
   runs and then reports `ECHILD` (a zombie the parent already had stays waitable).
-- Limits: a parent blocked in `read` (other than of a signalfd), `write`, `futex`, `pause` or a similar wait is not woken by it,
+- Limits: a parent blocked in `read` (other than of a signalfd), `write`, `futex` or a similar wait is not woken by it,
   as for `SIGALRM` (a waiting `pselect6`, `epoll_pwait` or `ppoll` is);
 - tasks switch when one blocks or exits, and also when a guest polls for another process - a `wait4` or `waitid` with
   `WNOHANG` that found nothing to reap, a `waitid(P_PIDFD)` that returned `EAGAIN`, a `kill(pid, 0)` that found another

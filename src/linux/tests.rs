@@ -938,6 +938,20 @@ fn getsockname_and_getpeername_answer_as_on_linux_on_every_tier() {
     }
 }
 
+const PAUSEWAIT: &[u8] = include_bytes!("../../tests/linux-elf/bin/pausewait.elf");
+
+/// `pausewait.c`: `pause()` waits until a handled signal from another process, a child's exit or a thread.
+/// `pausewait.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn pause_waits_for_a_signal_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/pausewait.expected"));
+    for tier in TIERS {
+        let (r, out) = go(PAUSEWAIT, &["pausewait"], tier);
+        assert_eq!(out, want, "{tier:?}: {r:?}");
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+    }
+}
+
 const DEVFD: &[u8] = include_bytes!("../../tests/linux-elf/bin/devfd.elf");
 
 /// `devfd.c`: `/dev/fd/N`, `/proc/self/fd/N`, `/dev/stdout` and `/dev/stderr` open what the descriptor refers to.

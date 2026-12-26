@@ -6,6 +6,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Fixed: in `run-elf`, `pause()` returned 0 at once unless an interval timer was armed; it now waits until a handled signal and returns `EINTR`.
 - `run-elf` implements `getsockname` and `getpeername`. bash asks about its input when it starts, so every bash script printed `unimplemented Linux syscall 205`.
 - Fixed: in `run-elf`, when the newest process killed an older one, the killer carried on inside the first process's memory: `timeout 1 sleep 5` from a shell ended in a memory fault, or the run ended early with status 0.
 - Fixed: `run-elf` has `/dev/fd/N`, `/proc/self/fd/N`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`. Without them bash's `<(command)` gave empty input and the script still exited 0.
