@@ -47,6 +47,7 @@ pub(super) fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), Cpu
         | SveOp::StStruct { .. }
         | SveOp::Ld1Broadcast { .. }
         | SveOp::Ld1Quadword { .. }
+        | SveOp::Pfirst { .. }
         | SveOp::Gather { .. }
         | SveOp::Scatter { .. } => exec_vl(cpu, mem, op),
 
@@ -112,7 +113,17 @@ pub(super) fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), Cpu
         | SveOp::FcpyImm { .. }
         | SveOp::ShiftImm { .. }
         | SveOp::Asrd { .. }
-        | SveOp::PredFpImm { .. } => segments(cpu, mem, op),
+        | SveOp::PredFpImm { .. }
+        | SveOp::FmlaIndexed { .. }
+        | SveOp::FmulIndexed { .. }
+        | SveOp::PredFpExtra { .. }
+        | SveOp::FpRound { .. }
+        | SveOp::FpEstimate { .. }
+        | SveOp::FpStep { .. }
+        | SveOp::Ftsmul { .. }
+        | SveOp::Ftssel { .. }
+        | SveOp::Ftmad { .. }
+        | SveOp::Fexpa { .. } => segments(cpu, mem, op),
 
         // the lanes work by segment, the flags take in the whole predicate
         SveOp::IntCmpReg { pd, pg, esize, .. }

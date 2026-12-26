@@ -8117,10 +8117,15 @@ fn sve_immediate_form_reserved_and_neighbouring_encodings_do_not_execute() {
         0x6592_2010,    // FP compare with zero, eq:lt:ne = 101
         0x6593_2010,    // FP compare with zero, eq:lt:ne = 111
         0x0422_8C20,    // LSL (wide elements), not implemented
-        0x6590_8020,    // FTMAD, not implemented
         0x6598_2020,    // FADDA, not implemented
-        0x6582_C021,    // FCMUO, not implemented
-        0x658D_8020,    // FDIV (predicated vectors), not implemented
+        0x6585_A020,    // FRINT* with opc 101
+        0x658B_8020,    // FP predicated arithmetic with opc 1011
+        0x658E_8020,    // FP predicated arithmetic with opc 1110
+        0x658F_8020,    // FP predicated arithmetic with opc 1111
+        0x6581_E001,    // FP compare vectors with o2 and o3 set to 1 and 0
+        0x6510_A020,    // FRINT* .B
+        0x64A0_0820,    // FMUL (indexed) .S with bits [15:10] = 000010
+        0x0420_B800,    // FEXPA .B
     ] {
         assert!(
             matches!(
