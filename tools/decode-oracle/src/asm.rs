@@ -2044,6 +2044,64 @@ mod sve {
                 f.u("zm")?,
                 f.u("esize")?,
             ),
+            "PredFpExtra" => predicated(
+                format!("f{}", f.kind("op")?),
+                f.u("zdn")?,
+                f.u("pg")?,
+                f.u("zm")?,
+                f.u("esize")?,
+            ),
+            "Pfirst" => {
+                let pdn = p(f.u("pdn")?, 0);
+                one("pfirst", &[pdn.clone(), pn(f.u("pg")?), pdn])
+            }
+            "FmlaIndexed" | "FmulIndexed" => {
+                let e = f.u("esize")?;
+                let element = format!("{}[{}]", z(f.u("zm")?, e), f.u("index")?);
+                let (m, zd) = match variant {
+                    "FmulIndexed" => ("fmul", f.u("zd")?),
+                    _ => (if f.b("sub")? { "fmls" } else { "fmla" }, f.u("zda")?),
+                };
+                one(m, &[z(zd, e), z(f.u("zn")?, e), element])
+            }
+            "FpRound" => {
+                let e = f.u("esize")?;
+                let m = match f.kind("mode")?.as_str() {
+                    "nearest" => "frintn",
+                    "up" => "frintp",
+                    "down" => "frintm",
+                    "zero" => "frintz",
+                    "away" => "frinta",
+                    "exact" => "frintx",
+                    "current" => "frinti",
+                    _ => return Some(no_form()),
+                };
+                one(m, &[z(f.u("zd")?, e), merge(f.u("pg")?, true), z(f.u("zn")?, e)])
+            }
+            "FpEstimate" => {
+                let e = f.u("esize")?;
+                let m = if f.b("rsqrt")? { "frsqrte" } else { "frecpe" };
+                one(m, &[z(f.u("zd")?, e), z(f.u("zn")?, e)])
+            }
+            "FpStep" | "Ftsmul" | "Ftssel" => {
+                let e = f.u("esize")?;
+                let m = match variant {
+                    "Ftsmul" => "ftsmul",
+                    "Ftssel" => "ftssel",
+                    _ if f.b("rsqrt")? => "frsqrts",
+                    _ => "frecps",
+                };
+                one(m, &[z(f.u("zd")?, e), z(f.u("zn")?, e), z(f.u("zm")?, e)])
+            }
+            "Ftmad" => {
+                let (zdn, e) = (f.u("zdn")?, f.u("esize")?);
+                let ops = [z(zdn, e), z(zdn, e), z(f.u("zm")?, e), uimm(f.u("imm")?.into())];
+                one("ftmad", &ops)
+            }
+            "Fexpa" => {
+                let e = f.u("esize")?;
+                one("fexpa", &[z(f.u("zd")?, e), z(f.u("zn")?, e)])
+            }
             "PredFpMinMax" => predicated(f.kind("kind")?, f.u("zdn")?, f.u("pg")?, f.u("zm")?, f.u("esize")?),
             // zn is bits 9:5 and zm bits 20:16. MAD writes `Zdn, Pg/M, Zm, Za` with Za in bits 9:5.
             "PredIntMla" => {
@@ -2407,10 +2465,13 @@ mod sve {
                     "FpCmpZero" => "#0.0".into(),
                     _ => z(f.u("zm")?, e),
                 };
-                one(
-                    format!("{stem}{}", f.kind("op")?),
-                    &[p(f.u("pd")?, e), merge(f.u("pg")?, false), z(f.u("zn")?, e), last],
-                )
+                // the absolute compares are `facge` and `facgt`, not `fcm*`
+                let m = match f.kind("op")?.as_str() {
+                    "age" => "facge".to_string(),
+                    "agt" => "facgt".to_string(),
+                    op => format!("{stem}{op}"),
+                };
+                one(m, &[p(f.u("pd")?, e), merge(f.u("pg")?, false), z(f.u("zn")?, e), last])
             }
             "DupImm" => {
                 let e = f.u("esize")?;
