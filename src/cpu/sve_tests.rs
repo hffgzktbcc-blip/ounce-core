@@ -917,6 +917,22 @@ fn sve_whilewr_whilerw_register_31_is_the_zero_register() {
 
 #[test]
 fn sve_whilewr_whilerw_decode_and_unimplemented_neighbours() {
+    // The decrementing forms next door: whilege p1.b, w0, w1 and whilehi p1.b, x0, x1.
+    for (raw, sf, unsigned, eq) in [(0x2521_0001u32, false, false, false), (0x2521_1811, true, true, true)] {
+        assert_eq!(
+            decoder::decode(raw),
+            Instruction::Sve(SveOp::While {
+                pd: 1,
+                rn: 0,
+                rm: 1,
+                esize: 0,
+                sf,
+                unsigned,
+                eq,
+                down: true
+            })
+        );
+    }
     assert_eq!(
         decoder::decode(0x25FF_33DF), // whilerw p15.d, x30, xzr
         Instruction::Sve(SveOp::WhileHazard {
@@ -931,8 +947,6 @@ fn sve_whilewr_whilerw_decode_and_unimplemented_neighbours() {
         0x2521_3400u32, // bit 10 set (unallocated)
         0x2521_3800,    // bit 11 set (unallocated)
         0x2521_3C00,    // bits 11 and 10 set (unallocated)
-        0x2521_0001,    // SVE2 WHILEGE (not implemented)
-        0x2521_1811,    // SVE2 WHILEHI (not implemented)
     ] {
         assert!(
             matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
@@ -3654,11 +3668,25 @@ fn sve_scatter_store_that_faults_writes_nothing() {
 }
 
 #[test]
-fn sve_first_faulting_and_unallocated_gathers_stay_unimplemented() {
+fn sve_unallocated_gathers_stay_unimplemented() {
+    // The first-faulting gathers: ldff1b {z0.s}, p0/z, [x0, z1.s, uxtw] and ldff1b {z0.d}, p0/z, [x0, z1.d].
+    for raw in [0x8401_6000u32, 0xc441_e000] {
+        assert!(
+            matches!(
+                decoder::decode(raw),
+                Instruction::Sve(SveOp::Gather {
+                    zt: 0,
+                    msz: 0,
+                    signed: false,
+                    first_fault: true,
+                    ..
+                })
+            ),
+            "{raw:08x} is a first-faulting ld1b gather"
+        );
+    }
     for raw in [
-        0x8401_6000u32, // ldff1b gather
-        0xc441_e000,    // ldff1b gather, 64-bit offsets
-        0x8501_0000,    // signed word load into S lanes
+        0x8501_0000u32, // signed word load into S lanes
         0xc581_8000,    // signed doubleword load
         0x8401_a000,    // ldnt1b, vector base (SVE2)
         0xe480_2000,    // stnt1, not a scatter of this kind
@@ -5463,13 +5491,25 @@ fn sve_narrowing_st1_offsets_and_predicates_all_tiers() {
 
 #[test]
 fn sve_ld1_st1_widening_neighbours_stay_unimplemented() {
+    // The non-fault form next door: ldnf1b {z0.s}, p0/z, [x0].
+    assert_eq!(
+        decoder::decode(0xA450_A000),
+        Instruction::Sve(SveOp::Ldnf1Imm {
+            zt: 0,
+            pg: 0,
+            rn: 0,
+            simm4: 0,
+            esize: 2,
+            msz: 0,
+            signed: false
+        })
+    );
     for raw in [
         0xA45F_4000u32, // LD1B .S with Rm=31
         0xE45F_4000,    // ST1B .S with Rm=31
         0xE481_4000,    // memory halfword from byte elements (unallocated)
         0xE521_4000,    // memory word from halfword elements
         0xE480_E000,    // same, immediate form
-        0xA450_A000,    // LDNF1B (non-fault load, not implemented)
     ] {
         assert!(
             matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),

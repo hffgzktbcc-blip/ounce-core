@@ -1368,9 +1368,9 @@ impl Process {
             put(&mut data, FP + 528, 0x4553_5201 | 16 << 32); // ESR_MAGIC, size 16
             put(&mut data, FP + 536, esr);
         }
-        // sve_context, after any esr_context, when there is SVE state the fpsimd_context cannot hold: a predicate
-        // bit, or a Z bit above V. A program that has set none gets the frame of a CPU without SVE, which is what
-        // `AT_HWCAP` tells it this is. Z0..Z31 and P0..P15; FFR is not implemented and reads as zero.
+        // sve_context, after any esr_context, when there is SVE state the fpsimd_context cannot hold: a predicate or
+        // FFR bit, or a Z bit above V. A program that has set none gets the frame of a CPU without SVE, which is what
+        // `AT_HWCAP` tells it this is. Z0..Z31, P0..P15 and FFR.
         if cpu.regs.has_sve_state() {
             let sve = FP + 528 + if esr.is_some() { 16 } else { 0 };
             let vl = cpu.regs.vl_bytes();
@@ -1387,6 +1387,7 @@ impl Process {
                 data[sve as usize + 16 + 32 * vl + i * pl..][..pl]
                     .copy_from_slice(&cpu.regs.read_p(i as u8).to_le_bytes()[..pl]);
             }
+            data[sve as usize + 16 + 32 * vl + 16 * pl..][..pl].copy_from_slice(&cpu.regs.ffr().to_le_bytes()[..pl]);
         }
         if mmu.write_bytes(frame, &data).is_err()
             || mmu.write_u64(record, cpu.regs.x[29]).is_err()
@@ -1467,6 +1468,7 @@ impl Process {
 fn restore_sve(regs: &mut CpuRegisters, mmu: &Memory, mut at: u64, end: u64) -> Result<(), MemoryError> {
     let vl = regs.vl_bytes();
     (regs.v_hi, regs.p, regs.p_hi) = ([0; 32], [0; 16], [0; 16]);
+    regs.set_ffr(0);
     while at + 8 <= end {
         let magic = mmu.read_u32(at)?;
         let size = u64::from(mmu.read_u32(at + 4)?);
@@ -1486,6 +1488,9 @@ fn restore_sve(regs: &mut CpuRegisters, mmu: &Memory, mut at: u64, end: u64) -> 
                 mmu.read_bytes(at + 16 + 32 * vl + i * (vl / 8), &mut p[..vl as usize / 8])?;
                 regs.write_p(i as u8, u32::from_le_bytes(p));
             }
+            let mut ffr = [0; 4];
+            mmu.read_bytes(at + 16 + 32 * vl + 16 * (vl / 8), &mut ffr[..vl as usize / 8])?;
+            regs.set_ffr(u32::from_le_bytes(ffr));
             break;
         }
         at += size;
@@ -1497,6 +1502,29 @@ fn restore_sve(regs: &mut CpuRegisters, mmu: &Memory, mut at: u64, end: u64) -> 
 mod tests {
     use super::*;
     use crate::cpu::registers::VL_BYTES_256;
+
+    #[test]
+    fn ffr_survives_a_handler_that_overwrites_it() {
+        let mut proc = Process::new(0x20_0000);
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_0000, 0x8000, Permission::READ_WRITE);
+        set_sigaction(&mut proc, 4, 0x40_8000, 4, 0, 0);
+        for vl in [16, VL_BYTES_256] {
+            let mut cpu = Cpu::new();
+            cpu.regs.set_vl_bytes(vl);
+            cpu.regs.sp = 0x10_8000;
+            cpu.regs.set_ffr(0x0137); // no predicate is set: FFR alone must bring the record
+            let result = proc.deliver_classified_fault(4, 1, 0x40_2000, 0x40_2000, None, &mut cpu, &mut mmu);
+            assert!(matches!(result, SyncFault::Delivered));
+            let pl = u64::from(vl) / 8;
+            let ffr_at = cpu.regs.sp + FP + 528 + 16 + 32 * u64::from(vl) + 16 * pl;
+            assert_eq!(mmu.read_u16(ffr_at).unwrap(), 0x0137, "vl {vl}");
+
+            cpu.regs.set_ffr(0xFFFF);
+            proc.signal_return(&mut cpu, &mmu).unwrap();
+            assert_eq!(cpu.regs.ffr(), 0x0137, "vl {vl}");
+        }
+    }
 
     #[test]
     fn predicates_survive_a_handler_that_overwrites_them() {
