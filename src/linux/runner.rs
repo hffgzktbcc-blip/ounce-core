@@ -9,7 +9,7 @@ use super::syscalls::{
     SYS_PREADV2, SYS_PSELECT6, SYS_PWRITEV2, SYS_READ, SYS_READV, SYS_RT_SIGSUSPEND, SYS_RT_SIGTIMEDWAIT,
     SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID, SYS_WRITE, SYS_WRITEV, WNOHANG,
 };
-use super::threads::{SYS_FUTEX, SYS_GET_ROBUST_LIST, Step, Threads, put_robust_list};
+use super::threads::{SYS_FUTEX, SYS_GET_ROBUST_LIST, Step, Threads, futex_timeout, put_robust_list};
 use crate::cpu::registers::{VL_BYTES_128, VL_BYTES_256};
 use crate::cpu::tier2_jit::BlockExit;
 use crate::cpu::{Cpu, CpuEngine, CpuError, CpuRegisters, CpuTier, StepResult};
@@ -380,10 +380,27 @@ pub(super) fn handle_svc(
         args[0] = u64::from(proc.pid);
     }
     let tid_before = threads.current_tid();
-    let step = match guarded(|| threads.syscall(nr, args, cpu, mmu)) {
-        Ok(s) => s,
-        Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
+    // a futex wait with a timeout ends at a time on the guest's monotonic clock
+    let timeout = match nr {
+        SYS_FUTEX => futex_timeout(&args, mmu),
+        _ => Ok(None),
     };
+    let deadline = timeout.map(|timeout| {
+        timeout.map(|(time, clock)| {
+            let left = clock.map_or(time, |clock| time.saturating_sub(proc.clock_ns(clock)));
+            proc.clock_ns(1).saturating_add(left)
+        })
+    });
+    let step = match deadline {
+        Err(errno) => Step::Return(errno),
+        Ok(_) => match guarded(|| threads.syscall(nr, args, cpu, mmu)) {
+            Ok(s) => s,
+            Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
+        },
+    };
+    if nr == SYS_FUTEX {
+        threads.set_futex_deadline(tid_before, deadline.unwrap_or(None));
+    }
     match step {
         Step::NotMine => {}
         step => {
@@ -424,6 +441,9 @@ pub(super) fn handle_svc(
     }
     proc.cur_sp = cpu.regs.sp;
     proc.wait_expired = threads.take_expired();
+    proc.wait_left =
+        (threads.io_deadline().filter(|_| proc.wait_expired)).map(|deadline| deadline.saturating_sub(proc.clock_ns(1)));
+    proc.wait_for = None;
     if nr == SYS_GET_ROBUST_LIST {
         // `Threads` answered for this process's own threads: another process is in the task table
         return SvcAction::RobustList {
@@ -461,6 +481,9 @@ pub(super) fn handle_svc(
         // x0 still holds the descriptor: back up onto the `svc` so the call runs again when the thread resumes
         cpu.regs.pc = pc;
         *syscalls -= 1;
+        if let Some(wait) = proc.wait_for.take().filter(|_| selecting) {
+            threads.bound_io_deadline(proc.clock_ns(1).saturating_add(wait));
+        }
         return match threads.block_on_io(cpu, selecting && proc.wait_timed) {
             Step::Deadlock(why) => SvcAction::Blocked { pc, why },
             Step::Switched => {
@@ -470,6 +493,7 @@ pub(super) fn handle_svc(
             _ => SvcAction::Continue,
         };
     }
+    threads.clear_io_deadline();
     // the call may have written to or closed a pipe or socket: let blocked readers try again
     if !waiting_signal {
         threads.io_changed();
@@ -1071,35 +1095,56 @@ impl TaskTable {
         self.enter_runnable_from(self.current, cpu)
     }
 
-    /// No task can run: expire the timed waits of the first task (from `current`, wrapping) that has any
-    /// and enter its first expired thread. With none left, enter the `rt_sigtimedwait` that time alone ends soonest,
-    /// which then lets the time pass itself. False when there is neither.
-    fn expire_and_enter(&mut self, cpu: &mut Cpu) -> bool {
-        let n = self.tasks.len();
-        for k in 0..n {
-            let i = (self.current + k) % n;
-            if !self.tasks[i].proc.stopped && self.tasks[i].threads.expire_timed_waits() {
-                self.current = i;
-                self.tasks[i].threads.enter_first_runnable(cpu);
-                return true;
+    /// Under `--deterministic` each process has its own virtual clock: `wait` also passes for those but `i`.
+    fn pass_time_beside(&mut self, i: usize, wait: u128) {
+        for (other, task) in self.tasks.iter_mut().enumerate() {
+            if other != i {
+                task.proc.pass_virtual_time(wait);
             }
         }
+    }
+
+    /// No task can run: end the wait that time ends soonest, the first from `current` (wrapping) on a tie, and enter
+    /// the thread that was in it. A timed futex, select or epoll wait ends before an `rt_sigtimedwait` or an alarm
+    /// that is due no sooner. False when no wait ends by time.
+    fn expire_and_enter(&mut self, cpu: &mut Cpu) -> bool {
+        let n = self.tasks.len();
+        let timed = (0..n)
+            .map(|k| (self.current + k) % n)
+            .filter(|&i| !self.tasks[i].proc.stopped)
+            .filter_map(|i| {
+                let (deadline, futex) = self.tasks[i].threads.next_deadline()?;
+                Some((deadline.saturating_sub(self.tasks[i].proc.clock_ns(1)), futex, i))
+            })
+            .min_by_key(|&(left, ..)| left);
         let soonest = (0..n)
             .map(|k| (self.current + k) % n)
             .filter(|&i| !self.tasks[i].proc.stopped)
             .filter_map(|i| Some((self.tasks[i].proc.first_wait_that_time_ends()?, i)))
             .min_by_key(|&((wait, _), _)| wait);
+        if let Some((left, futex, i)) = timed
+            && soonest.is_none_or(|((wait, _), _)| left <= wait)
+        {
+            if !self.tasks[i].threads.expire_timed_waits() {
+                return false;
+            }
+            // a select or epoll wait lets its own time pass in its retried call. A futex wait that would take the
+            // run past its real sleep limit ends at once: `wait_on_clock` then does not sleep
+            if futex {
+                let _ = self.tasks[i].proc.wait_on_clock(left, "waited on a futex for");
+            }
+            self.pass_time_beside(i, left);
+            self.current = i;
+            self.tasks[i].threads.enter_first_runnable(cpu);
+            return true;
+        }
         let Some(((wait, tid), i)) = soonest else {
             return false;
         };
         if !self.tasks[i].threads.expire_signal_wait(tid) {
             return false;
         }
-        for (other, task) in self.tasks.iter_mut().enumerate() {
-            if other != i {
-                task.proc.pass_virtual_time(wait);
-            }
-        }
+        self.pass_time_beside(i, wait);
         self.current = i;
         self.tasks[i].threads.enter_first_runnable(cpu);
         true

@@ -162,6 +162,24 @@ fn key_error(addr: u64, private: bool, mmu: &Memory) -> Option<i64> {
     (!private && mmu.read_u32(addr).is_err()).then_some(-EFAULT)
 }
 
+/// The timeout of a futex call that takes one: the time, and the clock it is absolute on (`None`: a duration).
+/// `Err` is the negated errno Linux gives for a timeout it cannot read or use.
+pub fn futex_timeout(a: &[u64; 6], mmu: &Memory) -> Result<Option<(u128, Option<u64>)>, i64> {
+    let op = a[1] & !FUTEX_OP_FLAGS;
+    if !matches!(op, FUTEX_WAIT | FUTEX_WAIT_BITSET | FUTEX_LOCK_PI | FUTEX_LOCK_PI2) || a[3] == 0 {
+        return Ok(None);
+    }
+    let (Ok(sec), Ok(nsec)) = (mmu.read_u64(a[3]), mmu.read_u64(a[3].wrapping_add(8))) else {
+        return Err(-EFAULT);
+    };
+    if (sec as i64) < 0 || nsec >= 1_000_000_000 {
+        return Err(-EINVAL);
+    }
+    let realtime = op == FUTEX_LOCK_PI || a[1] & FUTEX_CLOCK_REALTIME != 0;
+    let clock = (op != FUTEX_WAIT).then_some(u64::from(!realtime));
+    Ok(Some((u128::from(sec) * 1_000_000_000 + u128::from(nsec), clock)))
+}
+
 struct Thread {
     tid: u32,
     /// The thread's registers while it is not running (the running thread's live in `Cpu::regs`).
@@ -176,6 +194,10 @@ struct Thread {
     io_timed: bool,
     /// That happened: the retried call must stop waiting.
     io_expired: bool,
+    /// When a timed futex wait ends, in guest monotonic nanoseconds; meaningful while `wait` is timed.
+    futex_deadline: Option<u128>,
+    /// When a timed select or epoll wait ends, kept while its call is tried again.
+    io_deadline: Option<u128>,
     /// Blocked in `wait4` for a child of its process: another task's exit wakes it.
     waiting_child: bool,
     /// Blocked in `rt_sigtimedwait` or a signalfd read (the string says which): only a signal, a timeout or a timer
@@ -251,6 +273,8 @@ impl Threads {
                 io_blocked: false,
                 io_timed: false,
                 io_expired: false,
+                futex_deadline: None,
+                io_deadline: None,
                 waiting_child: false,
                 waiting_signal: None,
                 vfork_child: None,
@@ -296,6 +320,8 @@ impl Threads {
                 io_blocked: false,
                 io_timed: false,
                 io_expired: false,
+                futex_deadline: None,
+                io_deadline: None,
                 waiting_child: false,
                 waiting_signal: None,
                 vfork_child: None,
@@ -379,20 +405,59 @@ impl Threads {
         }
     }
 
-    /// Expires every timed wait in this task, as `resume` once did inline: timed futex waits return
-    /// `-ETIMEDOUT` and a timed I/O wait stops waiting (`io_expired`, so its retried call times out).
-    /// The first expired thread becomes current. The runner calls this only when no guest task can run,
-    /// so a timed wait no longer expires while a forked child task could still run and wake the waiter.
+    /// When the soonest timed wait in this task ends, and whether a futex wait ends then. A timed wait whose end
+    /// was not recorded counts as due.
+    pub fn next_deadline(&self) -> Option<(u128, bool)> {
+        let ends = self.list.iter().filter_map(|t| {
+            if t.wait.as_ref().is_some_and(|w| w.timed) {
+                Some((t.futex_deadline.unwrap_or(0), true))
+            } else {
+                (t.io_blocked && t.io_timed).then(|| (t.io_deadline.unwrap_or(0), false))
+            }
+        });
+        ends.min_by_key(|&(at, futex)| (at, !futex))
+    }
+
+    /// Records when the futex wait that thread `tid` has just asked for ends.
+    pub fn set_futex_deadline(&mut self, tid: u32, deadline: Option<u128>) {
+        if let Some(t) = self.list.iter_mut().find(|t| t.tid == tid) {
+            t.futex_deadline = deadline;
+        }
+    }
+
+    /// When the running thread's select or epoll wait ends.
+    pub fn io_deadline(&self) -> Option<u128> {
+        self.list[self.current].io_deadline
+    }
+
+    /// The running thread's select or epoll asks to wait until `deadline`; a call tried again keeps its first end.
+    pub fn bound_io_deadline(&mut self, deadline: u128) {
+        let end = &mut self.list[self.current].io_deadline;
+        *end = Some(end.map_or(deadline, |first| first.min(deadline)));
+    }
+
+    /// The running thread's call finished without waiting.
+    pub fn clear_io_deadline(&mut self) {
+        self.list[self.current].io_deadline = None;
+    }
+
+    /// Expires the timed waits of this task that end soonest: a futex wait returns `-ETIMEDOUT` and a select or
+    /// epoll wait stops waiting (`io_expired`, so its retried call times out). The first expired thread becomes
+    /// current. The runner calls this only when no guest task can run, so a timed wait does not expire while a
+    /// forked child task could still run and wake the waiter.
     pub fn expire_timed_waits(&mut self) -> bool {
+        let Some((due, _)) = self.next_deadline() else {
+            return false;
+        };
         let mut expired = None;
         for (i, t) in self.list.iter_mut().enumerate() {
-            if t.wait.as_ref().is_some_and(|w| w.timed) {
+            if t.wait.as_ref().is_some_and(|w| w.timed) && t.futex_deadline.unwrap_or(0) <= due {
                 t.wait = None;
                 if let Some(r) = t.regs.as_mut() {
                     r.write_x(0, (-ETIMEDOUT) as u64);
                 }
                 expired.get_or_insert(i);
-            } else if t.io_blocked && t.io_timed {
+            } else if t.io_blocked && t.io_timed && t.io_deadline.unwrap_or(0) <= due {
                 t.io_blocked = false;
                 t.io_expired = true;
                 expired.get_or_insert(i);
@@ -458,6 +523,8 @@ impl Threads {
             io_blocked: false,
             io_timed: false,
             io_expired: false,
+            futex_deadline: None,
+            io_deadline: None,
             waiting_child: false,
             waiting_signal: None,
             vfork_child: None,
@@ -726,6 +793,8 @@ impl Threads {
             io_blocked: false,
             io_timed: false,
             io_expired: false,
+            futex_deadline: None,
+            io_deadline: None,
             waiting_child: false,
             waiting_signal: None,
             vfork_child: None,
