@@ -10,6 +10,7 @@ use super::syscalls::{
     SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID, SYS_WRITE, SYS_WRITEV, WNOHANG,
 };
 use super::threads::{SYS_FUTEX, SYS_GET_ROBUST_LIST, Step, Threads, put_robust_list};
+use crate::cpu::registers::{VL_BYTES_128, VL_BYTES_256};
 use crate::cpu::tier2_jit::BlockExit;
 use crate::cpu::{Cpu, CpuEngine, CpuError, CpuRegisters, CpuTier, StepResult};
 use crate::gdb::{Debugger, Target};
@@ -65,6 +66,8 @@ pub struct Options {
     pub seed: Option<u64>,
     /// `--gdb=PORT`: wait for a GDB remote debugger on `127.0.0.1:PORT` and run under it (interpreter only)
     pub gdb: Option<u16>,
+    /// `--sve-vl=BITS`: the SVE vector length in bytes, 16 or 32. 32 runs on the interpreter only.
+    pub vl_bytes: u16,
 }
 
 impl Default for Options {
@@ -80,6 +83,7 @@ impl Default for Options {
             strict_syscalls: false,
             seed: None,
             gdb: None,
+            vl_bytes: VL_BYTES_128,
         }
     }
 }
@@ -1516,7 +1520,10 @@ fn exec_task(
     task.mmu = MmuHandle::new(loaded.mmu);
     task.proc.exec_reset(brk_start, &spec.path, &spec.image, loaded.auxv);
     task.threads.exec_reset();
+    // the vector length is the process's, and a new image keeps it
+    let vl = cpu.regs.vl_bytes() as u16;
     cpu.regs = CpuRegisters::new();
+    cpu.regs.set_vl_bytes(vl);
     cpu.regs.pc = loaded.start;
     cpu.regs.sp = loaded.sp;
     cpu.exclusive = None;
@@ -1565,6 +1572,7 @@ fn run_traced(
     let mut engine = CpuEngine::new(opts.tier);
     let engine_name = engine.name();
     let mut cpu = Cpu::new();
+    cpu.regs.set_vl_bytes(opts.vl_bytes);
     cpu.set_linux_counter(opts.deterministic);
     cpu.regs.pc = start;
     cpu.regs.sp = sp;
@@ -2356,7 +2364,7 @@ fn program_name(path: &str, root: Option<&std::path::Path>) -> String {
     inside().unwrap_or_else(|| path.to_string())
 }
 
-const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--seed=N] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [--inherit-env] [--host-cwd] [--strict-syscalls] [--gdb=PORT] [-- args...]";
+const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--seed=N] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [--inherit-env] [--host-cwd] [--strict-syscalls] [--gdb=PORT] [--sve-vl=128|256] [-- args...]";
 
 /// `--stdin` holds the whole input in memory, so it has a limit.
 const MAX_STDIN_BYTES: u64 = 64 << 20;
@@ -2449,6 +2457,15 @@ pub fn cli(args: &[String]) -> i32 {
                     return 2;
                 }
             }
+        } else if let Some(v) = a.strip_prefix("--sve-vl=") {
+            opts.vl_bytes = match v {
+                "128" => VL_BYTES_128,
+                "256" => VL_BYTES_256,
+                _ => {
+                    eprintln!("run-elf: bad --sve-vl value '{v}' (128 or 256)");
+                    return 2;
+                }
+            };
         } else if a == "--deterministic" {
             opts.deterministic = true;
         } else if a == "--trace-syscalls" {
@@ -2496,6 +2513,16 @@ pub fn cli(args: &[String]) -> i32 {
     if opts.gdb.is_some() {
         if let Some(tier) = CpuTier::explicit().filter(|t| *t != CpuTier::Interpreter) {
             eprintln!("run-elf: --gdb runs on the interpreter; drop --cpu={tier:?} / OUNCE_CPU or use interpreter");
+            return 2;
+        }
+        opts.tier = CpuTier::Interpreter;
+    }
+    // the compiled engines and native execution only know the 128-bit vector
+    if opts.vl_bytes != VL_BYTES_128 {
+        if let Some(tier) = CpuTier::explicit().filter(|t| *t != CpuTier::Interpreter) {
+            eprintln!(
+                "run-elf: --sve-vl=256 runs on the interpreter; drop --cpu={tier:?} / OUNCE_CPU or use interpreter"
+            );
             return 2;
         }
         opts.tier = CpuTier::Interpreter;

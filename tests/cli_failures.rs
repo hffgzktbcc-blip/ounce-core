@@ -248,6 +248,20 @@ fn run_cli(args: &[&str]) -> std::process::Output {
 }
 
 #[test]
+fn run_elf_sve_vl_flag_refuses_what_it_cannot_run() {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/args.elf");
+    let bad = run_cli(&["run-elf", fixture, "--sve-vl=512"]);
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("bad --sve-vl value '512' (128 or 256)"));
+    let compiled = run_cli(&["run-elf", fixture, "--sve-vl=256", "--cpu=tier3"]);
+    assert_eq!(compiled.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&compiled.stderr).contains("--sve-vl=256 runs on the interpreter"));
+    let wide = run_cli(&["run-elf", fixture, "--sve-vl=256"]);
+    assert_eq!(wide.status.code(), Some(1)); // fixture exits with argc
+    assert!(String::from_utf8_lossy(&wide.stderr).contains("engine=Interpreter"));
+}
+
+#[test]
 fn run_elf_missing_elf_names_the_path_and_is_a_load_error() {
     let output = run_cli(&["run-elf", "/nonexistent/x.elf"]);
     assert_eq!(output.status.code(), Some(72));

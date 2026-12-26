@@ -217,6 +217,7 @@ fn run_elf_with(bytes: &[u8], options: &RunOptions, sink: &mut dyn linux::syscal
         // The library API has no seed option: guest threads keep creation order.
         seed: None,
         gdb: None,
+        vl_bytes: cpu::registers::VL_BYTES_128,
     };
     let report = linux::runner::run(bytes, &argv, &linux_opts, sink, &mut |_| {});
     report.to_run_report(tier)

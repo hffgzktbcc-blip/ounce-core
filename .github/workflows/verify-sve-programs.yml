@@ -1,0 +1,49 @@
+name: verify-sve-programs
+
+# Real programs built with SVE, on real files: run natively on this ARM64 runner (its CPU has SVE), then under
+# ounce-core at 128 and 256 bits, and compare the output byte for byte. Weekly as well, so that a later change cannot
+# break one unnoticed.
+
+on:
+  pull_request:
+    paths:
+      - scripts/verify/sve_programs.sh
+      - .github/workflows/verify-sve-programs.yml
+      - src/cpu/sve.rs
+      - src/cpu/sve/**
+      - src/cpu/registers.rs
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Build ounce-core
+        run: cargo build --release --locked
+      - name: shellcheck
+        run: shellcheck scripts/verify/sve_programs.sh
+      - name: Verify the SVE programs
+        run: bash scripts/verify/sve_programs.sh --out-dir "$RUNNER_TEMP/sve-programs"
+      - name: Print RESULTS.md
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/sve-programs/RESULTS.md" ]; then
+            cat "$RUNNER_TEMP/sve-programs/RESULTS.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sve-programs
+          path: ${{ runner.temp }}/sve-programs
+          if-no-files-found: warn
