@@ -2338,6 +2338,24 @@ fn host_cwd_in_root(root: Option<&std::path::Path>) -> Result<String, String> {
     Ok(format!("/{}", rel.replace(std::path::MAIN_SEPARATOR, "/")))
 }
 
+/// The program's `argv[0]`: `path` as given, or, when `--root` holds the program, the name the guest knows it by, so
+/// that it can start itself again. A symlink keeps its own name. `--root=/` shows the guest host paths as they are.
+fn program_name(path: &str, root: Option<&std::path::Path>) -> String {
+    let inside = || {
+        let root = root?.canonicalize().ok().filter(|r| r.parent().is_some())?;
+        let path = std::path::Path::new(path);
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+        let full = dir
+            .unwrap_or(std::path::Path::new("."))
+            .canonicalize()
+            .ok()?
+            .join(path.file_name()?);
+        let rel = full.strip_prefix(&root).ok()?.to_str()?;
+        Some(format!("/{}", rel.replace(std::path::MAIN_SEPARATOR, "/")))
+    };
+    inside().unwrap_or_else(|| path.to_string())
+}
+
 const RUN_ELF_USAGE: &str = "usage: ounce-core run-elf <aarch64-linux-ELF> [--cpu=interpreter|tier3|tier4|native] [--max-insns=N] [--trace-syscalls] [--deterministic] [--seed=N] [--dump-regs] [--report-json=<path>] [--stdin[=<path>]] [--root=<dir>] [--inherit-env] [--host-cwd] [--strict-syscalls] [--gdb=PORT] [-- args...]";
 
 /// `--stdin` holds the whole input in memory, so it has a limit.
@@ -2516,7 +2534,7 @@ pub fn cli(args: &[String]) -> i32 {
     }
     let report = match std::fs::read(path) {
         Ok(bytes) => {
-            let mut argv = vec![path.clone()];
+            let mut argv = vec![program_name(path, opts.root.as_deref())];
             argv.extend(guest);
             run_with_stdin(&bytes, &argv, &opts, &stdin_bytes, &mut HostOutput, &mut |l| {
                 report_line!("[run-elf] {l}")
