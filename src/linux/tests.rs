@@ -1079,6 +1079,20 @@ fn a_program_has_the_stack_linux_gives_it_on_every_tier() {
     }
 }
 
+const BLOCKEDIO: &[u8] = include_bytes!("../../tests/linux-elf/bin/blockedio.elf");
+
+/// `blockedio.c`: signals that arrive while a plain `read` or `write` waits on a pipe, from an alarm and from another
+/// process. `blockedio.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn a_signal_ends_or_restarts_a_waiting_read_as_on_linux_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/blockedio.expected"));
+    for tier in TIERS {
+        let (r, out) = go(BLOCKEDIO, &["blockedio"], tier);
+        assert_eq!(out, want, "{tier:?}: {r:?}");
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+    }
+}
+
 const CNTVCT: &[u8] = include_bytes!("../../tests/linux-elf/bin/cntvct.elf");
 
 /// `cntvct.c`: under `--deterministic` the virtual counter counts retired instructions, so every engine reads the
