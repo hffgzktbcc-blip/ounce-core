@@ -1,0 +1,51 @@
+name: verify-science-programs
+
+# Ubuntu's own AArch64 science packages on real data: run natively on this ARM64 runner, then under ounce-core,
+# and compare the output byte for byte. Weekly as well, so that a later change cannot break one unnoticed.
+
+on:
+  pull_request:
+    paths:
+      - scripts/verify/science_programs.sh
+      - .github/workflows/verify-science-programs.yml
+  schedule:
+    - cron: '41 2 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Install the packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            hmmer hmmer-examples minimap2 samtools seqtk bwa bedtools mafft fasttree clustalo muscle3 phyml \
+            primer3 sqlite3 zstd xz-utils bzip2 r-base-core python3-numpy python3-scipy
+      - name: Build ounce-core
+        run: cargo build --release --locked
+      - name: shellcheck
+        run: shellcheck scripts/verify/science_programs.sh
+      - name: Verify the science programs
+        run: bash scripts/verify/science_programs.sh --out-dir "$RUNNER_TEMP/science-programs"
+      - name: Print RESULTS.md
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/science-programs/RESULTS.md" ]; then
+            cat "$RUNNER_TEMP/science-programs/RESULTS.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: science-programs
+          path: ${{ runner.temp }}/science-programs
+          if-no-files-found: warn
