@@ -643,10 +643,6 @@ impl Memory {
         size != 0 && self.shared.range(start >> 12..=last).next().is_some()
     }
 
-    pub(crate) fn has_shared(&self) -> bool {
-        !self.shared.is_empty()
-    }
-
     /// Publishes what this space stored in its `MAP_SHARED` pages, before another process runs.
     pub(crate) fn publish_shared(&mut self) {
         for (num, attached) in &mut self.shared {

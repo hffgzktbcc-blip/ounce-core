@@ -1,0 +1,7 @@
+wait_found_it_running=1
+killed_after_the_wait=1
+killed_after_a_yield=1
+kill_found_it=1
+killed_after_the_look=1
+read_woke=1
+killed_after_the_read=1

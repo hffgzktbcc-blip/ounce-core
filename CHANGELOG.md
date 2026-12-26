@@ -6,6 +6,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Fixed: in `run-elf`, a process that only computed kept the CPU for ever unless it shared memory, so a parent that looked at a busy child (`waitpid` with `WNOHANG`, a `timeout`, a pipe read) never ran again and the run ended with the instruction budget used up. Processes now take turns every 1,000,000 instructions.
 - Fixed: in `run-elf`, a thread's `sleep` returned at once without sleeping while another thread could run, and stopped the whole program while none could, so a pacing loop spun and another thread's time limit ran out late.
 - Fixed: in `run-elf`, one thread could keep the others from running. A `futex`, `poll`, `select` or `epoll_wait` time limit did not run out while another thread had work, so a CPython program with a computing thread beside one in `Event.wait(0.5)` never finished; and a thread that kept making system calls never gave up the CPU.
 - Verify: a published known-answer check for Grover search, [`grover-bbht-1996`](docs/verify/paper-checks/grover-bbht-1996/grover.c): a classical state-vector simulation in C (no quantum hardware) compared with the closed formula of Boyer, Brassard, Høyer and Tapp within 1e-11. There are now 110 checks.
