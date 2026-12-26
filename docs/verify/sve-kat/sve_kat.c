@@ -36,6 +36,7 @@
  * It also covers the unpredicated MUL, SMULH, UMULH and saturating add/subtract, and two-register TBL and TBX.
  * It also covers CPY from a general or SIMD&FP register, and predicate SEL.
  * It also covers the SVE2 HISTSEG, HISTCNT, MATCH and NMATCH.
+ * It also covers LASTA, LASTB, CLASTA and CLASTB.
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -2296,6 +2297,27 @@ static void run_histograms(void) {
     MATCHES_ALL(MATCH_CALL)
 }
 
+/* ---- the last active element ------------------------------------------------------------------------- */
+
+#define LS(X, OP, T, R)                                                                                \
+    X(OP##_gpr_##T, "fmov x9, d0\n\t" #OP " " R "9, p0, z1." #T "\n\tfmov d0, x9")                    \
+    X(OP##_fp_##T, #OP " " #T "0, p0, z1." #T)
+#define CLS_(X, OP, T, R)                                                                              \
+    X(OP##_gpr_##T, "fmov x9, d0\n\t" #OP " " R "9, p0, " R "9, z1." #T "\n\tfmov d0, x9")            \
+    X(OP##_fp_##T, #OP " " #T "0, p0, " #T "0, z1." #T)                                               \
+    X(OP##_vec_##T, #OP " z0." #T ", p0, z0." #T ", z1." #T)
+#define LASTS_ALL(X)                                                                                   \
+    LS(X, lasta, b, "w") LS(X, lasta, h, "w") LS(X, lasta, s, "w") LS(X, lasta, d, "x")               \
+    LS(X, lastb, b, "w") LS(X, lastb, h, "w") LS(X, lastb, s, "w") LS(X, lastb, d, "x")               \
+    CLS_(X, clasta, b, "w") CLS_(X, clasta, h, "w") CLS_(X, clasta, s, "w") CLS_(X, clasta, d, "x")   \
+    CLS_(X, clastb, b, "w") CLS_(X, clastb, h, "w") CLS_(X, clastb, s, "w") CLS_(X, clastb, d, "x")
+LASTS_ALL(COPY_DEF)
+
+static void run_last_elements(void) {
+#define LAST_CALL(NAME, INSN) run_data(#NAME, NAME, 0);
+    LASTS_ALL(LAST_CALL)
+}
+
 int main(void) {
     int64_t vl = read_vl();
     printf("VL=%lld\n", (long long)vl);
@@ -2757,6 +2779,7 @@ int main(void) {
     run_vector_arithmetic();
     run_copies_and_selects();
     run_histograms();
+    run_last_elements();
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;

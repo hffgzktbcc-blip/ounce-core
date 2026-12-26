@@ -11,6 +11,7 @@
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - Immediate operand: integer `ADD`/`SUB`/`SUBR` and saturating forms, `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FDUP`/`FCPY`, unpredicated `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN`, `FCM<cc> #0.0`
 //! - Element counts on vectors (`INC`/`DEC<H|W|D>`) and saturating `SQINC`/`UQINC`/`SQDEC`/`UQDEC` (vector and scalar)
+//! - `LASTA`, `LASTB`, `CLASTA`, `CLASTB`
 //! - SVE2 `HISTSEG`, `HISTCNT`, `MATCH`, `NMATCH`
 //! - `CPY` from a general or SIMD&FP register and predicate `SEL`
 //! - Unpredicated `MUL`, `SMULH`, `UMULH`, `SQADD`, `UQADD`, `SQSUB`, `UQSUB`, two-register `TBL` and `TBX`
@@ -109,6 +110,14 @@ pub enum VecIntOp {
     Uqadd,
     Sqsub,
     Uqsub,
+}
+
+/// Where a `LASTA`/`LASTB`/`CLASTA`/`CLASTB` element goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LastDest {
+    Gpr,
+    Fp,
+    Vector,
 }
 
 /// The offset from the base register of an `LD1RQ*` or a multi-register load or store.
@@ -869,6 +878,17 @@ pub enum SveOp {
         zm: u8,
         esize: u8,
         negate: bool,
+    },
+    /// `LASTA`/`LASTB` take the element after or at the last active one. `CLASTA`/`CLASTB` (`conditional`) keep the
+    /// destination's value when nothing is active, and also have a form that fills a vector.
+    Last {
+        rdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+        after: bool,
+        conditional: bool,
+        dest: LastDest,
     },
     /// `CPY` (`MOV Zd.<T>, Pg/M, <R><n|SP>` or `<V><n>`): write a scalar to the active lanes. `simd` takes the
     /// value from `Vn`, otherwise from `Xn|SP`.
@@ -2683,6 +2703,26 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             zm: ((raw >> 16) & 31) as u8,
             esize: ((raw >> 22) & 1) as u8,
             negate: (raw >> 4) & 1 != 0,
+        });
+    }
+    // LASTA/LASTB/CLASTA/CLASTB: bit 16 chooses "at the last active element" (B) over "after it" (A).
+    let last = match raw & 0xFF3E_E000 {
+        0x0520_A000 => Some((false, LastDest::Gpr)),
+        0x0522_8000 => Some((false, LastDest::Fp)),
+        0x0530_A000 => Some((true, LastDest::Gpr)),
+        0x052A_8000 => Some((true, LastDest::Fp)),
+        0x0528_8000 => Some((true, LastDest::Vector)),
+        _ => None,
+    };
+    if let Some((conditional, dest)) = last {
+        return Some(SveOp::Last {
+            rdn: (raw & 31) as u8,
+            pg: ((raw >> 10) & 7) as u8,
+            zm: ((raw >> 5) & 31) as u8,
+            esize: ((raw >> 22) & 3) as u8,
+            after: (raw >> 16) & 1 == 0,
+            conditional,
+            dest,
         });
     }
     if (raw & 0xFF20_FC00) == 0x0520_3000 {
@@ -4870,6 +4910,51 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             }
             cpu.regs.p[pd as usize] = res;
             pred_test(cpu, pred, res, esize);
+        }
+        SveOp::Last {
+            rdn,
+            pg,
+            zm,
+            esize,
+            after,
+            conditional,
+            dest,
+        } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let lanes = (vl >> esize) as u32;
+            let pred = cpu.regs.p[pg as usize];
+            let found = (0..lanes).rev().find(|&i| lane_active(pred, i, esize));
+            // With nothing active, "after" means lane 0 and "at" the final lane; the conditional forms take neither.
+            let index = match found {
+                Some(i) if after => (i + 1) % lanes,
+                Some(i) => i,
+                None if after => 0,
+                None => lanes - 1,
+            };
+            let element = (cpu.regs.read_q(zm) >> (index * bits)) as u64 & mask;
+            let keep = conditional && found.is_none();
+            match dest {
+                LastDest::Gpr => {
+                    if rdn != 31 {
+                        let value = if keep { cpu.regs.read_x(rdn) & mask } else { element };
+                        cpu.regs.write_x(rdn, value);
+                    }
+                }
+                LastDest::Fp => {
+                    let value = if keep {
+                        cpu.regs.read_q(rdn) as u64 & mask
+                    } else {
+                        element
+                    };
+                    cpu.regs.write_q(rdn, u128::from(value));
+                }
+                LastDest::Vector => {
+                    if !keep {
+                        cpu.regs.write_q(rdn, broadcast_u64(element, esize));
+                    }
+                }
+            }
         }
         SveOp::CpyScalar {
             zd,

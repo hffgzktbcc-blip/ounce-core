@@ -1811,6 +1811,26 @@ mod sve {
                 let m = if f.b("negate")? { "nmatch" } else { "match" };
                 one(m, &[p(f.u("pd")?, e), merge(f.u("pg")?, false), z(f.u("zn")?, e), z(f.u("zm")?, e)])
             }
+            "Last" => {
+                let (rdn, e) = (f.u("rdn")?, f.u("esize")?);
+                let conditional = f.b("conditional")?;
+                let m = format!(
+                    "{}last{}",
+                    if conditional { "c" } else { "" },
+                    if f.b("after")? { "a" } else { "b" }
+                );
+                let dest = match f.text("dest")? {
+                    "Gpr" => gp(rdn, e == 3),
+                    "Fp" => v(rdn, e),
+                    _ => z(rdn, e),
+                };
+                let mut operands = vec![dest.clone(), pn(f.u("pg")?)];
+                if conditional {
+                    operands.push(dest);
+                }
+                operands.push(z(f.u("zm")?, e));
+                one(m, &operands)
+            }
             "CpyScalar" => {
                 let (esize, rn) = (f.u("esize")?, f.u("rn")?);
                 let src = if f.b("simd")? {
