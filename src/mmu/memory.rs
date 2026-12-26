@@ -260,9 +260,15 @@ pub struct Page {
 }
 
 impl Page {
-    pub fn new(perm: Permission) -> Self {
+    /// A page of its own zeros.
+    #[cfg(test)]
+    fn new(perm: Permission) -> Self {
+        Self::with_data(PageData::zeroed(), perm)
+    }
+
+    fn with_data(data: PageData, perm: Permission) -> Self {
         Self {
-            data: PageData::zeroed(),
+            data,
             perm,
             holds_code: false,
             code_write_gen: 0,
@@ -690,6 +696,17 @@ impl Memory {
     /// # Panics
     /// Panics before changing any mappings if the range exceeds the 64-bit address space.
     pub fn map_range(&mut self, base_addr: u64, size: usize, perm: Permission) {
+        self.map_pages(base_addr, size, perm, PageData::zeroed);
+    }
+
+    /// [`Memory::map_range`] for memory a guest mostly never touches, the stack: the pages share one page of zeros,
+    /// and each gets its own at its first write, as a forked child's pages do.
+    pub(crate) fn map_untouched(&mut self, base_addr: u64, size: usize, perm: Permission) {
+        let zeros = PageData::zeroed();
+        self.map_pages(base_addr, size, perm, || zeros.clone());
+    }
+
+    fn map_pages(&mut self, base_addr: u64, size: usize, perm: Permission, mut data: impl FnMut() -> PageData) {
         if size == 0 {
             return;
         }
@@ -709,7 +726,7 @@ impl Memory {
             if self.pages.get(&page_idx).is_some_and(|old| old.guarded) {
                 self.guarded_pages -= 1;
             }
-            let mut page = Page::new(perm);
+            let mut page = Page::with_data(data(), perm);
             if self.pages.get(&page_idx).is_some_and(|old| old.holds_code) {
                 // Remapping over cached code replaces it.
                 self.code_write_gen += 1;
@@ -1881,6 +1898,26 @@ mod fault_atomicity_tests {
         drop(copy);
         assert_eq!(held(), 2 * (page + entry));
         drop(original);
+        assert_eq!(held(), 0);
+    }
+
+    #[test]
+    fn untouched_pages_cost_no_page_memory_until_written() {
+        let start = guest_bytes();
+        let held = || guest_bytes() - start;
+        let (page, entry) = (PAGE_SIZE as u64, PAGE_ENTRY_BYTES);
+        let mut memory = Memory::new();
+        memory.map_untouched(0x10_000, 2048 * PAGE_SIZE, Permission::READ_WRITE);
+        assert_eq!(held(), page + 2048 * entry);
+        memory.write_u8(0x10_000, 7).unwrap();
+        assert_eq!(held(), 2 * page + 2048 * entry);
+        assert_eq!(memory.read_u8(0x10_000).unwrap(), 7);
+        assert_eq!(
+            memory.read_u8(0x10_000 + PAGE_SIZE as u64).unwrap(),
+            0,
+            "the other pages stay zero"
+        );
+        drop(memory);
         assert_eq!(held(), 0);
     }
 }

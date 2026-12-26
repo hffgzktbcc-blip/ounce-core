@@ -119,7 +119,7 @@ typedef unsigned char u8;
 #define RLIMIT_NOFILE 7
 #define RLIMIT_AS 9
 #define RLIMIT_RTTIME 15
-#define STACK_SIZE (2 * 1024 * 1024)
+#define STACK_SIZE (8 * 1024 * 1024)
 #define MREMAP_MAYMOVE 1
 #define MADV_DONTNEED 4
 #define PROT_RW 3
