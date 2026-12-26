@@ -709,7 +709,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   execute bit), resolved as in a chroot: ounce-core walks each
   path one component at a time, reads symlinks itself and resolves an absolute target from `DIR` and a relative one from
   the link's directory, and `..` stops at `DIR`, so no path or link reaches the host outside it (at most 40 links per
-  lookup, then `ELOOP`).
+  lookup, then `ELOOP`). A program that is itself inside `DIR` gets its path there as `argv[0]`, not the host path
+  `run-elf` was given, so that it can start itself again.
 - `newfstatat` with `AT_SYMLINK_NOFOLLOW` reports a link itself, `readlinkat` returns its text and `O_NOFOLLOW` on a
   link is `ELOOP`.
 - `getdents64` also lists `/tmp`, `/var/tmp` and `/dev` (`.`, `..`, `null`, `random`, `shm`, `urandom`, `zero`; `/dev` is a read-only
