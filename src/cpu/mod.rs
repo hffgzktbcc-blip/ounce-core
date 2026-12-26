@@ -59,6 +59,8 @@ mod sm3_tests;
 mod sm4_tests;
 
 #[cfg(test)]
+mod sve_adr_tests;
+#[cfg(test)]
 mod sve_ffr_tests;
 #[cfg(test)]
 mod sve_fp_tests;

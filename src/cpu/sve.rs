@@ -386,6 +386,16 @@ pub enum SveOp {
         esize: u8,
         rsqrt: bool,
     },
+    /// `ADR Zd, [Zn, Zm{, mod #shift}]`: `Zn` plus `Zm` shifted left. `extend` takes only the low 32 bits of each
+    /// `Zm` lane, sign-extended (`Some(true)`) or zero-extended.
+    Adr {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        shift: u8,
+        extend: Option<bool>,
+    },
     Ftsmul {
         zd: u8,
         zn: u8,
@@ -2240,6 +2250,21 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             sf: (raw >> 20) & 1 != 0,
         });
     }
+    if (raw & 0xFF20_F000) == 0x0420_A000 {
+        let opc = (raw >> 22) & 3;
+        return Some(SveOp::Adr {
+            zd: (raw & 31) as u8,
+            zn: ((raw >> 5) & 31) as u8,
+            zm: ((raw >> 16) & 31) as u8,
+            esize: if opc == 2 { 2 } else { 3 },
+            shift: ((raw >> 10) & 3) as u8,
+            extend: match opc {
+                0 => Some(true),
+                1 => Some(false),
+                _ => None,
+            },
+        });
+    }
     if (raw & 0xFF20_F000) == 0x0420_4000 {
         return Some(SveOp::Index {
             zd: (raw & 31) as u8,
@@ -3939,6 +3964,29 @@ fn exec_vl(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
                 .read_x_or_sp(rn)
                 .wrapping_add(imm_vl_offset(vl, simm4, esize, msz));
             exec_st1(cpu, mem, zt, pg, base, (esize, msz))?;
+        }
+        SveOp::Adr {
+            zd,
+            zn,
+            zm,
+            esize,
+            shift,
+            extend,
+        } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let (base, offsets) = (cpu.regs.read_q(zn), cpu.regs.read_q(zm));
+            let mut out = 0u128;
+            for at in (0..128).step_by(bits as usize) {
+                let lane = (offsets >> at) as u64 & mask;
+                let offset = match extend {
+                    Some(true) => sign_extend_u64(lane, 32) as u64,
+                    Some(false) => lane & 0xFFFF_FFFF,
+                    None => lane,
+                };
+                out |= u128::from(((base >> at) as u64).wrapping_add(offset << shift) & mask) << at;
+            }
+            cpu.regs.write_q(zd, out);
         }
         SveOp::Add { zd, zn, zm, esize } => {
             let r = lane_int_op(cpu.regs.read_q(zn), cpu.regs.read_q(zm), esize, false);
