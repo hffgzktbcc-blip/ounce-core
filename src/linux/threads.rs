@@ -5,12 +5,14 @@
 //!
 //! A thread is its `CpuRegisters` (which include `TPIDR_EL0`); memory, files and signal handlers are the
 //! process's. As on Linux, a futex is its address and whether the call passed `FUTEX_PRIVATE_FLAG`, so a private
-//! wake does not reach a shared wait; the wakes of `CLONE_CHILD_CLEARTID` and the robust list are shared ones.
+//! wake does not reach a shared wait; the wakes of `CLONE_CHILD_CLEARTID` and the robust list are shared ones. A
+//! shared futex on a `MAP_SHARED` page is the page's, so it is the same one in every process that maps the page.
 
 use super::syscalls::{PR_GET_CHILD_SUBREAPER, PR_SET_CHILD_SUBREAPER};
 use crate::cpu::interpreter::Cpu;
 use crate::cpu::registers::CpuRegisters;
-use crate::mmu::memory::{Charge, Memory};
+use crate::mmu::memory::{Charge, Memory, SharedFrame};
+use std::rc::Rc;
 
 pub const SYS_FUTEX: u64 = 98;
 pub const SYS_EXIT: u64 = 93;
@@ -84,10 +86,42 @@ const ETIMEDOUT: i64 = 110;
 /// Instructions a thread runs before the next runnable one gets the CPU.
 pub const QUANTUM: usize = 20_000;
 
+/// What names a futex, as Linux's `union futex_key` does.
+#[derive(Clone)]
+enum Key {
+    /// A private futex, or a shared one on memory that no other process can map.
+    Local { addr: u64, private: bool },
+    /// A shared futex on a `MAP_SHARED` page.
+    Shared { frame: Rc<SharedFrame>, offset: u64 },
+}
+
+impl Key {
+    fn of(addr: u64, private: bool, mmu: &Memory) -> Self {
+        match mmu.shared_frame(addr) {
+            Some(frame) if !private => Self::Shared {
+                frame: frame.clone(),
+                offset: addr % 4096,
+            },
+            _ => Self::Local { addr, private },
+        }
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Local { addr, private }, Self::Local { addr: a, private: p }) => (addr, private) == (a, p),
+            (Self::Shared { frame, offset }, Self::Shared { frame: f, offset: o }) => {
+                Rc::ptr_eq(frame, f) && offset == o
+            }
+            _ => false,
+        }
+    }
+}
+
 struct Wait {
     addr: u64,
-    /// Waits with `FUTEX_PRIVATE_FLAG`: part of the futex's key, with `addr`.
-    private: bool,
+    key: Key,
     bitset: u32,
     timed: bool,
     /// Set for a `FUTEX_LOCK_PI` waiter.
@@ -95,10 +129,19 @@ struct Wait {
 }
 
 impl Wait {
-    /// Whether this waits on the futex that `addr` and the private flag name.
-    fn is_on(&self, addr: u64, private: bool) -> bool {
-        self.addr == addr && self.private == private
+    /// Whether this waits on the futex that `key` names.
+    fn is_on(&self, key: &Key) -> bool {
+        self.key == *key
     }
+}
+
+/// A shared futex wake that did not find all it may wake in its own process: the runner looks in the others.
+pub(super) struct RemoteWake {
+    key: Key,
+    count: u32,
+    bitset: u32,
+    /// `FUTEX_REQUEUE` moves waiters that are left over, which is not done across processes.
+    requeue: bool,
 }
 
 /// A PI futex is one owner and its waiters. Linux keeps that in a `pi_state` while anybody waits; here each
@@ -186,6 +229,8 @@ pub struct Threads {
     rng: Option<u64>,
     /// PI waits begun so far.
     pi_waits: u64,
+    /// Wakes that the other processes may have waiters for.
+    elsewhere: Vec<RemoteWake>,
 }
 
 impl Default for Threads {
@@ -218,6 +263,7 @@ impl Threads {
             pid,
             rng: None,
             pi_waits: 0,
+            elsewhere: Vec::new(),
         }
     }
 
@@ -262,7 +308,57 @@ impl Threads {
             pid,
             rng: None,
             pi_waits: 0,
+            elsewhere: Vec::new(),
         }
+    }
+
+    /// Thread ids and pids come from one space, as on Linux: processes that share memory put them side by side
+    /// in lock words. The runner passes the first id no process has had, and reads it back.
+    pub fn raise_next_tid(&mut self, floor: u32) {
+        self.next_tid = self.next_tid.max(floor);
+    }
+
+    pub fn next_tid(&self) -> u32 {
+        self.next_tid
+    }
+
+    /// Whether a wake may have waiters in other processes ([`Threads::take_remote_wakes`]).
+    pub fn has_remote_wakes(&self) -> bool {
+        !self.elsewhere.is_empty()
+    }
+
+    pub(super) fn take_remote_wakes(&mut self) -> Vec<RemoteWake> {
+        std::mem::take(&mut self.elsewhere)
+    }
+
+    /// Carries out in this process what is left of `wake`, which another process made, after `woken` waiters.
+    /// Returns how many it woke.
+    pub(super) fn wake_remote(&mut self, wake: &RemoteWake, woken: u32) -> Result<u32, String> {
+        let more = self.wake(&wake.key, wake.count - woken, wake.bitset);
+        if wake.requeue
+            && self
+                .list
+                .iter()
+                .any(|t| t.wait.as_ref().is_some_and(|w| w.is_on(&wake.key)))
+        {
+            return Err("FUTEX_REQUEUE of another process's waiters".into());
+        }
+        Ok(more)
+    }
+
+    /// Wakes `key`'s waiters here, and notes that other processes may have more when the futex is shared and
+    /// `count` is not used up. Returns how many it woke here.
+    fn wake_key(&mut self, key: &Key, count: u32, bitset: u32) -> u32 {
+        let woken = self.wake(key, count, bitset);
+        if matches!(key, Key::Shared { .. }) && woken < count {
+            self.elsewhere.push(RemoteWake {
+                key: key.clone(),
+                count: count - woken,
+                bitset,
+                requeue: false,
+            });
+        }
+        woken
     }
 
     /// Whether any thread could run now (for the runner's task switch).
@@ -440,11 +536,11 @@ impl Threads {
         // an unlock or a woken waiter cut off before the wake reached the next one
         if pending && !pi && owner == 0 {
             // the kernel's own wakes are shared ones
-            self.wake(addr, false, 1, u32::MAX);
+            self.wake_key(&Key::of(addr, false, mmu), 1, u32::MAX);
         } else if owner == tid {
             mmu.write_u32(addr, (word & FUTEX_WAITERS) | FUTEX_OWNER_DIED).ok()?;
             if !pi && word & FUTEX_WAITERS != 0 {
-                self.wake(addr, false, 1, u32::MAX);
+                self.wake_key(&Key::of(addr, false, mmu), 1, u32::MAX);
             }
         }
         Some(())
@@ -682,7 +778,7 @@ impl Threads {
                     Ok(_) => {
                         self.list[self.current].wait = Some(Wait {
                             addr,
-                            private,
+                            key: Key::of(addr, private, mmu),
                             bitset,
                             timed: timeout != 0,
                             pi: None,
@@ -701,10 +797,11 @@ impl Threads {
                 if let Some(e) = key_error(addr, private, mmu) {
                     return Step::Return(e);
                 }
-                if self.has_pi_waiter(addr, private) {
+                let key = Key::of(addr, private, mmu);
+                if self.has_pi_waiter(&key) {
                     return Step::Return(-EINVAL);
                 }
-                Step::Return(self.wake(addr, private, val, bitset) as i64)
+                Step::Return(self.wake_key(&key, val, bitset) as i64)
             }
             FUTEX_REQUEUE | FUTEX_CMP_REQUEUE => {
                 if let Some(e) = key_error(addr, private, mmu).or_else(|| key_error(addr2, private, mmu)) {
@@ -717,20 +814,31 @@ impl Threads {
                         Ok(_) => {}
                     }
                 }
-                if self.has_pi_waiter(addr, private) {
+                let key = Key::of(addr, private, mmu);
+                if self.has_pi_waiter(&key) {
                     return Step::Return(-EINVAL);
                 }
+                let to = Key::of(addr2, private, mmu);
                 // the timeout argument carries the requeue limit
-                let woken = self.wake(addr, private, val, u32::MAX);
+                let woken = self.wake(&key, val, u32::MAX);
                 let mut moved = 0u32;
                 for t in self.list.iter_mut() {
                     if moved == timeout as u32 {
                         break;
                     }
-                    if let Some(w) = t.wait.as_mut().filter(|w| w.is_on(addr, private)) {
+                    if let Some(w) = t.wait.as_mut().filter(|w| w.is_on(&key)) {
                         w.addr = addr2;
+                        w.key = to.clone();
                         moved += 1;
                     }
+                }
+                if matches!(key, Key::Shared { .. }) {
+                    self.elsewhere.push(RemoteWake {
+                        key,
+                        count: val - woken,
+                        bitset: u32::MAX,
+                        requeue: moved < timeout as u32,
+                    });
                 }
                 Step::Return(i64::from(woken + if op == FUTEX_CMP_REQUEUE { moved } else { 0 }))
             }
@@ -774,14 +882,15 @@ impl Threads {
                     5 => old_i >= cmparg,
                     _ => return Step::Return(-ENOSYS),
                 };
-                if self.has_pi_waiter(addr, private) || wake2 && self.has_pi_waiter(addr2, private) {
+                let (key, key2) = (Key::of(addr, private, mmu), Key::of(addr2, private, mmu));
+                if self.has_pi_waiter(&key) || wake2 && self.has_pi_waiter(&key2) {
                     return Step::Return(-EINVAL);
                 }
                 let nr_wake = (val as i32).max(0) as u32;
                 let nr_wake2 = (timeout as u32 as i32).max(0) as u32;
-                let woken1 = self.wake(addr, private, nr_wake, u32::MAX);
+                let woken1 = self.wake_key(&key, nr_wake, u32::MAX);
                 let woken2 = if wake2 {
-                    self.wake(addr2, private, nr_wake2, u32::MAX)
+                    self.wake_key(&key2, nr_wake2, u32::MAX)
                 } else {
                     0
                 };
@@ -791,12 +900,8 @@ impl Threads {
         }
     }
 
-    fn has_pi_waiter(&self, addr: u64, private: bool) -> bool {
-        (self.list.iter()).any(|t| {
-            t.wait
-                .as_ref()
-                .is_some_and(|w| w.is_on(addr, private) && w.pi.is_some())
-        })
+    fn has_pi_waiter(&self, key: &Key) -> bool {
+        (self.list.iter()).any(|t| t.wait.as_ref().is_some_and(|w| w.is_on(key) && w.pi.is_some()))
     }
 
     /// `FUTEX_LOCK_PI`, `LOCK_PI2`, `TRYLOCK_PI` and `UNLOCK_PI`, checked in Linux's order. There are no thread
@@ -820,6 +925,7 @@ impl Threads {
         if op == FUTEX_UNLOCK_PI {
             return Step::Return(self.unlock_pi(addr, private, mmu));
         }
+        let key = Key::of(addr, private, mmu);
         if !addr.is_multiple_of(4) {
             return Step::Return(-EINVAL);
         }
@@ -830,7 +936,7 @@ impl Threads {
         if word & FUTEX_TID_MASK == me {
             return Step::Return(-EDEADLK);
         }
-        let waiter = (self.list.iter()).find_map(|t| t.wait.as_ref().filter(|w| w.is_on(addr, private)));
+        let waiter = (self.list.iter()).find_map(|t| t.wait.as_ref().filter(|w| w.is_on(&key)));
         let owner = match waiter.map(|w| w.pi) {
             // a `FUTEX_WAIT` waiter is on this word: it is not being used as a PI futex
             Some(None) => return Step::Return(-EINVAL),
@@ -877,7 +983,7 @@ impl Threads {
         self.pi_waits += 1;
         self.list[self.current].wait = Some(Wait {
             addr,
-            private,
+            key,
             bitset: u32::MAX,
             timed: timeout != 0 && locks_with_timeout,
             pi: Some(PiWait {
@@ -901,27 +1007,28 @@ impl Threads {
         if !addr.is_multiple_of(4) {
             return -EINVAL;
         }
-        let waiter = (self.list.iter()).find_map(|t| t.wait.as_ref().filter(|w| w.is_on(addr, private)));
+        let key = Key::of(addr, private, mmu);
+        let waiter = (self.list.iter()).find_map(|t| t.wait.as_ref().filter(|w| w.is_on(&key)));
         match waiter.map(|w| w.pi) {
             Some(Some(pi)) if pi.owner == me => {}
             Some(_) => return -EINVAL,
             None => return if mmu.write_u32(addr, 0).is_ok() { 0 } else { -EFAULT },
         }
-        let Some((next, tid)) = self.longest_pi_waiter(addr, private) else {
+        let Some((next, tid)) = self.longest_pi_waiter(&key) else {
             return 0;
         };
         if mmu.write_u32(addr, FUTEX_WAITERS | tid).is_err() {
             return -EFAULT;
         }
-        self.hand_over(addr, private, next);
+        self.hand_over(&key, next);
         0
     }
 
     /// The index and tid of the PI waiter on `addr` that asked first.
-    fn longest_pi_waiter(&self, addr: u64, private: bool) -> Option<(usize, u32)> {
+    fn longest_pi_waiter(&self, key: &Key) -> Option<(usize, u32)> {
         (self.list.iter().enumerate())
             .filter_map(|(i, t)| {
-                let w = t.wait.as_ref().filter(|w| w.is_on(addr, private))?;
+                let w = t.wait.as_ref().filter(|w| w.is_on(key))?;
                 Some((w.pi?.order, i, t.tid))
             })
             .min()
@@ -929,11 +1036,11 @@ impl Threads {
     }
 
     /// The waiter at `index` now owns the PI futex at `addr`: its lock call returns, and the rest wait for it.
-    fn hand_over(&mut self, addr: u64, private: bool, index: usize) {
+    fn hand_over(&mut self, key: &Key, index: usize) {
         self.list[index].wait = None;
         let owner = self.list[index].tid;
         for t in self.list.iter_mut() {
-            if let Some(w) = t.wait.as_mut().filter(|w| w.is_on(addr, private))
+            if let Some(w) = t.wait.as_mut().filter(|w| w.is_on(key))
                 && let Some(pi) = w.pi.as_mut()
             {
                 pi.owner = owner;
@@ -947,11 +1054,11 @@ impl Threads {
         loop {
             let owned = (self.list.iter())
                 .find_map(|t| t.wait.as_ref().filter(|w| w.pi.is_some_and(|pi| pi.owner == tid)))
-                .map(|w| (w.addr, w.private));
-            let Some((addr, private)) = owned else {
+                .map(|w| (w.addr, w.key.clone()));
+            let Some((addr, key)) = owned else {
                 return;
             };
-            let Some((next, heir)) = self.longest_pi_waiter(addr, private) else {
+            let Some((next, heir)) = self.longest_pi_waiter(&key) else {
                 return;
             };
             let word = heir | FUTEX_WAITERS | FUTEX_OWNER_DIED;
@@ -960,13 +1067,13 @@ impl Threads {
             {
                 regs.write_x(0, (-EFAULT) as u64);
             }
-            self.hand_over(addr, private, next);
+            self.hand_over(&key, next);
         }
     }
 
-    /// Wakes up to `count` threads waiting on the futex at `addr` (private or shared) whose bitset overlaps
-    /// `bitset`, in creation order. PI waiters are left alone: only a hand-over ends their wait.
-    fn wake(&mut self, addr: u64, private: bool, count: u32, bitset: u32) -> u32 {
+    /// Wakes up to `count` threads of this process waiting on `key` whose bitset overlaps `bitset`, in creation
+    /// order. PI waiters are left alone: only a hand-over ends their wait.
+    fn wake(&mut self, key: &Key, count: u32, bitset: u32) -> u32 {
         let mut woken = 0;
         for t in self.list.iter_mut() {
             if woken == count {
@@ -974,7 +1081,7 @@ impl Threads {
             }
             if t.wait
                 .as_ref()
-                .is_some_and(|w| w.is_on(addr, private) && w.bitset & bitset != 0 && w.pi.is_none())
+                .is_some_and(|w| w.is_on(key) && w.bitset & bitset != 0 && w.pi.is_none())
             {
                 t.wait = None;
                 woken += 1;
@@ -994,7 +1101,7 @@ impl Threads {
         // CLONE_CHILD_CLEARTID: zero the word and wake one waiter, as the kernel does on thread exit
         let ctid = me.clear_child_tid;
         if ctid != 0 && mmu.write_u32(ctid, 0).is_ok() {
-            self.wake(ctid, false, 1, u32::MAX);
+            self.wake_key(&Key::of(ctid, false, mmu), 1, u32::MAX);
         }
         if self.list.len() == 1 {
             return Step::ProcessExit(self.leader_status.unwrap_or(status));
@@ -1242,7 +1349,10 @@ mod tests {
         // tid 2 in a futex wait, tid 3 blocked reading, tid 4 waiting for a child; tid 1 (current) execs
         threads.list[1].wait = Some(Wait {
             addr: 0x10_000,
-            private: false,
+            key: Key::Local {
+                addr: 0x10_000,
+                private: false,
+            },
             bitset: u32::MAX,
             timed: true,
             pi: None,

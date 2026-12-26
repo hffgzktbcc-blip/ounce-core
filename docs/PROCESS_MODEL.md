@@ -18,8 +18,8 @@ How the Linux runner models processes and threads, as the code implements them, 
   their slot.
 - A **thread** (`src/linux/threads.rs`) is its tid, saved registers, `clear_child_tid`, an optional futex
   wait, an I/O-blocked flag, a child-wait flag, a vfork-wait child and `comm`. Memory, descriptors, cwd,
-  signal mask and handlers are the process's, shared by all its threads. Tids start at `pid + 1` per task
-  and are never reused; pids and tids come from separate counters, so a child's pid can equal a thread id.
+  signal mask and handlers are the process's, shared by all its threads. A process's first tid is its pid;
+  pids and tids come from one counter and are never reused.
 - **Scheduling**: one host thread runs every guest thread, one at a time. Tasks take turns, round-robin
   from the current one, and the CPU moves to another task when the running task has no runnable
   thread (all blocked), exits, or finishes a poll for another process while one is runnable: `wait4`
@@ -27,7 +27,7 @@ How the Linux runner models processes and threads, as the code implements them, 
   or signalfd `read` that returned `EAGAIN`, or a `kill(pid, 0)` that found the process. Within a task a thread runs
   until it blocks, yields, sleeps while another thread can run, gets `EAGAIN` from `rt_sigtimedwait` or a signalfd
   `read`, exits, or has run 20,000 instructions (`QUANTUM`) without a system call when the task has more than one
-  thread.
+  thread. A task with `MAP_SHARED` memory also gives way after 1,000,000 instructions (`PROCESS_QUANTUM`).
 - `exit` ends one thread; `exit_group` ends the whole process. When the leader has exited but other
   threads live, the process keeps running and the leader's status is reported when the last thread exits.
 - When no task can run, timed waits expire; if none is timed the run stops as a deadlock
@@ -42,7 +42,8 @@ How the Linux runner models processes and threads, as the code implements them, 
 
 - **Address space**: `cow_copy` is `Memory::clone()` (`src/mmu/mod.rs`, `src/mmu/memory.rs`): page bytes
   are `Arc`-shared until either side writes (a write copies that page first), while the page table, its
-  index, the mapping metadata and each page's flags are copied. A store in either process stays private.
+  index, the mapping metadata and each page's flags are copied. A store in either process stays private, except
+  in `MAP_SHARED` memory (below).
 - **Process state**: `Process::forked` (`src/linux/syscalls.rs`) clones the whole `Process` under the new
   pid with `ppid` set to the parent, clears the child's children list, pending signals and interval
   timer, and bumps the reference count of every inherited open file description.
@@ -60,6 +61,20 @@ How the Linux runner models processes and threads, as the code implements them, 
   the child in the parent's list.
 - Only `CLONE_VM` changes the child's address space; `CLONE_FS`, `CLONE_FILES` and `CLONE_SIGHAND` are
   accepted but the child gets copies. `clone3` is `ENOSYS`.
+
+## Shared memory
+
+- A `MAP_SHARED` page (anonymous, or of a file opened for writing) is a `SharedFrame` that each address space
+  mapping it holds (`src/mmu/memory.rs`). Each space still has its own copy of the bytes. Only one task runs at
+  a time, so when the CPU changes tasks the old one publishes the pages it stored to and the new one takes them
+  over (`TaskTable::share_with`). A page is compared by its `Arc`, which a store replaces, so unwritten pages
+  cost one pointer comparison. Fork, unmap, exit and exec publish too.
+- A writable file mapping also keeps the file's bytes at the last merge, held with the frame, and is merged with
+  the file at every system call and change of process (`Process::sync_shared`). `SharedFiles` finds the frame by
+  inode and offset, so a process that maps the file itself shares it with the others.
+- A shared futex on such a page is keyed by the frame and the offset (`src/linux/threads.rs`). A wake that the
+  waking process's own threads do not use up is carried out in the other tasks by the runner, in table order.
+- The engines' caches are flushed at every change of task, so code another process rewrote is compiled again.
 
 ## CLONE_VM and vfork
 

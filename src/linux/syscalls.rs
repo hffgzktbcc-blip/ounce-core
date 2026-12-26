@@ -5,11 +5,11 @@
 use super::elf::{PAGE, align_up};
 use super::layout::Layout;
 use super::signals::{CLD_CONTINUED, CLD_STOPPED, JobEvent, PendingSignal, SigWait, SignalRead, UNBLOCKABLE};
-use crate::mmu::memory::{Charge, Held};
+use crate::mmu::memory::{Charge, Held, SharedFrame};
 use crate::mmu::{Memory, Permission};
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, VecDeque};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 pub const EPERM: i64 = 1;
@@ -800,8 +800,26 @@ struct Mapping {
 /// The most unknown syscall numbers one process reports.
 const MAX_NOTED_UNKNOWN: usize = 256;
 
+/// What the processes that map one page of a file `MAP_SHARED` have in common.
+struct FilePage {
+    /// The page as they see it.
+    frame: Rc<SharedFrame>,
+    /// The file's bytes at the last merge (none for a page past the end of the file).
+    shadow: RefCell<Held>,
+}
+
+impl FilePage {
+    fn new(bytes: &[u8]) -> Rc<Self> {
+        Rc::new(Self {
+            frame: SharedFrame::new(),
+            shadow: RefCell::new(Held::new(bytes.to_vec())),
+        })
+    }
+}
+
 /// One page of a `MAP_SHARED` mapping of a file opened for writing. Guest memory holds a copy of the file, kept
-/// coherent by `Process::sync_shared` around every system call: only a system call can look at the file.
+/// coherent by `Process::sync_shared` around every system call and every change of process: only those can look
+/// at the file.
 #[derive(Clone)]
 struct SharedPage {
     ino: u64,
@@ -810,9 +828,7 @@ struct SharedPage {
     writable: bool,
     /// The file's size at `mmap`; the mapping cannot follow a change.
     file_len: usize,
-    /// The page's file bytes at the last sync (none for a page past the end of the file), shared with
-    /// forked processes until a sync changes them.
-    shadow: Rc<Held>,
+    file: Rc<FilePage>,
     /// Each process has its own entry.
     _entry: Charge,
 }
@@ -876,6 +892,9 @@ struct SharedFiles {
     /// Pids that have exited, for open pidfds: `false` while a zombie lingers, `true` once reaped.
     /// Pids are never reused, so an entry stays for the run and readiness outlives the reaping.
     pid_exits: RefCell<BTreeMap<u32, bool>>,
+    /// The file pages that some process maps `MAP_SHARED`, by inode and offset, so that a second process that
+    /// maps one gets the same memory, also once the file is unlinked.
+    file_pages: RefCell<BTreeMap<(u64, u64), Weak<FilePage>>>,
 }
 
 #[derive(Clone)]
@@ -1265,6 +1284,7 @@ impl Process {
                 next_desc: Cell::new(3),
                 next_ino: Cell::new(10),
                 epolls: RefCell::new(BTreeMap::new()),
+                file_pages: RefCell::new(BTreeMap::new()),
             }),
             wait_timed: false,
             wait_expired: false,
@@ -2961,6 +2981,10 @@ impl Process {
                     .is_some() =>
             {
                 return Outcome::Unimplemented("mremap of a MAP_SHARED mapping of a writable file".into());
+            }
+            // what a grown mapping adds would have to be shared with the other processes too
+            SYS_MREMAP if a[2].div_ceil(PAGE) > a[1].div_ceil(PAGE) && mmu.has_shared_in(a[0], a[1]) => {
+                return Outcome::Unimplemented("mremap that grows a MAP_SHARED mapping".into());
             }
             SYS_MREMAP => self.sys_mremap(a, mmu),
             SYS_MSYNC => self.sys_msync(a[0], a[1], a[2], mmu),
@@ -7685,7 +7709,8 @@ impl Process {
             if data.len() != page.file_len {
                 return Err("a file with a MAP_SHARED writable mapping changed size".into());
             }
-            let len = page.shadow.len();
+            let mut shadow = page.file.shadow.borrow_mut();
+            let len = shadow.len();
             if len == 0 {
                 continue;
             }
@@ -7703,15 +7728,15 @@ impl Process {
             }
             read.map_err(|e| format!("syncing a MAP_SHARED mapping: {e}"))?;
             let memory = &memory[..len];
-            if memory == &page.shadow[..] && file == &page.shadow[..] {
+            if memory == &shadow[..] && file == &shadow[..] {
                 continue;
             }
-            for ((byte, &mem), &was) in file.iter_mut().zip(memory).zip(page.shadow.iter()) {
+            for ((byte, &mem), &was) in file.iter_mut().zip(memory).zip(shadow.iter()) {
                 if mem != was {
                     *byte = mem;
                 }
             }
-            Rc::make_mut(&mut page.shadow).copy_from_slice(file);
+            shadow.copy_from_slice(file);
             if memory != file {
                 if !perm.write {
                     mmu.protect_range(addr, PAGE as usize, Permission::READ_WRITE);
@@ -7877,8 +7902,14 @@ impl Process {
         } else {
             None
         };
-        // A file mapping holds its bytes even while PROT_NONE; an anonymous one is only a reservation.
-        let backed = if prot == 0 && file_map.is_none() { 0 } else { len };
+        // A file mapping holds its bytes even while PROT_NONE, and so does a shared anonymous one, whose pages a
+        // fork has to hand on; a private anonymous one is only a reservation.
+        let shared_anon = file_map.is_none() && flags & MAP_SHARED != 0;
+        let backed = if prot == 0 && file_map.is_none() && !shared_anon {
+            0
+        } else {
+            len
+        };
         if backed > MAX_MMAP_CALL {
             return Ok(-ENOMEM);
         }
@@ -7941,6 +7972,8 @@ impl Process {
         }
         mmu.unmap_range(base, len as usize);
         self.forget_mapping(base, base + len);
+        // Two shared mappings of one file in one process keep a copy each, merged through the file alone.
+        let mapped_here = file_map.is_some_and(|(ino, ..)| self.shared_pages.values().any(|p| p.ino == ino));
         self.mappings.push(Mapping {
             start: base,
             end: base + len,
@@ -7963,8 +7996,24 @@ impl Process {
                 };
                 let mut chunks = bytes.chunks(PAGE as usize);
                 // The pages past the end of the file share one empty copy.
-                let past_end = Rc::new(Held::new(Vec::new()));
+                let past_end = FilePage::new(&[]);
+                self.shared_files
+                    .file_pages
+                    .borrow_mut()
+                    .retain(|_, page| page.strong_count() > 0);
                 for at in (0..len).step_by(PAGE as usize) {
+                    let file = match chunks.next() {
+                        Some(chunk) => {
+                            let file = if mapped_here {
+                                FilePage::new(chunk)
+                            } else {
+                                self.file_page(ino, offset + at, chunk)
+                            };
+                            mmu.share_page(base + at, file.frame.clone());
+                            file
+                        }
+                        None => past_end.clone(),
+                    };
                     self.shared_pages.insert(
                         base + at,
                         SharedPage {
@@ -7972,9 +8021,7 @@ impl Process {
                             offset: (offset + at) as usize,
                             writable: prot & PROT_WRITE != 0,
                             file_len,
-                            shadow: chunks
-                                .next()
-                                .map_or_else(|| past_end.clone(), |chunk| Rc::new(Held::new(chunk.to_vec()))),
+                            file,
                             _entry: Charge::page_entry(),
                         },
                     );
@@ -7984,10 +8031,27 @@ impl Process {
             mmu.map_past_eof(base + in_file, len - in_file, protection(prot));
         } else if backed != 0 {
             mmu.map_range(base, len as usize, protection(prot));
+            if shared_anon {
+                for at in (0..len).step_by(PAGE as usize) {
+                    mmu.share_page(base + at, SharedFrame::new());
+                }
+            }
         }
         self.mmap_total = self.mmap_total.saturating_sub(old) + backed;
         self.mmap_next = self.mmap_next.max(base + len);
         Ok(base as i64)
+    }
+
+    /// The page of file `ino` at `offset` that a process already maps, or a new one that holds `bytes`.
+    fn file_page(&self, ino: u64, offset: u64, bytes: &[u8]) -> Rc<FilePage> {
+        let mut pages = self.shared_files.file_pages.borrow_mut();
+        let mapped = pages.get(&(ino, offset)).and_then(Weak::upgrade);
+        if let Some(page) = mapped.filter(|page| page.shadow.borrow().len() == bytes.len()) {
+            return page;
+        }
+        let page = FilePage::new(bytes);
+        pages.insert((ino, offset), Rc::downgrade(&page));
+        page
     }
 
     /// Validates a file-backed `mmap` request after `offset` alignment, `fd` lookup, and `len` page-alignment,

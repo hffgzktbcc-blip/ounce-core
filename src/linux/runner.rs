@@ -277,6 +277,13 @@ pub(super) enum SvcAction {
         tid: u32,
         try_only: bool,
     },
+    /// A futex wake with waiters possibly in other processes, after `woken` here: the runner wakes the rest and
+    /// returns the total.
+    WakeElsewhere {
+        pc: u64,
+        nr: u64,
+        woken: i64,
+    },
     /// `get_robust_list` of a thread outside this process: the runner looks the thread up in the task table.
     RobustList {
         tid: u32,
@@ -381,6 +388,7 @@ pub(super) fn handle_svc(
             }
             return match step {
                 Step::PiOwnerElsewhere { tid, try_only } => SvcAction::PiOwnerElsewhere { pc, tid, try_only },
+                Step::Return(woken) if threads.has_remote_wakes() => SvcAction::WakeElsewhere { pc, nr, woken },
                 Step::Return(v) => {
                     if nr == 220 && v > 0 {
                         proc.register_thread(v as u32);
@@ -881,6 +889,10 @@ impl Task {
 /// host memory (in the spirit of `MAX_LIVE_THREADS`).
 pub(super) const MAX_LIVE_TASKS: usize = 1024;
 
+/// Instructions a process with shared memory runs before another runnable one gets the CPU. Without shared memory a
+/// process keeps it until it blocks, exits or polls.
+const PROCESS_QUANTUM: u64 = 1_000_000;
+
 /// The guest's tasks (one per process) and which one the CPU is running. The first task is the main
 /// process: when it exits the run ends. A forked child is a second task with a copy of the address
 /// space, or with the parent's under `CLONE_VM` (a `vfork`).
@@ -891,16 +903,56 @@ struct TaskTable {
     next_pid: u32,
     /// The seeded scheduler every task's threads start from; `None` keeps creation order.
     seed: Option<u64>,
+    /// The process whose stores to `MAP_SHARED` pages have not been handed on yet (see [`TaskTable::share_with`]).
+    holder: u32,
 }
 
 impl TaskTable {
     fn new(task: Task) -> Self {
         Self {
+            holder: task.proc.pid,
             tasks: vec![task],
             current: 0,
             next_pid: 2,
             seed: None,
         }
+    }
+
+    /// Gives the process at `index` its `MAP_SHARED` pages as the process before it left them. Only one guest
+    /// process runs at a time, so this is all that sharing needs: the one that stops publishes what it stored and
+    /// the one that starts takes that over, with the writable file mappings merged with their files on the way.
+    fn share_with(&mut self, index: usize) -> Result<(), String> {
+        let pid = self.tasks[index].proc.pid;
+        if self.holder == pid {
+            return Ok(());
+        }
+        if let Some(old) = self.task_index(self.holder) {
+            let Task { mmu, proc, .. } = &mut self.tasks[old];
+            let mmu = &mut mmu.borrow_mut();
+            proc.sync_shared(mmu)?;
+            mmu.publish_shared();
+        }
+        self.holder = pid;
+        let Task { mmu, proc, .. } = &mut self.tasks[index];
+        let mmu = &mut mmu.borrow_mut();
+        mmu.refresh_shared();
+        proc.sync_shared(mmu)
+    }
+
+    /// Carries out in the other processes the shared futex wakes that the threads of the one at `from` asked for.
+    /// Returns how many waiters they woke.
+    fn wake_elsewhere(&mut self, from: usize) -> Result<u32, String> {
+        let mut total = 0;
+        for wake in self.tasks[from].threads.take_remote_wakes() {
+            let mut woken = 0;
+            for (i, task) in self.tasks.iter_mut().enumerate() {
+                if i != from {
+                    woken += task.threads.wake_remote(&wake, woken)?;
+                }
+            }
+            total += woken;
+        }
+        Ok(total)
     }
 
     /// Makes runnable the threads whose blocked `rt_sigtimedwait` or signalfd read now has something to return, or
@@ -965,6 +1017,8 @@ impl TaskTable {
         {
             return Err(-EFAULT);
         }
+        // a copy starts from what the parent has stored in shared memory
+        parent.mmu.borrow_mut().publish_shared();
         let child_mmu = if spec.shares_mm() {
             parent.mmu.clone_vm()
         } else {
@@ -975,6 +1029,9 @@ impl TaskTable {
         {
             return Err(-EFAULT);
         }
+        // the child's id may have gone into shared memory, and the parent runs on
+        child_mmu.borrow_mut().publish_shared();
+        parent.mmu.borrow_mut().refresh_shared();
         parent.proc.add_child(pid, spec.exit_signal());
         let child_proc = parent.proc.forked(pid);
         let mut threads = Threads::forked(
@@ -1130,7 +1187,13 @@ impl TaskTable {
     /// fork/wait loop does not keep every dead child's memory. A `CLONE_VFORK` parent sleeping on
     /// this child wakes too, exec or not, as on Linux. Returns the exiting task's pid.
     fn remove_task(&mut self, index: usize, kind: ExitKind) -> u32 {
+        // The walk reads and writes the exiting process's memory. A file that changed size under a mapping is
+        // reported when the process that mapped it next runs, or was when this one last did.
+        let _ = self.share_with(index);
         self.tasks[index].release_robust_lists();
+        self.tasks[index].mmu.borrow_mut().publish_shared();
+        // the walk wakes one waiter a lock, which cannot fail
+        let _ = self.wake_elsewhere(index);
         self.tasks[index].proc.close_all_fds();
         let task = &self.tasks[index];
         let (pid, ppid) = (task.proc.pid, task.proc.ppid);
@@ -1449,6 +1512,7 @@ fn exec_task(
     let brk_start = loaded.image.brk_start;
     // the old image ends here: a `CLONE_VM` parent sees what its robust locks are left as
     task.release_robust_lists();
+    task.mmu.borrow_mut().publish_shared();
     task.mmu = MmuHandle::new(loaded.mmu);
     task.proc.exec_reset(brk_start, &spec.path, &spec.image, loaded.auxv);
     task.threads.exec_reset();
@@ -1538,6 +1602,8 @@ fn run_traced(
     // The process whose code is in the engines' caches (each has its own address space). By pid, not by
     // place in the table: removing an exited task moves the others into its place.
     let mut running = pid;
+    // the instruction count when that process was given the CPU
+    let mut since = 0u64;
     let mut debugger = match opts.gdb.map(Debugger::accept).transpose() {
         Ok(debugger) => debugger,
         Err(e) => {
@@ -1562,6 +1628,21 @@ fn run_traced(
                 syscalls,
             );
         }
+        // A process that shares memory may spin until another one stores to it, so it cannot keep the CPU.
+        if insns - since >= PROCESS_QUANTUM && tasks.current().proc.pid == running {
+            since = insns;
+            if tasks.current().mmu.borrow().has_shared() && tasks.other_task_runnable() {
+                tasks.switch_to_runnable(&mut cpu);
+            }
+        }
+        if let Err(why) = tasks.share_with(tasks.current) {
+            let stop = SvcStop::Unimplemented {
+                pc: cpu.regs.pc,
+                nr: cpu.regs.read_x(8),
+                why,
+            };
+            break svc_stop_report(stop, Some(&cpu), None, engine_name, insns, syscalls);
+        }
         // the main process's exit ends the run; a forked child's does not
         let is_main = tasks.current == 0;
         // The engines cache decoded and compiled code by pc alone, but each task has its own address
@@ -1570,6 +1651,7 @@ fn run_traced(
         let current = tasks.current().proc.pid;
         if current != running {
             running = current;
+            since = insns;
             cpu.jit.invalidate_all();
             engine.flush_after_exec();
         }
@@ -1746,6 +1828,9 @@ fn run_traced(
                 ];
                 let tid_before = task.threads.current_tid();
                 let trace: Option<&mut dyn FnMut(&str)> = if opts.trace_syscalls { Some(log) } else { None };
+                let next_pid = tasks.next_pid;
+                let task = tasks.current();
+                task.threads.raise_next_tid(next_pid);
                 // Bound first, not matched on directly: the address-space borrow must end before an
                 // arm forks, execs or exits (a CLONE_VM child borrows the same address space).
                 let action = handle_svc(
@@ -1758,6 +1843,24 @@ fn run_traced(
                     &mut syscalls,
                     trace,
                 );
+                let next_tid = task.threads.next_tid();
+                tasks.next_pid = tasks.next_pid.max(next_tid);
+                // a futex wake, or a thread that exits, may have waiters in other processes
+                let action = match (action, tasks.wake_elsewhere(tasks.current)) {
+                    (SvcAction::WakeElsewhere { woken, .. }, Ok(more)) => {
+                        if opts.trace_syscalls && more > 0 {
+                            log(&format!("futex: {more} more woken in other processes"));
+                        }
+                        cpu.regs.write_x(0, woken as u64 + u64::from(more));
+                        SvcAction::Continue
+                    }
+                    (SvcAction::WakeElsewhere { pc, nr, .. }, Err(why)) => {
+                        SvcAction::Stop(SvcStop::Unimplemented { pc, nr, why })
+                    }
+                    // the other wakes are of one waiter a lock, which cannot fail
+                    (action, _) => action,
+                };
+                let task = tasks.current();
                 match action {
                     SvcAction::Continue => {
                         // a guest that polls for another process (`wait4` with `WNOHANG`, `sched_yield`,
@@ -1824,6 +1927,8 @@ fn run_traced(
                         // a failed exec returns its errno and the old image keeps running, as on Linux
                         match exec_task(task, &mut cpu, &mut engine, spec, opts, &mut image) {
                             Ok(()) => {
+                                // the robust lists' wakes reach other processes
+                                let _ = tasks.wake_elsewhere(tasks.current);
                                 // a vfork child that execs releases its sleeping parent, as on Linux
                                 tasks.wake_vfork_parent();
                                 // the exec closed the task's cloexec descriptors, which may have
@@ -1909,6 +2014,7 @@ fn run_traced(
                             }
                         }
                     }
+                    SvcAction::WakeElsewhere { .. } => unreachable!("turned into a result above"),
                     SvcAction::PiOwnerElsewhere { pc, tid, try_only } => {
                         let alive = tasks.tasks.iter().any(|t| t.threads.is_live(u64::from(tid)));
                         if alive && !try_only {
