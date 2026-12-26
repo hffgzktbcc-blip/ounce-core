@@ -1124,6 +1124,31 @@ fn two_waiting_threads_each_finish_their_own_wait_on_every_tier() {
     }
 }
 
+const TIMEORDER: &[u8] = include_bytes!("../../tests/linux-elf/bin/timeorder.elf");
+
+/// `timeorder.c`: timed waits run out in the order of their deadlines, not of their threads, and the time they ask for
+/// passes. `timeorder.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn timed_waits_run_out_in_the_order_of_their_deadlines_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/timeorder.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let argv = ["timeorder".to_string()];
+            let r = run(TIMEORDER, &argv, &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
+        }
+    }
+}
+
 const POLLWAIT: &[u8] = include_bytes!("../../tests/linux-elf/bin/pollwait.elf");
 
 /// `pollwait.c`: a `ppoll` with no timeout waits for a pipe to fill or drain, a hang-up, a timer, an epoll instance, an
@@ -3948,7 +3973,9 @@ fn thread_vfork_head(thread_text: &str) -> (GuestAsm, usize, usize, u64, u64, u6
     let parent_text = g.text("parent\n");
     let thread_msg = g.text(thread_text);
     let word = g.scratch(4);
-    let timeout = g.scratch(8);
+    // a `struct timespec` of 50 ms
+    let timeout = g.scratch(16);
+    g.data[timeout as usize + 8..][..8].copy_from_slice(&50_000_000u64.to_le_bytes());
     // clone(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM, 0, 0, 0, 0)
     for w in load_imm(0, 0x5_0f00) {
         g.word(w);

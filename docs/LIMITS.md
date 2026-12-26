@@ -426,9 +426,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   A shared futex on a `MAP_SHARED` page belongs to the page, so a wake reaches waiters in every process that maps it
   (`shmfork.elf`); on other memory it reaches only the waking process, `CLONE_VM` children included. A
   `FUTEX_REQUEUE` that would move another process's waiters stops the run as unimplemented.
-- When no guest task can run (every thread of every forked process waits), timed waits expire at once; with none timed
-  the run stops as a deadlock (`budget_exhausted`, status 73, diagnosis `deadlock: ...`). Timeouts that are pending
-  together run out in thread order, not in the order of their deadlines, and each then takes its full time.
+- A timed wait ends only when no guest task can run (every thread of every forked process waits), however long that
+  takes. The soonest then ends first and its time passes: the host sleeps, or the virtual clock moves under
+  `--deterministic`. A `futex` wait that would take the run's real sleeping past one hour ends at once instead. With
+  no timed wait the run stops as a deadlock (`budget_exhausted`, status 73, diagnosis `deadlock: ...`).
 - `nanosleep`/`clock_nanosleep` move the clock without waiting under `--deterministic` and sleep the host otherwise, up
   to one hour of real sleep in total per run; a sleep that would pass that stops the run at once as `budget_exhausted`
   (status 73, diagnosis `real sleep limit: ...`) instead of waiting.
@@ -459,11 +460,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   in Linux's order, with its `siginfo`. A process-directed signal goes to the first thread in creation order that waits
   for it or does not block it, and a handled signal that is not waited for ends the wait with `EINTR` (`sigwait.elf`).
 - A `sigtimedwait` timeout ends the wait at the next system call or slice boundary after the guest clock passes it. When
-  no guest task can run, timed `futex`, `pselect6` and `epoll_pwait` waits expire first, then the clock moves to the
-  earliest `sigtimedwait` timeout or `SIGALRM` that ends a wait; so a long `futex` timeout can end before a shorter
-  `sigtimedwait` one, and another process's long timeout can run out before an alarm that would end a `pselect6` or
-  `epoll_pwait` sooner. A `nanosleep` that nothing else can run beside holds both up until it returns. A wait that
-  nothing can end stops the run as a deadlock, where Linux hangs.
+  no guest task can run, it takes its turn with the timed `futex`, `pselect6` and `epoll_pwait` waits and with a
+  `SIGALRM` that ends a wait: the soonest ends first. A `nanosleep` that nothing else can run beside holds all of them up
+  until it returns, even one due sooner. A wait that nothing can end stops the run as a deadlock, where Linux hangs.
 - Under `--deterministic` each process has its own virtual clock, moved by its own sleeps and by the run's retired
   instructions (one nanosecond each). Another process's sleeps do not bring a waiting process's timeout or alarm nearer,
   so it can take a signal that Linux would send only after them. `CLOCK_MONOTONIC` does not count the instructions, so
