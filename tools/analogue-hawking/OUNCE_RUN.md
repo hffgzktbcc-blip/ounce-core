@@ -27,3 +27,27 @@ sha256 of every result array, with no timings, so outputs can be compared with `
 - Not compared with the 2026-12-02 archive: different CPU, libraries and config.
 
 Archive: `analogue-hawking/2026-12-09-ounce-core/` in `hffgzktbcc-blip/ounce-artifacts`.
+
+## The full-length run (t = 150)
+
+`ounce_twa_full.py` runs `hawking_tw.py`'s own simulation, unchanged, one batch of 250 trajectories at a time with the
+seeds of its `run` command, and prints one sha256 per trajectory. The [verify-hawking workflow](../../.github/workflows/verify-hawking.yml)
+uses it on an ARM64 runner with Ubuntu's own Python, NumPy and SciPy:
+
+- every batch of the three cases (horizon and two no-horizon controls) runs natively;
+- the first 20 trajectories of each batch run again under ounce-core (Tier-3, the default) and must be identical, one
+  by one: 480 of the 6,000, each to t = 150;
+- the window statistic of `hawking_tw.py` is computed for the 2,000 trajectories per case of seed 2026, and again for
+  8,000 per case of seed 2028, natively. The pass mark is written in the script: the horizon value at least 3 sigma
+  below zero and both controls within 2 sigma of zero.
+
+On another ARM64 Ubuntu 24.04 machine, one slice of one batch:
+
+```bash
+python3 -B tools/analogue-hawking/ounce_twa_full.py batch horizon 0 2026 --rows 20 > native.txt
+ounce-core run-elf /usr/bin/python3.12 --root=/ --inherit-env --max-insns=1000000000000 -- \
+  -B "$PWD/tools/analogue-hawking/ounce_twa_full.py" batch horizon 0 2026 --rows 20 > ounce-core.txt
+cmp native.txt ounce-core.txt
+```
+
+It checks a computer model and the emulator. It is not a measurement of any black hole.

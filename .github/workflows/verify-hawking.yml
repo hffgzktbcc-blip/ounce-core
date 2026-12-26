@@ -1,0 +1,146 @@
+name: verify-hawking
+
+# The full-length analogue-Hawking run (tools/analogue-hawking/hawking_tw.py, t = 150). Each batch of 250 trajectories
+# runs natively on this ARM64 runner, then its first 20 trajectories run again under ounce-core and are compared one
+# by one. Separately, the same pass mark is applied natively to a new seed with four times the trajectories.
+# This checks a computer model and the emulator. It is not a measurement of any black hole.
+
+on:
+  pull_request:
+    paths:
+      - tools/analogue-hawking/hawking_tw.py
+      - tools/analogue-hawking/ounce_twa_full.py
+      - .github/workflows/verify-hawking.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The same clean environment for the native run and the emulated one.
+  CLEAN: env -i HOME=/tmp PATH=/usr/bin:/bin LC_ALL=C.UTF-8 OPENBLAS_CORETYPE=ARMV8 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+  SCRIPT: tools/analogue-hawking/ounce_twa_full.py
+
+jobs:
+  same-as-the-chip:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [horizon, control_step, control_uniform]
+        batch: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Build ounce-core
+        run: cargo build --release --locked
+      - name: Install Python, NumPy and SciPy from Ubuntu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q python3-numpy python3-scipy
+          dpkg-query -W python3 python3-numpy python3-scipy
+          grep -m1 'CPU part' /proc/cpuinfo
+      - name: Run the whole batch natively
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          $CLEAN /usr/bin/python3 -B "$SCRIPT" batch "${{ matrix.case }}" "${{ matrix.batch }}" 2026 \
+            --out "$RUNNER_TEMP/out" > "$RUNNER_TEMP/out/${{ matrix.case }}-${{ matrix.batch }}.native.txt"
+      - name: Run 20 of its trajectories under ounce-core and compare
+        run: |
+          name="$RUNNER_TEMP/out/${{ matrix.case }}-${{ matrix.batch }}"
+          $CLEAN target/release/ounce-core run-elf /usr/bin/python3.12 --root=/ --cpu=tier3 --inherit-env \
+            --deterministic --max-insns=1000000000000 -- -B "$GITHUB_WORKSPACE/$SCRIPT" \
+            batch "${{ matrix.case }}" "${{ matrix.batch }}" 2026 --rows 20 > "$name.ounce-core.txt"
+          test "$(wc -l < "$name.ounce-core.txt")" -eq 20
+          head -n 20 "$name.native.txt" | diff - "$name.ounce-core.txt"
+          echo "20 of 20 trajectories identical to the chip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: seed2026-${{ matrix.case }}-${{ matrix.batch }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  new-seed:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [horizon, control_step, control_uniform]
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Python, NumPy and SciPy from Ubuntu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q python3-numpy python3-scipy
+      - name: Run eight batches natively
+        run: |
+          for i in 0 1 2 3 4 5 6 7; do
+            $CLEAN /usr/bin/python3 -B "$SCRIPT" batch "${{ matrix.case }}" "$((${{ matrix.part }} * 8 + i))" 2028 \
+              --out "$RUNNER_TEMP/out" > /dev/null
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: seed2028-${{ matrix.case }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  results:
+    needs: [same-as-the-chip, new-seed]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: seed2026-*
+          path: ${{ runner.temp }}/seed2026
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: seed2028-*
+          path: ${{ runner.temp }}/seed2028
+          merge-multiple: true
+      - name: Install Python, NumPy and SciPy from Ubuntu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q python3-numpy python3-scipy
+      - name: Write RESULTS.md
+        run: |
+          cd "$RUNNER_TEMP/seed2026"
+          compared=$(cat ./*.ounce-core.txt | wc -l)
+          test "$compared" -eq 480
+          cd "$GITHUB_WORKSPACE"
+          {
+            echo "# Analogue Hawking, full length (t = 150)"
+            echo
+            echo "ounce-core commit: $(git rev-parse HEAD). Python packages: $(dpkg-query -W -f='${Package} ${Version}; ' python3-numpy python3-scipy)"
+            echo
+            echo "$compared trajectories of seed 2026 (20 from each batch of each case) run under ounce-core: all"
+            echo "identical to the same trajectories run natively on this runner's chip."
+            echo
+            echo "## Seed 2026, 2000 trajectories per case (native)"
+            echo
+            $CLEAN /usr/bin/python3 -B "$SCRIPT" verdict "$RUNNER_TEMP/seed2026" 2000 | sed 's/^/    /'
+            echo
+            echo "## Seed 2028, 8000 trajectories per case (native, not run under ounce-core)"
+            echo
+            $CLEAN /usr/bin/python3 -B "$SCRIPT" verdict "$RUNNER_TEMP/seed2028" 8000 | sed 's/^/    /'
+          } > "$RUNNER_TEMP/RESULTS.md"
+          cat "$RUNNER_TEMP/RESULTS.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP"/seed2026/*.ounce-core.txt > "$RUNNER_TEMP/ounce-core-trajectories.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hawking-results
+          path: |
+            ${{ runner.temp }}/RESULTS.md
+            ${{ runner.temp }}/ounce-core-trajectories.txt
+          if-no-files-found: error
