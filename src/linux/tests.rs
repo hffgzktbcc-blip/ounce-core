@@ -14384,6 +14384,20 @@ fn process_and_scheduler_queries_match_linux_on_every_tier() {
     }
 }
 
+/// `procsched.c`: `sched_setscheduler`, `sched_setparam`, `setreuid` and `setregid` for an unprivileged process,
+/// and queries naming the caller by its own pid, thread id or process group, also in a forked child.
+/// `procsched.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2 as uid and gid 1000.
+#[test]
+fn scheduler_and_identity_calls_answer_as_on_linux_on_every_tier() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/procsched.elf");
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/procsched.expected"));
+    for tier in TIERS {
+        let (r, out) = go(elf, &["procsched"], tier);
+        assert_eq!(out, want, "{tier:?}: {r:?}");
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+    }
+}
+
 /// Creates a file in /dev/shm, writes data to it, and reads it back.
 /// Verifies that /dev/shm is a writable scratch area (like /tmp).
 #[test]

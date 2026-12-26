@@ -789,6 +789,14 @@ pub const PID: u64 = 1;
 pub const UID: u64 = 1000;
 pub const GID: u64 = 1000;
 
+// scheduler policies, and the flag `sched_setscheduler` takes with one
+const SCHED_OTHER: i32 = 0;
+const SCHED_FIFO: i32 = 1;
+const SCHED_RR: i32 = 2;
+const SCHED_BATCH: i32 = 3;
+const SCHED_IDLE: i32 = 5;
+const SCHED_RESET_ON_FORK: i32 = 0x4000_0000;
+
 /// Whether a `chown` asks for nothing but the guest's own ids (-1 leaves an id as it is).
 fn keeps_owner(uid: u32, gid: u32) -> bool {
     (uid == u32::MAX || u64::from(uid) == UID) && (gid == u32::MAX || u64::from(gid) == GID)
@@ -1024,6 +1032,8 @@ pub struct Process {
     retired_instructions: u64,
     /// The nice value `setpriority` set, -20 to 19. It changes no scheduling.
     nice: i32,
+    /// The policy `sched_setscheduler` set, with `SCHED_RESET_ON_FORK` if asked. It changes no scheduling.
+    sched_policy: i32,
     pub auxv_data: Vec<u8>,
     /// Shared by forked processes; each has only its own position in it.
     pub stdin_data: Rc<[u8]>,
@@ -1356,6 +1366,7 @@ impl Process {
             itimer: None,
             retired_instructions: 0,
             nice: 0,
+            sched_policy: SCHED_OTHER,
             auxv_data: Vec::new(),
             stdin_data: Rc::from(&[][..]),
             files: (0..3)
@@ -2459,6 +2470,7 @@ impl Process {
         child.current_tid = pid;
         child.thread_sigstate.clear();
         child.itimer = None;
+        child.sched_policy &= !SCHED_RESET_ON_FORK;
         let inherited: Vec<u64> = child.files.values().map(|f| f.desc).collect();
         for desc in inherited {
             child.ref_desc(desc);
@@ -3350,12 +3362,14 @@ impl Process {
             SYS_SETPGID => return self.sys_setpgid(a[0], a[1]),
             SYS_SETSID => self.sys_setsid(),
             SYS_SYSINFO => self.sys_sysinfo(a[0], mmu),
-            // scheduler, priority and identity queries; pid arguments are `pid_t` (the low 32 bits, signed)
-            120 => match sched_target(a[0]) {
-                Ok(()) => 0, // SCHED_OTHER
+            // scheduler, priority and identity calls; pid arguments are `pid_t` (the low 32 bits, signed)
+            118 => self.sys_sched_setscheduler(a[0] as i32, None, a[1], mmu),
+            119 => self.sys_sched_setscheduler(a[0] as i32, Some(a[1] as i32), a[2], mmu),
+            120 => match self.sched_target(a[0]) {
+                Ok(()) => i64::from(self.sched_policy),
                 Err(e) => e,
             },
-            121 => sys_sched_getparam(a[0], a[1], mmu),
+            121 => self.sys_sched_getparam(a[0], a[1], mmu),
             125 | 126 => match a[0] as i32 {
                 1 | 2 => {
                     if nr == 125 {
@@ -3368,7 +3382,7 @@ impl Process {
                 _ => -EINVAL,
             },
             140 => self.sys_setpriority(a[0] as i32, a[1] as i32, a[2] as i32),
-            141 => match priority_target(a[0] as i32, a[1] as i32) {
+            141 => match self.priority_target(a[0] as i32, a[1] as i32) {
                 Ok(()) => 20 - i64::from(self.nice), // the kernel's return value, not the nice value
                 Err(e) => e,
             },
@@ -3388,8 +3402,8 @@ impl Process {
                 _ => -ESRCH,
             },
             SYS_GETUID | SYS_GETEUID => UID as i64,
-            // the guest is an unprivileged user: it may "change" to its own ids only (setresuid/setresgid take -1 to
-            // keep one), and it is in no supplementary group
+            // the guest is an unprivileged user: it may "change" to its own ids only (setre[su]id and setre[s]gid
+            // take -1 to keep one), and it is in no supplementary group
             146 => {
                 if a[0] == UID {
                     0
@@ -3404,9 +3418,12 @@ impl Process {
                     -EPERM
                 }
             }
-            147 | 149 => {
-                let own = if nr == 147 { UID } else { GID };
-                if a[..3].iter().all(|&id| id == own || id as u32 == u32::MAX) {
+            // setregid 143 and setreuid 145 take two ids, setresuid 147 and setresgid 149 three
+            143 | 145 | 147 | 149 => {
+                let own = if matches!(nr, 145 | 147) { UID } else { GID } as u32;
+                let ids = if nr < 147 { 2 } else { 3 };
+                // `uid_t` and `gid_t` are the low 32 bits
+                if a[..ids].iter().all(|&id| id as u32 == own || id as u32 == u32::MAX) {
                     0
                 } else {
                     -EPERM
@@ -3480,8 +3497,9 @@ impl Process {
             SYS_UNAME => sys_uname(a[0], mmu),
             SYS_UMASK => std::mem::replace(&mut self.umask, a[0] as u32 & 0o777) as i64,
             SYS_MEMBARRIER => self.sys_membarrier(a[0] as i32, a[1] as u32),
-            SYS_SCHED_SETAFFINITY => sys_sched_setaffinity(a[0], a[1], a[2], mmu),
-            SYS_SCHED_GETAFFINITY => sys_sched_getaffinity(a[0], a[1], a[2], mmu),
+            SYS_SCHED_SETAFFINITY | SYS_SCHED_GETAFFINITY if self.sched_target(a[0]).is_err() => -ESRCH,
+            SYS_SCHED_SETAFFINITY => sys_sched_setaffinity(a[1], a[2], mmu),
+            SYS_SCHED_GETAFFINITY => sys_sched_getaffinity(a[1], a[2], mmu),
             SYS_GETCPU => sys_getcpu(a[0], a[1], a[2], mmu),
             SYS_PIDFD_SEND_SIGNAL => return self.sys_pidfd_send_signal(a, mmu),
             SYS_PIDFD_OPEN => {
@@ -8625,9 +8643,84 @@ impl Process {
         0
     }
 
+    /// Whether a `pid_t` argument names the caller: 0, its process id or the calling thread's id.
+    fn is_caller(&self, pid: i32) -> bool {
+        pid == 0 || pid == self.pid as i32 || pid == self.current_tid as i32
+    }
+
+    /// The pid argument of the scheduler queries and affinity calls: the caller, or pid 1, the first process,
+    /// which a forked child is answered about with its own values (`docs/LIMITS.md`).
+    fn sched_target(&self, pid: u64) -> Result<(), i64> {
+        match pid as i32 {
+            p if p < 0 => Err(-EINVAL),
+            p if self.is_caller(p) || p == PID as i32 => Ok(()),
+            _ => Err(-ESRCH),
+        }
+    }
+
+    /// The `which`/`who` pair of `getpriority`/`setpriority`: this process, its group, or its user.
+    fn priority_target(&self, which: i32, who: i32) -> Result<(), i64> {
+        let own = match which {
+            0 => return self.sched_target(who as u64).map_err(|_| -ESRCH),
+            1 => self.pgid as i32,
+            2 => UID as i32,
+            _ => return Err(-EINVAL),
+        };
+        if who == 0 || who == own { Ok(()) } else { Err(-ESRCH) }
+    }
+
+    fn sys_sched_getparam(&self, pid: u64, param: u64, mmu: &mut Memory) -> i64 {
+        if param == 0 || (pid as i32) < 0 {
+            return -EINVAL;
+        }
+        if let Err(e) = self.sched_target(pid) {
+            return e;
+        }
+        if mmu.write_bytes(param, &0i32.to_le_bytes()).is_err() {
+            -EFAULT
+        } else {
+            0
+        }
+    }
+
+    /// `sched_setscheduler`, and with no `policy` `sched_setparam`, which keeps the one in force. As for an
+    /// unprivileged Linux process whose `RLIMIT_RTPRIO` and `RLIMIT_NICE` are 0: it may move between
+    /// `SCHED_OTHER`, `SCHED_BATCH` and `SCHED_IDLE`, but not out of `SCHED_IDLE`, not to a real-time
+    /// policy, and it may not clear `SCHED_RESET_ON_FORK` (`EPERM`).
+    fn sys_sched_setscheduler(&mut self, pid: i32, policy: Option<i32>, param: u64, mmu: &Memory) -> i64 {
+        if policy.is_some_and(|p| p < 0) || param == 0 || pid < 0 {
+            return -EINVAL;
+        }
+        let mut priority = [0u8; 4];
+        if mmu.read_bytes(param, &mut priority).is_err() {
+            return -EFAULT;
+        }
+        if !self.is_caller(pid) {
+            return -ESRCH;
+        }
+        let priority = i32::from_le_bytes(priority);
+        let new = policy.unwrap_or(self.sched_policy);
+        let (old_base, new_base) = (self.sched_policy & !SCHED_RESET_ON_FORK, new & !SCHED_RESET_ON_FORK);
+        let realtime = matches!(new_base, SCHED_FIFO | SCHED_RR);
+        // SCHED_DEADLINE is refused too: its parameters come from `sched_setattr` and are zero here
+        if !(realtime || matches!(new_base, SCHED_OTHER | SCHED_BATCH | SCHED_IDLE))
+            || !(0..=99).contains(&priority)
+            || realtime != (priority != 0)
+        {
+            return -EINVAL;
+        }
+        let leaves_idle = old_base == SCHED_IDLE && new_base != SCHED_IDLE;
+        let clears_reset = self.sched_policy & !new & SCHED_RESET_ON_FORK != 0;
+        if realtime || leaves_idle || clears_reset {
+            return -EPERM;
+        }
+        self.sched_policy = new;
+        0
+    }
+
     /// `setpriority`: an unprivileged guest may only keep or raise its nice value (`EACCES` otherwise).
     fn sys_setpriority(&mut self, which: i32, who: i32, nice: i32) -> i64 {
-        if let Err(e) = priority_target(which, who) {
+        if let Err(e) = self.priority_target(which, who) {
             return e;
         }
         let nice = nice.clamp(-20, 19);
@@ -9082,39 +9175,6 @@ fn sys_getrusage(who: i32, usage: u64, mmu: &mut Memory) -> i64 {
     }
 }
 
-/// The `which`/`who` pair of `getpriority`/`setpriority`: this process (0 or its pid), its group, or its user.
-fn priority_target(which: i32, who: i32) -> Result<(), i64> {
-    let own = match which {
-        0 | 1 => PID as i32,
-        2 => UID as i32,
-        _ => return Err(-EINVAL),
-    };
-    if who == 0 || who == own { Ok(()) } else { Err(-ESRCH) }
-}
-
-/// The pid argument of the `sched_get*` calls.
-fn sched_target(pid: u64) -> Result<(), i64> {
-    match pid as i32 {
-        p if p < 0 => Err(-EINVAL),
-        p if p == 0 || p == PID as i32 => Ok(()),
-        _ => Err(-ESRCH),
-    }
-}
-
-fn sys_sched_getparam(pid: u64, param: u64, mmu: &mut Memory) -> i64 {
-    if param == 0 || (pid as i32) < 0 {
-        return -EINVAL;
-    }
-    if let Err(e) = sched_target(pid) {
-        return e;
-    }
-    if mmu.write_bytes(param, &0i32.to_le_bytes()).is_err() {
-        -EFAULT
-    } else {
-        0
-    }
-}
-
 fn sys_uname(buf: u64, mmu: &mut Memory) -> i64 {
     let fields = ["Linux", "ounce-core", "6.1.0-ounce-core", "#1 SMP", "aarch64", "(none)"];
     let mut data = vec![0u8; 65 * 6];
@@ -9128,12 +9188,9 @@ fn sys_uname(buf: u64, mmu: &mut Memory) -> i64 {
     }
 }
 
-/// Setting affinity on a 1-CPU machine: pid 0 or PID is accepted. The mask must be a multiple of 8
-/// and include CPU 0 (the only online CPU); requesting a mask without CPU 0 returns -EINVAL.
-fn sys_sched_setaffinity(pid: u64, len: u64, mask: u64, mmu: &Memory) -> i64 {
-    if pid != 0 && pid != PID {
-        return -ESRCH;
-    }
+/// Setting affinity on a 1-CPU machine. The mask must be a multiple of 8 and include CPU 0 (the only
+/// online CPU); requesting a mask without CPU 0 returns -EINVAL.
+fn sys_sched_setaffinity(len: u64, mask: u64, mmu: &Memory) -> i64 {
     if len < 8 || !len.is_multiple_of(8) {
         return -EINVAL;
     }
@@ -9151,10 +9208,7 @@ fn sys_sched_setaffinity(pid: u64, len: u64, mask: u64, mmu: &Memory) -> i64 {
 /// The guest sees one CPU. Like the kernel, the mask is one `unsigned long` (8 bytes,
 /// CPU 0 set), `len` must hold it and be a multiple of 8, and the return value is the
 /// number of bytes written. musl's `sysconf(_SC_NPROCESSORS_ONLN)` asks this at startup.
-fn sys_sched_getaffinity(pid: u64, len: u64, mask: u64, mmu: &mut Memory) -> i64 {
-    if pid != 0 && pid != PID {
-        return -ESRCH;
-    }
+fn sys_sched_getaffinity(len: u64, mask: u64, mmu: &mut Memory) -> i64 {
     if len < 8 || !len.is_multiple_of(8) {
         return -EINVAL;
     }
@@ -9283,6 +9337,10 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         113 => "clock_gettime",
         114 => "clock_getres",
         115 => "clock_nanosleep",
+        118 => "sched_setparam",
+        119 => "sched_setscheduler",
+        120 => "sched_getscheduler",
+        121 => "sched_getparam",
         122 => "sched_setaffinity",
         123 => "sched_getaffinity",
         124 => "sched_yield",
@@ -9297,7 +9355,9 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         137 => "rt_sigtimedwait",
         138 => "rt_sigqueueinfo",
         139 => "rt_sigreturn",
+        143 => "setregid",
         144 => "setgid",
+        145 => "setreuid",
         146 => "setuid",
         147 => "setresuid",
         148 => "getresuid",
