@@ -34,6 +34,8 @@ const SI_USER: i32 = 0;
 const SI_KERNEL: i32 = 128;
 const SIGPIPE: u64 = 13;
 pub(super) const SIGALRM: u64 = 14;
+pub(super) const SIGVTALRM: u64 = 26;
+pub(super) const SIGPROF: u64 = 27;
 pub(super) const SIGCHLD: u64 = 17;
 const SIGKILL: u64 = 9;
 const SIGCONT: u64 = 18;
@@ -645,12 +647,12 @@ impl Process {
         handler != 1 && self.any_thread_unblocked(sig)
     }
 
-    /// The `SIGALRM` of an expired `ITIMER_REAL`: process-wide, `si_code` `SI_KERNEL`, no sender.
-    pub(super) fn send_alarm(&mut self) -> Outcome {
+    /// The signal of an expired interval timer: process-wide, `si_code` `SI_KERNEL`, no sender.
+    pub(super) fn send_timer_signal(&mut self, sig: u64) -> Outcome {
         let mut info = [0u8; 48];
-        info[0..4].copy_from_slice(&(SIGALRM as i32).to_le_bytes());
+        info[0..4].copy_from_slice(&(sig as i32).to_le_bytes());
         info[8..12].copy_from_slice(&SI_KERNEL.to_le_bytes());
-        self.send_signal(SIGALRM, None, Some(info))
+        self.send_signal(sig, None, Some(info))
     }
 
     /// Queues the exit signal of a child that just exited (`clone`'s low byte: what glibc's `fork`
