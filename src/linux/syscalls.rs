@@ -6718,24 +6718,24 @@ impl Process {
     /// Linux, is not implemented. Timed waits run out together and a `SIGALRM`
     /// with a handler ends no parked wait, so anything that depends on the clock still answers at once.
     fn waits_for_peers(&self, polled: &[(i32, u16)]) -> bool {
-        let mut fds = polled.iter().filter_map(|&(fd, _)| u32::try_from(fd).ok()).peekable();
-        self.itimer.is_none()
-            && fds.peek().is_some()
-            && fds.all(|fd| {
-                let Some(FileKind::Inode(ino)) = self.file_of(fd).map(|f| f.kind) else {
-                    return false;
-                };
-                matches!(
-                    self.inodes().get(&ino).map(|i| &i.kind),
-                    Some(InodeKind::Pipe(_) | InodeKind::EventFd { .. })
-                )
-            })
+        // a negative descriptor is skipped, and none at all is a plain wait
+        polled.iter().filter_map(|&(fd, _)| u32::try_from(fd).ok()).all(|fd| {
+            let Some(FileKind::Inode(ino)) = self.file_of(fd).map(|f| f.kind) else {
+                return false;
+            };
+            matches!(
+                self.inodes().get(&ino).map(|i| &i.kind),
+                Some(InodeKind::Pipe(_) | InodeKind::EventFd { .. } | InodeKind::Socket { .. })
+            )
+        })
     }
 
-    /// `ppoll`, which is what `poll` is on AArch64. With nothing ready and no timeout, on what `waits_for_peers`, on
-    /// signalfds or with no descriptors (`pause`), it returns `EAGAIN` and the runner makes the thread wait, under the call's signal mask until a handled
-    /// signal ends it with `EINTR`, as for `pselect6`. Otherwise it answers at once.
+    /// `ppoll`, which is what `poll` is on AArch64. With nothing ready and a timeout other than zero, on what
+    /// `waits_for_peers` or on signalfds with none, it returns `EAGAIN` and the runner makes the thread wait, under the
+    /// call's signal mask, until something is ready, the time runs out or a handled signal ends it with `EINTR`, as for
+    /// `pselect6`. Otherwise it answers at once.
     fn sys_ppoll(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
+        let expired = std::mem::take(&mut self.wait_expired);
         let [fds_ptr, nfds, tmo_ptr, sigmask_ptr, sigsetsize, _] = a;
         let fail = |e: i64| Outcome::Return(-e);
         if nfds > u64::from(NOFILE_LIMIT) {
@@ -6751,7 +6751,7 @@ impl Process {
             };
             mask = Some(m);
         }
-        let mut no_wait = false;
+        let mut timeout: Option<u128> = None;
         if tmo_ptr != 0 {
             let mut ts = [0u8; 16];
             if mmu.read_bytes(tmo_ptr, &mut ts).is_err() {
@@ -6762,7 +6762,7 @@ impl Process {
             if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
                 return fail(EINVAL);
             }
-            no_wait = sec == 0 && nsec == 0;
+            timeout = Some(sec as u128 * 1_000_000_000 + nsec as u128);
         }
         let mut polled = Vec::with_capacity(nfds as usize);
         for i in 0..nfds {
@@ -6776,21 +6776,45 @@ impl Process {
             let fd = i32::from_le_bytes(buf[0..4].try_into().unwrap());
             polled.push((fd, u16::from_le_bytes(buf[4..6].try_into().unwrap())));
         }
-        let revents = self.poll_scan(&polled);
+        let mut revents = self.poll_scan(&polled);
         let mut ended = None;
+        let mut waited = 0;
         // `pause()`: no descriptor and no timeout, so only a signal can end it
-        let pause = nfds == 0 && tmo_ptr == 0 && self.itimer.is_none();
-        if revents.iter().all(|&r| r == 0) && !no_wait {
+        let pause = nfds == 0 && tmo_ptr == 0;
+        if revents.iter().all(|&r| r == 0) && timeout != Some(0) {
             // the one wait on a signalfd that is modelled is for signalfds alone, with no timeout and no interval timer
             let signalfd = self.polls_signalfd(fds_ptr, nfds, mmu);
             if signalfd && (tmo_ptr != 0 || self.itimer.is_some() || !self.polls_only_signalfds(fds_ptr, nfds, mmu)) {
                 return Outcome::Unimplemented("ppoll that would wait for a signalfd".into());
             }
-            if tmo_ptr == 0 && (signalfd || pause || self.waits_for_peers(&polled)) {
+            if signalfd || self.waits_for_peers(&polled) {
                 ended = self.wait_for_ready(mask, false);
                 if ended.is_none() {
-                    self.wait_timed = false;
-                    return fail(EAGAIN);
+                    if !expired {
+                        self.wait_timed = timeout.is_some();
+                        self.wait_for = timeout;
+                        return fail(EAGAIN);
+                    }
+                    // no other thread can run: an alarm or the timeout ends the wait, whichever is first
+                    let alarm = self.alarm_ending_ready_wait();
+                    let timeout_left = timeout.map(|t| self.wait_left.map_or(t, |left| t.min(left)));
+                    let Some(wait) = alarm.into_iter().chain(timeout_left).min() else {
+                        self.wait_timed = false;
+                        return fail(EAGAIN);
+                    };
+                    if let Some(stop) = self.wait_on_clock(wait, "asked poll to wait") {
+                        return stop;
+                    }
+                    if let Some(stop) = self.alarm_before_rescan() {
+                        return stop;
+                    }
+                    // with what went by while other threads ran
+                    waited = wait + timeout.zip(timeout_left).map_or(0, |(whole, left)| whole - left);
+                    revents = self.poll_scan(&polled);
+                    // the time has passed, so only a signal that ends this wait still counts: nothing starts it over
+                    if revents.iter().all(|&r| r == 0) {
+                        ended = self.wait_for_ready(mask, false).filter(|end| *end != Outcome::Restart);
+                    }
                 }
             }
         }
@@ -6809,7 +6833,17 @@ impl Process {
                 return fail(EFAULT);
             }
         }
-        ended.unwrap_or_else(|| Outcome::Return(revents.iter().filter(|&&r| r != 0).count() as i64))
+        let count = revents.iter().filter(|&&r| r != 0).count() as i64;
+        // the raw system call leaves the time not slept in the timeout; Linux ignores a failure to write it
+        if let Some(limit) = timeout.filter(|&t| t != 0) {
+            let timed_out = count == 0 && ended.is_none();
+            let left = if timed_out { 0 } else { limit.saturating_sub(waited) };
+            let mut ts = [0u8; 16];
+            ts[0..8].copy_from_slice(&((left / 1_000_000_000) as u64).to_le_bytes());
+            ts[8..16].copy_from_slice(&((left % 1_000_000_000) as u64).to_le_bytes());
+            let _ = mmu.write_bytes(tmo_ptr, &ts);
+        }
+        ended.unwrap_or(Outcome::Return(count))
     }
 
     #[allow(clippy::too_many_arguments)]
