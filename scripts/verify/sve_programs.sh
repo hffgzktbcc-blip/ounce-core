@@ -129,6 +129,14 @@ RESULTS=$OUT_DIR/RESULTS.md
   echo "# SVE programs"
   echo
   echo "Reference: $REFNAME. ounce-core commit: $(git -C "$ROOT" rev-parse HEAD 2> /dev/null || echo unknown)."
+  if [ "${#REF[@]}" -eq 0 ]; then
+    echo "Reference CPU part $(awk -F': ' '/^CPU part/ { print $2; exit }' /proc/cpuinfo), vector length" \
+      "$(($(cat /proc/sys/abi/sve_default_vector_length) * 8)) bits."
+  fi
+  echo
+  echo "Inputs, sha256:"
+  echo
+  (cd "$WORK" && sha256sum program.bin text.txt zones.tab) | sed 's/^/    /'
   echo
   echo "| case | bits | result | status | bytes | sha256 |"
   echo "| --- | --- | --- | --- | --- | --- |"
