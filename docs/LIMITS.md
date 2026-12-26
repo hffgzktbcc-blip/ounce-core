@@ -896,7 +896,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   256 bits, on the interpreter only: `--cpu=tier3`, `tier4` and `native` are refused with it.
   [`scripts/verify/sve_programs.sh`](../scripts/verify/sve_programs.sh) builds lz4, zstd, zlib's `minigzip`, `xxhsum`, the
   `sqlite3` shell and Lua with `-march=armv8.2-a+sve`, and requires each to exit 0 and print the same bytes under
-  ounce-core at 128 and at 256 bits as natively on an `ubuntu-24.04-arm` runner. **No 256-bit chip has run this**: the
+  ounce-core at 128 and at 256 bits as natively on an `ubuntu-24.04-arm` runner.
+  [`scripts/verify/sve_string_routines.sh`](../scripts/verify/sve_string_routines.sh) does the same with Arm's test
+  programs for the SVE string functions of ARM-software/optimized-routines (`strlen`, `strcmp`, `memchr` and eight
+  more), which use first-fault loads. **No 256-bit chip has run this**: the
   runner's vectors are 128 bits, and a correct program prints the same at any length. Only the instructions those builds
   use are covered. `prctl(PR_SVE_SET_VL)` and `PR_SVE_GET_VL` fail with `EINVAL`, and `AT_HWCAP` does not advertise SVE.
 - Unpredicated and predicated SVE auto-vectorisation subsets (`P0..P15`, `RDVL`,

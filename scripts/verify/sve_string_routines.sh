@@ -12,7 +12,7 @@
 #
 # Options:
 #   --out-dir DIR   write RESULTS.md and the outputs of any differing test here (default /tmp/ounce-sve-strings)
-#   --work DIR      build and run directory, outside /tmp (default: a temporary one under $HOME, removed on exit)
+#   --work DIR      build and run directory (default: a temporary one under $HOME, removed on exit)
 #   -h, --help      this text
 #
 # Environment:
