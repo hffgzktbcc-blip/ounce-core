@@ -23,8 +23,29 @@
 - **Outside Pasqal Cloud (`EMU_FREE`, Batch `9e337202-da90-45da-804f-0907d78f2b08`, 200 shots):**
   - `P(any_11) = 0.0450` (`9/200`, **PASS**); top-4: `010101=45 (22.5%)`, `101010=40 (20.0%)`, `101001=26 (13.0%)`, `100101=21 (10.5%)`
 
+## Scripts and rerun
+
+The scripts, the pass rules and the recorded outputs are in the Assay repository,
+[`examples/pasqal-rydberg/`](https://github.com/hffgzktbcc-blip/assay/tree/5da5ea279993e7889ada8921cb0ed126a132cdbb/examples/pasqal-rydberg)
+at commit `5da5ea2`.
+
+| File | SHA-256 |
+|---|---|
+| `check.py` | `f1523e15be943e876b13e99383ff99822d5d915814cc6f24d0c7fdaf10482acc` |
+| `check_6atom.py` | `1a518e1ed427529861e94a337a325c2ead16eaf1dbef95262918191cdadb600e` |
+| `expected-out.txt` | `308faa88ecbd0dd38babc68e3cbe1098c3d205a92b7b50f01394dcdd4b710456` |
+| `expected-6atom-out.txt` | `7c3ac941d07dc44b3da22977e976772711c1d97f283c83bfa851bbc1ab128085` |
+
+Native rerun, from that folder: `python3 -I check.py | diff expected-out.txt -` and
+`python3 -I check_6atom.py | diff expected-6atom-out.txt -`. Both matched on 26 Dec 2026 (x86-64, Python 3.13.18,
+NumPy 2.5.3). That is not an emulator run.
+
+The ounce-core commit of the 15 Dec emulator runs was not recorded, and no script here rebuilds the guest's Python
+folder, so those two Machine Checks cannot be rerun from this repository.
+
 ## Honest limits
 
 - `EMU_FREE` is Pasqal's free cloud simulator, not physical Fresnel QPU hardware.
 - Inside `ounce-core`, the check used pure `numpy` rather than installing `pulser-core` + `scipy` into the guest rootfs.
-- See the matching `assay` check in `examples/pasqal-rydberg/`.
+- The 6-atom pass rule (`P(any_11) < 0.05`) was **not** fixed in advance: the script, the rule and the result arrived in
+  the same commit, so it describes what was seen and predicts nothing. The 2-atom rule was fixed in advance.
