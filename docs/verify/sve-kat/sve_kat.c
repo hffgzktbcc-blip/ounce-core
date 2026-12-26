@@ -60,7 +60,9 @@
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #define SVE_DIR ".arch_extension sve\n\t"
 
@@ -2352,8 +2354,25 @@ typedef void (*gather_fn)(uint8_t *d, const uint8_t *pg, uint8_t *base, const ui
 /* What z1 holds: 32-bit offsets in 32-bit or 64-bit lanes, 64-bit offsets, or addresses in 32-bit or 64-bit lanes. */
 enum gather_kind { OFFSETS32, OFFSETS32_UNSIGNED, OFFSETS32_IN_64, OFFSETS64, BASES32, BASES64 };
 
+#define GATHER_BYTES 2048
+
+/* A 32-bit lane holds an address only below 4 GiB, where a position-independent build's own data is not. */
+static uint8_t *gather_buffer(void) {
+    static uint8_t *buf;
+    if (!buf) {
+        void *p = mmap((void *)0x30000000, GATHER_BYTES, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        if (p != (void *)0x30000000) {
+            fprintf(stderr, "no buffer below 4 GiB for the gather cases\n");
+            exit(1);
+        }
+        buf = p;
+    }
+    return buf;
+}
+
 static void run_gather(const char *insn, gather_fn fn, enum gather_kind kind) {
-    static uint8_t buf[2048] __attribute__((aligned(16)));
+    uint8_t *buf = gather_buffer();
     digest_t dg;
     fnv_init(&dg);
     for (unsigned i = 0; i < DATA_ITERS; i++) {
@@ -2361,7 +2380,7 @@ static void run_gather(const char *insn, gather_fn fn, enum gather_kind kind) {
         uint8_t *base = buf + 512 + rng() % 32;
         /* Every other input also has negative offsets, except where they are zero-extended. */
         int low = i % 2 && kind != OFFSETS32_UNSIGNED ? -48 : 0;
-        fill_words(buf, sizeof buf);
+        fill_words(buf, GATHER_BYTES);
         for (unsigned e = 0; e < 4; e++) {
             uint32_t off = (uint32_t)(low + (int)(rng() % 96));
             if (kind == OFFSETS32 || kind == OFFSETS32_UNSIGNED) memcpy(offsets + 4 * e, &off, 4);
@@ -2382,7 +2401,7 @@ static void run_gather(const char *insn, gather_fn fn, enum gather_kind kind) {
         if (i % 8 == 0) put16(pg, 0xFFFF);
         fn(d, pg, base, offsets);
         fnv_bytes(&dg, d, 16);
-        fnv_words(&dg, buf, sizeof buf);
+        fnv_words(&dg, buf, GATHER_BYTES);
         if (i < DETAIL) {
             printf("  %s i=%u", insn, i);
             print_hex("pg", pg, 2);
