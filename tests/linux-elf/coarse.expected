@@ -1,0 +1,24 @@
+realtime_coarse
+  gettime=0
+  went_backwards=0
+  ahead_of_fine=0
+  a_second_behind=0
+  getres=0
+  res_is_a_tick=1
+  getres_no_buffer=0
+  gettime_bad_pointer=-14
+  nanosleep=-95
+  nanosleep_bad_pointer=-95
+  timerfd_create=-22
+monotonic_coarse
+  gettime=0
+  went_backwards=0
+  ahead_of_fine=0
+  a_second_behind=0
+  getres=0
+  res_is_a_tick=1
+  getres_no_buffer=0
+  gettime_bad_pointer=-14
+  nanosleep=-95
+  nanosleep_bad_pointer=-95
+  timerfd_create=-22

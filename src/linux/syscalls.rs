@@ -154,6 +154,8 @@ const fn random_meta(ino: u64) -> StatMeta {
 
 pub const SYS_CLOCK_GETTIME: u64 = 113;
 pub const SYS_CLOCK_GETRES: u64 = 114;
+const CLOCK_REALTIME_COARSE: u64 = 5;
+const CLOCK_MONOTONIC_COARSE: u64 = 6;
 pub const SYS_SCHED_SETAFFINITY: u64 = 122;
 pub const SYS_SCHED_GETAFFINITY: u64 = 123;
 pub const SYS_SCHED_YIELD: u64 = 124;
@@ -8207,11 +8209,15 @@ impl Process {
     }
 
     /// The current time of clock `clk` (`CLOCK_REALTIME` 0, `MONOTONIC` 1, the CPU-time clocks 2 and 3,
-    /// `MONOTONIC_RAW` 4, `BOOTTIME` 7) as seconds and nanoseconds, without advancing the deterministic clock.
+    /// `MONOTONIC_RAW` 4, the coarse forms of 0 and 1 as 5 and 6, `BOOTTIME` 7) as seconds and nanoseconds,
+    /// without advancing the deterministic clock. A coarse clock reads the same time as its fine one.
     fn clock_now(&self, clk: u64) -> Option<(u64, u64)> {
-        if !matches!(clk, 0 | 1 | 2 | 3 | 4 | 7) {
-            return None;
-        }
+        let clk = match clk {
+            0..=4 | 7 => clk,
+            CLOCK_REALTIME_COARSE => 0,
+            CLOCK_MONOTONIC_COARSE => 1,
+            _ => return None,
+        };
         Some(if let Some(ticks) = self.deterministic_ticks {
             if matches!(clk, 2 | 3) {
                 (
@@ -8269,8 +8275,14 @@ impl Process {
         if res == 0 {
             return 0;
         }
+        // 1 ns, or one timer tick for a coarse clock (AArch64 Linux's default HZ is 250)
+        let ns: u64 = if matches!(clk, CLOCK_REALTIME_COARSE | CLOCK_MONOTONIC_COARSE) {
+            4_000_000
+        } else {
+            1
+        };
         let mut buf = [0u8; 16];
-        buf[8..].copy_from_slice(&1u64.to_le_bytes()); // 1 ns resolution
+        buf[8..].copy_from_slice(&ns.to_le_bytes());
         if mmu.write_bytes(res, &buf).is_err() {
             -EFAULT
         } else {
@@ -8286,6 +8298,10 @@ impl Process {
     /// the time left in `rem`.
     fn sys_nanosleep(&mut self, clk: Option<u64>, flags: u64, req: u64, rem: u64, mmu: &mut Memory) -> Outcome {
         const TIMER_ABSTIME: u64 = 1;
+        // Linux cannot sleep on a coarse clock, and says so before it reads the request
+        if matches!(clk, Some(CLOCK_REALTIME_COARSE | CLOCK_MONOTONIC_COARSE)) {
+            return Outcome::Return(-EOPNOTSUPP);
+        }
         let (Ok(sec), Ok(nsec)) = (mmu.read_u64(req), mmu.read_u64(req.wrapping_add(8))) else {
             return Outcome::Return(-EFAULT);
         };
