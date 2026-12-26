@@ -506,13 +506,14 @@ const RECEIPTS = [
     science: {
       status: "recorded", checked: null, ran_on_ounce: false,
       headline: "Recorded 2 Dec 2026 x86-64 run",
-      detail: "analogue-hawking/2026-12-02, compared with Bogoliubov theory and dispersion kinematics: stationarity residual < 1e-10, a -3.6e-5 correlation ridge at rho=1.60, flat controls. Not rerun on ounce-core.",
+      detail: "analogue-hawking/2026-12-02, compared with Bogoliubov theory and dispersion kinematics: stationarity residual < 1e-10, a -3.6e-5 correlation dip at rho=1.25, inside the predicted window (rho up to 1.60), flat controls. A 13 Dec repeat with a new seed narrowly missed its pass mark (2.84 sigma, 3 needed). On 26 Dec the full-length run was repeated on Arm chips: a new seed with 8,000 samples per case met the mark (5.01 sigma), and 480 of its 6,000 trajectories with the 2 Dec seed also ran under ounce-core, identical to the chip.",
     },
     links: [
       { label: "ounce-core#992", href: CORE_REPO + "pull/992" },
       { label: "ounce-artifacts#13", href: ARTIFACTS + "pull/13" },
       { label: "analogue-hawking/2026-12-09-ounce-core", href: ARTIFACTS + "tree/main/analogue-hawking/2026-12-09-ounce-core" },
       { label: "analogue-hawking/2026-12-02", href: ARTIFACTS + "tree/main/analogue-hawking/2026-12-02" },
+      { label: "analogue-hawking/2026-12-26-full-length", href: ARTIFACTS + "tree/main/analogue-hawking/2026-12-26-full-length" },
     ],
   },
   {
