@@ -1,0 +1,11 @@
+three_sleeps_took_at_least_one=1
+three_sleeps_took_less_than_two=1
+order=BA
+alarm_ran_before_the_child_ended=1
+timeout_cut_the_sleep=1
+woken=-4
+left_over_a_second=1
+woken_until=-4
+left_over_a_second=0
+sleeper_ended_beside_a_busy_parent=1
+stopped_a_busy_child=1

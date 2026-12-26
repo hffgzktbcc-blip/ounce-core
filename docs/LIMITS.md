@@ -462,11 +462,12 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   for it or does not block it, and a handled signal that is not waited for ends the wait with `EINTR` (`sigwait.elf`).
 - A `sigtimedwait` timeout ends the wait at the next system call or slice boundary after the guest clock passes it. When
   no guest task can run, it takes its turn with the timed `futex`, `pselect6` and `epoll_pwait` waits and with a
-  `SIGALRM` that ends a wait: the soonest ends first. A `nanosleep` that nothing else can run beside holds all of them up
-  until it returns, even one due sooner. A wait that nothing can end stops the run as a deadlock, where Linux hangs.
+  `SIGALRM` that ends a wait: the soonest ends first. In a run with one process, a `nanosleep` that no other thread can
+  run beside holds all of them up until it returns, even one due sooner. A wait that nothing can end stops the run as a
+  deadlock, where Linux hangs.
 - Under `--deterministic` each process has its own virtual clock, moved by its own sleeps and by the run's retired
-  instructions (one nanosecond each). Another process's sleeps do not bring a waiting process's timeout or alarm nearer,
-  so it can take a signal that Linux would send only after them. `CLOCK_MONOTONIC` does not count the instructions, so
+  instructions (one nanosecond each). Time passes for every process when a wait or a sleep in one of them runs out with
+  nothing else to run. `CLOCK_MONOTONIC` does not count the instructions, so
   `EAGAIN` can also come before the guest clock shows the whole timeout.
 - A handler is entered only when its thread next runs. If `SIGALRM` goes to a thread blocked in `futex` (in
   `pthread_join`, say) and only its handler would wake the waiter, the run stops as a deadlock, where Linux runs the
@@ -577,11 +578,12 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - tasks switch when one blocks or exits, and also when a guest polls for another process - a `wait4` or `waitid` with
   `WNOHANG` that found nothing to reap, a `waitid(P_PIDFD)` that returned `EAGAIN`, a `kill(pid, 0)` that found another
   guest process, an `rt_sigtimedwait` or signalfd `read` that returned `EAGAIN`, a `ppoll`, `pselect6` or
-  `epoll_pwait` that found nothing without waiting, `sched_yield`, or a completed `nanosleep`/`clock_nanosleep` hands the
+  `epoll_pwait` that found nothing without waiting, `sched_yield`, or a `nanosleep`/`clock_nanosleep` that returned at once hands the
   CPU to the next runnable task - so a poll loop lets its child run (the polls and `rt_sigtimedwait` also hand it to the
   process's next thread). A
   process with `MAP_SHARED` memory also hands it on every 1,000,000 instructions, since it may be waiting on that
-  memory alone; one without such memory that spins on plain instructions never does;
+  memory alone, and every process does once another one's sleep has ended. Otherwise a process that spins on plain
+  instructions keeps the CPU;
 - a `SIGCHLD` disposition of `SIG_IGN`, or `SA_NOCLDWAIT`, makes the kernel reap an exiting child itself, as Linux's
   `do_notify_parent` does (a child cloned with another exit signal is not affected): no zombie stays, so a later
   `wait4`/`waitid` blocks while a child still runs and then says `ECHILD`, and `kill(pid, 0)` on the gone child is
@@ -631,8 +633,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `POLLIN|POLLRDNORM|POLLHUP` once it is reaped, whichever process holds the fd; the fd is not readable or writable.
   `waitid(P_PIDFD)` and `pidfd_send_signal(pidfd, sig, info, 0)` are supported; non-zero `pidfd_send_signal` flags
   (`EINVAL`) and passing a pidfd over a socket (`SCM_RIGHTS`) are not supported.
-- A process's `nanosleep` is slept in full before another process runs, so sleeps side by side add up: four `sleep 1`
-  in one pipeline take 4 s, where Linux takes 1 s.
+- With more than one process, `nanosleep`/`clock_nanosleep` are waits that the other processes run beside, so four
+  `sleep 1` in one pipeline take 1 s, and a signal from another process ends the sleep with `EINTR` and the time left
+  (`tests/linux-elf/src/sleepside.c`). A thread's sleep while another thread of its process can run is still only a turn
+  for that thread.
 
 ### `execve`/`execveat` replace the process image.
 

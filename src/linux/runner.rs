@@ -1028,6 +1028,11 @@ impl TaskTable {
             .any(|(i, t)| i != self.current && t.can_run())
     }
 
+    /// Whether a task other than the running one can run and has a sleep that has ended.
+    fn another_sleep_is_over(&self) -> bool {
+        (self.tasks.iter().enumerate()).any(|(i, t)| i != self.current && t.can_run() && t.proc.sleep_is_over())
+    }
+
     /// Interleaves every task's threads from `seed` (the tasks created later included).
     fn with_seed(mut self, seed: Option<u64>) -> Self {
         self.seed = seed;
@@ -1706,7 +1711,9 @@ fn run_traced(
         // A process that shares memory may spin until another one stores to it, so it cannot keep the CPU.
         if insns - since >= PROCESS_QUANTUM && tasks.current().proc.pid == running {
             since = insns;
-            if tasks.current().mmu.borrow().has_shared() && tasks.other_task_runnable() {
+            // nor from one whose sleep has ended
+            let wanted = tasks.current().mmu.borrow().has_shared() || tasks.another_sleep_is_over();
+            if wanted && tasks.other_task_runnable() {
                 tasks.switch_to_runnable(&mut cpu);
             }
         }
@@ -1904,7 +1911,9 @@ fn run_traced(
                 let tid_before = task.threads.current_tid();
                 let trace: Option<&mut dyn FnMut(&str)> = if opts.trace_syscalls { Some(log) } else { None };
                 let next_pid = tasks.next_pid;
+                let beside = tasks.tasks.len() > 1;
                 let task = tasks.current();
+                task.proc.beside = beside;
                 task.threads.raise_next_tid(next_pid);
                 // Bound first, not matched on directly: the address-space borrow must end before an
                 // arm forks, execs or exits (a CLONE_VM child borrows the same address space).
@@ -1954,7 +1963,10 @@ fn run_traced(
                         let switched = task.threads.current_tid() != tid_before;
                         let waited = task.threads.is_io_blocked(tid_before);
                         let wrote_part = std::mem::take(&mut task.proc.wrote_part);
-                        if polled && !switched {
+                        // a sleep that waited has had its turn: handing over again could give the CPU to a
+                        // process that only computes and so never gives it back
+                        let slept = std::mem::take(&mut task.proc.slept);
+                        if polled && !switched && !slept {
                             // every system call starts a new slice, so a zero-timeout wait loop is never
                             // preempted: a sibling thread that may send the signal gets a turn here
                             if empty_signalfd
