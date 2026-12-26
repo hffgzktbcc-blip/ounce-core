@@ -1116,6 +1116,45 @@ fn forked_processes_do_not_repeat_each_others_random_bytes_on_every_tier() {
     }
 }
 
+/// `pwritev2` with `RWF_NOWAIT` on a blocking pipe takes what fits and answers: it must not leave the call half done,
+/// to be waited for.
+#[test]
+fn a_no_wait_write_larger_than_the_pipe_takes_what_fits_and_no_more() {
+    use super::syscalls::{EAGAIN, Outcome, Process, RWF_NOWAIT};
+    use crate::mmu::{Memory, Permission};
+    const PIPE2: u64 = 59;
+    const PWRITEV2: u64 = 287;
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x40000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut p = Process::new(0x10_0000);
+    assert_eq!(
+        p.dispatch(PIPE2, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    let writer = u64::from(mem.read_u32(0x1004).unwrap());
+    mem.write_u64(0x1100, 0x2000).unwrap();
+    mem.write_u64(0x1108, 200_000).unwrap();
+    let args = [writer, 0x1100, 1, u64::MAX, u64::MAX, u64::from(RWF_NOWAIT)];
+    assert_eq!(p.dispatch(PWRITEV2, args, &mut mem, &mut out), Outcome::Return(65536));
+    assert_eq!(p.dispatch(PWRITEV2, args, &mut mem, &mut out), Outcome::Return(-EAGAIN));
+}
+
+const PIPEBIG: &[u8] = include_bytes!("../../tests/linux-elf/bin/pipebig.elf");
+
+/// `pipebig.c`: one blocking `write` or `writev` of more than a pipe or stream socket holds waits until all of it is
+/// in, and returns short only when a signal or the last reader closing ends it. `pipebig.expected` is what this same
+/// ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn a_blocking_write_larger_than_the_pipe_writes_all_of_it_as_on_linux_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/pipebig.expected"));
+    for tier in TIERS {
+        let (r, out) = go(PIPEBIG, &["pipebig"], tier);
+        assert_eq!(out, want, "{tier:?}: {r:?}");
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+    }
+}
+
 const CNTVCT: &[u8] = include_bytes!("../../tests/linux-elf/bin/cntvct.elf");
 
 /// `cntvct.c`: under `--deterministic` the virtual counter counts retired instructions, so every engine reads the

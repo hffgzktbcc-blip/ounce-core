@@ -496,6 +496,10 @@ pub(super) fn handle_svc(
         }
     }
     if blocked || selecting {
+        // a write that put some bytes in: a reader of this process can take them
+        if proc.wrote_part {
+            threads.io_changed();
+        }
         // x0 still holds the descriptor: back up onto the `svc` so the call runs again when the thread resumes
         cpu.regs.pc = pc;
         *syscalls -= 1;
@@ -1949,6 +1953,7 @@ fn run_traced(
                         // (a thread switch inside the call has already been the yield)
                         let switched = task.threads.current_tid() != tid_before;
                         let waited = task.threads.is_io_blocked(tid_before);
+                        let wrote_part = std::mem::take(&mut task.proc.wrote_part);
                         if polled && !switched {
                             // every system call starts a new slice, so a zero-timeout wait loop is never
                             // preempted: a sibling thread that may send the signal gets a turn here
@@ -1964,8 +1969,8 @@ fn run_traced(
                         // the call may have written to or closed a pipe or socket that a blocked
                         // reader in another task waits on (its own task's waiters already woke inside). A call
                         // that only began to wait did neither: waking for it has waiting threads take turns for
-                        // ever, and their timeouts never run out
-                        if !(switched && waited) {
+                        // ever, and their timeouts never run out. A write that put some bytes in before waiting did write
+                        if wrote_part || !(switched && waited) {
                             tasks.wake_io_waiters();
                         }
                         continue;
@@ -2019,6 +2024,9 @@ fn run_traced(
                         // a call that stopped the process too: the top of the loop takes it from here
                         if tasks.current().proc.stopped {
                             continue;
+                        }
+                        if std::mem::take(&mut tasks.current().proc.wrote_part) {
+                            tasks.wake_io_waiters();
                         }
                         if tasks.switch_to_runnable(&mut cpu) {
                             continue;

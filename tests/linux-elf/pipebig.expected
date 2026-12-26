@@ -1,0 +1,16 @@
+write=200000
+reader_status=0
+writev=200000
+reader_status=0
+socket_write=200000
+reader_status=0
+thread_read=200000
+thread_write=200000
+cut_by_signal=65536
+left_in_pipe=65536
+cut_restarting=65536
+cut_by_close=1
+then=-32
+dontwait_took_some=1
+dontwait_full=-11
+nonblocking=65536

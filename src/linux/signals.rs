@@ -354,6 +354,7 @@ impl Process {
     pub(super) fn retire_thread(&mut self, dead_tid: u32, next_tid: u32) {
         self.signals.retain(|p| p.target_tid != Some(dead_tid));
         self.sigwaits.remove(&dead_tid);
+        self.write_done.remove(&dead_tid);
         if dead_tid == self.current_tid {
             let (mask, alt) = self
                 .thread_sigstate
@@ -568,7 +569,7 @@ impl Process {
     /// The outcome of a write that returned `written`. As on Linux, a write that found no reader sends `SIGPIPE` to the
     /// writing thread, and is `EPIPE` if the process lives to see it.
     pub(super) fn sigpipe_after(&mut self, written: i64) -> Outcome {
-        if written != -EPIPE {
+        if !std::mem::take(&mut self.reader_left) && written != -EPIPE {
             return Outcome::Return(written);
         }
         let mut info = [0u8; 48];
@@ -577,7 +578,7 @@ impl Process {
         info[16..20].copy_from_slice(&self.pid.to_le_bytes());
         info[20..24].copy_from_slice(&(UID as u32).to_le_bytes());
         match self.send_signal(SIGPIPE, Some(self.current_tid), Some(info)) {
-            Outcome::Return(_) => Outcome::Return(-EPIPE),
+            Outcome::Return(_) => Outcome::Return(written),
             ended => ended,
         }
     }
@@ -832,6 +833,10 @@ impl Process {
     /// after the handler. The flags of the handler that is framed first decide, as in the kernel.
     fn interrupted(&mut self) -> Outcome {
         self.sigwaits.remove(&self.current_tid);
+        // a write part way answers what went in, and is not run again
+        if let Some(done) = self.write_done.remove(&self.current_tid) {
+            return Outcome::Return(done as i64);
+        }
         let restart = self.next_signal_for_current(!self.signal_mask).is_some_and(|i| {
             let action = self.sigactions[self.signals[i].sig as usize];
             u64::from_le_bytes(action[8..16].try_into().unwrap()) & SA_RESTART != 0
