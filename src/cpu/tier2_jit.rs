@@ -214,7 +214,7 @@ impl Tier2Block {
 
                 Instruction::AddSubReg { is_extended: true, .. } => {
                     // Fall back to interpreter for extended-register variants
-                    if cpu.step_unticked(mmu).is_err() {
+                    if cpu.step_decoded(inst, mmu).is_err() {
                         return (executed, BlockExit::Fault { pc });
                     }
                     if mmu.code_write_gen() != code_gen {
@@ -401,7 +401,7 @@ impl Tier2Block {
 
                 Instruction::BranchReg { op, .. } | Instruction::BranchRegAuth { op, .. } => {
                     // The interpreter sets X30 for BLR, authenticates, and sets PSTATE.BTYPE.
-                    if cpu.step_unticked(mmu).is_err() {
+                    if cpu.step_decoded(inst, mmu).is_err() {
                         return (executed, BlockExit::Fault { pc });
                     }
                     let target = cpu.regs.pc;
@@ -419,7 +419,7 @@ impl Tier2Block {
 
                 _ => {
                     // Fall back to interpreter for complex/uncommon instructions
-                    if cpu.step_unticked(mmu).is_err() {
+                    if cpu.step_decoded(inst, mmu).is_err() {
                         return (executed, BlockExit::Fault { pc });
                     }
                     // A store into cached code may have changed the rest of this block: stop here
