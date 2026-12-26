@@ -1855,6 +1855,10 @@ mod sve {
                 };
                 one(m, &[format!("{{{}}}", z(f.u("zt")?, esize)), pred, address])
             }
+            "BitReduce" => {
+                let e = f.u("esize")?;
+                one(f.kind("kind")?, &[v(f.u("vd")?, e), pn(f.u("pg")?), z(f.u("zn")?, e)])
+            }
             "Last" => {
                 let (rdn, e) = (f.u("rdn")?, f.u("esize")?);
                 let conditional = f.b("conditional")?;

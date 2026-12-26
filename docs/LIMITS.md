@@ -940,6 +940,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   that take 64-bit shift amounts also run on all three.
 - The gather loads and scatter stores (`LD1*` and `ST1*` with vector addresses), except the first-faulting and
   non-temporal ones, also run on all three. A scatter store that faults writes nothing.
+- The bitwise reductions `ORV`, `EORV` and `ANDV` also run on all three.
 - `LASTA`, `LASTB`, `CLASTA` and `CLASTB` also run on all three.
 - The SVE2 `HISTSEG`, `HISTCNT`, `MATCH` and `NMATCH` also run on all three.
 - `CPY` from a general or SIMD&FP register (`MOV Zd.T, Pg/M, ...`) and predicate `SEL` also run on all three.

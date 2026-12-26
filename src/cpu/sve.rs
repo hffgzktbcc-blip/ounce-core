@@ -11,6 +11,7 @@
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - Immediate operand: integer `ADD`/`SUB`/`SUBR` and saturating forms, `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FDUP`/`FCPY`, unpredicated `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN`, `FCM<cc> #0.0`
 //! - Element counts on vectors (`INC`/`DEC<H|W|D>`) and saturating `SQINC`/`UQINC`/`SQDEC`/`UQDEC` (vector and scalar)
+//! - `ORV`, `EORV`, `ANDV`
 //! - Gather loads and scatter stores (not first-faulting)
 //! - `LASTA`, `LASTB`, `CLASTA`, `CLASTB`
 //! - SVE2 `HISTSEG`, `HISTCNT`, `MATCH`, `NMATCH`
@@ -136,6 +137,14 @@ pub enum OffsetExtend {
     Sxtw,
     /// The whole 64-bit lane.
     Lsl,
+}
+
+/// Bitwise horizontal reduction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitReduceKind {
+    Orv,
+    Eorv,
+    Andv,
 }
 
 /// Where a `LASTA`/`LASTB`/`CLASTA`/`CLASTB` element goes.
@@ -921,6 +930,14 @@ pub enum SveOp {
         address: VectorAddress,
         esize: u8,
         msz: u8,
+    },
+    /// `ORV`, `EORV`, `ANDV`: combine the active lanes into a scalar.
+    BitReduce {
+        vd: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+        kind: BitReduceKind,
     },
     /// `LASTA`/`LASTB` take the element after or at the last active one. `CLASTA`/`CLASTB` (`conditional`) keep the
     /// destination's value when nothing is active, and also have a form that fills a vector.
@@ -1869,6 +1886,23 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             mad: ((raw >> 15) & 1) != 0,
             sub: ((raw >> 13) & 1) != 0,
         });
+    }
+    if (raw & 0xFF38_E000) == 0x0418_2000 {
+        let kind = match (raw >> 16) & 7 {
+            0 => Some(BitReduceKind::Orv),
+            1 => Some(BitReduceKind::Eorv),
+            2 => Some(BitReduceKind::Andv),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            return Some(SveOp::BitReduce {
+                vd: (raw & 31) as u8,
+                pg: ((raw >> 10) & 7) as u8,
+                zn: ((raw >> 5) & 31) as u8,
+                esize: ((raw >> 22) & 3) as u8,
+                kind,
+            });
+        }
     }
     if (raw & 0xFF3E_E000) == 0x0400_2000 {
         let esize = ((raw >> 22) & 3) as u8;
@@ -5101,6 +5135,28 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                     _ => mem.write_u64(addr, val)?,
                 }
             }
+        }
+        SveOp::BitReduce {
+            vd,
+            pg,
+            zn,
+            esize,
+            kind,
+        } => {
+            let bits = 8u32 << esize;
+            let mask = lane_mask(bits);
+            let pred = cpu.regs.p[pg as usize];
+            let n = cpu.regs.read_q(zn);
+            let active = (0..(vl >> esize) as u32)
+                .filter(|&i| lane_active(pred, i, esize))
+                .map(|i| (n >> (i * bits)) as u64 & mask);
+            // With nothing active the result is the identity of the operation.
+            let res = match kind {
+                BitReduceKind::Orv => active.fold(0, |a, x| a | x),
+                BitReduceKind::Eorv => active.fold(0, |a, x| a ^ x),
+                BitReduceKind::Andv => active.fold(mask, |a, x| a & x),
+            };
+            cpu.regs.write_q(vd, u128::from(res));
         }
         SveOp::Last {
             rdn,

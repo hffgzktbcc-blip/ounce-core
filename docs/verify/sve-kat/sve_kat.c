@@ -38,6 +38,7 @@
  * It also covers the SVE2 HISTSEG, HISTCNT, MATCH and NMATCH.
  * It also covers LASTA, LASTB, CLASTA and CLASTB.
  * It also covers the gather loads and scatter stores that are not first-faulting.
+ * It also covers ORV, EORV and ANDV.
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -1977,7 +1978,7 @@ typedef void (*data_fn)(uint8_t *d, const uint8_t *pg, const uint8_t *init, cons
 
 #define DATA_DEF(NAME, INSN)                                                                           \
     static void NAME(uint8_t *d, const uint8_t *pg, const uint8_t *init, const uint8_t *n) {           \
-        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\tldr q0, [%2]\n\tldr q1, [%3]\n\t" INSN               \
+        __asm__ volatile(SVE2_DIR "ldr p0, [%1]\n\tldr q0, [%2]\n\tldr q1, [%3]\n\t" INSN               \
                          "\n\tstr q0, [%0]" :: "r"(d), "r"(pg), "r"(init), "r"(n)                      \
                          : "p0", "v0", "v1", "cc", "memory");                                          \
     }
@@ -2125,6 +2126,23 @@ static void run_load_broadcast(void) {
 
 /* ---- multi-register loads and stores: z0 to z3 --------------------------------------------------- */
 
+/* The memory cases fill and hash their buffers a word at a time: byte at a time they would dominate the run. */
+static void fill_words(uint8_t *buf, size_t n) {
+    for (size_t b = 0; b < n; b += 8) {
+        uint64_t w = rng();
+        memcpy(buf + b, &w, 8);
+    }
+}
+
+static void fnv_words(digest_t *d, const uint8_t *p, size_t n) {
+    for (size_t b = 0; b < n; b += 8) {
+        uint64_t w;
+        memcpy(&w, p + b, 8);
+        d->h ^= w;
+        d->h *= 0x100000001b3ULL;
+    }
+}
+
 typedef void (*multi_fn)(uint8_t *regs, const uint8_t *pg, uint8_t *base, int64_t index);
 
 #define MULTI_DEF(NAME, INSN)                                                                          \
@@ -2148,12 +2166,12 @@ static void run_multi(const char *insn, multi_fn fn) {
         uint8_t *base = buf + 1024 + rng() % 64;
         int64_t index = (int64_t)(rng() % 64) - 32;
         for (unsigned r = 0; r < 4; r++) gen_vec(regs + 16 * r);
-        for (unsigned b = 0; b < sizeof buf; b += 8) put64(buf + b, rng());
+        fill_words(buf, sizeof buf);
         gen_pred(pg);
         if (i % 8 == 0) put16(pg, 0xFFFF);
         fn(regs, pg, base, index);
         fnv_bytes(&dg, regs, sizeof regs);
-        fnv_bytes(&dg, buf, sizeof buf);
+        fnv_words(&dg, buf, sizeof buf);
         if (i < DETAIL) {
             printf("  %s i=%u", insn, i);
             print_hex("pg", pg, 2);
@@ -2260,7 +2278,7 @@ typedef void (*match_fn)(uint8_t *d, const uint8_t *pg, const uint8_t *n, const 
 #define MATCH_DEF(NAME, INSN)                                                                          \
     static void NAME(uint8_t *d, const uint8_t *pg, const uint8_t *n, const uint8_t *m) {              \
         uint64_t flags;                                                                                \
-        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\tldr q0, [%2]\n\tldr q1, [%3]\n\t" INSN               \
+        __asm__ volatile(SVE2_DIR "ldr p0, [%1]\n\tldr q0, [%2]\n\tldr q1, [%3]\n\t" INSN               \
                          "\n\tmrs %4, nzcv\n\tstr p1, [%0]" : "+r"(d), "+r"(pg), "+r"(n), "+r"(m),     \
                          "=&r"(flags) :: "p0", "p1", "v0", "v1", "cc", "memory");                      \
         d[2] = (uint8_t)(flags >> 28);                                                                 \
@@ -2335,15 +2353,15 @@ typedef void (*gather_fn)(uint8_t *d, const uint8_t *pg, uint8_t *base, const ui
 enum gather_kind { OFFSETS32, OFFSETS32_UNSIGNED, OFFSETS32_IN_64, OFFSETS64, BASES32, BASES64 };
 
 static void run_gather(const char *insn, gather_fn fn, enum gather_kind kind) {
-    static uint8_t buf[4096] __attribute__((aligned(16)));
+    static uint8_t buf[2048] __attribute__((aligned(16)));
     digest_t dg;
     fnv_init(&dg);
     for (unsigned i = 0; i < DATA_ITERS; i++) {
         uint8_t d[16] __attribute__((aligned(16))), offsets[16] __attribute__((aligned(16))), pg[2];
-        uint8_t *base = buf + 2048 + rng() % 32;
+        uint8_t *base = buf + 512 + rng() % 32;
         /* Every other input also has negative offsets, except where they are zero-extended. */
         int low = i % 2 && kind != OFFSETS32_UNSIGNED ? -48 : 0;
-        for (unsigned b = 0; b < sizeof buf; b += 8) put64(buf + b, rng());
+        fill_words(buf, sizeof buf);
         for (unsigned e = 0; e < 4; e++) {
             uint32_t off = (uint32_t)(low + (int)(rng() % 96));
             if (kind == OFFSETS32 || kind == OFFSETS32_UNSIGNED) memcpy(offsets + 4 * e, &off, 4);
@@ -2364,7 +2382,7 @@ static void run_gather(const char *insn, gather_fn fn, enum gather_kind kind) {
         if (i % 8 == 0) put16(pg, 0xFFFF);
         fn(d, pg, base, offsets);
         fnv_bytes(&dg, d, 16);
-        fnv_bytes(&dg, buf, sizeof buf);
+        fnv_words(&dg, buf, sizeof buf);
         if (i < DETAIL) {
             printf("  %s i=%u", insn, i);
             print_hex("pg", pg, 2);
@@ -2421,6 +2439,19 @@ static void run_gathers(void) {
     BASES_32(GATHER_B32)
 #define GATHER_B64(NAME, INSN) run_gather(#NAME, NAME, BASES64);
     BASES_64(GATHER_B64)
+}
+
+/* ---- bitwise reductions ------------------------------------------------------------------------------- */
+
+#define RD(X, OP, T) X(OP##_##T##_reduce, #OP " " #T "0, p0, z1." #T)
+#define REDUCTIONS_ALL(X)                                                                              \
+    RD(X, orv, b) RD(X, orv, h) RD(X, orv, s) RD(X, orv, d) RD(X, eorv, b) RD(X, eorv, h)             \
+    RD(X, eorv, s) RD(X, eorv, d) RD(X, andv, b) RD(X, andv, h) RD(X, andv, s) RD(X, andv, d)
+REDUCTIONS_ALL(DATA_DEF)
+
+static void run_bit_reductions(void) {
+#define REDUCTION_CALL(NAME, INSN) run_data(INSN, NAME, 0);
+    REDUCTIONS_ALL(REDUCTION_CALL)
 }
 
 int main(void) {
@@ -2886,6 +2917,7 @@ int main(void) {
     run_histograms();
     run_last_elements();
     run_gathers();
+    run_bit_reductions();
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
