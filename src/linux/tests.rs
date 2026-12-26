@@ -1155,6 +1155,31 @@ fn a_blocking_write_larger_than_the_pipe_writes_all_of_it_as_on_linux_on_every_t
     }
 }
 
+const SLEEPSIDE: &[u8] = include_bytes!("../../tests/linux-elf/bin/sleepside.elf");
+
+/// `sleepside.c`: the sleeps of different processes run side by side, the shorter one ends first, an alarm cuts a wait
+/// for a sleeping child, a signal wakes a sleeper and a finished sleep gets the CPU from a process that only computes,
+/// which gets it back. A sleep also lasts its time when the other process ends during it, when two threads sleep, and
+/// when it is absolute. `sleepside.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn processes_sleep_side_by_side_as_on_linux_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/sleepside.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                ..Options::default()
+            };
+            let r = run(SLEEPSIDE, &["sleepside".to_string()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
+        }
+    }
+}
+
 const CNTVCT: &[u8] = include_bytes!("../../tests/linux-elf/bin/cntvct.elf");
 
 /// `cntvct.c`: under `--deterministic` the virtual counter counts retired instructions, so every engine reads the

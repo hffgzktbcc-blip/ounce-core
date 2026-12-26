@@ -391,8 +391,11 @@ pub(super) fn handle_svc(
             proc.clock_ns(1).saturating_add(left)
         })
     });
+    // a sleep that waits is the process's to finish, whatever its other threads can do by now
+    let asleep = matches!(nr, SYS_NANOSLEEP | SYS_CLOCK_NANOSLEEP) && proc.is_asleep(tid_before);
     let step = match deadline {
         Err(errno) => Step::Return(errno),
+        Ok(_) if asleep => Step::NotMine,
         Ok(_) => match guarded(|| threads.syscall(nr, args, cpu, mmu)) {
             Ok(s) => s,
             Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
@@ -1028,6 +1031,13 @@ impl TaskTable {
             .any(|(i, t)| i != self.current && t.can_run())
     }
 
+    /// Whether a task other than the running one can run and is owed the CPU: its sleep has ended, or the CPU was
+    /// taken from it. Without the second, the one woken could keep the CPU for ever.
+    fn another_is_owed_a_turn(&self) -> bool {
+        (self.tasks.iter().enumerate())
+            .any(|(i, t)| i != self.current && t.can_run() && (t.proc.preempted || t.proc.sleep_is_over()))
+    }
+
     /// Interleaves every task's threads from `seed` (the tasks created later included).
     fn with_seed(mut self, seed: Option<u64>) -> Self {
         self.seed = seed;
@@ -1179,6 +1189,7 @@ impl TaskTable {
             let i = (start + k) % n;
             if self.tasks[i].can_run() {
                 self.current = i;
+                self.tasks[i].proc.preempted = false;
                 self.tasks[i].threads.enter_first_runnable(cpu);
                 return true;
             }
@@ -1706,7 +1717,10 @@ fn run_traced(
         // A process that shares memory may spin until another one stores to it, so it cannot keep the CPU.
         if insns - since >= PROCESS_QUANTUM && tasks.current().proc.pid == running {
             since = insns;
-            if tasks.current().mmu.borrow().has_shared() && tasks.other_task_runnable() {
+            // nor from one whose sleep has ended, or that it was taken from
+            let wanted = tasks.current().mmu.borrow().has_shared() || tasks.another_is_owed_a_turn();
+            if wanted && tasks.other_task_runnable() {
+                tasks.current().proc.preempted = true;
                 tasks.switch_to_runnable(&mut cpu);
             }
         }
@@ -1904,7 +1918,9 @@ fn run_traced(
                 let tid_before = task.threads.current_tid();
                 let trace: Option<&mut dyn FnMut(&str)> = if opts.trace_syscalls { Some(log) } else { None };
                 let next_pid = tasks.next_pid;
+                let beside = tasks.tasks.len() > 1;
                 let task = tasks.current();
+                task.proc.beside = beside;
                 task.threads.raise_next_tid(next_pid);
                 // Bound first, not matched on directly: the address-space borrow must end before an
                 // arm forks, execs or exits (a CLONE_VM child borrows the same address space).
@@ -1954,7 +1970,10 @@ fn run_traced(
                         let switched = task.threads.current_tid() != tid_before;
                         let waited = task.threads.is_io_blocked(tid_before);
                         let wrote_part = std::mem::take(&mut task.proc.wrote_part);
-                        if polled && !switched {
+                        // a sleep that waited has had its turn: handing over again could give the CPU to a
+                        // process that only computes and so never gives it back
+                        let slept = std::mem::take(&mut task.proc.slept);
+                        if polled && !switched && !slept {
                             // every system call starts a new slice, so a zero-timeout wait loop is never
                             // preempted: a sibling thread that may send the signal gets a turn here
                             if empty_signalfd

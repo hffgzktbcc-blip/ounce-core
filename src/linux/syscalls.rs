@@ -1016,7 +1016,7 @@ pub struct Process {
     started: Instant,
     /// The host's time when this run started, the date of whatever has none of its own.
     started_at: (i64, u32),
-    deterministic_ticks: Option<u64>,
+    pub(super) deterministic_ticks: Option<u64>,
     /// Real host nanoseconds slept so far (outside `--deterministic`), checked against `MAX_REAL_SLEEP_NS`.
     real_slept_ns: u128,
     /// The `ITIMER_REAL` timer behind `alarm` and `setitimer`.
@@ -1035,6 +1035,12 @@ pub struct Process {
     pub(super) wait_timed: bool,
     /// Set by the runner on the retry of a timed wait that no other thread can end.
     pub(super) wait_expired: bool,
+    /// The run has another process, set by the runner before each call.
+    pub(super) beside: bool,
+    /// The call that just finished was a sleep that other processes ran beside, so it owes them no turn.
+    pub(super) slept: bool,
+    /// The scheduler took the CPU from this process while it could still run, so it is owed a turn.
+    pub(super) preempted: bool,
     /// How long the select or epoll that has just asked to wait may still take.
     pub(super) wait_for: Option<u128>,
     /// What was left of the wait that ran out: its retried call lets this much time pass.
@@ -1381,6 +1387,9 @@ impl Process {
             }),
             wait_timed: false,
             wait_expired: false,
+            beside: false,
+            slept: false,
+            preempted: false,
             wait_for: None,
             wait_left: None,
             stopped: false,
@@ -8726,6 +8735,10 @@ impl Process {
             if flags & TIMER_ABSTIME != 0 {
                 ns = ns.saturating_sub(u128::from(now_s) * 1_000_000_000 + u128::from(now_ns));
             }
+        }
+        // beside other processes the sleep is a wait, so that they run meanwhile
+        if self.beside || self.is_asleep(self.current_tid) {
+            return self.sleep_beside(ns, if flags & TIMER_ABSTIME == 0 { rem } else { 0 }, mmu);
         }
         if let Some(wait) = self.itimer_interrupts_within(ns) {
             if let Err(stop) = self.wait_ns(wait) {

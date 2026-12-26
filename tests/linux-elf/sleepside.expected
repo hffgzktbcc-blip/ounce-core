@@ -1,0 +1,16 @@
+three_sleeps_took_at_least_one=1
+three_sleeps_took_less_than_two=1
+order=BA
+alarm_ran_before_the_child_ended=1
+timeout_cut_the_sleep=1
+woken=-4
+left_over_a_second=1
+woken_until=-4
+left_over_a_second=0
+sleeper_ended_beside_a_busy_parent=1
+stopped_a_busy_child=1
+child_exit_cut_the_sleep=1
+sleep_lasted_its_time_after_the_child_ended=1
+absolute_sleep_reached_its_time=1
+sleep_after_two_threads_slept_lasted=1
+parent_that_computes_got_the_cpu_back=1
