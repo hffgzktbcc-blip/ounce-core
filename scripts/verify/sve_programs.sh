@@ -9,7 +9,7 @@
 # own test files. Sources are the commits pinned in docs/verify/differential.json.
 # Inputs: this machine's python3 executable, the GPL-3 text and the IANA time zone table.
 #
-# Needs AArch64 Ubuntu 24.04 with gcc, git and python3.
+# Needs AArch64 Ubuntu 24.04 with a C compiler (gcc or clang), git and python3.
 #
 # Usage:
 #   OUNCE_CORE=target/release/ounce-core bash scripts/verify/sve_programs.sh [options]
@@ -22,6 +22,7 @@
 # Environment:
 #   OUNCE_CORE      ounce-core binary (default target/release/ounce-core)
 #   CC              AArch64 C compiler (default gcc)
+#   MARCH           what to build for (default armv8.2-a+sve; armv9-a brings in SVE2)
 #   REF             command put before each reference run, e.g. "qemu-aarch64 -cpu max,sve-default-vector-length=16"
 #   WIDTHS          vector lengths to run under ounce-core (default "128 256")
 #
@@ -88,7 +89,8 @@ PY_END
 )
 src() { awk -F'\t' -v n="$1" '$1 == n { print $2 }' <<< "$sources"; }
 
-CFLAGS_SVE=(-O3 -march=armv8.2-a+sve -static -w)
+MARCH=${MARCH:-armv8.2-a+sve}
+CFLAGS_SVE=(-O3 -march="$MARCH" -static -w)
 build() { # name, compiler arguments
   local name=$1
   shift
@@ -101,7 +103,8 @@ Z=$(src zstd)
 build zstd -DZSTD_DISABLE_ASM -I"$Z/lib" -I"$Z/lib/common" -I"$Z/programs" "$Z"/lib/common/*.c \
   "$Z"/lib/compress/*.c "$Z"/lib/decompress/*.c "$Z"/lib/dictBuilder/*.c "$Z"/programs/*.c
 G=$(src zlib)
-build minigzip -I"$G" "$G"/*.c "$G/test/minigzip.c"
+# clang rejects zlib's calls to read() and write() without the header its configure would name
+build minigzip -DHAVE_UNISTD_H -I"$G" "$G"/*.c "$G/test/minigzip.c"
 X=$(src xxhash)
 build xxhsum -I"$X" "$X/xxhash.c" "$X"/cli/*.c
 S=$(src sqlite)
@@ -129,6 +132,7 @@ RESULTS=$OUT_DIR/RESULTS.md
   echo "# SVE programs"
   echo
   echo "Reference: $REFNAME. ounce-core commit: $(git -C "$ROOT" rev-parse HEAD 2> /dev/null || echo unknown)."
+  echo "Built with $("$CC" --version | head -n 1) for $MARCH."
   if [ "${#REF[@]}" -eq 0 ]; then
     echo "Reference CPU part $(awk -F': ' '/^CPU part/ { print $2; exit }' /proc/cpuinfo), vector length" \
       "$(($(cat /proc/sys/abi/sve_default_vector_length) * 8)) bits."

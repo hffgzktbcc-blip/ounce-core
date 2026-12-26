@@ -1,8 +1,8 @@
 name: verify-sve-programs
 
-# Real programs built with SVE, on real files: run natively on this ARM64 runner (its CPU has SVE), then under
-# ounce-core at 128 and 256 bits, and compare the output byte for byte. Weekly as well, so that a later change cannot
-# break one unnoticed.
+# Real programs built with SVE, on real files: run natively on this ARM64 runner (its CPU has SVE2), then under
+# ounce-core at 128 and 256 bits, and compare the output byte for byte. Built by gcc and by clang, which vectorise
+# differently. Weekly as well, so that a later change cannot break one unnoticed.
 
 on:
   pull_request:
@@ -23,6 +23,13 @@ jobs:
   verify:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cc: gcc, march: armv8.2-a+sve}
+          - {cc: gcc, march: armv9-a}
+          - {cc: clang, march: armv9-a}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -33,6 +40,9 @@ jobs:
       - name: shellcheck
         run: shellcheck scripts/verify/sve_programs.sh
       - name: Verify the SVE programs
+        env:
+          CC: ${{ matrix.cc }}
+          MARCH: ${{ matrix.march }}
         run: bash scripts/verify/sve_programs.sh --out-dir "$RUNNER_TEMP/sve-programs"
       - name: Print RESULTS.md
         if: always()
@@ -44,6 +54,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sve-programs
+          name: sve-programs-${{ matrix.cc }}-${{ matrix.march }}
           path: ${{ runner.temp }}/sve-programs
           if-no-files-found: warn
