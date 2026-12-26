@@ -1,0 +1,6 @@
+ppoll_saw_the_child=1
+pselect_saw_the_child=1
+epoll_saw_the_child=1
+ppoll_saw_the_thread=1
+pselect_saw_the_thread=1
+epoll_saw_the_thread=1
