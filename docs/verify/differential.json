@@ -1147,6 +1147,15 @@
    "provenance": "original: written for ounce-core, MIT, no third-party source"
   },
   {
+    "name": "sve-signal",
+    "dir": "sve-signal",
+    "files": [],
+    "host_main": "sve_signal.c",
+    "qemu_args": "-cpu max,sve128=on",
+    "linux_elf_only": true,
+    "provenance": "original: written for ounce-core, MIT, no third-party source"
+  },
+  {
     "name": "fp-nan-kat",
     "dir": "fp-nan-kat",
     "files": [],

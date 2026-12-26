@@ -6,6 +6,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Fixed: in `run-elf`, a signal handler that used SVE left its predicate registers behind, so the interrupted code carried on with the handler's `P0`-`P15`. When a predicate is set the signal frame now holds an `sve_context`, and `rt_sigreturn` restores the predicates.
 - Fixed: a program inside `run-elf --root` was given its host path as `argv[0]`, which the guest cannot open, so Python's `multiprocessing` could not start its helper processes. It is now given its path inside the root.
 - Faster: Tier-3 (the default engine) hands its decoded instruction straight to the interpreter instead of looking it up again, so programs such as CPython and sequence aligners take less time.
 - Fixed: under `run-elf --deterministic`, Tier-3 (the default engine) counted some instructions twice on the virtual counter, so `CNTVCT_EL0` read higher than on the interpreter. All engines now count each instruction once. v1.2.0 has the same fault.
