@@ -2,7 +2,7 @@ name: Real workloads (ubuntu-24.04-arm)
 
 # Differential check on GitHub's native AArch64 Linux runner: runs real Ubuntu 24.04
 # workloads (GNU coreutils, gzip/xz, C++ -O2, SQLite 100k rows + EXCLUSIVE WAL,
-# Python 3 stdlib + NumPy matmul/solve/FFT, and OpenBLAS cblas_dgemm) natively AND
+# Python 3 stdlib + NumPy matmul/solve/FFT, OpenBLAS cblas_dgemm, two Rydberg-atom simulations) natively AND
 # under `ounce-core run-elf --root=/ --cpu=tier4`, failing on any exit or stdout diff.
 on:
   push:
