@@ -444,15 +444,10 @@ pub const MAX_PIPE_BYTES: usize = 64 * 1024;
 /// Linux's `PIPE_BUF`: a write of up to this many bytes to a pipe goes in whole or not at all.
 const PIPE_BUF: usize = 4096;
 
-/// The room a write of `len` bytes needs in a pipe or a stream socket before any of it goes in. A blocking write waits
-/// until all of it fits (up to the buffer's size), where Linux puts it in piece by piece: the reader gets the same
-/// bytes and the writer the same count. `whole` is the pipe rule that holds with `O_NONBLOCK` too.
-fn room_needed(len: usize, blocking: bool, whole: bool) -> usize {
-    if blocking || (whole && len <= PIPE_BUF) {
-        len.min(MAX_PIPE_BYTES)
-    } else {
-        1
-    }
+/// The room a write of `len` bytes needs in a pipe or a stream socket before any of it goes in: a pipe takes up to
+/// `PIPE_BUF` bytes whole or not at all (`whole`), and anything else goes in piece by piece.
+fn room_needed(len: usize, whole: bool) -> usize {
+    if whole && len <= PIPE_BUF { len } else { 1 }
 }
 pub const MAX_TOTAL_SCRATCH_BYTES: usize = 256 * 1024 * 1024;
 
@@ -1050,6 +1045,13 @@ pub struct Process {
     pub(super) job_event: Option<JobEvent>,
     /// `MAX_HOST_FILES_TOTAL`, lowered by unit tests so they need not hold a gigabyte.
     host_files_limit: u64,
+    /// What a waiting `write` of a pipe or stream socket has put in so far, by thread: its retried call goes on from
+    /// there.
+    pub(super) write_done: BTreeMap<u32, usize>,
+    /// Set when a write put bytes in and now waits for room, so that the runner lets the readers run.
+    pub(super) wrote_part: bool,
+    /// Set when the last reader left a write part way: it answers what went in, and still sends `SIGPIPE`.
+    pub(super) reader_left: bool,
     warned_epoll: bool,
     /// `--strict-syscalls`: an unknown syscall number stops the run instead of returning `-ENOSYS`.
     pub(super) strict_syscalls: bool,
@@ -1384,6 +1386,9 @@ impl Process {
             stopped: false,
             job_event: None,
             host_files_limit: MAX_HOST_FILES_TOTAL,
+            write_done: BTreeMap::new(),
+            wrote_part: false,
+            reader_left: false,
             warned_epoll: false,
             strict_syscalls: false,
             noted_unknown: Default::default(),
@@ -2438,6 +2443,7 @@ impl Process {
         child.children.clear();
         child.signals.clear();
         child.sigwaits.clear();
+        child.write_done.clear();
         child.had_threads = false;
         child.stopped = false;
         child.job_event = None;
@@ -2484,6 +2490,7 @@ impl Process {
         }
         self.signals.clear();
         self.sigwaits.clear();
+        self.write_done.clear();
         self.alt_stack = [0, 2, 0];
         self.current_tid = self.pid;
         self.thread_sigstate.clear();
@@ -3903,8 +3910,19 @@ impl Process {
         if a[4] != 0 {
             return Outcome::Unimplemented("sendto with a destination address".to_string());
         }
+        // MSG_DONTWAIT: this one call must not wait
+        let flags = u32::try_from(a[0])
+            .ok()
+            .and_then(|fd| Some((fd, self.file_of(fd)?.flags)));
+        if let Some((fd, flags)) = flags.filter(|_| a[3] & MSG_DONTWAIT != 0) {
+            desc_mut(&self.files, &mut self.descs_mut(), fd).unwrap().flags = flags | O_NONBLOCK;
+        }
         let written = self.sys_write(a, mmu, out);
+        if let Some((fd, flags)) = flags.filter(|_| a[3] & MSG_DONTWAIT != 0) {
+            desc_mut(&self.files, &mut self.descs_mut(), fd).unwrap().flags = flags;
+        }
         if a[3] & MSG_NOSIGNAL != 0 {
+            self.reader_left = false;
             return Outcome::Return(written);
         }
         self.sigpipe_after(written)
@@ -5035,7 +5053,37 @@ impl Process {
         if mmu.read_bytes(buf, &mut data).is_err() {
             return -EFAULT;
         }
-        self.write_data(fd32, &data, out)
+        self.write_waiting(fd32, &data, out)
+    }
+
+    /// `write_data`, going on as Linux does when a blocking pipe or stream socket takes only part: the call answers
+    /// `EAGAIN` to wait, and its retry puts in the rest, until all of it is in.
+    fn write_waiting(&mut self, fd32: u32, data: &[u8], out: &mut dyn Output) -> i64 {
+        let done = self.write_done.remove(&self.current_tid).unwrap_or(0).min(data.len());
+        let n = self.write_data(fd32, &data[done..], out);
+        let waits = self.is_blocking_stream(u64::from(fd32))
+            && matches!(self.file_of(fd32).map(|f| f.kind), Some(FileKind::Inode(ino)) if matches!(
+                self.inodes().get(&ino).map(|i| &i.kind),
+                Some(InodeKind::Pipe(_) | InodeKind::Socket { dgram: None, .. })
+            ));
+        if n < 0 {
+            if done == 0 {
+                return n;
+            }
+            if n == -EAGAIN && waits {
+                self.write_done.insert(self.current_tid, done);
+                return n;
+            }
+            self.reader_left = n == -EPIPE;
+            return done as i64;
+        }
+        let total = done + n as usize;
+        if waits && total < data.len() {
+            self.write_done.insert(self.current_tid, total);
+            self.wrote_part |= n > 0;
+            return -EAGAIN;
+        }
+        total as i64
     }
 
     /// Writes `data` to descriptor `fd32` at its file offset (or the end, with `O_APPEND`). Shared by `write`
@@ -5049,7 +5097,6 @@ impl Process {
             return -EBADF;
         }
         let count = data.len() as u64;
-        let blocking = file.flags & O_NONBLOCK == 0;
         match file.kind {
             FileKind::Stdin => -EBADF,
             FileKind::Exe => -EBADF,
@@ -5114,7 +5161,7 @@ impl Process {
                             return 0;
                         }
                         let avail = MAX_PIPE_BYTES.saturating_sub(rx.len());
-                        if avail < room_needed(data.len(), blocking, false) {
+                        if avail < room_needed(data.len(), false) {
                             return -EAGAIN;
                         }
                         let n = data.len().min(avail);
@@ -5151,7 +5198,7 @@ impl Process {
                             return -EPIPE;
                         }
                         let avail = MAX_PIPE_BYTES.saturating_sub(pipe_buf.len());
-                        if avail < room_needed(data.len(), blocking, true) {
+                        if avail < room_needed(data.len(), true) {
                             return -EAGAIN;
                         }
                         let n = data.len().min(avail);
@@ -7411,7 +7458,7 @@ impl Process {
         if data.is_empty() {
             return 0;
         }
-        self.write_data(fd32, &data, out)
+        self.write_waiting(fd32, &data, out)
     }
 
     /// `preadv`: one positioned read per buffer. The file offset does not move.
@@ -7517,6 +7564,9 @@ impl Process {
             return -EBADF;
         }
         let mut set = old_flags;
+        if write && flags & RWF_NOWAIT != 0 {
+            set |= O_NONBLOCK;
+        }
         if cnt <= MAX_IOV && iov_total(iov, cnt, mmu) > 0 {
             // an eventfd has no `write_iter`, so Linux takes only RWF_HIPRI there
             let hipri_only = write && is_eventfd;

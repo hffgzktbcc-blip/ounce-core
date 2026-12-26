@@ -738,8 +738,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `O_NONBLOCK` are accepted; `read`/`readv` of an empty pipe while a write end is still open blocks the calling guest
   thread, or returns `EAGAIN` with `O_NONBLOCK` (set by `pipe2`, `fcntl(F_SETFL)` or `ioctl(FIONBIO)`); a
   write with no room waits or returns `EAGAIN` the same way, and one of up to 4096 bytes goes in whole or not at all; a
-  blocking write waits until all of it fits, and one over 64 KiB returns a short count, where Linux waits until all of it
-  is in; a run in which every
+  blocking write of more than there is room for goes in piece by piece and returns once all of it is in, short only when
+  a signal or the last reader closing ends it (`tests/linux-elf/src/pipebig.c`), as a stream socket's does; a run in
+  which every
   guest thread is blocked stops as a deadlock, closing the last write end yields EOF, and closing the last read end
   yields `EPIPE` on write and sends `SIGPIPE`).
 - `socketpair` creates connected `AF_UNIX` stream or datagram ends only, each pair taking two of the 1024 descriptors; a
