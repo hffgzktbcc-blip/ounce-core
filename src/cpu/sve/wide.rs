@@ -121,6 +121,7 @@ pub(super) fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), Cpu
         | SveOp::FpEstimate { .. }
         | SveOp::FpStep { .. }
         | SveOp::Ftsmul { .. }
+        | SveOp::Adr { .. }
         | SveOp::Ftssel { .. }
         | SveOp::Ftmad { .. }
         | SveOp::Fexpa { .. } => segments(cpu, mem, op),

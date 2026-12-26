@@ -2083,6 +2083,21 @@ mod sve {
                 let m = if f.b("rsqrt")? { "frsqrte" } else { "frecpe" };
                 one(m, &[z(f.u("zd")?, e), z(f.u("zn")?, e)])
             }
+            "Adr" => {
+                let e = f.u("esize")?;
+                let shift = f.u("shift")?;
+                let amount = |m: &str| if shift == 0 { m.to_string() } else { format!("{m} {}", uimm(shift.into())) };
+                let mut tail = vec![];
+                match f.text("extend")? {
+                    "Some(true)" => tail.push(amount("sxtw")),
+                    "Some(false)" => tail.push(amount("uxtw")),
+                    "None" if shift != 0 => tail.push(amount("lsl")),
+                    "None" => {}
+                    _ => return Some(no_form()),
+                }
+                let address = [vec![z(f.u("zn")?, e), z(f.u("zm")?, e)], tail].concat().join(", ");
+                one("adr", &[z(f.u("zd")?, e), format!("[{address}]")])
+            }
             "FpStep" | "Ftsmul" | "Ftssel" => {
                 let e = f.u("esize")?;
                 let m = match variant {
