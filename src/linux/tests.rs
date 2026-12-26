@@ -1171,6 +1171,31 @@ fn a_thread_reading_a_timerfd_does_not_hold_up_the_others_on_every_tier() {
     }
 }
 
+const POLLYIELD: &[u8] = include_bytes!("../../tests/linux-elf/bin/pollyield.elf");
+
+/// `pollyield.c`: a loop that polls without waiting lets the child process or thread it waits for run.
+/// `pollyield.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn a_poll_that_finds_nothing_lets_the_one_it_waits_for_run_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/pollyield.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let argv = ["pollyield".to_string()];
+            let r = run(POLLYIELD, &argv, &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
+        }
+    }
+}
+
 const POLLWAIT: &[u8] = include_bytes!("../../tests/linux-elf/bin/pollwait.elf");
 
 /// `pollwait.c`: a `ppoll` with no timeout waits for a pipe to fill or drain, a hang-up, a timer, an epoll instance, an

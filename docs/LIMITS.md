@@ -575,8 +575,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   as for `SIGALRM` (a waiting `pselect6`, `epoll_pwait` or `ppoll` is);
 - tasks switch when one blocks or exits, and also when a guest polls for another process - a `wait4` or `waitid` with
   `WNOHANG` that found nothing to reap, a `waitid(P_PIDFD)` that returned `EAGAIN`, a `kill(pid, 0)` that found another
-  guest process, an `rt_sigtimedwait` or signalfd `read` that returned `EAGAIN`, `sched_yield`, or a completed
-  `nanosleep`/`clock_nanosleep` hands the CPU to the next runnable task - so a poll loop lets its child run. A
+  guest process, an `rt_sigtimedwait` or signalfd `read` that returned `EAGAIN`, a `ppoll`, `pselect6` or
+  `epoll_pwait` that found nothing without waiting, `sched_yield`, or a completed `nanosleep`/`clock_nanosleep` hands the
+  CPU to the next runnable task - so a poll loop lets its child run (the polls and `rt_sigtimedwait` also hand it to the
+  process's next thread). A
   process with `MAP_SHARED` memory also hands it on every 1,000,000 instructions, since it may be waiting on that
   memory alone; one without such memory that spins on plain instructions never does;
 - a `SIGCHLD` disposition of `SIG_IGN`, or `SA_NOCLDWAIT`, makes the kernel reap an exiting child itself, as Linux's
