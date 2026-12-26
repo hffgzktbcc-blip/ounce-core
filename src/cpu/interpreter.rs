@@ -233,9 +233,19 @@ impl Cpu {
     /// Fetches, basic-block JIT-compiles/looks up, and executes a single AArch64 instruction, then folds the
     /// floating-point exception flags it raised into `FPSR`.
     pub fn step(&mut self, mmu: &mut Memory) -> Result<StepResult, CpuError> {
-        if self.counter_hz == 1_000_000_000 && self.counter_started.is_none() {
-            self.counter_ticks = self.counter_ticks.wrapping_add(1);
-        }
+        self.counter_ticks = self.counter_ticks.wrapping_add(self.ticks_per_instruction());
+        self.step_unticked(mmu)
+    }
+
+    /// What one instruction adds to the virtual counter: 1 where it counts instructions (`--deterministic`), 0 where
+    /// it follows the host clock or a fixed frequency.
+    #[inline(always)]
+    pub(super) fn ticks_per_instruction(&self) -> u64 {
+        u64::from(self.counter_hz == 1_000_000_000 && self.counter_started.is_none())
+    }
+
+    /// `step` for a block engine that has already ticked the counter for this instruction.
+    pub(super) fn step_unticked(&mut self, mmu: &mut Memory) -> Result<StepResult, CpuError> {
         let (res, check_fp) = self.step_inner_with_fp_flag(mmu);
         if check_fp {
             let raised = softfp::take_flags();
