@@ -898,8 +898,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `sqlite3` shell and Lua with `-march=armv8.2-a+sve`, and requires each to exit 0 and print the same bytes under
   ounce-core at 128 and at 256 bits as natively on an `ubuntu-24.04-arm` runner. **No 256-bit chip has run this**: the
   runner's vectors are 128 bits, and a correct program prints the same at any length. Only the instructions those builds
-  use are covered. `prctl(PR_SVE_SET_VL)` and `PR_SVE_GET_VL` fail with `EINVAL`, `AT_HWCAP` does not advertise SVE, and
-  first-fault loads and `FFR` are not implemented at either length.
+  use are covered. `prctl(PR_SVE_SET_VL)` and `PR_SVE_GET_VL` fail with `EINVAL`, and `AT_HWCAP` does not advertise SVE.
 - Unpredicated and predicated SVE auto-vectorisation subsets (`P0..P15`, `RDVL`,
   `CNTB`/`CNTH`/`CNTW`/`CNTD`, `CNTP`, `INCB`/`INCH`/`INCW`/`INCD`, `DECB`/`DECH`/`DECW`/`DECD`, `ADDVL`/`ADDPL`,
   `PTRUE`/`PTRUES`, `PFALSE`, `PTEST`, `BRKA`/`BRKB`/`BRKAS`/`BRKBS`, predicate `AND`/`BIC`/`EOR`/`ORR`/`NAND`/`NOR`/`ORN`
@@ -952,8 +951,13 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `REVB`/`REVH`/`REVW` and `RBIT` also run on all three.
 - The predicated shifts by vector `ASR`, `LSR` and `LSL`, their reversed forms `ASRR`, `LSRR` and `LSLR`, and the forms
   that take 64-bit shift amounts also run on all three.
-- The gather loads and scatter stores (`LD1*` and `ST1*` with vector addresses), except the first-faulting and
-  non-temporal ones, also run on all three. A scatter store that faults writes nothing.
+- First-fault and non-fault loads (`LDFF1*`, contiguous and gather, and `LDNF1*`) and `SETFFR`, `RDFFR`, `RDFFRS`
+  and `WRFFR` run on all three at both vector lengths, and signal frames keep `FFR`. A load stops at the first element it
+  cannot read and clears `FFR` from there; it never stops earlier, and the elements it does not read are zero. A chip may
+  stop earlier and leave other values there, so only a program that goes by `FFR` gets the same answer everywhere.
+- `INCP`, `DECP`, `SQINCP`, `UQINCP`, `SQDECP` and `UQDECP`, and the SVE2 `WHILEGE`, `WHILEGT`, `WHILEHS` and `WHILEHI`,
+  also run on all three.
+- The gather loads and scatter stores (`LD1*` and `ST1*` with vector addresses), except the non-temporal ones, also run on all three. A scatter store that faults writes nothing.
 - The bitwise reductions `ORV`, `EORV` and `ANDV` also run on all three.
 - `LASTA`, `LASTB`, `CLASTA` and `CLASTB` also run on all three.
 - The SVE2 `HISTSEG`, `HISTCNT`, `MATCH` and `NMATCH` also run on all three.

@@ -69,6 +69,8 @@ pub struct CpuRegisters {
     pub(crate) v_hi: [u128; 32],
     /// Bits 16..31 of `P0..P15` at a 256-bit vector length.
     pub(crate) p_hi: [u16; 16],
+    /// SVE first-fault register: one bit per byte of the vector, like a predicate.
+    ffr: u32,
     /// FPSR: the cumulative `QC` bit (27, see [`FPSR_QC`]) and the floating-point exception flags IOC DZC OFC UFC
     /// IXC IDC, which the interpreter and Tier-3 set as the Arm pseudocode does (`softfp`). Tier-4 compiled FP
     /// does not set them until the program touches FPSR (`Cpu::fp_flags_tracked`).
@@ -108,6 +110,7 @@ impl CpuRegisters {
             vl_bytes: VL_BYTES_128,
             v_hi: [0; 32],
             p_hi: [0; 16],
+            ffr: 0,
             fpsr: 0,
             fpcr: 0,
         }
@@ -125,9 +128,9 @@ impl CpuRegisters {
         self.vl_bytes = bytes;
     }
 
-    /// Whether any SVE state is set that the `V` registers do not hold: a predicate bit, or a `Z` bit above 128.
+    /// Whether any SVE state is set that the `V` registers do not hold: a predicate or FFR bit, or a `Z` bit above 128.
     pub(crate) fn has_sve_state(&self) -> bool {
-        self.p != [0; 16] || self.p_hi != [0; 16] || self.v_hi != [0; 32]
+        self.p != [0; 16] || self.p_hi != [0; 16] || self.v_hi != [0; 32] || self.ffr != 0
     }
 
     /// The whole of `Z<reg>`: the low 128 bits (`V<reg>`) and the bits above them.
@@ -156,6 +159,16 @@ impl CpuRegisters {
         let r = (reg & 0x0F) as usize;
         self.p[r] = val as u16;
         self.p_hi[r] = (val >> 16) as u16;
+    }
+
+    #[inline(always)]
+    pub(crate) fn ffr(&self) -> u32 {
+        self.ffr
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_ffr(&mut self, val: u32) {
+        self.ffr = val;
     }
 
     /// Read a 64-bit general-purpose register.

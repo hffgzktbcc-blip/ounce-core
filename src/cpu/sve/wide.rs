@@ -28,6 +28,12 @@ pub(super) fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), Cpu
         | SveOp::CountSat { .. }
         | SveOp::Ptrue { .. }
         | SveOp::While { .. }
+        | SveOp::SetFfr
+        | SveOp::WrFfr { .. }
+        | SveOp::RdFfr { .. }
+        | SveOp::Ldff1Reg { .. }
+        | SveOp::Ldnf1Imm { .. }
+        | SveOp::PredCount { .. }
         | SveOp::WhileHazard { .. }
         | SveOp::LdrZ { .. }
         | SveOp::StrZ { .. }

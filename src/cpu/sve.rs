@@ -12,7 +12,8 @@
 //! - Immediate operand: integer `ADD`/`SUB`/`SUBR` and saturating forms, `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FDUP`/`FCPY`, unpredicated `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN`, `FCM<cc> #0.0`
 //! - Element counts on vectors (`INC`/`DEC<H|W|D>`) and saturating `SQINC`/`UQINC`/`SQDEC`/`UQDEC` (vector and scalar)
 //! - `ORV`, `EORV`, `ANDV`
-//! - Gather loads and scatter stores (not first-faulting)
+//! - Gather loads and scatter stores, first-faulting loads included
+//! - `SETFFR`, `RDFFR(S)`, `WRFFR`, `LDFF1*`, `LDNF1*`, `INCP`/`DECP` and saturating forms, SVE2 `WHILEGE`/`GT`/`HS`/`HI`
 //! - `LASTA`, `LASTB`, `CLASTA`, `CLASTB`
 //! - SVE2 `HISTSEG`, `HISTCNT`, `MATCH`, `NMATCH`
 //! - `CPY` from a general or SIMD&FP register and predicate `SEL`
@@ -327,6 +328,53 @@ pub enum SveOp {
         sf: bool,
         unsigned: bool,
         eq: bool,
+        /// SVE2 `WHILEGE`/`GT`/`HS`/`HI`: counts down and fills from the top lane; `eq` then means strictly greater.
+        down: bool,
+    },
+    /// `SETFFR`.
+    SetFfr,
+    /// `WRFFR <Pn>.B`.
+    WrFfr {
+        pn: u8,
+    },
+    /// `RDFFR`/`RDFFRS`, with `Pg/Z` when `pg` is given.
+    RdFfr {
+        pd: u8,
+        pg: Option<u8>,
+        set_flags: bool,
+    },
+    /// `LDFF1*` (scalar plus scalar).
+    Ldff1Reg {
+        zt: u8,
+        pg: u8,
+        rn: u8,
+        rm: u8,
+        esize: u8,
+        msz: u8,
+        signed: bool,
+    },
+    /// `LDNF1*` (scalar plus immediate).
+    Ldnf1Imm {
+        zt: u8,
+        pg: u8,
+        rn: u8,
+        simm4: i8,
+        esize: u8,
+        msz: u8,
+        signed: bool,
+    },
+    /// `INCP`/`DECP` and `SQINCP`/`UQINCP`/`SQDECP`/`UQDECP`: the number of active elements of `Pm`, added to or
+    /// subtracted from a general register or every element of `Zdn`.
+    PredCount {
+        rdn: u8,
+        pm: u8,
+        esize: u8,
+        vector: bool,
+        dec: bool,
+        /// `None` wraps (`INCP`/`DECP`), `Some(unsigned)` saturates.
+        saturate: Option<bool>,
+        /// For a saturating general-register form: on `Xdn`, otherwise on `Wdn`.
+        sf: bool,
     },
     /// SVE2 `WHILEWR`/`WHILERW`: a predicate of the leading elements that one vector step may take without the accesses
     /// through the two pointers overlapping.
@@ -916,7 +964,7 @@ pub enum SveOp {
         esize: u8,
         negate: bool,
     },
-    /// `LD1*` gather: each active lane loads from its own address (zeroing). No first-faulting forms.
+    /// `LD1*` and `LDFF1*` gather: each active lane loads from its own address (zeroing).
     Gather {
         zt: u8,
         pg: u8,
@@ -924,6 +972,7 @@ pub enum SveOp {
         esize: u8,
         msz: u8,
         signed: bool,
+        first_fault: bool,
     },
     /// `ST1*` scatter: each active lane stores to its own address. Nothing is written if any of them faults.
     Scatter {
@@ -1346,7 +1395,8 @@ fn gather_scatter(raw: u32) -> Option<SveOp> {
     };
     match raw >> 25 {
         // Loads of S lanes (0x84, 0x85) and D lanes (0xC4, 0xC5).
-        top @ (0x42 | 0x62) if (raw >> 13) & 1 == 0 => {
+        // Bit 13 selects the first-faulting form.
+        top @ (0x42 | 0x62) => {
             let esize = if top == 0x42 { 2 } else { 3 };
             let signed = (raw >> 14) & 1 == 0;
             if msz > esize || (signed && msz == esize) {
@@ -1366,6 +1416,7 @@ fn gather_scatter(raw: u32) -> Option<SveOp> {
                 esize,
                 msz,
                 signed,
+                first_fault: (raw >> 13) & 1 != 0,
             })
         }
         // Stores (0xE4, 0xE5): bits 15:13 are 1x0 for 32-bit offsets and 101 for 64-bit offsets or vector bases.
@@ -1613,6 +1664,49 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             set_flags: ((raw >> 16) & 1) != 0,
         });
     }
+    if raw == 0x252C_9000 {
+        return Some(SveOp::SetFfr);
+    }
+    if (raw & 0xFFFF_FE1F) == 0x2528_9000 {
+        return Some(SveOp::WrFfr {
+            pn: ((raw >> 5) & 15) as u8,
+        });
+    }
+    if (raw & 0xFFFF_FFF0) == 0x2519_F000 {
+        return Some(SveOp::RdFfr {
+            pd: (raw & 15) as u8,
+            pg: None,
+            set_flags: false,
+        });
+    }
+    if (raw & 0xFFBF_FE10) == 0x2518_F000 {
+        return Some(SveOp::RdFfr {
+            pd: (raw & 15) as u8,
+            pg: Some(((raw >> 5) & 15) as u8),
+            set_flags: (raw >> 22) & 1 != 0,
+        });
+    }
+    // `INCP`/`DECP` (bit 18 set, direction in bit 16) and the saturating forms (direction bit 17, unsigned bit 16),
+    // on a vector (bit 11 clear; not `.B`) or a general register.
+    if (raw & 0xFF38_F200) == 0x2528_8000 {
+        let esize = ((raw >> 22) & 3) as u8;
+        let wraps = (raw >> 18) & 1 != 0;
+        let vector = (raw >> 11) & 1 == 0;
+        let sf = (raw >> 10) & 1 != 0;
+        let (d, u) = ((raw >> 17) & 1 != 0, (raw >> 16) & 1 != 0);
+        if (wraps && d) || (vector && (esize == 0 || sf)) || (wraps && !vector && sf) {
+            return None;
+        }
+        return Some(SveOp::PredCount {
+            rdn: (raw & 31) as u8,
+            pm: ((raw >> 5) & 15) as u8,
+            esize,
+            vector,
+            dec: if wraps { u } else { d },
+            saturate: (!wraps).then_some(u),
+            sf: wraps || sf,
+        });
+    }
     // SVE2 `WHILEWR` (bit 4 clear) and `WHILERW`.
     if (raw & 0xFF20_FC00) == 0x2520_3000 {
         return Some(SveOp::WhileHazard {
@@ -1623,7 +1717,7 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             read_after_write: (raw >> 4) & 1 != 0,
         });
     }
-    if (raw & 0xFF20_E400) == 0x2520_0400 {
+    if (raw & 0xFF20_E000) == 0x2520_0000 {
         return Some(SveOp::While {
             pd: (raw & 15) as u8,
             rn: ((raw >> 5) & 31) as u8,
@@ -1632,6 +1726,7 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             sf: ((raw >> 12) & 1) != 0,
             unsigned: ((raw >> 11) & 1) != 0,
             eq: ((raw >> 4) & 1) != 0,
+            down: ((raw >> 10) & 1) == 0,
         });
     }
     if (raw & 0xFF20_FC00) == 0x0520_2000 {
@@ -1666,6 +1761,35 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             SveOp::LdrZ { zt, rn, simm9 }
         } else {
             SveOp::StrZ { zt, rn, simm9 }
+        });
+    }
+    // `LDFF1` (scalar plus scalar, `Rm` may be `XZR`) and `LDNF1` (scalar plus immediate).
+    let first_fault = (raw & 0xFE00_E000) == 0xA400_6000;
+    if first_fault || (raw & 0xFE10_E000) == 0xA410_A000 {
+        let (msz, esize, signed) = ld1_dtype((raw >> 21) & 0xF);
+        let (zt, pg, rn) = ((raw & 31) as u8, ((raw >> 10) & 7) as u8, ((raw >> 5) & 31) as u8);
+        return Some(if first_fault {
+            let rm = ((raw >> 16) & 31) as u8;
+            SveOp::Ldff1Reg {
+                zt,
+                pg,
+                rn,
+                rm,
+                esize,
+                msz,
+                signed,
+            }
+        } else {
+            let simm4 = sign_extend((raw >> 16) & 0xF, 4) as i8;
+            SveOp::Ldnf1Imm {
+                zt,
+                pg,
+                rn,
+                simm4,
+                esize,
+                msz,
+                signed,
+            }
         });
     }
     // Contiguous LD1/ST1: scalar+scalar (`..._4000`) and scalar+immediate (`LD1` `..._A000`, `ST1` `..._E000`).
@@ -3265,6 +3389,41 @@ fn exec_ld1(
     Ok(())
 }
 
+/// The loads of `LDFF1` and `LDNF1`. The first active lane of a first-fault load faults as any load does
+/// (`may_fault`). Any other lane that cannot be read ends the load: FFR is cleared from that lane up, and the lanes not
+/// read are zero.
+fn load_until_fault(
+    cpu: &mut Cpu,
+    mem: &mut Memory,
+    (zt, pg): (u8, u8),
+    (esize, msz, signed): (u8, u8, bool),
+    mut may_fault: bool,
+    address: impl Fn(&Cpu, u32) -> u64,
+) -> Result<(), CpuError> {
+    let pred = cpu.regs.read_p(pg);
+    let bits = 8u32 << esize;
+    let lanes = (cpu.regs.vl_bytes() >> esize) as u32;
+    let mut out = [0u128; 2];
+    for i in (0..lanes).filter(|&i| lane_active(pred, i, esize)) {
+        match load_element(mem, address(cpu, i), msz, signed) {
+            Ok(val) => put_lane(&mut out, i, bits, val),
+            Err(e) if may_fault => return Err(e),
+            Err(_) => {
+                cpu.regs.set_ffr(cpu.regs.ffr() & ((1u32 << (i << esize)) - 1));
+                break;
+            }
+        }
+        may_fault = false;
+    }
+    cpu.regs.write_z(zt, out);
+    Ok(())
+}
+
+/// The bits of a predicate at this vector length.
+fn all_predicate_bits(cpu: &Cpu) -> u32 {
+    u32::MAX >> (32 - cpu.regs.vl_bytes())
+}
+
 fn exec_st1(cpu: &Cpu, mem: &mut Memory, zt: u8, pg: u8, base: u64, (esize, msz): (u8, u8)) -> Result<(), CpuError> {
     let pred = cpu.regs.read_p(pg);
     let bytes = 1u64 << msz;
@@ -3425,6 +3584,7 @@ fn exec_vl(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
             sf,
             unsigned,
             eq,
+            down,
         } => {
             let elements = vl >> esize;
             // Operands are `rsize` bits wide and the running operand wraps at that width (`operand1 + 1` in the Arm
@@ -3434,19 +3594,28 @@ fn exec_vl(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
             let lim = cpu.regs.read_x(rm) & rmask;
             let mut count = 0u64;
             for _ in 0..elements {
-                let holds = if unsigned {
-                    if eq { cur <= lim } else { cur < lim }
+                let order = if unsigned {
+                    cur.cmp(&lim)
                 } else {
-                    let (a, b) = (sign_extend_u64(cur, rbits), sign_extend_u64(lim, rbits));
-                    if eq { a <= b } else { a < b }
+                    sign_extend_u64(cur, rbits).cmp(&sign_extend_u64(lim, rbits))
+                };
+                let holds = match (down, eq) {
+                    (false, false) => order.is_lt(),
+                    (false, true) => order.is_le(),
+                    (true, false) => order.is_ge(),
+                    (true, true) => order.is_gt(),
                 };
                 if !holds {
                     break;
                 }
                 count += 1;
-                cur = cur.wrapping_add(1) & rmask;
+                cur = cur.wrapping_add(if down { u64::MAX } else { 1 }) & rmask;
             }
-            let pred = pred_from_count(count, esize);
+            let mut pred = pred_from_count(count, esize);
+            if down {
+                // The same number of lanes, at the top.
+                pred = pred.checked_shl(((elements - count) << esize) as u32).unwrap_or(0);
+            }
             cpu.regs.write_p(pd, pred);
             pred_test_all_mask(cpu, pred, esize);
         }
@@ -3511,6 +3680,82 @@ fn exec_vl(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
                 let at = addr.wrapping_add(16 * i as u64);
                 mem.write_u64(at, *half as u64)?;
                 mem.write_u64(at.wrapping_add(8), (*half >> 64) as u64)?;
+            }
+        }
+        SveOp::SetFfr => cpu.regs.set_ffr(all_predicate_bits(cpu)),
+        SveOp::WrFfr { pn } => cpu.regs.set_ffr(cpu.regs.read_p(pn) & all_predicate_bits(cpu)),
+        SveOp::RdFfr { pd, pg, set_flags } => {
+            let mask = pg.map_or(all_predicate_bits(cpu), |pg| cpu.regs.read_p(pg));
+            let res = cpu.regs.ffr() & mask;
+            cpu.regs.write_p(pd, res);
+            if set_flags {
+                pred_test(cpu, mask, res, 0);
+            }
+        }
+        SveOp::Ldff1Reg {
+            zt,
+            pg,
+            rn,
+            rm,
+            esize,
+            msz,
+            signed,
+        } => {
+            let base = cpu.regs.read_x_or_sp(rn).wrapping_add(cpu.regs.read_x(rm) << msz);
+            load_until_fault(cpu, mem, (zt, pg), (esize, msz, signed), true, |_, i| {
+                base.wrapping_add(u64::from(i) << msz)
+            })?;
+        }
+        SveOp::Ldnf1Imm {
+            zt,
+            pg,
+            rn,
+            simm4,
+            esize,
+            msz,
+            signed,
+        } => {
+            let base = cpu
+                .regs
+                .read_x_or_sp(rn)
+                .wrapping_add(imm_vl_offset(vl, simm4, esize, msz));
+            load_until_fault(cpu, mem, (zt, pg), (esize, msz, signed), false, |_, i| {
+                base.wrapping_add(u64::from(i) << msz)
+            })?;
+        }
+        SveOp::PredCount {
+            rdn,
+            pm,
+            esize,
+            vector,
+            dec,
+            saturate,
+            sf,
+        } => {
+            let pred = cpu.regs.read_p(pm);
+            let count = (0..(vl >> esize) as u32)
+                .filter(|&i| lane_active(pred, i, esize))
+                .count() as i128;
+            let delta = if dec { -count } else { count };
+            let apply = |value: u64, bits: u32| match saturate {
+                Some(unsigned) => sat_add(value, delta, bits, unsigned),
+                None => value.wrapping_add(delta as u64) & lane_mask(bits),
+            };
+            if vector {
+                let bits = 8u32 << esize;
+                let src = cpu.regs.read_z(rdn);
+                let mut out = [0u128; 2];
+                for i in 0..(vl >> esize) as u32 {
+                    put_lane(&mut out, i, bits, apply(z_lane(src, i, bits), bits));
+                }
+                cpu.regs.write_z(rdn, out);
+            } else {
+                let bits = if sf { 64 } else { 32 };
+                let mut r = apply(cpu.regs.read_x(rdn), bits);
+                if !sf && saturate == Some(false) {
+                    r = sign_extend_u64(r, 32) as u64;
+                }
+                cpu.regs.write_x(rdn, r);
             }
         }
         SveOp::Ld1Reg {
@@ -5140,7 +5385,13 @@ fn exec_vl(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
             esize,
             msz,
             signed,
+            first_fault,
         } => {
+            if first_fault {
+                return load_until_fault(cpu, mem, (zt, pg), (esize, msz, signed), true, |cpu, i| {
+                    lane_address(cpu, address, i, esize, msz)
+                });
+            }
             let bits = 8u32 << esize;
             let pred = cpu.regs.read_p(pg);
             let mut out = [0u128; 2];
