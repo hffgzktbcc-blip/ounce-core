@@ -1,5 +1,7 @@
 use super::u64_map::U64Map;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 pub const PAGE_SIZE: usize = 4096;
@@ -198,6 +200,48 @@ impl PageData {
     #[inline]
     fn write(&mut self) -> &mut [u8; PAGE_SIZE] {
         &mut Arc::make_mut(&mut self.0).0
+    }
+}
+
+/// One page of `MAP_SHARED` memory, held in common by every address space that maps it. Each works on its own
+/// copy of the bytes and only one guest process runs at a time, so the one that stops running publishes what it
+/// stored and the one that starts takes that over ([`Memory::publish_shared`], [`Memory::refresh_shared`]).
+#[derive(Debug)]
+pub(crate) struct SharedFrame {
+    /// The bytes as last published; none until an address space has had to hand the CPU on.
+    latest: RefCell<Option<PageData>>,
+    _charge: Charge,
+}
+
+impl SharedFrame {
+    pub(crate) fn new() -> Rc<Self> {
+        Rc::new(Self {
+            latest: RefCell::new(None),
+            _charge: Charge::page_entry(),
+        })
+    }
+}
+
+/// One address space's hold on a [`SharedFrame`].
+#[derive(Debug, Clone)]
+struct Attached {
+    frame: Rc<SharedFrame>,
+    /// The bytes this space last published or took over. A store copies the page first, so a page that still
+    /// has these bytes has not been written.
+    seen: Option<PageData>,
+}
+
+impl Attached {
+    /// Hands on the page's bytes if this space has stored to them.
+    fn publish(&mut self, page: &Page) {
+        if self
+            .seen
+            .as_ref()
+            .is_none_or(|seen| !Arc::ptr_eq(&seen.0, &page.data.0))
+        {
+            *self.frame.latest.borrow_mut() = Some(page.data.clone());
+            self.seen = Some(page.data.clone());
+        }
     }
 }
 
@@ -406,6 +450,8 @@ pub struct Memory {
     /// Pages of a file mapping that lie wholly past the end of the file, by page number, with the
     /// mapping's permissions. They hold no bytes, so every access faults; Linux raises SIGBUS there.
     past_eof: std::collections::BTreeMap<u64, Permission>,
+    /// The `MAP_SHARED` pages, by page number.
+    shared: BTreeMap<u64, Attached>,
     /// Counts the entries of `past_eof` and `unmapped_code_gen` in `guest_bytes`.
     record_charge: Charge,
     /// Number of mapped pages carrying the FEAT_BTI guarded bit.
@@ -436,6 +482,7 @@ impl Clone for Memory {
         Self {
             pages: self.pages.clone(),
             past_eof: self.past_eof.clone(),
+            shared: self.shared.clone(),
             record_charge: self.record_charge.clone(),
             guarded_pages: self.guarded_pages,
             code_write_gen: self.code_write_gen,
@@ -452,6 +499,7 @@ impl Memory {
         Self {
             pages: PageTable::default(),
             past_eof: Default::default(),
+            shared: BTreeMap::new(),
             record_charge: Charge::default(),
             guarded_pages: 0,
             code_write_gen: 0,
@@ -566,6 +614,76 @@ impl Memory {
         stats
     }
 
+    /// Makes the mapped page at `addr` one of `frame`'s: it takes the frame's bytes, if any were published.
+    pub(crate) fn share_page(&mut self, addr: u64, frame: Rc<SharedFrame>) {
+        let Some(page) = self.pages.get_mut(&(addr >> 12)) else {
+            return;
+        };
+        let seen = frame.latest.borrow().clone();
+        if let Some(latest) = &seen {
+            page.data = latest.clone();
+        }
+        self.shared.insert(addr >> 12, Attached { frame, seen });
+    }
+
+    /// The frame of the `MAP_SHARED` page holding `addr`.
+    pub(crate) fn shared_frame(&self, addr: u64) -> Option<&Rc<SharedFrame>> {
+        self.shared.get(&(addr >> 12)).map(|attached| &attached.frame)
+    }
+
+    /// Whether any `MAP_SHARED` page lies in `start..start + size`.
+    pub(crate) fn has_shared_in(&self, start: u64, size: u64) -> bool {
+        let last = start.saturating_add(size.saturating_sub(1)) >> 12;
+        size != 0 && self.shared.range(start >> 12..=last).next().is_some()
+    }
+
+    pub(crate) fn has_shared(&self) -> bool {
+        !self.shared.is_empty()
+    }
+
+    /// Publishes what this space stored in its `MAP_SHARED` pages, before another process runs.
+    pub(crate) fn publish_shared(&mut self) {
+        for (num, attached) in &mut self.shared {
+            if let Some(page) = self.pages.get(num) {
+                attached.publish(page);
+            }
+        }
+    }
+
+    /// Takes over what other processes published, before this space's process runs again.
+    pub(crate) fn refresh_shared(&mut self) {
+        for (num, attached) in &mut self.shared {
+            let latest = attached.frame.latest.borrow();
+            let Some(latest) = latest.as_ref() else {
+                continue;
+            };
+            if attached
+                .seen
+                .as_ref()
+                .is_some_and(|seen| Arc::ptr_eq(&seen.0, &latest.0))
+            {
+                continue;
+            }
+            if let Some(page) = self.pages.get_mut(num) {
+                page.data = latest.clone();
+                attached.seen = Some(latest.clone());
+                if page.holds_code {
+                    self.code_write_gen += 1;
+                    page.code_write_gen = self.code_write_gen;
+                }
+            }
+        }
+    }
+
+    /// Lets go of a shared page that is about to be unmapped or replaced, keeping what was stored in it.
+    fn unshare(&mut self, page_num: u64) {
+        if let Some(mut attached) = self.shared.remove(&page_num)
+            && let Some(page) = self.pages.get(&page_num)
+        {
+            attached.publish(page);
+        }
+    }
+
     /// Allocate every page intersecting a contiguous virtual memory range.
     /// An empty range leaves existing mappings unchanged.
     ///
@@ -587,6 +705,7 @@ impl Memory {
 
         for page_idx in start_page..=last_page {
             self.past_eof.remove(&page_idx);
+            self.unshare(page_idx);
             if self.pages.get(&page_idx).is_some_and(|old| old.guarded) {
                 self.guarded_pages -= 1;
             }
@@ -722,6 +841,10 @@ impl Memory {
                     eprintln!("[NCE] moving guest page {from:#x} -> {to:#x} failed: {error}");
                 }
             }
+            self.unshare(dst_page_idx);
+            if let Some(attached) = self.shared.remove(&src_page_idx) {
+                self.shared.insert(dst_page_idx, attached);
+            }
             if let Some(mut page) = self.pages.remove(&src_page_idx) {
                 let moved_guarded = page.guarded;
                 if moved_guarded {
@@ -781,6 +904,7 @@ impl Memory {
             (first..=last).collect()
         };
         for page_idx in doomed {
+            self.unshare(page_idx);
             if let Some(page) = self.pages.remove(&page_idx) {
                 if page.guarded {
                     self.guarded_pages -= 1;

@@ -1287,6 +1287,38 @@ fn private_and_shared_futexes_are_apart_on_every_tier() {
     }
 }
 
+const SHMFORK: &[u8] = include_bytes!("../../tests/linux-elf/bin/shmfork.elf");
+
+/// `shmfork.c`: after a fork, stores to `MAP_SHARED` memory are seen by the other processes (anonymous and file
+/// pages), shared futexes on it wake their waiters, a process that waits on memory alone does not keep the CPU, and
+/// private memory stays apart. `shmfork.expected` is what the same calls print on real `x86_64` Linux 6.18
+/// (`qemu-aarch64` differs only where it lacks the robust list and does not see another process rewrite code), and CI
+/// runs this ELF on real `AArch64` Linux.
+#[test]
+fn shared_memory_stays_shared_across_fork_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/shmfork.expected"));
+    for tier in TIERS {
+        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                seed,
+                max_instructions: 200_000_000,
+                ..Options::default()
+            };
+            let r = run(SHMFORK, &["shmfork".into()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
+            assert_eq!(
+                r.stop,
+                Stop::Exited(0),
+                "{tier:?} deterministic={deterministic} seed={seed:?}"
+            );
+        }
+    }
+}
+
 const STOPCONT: &[u8] = include_bytes!("../../tests/linux-elf/bin/stopcont.elf");
 
 /// `stopcont.c` (#1091): `SIGSTOP`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` stop a process, `SIGCONT` resumes it, and

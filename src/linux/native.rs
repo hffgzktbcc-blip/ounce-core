@@ -250,8 +250,12 @@ fn drive_with_clock(
         match engine.run(cpu, mmu, &tick) {
             NceExit::Svc(id) => {
                 last_svc = elapsed();
-                match handle_svc(id, cpu, mmu, proc, &mut threads, out, &mut syscalls, None) {
+                let action = handle_svc(id, cpu, mmu, proc, &mut threads, out, &mut syscalls, None);
+                // natively the guest is the only process: no other one has waiters to wake
+                threads.take_remote_wakes();
+                match action {
                     SvcAction::Continue => {}
+                    SvcAction::WakeElsewhere { woken, .. } => cpu.regs.write_x(0, woken as u64),
                     // A child process needs its own copy of the address space, which the native
                     // engine's host window cannot give (see `impl Clone for Memory`).
                     SvcAction::Forked(_) => {
