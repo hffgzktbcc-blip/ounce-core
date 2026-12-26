@@ -759,8 +759,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - each timerfd takes one of the 1024 descriptors.
 - Expirations are counted when the timer is next looked at, not by a background clock.
 - A blocking `read` of an armed timer waits for it (a host sleep counted in the one-hour real-sleep total, or the
-  virtual clock moving under `--deterministic`), `ppoll` never waits, and a blocking `read` of a timer that is not armed
-  parks the thread like an empty pipe (a deadlock stop if no other thread can run).
+  virtual clock moving under `--deterministic`). While another thread of the process can run, the host does not sleep:
+  that thread runs and the read is tried again (not under `--deterministic`, where the clock moves at once, so a thread
+  that reads a timer in a loop makes guest time run fast). `ppoll` never waits, and a blocking `read` of a timer that is
+  not armed parks the thread like an empty pipe (a deadlock stop if no other thread can run).
 - The alarm clocks (`CLOCK_REALTIME_ALARM`, `CLOCK_BOOTTIME_ALARM`) fail with `EPERM`, as without `CAP_WAKE_ALARM`;
   `fchmod` of a timerfd is accepted and changes nothing.
 - `preadv` and `pwritev` work on seekable files.

@@ -1149,6 +1149,28 @@ fn timed_waits_run_out_in_the_order_of_their_deadlines_on_every_tier() {
     }
 }
 
+const TIMERREAD: &[u8] = include_bytes!("../../tests/linux-elf/bin/timerread.elf");
+
+/// `timerread.c`: a thread waiting in `read` on a timerfd holds up only itself. `timerread.expected` is what this same
+/// ELF prints under `qemu-aarch64` 8.2.2. Real time only: under `--deterministic` the read moves the clock at once.
+#[test]
+fn a_thread_reading_a_timerfd_does_not_hold_up_the_others_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/timerread.expected"));
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            max_instructions: 2_000_000_000,
+            ..Options::default()
+        };
+        let argv = ["timerread".to_string()];
+        let r = run(TIMERREAD, &argv, &opts, &mut cap, &mut |_| {});
+        let out = String::from_utf8_lossy(&cap.out);
+        assert_eq!(out, want, "{tier:?}: {r:?}");
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}");
+    }
+}
+
 const POLLWAIT: &[u8] = include_bytes!("../../tests/linux-elf/bin/pollwait.elf");
 
 /// `pollwait.c`: a `ppoll` with no timeout waits for a pipe to fill or drain, a hang-up, a timer, an epoll instance, an
