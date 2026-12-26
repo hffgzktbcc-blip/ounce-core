@@ -1,0 +1,7 @@
+read_with_data=3
+read_interrupted=-4
+read_after=3
+read_restarted=3
+write_interrupted=-4
+read_killed=-4
+read_ignoring=2

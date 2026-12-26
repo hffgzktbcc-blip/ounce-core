@@ -454,8 +454,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - Each thread owns its signal mask (inherited on `clone(CLONE_THREAD)`), its `sigaltstack` (starts `SS_DISABLE` on new
   threads, matching Linux 6.18.65), and its `tgkill`/`tkill` queue; raised signals with guest handlers are delivered to
   the targeted thread (or an unblocked thread for process-directed signals) at syscall and slice boundaries on every
-  engine (`mt_signals.elf`). Blocked `read`/`futex` calls are still not interrupted by a raised signal (a `read` of a
-  signalfd is, and so is a waiting `pselect6`, `epoll_pwait` or `ppoll`).
+  engine (`mt_signals.elf`). A handled signal ends a waiting `read`, `write` or `flock` with `EINTR`, or with `SA_RESTART`
+  has it run again (`tests/linux-elf/src/blockedio.c`), as it ends a waiting `pselect6`, `epoll_pwait` or `ppoll`. A
+  blocked `futex` call is still not interrupted by a raised signal.
 - `rt_sigtimedwait` (`sigwait`, `sigwaitinfo`, `sigtimedwait`) takes a signal from the thread's queue or the process's,
   in Linux's order, with its `siginfo`. A process-directed signal goes to the first thread in creation order that waits
   for it or does not block it, and a handled signal that is not waited for ends the wait with `EINTR` (`sigwait.elf`).
@@ -591,8 +592,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - `kill` and `rt_sigqueueinfo` (`sigqueue`) aimed at another guest process resolve against the task table: a live target
   gets the signal, a default-terminate action (`SIGKILL` included, which no handler can take) ends it at once — its parent
   reaps the signalled wait status and gets the `CLD_KILLED` exit signal above — while a handler or a blocked signal waits
-  for the target's next syscall boundary and a blocked `read`/`futex` is not interrupted (the `SIGALRM` limit; a
-  signalfd `read` or a waiting `ppoll` is).
+  for the target's next syscall boundary. A handled signal ends a waiting `read`, `write` or `ppoll` there, and not a
+  blocked `futex` (the `SIGALRM` limit).
 - A pid that neither lives nor lingers as an unreaped child is `ESRCH`; a zombie's pid answers 0 and drops the signal,
   as on Linux.
 - Process groups and sessions are only data for the caller: the first process leads group and session 1, a forked child
@@ -794,10 +795,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   reserves nothing), `sync`, `syncfs` and `close_range` (`CLOSE_RANGE_UNSHARE` has no effect: threads keep one descriptor
   table) work.
 - `alarm`, `setitimer` and `getitimer` work for `ITIMER_REAL`: `SIGALRM` is noticed at system calls and at least every
-  200,000 instructions, and it cuts short `nanosleep`, `clock_nanosleep` and `pause`, and a waiting `pselect6` or
-  `epoll_pwait`, with `EINTR`.
-- It does not interrupt a blocked `read` (other than of a signalfd), `write` or `futex` wait, or a sleep while another
-  thread can run; while it is armed, a `ppoll` of pipes or `eventfd`s does not wait.
+  200,000 instructions, and it cuts short `nanosleep`, `clock_nanosleep` and `pause`, and a waiting `pselect6`,
+  `epoll_pwait`, `read`, `write` or `flock`, with `EINTR` (`read`, `write` and `flock` run again under `SA_RESTART`).
+- It does not interrupt a blocked `futex` wait, or a sleep while another thread can run; while it is armed, a `ppoll` of pipes or `eventfd`s does not wait.
 - With several threads, a `SIGALRM` that one thread takes can also make another thread's `pause` or `nanosleep` return
   `EINTR` with no handler run on that thread, where Linux leaves it waiting.
 - With `--deterministic` the timer counts one nanosecond per instruction on top of the virtual clock, so in a loop with
@@ -1097,9 +1097,9 @@ it does not do or show:
   in `rt_sigtimedwait` (`mt_signals.elf`,
   `a_raised_signal_with_a_handler_and_two_threads_delivers_to_the_target_thread`,
   `raised_signals_and_brk_reach_guest_handlers_on_every_tier`).
-- Delivery happens at syscall return (`rt_sigreturn` included), thread switches, and slice boundaries; blocked `read`
-  and `futex` calls are not interrupted (a `read` of a signalfd is, and so is a waiting `pselect6`, `epoll_pwait` or
-  `ppoll`).
+- Delivery happens at syscall return (`rt_sigreturn` included), thread switches, and slice boundaries; a waiting
+  `read`, `write`, `flock`, `pselect6`, `epoll_pwait` or `ppoll` is ended by a handled signal, a blocked `futex` call
+  is not.
 - `--cpu=native` delivers raised signals the same way but not a `BRK`'s `SIGTRAP`
   (`raised_signals_reach_guest_handlers_natively_but_brk_does_not`).
 - Synchronous `SIGILL`, `SIGBUS`, and guarded `SIGSEGV` faults reach guest handlers natively

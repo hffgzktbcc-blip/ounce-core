@@ -464,7 +464,7 @@ pub(super) fn handle_svc(
             len_ptr: args[2],
         };
     }
-    let outcome = match guarded(|| proc.dispatch(nr, args, mmu, out)) {
+    let mut outcome = match guarded(|| proc.dispatch(nr, args, mmu, out)) {
         Ok(o) => o,
         Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
     };
@@ -476,7 +476,13 @@ pub(super) fn handle_svc(
         || (matches!(nr, SYS_PREADV2 | SYS_PWRITEV2) && args[5] as u32 & RWF_NOWAIT == 0);
     // a held `flock` also waits without LOCK_NB, whatever the descriptor's O_NONBLOCK says
     let locked = nr == SYS_FLOCK && args[1] as u32 & LOCK_NB == 0;
-    let blocked = outcome == Outcome::Return(-EAGAIN) && (locked || (waits && proc.is_blocking_stream(args[0])));
+    let mut blocked = outcome == Outcome::Return(-EAGAIN) && (locked || (waits && proc.is_blocking_stream(args[0])));
+    // a handled signal ends such a wait, or restarts the call
+    if !blocked {
+        proc.end_io_wait();
+    } else if let Some(ends) = proc.wait_for_io() {
+        (outcome, blocked) = (ends, false);
+    }
     // `pselect6`, `ppoll`, `epoll_pwait` and `rt_sigsuspend` answer EAGAIN only to ask the thread to wait
     let selecting = matches!(nr, SYS_PSELECT6 | SYS_PPOLL | SYS_EPOLL_PWAIT | SYS_RT_SIGSUSPEND)
         && outcome == Outcome::Return(-EAGAIN);

@@ -93,6 +93,8 @@ pub(super) enum SigWait {
     },
     /// A blocking `read` of a signalfd.
     Read(SignalRead),
+    /// A `read`, `write` or `flock` with nothing to do yet, which takes no signal.
+    Io,
     /// A `pselect6`, `epoll_pwait` or signalfd `ppoll` with nothing ready, which takes no signal. The call's mask is in
     /// force while it waits; `saved` is the thread's own.
     Ready { saved: u64 },
@@ -113,14 +115,14 @@ impl SigWait {
         match self {
             Self::Timed { set, .. } => *set,
             Self::Read(read) => read.mask.get(),
-            Self::Ready { .. } => 0,
+            Self::Io | Self::Ready { .. } => 0,
         }
     }
 
     fn deadline(&self) -> Option<u128> {
         match self {
             Self::Timed { deadline, .. } => *deadline,
-            Self::Read(_) | Self::Ready { .. } => None,
+            Self::Read(_) | Self::Io | Self::Ready { .. } => None,
         }
     }
 }
@@ -826,6 +828,46 @@ impl Process {
         }
     }
 
+    /// Ends the current thread's wait for a handled signal: with `EINTR`, or with `SA_RESTART` to run the call again
+    /// after the handler. The flags of the handler that is framed first decide, as in the kernel.
+    fn interrupted(&mut self) -> Outcome {
+        self.sigwaits.remove(&self.current_tid);
+        let restart = self.next_signal_for_current(!self.signal_mask).is_some_and(|i| {
+            let action = self.sigactions[self.signals[i].sig as usize];
+            u64::from_le_bytes(action[8..16].try_into().unwrap()) & SA_RESTART != 0
+        });
+        if restart {
+            Outcome::Restart
+        } else {
+            Outcome::Return(-EINTR)
+        }
+    }
+
+    /// A `read`, `write` or `flock` found nothing to do and is about to wait, again perhaps. `None` lets it wait, as
+    /// a wait that a signal ends; otherwise a handled signal, or what the alarm did, ends it now.
+    pub(super) fn wait_for_io(&mut self) -> Option<Outcome> {
+        let tid = self.current_tid;
+        let nothing_can_run = std::mem::take(&mut self.wait_expired);
+        self.sigwaits.insert(tid, SigWait::Io);
+        if nothing_can_run && let Some(stop) = self.pass_time_in_wait(tid) {
+            return Some(stop);
+        }
+        if self.itimer_due() {
+            let fired = self.fire_itimer();
+            if fired != Outcome::Return(0) {
+                return Some(fired);
+            }
+        }
+        self.wait_interrupted(tid).then(|| self.interrupted())
+    }
+
+    /// A `read`, `write` or `flock` got its answer: whatever wait it was in is over.
+    pub(super) fn end_io_wait(&mut self) {
+        if matches!(self.sigwaits.get(&self.current_tid), Some(SigWait::Io)) {
+            self.sigwaits.remove(&self.current_tid);
+        }
+    }
+
     /// `rt_sigtimedwait(set, info, timeout, sigsetsize)`, behind `sigwait`, `sigwaitinfo` and `sigtimedwait`, with
     /// the kernel's errno order. A call that has to wait answers [`Outcome::WaitForSignal`]: the runner blocks the
     /// thread and runs the call again once [`Process::signal_wait_ready`] says so, or once no guest task can run.
@@ -927,17 +969,7 @@ impl Process {
         } else if nonblock {
             -EAGAIN
         } else if self.wait_interrupted(tid) {
-            self.sigwaits.remove(&tid);
-            // the flags of the handler that is framed first decide, as in the kernel
-            let restart = self.next_signal_for_current(!self.signal_mask).is_some_and(|i| {
-                let action = self.sigactions[self.signals[i].sig as usize];
-                u64::from_le_bytes(action[8..16].try_into().unwrap()) & SA_RESTART != 0
-            });
-            return if restart {
-                Outcome::Restart
-            } else {
-                Outcome::Return(-EINTR)
-            };
+            return self.interrupted();
         } else {
             return Outcome::WaitForSignal;
         };
@@ -1205,6 +1237,7 @@ impl Process {
         let (timeout, what) = match self.sigwaits.get(&tid)? {
             SigWait::Timed { deadline, .. } => (deadline.map(|d| d.saturating_sub(now)), "asked sigtimedwait to wait"),
             SigWait::Read(_) => (None, "asked a signalfd read to wait"),
+            SigWait::Io => (None, "asked a blocked read or write to wait"),
             // `pselect6` and `epoll_pwait` let their own time pass
             SigWait::Ready { .. } => return None,
         };
