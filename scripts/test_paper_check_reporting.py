@@ -91,7 +91,7 @@ class PaperCheckReportingTests(unittest.TestCase):
 
 
 class KnownAnswerNamingTests(unittest.TestCase):
-    def test_live_headlines_do_not_turn_109_checks_into_paper_reproductions(self):
+    def test_live_headlines_do_not_turn_110_checks_into_paper_reproductions(self):
         live_documents = [
             ROOT / "README.md",
             ROOT / "docs" / "science" / "README.md",
@@ -107,11 +107,13 @@ class KnownAnswerNamingTests(unittest.TestCase):
                 self.assertNotIn("108 paper checks", text)
                 self.assertNotIn("108 known-answer paper checks", text)
                 self.assertNotIn("109 paper checks", text)
+                self.assertNotIn("110 paper checks", text)
                 self.assertNotIn("109 known-answer paper checks", text)
+                self.assertNotIn("110 known-answer paper checks", text)
 
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("109 published known-answer checks", readme)
-        self.assertIn("Not 109 paper reproductions", readme)
+        self.assertIn("110 published known-answer checks", readme)
+        self.assertIn("Not 110 paper reproductions", readme)
 
     def test_suite_explains_evidence_type_and_the_old_79_count(self):
         text = (PAPER_CHECKS / "README.md").read_text(encoding="utf-8")

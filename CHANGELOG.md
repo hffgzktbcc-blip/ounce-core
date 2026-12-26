@@ -4,7 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
-- Verify: a published known-answer check for tunnelling, [`barrier-tunnelling`](docs/verify/paper-checks/barrier-tunnelling/tunnel.c): the Schrödinger equation for a rectangular barrier solved numerically in C (a classical simulation, no quantum hardware), compared with the closed-form transmission coefficient of OpenStax University Physics Volume 3, section 7.6, within 1e-10. There are now 109 checks.
+- Verify: a published known-answer check for Grover search, [`grover-bbht-1996`](docs/verify/paper-checks/grover-bbht-1996/grover.c): a classical state-vector simulation in C (no quantum hardware) compared with the closed formula of Boyer, Brassard, Høyer and Tapp within 1e-11. There are now 110 checks.
+- Verify: a published known-answer check for tunnelling, [`barrier-tunnelling`](docs/verify/paper-checks/barrier-tunnelling/tunnel.c): the Schrödinger equation for a rectangular barrier solved numerically in C (a classical simulation, no quantum hardware), compared with the closed-form transmission coefficient of OpenStax University Physics Volume 3, section 7.6, within 1e-10. There are now 110 checks.
 
 ## v1.3.0 (2026-12-28)
 

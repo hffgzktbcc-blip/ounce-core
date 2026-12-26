@@ -1,0 +1,37 @@
+{
+  "schema": "ounce.paper-check.v0",
+  "paper": {
+    "title": "Tight bounds on quantum searching",
+    "authors": ["Michel Boyer", "Gilles Brassard", "Peter Høyer", "Alain Tapp"],
+    "venue": "arXiv:quant-ph/9605034v1, 23 May 1996 (PhysComp96 full paper, draft of 10 May 1996)",
+    "year": 1996,
+    "text_read": "https://arxiv.org/pdf/quant-ph/9605034 (fetched 2026-12-26)"
+  },
+  "program": {
+    "source": "grover.c",
+    "how": "written for ounce-core: a real state vector of N = 2^n doubles, Hadamard gates applied one qubit at a time, and the iteration G = -T S0 T S_A of section 6 of the paper; sin and cos by Taylor series; no libm and no third-party code. This is a classical simulation of quantum mechanics; no quantum hardware is involved",
+    "target": "static freestanding aarch64 Linux ELF, run with `ounce-core run-elf --cpu=tier3`; the same source also builds natively (-DHOST) for a bit-for-bit comparison"
+  },
+  "claims_checked": [
+    "equation (3): after j = 0 .. 2m+1 iterations, m = floor(pi/(4 theta)), every amplitude of the simulated state equals sin((2j+1)theta)/sqrt(t) (marked) or cos((2j+1)theta)/sqrt(N-t) (unmarked), and the success probability equals sin^2((2j+1)theta), sin^2(theta) = t/N",
+    "cases (N, t): (4,1), (16,4), (1024,256), (64,1), (256,1), (1024,1), (1024,4), (2048,3), (4096,1), (4096,7)",
+    "section 3: after m iterations the probability of failure is at most t/N",
+    "section 3.1: for t = N/4 one iteration gives certainty",
+    "section 3, numerical example N = 2^20, t = 1: m = 804 and success probability 0.8442 after 596 iterations (the closed formula only; no state vector of that size is simulated)"
+  ],
+  "expected_values_source": {
+    "what": "the closed formula and the numbers printed in the paper",
+    "url": "https://arxiv.org/pdf/quant-ph/9605034",
+    "fetched": "2026-12-26",
+    "tolerance": "fixed before the first run. 1e-11 absolute for amplitudes and probabilities: the simulation has no discretisation error, only rounding. A Hadamard layer computes (a +- b)/sqrt(2), at most 3u relative per result including the rounded 1/sqrt(2) (u = 2^-53), so at most 3u in the 2-norm of the state; the sign flips are exact; preparation is n layers and each iteration 2n layers; with n <= 12 and at most 101 iterations the state error is at most 3*12*203*u = 8.2e-13 and the probability error twice that, 1.7e-12. The paper's 0.8442 has four decimals, so 5e-5."
+  },
+  "negative_control": "tried on scratch copies, not committed: with 1/sqrt(2) cut to 0.7071067, and with the oracle skipping table entry 3, all 10 state-vector cases print FAIL and the program exits 1 (ounce-core Tier-3, qemu-aarch64 and native x86-64 builds)",
+  "not_checked": [
+    "searching with an unknown number of solutions, quantum counting and the lower bound (sections 4, 5 and 7)",
+    "the asymptotic figures (0.58278 sqrt(N/t), 0.84458, 0.69003 sqrt(N/t))",
+    "noise, measurement sampling, gate decompositions of the oracle or of S0, and anything about quantum hardware",
+    "speed or cost of the algorithm; emulator run time says nothing about either",
+    "Tier-4 and native ARM64 execution in this script"
+  ],
+  "what_a_pass_means": "the simulated state vector run on ounce-core agrees with the paper's closed formula within 1e-11 for the listed cases. It is a classical simulation: evidence about ounce-core's floating-point arithmetic and about these cases, not about quantum hardware and not for every N and t."
+}
