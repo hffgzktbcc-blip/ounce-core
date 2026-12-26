@@ -1,0 +1,63 @@
+shared waiter
+  wake_private=0
+  wake_shared=1
+  waiter=0
+private waiter
+  wake_shared=0
+  wake_private=1
+  waiter=0
+private bitset waiter
+  wake_shared=0
+  wake_private=1
+  waiter=0
+one of each
+  wake_private=1
+  wake_shared=1
+  waiter=0
+  waiter=0
+requeue
+  cmp_requeue_private=1
+  wake_other_shared=0
+  requeue_private_again=0
+  wake_word_shared=1
+  wake_other_private=1
+  waiter=0
+  waiter=0
+wake_op
+  wake_op_private=1
+  wake_shared=1
+  waiter=0
+  waiter=0
+exit, private wait on the tid
+  wait=-110
+  cleared=1
+exit, shared wait on the tid
+  wait=0
+  cleared=1
+owner exits, private wait
+  wait=-110
+  owner_died=1
+owner exits, shared wait
+  wait=0
+  owner_died=1
+private pi waiter
+  wake_private=-22
+  wake_shared=0
+  unlock=0
+  waiter=0
+shared pi waiter
+  wake_private=0
+  wake_shared=-22
+  unlock=0
+  waiter=0
+addresses
+  wake_unmapped_shared=-14
+  wake_unmapped_private=0
+  wake_misaligned_shared=-22
+  wake_misaligned_private=-22
+  wait_misaligned=-22
+  requeue_to_unmapped_shared=-14
+  requeue_to_unmapped_private=0
+  requeue_to_misaligned=-22
+  wake_op_from_unmapped_shared=-14
+  wake_op_from_unmapped_private=0

@@ -1242,6 +1242,37 @@ fn the_coarse_clocks_answer_as_on_linux_on_every_tier() {
     }
 }
 
+const FUTEXKEYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/futexkeys.elf");
+
+/// `futexkeys.c` (#1091): private and shared futexes on one word are woken and requeued apart, the exit and
+/// robust-list wakes are shared ones, and bad addresses fail as Linux builds a key. `futexkeys.expected` is what the
+/// same calls print on real `x86_64` Linux 6.18 (`qemu-aarch64` differs only in the robust list, which it lacks),
+/// and CI runs this ELF on real `AArch64` Linux.
+#[test]
+fn private_and_shared_futexes_are_apart_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/futexkeys.expected"));
+    for tier in TIERS {
+        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                seed,
+                max_instructions: 100_000_000,
+                ..Options::default()
+            };
+            let r = run(FUTEXKEYS, &["futexkeys".into()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
+            assert_eq!(
+                r.stop,
+                Stop::Exited(0),
+                "{tier:?} deterministic={deterministic} seed={seed:?}"
+            );
+        }
+    }
+}
+
 const WAITINTR: &[u8] = include_bytes!("../../tests/linux-elf/bin/waitintr.elf");
 
 /// `waitintr.c` (#1091): a handled signal ends a blocked `pselect6` or `epoll_pwait` with `EINTR`, whether a timer,
@@ -3205,8 +3236,9 @@ impl GuestAsm {
         at
     }
 
-    /// Zeroed scratch bytes in the data area; returns their label.
+    /// Zeroed scratch bytes in the data area, 4-byte aligned as a futex word must be; returns their label.
     fn scratch(&mut self, len: usize) -> u64 {
+        self.data.resize(self.data.len().next_multiple_of(4), 0);
         let at = self.data.len() as u64;
         self.data.resize(self.data.len() + len, 0);
         at

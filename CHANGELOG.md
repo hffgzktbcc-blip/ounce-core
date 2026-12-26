@@ -6,6 +6,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Fixed: in `run-elf`, a private and a shared futex on the same word were one futex, so a wake of one kind could end a wait of the other; misaligned and unmapped futex addresses now fail as on Linux ([#1091](https://github.com/hffgzktbcc-blip/ounce-core/issues/1091)).
 - Fixed: `run-elf` has `CLOCK_REALTIME_COARSE` and `CLOCK_MONOTONIC_COARSE`; `clock_gettime` and `clock_getres` answered `EINVAL` for them.
 - Fixed: in `run-elf`, `pause()` returned 0 at once unless an interval timer was armed; it now waits until a handled signal and returns `EINTR`.
 - `run-elf` implements `getsockname` and `getpeername`. bash asks about its input when it starts, so every bash script printed `unimplemented Linux syscall 205`.
