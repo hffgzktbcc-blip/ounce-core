@@ -1093,6 +1093,29 @@ fn a_signal_ends_or_restarts_a_waiting_read_as_on_linux_on_every_tier() {
     }
 }
 
+const FORKRANDOM: &[u8] = include_bytes!("../../tests/linux-elf/bin/forkrandom.elf");
+
+/// `forkrandom.c`: a parent and two children each draw from `getrandom` and `/dev/urandom`, and none of the draws
+/// repeats another, with and without `--deterministic`. `forkrandom.expected` is the `qemu-aarch64` 8.2.2 output.
+#[test]
+fn forked_processes_do_not_repeat_each_others_random_bytes_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/forkrandom.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                ..Options::default()
+            };
+            let r = run(FORKRANDOM, &["forkrandom".to_string()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
+        }
+    }
+}
+
 const CNTVCT: &[u8] = include_bytes!("../../tests/linux-elf/bin/cntvct.elf");
 
 /// `cntvct.c`: under `--deterministic` the virtual counter counts retired instructions, so every engine reads the

@@ -968,6 +968,9 @@ struct SharedFiles {
     /// The file pages that some process maps `MAP_SHARED`, by inode and offset, so that a second process that
     /// maps one gets the same memory, also once the file is unlinked.
     file_pages: RefCell<BTreeMap<(u64, u64), Weak<FilePage>>>,
+    /// The state of the random stream behind `getrandom` and `/dev/urandom`: one for the whole run, as for one kernel,
+    /// so that no process repeats another's bytes.
+    rng: Cell<u64>,
 }
 
 #[derive(Clone)]
@@ -1047,7 +1050,6 @@ pub struct Process {
     pub(super) job_event: Option<JobEvent>,
     /// `MAX_HOST_FILES_TOTAL`, lowered by unit tests so they need not hold a gigabyte.
     host_files_limit: u64,
-    rng: u64,
     warned_epoll: bool,
     /// `--strict-syscalls`: an unknown syscall number stops the run instead of returning `-ENOSYS`.
     pub(super) strict_syscalls: bool,
@@ -1373,6 +1375,7 @@ impl Process {
                 next_ino: Cell::new(10),
                 epolls: RefCell::new(BTreeMap::new()),
                 file_pages: RefCell::new(BTreeMap::new()),
+                rng: Cell::new(super::host_entropy()),
             }),
             wait_timed: false,
             wait_expired: false,
@@ -1381,7 +1384,6 @@ impl Process {
             stopped: false,
             job_event: None,
             host_files_limit: MAX_HOST_FILES_TOTAL,
-            rng: super::host_entropy(),
             warned_epoll: false,
             strict_syscalls: false,
             noted_unknown: Default::default(),
@@ -2106,7 +2108,7 @@ impl Process {
             Some(InodeKind::Urandom) => {}
             _ => return None,
         }
-        Some(random_bytes(&mut self.rng, count))
+        Some(random_bytes(&self.shared_files.rng, count))
     }
 
     fn sys_getdents64(&mut self, fd: u64, dirp: u64, count: u64, mmu: &mut Memory) -> Outcome {
@@ -2369,11 +2371,12 @@ impl Process {
     }
 
     pub fn new_deterministic(brk_start: u64) -> Self {
-        Self {
+        let process = Self {
             deterministic_ticks: Some(0),
-            rng: RNG_SEED,
             ..Self::new(brk_start)
-        }
+        };
+        process.shared_files.rng.set(RNG_SEED);
+        process
     }
 
     /// `setsid()`: the caller becomes the leader of a new session and of a new process group, both named by its
@@ -5851,7 +5854,7 @@ impl Process {
             return -EINVAL;
         }
         let n = len.min(MAX_GETRANDOM);
-        let data = random_bytes(&mut self.rng, n as usize);
+        let data = random_bytes(&self.shared_files.rng, n as usize);
         if mmu.write_bytes(buf, &data).is_err() {
             return -EFAULT;
         }
@@ -9539,14 +9542,14 @@ fn remap_path(path: &str, from: &str, to: &str) -> Option<String> {
 }
 
 /// The next `n` bytes of the guest's xorshift random stream (whole 8-byte steps, cut to `n`).
-fn random_bytes(rng: &mut u64, n: usize) -> Vec<u8> {
+fn random_bytes(rng: &Cell<u64>, n: usize) -> Vec<u8> {
     let mut data = Vec::with_capacity(n + 7);
     while data.len() < n {
-        let mut x = *rng;
+        let mut x = rng.get();
         x ^= x << 13;
         x ^= x >> 7;
         x ^= x << 17;
-        *rng = x;
+        rng.set(x);
         data.extend_from_slice(&x.wrapping_mul(0x2545_F491_4F6C_DD1D).to_le_bytes());
     }
     data.truncate(n);
