@@ -11,6 +11,7 @@
 //! - Unpredicated and predicated (`Pg/M`) `FADD`/`FSUB`/`FMUL`, `FABS`/`FNEG`/`FSQRT`, `FMAX`/`FMIN`/`FMAXNM`/`FMINNM`, and `FMLA`/`FMLS`/`FNMLA`/`FNMLS`/`FMAD`/`FMSB`/`FNMAD`/`FNMSB` via `softfp`
 //! - Immediate operand: integer `ADD`/`SUB`/`SUBR` and saturating forms, `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FDUP`/`FCPY`, unpredicated `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN`, `FCM<cc> #0.0`
 //! - Element counts on vectors (`INC`/`DEC<H|W|D>`) and saturating `SQINC`/`UQINC`/`SQDEC`/`UQDEC` (vector and scalar)
+//! - Gather loads and scatter stores (not first-faulting)
 //! - `LASTA`, `LASTB`, `CLASTA`, `CLASTB`
 //! - SVE2 `HISTSEG`, `HISTCNT`, `MATCH`, `NMATCH`
 //! - `CPY` from a general or SIMD&FP register and predicate `SEL`
@@ -110,6 +111,31 @@ pub enum VecIntOp {
     Uqadd,
     Sqsub,
     Uqsub,
+}
+
+/// How a gather or scatter forms the address of each lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VectorAddress {
+    /// `[Xn|SP, Zm.<T>{, <extend>}{ #msz}]`: a base register plus an offset from each lane of `Zm`.
+    Offsets {
+        rn: u8,
+        zm: u8,
+        extend: OffsetExtend,
+        scaled: bool,
+    },
+    /// `[Zn.<T>{, #imm}]`: each lane of `Zn` plus `imm` elements.
+    Bases { zn: u8, imm: u8 },
+}
+
+/// How a lane of `Zm` becomes an offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OffsetExtend {
+    /// The low 32 bits, zero-extended.
+    Uxtw,
+    /// The low 32 bits, sign-extended.
+    Sxtw,
+    /// The whole 64-bit lane.
+    Lsl,
 }
 
 /// Where a `LASTA`/`LASTB`/`CLASTA`/`CLASTB` element goes.
@@ -879,6 +905,23 @@ pub enum SveOp {
         esize: u8,
         negate: bool,
     },
+    /// `LD1*` gather: each active lane loads from its own address (zeroing). No first-faulting forms.
+    Gather {
+        zt: u8,
+        pg: u8,
+        address: VectorAddress,
+        esize: u8,
+        msz: u8,
+        signed: bool,
+    },
+    /// `ST1*` scatter: each active lane stores to its own address. Nothing is written if any of them faults.
+    Scatter {
+        zt: u8,
+        pg: u8,
+        address: VectorAddress,
+        esize: u8,
+        msz: u8,
+    },
     /// `LASTA`/`LASTB` take the element after or at the last active one. `CLASTA`/`CLASTB` (`conditional`) keep the
     /// destination's value when nothing is active, and also have a form that fills a vector.
     Last {
@@ -1256,6 +1299,88 @@ fn ld1_dtype(dtype: u32) -> (u8, u8, bool) {
     }
 }
 
+/// The gather loads and scatter stores with vector addresses. Bit 13 of a load selects the first-faulting form,
+/// which is not decoded.
+fn gather_scatter(raw: u32) -> Option<SveOp> {
+    let zt = (raw & 31) as u8;
+    let pg = ((raw >> 10) & 7) as u8;
+    let msz = ((raw >> 23) & 3) as u8;
+    let (bit22, bit21, bit15) = ((raw >> 22) & 1, (raw >> 21) & 1, (raw >> 15) & 1);
+    let field5 = ((raw >> 5) & 31) as u8;
+    let field16 = ((raw >> 16) & 31) as u8;
+    let offsets = |extend, scaled| VectorAddress::Offsets {
+        rn: field5,
+        zm: field16,
+        extend,
+        scaled,
+    };
+    let bases = VectorAddress::Bases {
+        zn: field5,
+        imm: field16,
+    };
+    let extend32 = |xs: u32| {
+        if xs == 0 {
+            OffsetExtend::Uxtw
+        } else {
+            OffsetExtend::Sxtw
+        }
+    };
+    match raw >> 25 {
+        // Loads of S lanes (0x84, 0x85) and D lanes (0xC4, 0xC5).
+        top @ (0x42 | 0x62) if (raw >> 13) & 1 == 0 => {
+            let esize = if top == 0x42 { 2 } else { 3 };
+            let signed = (raw >> 14) & 1 == 0;
+            if msz > esize || (signed && msz == esize) {
+                return None;
+            }
+            let address = match (bit15, bit22, bit21) {
+                // 32-bit offsets; a scaled byte load does not exist.
+                (0, xs, scaled) if scaled == 0 || msz != 0 => offsets(extend32(xs), scaled != 0),
+                (1, 0, 1) => bases,
+                (1, 1, scaled) if esize == 3 && (scaled == 0 || msz != 0) => offsets(OffsetExtend::Lsl, scaled != 0),
+                _ => return None,
+            };
+            Some(SveOp::Gather {
+                zt,
+                pg,
+                address,
+                esize,
+                msz,
+                signed,
+            })
+        }
+        // Stores (0xE4, 0xE5): bits 15:13 are 1x0 for 32-bit offsets and 101 for 64-bit offsets or vector bases.
+        0x72 if bit15 == 1 => {
+            let (esize, address) = if (raw >> 13) & 1 == 0 {
+                let xs = (raw >> 14) & 1;
+                let scaled = bit21 != 0;
+                if scaled && msz == 0 {
+                    return None;
+                }
+                (if bit22 == 0 { 3 } else { 2 }, offsets(extend32(xs), scaled))
+            } else if (raw >> 14) & 1 == 0 {
+                match (bit22, bit21) {
+                    (0, 0) => (3, offsets(OffsetExtend::Lsl, false)),
+                    (0, 1) if msz != 0 => (3, offsets(OffsetExtend::Lsl, true)),
+                    (1, 0) => (3, bases),
+                    (1, 1) => (2, bases),
+                    _ => return None,
+                }
+            } else {
+                return None;
+            };
+            (msz <= esize).then_some(SveOp::Scatter {
+                zt,
+                pg,
+                address,
+                esize,
+                msz,
+            })
+        }
+        _ => None,
+    }
+}
+
 /// `VFPExpandImm`: the floating-point value of `imm8` in the element format of `esize` (1 half, 2 single, 3 double).
 fn vfp_expand_imm(imm8: u32, esize: u8) -> u64 {
     let (ebits, fbits) = match esize {
@@ -1621,6 +1746,9 @@ pub fn decode(raw: u32) -> Option<SveOp> {
                 }
             });
         }
+    }
+    if let Some(op) = gather_scatter(raw) {
+        return Some(op);
     }
     // LD1R*: load and broadcast one element.
     if (raw & 0xFE40_8000) == 0x8440_8000 {
@@ -3170,6 +3298,24 @@ fn exec_st_struct(
         }
     }
     Ok(())
+}
+
+/// The address one lane of a gather or scatter uses.
+fn lane_address(cpu: &Cpu, address: VectorAddress, lane: u32, esize: u8, msz: u8) -> u64 {
+    let bits = 8u32 << esize;
+    let of = |z: u8| (cpu.regs.read_q(z) >> (lane * bits)) as u64 & lane_mask(bits);
+    match address {
+        VectorAddress::Offsets { rn, zm, extend, scaled } => {
+            let offset = match extend {
+                OffsetExtend::Uxtw => of(zm) & 0xFFFF_FFFF,
+                OffsetExtend::Sxtw => sign_extend_u64(of(zm) & 0xFFFF_FFFF, 32) as u64,
+                OffsetExtend::Lsl => of(zm),
+            };
+            let shift = if scaled { msz } else { 0 };
+            cpu.regs.read_x_or_sp(rn).wrapping_add(offset << shift)
+        }
+        VectorAddress::Bases { zn, imm } => of(zn).wrapping_add(u64::from(imm) << msz),
+    }
 }
 
 /// Execute a decoded [`SveOp`] on `cpu` and `mem`.
@@ -4910,6 +5056,51 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             }
             cpu.regs.p[pd as usize] = res;
             pred_test(cpu, pred, res, esize);
+        }
+        SveOp::Gather {
+            zt,
+            pg,
+            address,
+            esize,
+            msz,
+            signed,
+        } => {
+            let bits = 8u32 << esize;
+            let pred = cpu.regs.p[pg as usize];
+            let mut out = 0u128;
+            for i in (0..(vl >> esize) as u32).filter(|&i| lane_active(pred, i, esize)) {
+                let addr = lane_address(cpu, address, i, esize, msz);
+                let val = load_element(mem, addr, msz, signed)? & lane_mask(bits);
+                out |= u128::from(val) << (i * bits);
+            }
+            // Written last: `Zt` may be the offset register.
+            cpu.regs.write_q(zt, out);
+        }
+        SveOp::Scatter {
+            zt,
+            pg,
+            address,
+            esize,
+            msz,
+        } => {
+            let bits = 8u32 << esize;
+            let pred = cpu.regs.p[pg as usize];
+            let active = || (0..(vl >> esize) as u32).filter(move |&i| lane_active(pred, i, esize));
+            // Check every address before the first write.
+            for i in active() {
+                mem.check_write(lane_address(cpu, address, i, esize, msz), 1 << msz)?;
+            }
+            let src = cpu.regs.read_q(zt);
+            for i in active() {
+                let addr = lane_address(cpu, address, i, esize, msz);
+                let val = (src >> (i * bits)) as u64;
+                match msz {
+                    0 => mem.write_u8(addr, val as u8)?,
+                    1 => mem.write_u16(addr, val as u16)?,
+                    2 => mem.write_u32(addr, val as u32)?,
+                    _ => mem.write_u64(addr, val)?,
+                }
+            }
         }
         SveOp::Last {
             rdn,

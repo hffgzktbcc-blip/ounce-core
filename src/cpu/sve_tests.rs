@@ -3334,6 +3334,344 @@ fn sve_last_active_element_matches_qemu_on_all_tiers() {
     }
 }
 
+/// `(word, x0 offset into the data page, base lane bits of z1 or 0, z1, p0, z0 afterwards)`, recorded from
+/// `qemu-aarch64` 8.2.2 at a 128-bit vector length. With a nonzero third field z1 holds offsets into the data page
+/// that become addresses.
+#[rustfmt::skip]
+const GATHER_ROWS: &[(u32, u64, u32, u128, u16, u128)] = &[
+    // ld1b {z0.s}, p0/z, [x0, z1.s, uxtw]
+    (0x84014000, 1025, 0, 0x00000011000000030000000500000000, 0xffff, 0x000000db000000b9000000e7000000a4),
+    // ld1b {z0.s}, p0/z, [x0, z1.s, sxtw]
+    (0x84414000, 1025, 0, 0x0000000200000002ffffffd800000009, 0x1101, 0x00000012000000120000000000000083),
+    // ld1b {z0.s}, p0/z, [z1.s]
+    (0x8420c020, 0, 32, 0x000003e90000044c0000041300000400, 0xffff, 0x00000003000000b0000000620000001d),
+    // ld1b {z0.s}, p0/z, [z1.s, #31]
+    (0x843fc020, 0, 32, 0x000003e90000044c0000041300000400, 0x0111, 0x00000000000000cb000000bb00000056),
+    // ld1sb {z0.s}, p0/z, [x0, z1.s, uxtw]
+    (0x84010000, 1025, 0, 0x00000011000000030000000500000000, 0xffff, 0xffffffdbffffffb9ffffffe7ffffffa4),
+    // ld1sb {z0.s}, p0/z, [x0, z1.s, sxtw]
+    (0x84410000, 1025, 0, 0x0000000200000002ffffffd800000009, 0x1101, 0x000000120000001200000000ffffff83),
+    // ld1sb {z0.s}, p0/z, [z1.s]
+    (0x84208020, 0, 32, 0x000003e90000044c0000041300000400, 0xffff, 0x00000003ffffffb0000000620000001d),
+    // ld1sb {z0.s}, p0/z, [z1.s, #31]
+    (0x843f8020, 0, 32, 0x000003e90000044c0000041300000400, 0x0111, 0x00000000ffffffcbffffffbb00000056),
+    // ld1b {z0.d}, p0/z, [x0, z1.d, uxtw]
+    (0xc4014000, 1025, 0, 0x12345678000000117777777700000006, 0xffff, 0x00000000000000db000000000000008e),
+    // ld1b {z0.d}, p0/z, [x0, z1.d, sxtw]
+    (0xc4414000, 1025, 0, 0x12345678fffffff57777777700000006, 0x1101, 0x0000000000000088000000000000008e),
+    // ld1b {z0.d}, p0/z, [x0, z1.d]
+    (0xc441c000, 1027, 0, 0x0000000000000017fffffffffffffff7, 0xffff, 0x0000000000000013000000000000002c),
+    // ld1b {z0.d}, p0/z, [z1.d]
+    (0xc420c020, 0, 64, 0x00000000000005fd00000000000005dc, 0xffff, 0x000000000000000f0000000000000086),
+    // ld1b {z0.d}, p0/z, [z1.d, #31]
+    (0xc43fc020, 0, 64, 0x00000000000005fd00000000000005dc, 0x0111, 0x000000000000004900000000000000dd),
+    // ld1sb {z0.d}, p0/z, [x0, z1.d, uxtw]
+    (0xc4010000, 1025, 0, 0x12345678000000117777777700000006, 0xffff, 0xffffffffffffffdbffffffffffffff8e),
+    // ld1sb {z0.d}, p0/z, [x0, z1.d, sxtw]
+    (0xc4410000, 1025, 0, 0x12345678fffffff57777777700000006, 0x1101, 0xffffffffffffff88ffffffffffffff8e),
+    // ld1sb {z0.d}, p0/z, [x0, z1.d]
+    (0xc4418000, 1027, 0, 0x0000000000000017fffffffffffffff7, 0xffff, 0x0000000000000013000000000000002c),
+    // ld1sb {z0.d}, p0/z, [z1.d]
+    (0xc4208020, 0, 64, 0x00000000000005fd00000000000005dc, 0xffff, 0x000000000000000fffffffffffffff86),
+    // ld1sb {z0.d}, p0/z, [z1.d, #31]
+    (0xc43f8020, 0, 64, 0x00000000000005fd00000000000005dc, 0x0111, 0x0000000000000049ffffffffffffffdd),
+    // ld1h {z0.s}, p0/z, [x0, z1.s, uxtw]
+    (0x84814000, 1025, 0, 0x00000011000000030000000500000000, 0xffff, 0x000062db000040b900008ee700004ba4),
+    // ld1h {z0.s}, p0/z, [x0, z1.s, uxtw #1]
+    (0x84a14000, 1024, 0, 0x00000011000000030000000500000000, 0xffff, 0x0000f22b00008ee700002a830000a41d),
+    // ld1h {z0.s}, p0/z, [x0, z1.s, sxtw]
+    (0x84c14000, 1025, 0, 0x0000000200000002ffffffd800000009, 0x1101, 0x0000b9120000b9120000000000002a83),
+    // ld1h {z0.s}, p0/z, [x0, z1.s, sxtw #1]
+    (0x84e14000, 1024, 0, 0x0000000200000002ffffffd800000009, 0x1101, 0x000040b9000040b900000000000062db),
+    // ld1h {z0.s}, p0/z, [z1.s]
+    (0x84a0c020, 0, 32, 0x000003e90000044c0000041300000400, 0xffff, 0x0000bc03000059b0000009620000a41d),
+    // ld1h {z0.s}, p0/z, [z1.s, #62]
+    (0x84bfc020, 0, 32, 0x000003e90000044c0000041300000400, 0x0111, 0x000000000000a80100009af50000366f),
+    // ld1sh {z0.s}, p0/z, [x0, z1.s, uxtw]
+    (0x84810000, 1025, 0, 0x00000011000000030000000500000000, 0xffff, 0x000062db000040b9ffff8ee700004ba4),
+    // ld1sh {z0.s}, p0/z, [x0, z1.s, uxtw #1]
+    (0x84a10000, 1024, 0, 0x00000011000000030000000500000000, 0xffff, 0xfffff22bffff8ee700002a83ffffa41d),
+    // ld1sh {z0.s}, p0/z, [x0, z1.s, sxtw]
+    (0x84c10000, 1025, 0, 0x0000000200000002ffffffd800000009, 0x1101, 0xffffb912ffffb9120000000000002a83),
+    // ld1sh {z0.s}, p0/z, [x0, z1.s, sxtw #1]
+    (0x84e10000, 1024, 0, 0x0000000200000002ffffffd800000009, 0x1101, 0x000040b9000040b900000000000062db),
+    // ld1sh {z0.s}, p0/z, [z1.s]
+    (0x84a08020, 0, 32, 0x000003e90000044c0000041300000400, 0xffff, 0xffffbc03000059b000000962ffffa41d),
+    // ld1sh {z0.s}, p0/z, [z1.s, #62]
+    (0x84bf8020, 0, 32, 0x000003e90000044c0000041300000400, 0x0111, 0x00000000ffffa801ffff9af50000366f),
+    // ld1h {z0.d}, p0/z, [x0, z1.d, uxtw]
+    (0xc4814000, 1025, 0, 0x12345678000000117777777700000006, 0xffff, 0x00000000000062db000000000000558e),
+    // ld1h {z0.d}, p0/z, [x0, z1.d, uxtw #1]
+    (0xc4a14000, 1024, 0, 0x12345678000000117777777700000006, 0xffff, 0x000000000000f22b00000000000098f1),
+    // ld1h {z0.d}, p0/z, [x0, z1.d, sxtw]
+    (0xc4c14000, 1025, 0, 0x12345678fffffff57777777700000006, 0x1101, 0x0000000000002188000000000000558e),
+    // ld1h {z0.d}, p0/z, [x0, z1.d, sxtw #1]
+    (0xc4e14000, 1024, 0, 0x12345678fffffff57777777700000006, 0x1101, 0x00000000000055bc00000000000098f1),
+    // ld1h {z0.d}, p0/z, [x0, z1.d]
+    (0xc4c1c000, 1027, 0, 0x0000000000000017fffffffffffffff7, 0xffff, 0x000000000000ba13000000000000c52c),
+    // ld1h {z0.d}, p0/z, [x0, z1.d, lsl #1]
+    (0xc4e1c000, 1024, 0, 0x0000000000000017fffffffffffffff7, 0x0101, 0x000000000000a61f000000000000f940),
+    // ld1h {z0.d}, p0/z, [z1.d]
+    (0xc4a0c020, 0, 64, 0x00000000000005fd00000000000005dc, 0xffff, 0x000000000000a80f0000000000002f86),
+    // ld1h {z0.d}, p0/z, [z1.d, #62]
+    (0xc4bfc020, 0, 64, 0x00000000000005fd00000000000005dc, 0x0111, 0x0000000000002992000000000000b21b),
+    // ld1sh {z0.d}, p0/z, [x0, z1.d, uxtw]
+    (0xc4810000, 1025, 0, 0x12345678000000117777777700000006, 0xffff, 0x00000000000062db000000000000558e),
+    // ld1sh {z0.d}, p0/z, [x0, z1.d, uxtw #1]
+    (0xc4a10000, 1024, 0, 0x12345678000000117777777700000006, 0xffff, 0xfffffffffffff22bffffffffffff98f1),
+    // ld1sh {z0.d}, p0/z, [x0, z1.d, sxtw]
+    (0xc4c10000, 1025, 0, 0x12345678fffffff57777777700000006, 0x1101, 0x0000000000002188000000000000558e),
+    // ld1sh {z0.d}, p0/z, [x0, z1.d, sxtw #1]
+    (0xc4e10000, 1024, 0, 0x12345678fffffff57777777700000006, 0x1101, 0x00000000000055bcffffffffffff98f1),
+    // ld1sh {z0.d}, p0/z, [x0, z1.d]
+    (0xc4c18000, 1027, 0, 0x0000000000000017fffffffffffffff7, 0xffff, 0xffffffffffffba13ffffffffffffc52c),
+    // ld1sh {z0.d}, p0/z, [x0, z1.d, lsl #1]
+    (0xc4e18000, 1024, 0, 0x0000000000000017fffffffffffffff7, 0x0101, 0xffffffffffffa61ffffffffffffff940),
+    // ld1sh {z0.d}, p0/z, [z1.d]
+    (0xc4a08020, 0, 64, 0x00000000000005fd00000000000005dc, 0xffff, 0xffffffffffffa80f0000000000002f86),
+    // ld1sh {z0.d}, p0/z, [z1.d, #62]
+    (0xc4bf8020, 0, 64, 0x00000000000005fd00000000000005dc, 0x0111, 0x0000000000002992ffffffffffffb21b),
+    // ld1w {z0.s}, p0/z, [x0, z1.s, uxtw]
+    (0x85014000, 1025, 0, 0x00000011000000030000000500000000, 0xffff, 0xd00962db8ee740b9fc558ee7b9124ba4),
+    // ld1w {z0.s}, p0/z, [x0, z1.s, uxtw #2]
+    (0x85214000, 1024, 0, 0x00000011000000030000000500000000, 0xffff, 0x4fa60178c63f98f11e77d009124ba41d),
+    // ld1w {z0.s}, p0/z, [x0, z1.s, sxtw]
+    (0x85414000, 1025, 0, 0x0000000200000002ffffffd800000009, 0x1101, 0xe740b912e740b9120000000098f12a83),
+    // ld1w {z0.s}, p0/z, [x0, z1.s, sxtw #2]
+    (0x85614000, 1024, 0, 0x0000000200000002ffffffd800000009, 0x1101, 0x2a83fc552a83fc55000000006ec72099),
+    // ld1w {z0.s}, p0/z, [z1.s]
+    (0x8520c020, 0, 32, 0x000003e90000044c0000041300000400, 0xffff, 0x0e55bc0387fe59b077d00962124ba41d),
+    // ld1w {z0.s}, p0/z, [z1.s, #124]
+    (0x853fc020, 0, 32, 0x000003e90000044c0000041300000400, 0x0111, 0x0000000069c03f9659b6ef44f72e89e0),
+    // ld1w {z0.d}, p0/z, [x0, z1.d, uxtw]
+    (0xc5014000, 1025, 0, 0x12345678000000117777777700000006, 0xffff, 0x00000000d00962db0000000083fc558e),
+    // ld1w {z0.d}, p0/z, [x0, z1.d, uxtw #2]
+    (0xc5214000, 1024, 0, 0x12345678000000117777777700000006, 0xffff, 0x000000004fa6017800000000ba134ca5),
+    // ld1w {z0.d}, p0/z, [x0, z1.d, sxtw]
+    (0xc5414000, 1025, 0, 0x12345678fffffff57777777700000006, 0x1101, 0x0000000073da21880000000083fc558e),
+    // ld1w {z0.d}, p0/z, [x0, z1.d, sxtw #2]
+    (0xc5614000, 1024, 0, 0x12345678fffffff57777777700000006, 0x1101, 0x0000000041a80f5600000000ba134ca5),
+    // ld1w {z0.d}, p0/z, [x0, z1.d]
+    (0xc541c000, 1027, 0, 0x0000000000000017fffffffffffffff7, 0xffff, 0x00000000e841ba1300000000177ec52c),
+    // ld1w {z0.d}, p0/z, [x0, z1.d, lsl #2]
+    (0xc561c000, 1024, 0, 0x0000000000000017fffffffffffffff7, 0x0101, 0x00000000174ea9000000000089d0379e),
+    // ld1w {z0.d}, p0/z, [z1.d]
+    (0xc520c020, 0, 64, 0x00000000000005fd00000000000005dc, 0xffff, 0x000000001571a80f0000000091c82f86),
+    // ld1w {z0.d}, p0/z, [z1.d, #124]
+    (0xc53fc020, 0, 64, 0x00000000000005fd00000000000005dc, 0x0111, 0x00000000e853bae50000000073da056c),
+    // ld1sw {z0.d}, p0/z, [x0, z1.d, uxtw]
+    (0xc5010000, 1025, 0, 0x12345678000000117777777700000006, 0xffff, 0xffffffffd00962dbffffffff83fc558e),
+    // ld1sw {z0.d}, p0/z, [x0, z1.d, uxtw #2]
+    (0xc5210000, 1024, 0, 0x12345678000000117777777700000006, 0xffff, 0x000000004fa60178ffffffffba134ca5),
+    // ld1sw {z0.d}, p0/z, [x0, z1.d, sxtw]
+    (0xc5410000, 1025, 0, 0x12345678fffffff57777777700000006, 0x1101, 0x0000000073da2188ffffffff83fc558e),
+    // ld1sw {z0.d}, p0/z, [x0, z1.d, sxtw #2]
+    (0xc5610000, 1024, 0, 0x12345678fffffff57777777700000006, 0x1101, 0x0000000041a80f56ffffffffba134ca5),
+    // ld1sw {z0.d}, p0/z, [x0, z1.d]
+    (0xc5418000, 1027, 0, 0x0000000000000017fffffffffffffff7, 0xffff, 0xffffffffe841ba1300000000177ec52c),
+    // ld1sw {z0.d}, p0/z, [x0, z1.d, lsl #2]
+    (0xc5618000, 1024, 0, 0x0000000000000017fffffffffffffff7, 0x0101, 0x00000000174ea900ffffffff89d0379e),
+    // ld1sw {z0.d}, p0/z, [z1.d]
+    (0xc5208020, 0, 64, 0x00000000000005fd00000000000005dc, 0xffff, 0x000000001571a80fffffffff91c82f86),
+    // ld1sw {z0.d}, p0/z, [z1.d, #124]
+    (0xc53f8020, 0, 64, 0x00000000000005fd00000000000005dc, 0x0111, 0xffffffffe853bae50000000073da056c),
+    // ld1d {z0.d}, p0/z, [x0, z1.d, uxtw]
+    (0xc5814000, 1025, 0, 0x12345678000000117777777700000006, 0xffff, 0x4ca51e77d00962db3f98f12a83fc558e),
+    // ld1d {z0.d}, p0/z, [x0, z1.d, uxtw #3]
+    (0xc5a14000, 1024, 0, 0x12345678000000117777777700000006, 0xffff, 0x44bd1a73a8017ed7fe57b0e942bb144d),
+    // ld1d {z0.d}, p0/z, [x0, z1.d, sxtw]
+    (0xc5c14000, 1025, 0, 0x12345678fffffff57777777700000006, 0x1101, 0x177ec52c73da21883f98f12a83fc558e),
+    // ld1d {z0.d}, p0/z, [x0, z1.d, sxtw #3]
+    (0xc5e14000, 1024, 0, 0x12345678fffffff57777777700000006, 0x1101, 0x3881e64f94fd42abfe57b0e942bb144d),
+    // ld1d {z0.d}, p0/z, [x0, z1.d]
+    (0xc5c1c000, 1027, 0, 0x0000000000000017fffffffffffffff7, 0xffff, 0x84fd568fe841ba13a41d69b0177ec52c),
+    // ld1d {z0.d}, p0/z, [x0, z1.d, lsl #3]
+    (0xc5e1c000, 1024, 0, 0x0000000000000017fffffffffffffff7, 0x0101, 0xb4ed4aa31871ae07a8f156bf046db21b),
+    // ld1d {z0.d}, p0/z, [z1.d]
+    (0xc5a0c020, 0, 64, 0x00000000000005fd00000000000005dc, 0xffff, 0xb11a43ac1571a80f356cc33a91c82f86),
+    // ld1d {z0.d}, p0/z, [z1.d, #248]
+    (0xc5bfc020, 0, 64, 0x00000000000005fd00000000000005dc, 0x0111, 0x6ad13867ce359cfbf15887ee55bc1b42),
+];
+
+/// Like `GATHER_ROWS`, with the FNV-1a of the data page afterwards; z0 is the stored register.
+#[rustfmt::skip]
+const SCATTER_ROWS: &[(u32, u64, u32, u128, u16, u64)] = &[
+    // st1b {z0.s}, p0, [x0, z1.s, uxtw]
+    (0xe4418000, 1025, 0, 0x00000011000000030000000500000000, 0xffff, 0xc54386402ee1399c),
+    // st1b {z0.s}, p0, [x0, z1.s, sxtw]
+    (0xe441c000, 1025, 0, 0x0000000200000002ffffffd800000009, 0x1101, 0xbc4be3cbcfc0e328),
+    // st1b {z0.s}, p0, [z1.s]
+    (0xe460a020, 0, 32, 0x000003e90000044c0000041300000400, 0xffff, 0x5f95e3fa74181aaf),
+    // st1b {z0.s}, p0, [z1.s, #31]
+    (0xe47fa020, 0, 32, 0x000003e90000044c0000041300000400, 0x0111, 0xb62e491c9c9590e1),
+    // st1b {z0.d}, p0, [x0, z1.d, uxtw]
+    (0xe4018000, 1025, 0, 0x12345678000000117777777700000006, 0xffff, 0x00d51cc61ef9f370),
+    // st1b {z0.d}, p0, [x0, z1.d, sxtw]
+    (0xe401c000, 1025, 0, 0x12345678fffffff57777777700000006, 0x1101, 0x7e86fb0b69958b43),
+    // st1b {z0.d}, p0, [x0, z1.d]
+    (0xe401a000, 1027, 0, 0x0000000000000017fffffffffffffff7, 0xffff, 0xd259272ac686ae9a),
+    // st1b {z0.d}, p0, [z1.d]
+    (0xe440a020, 0, 64, 0x00000000000005fd00000000000005dc, 0xffff, 0xe93495bc99d905ca),
+    // st1b {z0.d}, p0, [z1.d, #31]
+    (0xe45fa020, 0, 64, 0x00000000000005fd00000000000005dc, 0x0111, 0x07bceb240dce563f),
+    // st1h {z0.s}, p0, [x0, z1.s, uxtw]
+    (0xe4c18000, 1025, 0, 0x00000011000000030000000500000000, 0xffff, 0x67b74f888ac41f65),
+    // st1h {z0.s}, p0, [x0, z1.s, uxtw #1]
+    (0xe4e18000, 1024, 0, 0x00000011000000030000000500000000, 0xffff, 0xfebd6ef1cf583161),
+    // st1h {z0.s}, p0, [x0, z1.s, sxtw]
+    (0xe4c1c000, 1025, 0, 0x0000000200000002ffffffd800000009, 0x1101, 0x2ce389af5377f511),
+    // st1h {z0.s}, p0, [x0, z1.s, sxtw #1]
+    (0xe4e1c000, 1024, 0, 0x0000000200000002ffffffd800000009, 0x1101, 0xd95513bfc10bdd05),
+    // st1h {z0.s}, p0, [z1.s]
+    (0xe4e0a020, 0, 32, 0x000003e90000044c0000041300000400, 0xffff, 0x5331ed06987b01d1),
+    // st1h {z0.s}, p0, [z1.s, #62]
+    (0xe4ffa020, 0, 32, 0x000003e90000044c0000041300000400, 0x0111, 0x1ae1daf275933125),
+    // st1h {z0.d}, p0, [x0, z1.d, uxtw]
+    (0xe4818000, 1025, 0, 0x12345678000000117777777700000006, 0xffff, 0x85f2c2849e7664f9),
+    // st1h {z0.d}, p0, [x0, z1.d, uxtw #1]
+    (0xe4a18000, 1024, 0, 0x12345678000000117777777700000006, 0xffff, 0x6f9e08c0cf3d5a85),
+    // st1h {z0.d}, p0, [x0, z1.d, sxtw]
+    (0xe481c000, 1025, 0, 0x12345678fffffff57777777700000006, 0x1101, 0x19b90a6d2705688f),
+    // st1h {z0.d}, p0, [x0, z1.d, sxtw #1]
+    (0xe4a1c000, 1024, 0, 0x12345678fffffff57777777700000006, 0x1101, 0x139a0095d3e9ea9b),
+    // st1h {z0.d}, p0, [x0, z1.d]
+    (0xe481a000, 1027, 0, 0x0000000000000017fffffffffffffff7, 0xffff, 0x0b56acd4bdc0f717),
+    // st1h {z0.d}, p0, [x0, z1.d, lsl #1]
+    (0xe4a1a000, 1024, 0, 0x0000000000000017fffffffffffffff7, 0x0101, 0x04e3717bdb5bb5af),
+    // st1h {z0.d}, p0, [z1.d]
+    (0xe4c0a020, 0, 64, 0x00000000000005fd00000000000005dc, 0xffff, 0x41f020889f925f7d),
+    // st1h {z0.d}, p0, [z1.d, #62]
+    (0xe4dfa020, 0, 64, 0x00000000000005fd00000000000005dc, 0x0111, 0x9a2bcfa38731264d),
+    // st1w {z0.s}, p0, [x0, z1.s, uxtw]
+    (0xe5418000, 1025, 0, 0x00000011000000030000000500000000, 0xffff, 0x88580d9fcd7f7ae5),
+    // st1w {z0.s}, p0, [x0, z1.s, uxtw #2]
+    (0xe5618000, 1024, 0, 0x00000011000000030000000500000000, 0xffff, 0x7fd134f8e6cf46e9),
+    // st1w {z0.s}, p0, [x0, z1.s, sxtw]
+    (0xe541c000, 1025, 0, 0x0000000200000002ffffffd800000009, 0x1101, 0x69e131dc3e614a35),
+    // st1w {z0.s}, p0, [x0, z1.s, sxtw #2]
+    (0xe561c000, 1024, 0, 0x0000000200000002ffffffd800000009, 0x1101, 0x1f44bf20d420eb2d),
+    // st1w {z0.s}, p0, [z1.s]
+    (0xe560a020, 0, 32, 0x000003e90000044c0000041300000400, 0xffff, 0xdfda9e348333ec01),
+    // st1w {z0.s}, p0, [z1.s, #124]
+    (0xe57fa020, 0, 32, 0x000003e90000044c0000041300000400, 0x0111, 0xf2c96db90d493a75),
+    // st1w {z0.d}, p0, [x0, z1.d, uxtw]
+    (0xe5018000, 1025, 0, 0x12345678000000117777777700000006, 0xffff, 0x03249dcbb13c6dd5),
+    // st1w {z0.d}, p0, [x0, z1.d, uxtw #2]
+    (0xe5218000, 1024, 0, 0x12345678000000117777777700000006, 0xffff, 0x7e55da401eb954d1),
+    // st1w {z0.d}, p0, [x0, z1.d, sxtw]
+    (0xe501c000, 1025, 0, 0x12345678fffffff57777777700000006, 0x1101, 0xbfbc68b7364257f5),
+    // st1w {z0.d}, p0, [x0, z1.d, sxtw #2]
+    (0xe521c000, 1024, 0, 0x12345678fffffff57777777700000006, 0x1101, 0xb8a6cd90458c5d3d),
+    // st1w {z0.d}, p0, [x0, z1.d]
+    (0xe501a000, 1027, 0, 0x0000000000000017fffffffffffffff7, 0xffff, 0xc5541915ce965b0d),
+    // st1w {z0.d}, p0, [x0, z1.d, lsl #2]
+    (0xe521a000, 1024, 0, 0x0000000000000017fffffffffffffff7, 0x0101, 0xdfdd3de606f9a8a1),
+    // st1w {z0.d}, p0, [z1.d]
+    (0xe540a020, 0, 64, 0x00000000000005fd00000000000005dc, 0xffff, 0xaf42ea6d30b4f65e),
+    // st1w {z0.d}, p0, [z1.d, #124]
+    (0xe55fa020, 0, 64, 0x00000000000005fd00000000000005dc, 0x0111, 0xdfa750e5bfd71ce1),
+    // st1d {z0.d}, p0, [x0, z1.d, uxtw]
+    (0xe5818000, 1025, 0, 0x12345678000000117777777700000006, 0xffff, 0x929ff508a7ff9295),
+    // st1d {z0.d}, p0, [x0, z1.d, uxtw #3]
+    (0xe5a18000, 1024, 0, 0x12345678000000117777777700000006, 0xffff, 0x21b6b5b95ed3c2b5),
+    // st1d {z0.d}, p0, [x0, z1.d, sxtw]
+    (0xe581c000, 1025, 0, 0x12345678fffffff57777777700000006, 0x1101, 0xd84e22580c7ae825),
+    // st1d {z0.d}, p0, [x0, z1.d, sxtw #3]
+    (0xe5a1c000, 1024, 0, 0x12345678fffffff57777777700000006, 0x1101, 0x3e0b16782483b935),
+    // st1d {z0.d}, p0, [x0, z1.d]
+    (0xe581a000, 1027, 0, 0x0000000000000017fffffffffffffff7, 0xffff, 0xbab769f532c75ff3),
+    // st1d {z0.d}, p0, [x0, z1.d, lsl #3]
+    (0xe5a1a000, 1024, 0, 0x0000000000000017fffffffffffffff7, 0x0101, 0x0246a5b3cb18e655),
+    // st1d {z0.d}, p0, [z1.d]
+    (0xe5c0a020, 0, 64, 0x00000000000005fd00000000000005dc, 0xffff, 0xce57c903644514fe),
+    // st1d {z0.d}, p0, [z1.d, #248]
+    (0xe5dfa020, 0, 64, 0x00000000000005fd00000000000005dc, 0x0111, 0x1383c082b6d8ff1d),
+];
+
+/// The registers and memory a gather or scatter row starts from.
+fn vector_address_setup(cpu: &mut Cpu, mem: &mut Memory, z0: u128, (offset, base_bits, z1): (u64, u32, u128), p0: u16) {
+    fill_data_page(mem);
+    let bases = match base_bits {
+        32 => z1 + 0x0000_2000_0000_2000_0000_2000_0000_2000,
+        64 => z1 + 0x0000_0000_0000_2000_0000_0000_0000_2000,
+        _ => z1,
+    };
+    cpu.regs.write_q(0, z0);
+    cpu.regs.write_q(1, bases);
+    cpu.regs.write_x(0, 0x2000 + offset);
+    cpu.regs.p[0] = p0;
+}
+
+#[test]
+fn sve_gather_loads_match_qemu_on_all_tiers() {
+    for &(word, offset, base_bits, z1, p0, expected) in GATHER_ROWS {
+        for &tier in tiers() {
+            let (cpu, _) = run_program(tier, &[word, SVC0], |cpu, mem| {
+                vector_address_setup(cpu, mem, 0x1111, (offset, base_bits, z1), p0);
+            });
+            assert_eq!(
+                cpu.regs.read_q(0),
+                expected,
+                "tier {tier} word {word:08x} z1 {z1:032x} p0 {p0:04x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sve_scatter_stores_match_qemu_on_all_tiers() {
+    for &(word, offset, base_bits, z1, p0, expected) in SCATTER_ROWS {
+        for &tier in tiers() {
+            let (_, mem) = run_program(tier, &[word, SVC0], |cpu, mem| {
+                let source = 0x8f8e_8d8c_8b8a_8988_8786_8584_8382_8180;
+                vector_address_setup(cpu, mem, source, (offset, base_bits, z1), p0);
+            });
+            let hash = (0..4096u64).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(mem.read_u8(0x2000 + b).unwrap())).wrapping_mul(0x100_0000_01b3)
+            });
+            assert_eq!(hash, expected, "tier {tier} word {word:08x} z1 {z1:032x} p0 {p0:04x}");
+        }
+    }
+}
+
+#[test]
+fn sve_scatter_store_that_faults_writes_nothing() {
+    // st1d {z0.d}, p0, [z1.d]: the second lane points at an unmapped page.
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE_EXECUTE);
+    mem.map_range(0x2000, 0x1000, Permission::READ_WRITE);
+    mem.write_u32(0x1000, 0xe5c0_a020).unwrap();
+    let mut cpu = Cpu::new();
+    cpu.regs.pc = 0x1000;
+    cpu.regs.write_q(0, u128::MAX);
+    cpu.regs.write_q(1, (0x9_0000 << 64) | 0x2000);
+    cpu.regs.p[0] = 0xffff;
+    assert!(cpu.step(&mut mem).is_err());
+    assert_eq!(mem.read_u64(0x2000).unwrap(), 0);
+    cpu.regs.p[0] = 1;
+    cpu.step(&mut mem).unwrap();
+    assert_eq!(mem.read_u64(0x2000).unwrap(), u64::MAX);
+}
+
+#[test]
+fn sve_first_faulting_and_unallocated_gathers_stay_unimplemented() {
+    for raw in [
+        0x8401_6000u32, // ldff1b gather
+        0xc441_e000,    // ldff1b gather, 64-bit offsets
+        0x8501_0000,    // signed word load into S lanes
+        0xc581_8000,    // signed doubleword load
+        0x8401_a000,    // ldnt1b, vector base (SVE2)
+        0xe480_2000,    // stnt1, not a scatter of this kind
+        0xe5c0_8000,    // st1d with S lanes, 32-bit offsets
+        0xe5e0_a000,    // st1d with S lanes, vector base
+    ] {
+        assert!(
+            matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
+            "{raw:08x} must stay Unimplemented"
+        );
+    }
+}
+
 #[rustfmt::skip]
 const PRED_UNARY_ROWS: &[(u32, u128, u128, u16, u128)] = &[
     // sxtb z0.h, p0/m, z1.h

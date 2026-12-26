@@ -1811,6 +1811,50 @@ mod sve {
                 let m = if f.b("negate")? { "nmatch" } else { "match" };
                 one(m, &[p(f.u("pd")?, e), merge(f.u("pg")?, false), z(f.u("zn")?, e), z(f.u("zm")?, e)])
             }
+            "Gather" | "Scatter" => {
+                let load = variant == "Gather";
+                let (esize, msz) = (f.u("esize")?, f.u("msz")?);
+                // The address is a nested value, `Offsets { rn: 0, zm: 1, extend: Uxtw, scaled: true }` or
+                // `Bases { zn: 1, imm: 2 }`: read it from the whole text, since its fields repeat the outer separator.
+                let inner = |key: &str| {
+                    let rest = debug.split(&format!("{key}: ")).nth(1)?;
+                    rest.split([',', ' ', '}']).next()
+                };
+                let address = if debug.contains("address: Offsets") {
+                    let rn = inner("rn")?.parse().ok()?;
+                    let zm = inner("zm")?.parse().ok()?;
+                    let shift = if inner("scaled")? == "true" {
+                        format!(" #0x{msz:x}")
+                    } else {
+                        String::new()
+                    };
+                    let extend = match inner("extend")? {
+                        "Uxtw" => format!(", uxtw{shift}"),
+                        "Sxtw" => format!(", sxtw{shift}"),
+                        _ if shift.is_empty() => String::new(),
+                        _ => format!(", lsl{shift}"),
+                    };
+                    format!("[{}, {}{extend}]", xsp(rn), z(zm, esize))
+                } else {
+                    let zn = inner("zn")?.parse().ok()?;
+                    match inner("imm")?.parse::<i64>().ok()? << msz {
+                        0 => format!("[{}]", z(zn, esize)),
+                        bytes => format!("[{}, {}]", z(zn, esize), imm(bytes)),
+                    }
+                };
+                let m = format!(
+                    "{}{}{}",
+                    if load { "ld1" } else { "st1" },
+                    if load && f.b("signed")? { "s" } else { "" },
+                    ["b", "h", "w", "d"].get(msz as usize)?
+                );
+                let pred = if load {
+                    merge(f.u("pg")?, false)
+                } else {
+                    pn(f.u("pg")?)
+                };
+                one(m, &[format!("{{{}}}", z(f.u("zt")?, esize)), pred, address])
+            }
             "Last" => {
                 let (rdn, e) = (f.u("rdn")?, f.u("esize")?);
                 let conditional = f.b("conditional")?;

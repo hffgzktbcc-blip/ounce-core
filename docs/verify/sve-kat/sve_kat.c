@@ -37,6 +37,7 @@
  * It also covers CPY from a general or SIMD&FP register, and predicate SEL.
  * It also covers the SVE2 HISTSEG, HISTCNT, MATCH and NMATCH.
  * It also covers LASTA, LASTB, CLASTA and CLASTB.
+ * It also covers the gather loads and scatter stores that are not first-faulting.
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -2318,6 +2319,110 @@ static void run_last_elements(void) {
     LASTS_ALL(LAST_CALL)
 }
 
+/* ---- gather loads and scatter stores ------------------------------------------------------------------ */
+
+typedef void (*gather_fn)(uint8_t *d, const uint8_t *pg, uint8_t *base, const uint8_t *offsets);
+
+/* z0 is loaded from, or stored to, the addresses that z1 gives. */
+#define GATHER_DEF(NAME, INSN)                                                                         \
+    static void NAME(uint8_t *d, const uint8_t *pg, uint8_t *base, const uint8_t *offsets) {           \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\tldr q0, [%0]\n\tldr q1, [%3]\n\t" INSN               \
+                         "\n\tstr q0, [%0]" :: "r"(d), "r"(pg), "r"(base), "r"(offsets)                \
+                         : "p0", "v0", "v1", "cc", "memory");                                          \
+    }
+
+/* What z1 holds: 32-bit offsets in 32-bit or 64-bit lanes, 64-bit offsets, or addresses in 32-bit or 64-bit lanes. */
+enum gather_kind { OFFSETS32, OFFSETS32_UNSIGNED, OFFSETS32_IN_64, OFFSETS64, BASES32, BASES64 };
+
+static void run_gather(const char *insn, gather_fn fn, enum gather_kind kind) {
+    static uint8_t buf[4096] __attribute__((aligned(16)));
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < DATA_ITERS; i++) {
+        uint8_t d[16] __attribute__((aligned(16))), offsets[16] __attribute__((aligned(16))), pg[2];
+        uint8_t *base = buf + 2048 + rng() % 32;
+        /* Every other input also has negative offsets, except where they are zero-extended. */
+        int low = i % 2 && kind != OFFSETS32_UNSIGNED ? -48 : 0;
+        for (unsigned b = 0; b < sizeof buf; b += 8) put64(buf + b, rng());
+        for (unsigned e = 0; e < 4; e++) {
+            uint32_t off = (uint32_t)(low + (int)(rng() % 96));
+            if (kind == OFFSETS32 || kind == OFFSETS32_UNSIGNED) memcpy(offsets + 4 * e, &off, 4);
+            if (kind == BASES32) {
+                uint32_t address = (uint32_t)(uintptr_t)(base + off);
+                memcpy(offsets + 4 * e, &address, 4);
+            }
+        }
+        for (unsigned e = 0; e < 2; e++) {
+            int64_t off = low + (int)(rng() % 96);
+            uint64_t lane = kind == OFFSETS32_IN_64 ? (rng() << 32) | (uint32_t)off
+                            : kind == BASES64       ? (uint64_t)(uintptr_t)(base + off)
+                                                    : (uint64_t)off;
+            if (kind == OFFSETS32_IN_64 || kind == OFFSETS64 || kind == BASES64) put64(offsets + 8 * e, lane);
+        }
+        gen_vec(d);
+        gen_pred(pg);
+        if (i % 8 == 0) put16(pg, 0xFFFF);
+        fn(d, pg, base, offsets);
+        fnv_bytes(&dg, d, 16);
+        fnv_bytes(&dg, buf, sizeof buf);
+        if (i < DETAIL) {
+            printf("  %s i=%u", insn, i);
+            print_hex("pg", pg, 2);
+            print_hex("d", d, 16);
+            printf("\n");
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, DATA_ITERS, dg.h);
+    total_cases += DATA_ITERS;
+}
+
+/* A negative offset would be 4 GiB away when zero-extended, so the uxtw forms are listed apart. */
+#define G(X, N, OP, T, ADDR) X(N, OP " {z0." T "}, p0/z, " ADDR)
+#define P_(X, N, OP, T, ADDR) X(N, OP " {z0." T "}, p0, " ADDR)
+#define SIGNED_OFFSETS32(X)                                                                            \
+    G(X, ld1b_s_sx, "ld1b", "s", "[%2, z1.s, sxtw]") G(X, ld1sh_s_sx, "ld1sh", "s", "[%2, z1.s, sxtw #1]") \
+    G(X, ld1w_s_sx, "ld1w", "s", "[%2, z1.s, sxtw #2]") P_(X, st1h_s_sx, "st1h", "s", "[%2, z1.s, sxtw #1]") \
+    P_(X, st1w_s_sx, "st1w", "s", "[%2, z1.s, sxtw]")
+#define SIGNED_OFFSETS32_IN_64(X)                                                                      \
+    G(X, ld1sb_d_sx, "ld1sb", "d", "[%2, z1.d, sxtw]") G(X, ld1w_d_sx, "ld1w", "d", "[%2, z1.d, sxtw #2]") \
+    G(X, ld1d_d_sx, "ld1d", "d", "[%2, z1.d, sxtw #3]") P_(X, st1d_d_sx, "st1d", "d", "[%2, z1.d, sxtw #3]") \
+    P_(X, st1b_d_sx, "st1b", "d", "[%2, z1.d, sxtw]")
+#define OFFSETS_64(X)                                                                                  \
+    G(X, ld1h_d_l, "ld1h", "d", "[%2, z1.d]") G(X, ld1sw_d_l, "ld1sw", "d", "[%2, z1.d, lsl #2]")     \
+    G(X, ld1d_d_l, "ld1d", "d", "[%2, z1.d, lsl #3]") P_(X, st1w_d_l, "st1w", "d", "[%2, z1.d]")      \
+    P_(X, st1d_d_l, "st1d", "d", "[%2, z1.d, lsl #3]")
+#define BASES_32(X)                                                                                    \
+    G(X, ld1b_s_i, "ld1b", "s", "[z1.s]") G(X, ld1sh_s_i, "ld1sh", "s", "[z1.s, #62]")                \
+    G(X, ld1w_s_i, "ld1w", "s", "[z1.s, #4]") P_(X, st1b_s_i, "st1b", "s", "[z1.s, #31]")             \
+    P_(X, st1w_s_i, "st1w", "s", "[z1.s]")
+#define BASES_64(X)                                                                                    \
+    G(X, ld1sb_d_i, "ld1sb", "d", "[z1.d, #7]") G(X, ld1d_d_i, "ld1d", "d", "[z1.d, #8]")             \
+    P_(X, st1h_d_i, "st1h", "d", "[z1.d, #2]") P_(X, st1d_d_i, "st1d", "d", "[z1.d]")
+#define UNSIGNED_OFFSETS(X)                                                                            \
+    G(X, ld1b_s_ux, "ld1b", "s", "[%2, z1.s, uxtw]") G(X, ld1h_s_ux, "ld1h", "s", "[%2, z1.s, uxtw #1]") \
+    P_(X, st1b_s_ux, "st1b", "s", "[%2, z1.s, uxtw]")
+SIGNED_OFFSETS32(GATHER_DEF)
+SIGNED_OFFSETS32_IN_64(GATHER_DEF)
+OFFSETS_64(GATHER_DEF)
+BASES_32(GATHER_DEF)
+BASES_64(GATHER_DEF)
+UNSIGNED_OFFSETS(GATHER_DEF)
+
+static void run_gathers(void) {
+#define GATHER_S(NAME, INSN) run_gather(#NAME, NAME, OFFSETS32);
+    SIGNED_OFFSETS32(GATHER_S)
+#define GATHER_U(NAME, INSN) run_gather(#NAME, NAME, OFFSETS32_UNSIGNED);
+    UNSIGNED_OFFSETS(GATHER_U)
+#define GATHER_W(NAME, INSN) run_gather(#NAME, NAME, OFFSETS32_IN_64);
+    SIGNED_OFFSETS32_IN_64(GATHER_W)
+#define GATHER_L(NAME, INSN) run_gather(#NAME, NAME, OFFSETS64);
+    OFFSETS_64(GATHER_L)
+#define GATHER_B32(NAME, INSN) run_gather(#NAME, NAME, BASES32);
+    BASES_32(GATHER_B32)
+#define GATHER_B64(NAME, INSN) run_gather(#NAME, NAME, BASES64);
+    BASES_64(GATHER_B64)
+}
+
 int main(void) {
     int64_t vl = read_vl();
     printf("VL=%lld\n", (long long)vl);
@@ -2780,6 +2885,7 @@ int main(void) {
     run_copies_and_selects();
     run_histograms();
     run_last_elements();
+    run_gathers();
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;
