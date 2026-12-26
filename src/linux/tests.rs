@@ -966,6 +966,52 @@ fn ioctl_sets_the_descriptor_flags_as_on_linux_on_every_tier() {
     }
 }
 
+const ACCESSX: &[u8] = include_bytes!("../../tests/linux-elf/bin/accessx.elf");
+
+/// `accessx.c`: `access(X_OK)` on a scratch file needs its execute bit. `accessx.expected` is what this same ELF
+/// prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn access_x_ok_needs_the_execute_bit_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/accessx.expected"));
+    for tier in TIERS {
+        let (r, out) = go(ACCESSX, &["accessx"], tier);
+        assert_eq!(out, want, "{tier:?}: {r:?}");
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+    }
+}
+
+/// The same for files under `--root`, where `X_OK` used to refuse every file, so a script's `[ -x tool ]` was false.
+#[cfg(unix)]
+#[test]
+fn access_x_ok_under_root_follows_the_execute_bit_on_every_tier() {
+    use std::os::unix::fs::PermissionsExt;
+    let args: Vec<String> = ["accessx", "/tool", "/data", "/dir", "/link"]
+        .map(String::from)
+        .to_vec();
+    for tier in TIERS {
+        let dir = std::env::temp_dir().join(format!("ounce_accessx_{}_{tier:?}", std::process::id()));
+        std::fs::create_dir_all(dir.join("dir")).unwrap();
+        for (name, mode) in [("tool", 0o755), ("data", 0o644)] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        std::os::unix::fs::symlink("tool", dir.join("link")).unwrap();
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            root: Some(dir.clone()),
+            ..Options::default()
+        };
+        let r = run(ACCESSX, &args, &opts, &mut cap, &mut |_| {});
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&cap.out),
+            "/tool=0\n/data=-13\n/dir=0\n/link=0\n",
+            "{tier:?}: {r:?}"
+        );
+    }
+}
+
 const DEVFD: &[u8] = include_bytes!("../../tests/linux-elf/bin/devfd.elf");
 
 /// `devfd.c`: `/dev/fd/N`, `/proc/self/fd/N`, `/dev/stdout` and `/dev/stderr` open what the descriptor refers to.

@@ -705,7 +705,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   than opened anew. `/dev/fd` itself cannot be listed, and `readlink` does not answer for these links.
 - Other paths fail with `ENOENT` unless `run-elf --root=DIR` is given: then they name files under `DIR`, read-only
   (writes and creates are `EROFS`; `stat` reports the host permission bits, `0444` for files and `0555` for directories on
-  a host without them, while `access(X_OK)` on a file is still `EACCES`), resolved as in a chroot: ounce-core walks each
+  a host without them, where `access(X_OK)` on a file is therefore `EACCES`; elsewhere `X_OK` follows the owner's
+  execute bit), resolved as in a chroot: ounce-core walks each
   path one component at a time, reads symlinks itself and resolves an absolute target from `DIR` and a relative one from
   the link's directory, and `..` stops at `DIR`, so no path or link reaches the host outside it (at most 40 links per
   lookup, then `ELOOP`).

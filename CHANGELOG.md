@@ -6,6 +6,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Fixed: `run-elf --root` answered `access(X_OK)` with `EACCES` for every file, so a script's `[ -x tool ]` was false (MAFFT stopped at its own start-up check). `X_OK` now follows the owner's execute bit, as `execve` does, for files under `--root` and for scratch files.
 - Fixed: `run-elf` copied `MAP_SHARED` memory at `fork` and a futex wake did not leave the process, so programs that share memory between processes hung or failed (Python's `multiprocessing.Pool` never returned, `Queue.get` raised). Anonymous and writable file `MAP_SHARED` pages now stay shared, shared futexes and robust mutexes on them work between processes, a process with such memory takes turns every 1,000,000 instructions, and pids and thread ids come from one counter.
 - Fixed: `run-elf` answers `ioctl(FIONBIO)`, `FIOCLEX` and `FIONCLEX`. `FIONBIO` was `ENOTTY`, so Python's `asyncio` could not start an event loop.
 - Fixed: `run-elf` stops and continues processes: `SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU` and `SIGCONT` work, and `wait4`, `waitid` and `SIGCHLD` report them (`WUNTRACED`, `WCONTINUED`). A stop signal used to end the run as unimplemented ([#1091](https://github.com/hffgzktbcc-blip/ounce-core/issues/1091)).
