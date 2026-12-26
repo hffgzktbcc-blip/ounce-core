@@ -6,6 +6,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Faster: Tier-3 (the default engine) hands its decoded instruction straight to the interpreter instead of looking it up again, so programs such as CPython and sequence aligners take less time.
 - Fixed: under `run-elf --deterministic`, Tier-3 (the default engine) counted some instructions twice on the virtual counter, so `CNTVCT_EL0` read higher than on the interpreter. All engines now count each instruction once. v1.2.0 has the same fault.
 - Fixed: `run-elf` refused one `mmap` over 512 MiB with `ENOMEM`, so `samtools sort` (which asks for 768 MiB) and `xz -9` failed. One `mmap` may now take the whole 1 GiB total.
 - Fixed: `run-elf --root` answered `access(X_OK)` with `EACCES` for every file, so a script's `[ -x tool ]` was false (MAFFT stopped at its own start-up check). `X_OK` now follows the owner's execute bit, as `execve` does, for files under `--root` and for scratch files.
