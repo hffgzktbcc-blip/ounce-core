@@ -391,8 +391,11 @@ pub(super) fn handle_svc(
             proc.clock_ns(1).saturating_add(left)
         })
     });
+    // a sleep that waits is the process's to finish, whatever its other threads can do by now
+    let asleep = matches!(nr, SYS_NANOSLEEP | SYS_CLOCK_NANOSLEEP) && proc.is_asleep(tid_before);
     let step = match deadline {
         Err(errno) => Step::Return(errno),
+        Ok(_) if asleep => Step::NotMine,
         Ok(_) => match guarded(|| threads.syscall(nr, args, cpu, mmu)) {
             Ok(s) => s,
             Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
@@ -1028,9 +1031,11 @@ impl TaskTable {
             .any(|(i, t)| i != self.current && t.can_run())
     }
 
-    /// Whether a task other than the running one can run and has a sleep that has ended.
-    fn another_sleep_is_over(&self) -> bool {
-        (self.tasks.iter().enumerate()).any(|(i, t)| i != self.current && t.can_run() && t.proc.sleep_is_over())
+    /// Whether a task other than the running one can run and is owed the CPU: its sleep has ended, or the CPU was
+    /// taken from it. Without the second, the one woken could keep the CPU for ever.
+    fn another_is_owed_a_turn(&self) -> bool {
+        (self.tasks.iter().enumerate())
+            .any(|(i, t)| i != self.current && t.can_run() && (t.proc.preempted || t.proc.sleep_is_over()))
     }
 
     /// Interleaves every task's threads from `seed` (the tasks created later included).
@@ -1184,6 +1189,7 @@ impl TaskTable {
             let i = (start + k) % n;
             if self.tasks[i].can_run() {
                 self.current = i;
+                self.tasks[i].proc.preempted = false;
                 self.tasks[i].threads.enter_first_runnable(cpu);
                 return true;
             }
@@ -1711,9 +1717,10 @@ fn run_traced(
         // A process that shares memory may spin until another one stores to it, so it cannot keep the CPU.
         if insns - since >= PROCESS_QUANTUM && tasks.current().proc.pid == running {
             since = insns;
-            // nor from one whose sleep has ended
-            let wanted = tasks.current().mmu.borrow().has_shared() || tasks.another_sleep_is_over();
+            // nor from one whose sleep has ended, or that it was taken from
+            let wanted = tasks.current().mmu.borrow().has_shared() || tasks.another_is_owed_a_turn();
             if wanted && tasks.other_task_runnable() {
+                tasks.current().proc.preempted = true;
                 tasks.switch_to_runnable(&mut cpu);
             }
         }

@@ -99,8 +99,8 @@ pub(super) enum SigWait {
     Sleep {
         /// When it ends, on the `ITIMER_REAL` clock.
         deadline: u128,
-        /// The `--deterministic` clock when it began.
-        start_ticks: u64,
+        /// The `--deterministic` clock once it is over.
+        end_ticks: u64,
     },
     /// A `pselect6`, `epoll_pwait` or signalfd `ppoll` with nothing ready, which takes no signal. The call's mask is in
     /// force while it waits; `saved` is the thread's own.
@@ -947,13 +947,15 @@ impl Process {
         let nothing_can_run = std::mem::take(&mut self.wait_expired);
         let asleep = self.sigwaits.get(&tid);
         let waited = matches!(asleep, Some(SigWait::Sleep { .. }));
-        let (deadline, start_ticks) = match asleep {
-            Some(&SigWait::Sleep { deadline, start_ticks }) => (deadline, start_ticks),
+        // `ns` counts only when the sleep begins: an absolute one asks for less each time it is run again
+        let (deadline, end_ticks) = match asleep {
+            Some(&SigWait::Sleep { deadline, end_ticks }) => (deadline, end_ticks),
             _ => {
                 let deadline = self.itimer_now().saturating_add(ns);
-                let start_ticks = self.deterministic_ticks.unwrap_or(0);
-                self.sigwaits.insert(tid, SigWait::Sleep { deadline, start_ticks });
-                (deadline, start_ticks)
+                let whole = u64::try_from(ns.div_ceil(1_000_000)).unwrap_or(u64::MAX);
+                let end_ticks = self.deterministic_ticks.unwrap_or(0).saturating_add(whole);
+                self.sigwaits.insert(tid, SigWait::Sleep { deadline, end_ticks });
+                (deadline, end_ticks)
             }
         };
         if nothing_can_run && let Some(stop) = self.pass_time_in_wait(tid) {
@@ -971,8 +973,7 @@ impl Process {
             self.slept = waited;
             // other processes' instructions count towards the end; this guest clock still shows the whole sleep
             if let Some(ticks) = &mut self.deterministic_ticks {
-                let whole = u64::try_from(ns.div_ceil(1_000_000)).unwrap_or(u64::MAX);
-                *ticks = (*ticks).max(start_ticks.saturating_add(whole));
+                *ticks = (*ticks).max(end_ticks);
             }
             return Outcome::Return(0);
         }
@@ -989,6 +990,11 @@ impl Process {
             return Outcome::Return(-EINTR);
         }
         Outcome::WaitForSignal
+    }
+
+    /// Whether thread `tid` is in a sleep that waits: the process has to finish that call.
+    pub(super) fn is_asleep(&self, tid: u32) -> bool {
+        matches!(self.sigwaits.get(&tid), Some(SigWait::Sleep { .. }))
     }
 
     /// Whether a sleep in this process has ended and its thread has not run since.

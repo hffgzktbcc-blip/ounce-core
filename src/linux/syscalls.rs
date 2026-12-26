@@ -1039,6 +1039,8 @@ pub struct Process {
     pub(super) beside: bool,
     /// The call that just finished was a sleep that other processes ran beside, so it owes them no turn.
     pub(super) slept: bool,
+    /// The scheduler took the CPU from this process while it could still run, so it is owed a turn.
+    pub(super) preempted: bool,
     /// How long the select or epoll that has just asked to wait may still take.
     pub(super) wait_for: Option<u128>,
     /// What was left of the wait that ran out: its retried call lets this much time pass.
@@ -1387,6 +1389,7 @@ impl Process {
             wait_expired: false,
             beside: false,
             slept: false,
+            preempted: false,
             wait_for: None,
             wait_left: None,
             stopped: false,
@@ -8734,7 +8737,7 @@ impl Process {
             }
         }
         // beside other processes the sleep is a wait, so that they run meanwhile
-        if self.beside {
+        if self.beside || self.is_asleep(self.current_tid) {
             return self.sleep_beside(ns, if flags & TIMER_ABSTIME == 0 { rem } else { 0 }, mmu);
         }
         if let Some(wait) = self.itimer_interrupts_within(ns) {

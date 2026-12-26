@@ -13,6 +13,8 @@
 #define SYS_rt_sigaction 134
 #define SYS_rt_sigprocmask 135
 #define SYS_setitimer 103
+#define SYS_futex 98
+#define SYS_sched_yield 124
 #define SYS_clone 220
 #define SYS_wait4 260
 
@@ -21,6 +23,8 @@
 #define SIGALRM 14
 #define SIGCHLD 17
 #define WNOHANG 1
+#define FUTEX_WAIT 0
+#define THREAD_FLAGS (0x100 | 0x200 | 0x400 | 0x800 | 0x10000 | 0x40000 | 0x100000 | 0x200000)
 
 struct timespec {
     i64 sec, nsec;
@@ -149,6 +153,143 @@ static void busy_child(void) {
     line("stopped_a_busy_child", 1);
 }
 
+/* the sleep lasts its time, no longer, when the only other process ends in the middle of it */
+static void outlives_the_only_child(void) {
+    i64 pid = child();
+    if (pid == 0) {
+        nap(300);
+        quit(0);
+    }
+    i64 start = now_ms();
+    nap(1000);
+    i64 took = now_ms() - start;
+    line("sleep_lasted_its_time_after_the_child_ended", took >= 1000 && took < 1250);
+    reap(pid);
+}
+
+/* and a handled SIGCHLD from that child ends it */
+static void child_exit_cuts_the_sleep(void) {
+    struct action standard = {0, 0, 0, 0};
+    handle(SIGCHLD);
+    i64 pid = child();
+    if (pid == 0) {
+        nap(100);
+        quit(0);
+    }
+    struct timespec t = {2, 0}, rem = {0, 0};
+    i64 r = sys3(SYS_nanosleep, &t, &rem, 0);
+    line("child_exit_cut_the_sleep", r == -4 && rem.sec >= 1);
+    reap(pid);
+    sys6(SYS_rt_sigaction, SIGCHLD, (u64)&standard, 0, 8, 0, 0);
+}
+
+/* an absolute sleep does not end before its time, whatever other processes did meanwhile */
+static void absolute_reaches_its_time(void) {
+    i64 pid = child();
+    if (pid == 0) {
+        nap(10);
+        volatile u64 spins = 0;
+        while (spins < 4000000) {
+            spins++;
+        }
+        quit(0);
+    }
+    struct timespec until, now;
+    sys3(SYS_clock_gettime, 1, &until, 0);
+    until.nsec += 30000000;
+    if (until.nsec >= 1000000000) {
+        until.sec++;
+        until.nsec -= 1000000000;
+    }
+    sys6(SYS_clock_nanosleep, 1, 1, (u64)&until, 0, 0, 0);
+    sys3(SYS_clock_gettime, 1, &now, 0);
+    line("absolute_sleep_reached_its_time", now.sec > until.sec || (now.sec == until.sec && now.nsec >= until.nsec));
+    reap(pid);
+}
+
+static char stack[16384] __attribute__((aligned(16)));
+static volatile unsigned thread_id;
+static volatile int stop;
+
+/* sleeps once, then stays runnable */
+static void sleep_then_yield(void) {
+    nap(100);
+    while (!stop) {
+        sys3(SYS_sched_yield, 0, 0, 0);
+    }
+}
+/* clone(flags, stack, ptid, tls, ctid); the new thread runs fn and exits */
+static void spawn(void (*fn)(void)) {
+    register u64 x8 __asm__("x8") = SYS_clone;
+    register u64 x0 __asm__("x0") = THREAD_FLAGS;
+    register u64 x1 __asm__("x1") = (u64)(stack + sizeof stack);
+    register u64 x2 __asm__("x2") = (u64)&thread_id;
+    register u64 x3 __asm__("x3") = 0;
+    register u64 x4 __asm__("x4") = (u64)&thread_id;
+    register u64 x10 __asm__("x10") = (u64)fn;
+    __asm__ volatile("svc #0\n"
+                     "cbnz x0, 1f\n"
+                     "blr x10\n"
+                     "mov x8, #93\n"
+                     "mov x0, #0\n"
+                     "svc #0\n"
+                     "1:\n"
+                     : "+r"(x0)
+                     : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x10)
+                     : "memory", "x30");
+}
+
+/* two threads asleep beside another process: the one that wakes while the other can run still slept its time, and its
+ * next sleep lasts too */
+static void two_threads_sleep(void) {
+    char got;
+    i64 other = child();
+    if (other == 0) {
+        nap(3000);
+        quit(0);
+    }
+    i64 writer = child();
+    if (writer == 0) {
+        nap(50);
+        say('w');
+        quit(0);
+    }
+    spawn(sleep_then_yield);
+    sys3(SYS_read, fds[0], &got, 1); /* the thread goes to sleep while this one waits here */
+    nap(150);
+    stop = 1;
+    unsigned t;
+    while ((t = thread_id) != 0) {
+        sys6(SYS_futex, (u64)&thread_id, FUTEX_WAIT, t, 0, 0, 0);
+    }
+    i64 start = now_ms();
+    nap(200);
+    line("sleep_after_two_threads_slept_lasted", now_ms() - start >= 200);
+    reap(writer);
+    sys3(SYS_kill, other, SIGKILL, 0);
+    reap(other);
+}
+
+/* a child that sleeps once and then only computes does not keep the CPU from a parent that computes */
+static void busy_child_and_parent(void) {
+    i64 pid = child();
+    if (pid == 0) {
+        nap(10);
+        volatile u64 spins = 0;
+        for (;;) {
+            spins++;
+        }
+    }
+    nap(1); /* the child goes to sleep meanwhile, and wakes while this one computes */
+    volatile u64 spins = 0;
+    while (spins < 8000000) {
+        spins++;
+    }
+    sys3(SYS_kill, pid, SIGKILL, 0);
+    reap(pid);
+    line("parent_that_computes_got_the_cpu_back", 1);
+}
+
 void _start(void) {
     sys3(SYS_pipe2, fds, 0, 0);
     side_by_side();
@@ -179,5 +320,10 @@ void _start(void) {
     }
     busy_parent();
     busy_child();
+    child_exit_cuts_the_sleep(); /* leaves SIGCHLD at its default, which ends no sleep */
+    outlives_the_only_child();
+    absolute_reaches_its_time();
+    two_threads_sleep();
+    busy_child_and_parent();
     quit(0);
 }

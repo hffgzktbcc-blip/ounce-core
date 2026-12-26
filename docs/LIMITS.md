@@ -582,8 +582,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   CPU to the next runnable task - so a poll loop lets its child run (the polls and `rt_sigtimedwait` also hand it to the
   process's next thread). A
   process with `MAP_SHARED` memory also hands it on every 1,000,000 instructions, since it may be waiting on that
-  memory alone, and every process does once another one's sleep has ended. Otherwise a process that spins on plain
-  instructions keeps the CPU;
+  memory alone, and every process does once another one's sleep has ended or another one had the CPU taken from it.
+  Otherwise a process that spins on plain instructions keeps the CPU;
 - a `SIGCHLD` disposition of `SIG_IGN`, or `SA_NOCLDWAIT`, makes the kernel reap an exiting child itself, as Linux's
   `do_notify_parent` does (a child cloned with another exit signal is not affected): no zombie stays, so a later
   `wait4`/`waitid` blocks while a child still runs and then says `ECHILD`, and `kill(pid, 0)` on the gone child is
