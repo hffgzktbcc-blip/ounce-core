@@ -560,6 +560,21 @@ fn half_value(f: Fmt, r: u64) -> u64 {
     if f.is_zero(r) { r } else { r - (1 << f.mbits) }
 }
 
+/// `FPScale`: `a * 2^by` with one rounding.
+pub fn scale(f: Fmt, env: Env, a: u64, by: i64) -> u64 {
+    let a = flush_input(f, env, a);
+    if let Some(nan) = process_nans(f, &[a]) {
+        return nan_result(f, env, nan);
+    }
+    if f.is_zero(a) || f.is_inf(a) {
+        return a;
+    }
+    let x = unpack(f, a);
+    // far past every format's range, so overflow and underflow still happen and the sum stays small
+    let by = by.clamp(-10_000, 10_000) as i32;
+    round_pack(f, env, x.sign, x.exp + by, u128::from(x.mant), false)
+}
+
 /// `FPSqrt`.
 pub fn sqrt(f: Fmt, env: Env, a: u64) -> u64 {
     let a = flush_input(f, env, a);

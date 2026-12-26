@@ -288,7 +288,7 @@ pub(crate) enum Rm {
     Away,
 }
 
-fn round_f64(x: f64, m: Rm) -> f64 {
+pub(crate) fn round_f64(x: f64, m: Rm) -> f64 {
     match m {
         Rm::Ne => x.round_ties_even(),
         Rm::Up => x.ceil(),

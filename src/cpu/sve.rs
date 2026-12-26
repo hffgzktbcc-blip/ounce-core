@@ -27,6 +27,7 @@
 //! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, `REV` (vector and predicate), and `SUNPKLO`/`SUNPKHI`/`UUNPKLO`/`UUNPKHI`/`PUNPKLO`/`PUNPKHI`
 //! - Predicated (`Pg/M`) conversions `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU` (half, single and double, same-size and mixed-size) and `FCVT` between half, single and double (an `FCVTZS` result narrower than its container is sign-extended, as on hardware)
 
+mod maths;
 mod wide;
 
 use crate::mmu::Memory;
@@ -103,6 +104,38 @@ pub enum UnaryOp {
     Revh,
     Revw,
     Rbit,
+}
+
+/// Predicated floating-point operation that needs more than one of the shared binary operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FpExtraOp {
+    /// `Zm - Zdn`
+    Subr,
+    /// `Zm / Zdn`
+    Divr,
+    /// `|Zdn - Zm|`
+    Abd,
+    /// `Zdn * 2^Zm`, `Zm` being a signed integer.
+    Scale,
+}
+
+/// How `FRINT*` rounds to an integral value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FpRoundMode {
+    /// `FRINTN`: to nearest, ties to even.
+    Nearest,
+    /// `FRINTP`
+    Up,
+    /// `FRINTM`
+    Down,
+    /// `FRINTZ`
+    Zero,
+    /// `FRINTA`: to nearest, ties away from zero.
+    Away,
+    /// `FRINTX`: by `FPCR.RMode`, raising Inexact when the value changes.
+    Exact,
+    /// `FRINTI`: by `FPCR.RMode`.
+    Current,
 }
 
 /// Unpredicated integer operation on two vectors, beyond `ADD` and `SUB`.
@@ -230,6 +263,12 @@ pub enum FpCmpOp {
     Ne,
     Ge,
     Gt,
+    /// `FCMUO`: either value is a NaN.
+    Uo,
+    /// `FACGE`: greater than or equal in absolute value.
+    Age,
+    /// `FACGT`: greater in absolute value.
+    Agt,
 }
 
 /// Unpredicated interleave/de-interleave/transpose permute kind (`ZIP`, `UZP`, `TRN`).
@@ -298,6 +337,78 @@ pub enum FpZeroCmpOp {
 /// Decoded SVE instruction in the PR 1 + PR 2 + PR 3 auto-vectorisation subset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SveOp {
+    /// `PFIRST`: makes the first active element of `Pdn` true.
+    Pfirst {
+        pg: u8,
+        pdn: u8,
+    },
+    FmlaIndexed {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        index: u8,
+        esize: u8,
+        sub: bool,
+    },
+    FmulIndexed {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        index: u8,
+        esize: u8,
+    },
+    PredFpExtra {
+        zdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+        op: FpExtraOp,
+    },
+    FpRound {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+        mode: FpRoundMode,
+    },
+    /// `FRECPE` and `FRSQRTE`.
+    FpEstimate {
+        zd: u8,
+        zn: u8,
+        esize: u8,
+        rsqrt: bool,
+    },
+    /// `FRECPS` and `FRSQRTS`.
+    FpStep {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        rsqrt: bool,
+    },
+    Ftsmul {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+    },
+    Ftssel {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+    },
+    Ftmad {
+        zdn: u8,
+        zm: u8,
+        esize: u8,
+        imm: u8,
+    },
+    Fexpa {
+        zd: u8,
+        zn: u8,
+        esize: u8,
+    },
     Rdvl {
         rd: u8,
         imm6: i8,
@@ -1633,6 +1744,9 @@ fn decode_immediate(raw: u32) -> Option<SveOp> {
 
 /// Decode a 32-bit instruction word into an [`SveOp`] if it belongs to the implemented subset.
 pub fn decode(raw: u32) -> Option<SveOp> {
+    if let Some(op) = maths::decode(raw) {
+        return Some(op);
+    }
     if (raw & 0xFFFF_F800) == 0x04BF_5000 {
         let imm6 = sign_extend((raw >> 5) & 0x3F, 6) as i8;
         return Some(SveOp::Rdvl {
@@ -2708,15 +2822,20 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             op,
         });
     }
-    if (raw & 0xFF20_C000) == 0x6500_4000 {
+    if (raw & 0xFF20_4000) == 0x6500_4000 {
         let esize = ((raw >> 22) & 3) as u8;
-        if (1..=3).contains(&esize) {
-            let op = match (((raw >> 13) & 1) << 1) | ((raw >> 4) & 1) {
-                0 => FpCmpOp::Ge,
-                1 => FpCmpOp::Gt,
-                2 => FpCmpOp::Eq,
-                _ => FpCmpOp::Ne,
-            };
+        // bit 15 picks the second group: unordered and the two absolute compares
+        let op = match (((raw >> 15) & 1) << 2) | (((raw >> 13) & 1) << 1) | ((raw >> 4) & 1) {
+            0 => Some(FpCmpOp::Ge),
+            1 => Some(FpCmpOp::Gt),
+            2 => Some(FpCmpOp::Eq),
+            3 => Some(FpCmpOp::Ne),
+            4 => Some(FpCmpOp::Uo),
+            5 => Some(FpCmpOp::Age),
+            7 => Some(FpCmpOp::Agt),
+            _ => None,
+        };
+        if let Some(op) = op.filter(|_| (1..=3).contains(&esize)) {
             return Some(SveOp::FpCmp {
                 pd: (raw & 15) as u8,
                 pg: ((raw >> 10) & 7) as u8,
@@ -3540,6 +3659,17 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
 fn exec_vl(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
     let vl = cpu.regs.vl_bytes();
     match op {
+        SveOp::Pfirst { .. }
+        | SveOp::FmlaIndexed { .. }
+        | SveOp::FmulIndexed { .. }
+        | SveOp::PredFpExtra { .. }
+        | SveOp::FpRound { .. }
+        | SveOp::FpEstimate { .. }
+        | SveOp::FpStep { .. }
+        | SveOp::Ftsmul { .. }
+        | SveOp::Ftssel { .. }
+        | SveOp::Ftmad { .. }
+        | SveOp::Fexpa { .. } => maths::exec(cpu, op),
         SveOp::Rdvl { rd, imm6 } => {
             if rd != 31 {
                 cpu.regs.write_x(rd, (i64::from(imm6) * vl as i64) as u64);
@@ -5059,17 +5189,20 @@ fn exec_vl(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
                 if lane_active(pred, i, esize) {
                     let a = softfp::flush_input(fmt, env, ((n >> (i * bits)) as u64) & mask);
                     let b = softfp::flush_input(fmt, env, ((m >> (i * bits)) as u64) & mask);
-                    let signalling = matches!(op, FpCmpOp::Ge | FpCmpOp::Gt);
+                    let absolute = matches!(op, FpCmpOp::Age | FpCmpOp::Agt);
+                    let (a, b) = if absolute { (fmt.abs(a), fmt.abs(b)) } else { (a, b) };
+                    let signalling = absolute || matches!(op, FpCmpOp::Ge | FpCmpOp::Gt);
                     softfp::raise_compare(fmt, a, b, signalling);
                     let cond = if fmt.is_nan(a) || fmt.is_nan(b) {
-                        matches!(op, FpCmpOp::Ne)
+                        matches!(op, FpCmpOp::Ne | FpCmpOp::Uo)
                     } else if esize == 1 {
                         let (_, z, c, _) = softfp::compare_f16_nzcv(a, b);
                         match op {
                             FpCmpOp::Eq => z,
                             FpCmpOp::Ne => !z,
-                            FpCmpOp::Ge => c,
-                            FpCmpOp::Gt => c && !z,
+                            FpCmpOp::Ge | FpCmpOp::Age => c,
+                            FpCmpOp::Gt | FpCmpOp::Agt => c && !z,
+                            FpCmpOp::Uo => false,
                         }
                     } else if esize == 2 {
                         let fa = f32::from_bits(a as u32);
@@ -5077,8 +5210,9 @@ fn exec_vl(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
                         match op {
                             FpCmpOp::Eq => fa == fb,
                             FpCmpOp::Ne => fa != fb,
-                            FpCmpOp::Ge => fa >= fb,
-                            FpCmpOp::Gt => fa > fb,
+                            FpCmpOp::Ge | FpCmpOp::Age => fa >= fb,
+                            FpCmpOp::Gt | FpCmpOp::Agt => fa > fb,
+                            FpCmpOp::Uo => false,
                         }
                     } else {
                         let fa = f64::from_bits(a);
@@ -5086,8 +5220,9 @@ fn exec_vl(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
                         match op {
                             FpCmpOp::Eq => fa == fb,
                             FpCmpOp::Ne => fa != fb,
-                            FpCmpOp::Ge => fa >= fb,
-                            FpCmpOp::Gt => fa > fb,
+                            FpCmpOp::Ge | FpCmpOp::Age => fa >= fb,
+                            FpCmpOp::Gt | FpCmpOp::Agt => fa > fb,
+                            FpCmpOp::Uo => false,
                         }
                     };
                     if cond {
