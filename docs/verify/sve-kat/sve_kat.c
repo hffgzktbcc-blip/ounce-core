@@ -28,6 +28,17 @@
  * compares with #0.0 (FPCR RMode/FZ/FZ16/AHP/DN swept, FPSR flags digested).
  * It also covers the counts by element: INC/DEC and SQINC to UQDEC on vectors (H, W, D), and SQINC to UQDEC on X and
  * W registers (B, H, W, D), with values next to the saturation limits.
+ * It also covers the predicated unary instructions (extends, CLS, CLZ, CNT, CNOT, NOT, REVB/H/W, RBIT).
+ * It also covers the predicated shifts by vector (ASR, LSR, LSL, their reversed and 64-bit-amount forms).
+ * It also covers predicated SDIV, UDIV, their reversed forms, SUBR, SABD, UABD, SMULH and UMULH.
+ * It also covers the load-and-broadcast instructions LD1R* and LD1RQ*.
+ * It also covers the multi-register loads and stores LD2 to LD4 and ST2 to ST4.
+ * It also covers the unpredicated MUL, SMULH, UMULH and saturating add/subtract, and two-register TBL and TBX.
+ * It also covers CPY from a general or SIMD&FP register, and predicate SEL.
+ * It also covers the SVE2 HISTSEG, HISTCNT, MATCH and NMATCH.
+ * It also covers LASTA, LASTB, CLASTA and CLASTB.
+ * It also covers the gather loads and scatter stores that are not first-faulting.
+ * It also covers ORV, EORV and ANDV.
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
  * Data moves with NEON LDR/STR Q (at VL=128 Zn is Qn) and with LDR/STR predicate (2 bytes at VL=128), so
@@ -49,7 +60,9 @@
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #define SVE_DIR ".arch_extension sve\n\t"
 
@@ -1959,6 +1972,507 @@ static void run_element_counts(void) {
     COUNT_SCALAR(COUNTX_CALL)
 }
 
+/* ---- predicated data processing: z0 is Zdn (kept where inactive), z1 the other operand ------------- */
+
+#define DATA_ITERS 400
+
+typedef void (*data_fn)(uint8_t *d, const uint8_t *pg, const uint8_t *init, const uint8_t *n);
+
+#define DATA_DEF(NAME, INSN)                                                                           \
+    static void NAME(uint8_t *d, const uint8_t *pg, const uint8_t *init, const uint8_t *n) {           \
+        __asm__ volatile(SVE2_DIR "ldr p0, [%1]\n\tldr q0, [%2]\n\tldr q1, [%3]\n\t" INSN               \
+                         "\n\tstr q0, [%0]" :: "r"(d), "r"(pg), "r"(init), "r"(n)                      \
+                         : "p0", "v0", "v1", "cc", "memory");                                          \
+    }
+
+/* `small` is a lane width in bytes: every other input then holds small values in the lanes of z1 (shift amounts,
+ * divisors). */
+static void run_data(const char *insn, data_fn fn, unsigned small) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < DATA_ITERS; i++) {
+        uint8_t init[16] __attribute__((aligned(16))), n[16] __attribute__((aligned(16))),
+            d[16] __attribute__((aligned(16))), pg[2];
+        gen_vec(init);
+        gen_vec(n);
+        if (small && i % 2)
+            for (unsigned e = 0; e < 16 / small; e++) put_lane(n, e, 8 * small, rng() % (8 * small + 4));
+        gen_pred(pg);
+        if (i % 8 == 0) put16(pg, 0xFFFF);
+        fn(d, pg, init, n);
+        fnv_bytes(&dg, d, 16);
+        if (i < DETAIL) {
+            printf("  %s i=%u", insn, i);
+            print_hex("pg", pg, 2);
+            print_hex("n", n, 16);
+            print_hex("d", d, 16);
+            printf("\n");
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, DATA_ITERS, dg.h);
+    total_cases += DATA_ITERS;
+}
+
+/* The lane width in bytes of the last operand of "op z0.T, p0/m, z0.T, z1.T", so that z1 holds small values too. */
+static unsigned operand_lane_bytes(const char *insn) {
+    switch (insn[strlen(insn) - 1]) {
+    case 'b': return 1;
+    case 'h': return 2;
+    case 's': return 4;
+    default: return 8;
+    }
+}
+
+#define UN(X, OP, T) X(OP##_##T, #OP " z0." #T ", p0/m, z1." #T)
+#define UNARY_ALL(X)                                                                                   \
+    UN(X, sxtb, h) UN(X, sxtb, s) UN(X, sxtb, d) UN(X, uxtb, h) UN(X, uxtb, s) UN(X, uxtb, d)         \
+    UN(X, sxth, s) UN(X, sxth, d) UN(X, uxth, s) UN(X, uxth, d) UN(X, sxtw, d) UN(X, uxtw, d)         \
+    UN(X, cls, b) UN(X, cls, h) UN(X, cls, s) UN(X, cls, d) UN(X, clz, b) UN(X, clz, h)               \
+    UN(X, clz, s) UN(X, clz, d) UN(X, cnt, b) UN(X, cnt, h) UN(X, cnt, s) UN(X, cnt, d)               \
+    UN(X, cnot, b) UN(X, cnot, h) UN(X, cnot, s) UN(X, cnot, d) UN(X, not, b) UN(X, not, h)           \
+    UN(X, not, s) UN(X, not, d) UN(X, revb, h) UN(X, revb, s) UN(X, revb, d) UN(X, revh, s)           \
+    UN(X, revh, d) UN(X, revw, d) UN(X, rbit, b) UN(X, rbit, h) UN(X, rbit, s) UN(X, rbit, d)
+UNARY_ALL(DATA_DEF)
+
+static void run_predicated_unary(void) {
+#define DATA_CALL(NAME, INSN) run_data(INSN, NAME, 0);
+    UNARY_ALL(DATA_CALL)
+}
+
+#define SH(X, OP, T) X(OP##_##T, #OP " z0." #T ", p0/m, z0." #T ", z1." #T)
+#define SHW(X, OP, T) X(OP##_wide_##T, #OP " z0." #T ", p0/m, z0." #T ", z1.d")
+#define SHIFT_ALL(X)                                                                                   \
+    SH(X, asr, b) SH(X, asr, h) SH(X, asr, s) SH(X, asr, d) SH(X, lsr, b) SH(X, lsr, h)               \
+    SH(X, lsr, s) SH(X, lsr, d) SH(X, lsl, b) SH(X, lsl, h) SH(X, lsl, s) SH(X, lsl, d)               \
+    SH(X, asrr, b) SH(X, asrr, h) SH(X, asrr, s) SH(X, asrr, d) SH(X, lsrr, b) SH(X, lsrr, h)         \
+    SH(X, lsrr, s) SH(X, lsrr, d) SH(X, lslr, b) SH(X, lslr, h) SH(X, lslr, s) SH(X, lslr, d)
+#define SHIFT_WIDE_ALL(X)                                                                              \
+    SHW(X, asr, b) SHW(X, asr, h) SHW(X, asr, s) SHW(X, lsr, b) SHW(X, lsr, h) SHW(X, lsr, s)         \
+    SHW(X, lsl, b) SHW(X, lsl, h) SHW(X, lsl, s)
+SHIFT_ALL(DATA_DEF)
+SHIFT_WIDE_ALL(DATA_DEF)
+
+static void run_predicated_shifts(void) {
+#define SHIFT_CALL(NAME, INSN) run_data(INSN, NAME, operand_lane_bytes(INSN));
+    SHIFT_ALL(SHIFT_CALL)
+#define SHIFT_WIDE_CALL(NAME, INSN) run_data(INSN, NAME, 8);
+    SHIFT_WIDE_ALL(SHIFT_WIDE_CALL)
+}
+
+#define DIVIDE_ALL(X)                                                                                  \
+    SH(X, sdiv, s) SH(X, sdiv, d) SH(X, udiv, s) SH(X, udiv, d) SH(X, sdivr, s) SH(X, sdivr, d)       \
+    SH(X, udivr, s) SH(X, udivr, d) SH(X, subr, b) SH(X, subr, h) SH(X, subr, s) SH(X, subr, d)       \
+    SH(X, sabd, b) SH(X, sabd, h) SH(X, sabd, s) SH(X, sabd, d) SH(X, uabd, b) SH(X, uabd, h)         \
+    SH(X, uabd, s) SH(X, uabd, d) SH(X, smulh, b) SH(X, smulh, h) SH(X, smulh, s) SH(X, smulh, d)     \
+    SH(X, umulh, b) SH(X, umulh, h) SH(X, umulh, s) SH(X, umulh, d)
+DIVIDE_ALL(DATA_DEF)
+
+static void run_predicated_divides(void) {
+#define DIVIDE_CALL(NAME, INSN) run_data(INSN, NAME, operand_lane_bytes(INSN));
+    DIVIDE_ALL(DIVIDE_CALL)
+}
+
+/* ---- load and broadcast ------------------------------------------------------------------------------ */
+
+typedef void (*bcast_fn)(uint8_t *d, const uint8_t *pg, const uint8_t *base, int64_t index);
+
+#define BCAST_DEF(NAME, INSN)                                                                          \
+    static void NAME(uint8_t *d, const uint8_t *pg, const uint8_t *base, int64_t index) {              \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\t" INSN "\n\tstr q0, [%0]"                            \
+                         :: "r"(d), "r"(pg), "r"(base), "r"(index) : "p0", "v0", "cc", "memory");      \
+    }
+
+static void run_bcast(const char *insn, bcast_fn fn) {
+    static uint8_t src[2048] __attribute__((aligned(16)));
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < sizeof src; i++) src[i] = (uint8_t)((i * 167 + 13) ^ (i >> 6));
+    for (unsigned i = 0; i < DATA_ITERS; i++) {
+        uint8_t d[16] __attribute__((aligned(16))), pg[2];
+        const uint8_t *base = src + 512 + rng() % 128;
+        int64_t index = (int64_t)(rng() % 64) - 32;
+        gen_pred(pg);
+        if (i % 8 == 0) put16(pg, 0xFFFF);
+        fn(d, pg, base, index);
+        fnv_bytes(&dg, d, 16);
+        if (i < DETAIL) {
+            printf("  %s i=%u", insn, i);
+            print_hex("pg", pg, 2);
+            print_hex("d", d, 16);
+            printf("\n");
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, DATA_ITERS, dg.h);
+    total_cases += DATA_ITERS;
+}
+
+#define BC(X, N, OP, T, IMM) X(N, OP " {z0." T "}, p0/z, [%2, #" IMM "]")
+#define BQ(X, N, OP, T, ADDR) X(N, OP " {z0." T "}, p0/z, [" ADDR "]")
+#define BCAST_ALL(X)                                                                                   \
+    BC(X, ld1rb_b, "ld1rb", "b", "63") BC(X, ld1rb_h, "ld1rb", "h", "0") BC(X, ld1rb_s, "ld1rb", "s", "5") \
+    BC(X, ld1rb_d, "ld1rb", "d", "1") BC(X, ld1rh_h, "ld1rh", "h", "126") BC(X, ld1rh_s, "ld1rh", "s", "2") \
+    BC(X, ld1rh_d, "ld1rh", "d", "0") BC(X, ld1rw_s, "ld1rw", "s", "252") BC(X, ld1rw_d, "ld1rw", "d", "4") \
+    BC(X, ld1rd_d, "ld1rd", "d", "504") BC(X, ld1rsb_h, "ld1rsb", "h", "3") BC(X, ld1rsb_s, "ld1rsb", "s", "0") \
+    BC(X, ld1rsb_d, "ld1rsb", "d", "7") BC(X, ld1rsh_s, "ld1rsh", "s", "6") BC(X, ld1rsh_d, "ld1rsh", "d", "8") \
+    BC(X, ld1rsw_d, "ld1rsw", "d", "12")                                                               \
+    BQ(X, ld1rqb_i, "ld1rqb", "b", "%2, #-128") BQ(X, ld1rqh_i, "ld1rqh", "h", "%2, #112")             \
+    BQ(X, ld1rqw_i, "ld1rqw", "s", "%2, #16") BQ(X, ld1rqd_i, "ld1rqd", "d", "%2")                     \
+    BQ(X, ld1rqb_r, "ld1rqb", "b", "%2, %3") BQ(X, ld1rqh_r, "ld1rqh", "h", "%2, %3, lsl #1")          \
+    BQ(X, ld1rqw_r, "ld1rqw", "s", "%2, %3, lsl #2") BQ(X, ld1rqd_r, "ld1rqd", "d", "%2, %3, lsl #3")
+BCAST_ALL(BCAST_DEF)
+
+static void run_load_broadcast(void) {
+#define BCAST_CALL(NAME, INSN) run_bcast(#NAME, NAME);
+    BCAST_ALL(BCAST_CALL)
+}
+
+/* ---- multi-register loads and stores: z0 to z3 --------------------------------------------------- */
+
+/* The memory cases fill and hash their buffers a word at a time: byte at a time they would dominate the run. */
+static void fill_words(uint8_t *buf, size_t n) {
+    for (size_t b = 0; b < n; b += 8) {
+        uint64_t w = rng();
+        memcpy(buf + b, &w, 8);
+    }
+}
+
+static void fnv_words(digest_t *d, const uint8_t *p, size_t n) {
+    for (size_t b = 0; b < n; b += 8) {
+        uint64_t w;
+        memcpy(&w, p + b, 8);
+        d->h ^= w;
+        d->h *= 0x100000001b3ULL;
+    }
+}
+
+typedef void (*multi_fn)(uint8_t *regs, const uint8_t *pg, uint8_t *base, int64_t index);
+
+#define MULTI_DEF(NAME, INSN)                                                                          \
+    static void NAME(uint8_t *regs, const uint8_t *pg, uint8_t *base, int64_t index) {                 \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\t"                                                    \
+                         "ldr z0, [%0]\n\tldr z1, [%0, #1, mul vl]\n\tldr z2, [%0, #2, mul vl]\n\t"   \
+                         "ldr z3, [%0, #3, mul vl]\n\t" INSN "\n\t"                                    \
+                         "str z0, [%0]\n\tstr z1, [%0, #1, mul vl]\n\tstr z2, [%0, #2, mul vl]\n\t"   \
+                         "str z3, [%0, #3, mul vl]"                                                    \
+                         :: "r"(regs), "r"(pg), "r"(base), "r"(index)                                  \
+                         : "p0", "v0", "v1", "v2", "v3", "cc", "memory");                              \
+    }
+
+/* Loads and stores alike: the registers and the whole buffer are hashed afterwards. */
+static void run_multi(const char *insn, multi_fn fn) {
+    static uint8_t buf[2048] __attribute__((aligned(16)));
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < DATA_ITERS; i++) {
+        uint8_t regs[64] __attribute__((aligned(16))), pg[2];
+        uint8_t *base = buf + 1024 + rng() % 64;
+        int64_t index = (int64_t)(rng() % 64) - 32;
+        for (unsigned r = 0; r < 4; r++) gen_vec(regs + 16 * r);
+        fill_words(buf, sizeof buf);
+        gen_pred(pg);
+        if (i % 8 == 0) put16(pg, 0xFFFF);
+        fn(regs, pg, base, index);
+        fnv_bytes(&dg, regs, sizeof regs);
+        fnv_words(&dg, buf, sizeof buf);
+        if (i < DETAIL) {
+            printf("  %s i=%u", insn, i);
+            print_hex("pg", pg, 2);
+            print_hex("regs", regs, 16);
+            printf("\n");
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, DATA_ITERS, dg.h);
+    total_cases += DATA_ITERS;
+}
+
+#define M2(t) "{z0." t ", z1." t "}"
+#define M3(t) "{z0." t ", z1." t ", z2." t "}"
+#define M4(t) "{z0." t ", z1." t ", z2." t ", z3." t "}"
+/* For each count and size: a load and a store with an immediate and with a register offset. */
+#define MS(X, N, S, T, LSL, IMM)                                                                       \
+    X(ld##N##S##_i, "ld" #N #S " " M##N(T) ", p0/z, [%2, #" IMM ", mul vl]")                          \
+    X(ld##N##S##_r, "ld" #N #S " " M##N(T) ", p0/z, [%2, %3" LSL "]")                                 \
+    X(st##N##S##_i, "st" #N #S " " M##N(T) ", p0, [%2, #" IMM ", mul vl]")                            \
+    X(st##N##S##_r, "st" #N #S " " M##N(T) ", p0, [%2, %3" LSL "]")
+#define MULTI_ALL(X)                                                                                   \
+    MS(X, 2, b, "b", "", "-4") MS(X, 2, h, "h", ", lsl #1", "2") MS(X, 2, w, "s", ", lsl #2", "0")     \
+    MS(X, 2, d, "d", ", lsl #3", "14") MS(X, 3, b, "b", "", "3") MS(X, 3, h, "h", ", lsl #1", "-24")   \
+    MS(X, 3, w, "s", ", lsl #2", "0") MS(X, 3, d, "d", ", lsl #3", "-3") MS(X, 4, b, "b", "", "0")     \
+    MS(X, 4, h, "h", ", lsl #1", "-32") MS(X, 4, w, "s", ", lsl #2", "4") MS(X, 4, d, "d", ", lsl #3", "8")
+MULTI_ALL(MULTI_DEF)
+
+static void run_multi_register(void) {
+#define MULTI_CALL(NAME, INSN) run_multi(#NAME, NAME);
+    MULTI_ALL(MULTI_CALL)
+}
+
+/* ---- unpredicated multiplies, saturating arithmetic and the SVE2 table lookups ----------------------- */
+
+#define VB(X, OP, T) X(OP##_##T##_vectors, #OP " z0." #T ", z0." #T ", z1." #T)
+#define VECTORS_ALL(X)                                                                                 \
+    VB(X, mul, b) VB(X, mul, h) VB(X, mul, s) VB(X, mul, d) VB(X, smulh, b) VB(X, smulh, h)           \
+    VB(X, smulh, s) VB(X, smulh, d) VB(X, umulh, b) VB(X, umulh, h) VB(X, umulh, s) VB(X, umulh, d)   \
+    VB(X, sqadd, b) VB(X, sqadd, h) VB(X, sqadd, s) VB(X, sqadd, d) VB(X, uqadd, b) VB(X, uqadd, h)   \
+    VB(X, uqadd, s) VB(X, uqadd, d) VB(X, sqsub, b) VB(X, sqsub, h) VB(X, sqsub, s) VB(X, sqsub, d)   \
+    VB(X, uqsub, b) VB(X, uqsub, h) VB(X, uqsub, s) VB(X, uqsub, d)
+#define TB(X, T)                                                                                       \
+    X(tbl2_##T, "tbl z0." #T ", {z0." #T ", z1." #T "}, z1." #T)                                      \
+    X(tbx_##T, "tbx z0." #T ", z1." #T ", z1." #T)
+#define TABLES_ALL(X) TB(X, b) TB(X, h) TB(X, s) TB(X, d)
+VECTORS_ALL(DATA_DEF)
+TABLES_ALL(DATA_DEF)
+
+static void run_vector_arithmetic(void) {
+#define VECTORS_CALL(NAME, INSN) run_data(INSN, NAME, 0);
+    VECTORS_ALL(VECTORS_CALL)
+#define TABLES_CALL(NAME, INSN) run_data(INSN, NAME, operand_lane_bytes(INSN));
+    TABLES_ALL(TABLES_CALL)
+}
+
+/* ---- copy a scalar into the active lanes, and predicate select ---------------------------------------- */
+
+#define CP(X, T, R)                                                                                    \
+    X(cpy_gpr_##T, "fmov x9, d1\n\tmov z0." #T ", p0/m, " R)                                           \
+    X(cpy_fp_##T, "mov z0." #T ", p0/m, " #T "1")
+#define COPIES_ALL(X) CP(X, b, "w9") CP(X, h, "w9") CP(X, s, "w9") CP(X, d, "x9")
+
+#define COPY_DEF(NAME, INSN)                                                                           \
+    static void NAME(uint8_t *d, const uint8_t *pg, const uint8_t *init, const uint8_t *n) {           \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\tldr q0, [%2]\n\tldr q1, [%3]\n\t" INSN               \
+                         "\n\tstr q0, [%0]" :: "r"(d), "r"(pg), "r"(init), "r"(n)                      \
+                         : "x9", "p0", "v0", "v1", "cc", "memory");                                    \
+    }
+COPIES_ALL(COPY_DEF)
+
+static void psel(uint8_t *d, const uint8_t *pg, const uint8_t *n, const uint8_t *m) {
+    __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\tldr p1, [%2]\n\tldr p2, [%3]\n\tsel p3.b, p0, p1.b, p2.b\n\t"
+                     "str p3, [%0]" :: "r"(d), "r"(pg), "r"(n), "r"(m) : "p0", "p1", "p2", "p3", "memory");
+}
+
+static void run_copies_and_selects(void) {
+#define COPY_CALL(NAME, INSN) run_data(#NAME, NAME, 0);
+    COPIES_ALL(COPY_CALL)
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < ITERS; i++) {
+        uint8_t pg[2], n[2], m[2], d[2];
+        gen_pred(pg);
+        gen_pred(n);
+        gen_pred(m);
+        psel(d, pg, n, m);
+        fnv_bytes(&dg, d, 2);
+    }
+    printf("sel_predicate n=%u fnv=%016" PRIx64 "\n", ITERS, dg.h);
+    total_cases += ITERS;
+}
+
+/* ---- SVE2 histogram and match ------------------------------------------------------------------------ */
+
+#define HISTOGRAMS_ALL(X)                                                                              \
+    X(histseg_b, "histseg z0.b, z1.b, z0.b")                                                           \
+    X(histcnt_s, "histcnt z0.s, p0/z, z1.s, z0.s")                                                     \
+    X(histcnt_d, "histcnt z0.d, p0/z, z1.d, z0.d")
+HISTOGRAMS_ALL(DATA_DEF)
+
+/* The predicate and the flags, over inputs with few distinct bytes so that lanes often match. */
+typedef void (*match_fn)(uint8_t *d, const uint8_t *pg, const uint8_t *n, const uint8_t *m);
+
+#define MATCH_DEF(NAME, INSN)                                                                          \
+    static void NAME(uint8_t *d, const uint8_t *pg, const uint8_t *n, const uint8_t *m) {              \
+        uint64_t flags;                                                                                \
+        __asm__ volatile(SVE2_DIR "ldr p0, [%1]\n\tldr q0, [%2]\n\tldr q1, [%3]\n\t" INSN               \
+                         "\n\tmrs %4, nzcv\n\tstr p1, [%0]" : "+r"(d), "+r"(pg), "+r"(n), "+r"(m),     \
+                         "=&r"(flags) :: "p0", "p1", "v0", "v1", "cc", "memory");                      \
+        d[2] = (uint8_t)(flags >> 28);                                                                 \
+    }
+#define MATCHES_ALL(X)                                                                                 \
+    X(match_b, "match p1.b, p0/z, z0.b, z1.b") X(match_h, "match p1.h, p0/z, z0.h, z1.h")             \
+    X(nmatch_b, "nmatch p1.b, p0/z, z0.b, z1.b") X(nmatch_h, "nmatch p1.h, p0/z, z0.h, z1.h")
+MATCHES_ALL(MATCH_DEF)
+
+static void gen_few(uint8_t *out) {
+    static const uint8_t values[] = {0x00, 0x41, 0x82, 0x41, 0x00, 0x07};
+    for (int i = 0; i < 16; i++) out[i] = values[rng() % sizeof values];
+}
+
+static void run_match(const char *insn, match_fn fn) {
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < ITERS; i++) {
+        uint8_t n[16] __attribute__((aligned(16))), m[16] __attribute__((aligned(16))), d[3], pg[2];
+        gen_few(n);
+        gen_few(m);
+        gen_pred(pg);
+        fn(d, pg, n, m);
+        fnv_bytes(&dg, d, 3);
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, ITERS, dg.h);
+    total_cases += ITERS;
+}
+
+static void run_histograms(void) {
+#define HISTOGRAM_CALL(NAME, INSN)                                                                     \
+    run_data(INSN, NAME, 0);
+    HISTOGRAMS_ALL(HISTOGRAM_CALL)
+#define MATCH_CALL(NAME, INSN) run_match(#NAME, NAME);
+    MATCHES_ALL(MATCH_CALL)
+}
+
+/* ---- the last active element ------------------------------------------------------------------------- */
+
+#define LS(X, OP, T, R)                                                                                \
+    X(OP##_gpr_##T, "fmov x9, d0\n\t" #OP " " R "9, p0, z1." #T "\n\tfmov d0, x9")                    \
+    X(OP##_fp_##T, #OP " " #T "0, p0, z1." #T)
+#define CLS_(X, OP, T, R)                                                                              \
+    X(OP##_gpr_##T, "fmov x9, d0\n\t" #OP " " R "9, p0, " R "9, z1." #T "\n\tfmov d0, x9")            \
+    X(OP##_fp_##T, #OP " " #T "0, p0, " #T "0, z1." #T)                                               \
+    X(OP##_vec_##T, #OP " z0." #T ", p0, z0." #T ", z1." #T)
+#define LASTS_ALL(X)                                                                                   \
+    LS(X, lasta, b, "w") LS(X, lasta, h, "w") LS(X, lasta, s, "w") LS(X, lasta, d, "x")               \
+    LS(X, lastb, b, "w") LS(X, lastb, h, "w") LS(X, lastb, s, "w") LS(X, lastb, d, "x")               \
+    CLS_(X, clasta, b, "w") CLS_(X, clasta, h, "w") CLS_(X, clasta, s, "w") CLS_(X, clasta, d, "x")   \
+    CLS_(X, clastb, b, "w") CLS_(X, clastb, h, "w") CLS_(X, clastb, s, "w") CLS_(X, clastb, d, "x")
+LASTS_ALL(COPY_DEF)
+
+static void run_last_elements(void) {
+#define LAST_CALL(NAME, INSN) run_data(#NAME, NAME, 0);
+    LASTS_ALL(LAST_CALL)
+}
+
+/* ---- gather loads and scatter stores ------------------------------------------------------------------ */
+
+typedef void (*gather_fn)(uint8_t *d, const uint8_t *pg, uint8_t *base, const uint8_t *offsets);
+
+/* z0 is loaded from, or stored to, the addresses that z1 gives. */
+#define GATHER_DEF(NAME, INSN)                                                                         \
+    static void NAME(uint8_t *d, const uint8_t *pg, uint8_t *base, const uint8_t *offsets) {           \
+        __asm__ volatile(SVE_DIR "ldr p0, [%1]\n\tldr q0, [%0]\n\tldr q1, [%3]\n\t" INSN               \
+                         "\n\tstr q0, [%0]" :: "r"(d), "r"(pg), "r"(base), "r"(offsets)                \
+                         : "p0", "v0", "v1", "cc", "memory");                                          \
+    }
+
+/* What z1 holds: 32-bit offsets in 32-bit or 64-bit lanes, 64-bit offsets, or addresses in 32-bit or 64-bit lanes. */
+enum gather_kind { OFFSETS32, OFFSETS32_UNSIGNED, OFFSETS32_IN_64, OFFSETS64, BASES32, BASES64 };
+
+#define GATHER_BYTES 2048
+
+/* A 32-bit lane holds an address only below 4 GiB, where a position-independent build's own data is not. */
+static uint8_t *gather_buffer(void) {
+    static uint8_t *buf;
+    if (!buf) {
+        void *p = mmap((void *)0x30000000, GATHER_BYTES, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        if (p != (void *)0x30000000) {
+            fprintf(stderr, "no buffer below 4 GiB for the gather cases\n");
+            exit(1);
+        }
+        buf = p;
+    }
+    return buf;
+}
+
+static void run_gather(const char *insn, gather_fn fn, enum gather_kind kind) {
+    uint8_t *buf = gather_buffer();
+    digest_t dg;
+    fnv_init(&dg);
+    for (unsigned i = 0; i < DATA_ITERS; i++) {
+        uint8_t d[16] __attribute__((aligned(16))), offsets[16] __attribute__((aligned(16))), pg[2];
+        uint8_t *base = buf + 512 + rng() % 32;
+        /* Every other input also has negative offsets, except where they are zero-extended. */
+        int low = i % 2 && kind != OFFSETS32_UNSIGNED ? -48 : 0;
+        fill_words(buf, GATHER_BYTES);
+        for (unsigned e = 0; e < 4; e++) {
+            uint32_t off = (uint32_t)(low + (int)(rng() % 96));
+            if (kind == OFFSETS32 || kind == OFFSETS32_UNSIGNED) memcpy(offsets + 4 * e, &off, 4);
+            if (kind == BASES32) {
+                uint32_t address = (uint32_t)(uintptr_t)(base + off);
+                memcpy(offsets + 4 * e, &address, 4);
+            }
+        }
+        for (unsigned e = 0; e < 2; e++) {
+            int64_t off = low + (int)(rng() % 96);
+            uint64_t lane = kind == OFFSETS32_IN_64 ? (rng() << 32) | (uint32_t)off
+                            : kind == BASES64       ? (uint64_t)(uintptr_t)(base + off)
+                                                    : (uint64_t)off;
+            if (kind == OFFSETS32_IN_64 || kind == OFFSETS64 || kind == BASES64) put64(offsets + 8 * e, lane);
+        }
+        gen_vec(d);
+        gen_pred(pg);
+        if (i % 8 == 0) put16(pg, 0xFFFF);
+        fn(d, pg, base, offsets);
+        fnv_bytes(&dg, d, 16);
+        fnv_words(&dg, buf, GATHER_BYTES);
+        if (i < DETAIL) {
+            printf("  %s i=%u", insn, i);
+            print_hex("pg", pg, 2);
+            print_hex("d", d, 16);
+            printf("\n");
+        }
+    }
+    printf("%s n=%u fnv=%016" PRIx64 "\n", insn, DATA_ITERS, dg.h);
+    total_cases += DATA_ITERS;
+}
+
+/* A negative offset would be 4 GiB away when zero-extended, so the uxtw forms are listed apart. */
+#define G(X, N, OP, T, ADDR) X(N, OP " {z0." T "}, p0/z, " ADDR)
+#define P_(X, N, OP, T, ADDR) X(N, OP " {z0." T "}, p0, " ADDR)
+#define SIGNED_OFFSETS32(X)                                                                            \
+    G(X, ld1b_s_sx, "ld1b", "s", "[%2, z1.s, sxtw]") G(X, ld1sh_s_sx, "ld1sh", "s", "[%2, z1.s, sxtw #1]") \
+    G(X, ld1w_s_sx, "ld1w", "s", "[%2, z1.s, sxtw #2]") P_(X, st1h_s_sx, "st1h", "s", "[%2, z1.s, sxtw #1]") \
+    P_(X, st1w_s_sx, "st1w", "s", "[%2, z1.s, sxtw]")
+#define SIGNED_OFFSETS32_IN_64(X)                                                                      \
+    G(X, ld1sb_d_sx, "ld1sb", "d", "[%2, z1.d, sxtw]") G(X, ld1w_d_sx, "ld1w", "d", "[%2, z1.d, sxtw #2]") \
+    G(X, ld1d_d_sx, "ld1d", "d", "[%2, z1.d, sxtw #3]") P_(X, st1d_d_sx, "st1d", "d", "[%2, z1.d, sxtw #3]") \
+    P_(X, st1b_d_sx, "st1b", "d", "[%2, z1.d, sxtw]")
+#define OFFSETS_64(X)                                                                                  \
+    G(X, ld1h_d_l, "ld1h", "d", "[%2, z1.d]") G(X, ld1sw_d_l, "ld1sw", "d", "[%2, z1.d, lsl #2]")     \
+    G(X, ld1d_d_l, "ld1d", "d", "[%2, z1.d, lsl #3]") P_(X, st1w_d_l, "st1w", "d", "[%2, z1.d]")      \
+    P_(X, st1d_d_l, "st1d", "d", "[%2, z1.d, lsl #3]")
+#define BASES_32(X)                                                                                    \
+    G(X, ld1b_s_i, "ld1b", "s", "[z1.s]") G(X, ld1sh_s_i, "ld1sh", "s", "[z1.s, #62]")                \
+    G(X, ld1w_s_i, "ld1w", "s", "[z1.s, #4]") P_(X, st1b_s_i, "st1b", "s", "[z1.s, #31]")             \
+    P_(X, st1w_s_i, "st1w", "s", "[z1.s]")
+#define BASES_64(X)                                                                                    \
+    G(X, ld1sb_d_i, "ld1sb", "d", "[z1.d, #7]") G(X, ld1d_d_i, "ld1d", "d", "[z1.d, #8]")             \
+    P_(X, st1h_d_i, "st1h", "d", "[z1.d, #2]") P_(X, st1d_d_i, "st1d", "d", "[z1.d]")
+#define UNSIGNED_OFFSETS(X)                                                                            \
+    G(X, ld1b_s_ux, "ld1b", "s", "[%2, z1.s, uxtw]") G(X, ld1h_s_ux, "ld1h", "s", "[%2, z1.s, uxtw #1]") \
+    P_(X, st1b_s_ux, "st1b", "s", "[%2, z1.s, uxtw]")
+SIGNED_OFFSETS32(GATHER_DEF)
+SIGNED_OFFSETS32_IN_64(GATHER_DEF)
+OFFSETS_64(GATHER_DEF)
+BASES_32(GATHER_DEF)
+BASES_64(GATHER_DEF)
+UNSIGNED_OFFSETS(GATHER_DEF)
+
+static void run_gathers(void) {
+#define GATHER_S(NAME, INSN) run_gather(#NAME, NAME, OFFSETS32);
+    SIGNED_OFFSETS32(GATHER_S)
+#define GATHER_U(NAME, INSN) run_gather(#NAME, NAME, OFFSETS32_UNSIGNED);
+    UNSIGNED_OFFSETS(GATHER_U)
+#define GATHER_W(NAME, INSN) run_gather(#NAME, NAME, OFFSETS32_IN_64);
+    SIGNED_OFFSETS32_IN_64(GATHER_W)
+#define GATHER_L(NAME, INSN) run_gather(#NAME, NAME, OFFSETS64);
+    OFFSETS_64(GATHER_L)
+#define GATHER_B32(NAME, INSN) run_gather(#NAME, NAME, BASES32);
+    BASES_32(GATHER_B32)
+#define GATHER_B64(NAME, INSN) run_gather(#NAME, NAME, BASES64);
+    BASES_64(GATHER_B64)
+}
+
+/* ---- bitwise reductions ------------------------------------------------------------------------------- */
+
+#define RD(X, OP, T) X(OP##_##T##_reduce, #OP " " #T "0, p0, z1." #T)
+#define REDUCTIONS_ALL(X)                                                                              \
+    RD(X, orv, b) RD(X, orv, h) RD(X, orv, s) RD(X, orv, d) RD(X, eorv, b) RD(X, eorv, h)             \
+    RD(X, eorv, s) RD(X, eorv, d) RD(X, andv, b) RD(X, andv, h) RD(X, andv, s) RD(X, andv, d)
+REDUCTIONS_ALL(DATA_DEF)
+
+static void run_bit_reductions(void) {
+#define REDUCTION_CALL(NAME, INSN) run_data(INSN, NAME, 0);
+    REDUCTIONS_ALL(REDUCTION_CALL)
+}
+
 int main(void) {
     int64_t vl = read_vl();
     printf("VL=%lld\n", (long long)vl);
@@ -2412,6 +2926,17 @@ int main(void) {
     XAC_ALL(XAC_RUN)
     run_immediate_forms();
     run_element_counts();
+    run_predicated_unary();
+    run_predicated_shifts();
+    run_predicated_divides();
+    run_load_broadcast();
+    run_multi_register();
+    run_vector_arithmetic();
+    run_copies_and_selects();
+    run_histograms();
+    run_last_elements();
+    run_gathers();
+    run_bit_reductions();
     printf("cases=%" PRIu64 "\n", total_cases);
     printf("done\n");
     return 0;

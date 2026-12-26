@@ -1785,6 +1785,176 @@ mod sve {
                 let pred = if load { merge(pg, false) } else { pn(pg) };
                 one(m, &[format!("{{{}}}", z(f.u("zt")?, f.u("esize")?)), pred, address])
             }
+            "Ld1Broadcast" => {
+                let msz = f.u("msz")?;
+                let m = format!(
+                    "ld1r{}{}",
+                    if f.b("signed")? { "s" } else { "" },
+                    ["b", "h", "w", "d"].get(msz as usize)?
+                );
+                let offset = i64::from(f.u("imm")?) << msz;
+                let address = if offset == 0 {
+                    format!("[{}]", xsp(f.u("rn")?))
+                } else {
+                    format!("[{}, {}]", xsp(f.u("rn")?), imm(offset))
+                };
+                one(m, &[format!("{{{}}}", z(f.u("zt")?, f.u("esize")?)), merge(f.u("pg")?, false), address])
+            }
+            "HistSeg" => one("histseg", &[z(f.u("zd")?, 0), z(f.u("zn")?, 0), z(f.u("zm")?, 0)]),
+            "HistCnt" => {
+                let e = f.u("esize")?;
+                let operands = [z(f.u("zd")?, e), merge(f.u("pg")?, false), z(f.u("zn")?, e), z(f.u("zm")?, e)];
+                one("histcnt", &operands)
+            }
+            "Match" => {
+                let e = f.u("esize")?;
+                let m = if f.b("negate")? { "nmatch" } else { "match" };
+                one(m, &[p(f.u("pd")?, e), merge(f.u("pg")?, false), z(f.u("zn")?, e), z(f.u("zm")?, e)])
+            }
+            "Gather" | "Scatter" => {
+                let load = variant == "Gather";
+                let (esize, msz) = (f.u("esize")?, f.u("msz")?);
+                // The address is a nested value, `Offsets { rn: 0, zm: 1, extend: Uxtw, scaled: true }` or
+                // `Bases { zn: 1, imm: 2 }`: read it from the whole text, since its fields repeat the outer separator.
+                let inner = |key: &str| {
+                    let rest = debug.split(&format!("{key}: ")).nth(1)?;
+                    rest.split([',', ' ', '}']).next()
+                };
+                let address = if debug.contains("address: Offsets") {
+                    let rn = inner("rn")?.parse().ok()?;
+                    let zm = inner("zm")?.parse().ok()?;
+                    let shift = if inner("scaled")? == "true" {
+                        format!(" #0x{msz:x}")
+                    } else {
+                        String::new()
+                    };
+                    let extend = match inner("extend")? {
+                        "Uxtw" => format!(", uxtw{shift}"),
+                        "Sxtw" => format!(", sxtw{shift}"),
+                        _ if shift.is_empty() => String::new(),
+                        _ => format!(", lsl{shift}"),
+                    };
+                    format!("[{}, {}{extend}]", xsp(rn), z(zm, esize))
+                } else {
+                    let zn = inner("zn")?.parse().ok()?;
+                    match inner("imm")?.parse::<i64>().ok()? << msz {
+                        0 => format!("[{}]", z(zn, esize)),
+                        bytes => format!("[{}, {}]", z(zn, esize), imm(bytes)),
+                    }
+                };
+                let m = format!(
+                    "{}{}{}",
+                    if load { "ld1" } else { "st1" },
+                    if load && f.b("signed")? { "s" } else { "" },
+                    ["b", "h", "w", "d"].get(msz as usize)?
+                );
+                let pred = if load {
+                    merge(f.u("pg")?, false)
+                } else {
+                    pn(f.u("pg")?)
+                };
+                one(m, &[format!("{{{}}}", z(f.u("zt")?, esize)), pred, address])
+            }
+            "BitReduce" => {
+                let e = f.u("esize")?;
+                one(f.kind("kind")?, &[v(f.u("vd")?, e), pn(f.u("pg")?), z(f.u("zn")?, e)])
+            }
+            "Last" => {
+                let (rdn, e) = (f.u("rdn")?, f.u("esize")?);
+                let conditional = f.b("conditional")?;
+                let m = format!(
+                    "{}last{}",
+                    if conditional { "c" } else { "" },
+                    if f.b("after")? { "a" } else { "b" }
+                );
+                let dest = match f.text("dest")? {
+                    "Gpr" => gp(rdn, e == 3),
+                    "Fp" => v(rdn, e),
+                    _ => z(rdn, e),
+                };
+                let mut operands = vec![dest.clone(), pn(f.u("pg")?)];
+                if conditional {
+                    operands.push(dest);
+                }
+                operands.push(z(f.u("zm")?, e));
+                one(m, &operands)
+            }
+            "CpyScalar" => {
+                let (esize, rn) = (f.u("esize")?, f.u("rn")?);
+                let src = if f.b("simd")? {
+                    v(rn, esize)
+                } else if rn == 31 {
+                    if esize == 3 { "sp".into() } else { "wsp".into() }
+                } else {
+                    gp(rn, esize == 3)
+                };
+                one("mov", &[z(f.u("zd")?, esize), merge(f.u("pg")?, true), src])
+            }
+            "VecInt" => {
+                let e = f.u("esize")?;
+                one(f.kind("op")?, &[z(f.u("zd")?, e), z(f.u("zn")?, e), z(f.u("zm")?, e)])
+            }
+            "Tbl2" => {
+                let (e, zn) = (f.u("esize")?, f.u("zn")?);
+                let table = format!("{{{}, {}}}", z(zn, e), z((zn + 1) % 32, e));
+                one("tbl", &[z(f.u("zd")?, e), table, z(f.u("zm")?, e)])
+            }
+            "Tbx" => {
+                let e = f.u("esize")?;
+                one("tbx", &[z(f.u("zd")?, e), z(f.u("zn")?, e), z(f.u("zm")?, e)])
+            }
+            "LdStruct" | "StStruct" => {
+                let load = variant == "LdStruct";
+                let (msz, nregs, rn) = (f.u("msz")?, f.u("nregs")?, f.u("rn")?);
+                let zt = f.u("zt")?;
+                let offset = f.text("offset")?.strip_suffix(')')?;
+                let address = if let Some(simm4) = offset.strip_prefix("Imm(") {
+                    mul_vl(rn, simm4.parse::<i64>().ok()? * i64::from(nregs))
+                } else {
+                    let rm = offset.strip_prefix("Reg(")?.parse().ok()?;
+                    let shift = if msz == 0 {
+                        String::new()
+                    } else {
+                        format!(", lsl #0x{msz:x}")
+                    };
+                    format!("[{}, {}{shift}]", xsp(rn), gp(rm, true))
+                };
+                let registers: Vec<String> = (0..nregs).map(|r| z((zt + r) % 32, msz)).collect();
+                let pred = if load {
+                    merge(f.u("pg")?, false)
+                } else {
+                    pn(f.u("pg")?)
+                };
+                let m = format!(
+                    "{}{nregs}{}",
+                    if load { "ld" } else { "st" },
+                    ["b", "h", "w", "d"].get(msz as usize)?
+                );
+                one(m, &[format!("{{{}}}", registers.join(", ")), pred, address])
+            }
+            "Ld1Quadword" => {
+                let (msz, rn) = (f.u("msz")?, f.u("rn")?);
+                let offset = f.text("offset")?.strip_suffix(')')?;
+                let address = if let Some(simm4) = offset.strip_prefix("Imm(") {
+                    match simm4.parse::<i64>().ok()? * 16 {
+                        0 => format!("[{}]", xsp(rn)),
+                        bytes => format!("[{}, {}]", xsp(rn), imm(bytes)),
+                    }
+                } else {
+                    let rm = offset.strip_prefix("Reg(")?.parse().ok()?;
+                    let shift = if msz == 0 {
+                        String::new()
+                    } else {
+                        format!(", lsl #0x{msz:x}")
+                    };
+                    format!("[{}, {}{shift}]", xsp(rn), gp(rm, true))
+                };
+                let size = ["b", "h", "w", "d"].get(msz as usize)?;
+                one(
+                    format!("ld1rq{size}"),
+                    &[format!("{{{}}}", z(f.u("zt")?, msz)), merge(f.u("pg")?, false), address],
+                )
+            }
             "Add" | "Sub" | "Fadd" | "Fsub" | "Fmul" => {
                 let e = f.u("esize")?;
                 one(
@@ -2147,6 +2317,8 @@ mod sve {
                 let s = if f.b("set_flags")? { "s" } else { "" };
                 let b = |r: u8| p(r, 0);
                 match op.as_str() {
+                    "sel" if pd == m => one("mov", &[b(pd), merge(pg, true), b(n)]),
+                    "sel" => one("sel", &[b(pd), pn(pg), b(n), b(m)]),
                     "orr" if n == m && n == pg => one(format!("mov{s}"), &[b(pd), b(n)]),
                     "and" if n == m => one(format!("mov{s}"), &[b(pd), merge(pg, false), b(n)]),
                     "eor" if m == pg => one(format!("not{s}"), &[b(pd), merge(pg, false), b(n)]),
@@ -2235,6 +2407,17 @@ mod sve {
                 };
                 let fp = float_value(f.w("imm")?, 8 << e);
                 one(m, &[z(zdn, e), merge(f.u("pg")?, true), z(zdn, e), format!("#{fp:?}")])
+            }
+            "PredShiftVec" => {
+                let (zdn, e) = (f.u("zdn")?, f.u("esize")?);
+                let reversed = if f.b("reversed")? { "r" } else { "" };
+                let m = format!("{}{reversed}", f.kind("kind")?);
+                let amount = if f.b("wide")? { 3 } else { e };
+                one(m, &[z(zdn, e), merge(f.u("pg")?, true), z(zdn, e), z(f.u("zm")?, amount)])
+            }
+            "PredUnary" => {
+                let e = f.u("esize")?;
+                one(f.kind("op")?, &[z(f.u("zd")?, e), merge(f.u("pg")?, true), z(f.u("zn")?, e)])
             }
             "Cntp" => one(
                 "cntp",

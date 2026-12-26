@@ -934,6 +934,23 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `SQDMLALB`/`SQDMLALT`/`SQDMLSLB`/`SQDMLSLT`, and the saturating extract narrow
   `SQXTNB`/`SQXTNT`/`UQXTNB`/`UQXTNT`/`SQXTUNB`/`SQXTUNT` (all three source sizes), and the shift right narrow
   `SHRNB`/`SHRNT`/`RSHRNB`/`RSHRNT`/`SQSHRNB`/`SQSHRNT`/`SQRSHRNB`/`SQRSHRNT`/`UQSHRNB`/`UQSHRNT`/`UQRSHRNB`/`UQRSHRNT`/`SQSHRUNB`/`SQSHRUNT`/`SQRSHRUNB`/`SQRSHRUNT` (all three source sizes and every shift amount), and the narrowing adds and subtracts `ADDHNB`/`ADDHNT`/`RADDHNB`/`RADDHNT`/`SUBHNB`/`SUBHNT`/`RSUBHNB`/`RSUBHNT` (all three source sizes), and the shift left long `SSHLLB`/`SSHLLT`/`USHLLB`/`USHLLT` (all three source sizes and every shift amount), and the shift right and accumulate `SSRA`/`USRA`/`SRSRA`/`URSRA` and shift and insert `SRI`/`SLI` (all four element sizes and every shift amount), and the polynomial multiply long `PMULLB`/`PMULLT` (H from B and D from S), also run (the first SVE2 pieces; the rest of SVE2 is not built).
+- The predicated unary instructions `SXTB`/`SXTH`/`SXTW`/`UXTB`/`UXTH`/`UXTW`, `CLS`, `CLZ`, `CNT`, `CNOT`, `NOT`,
+  `REVB`/`REVH`/`REVW` and `RBIT` also run on all three.
+- The predicated shifts by vector `ASR`, `LSR` and `LSL`, their reversed forms `ASRR`, `LSRR` and `LSLR`, and the forms
+  that take 64-bit shift amounts also run on all three.
+- The gather loads and scatter stores (`LD1*` and `ST1*` with vector addresses), except the first-faulting and
+  non-temporal ones, also run on all three. A scatter store that faults writes nothing.
+- The bitwise reductions `ORV`, `EORV` and `ANDV` also run on all three.
+- `LASTA`, `LASTB`, `CLASTA` and `CLASTB` also run on all three.
+- The SVE2 `HISTSEG`, `HISTCNT`, `MATCH` and `NMATCH` also run on all three.
+- `CPY` from a general or SIMD&FP register (`MOV Zd.T, Pg/M, ...`) and predicate `SEL` also run on all three.
+- The unpredicated `MUL`, `SMULH`, `UMULH`, `SQADD`, `UQADD`, `SQSUB` and `UQSUB` on vectors, and the SVE2
+  two-register `TBL` and `TBX`, also run on all three.
+- The multi-register loads and stores `LD2`, `LD3`, `LD4`, `ST2`, `ST3` and `ST4` (B, H, W, D, immediate and register
+  offsets) also run on all three. A store among them that faults writes nothing.
+- The load-and-broadcast instructions `LD1RB` to `LD1RD` (signed forms too) and `LD1RQB`/`H`/`W`/`D` also run on all
+  three.
+- The predicated `SDIV`, `UDIV`, `SDIVR`, `UDIVR`, `SUBR`, `SABD`, `UABD`, `SMULH` and `UMULH` also run on all three.
 - The SVE2 pointer overlap predicates `WHILEWR` and `WHILERW` also run on all three. For pointers less than one element
   apart but not equal they follow the Arm pseudocode (every element active); `qemu-aarch64` 8.2.2 makes none active
   there. The `sve-kat` harness includes these cases, so CI compares them with its `ubuntu-24.04-arm` runner.
