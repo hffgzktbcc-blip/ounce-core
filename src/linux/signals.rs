@@ -4,7 +4,7 @@
 use super::syscalls::{
     E2BIG, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, ENOMEM, EPERM, EPIPE, ESRCH, Outcome, Process, UID,
 };
-use crate::cpu::{Cpu, CpuError, Instruction};
+use crate::cpu::{Cpu, CpuError, CpuRegisters, Instruction};
 use crate::mmu::{Memory, MemoryError, Permission};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -238,6 +238,13 @@ fn scatter(mmu: &mut Memory, bufs: &[(u64, u64)], mut at: u64, mut data: &[u8]) 
 
 const MC: u64 = 128 + 176;
 const FP: u64 = MC + 288;
+/// `SVE_MAGIC`: the `sve_context` record of a signal frame.
+const SVE_MAGIC: u32 = 0x5356_4501;
+
+/// `SVE_SIG_CONTEXT_SIZE`: the header, Z0..Z31, P0..P15 and FFR for a vector length of `vl` bytes, rounded up to 16.
+fn sve_record_size(vl: u64) -> u64 {
+    (16 + 32 * vl + 17 * (vl / 8)).next_multiple_of(16)
+}
 
 impl Process {
     /// Linux's `on_sig_stack`: `sp` is inside the alternate stack, `base < sp <= base + size`. A stack armed with
@@ -1361,6 +1368,23 @@ impl Process {
             put(&mut data, FP + 528, 0x4553_5201 | 16 << 32); // ESR_MAGIC, size 16
             put(&mut data, FP + 536, esr);
         }
+        // sve_context, after any esr_context, when there is SVE state the fpsimd_context cannot hold: a predicate
+        // bit. A program that has set none gets the frame of a CPU without SVE, which is what `AT_HWCAP` tells it
+        // this is. Z0..Z31 and P0..P15; FFR is not implemented and reads as zero.
+        if cpu.regs.p != [0; 16] {
+            let vl = cpu.regs.vl_bytes();
+            let sve = FP + 528 + if esr.is_some() { 16 } else { 0 };
+            put(&mut data, sve, u64::from(SVE_MAGIC) | sve_record_size(vl) << 32);
+            data[(sve + 8) as usize..(sve + 10) as usize].copy_from_slice(&(vl as u16).to_le_bytes());
+            for i in 0..32 {
+                data[(sve + 16) as usize + i * 16..(sve + 16) as usize + (i + 1) * 16]
+                    .copy_from_slice(&cpu.regs.v[i].to_le_bytes());
+            }
+            for i in 0..16 {
+                let at = (sve + 16 + 32 * vl) as usize + i * 2;
+                data[at..at + 2].copy_from_slice(&cpu.regs.p[i].to_le_bytes());
+            }
+        }
         if mmu.write_bytes(frame, &data).is_err()
             || mmu.write_u64(record, cpu.regs.x[29]).is_err()
             || mmu.write_u64(record + 8, cpu.regs.x[30]).is_err()
@@ -1420,6 +1444,7 @@ impl Process {
             mmu.read_bytes(frame + FP + 16 + i as u64 * 16, &mut v)?;
             regs.v[i] = u128::from_le_bytes(v);
         }
+        restore_sve(&mut regs, mmu, frame + FP, frame + FRAME_SIZE)?;
         self.signal_mask = mmu.read_u64(frame + 128 + 40)? & !(1 << 8 | 1 << 18);
         // `restore_altstack`: the saved stack goes back through `do_sigaltstack`, whose errors it squashes
         let saved = [
@@ -1433,9 +1458,68 @@ impl Process {
     }
 }
 
+/// `restore_sve_fpsimd_context`: V comes from the fpsimd_context, the predicates from the sve_context found among
+/// the records in `at..end`. With no such record, or only its header, they are zero: what they were if no record was
+/// written, and otherwise unspecified by Linux.
+fn restore_sve(regs: &mut CpuRegisters, mmu: &Memory, mut at: u64, end: u64) -> Result<(), MemoryError> {
+    let vl = regs.vl_bytes();
+    regs.p = [0; 16];
+    while at + 8 <= end {
+        let magic = mmu.read_u32(at)?;
+        let size = u64::from(mmu.read_u32(at + 4)?);
+        if magic == 0 || size < 8 || !size.is_multiple_of(16) || size > end - at {
+            break;
+        }
+        if magic == SVE_MAGIC && size >= sve_record_size(vl) {
+            for i in 0..16 {
+                let mut p = [0; 2];
+                mmu.read_bytes(at + 16 + 32 * vl + 2 * i as u64, &mut p)?;
+                regs.p[i] = u16::from_le_bytes(p);
+            }
+            break;
+        }
+        at += size;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn predicates_survive_a_handler_that_overwrites_them() {
+        let mut proc = Process::new(0x20_0000);
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_0000, 0x8000, Permission::READ_WRITE);
+        let mut cpu = Cpu::new();
+        cpu.regs.sp = 0x10_8000;
+        cpu.regs.p = std::array::from_fn(|i| 0x1000 + i as u16);
+        cpu.regs.v[7] = 0x1122_3344;
+        set_sigaction(&mut proc, 4, 0x40_8000, 4, 0, 0);
+
+        let result = proc.deliver_classified_fault(4, 1, 0x40_2000, 0x40_2000, None, &mut cpu, &mut mmu);
+        assert!(matches!(result, SyncFault::Delivered));
+        let record = cpu.regs.sp + FP + 528;
+        assert_eq!(mmu.read_u32(record).unwrap(), SVE_MAGIC);
+        assert_eq!(mmu.read_u32(record + 4).unwrap(), 576);
+
+        cpu.regs.p = [0xffff; 16];
+        cpu.regs.v[7] = 0;
+        proc.signal_return(&mut cpu, &mmu).unwrap();
+        assert_eq!(cpu.regs.p, std::array::from_fn(|i| 0x1000 + i as u16));
+        assert_eq!(cpu.regs.v[7], 0x1122_3344);
+
+        // with no predicate set there is no record, and the handler's predicates do not leak back
+        cpu.regs.p = [0; 16];
+        cpu.regs.sp = 0x10_8000;
+        let result = proc.deliver_classified_fault(4, 1, 0x40_2000, 0x40_2000, None, &mut cpu, &mut mmu);
+        assert!(matches!(result, SyncFault::Delivered));
+        assert_eq!(mmu.read_u32(cpu.regs.sp + FP + 528).unwrap(), 0);
+        cpu.regs.p = [0xffff; 16];
+        proc.signal_return(&mut cpu, &mmu).unwrap();
+        assert_eq!(cpu.regs.p, [0; 16]);
+    }
 
     fn set_sigaction(proc: &mut Process, sig: usize, handler: u64, flags: u64, restorer: u64, mask: u64) {
         let mut entry = [0u8; 32];
