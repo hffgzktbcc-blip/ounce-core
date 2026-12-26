@@ -6,6 +6,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Fixed: in `run-elf`, one thread could keep the others from running. A `futex`, `poll`, `select` or `epoll_wait` time limit did not run out while another thread had work, so a CPython program with a computing thread beside one in `Event.wait(0.5)` never finished; and a thread that kept making system calls never gave up the CPU.
 - Verify: a published known-answer check for Grover search, [`grover-bbht-1996`](docs/verify/paper-checks/grover-bbht-1996/grover.c): a classical state-vector simulation in C (no quantum hardware) compared with the closed formula of Boyer, Brassard, Høyer and Tapp within 1e-11. There are now 110 checks.
 - Verify: a published known-answer check for tunnelling, [`barrier-tunnelling`](docs/verify/paper-checks/barrier-tunnelling/tunnel.c): the Schrödinger equation for a rectangular barrier solved numerically in C (a classical simulation, no quantum hardware), compared with the closed-form transmission coefficient of OpenStax University Physics Volume 3, section 7.6, within 1e-10. There are now 110 checks.
 - Science: a paper receipt for the hydrogen molecule, [`0907.3642`](docs/science/paper-receipts/0907.3642/RECEIPT.md): OpenFermion and NumPy running under `run-elf` get the ground-state energy within 1e-4 Ha of the published value and print the same bytes as under QEMU. A classical calculation; no quantum hardware.

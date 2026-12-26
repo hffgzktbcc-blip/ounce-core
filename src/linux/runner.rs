@@ -402,7 +402,7 @@ pub(super) fn handle_svc(
         },
     };
     if nr == SYS_FUTEX {
-        threads.set_futex_deadline(tid_before, deadline.unwrap_or(None));
+        threads.set_futex_deadline(tid_before, deadline.unwrap_or(None), proc.wait_began());
     }
     match step {
         Step::NotMine => {}
@@ -507,7 +507,7 @@ pub(super) fn handle_svc(
         cpu.regs.pc = pc;
         *syscalls -= 1;
         if let Some(wait) = proc.wait_for.take().filter(|_| selecting) {
-            threads.bound_io_deadline(proc.clock_ns(1).saturating_add(wait));
+            threads.bound_io_deadline(proc.clock_ns(1).saturating_add(wait), proc.wait_began());
         }
         return match threads.block_on_io(cpu, selecting && proc.wait_timed) {
             Step::Deadlock(why) => SvcAction::Blocked { pc, why },
@@ -1019,6 +1019,22 @@ impl TaskTable {
                     proc.set_retired_instructions(retired);
                 }
                 threads.wake_signal_waiters(|tid| proc.signal_wait_ready(tid));
+            }
+        }
+    }
+
+    /// Ends the timed waits whose time has come in every process, though threads can still run.
+    fn expire_due_waits(&mut self, retired: u64) {
+        let current = self.current;
+        for (i, Task { proc, threads, .. }) in self.tasks.iter_mut().enumerate() {
+            if proc.stopped || threads.next_deadline().is_none() {
+                continue;
+            }
+            proc.set_retired_instructions(retired);
+            if let Some(end) = threads.expire_due_waits(|began| proc.wait_clock_ns(began)) {
+                proc.virtual_time_reaches(end);
+                // it is owed a turn from a process that only computes
+                proc.preempted |= i != current;
             }
         }
     }
@@ -1776,11 +1792,13 @@ fn run_traced(
         if opts.deterministic {
             cpu.counter_ticks = cpu.counter_ticks.max(insns);
         }
+        task.threads.end_long_turn(&mut cpu);
         // an `alarm`/`setitimer` expiry is noticed between slices, system call or not
         task.proc.switch_thread(task.threads.current_tid());
         task.proc.set_retired_instructions(insns);
         // what the last slice or system call did may let a blocked `rt_sigtimedwait` return
         tasks.wake_signal_waiters(Some(insns));
+        tasks.expire_due_waits(insns);
         let task = tasks.current();
         let pending_action = if task.proc.itimer_due() {
             let outcome = task.proc.fire_itimer();
@@ -1904,6 +1922,7 @@ fn run_traced(
         };
         quantum_used = 0;
         insns += n as u64;
+        task.threads.count_turn(n);
         match exit {
             BlockExit::Svc { svc_id } => {
                 task.proc.set_retired_instructions(insns);

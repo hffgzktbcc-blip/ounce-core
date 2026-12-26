@@ -7967,6 +7967,26 @@ impl Process {
         Some(self.clock_ns(1).saturating_add(left))
     }
 
+    /// What a timed wait that begins now is measured from if other threads run on past its end. Under
+    /// `--deterministic` the virtual clock stands still while a thread only computes, so each instruction retired from
+    /// here on counts as a nanosecond, as it does for a signal wait.
+    pub(super) fn wait_began(&self) -> u64 {
+        self.retired_instructions
+    }
+
+    /// The monotonic time to compare a wait begun at `began` with.
+    pub(super) fn wait_clock_ns(&self, began: u64) -> u128 {
+        let computed = self.deterministic_ticks.map_or(0, |_| self.retired_instructions.saturating_sub(began));
+        self.clock_ns(1) + u128::from(computed)
+    }
+
+    /// A wait that ended at `end` on the monotonic clock is over: the virtual clock shows no earlier time.
+    pub(super) fn virtual_time_reaches(&mut self, end: u128) {
+        if let Some(ticks) = &mut self.deterministic_ticks {
+            *ticks = (*ticks).max(u64::try_from(end.div_ceil(1_000_000)).unwrap_or(u64::MAX));
+        }
+    }
+
     /// `wait` nanoseconds went by: moves the virtual clock, which each process has of its own under
     /// `--deterministic`. The host clock needs no help.
     pub(super) fn pass_virtual_time(&mut self, wait: u128) {
