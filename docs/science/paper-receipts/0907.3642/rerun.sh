@@ -3,7 +3,8 @@
 # ounce-core, and report the Machine Check and the Science Check separately.
 #
 # Usage: rerun.sh GUEST_ROOT OUNCE_BINARY [OUT_DIR]
-#   GUEST_ROOT  Ubuntu 24.04 arm64 root with python3.12. Only GUEST_ROOT/home/h2 is written.
+#   GUEST_ROOT  Ubuntu 24.04 arm64 root with python3.12. Files go to GUEST_ROOT/home/h2; under
+#               qemu, matplotlib also leaves a font cache in the host's /tmp/h2-mpl.
 #   OUNCE_BINARY  the ounce-core executable.
 #   OUT_DIR     wheels, outputs and report go here (default: a new temporary directory).
 # Needs on the host: bash, curl, python3, sha256sum, qemu-aarch64.
