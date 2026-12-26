@@ -7976,7 +7976,9 @@ impl Process {
 
     /// The monotonic time to compare a wait begun at `began` with.
     pub(super) fn wait_clock_ns(&self, began: u64) -> u128 {
-        let computed = self.deterministic_ticks.map_or(0, |_| self.retired_instructions.saturating_sub(began));
+        let computed = self
+            .deterministic_ticks
+            .map_or(0, |_| self.retired_instructions.saturating_sub(began));
         self.clock_ns(1) + u128::from(computed)
     }
 
