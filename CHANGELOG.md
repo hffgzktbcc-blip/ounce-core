@@ -4,11 +4,10 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
-- Verify: a published known-answer check for Grover search, [`grover-bbht-1996`](docs/verify/paper-checks/grover-bbht-1996/grover.c): a classical state-vector simulation in C (no quantum hardware) compared with the closed formula of Boyer, Brassard, Høyer and Tapp within 1e-11. There are now 110 checks.
-- Verify: a published known-answer check for tunnelling, [`barrier-tunnelling`](docs/verify/paper-checks/barrier-tunnelling/tunnel.c): the Schrödinger equation for a rectangular barrier solved numerically in C (a classical simulation, no quantum hardware), compared with the closed-form transmission coefficient of OpenStax University Physics Volume 3, section 7.6, within 1e-10. There are now 110 checks.
-
 ## v1.3.0 (2026-12-28)
 
+- Verify: a published known-answer check for Grover search, [`grover-bbht-1996`](docs/verify/paper-checks/grover-bbht-1996/grover.c): a classical state-vector simulation in C (no quantum hardware) compared with the closed formula of Boyer, Brassard, Høyer and Tapp within 1e-11. There are now 110 checks.
+- Verify: a published known-answer check for tunnelling, [`barrier-tunnelling`](docs/verify/paper-checks/barrier-tunnelling/tunnel.c): the Schrödinger equation for a rectangular barrier solved numerically in C (a classical simulation, no quantum hardware), compared with the closed-form transmission coefficient of OpenStax University Physics Volume 3, section 7.6, within 1e-10. There are now 110 checks.
 - Science: a paper receipt for the hydrogen molecule, [`0907.3642`](docs/science/paper-receipts/0907.3642/RECEIPT.md): OpenFermion and NumPy running under `run-elf` get the ground-state energy within 1e-4 Ha of the published value and print the same bytes as under QEMU. A classical calculation; no quantum hardware.
 - Docs: the lab page's Analogue Hawking card put the correlation dip at rho=1.60; it is at rho=1.25. The card and `tools/analogue-hawking` now cover the full-length run (t = 150): 480 of its 6,000 trajectories ran under Ounce Core and matched the chip.
 - Fixed: `run-elf` answered `ENOSYS` to `sched_setscheduler`, `sched_setparam`, `setreuid` and `setregid`, and `ESRCH` to a forked child or a thread that named itself (by pid, thread id or its own process group) in `getpriority`, `setpriority`, a scheduler query or an affinity call. They now answer as Linux does for an unprivileged process, and `sched_getscheduler` reports the policy that was set.
