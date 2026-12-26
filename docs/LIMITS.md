@@ -281,7 +281,7 @@ Each bullet moves text unchanged from the row named in bold.
 
 - The weekly `ci.yml` schedule (Monday 03:00 UTC) and manual `workflow_dispatch` runs force all jobs regardless of
   changed files across Linux x86-64 (`ubuntu-latest`), Linux ARM64 (`ubuntu-24.04-arm`: `native-jit`, `nce`,
-  `paper-checks`), macOS ARM64 (`macos-latest`) and Windows (`windows-latest`), run all 108 published known-answer checks
+  `paper-checks`), macOS ARM64 (`macos-latest`) and Windows (`windows-latest`), run all 110 published known-answer checks
   on `ubuntu-24.04-arm` (`differential.yml` runs all 63 Linux ARM64 programs on its own weekly schedule), and keep full
   GitHub job logs, `$GITHUB_STEP_SUMMARY` counts and 30-day workflow artifacts (`paper-checks-logs`;
   `linux-arm64-elf-matrix-report` in `differential.yml`) on

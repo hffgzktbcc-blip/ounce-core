@@ -1,0 +1,13 @@
+Grover search, classical state-vector simulation (no quantum hardware), tolerance 1e-11
+PASS N=4 t=1 m=1 P(m)=1.000000000 P(1)=1.000000000 max|amp-formula|=3.3e-16 max|P-formula|=3.3e-16
+PASS N=16 t=4 m=1 P(m)=1.000000000 P(1)=1.000000000 max|amp-formula|=1.7e-16 max|P-formula|=3.3e-16
+PASS N=1024 t=256 m=1 P(m)=1.000000000 P(1)=1.000000000 max|amp-formula|=1.8e-16 max|P-formula|=1.4e-15
+PASS N=64 t=1 m=6 P(m)=0.996585681 max|amp-formula|=5.6e-15 max|P-formula|=1.0e-14
+PASS N=256 t=1 m=12 P(m)=0.999947042 max|amp-formula|=1.5e-14 max|P-formula|=2.8e-14
+PASS N=1024 t=1 m=25 P(m)=0.999461245 max|amp-formula|=3.9e-14 max|P-formula|=7.2e-14
+PASS N=1024 t=4 m=12 P(m)=0.999947042 max|amp-formula|=9.5e-15 max|P-formula|=3.5e-14
+PASS N=2048 t=3 m=20 P(m)=0.999998539 max|amp-formula|=2.0e-14 max|P-formula|=6.6e-14
+PASS N=4096 t=1 m=50 P(m)=0.999945346 max|amp-formula|=9.6e-14 max|P-formula|=1.8e-13
+PASS N=4096 t=7 m=18 P(m)=0.998337478 max|amp-formula|=1.3e-14 max|P-formula|=6.5e-14
+PASS formula only, N=1048576 t=1: m=804 (paper 804), P(596)=0.844200 (paper 0.8442)
+PASS
