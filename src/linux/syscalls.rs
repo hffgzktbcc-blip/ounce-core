@@ -7651,6 +7651,12 @@ impl Process {
         if space < 8 || file.flags & O_NONBLOCK != 0 {
             return None;
         }
+        let wait = self.timerfd_time_left(id)?;
+        self.wait_on_clock(wait, "read a timerfd that expires in")
+    }
+
+    /// How long until timerfd `id` fires: `None` when it is disarmed or has already fired.
+    fn timerfd_time_left(&mut self, id: u64) -> Option<u128> {
         self.timerfd_sync(id);
         let expiry = {
             let timerfds = self.timerfds();
@@ -7658,9 +7664,29 @@ impl Process {
                 .get(&id)
                 .and_then(|t| t.next_expiry_ns.filter(|_| t.expirations == 0))
         };
-        let expiry = expiry?;
-        let wait = expiry.saturating_sub(self.timerfd_now(id));
-        self.wait_on_clock(wait, "read a timerfd that expires in")
+        Some(expiry?.saturating_sub(self.timerfd_now(id)))
+    }
+
+    /// When the timer fires, in guest monotonic nanoseconds, that the call `nr` would now sleep the host for: a
+    /// blocking read of an armed timerfd, in real time. `--deterministic` moves the clock instead, which costs the
+    /// other threads nothing.
+    pub(super) fn timer_read_due(&mut self, nr: u64, a: &[u64; 6], mmu: &Memory) -> Option<u128> {
+        if self.deterministic_ticks.is_some() {
+            return None;
+        }
+        let space = match nr {
+            SYS_READ => a[2],
+            SYS_READV => iov_total(a[1], a[2], mmu),
+            SYS_PREADV2 if a[3] == u64::MAX && a[5] as u32 & RWF_NOWAIT == 0 => iov_total(a[1], a[2], mmu),
+            _ => return None,
+        };
+        let file = u32::try_from(a[0]).ok().and_then(|fd| self.file_of(fd))?;
+        let FileKind::TimerFd(id) = file.kind else { return None };
+        if space < 8 || file.flags & O_NONBLOCK != 0 {
+            return None;
+        }
+        let left = self.timerfd_time_left(id).filter(|&left| left > 0)?;
+        Some(self.clock_ns(1).saturating_add(left))
     }
 
     /// `wait` nanoseconds went by: moves the virtual clock, which each process has of its own under

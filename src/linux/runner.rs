@@ -444,6 +444,18 @@ pub(super) fn handle_svc(
     proc.wait_left =
         (threads.io_deadline().filter(|_| proc.wait_expired)).map(|deadline| deadline.saturating_sub(proc.clock_ns(1)));
     proc.wait_for = None;
+    // a read that would sleep the host for a timer first lets the threads that have something to do run
+    let due = proc.timer_read_due(nr, &args, mmu);
+    if threads.put_off_timer_read(due) {
+        if let Some(log) = trace.as_deref_mut() {
+            log(&format!("syscall {nr} {args:#x?} -> blocked"));
+        }
+        cpu.regs.pc = pc;
+        *syscalls -= 1;
+        threads.preempt(cpu);
+        proc.switch_thread(threads.current_tid());
+        return run_raised_handlers(cpu.regs.pc, nr, cpu, mmu, proc);
+    }
     if nr == SYS_GET_ROBUST_LIST {
         // `Threads` answered for this process's own threads: another process is in the task table
         return SvcAction::RobustList {

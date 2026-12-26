@@ -198,6 +198,8 @@ struct Thread {
     futex_deadline: Option<u128>,
     /// When a timed select or epoll wait ends, kept while its call is tried again.
     io_deadline: Option<u128>,
+    /// When the timer fires whose read this thread has put off, so that others run first.
+    timer_due: Option<u128>,
     /// Blocked in `wait4` for a child of its process: another task's exit wakes it.
     waiting_child: bool,
     /// Blocked in `rt_sigtimedwait` or a signalfd read (the string says which): only a signal, a timeout or a timer
@@ -275,6 +277,7 @@ impl Threads {
                 io_expired: false,
                 futex_deadline: None,
                 io_deadline: None,
+                timer_due: None,
                 waiting_child: false,
                 waiting_signal: None,
                 vfork_child: None,
@@ -322,6 +325,7 @@ impl Threads {
                 io_expired: false,
                 futex_deadline: None,
                 io_deadline: None,
+                timer_due: None,
                 waiting_child: false,
                 waiting_signal: None,
                 vfork_child: None,
@@ -441,6 +445,21 @@ impl Threads {
         self.list[self.current].io_deadline = None;
     }
 
+    /// The running thread's call would sleep the host until its timer fires at `due` (`None`: the call sleeps for no
+    /// timer). True when another thread has work, or a timer read that is due sooner: it runs first, and this one
+    /// tries its read again later.
+    pub fn put_off_timer_read(&mut self, due: Option<u128>) -> bool {
+        let current = self.current;
+        let waits = due.is_some_and(|due| {
+            self.list
+                .iter()
+                .enumerate()
+                .any(|(i, t)| i != current && t.runnable() && t.timer_due.is_none_or(|other| other < due))
+        });
+        self.list[current].timer_due = due.filter(|_| waits);
+        waits
+    }
+
     /// Expires the timed waits of this task that end soonest: a futex wait returns `-ETIMEDOUT` and a select or
     /// epoll wait stops waiting (`io_expired`, so its retried call times out). The first expired thread becomes
     /// current. The runner calls this only when no guest task can run, so a timed wait does not expire while a
@@ -525,6 +544,7 @@ impl Threads {
             io_expired: false,
             futex_deadline: None,
             io_deadline: None,
+            timer_due: None,
             waiting_child: false,
             waiting_signal: None,
             vfork_child: None,
@@ -795,6 +815,7 @@ impl Threads {
             io_expired: false,
             futex_deadline: None,
             io_deadline: None,
+            timer_due: None,
             waiting_child: false,
             waiting_signal: None,
             vfork_child: None,
