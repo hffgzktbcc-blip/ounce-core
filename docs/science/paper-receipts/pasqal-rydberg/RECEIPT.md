@@ -40,6 +40,11 @@ Native rerun, from that folder: `python3 -I check.py | diff expected-out.txt -` 
 `python3 -I check_6atom.py | diff expected-6atom-out.txt -`. Both matched on 26 Dec 2026 (x86-64, Python 3.13.18,
 NumPy 2.5.3). That is not an emulator run.
 
+Since 26 Dec 2026 the Arm CI job
+[`real-workloads-arm.yml`](../../../../.github/workflows/real-workloads-arm.yml) fetches the four files, checks these
+hashes and runs both scripts natively and under ounce-core (Tier-4) with NumPy 1.26.4: the outputs must match each
+other and the recorded files. A run names the ounce-core commit that it tested.
+
 The ounce-core commit of the 15 Dec emulator runs was not recorded, and no script here rebuilds the guest's Python
 folder, so those two Machine Checks cannot be rerun from this repository.
 

@@ -484,6 +484,39 @@ diff_case "python3/numpy-pinned-wheel" "" "$(command -v python3)" -S -c "$PY_NUM
 # 6. OpenBLAS cblas_dgemm 128x128
 diff_case "openblas/dgemm-128" "" "$WORK_DIR/bin/openblas_dgemm.elf"
 
+# 7. Rydberg-atom blockade: the two scripts of the 15 December receipt, a classical simulation of 2 and 6 atoms (no
+# quantum hardware). They and their recorded outputs are fetched from the assay repository at one commit and checked
+# against the SHA-256 in docs/science/paper-receipts/pasqal-rydberg/RECEIPT.md. They run on the runner's NumPy 1.26.4.
+RYDBERG_BASE="https://raw.githubusercontent.com/hffgzktbcc-blip/assay/5da5ea279993e7889ada8921cb0ed126a132cdbb/examples/pasqal-rydberg"
+RYDBERG_DIR="$WORK_DIR/data/pasqal-rydberg"
+mkdir -p "$RYDBERG_DIR"
+while read -r sha name; do
+  curl -fsSL --retry 3 --retry-delay 2 -o "$RYDBERG_DIR/$name" "$RYDBERG_BASE/$name"
+  echo "$sha  $RYDBERG_DIR/$name" | sha256sum -c -
+done <<'EOF'
+f1523e15be943e876b13e99383ff99822d5d915814cc6f24d0c7fdaf10482acc check.py
+1a518e1ed427529861e94a337a325c2ead16eaf1dbef95262918191cdadb600e check_6atom.py
+308faa88ecbd0dd38babc68e3cbe1098c3d205a92b7b50f01394dcdd4b710456 expected-out.txt
+7c3ac941d07dc44b3da22977e976772711c1d97f283c83bfa851bbc1ab128085 expected-6atom-out.txt
+EOF
+# The emulator must agree with the native run (diff_case), and the native run with the recorded output, in which the
+# far-apart control prints FAIL.
+rydberg_case() {
+  local name="$1" script="$2" expected="$3"
+  diff_case "$name" "" "$(command -v python3)" "$RYDBERG_DIR/$script"
+  if cmp -s "$RYDBERG_DIR/$expected" "$WORK_DIR/out/${name//\//_}.native.out"; then
+    echo "PASS  $name matches the recorded output"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL  $name differs from the recorded output"
+    diff -u "$RYDBERG_DIR/$expected" "$WORK_DIR/out/${name//\//_}.native.out" || true
+    FAIL=$((FAIL + 1))
+    ROWS="${ROWS}| \`${name}\` recorded output | - | - | - | FAIL |\n"
+  fi
+}
+rydberg_case "quantum-sim/rydberg-2atom" check.py expected-out.txt
+rydberg_case "quantum-sim/rydberg-6atom" check_6atom.py expected-6atom-out.txt
+
 echo ""
 echo "Real workloads differential summary (native ubuntu-24.04-arm vs ounce-core --cpu=$CPU): $PASS passed, $FAIL failed."
 
