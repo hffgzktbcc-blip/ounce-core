@@ -789,7 +789,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - Paths are normalized by their text, so `..` after a symlink goes up from the link, not from its target.
 - Without `--root` nothing reaches the host file system.
 - Guest `getrandom`, `/dev/urandom` and `/dev/random` give a stream seeded from host entropy (not cryptographic), and
-  `AT_RANDOM` too, so they vary between runs; `--deterministic` fixes the seed so a run replays byte for byte.
+  `AT_RANDOM` too, so they vary between runs; `--deterministic` fixes the seed so a run replays byte for byte. All the
+  processes of a run draw from one stream, as from one kernel, so a forked child does not repeat its parent's bytes
+  (`tests/linux-elf/src/forkrandom.c`).
 - `fchown` and `fchownat` accept only the guest's own ids (1000) or -1, otherwise `EPERM`: files never change owner.
 - `truncate`, `fallocate` (extend, `KEEP_SIZE` and punch-hole only; other modes answer `EOPNOTSUPP`; `KEEP_SIZE`
   reserves nothing), `sync`, `syncfs` and `close_range` (`CLOSE_RANGE_UNSHARE` has no effect: threads keep one descriptor
