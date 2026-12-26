@@ -1012,6 +1012,45 @@ fn access_x_ok_under_root_follows_the_execute_bit_on_every_tier() {
     }
 }
 
+const FILETIMES: &[u8] = include_bytes!("../../tests/linux-elf/bin/filetimes.elf");
+
+/// `filetimes.c`: a file under `--root` keeps its host date, a new scratch file is dated now, and writes, touches and
+/// directory changes move the date. `filetimes.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+/// Under `--deterministic` every file still reads the virtual clock, whatever the host says.
+#[test]
+fn file_dates_are_real_outside_deterministic_mode_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/filetimes.expected"));
+    let args: Vec<String> = ["filetimes", "/old"].map(String::from).to_vec();
+    for tier in TIERS {
+        let dir = std::env::temp_dir().join(format!("ounce_filetimes_{}_{tier:?}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("old"), b"x").unwrap();
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let old = std::fs::File::options().write(true).open(dir.join("old")).unwrap();
+        old.set_modified(long_ago).unwrap();
+        drop(old);
+        let run_in = |deterministic| {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                root: Some(dir.clone()),
+                deterministic,
+                ..Options::default()
+            };
+            let r = run(FILETIMES, &args, &opts, &mut cap, &mut |_| {});
+            (r, String::from_utf8_lossy(&cap.out).into_owned())
+        };
+        let (real, out) = run_in(false);
+        let (virtual_time, fixed) = run_in(true);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(out, want, "{tier:?}: {real:?}");
+        assert!(
+            fixed.starts_with("root_mtime=1700000000\nstatx_agrees=1\n"),
+            "{tier:?}: {fixed} {virtual_time:?}"
+        );
+    }
+}
+
 const BIGMAP: &[u8] = include_bytes!("../../tests/linux-elf/bin/bigmap.elf");
 
 /// `bigmap.c`: one `mmap` of 768 MiB that is only partly written, as `samtools sort` makes. `bigmap.expected` is what
