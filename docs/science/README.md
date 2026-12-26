@@ -4,7 +4,7 @@ This is the front door to the evidence. Each section says what the check is, whe
 
 | I want to see... | Start here |
 |---|---|
-| Published vectors and results rebuilt and checked | [Known-answer checks](#published-known-answer-checks-110-programs) and [paper receipts](#paper-receipts-three-full-write-ups) |
+| Published vectors and results rebuilt and checked | [Known-answer checks](#published-known-answer-checks-110-programs) and [paper receipts](#paper-receipts-four-full-write-ups) |
 | Satellite orbit maths (SGP4) | [SGP4](#sgp4-satellite-orbits) |
 | Tests against real ARM chips | [Hardware fuzzing](#hardware-fuzzing) |
 | A physics simulation (Hawking analogue) | [Analogue Hawking](#analogue-hawking-radiation) |
@@ -19,13 +19,14 @@ The headline table with outcomes is in the [README](../../README.md#science-you-
 
 [`docs/verify/paper-checks/`](../verify/paper-checks/README.md) holds small ARM64 programs with published expected values, compared with a native build. **This is not a count of 110 paper reproductions.** Specification/reference vectors (RFCs, standards, format specifications, OEIS, Crypto++ and reference implementations) are distinct from checks of numeric results printed in papers; three AI entries are own-C machine checks only. Run them all with `docs/verify/paper-checks/run_all.sh`. The check README and each `paper.json` identify the evidence for every entry.
 
-## Paper receipts: three full write-ups
+## Paper receipts: four full write-ups
 
 [`docs/science/paper-receipts/`](paper-receipts/) holds the newer, more careful format: a `RECEIPT.md` that separates the **Machine Check** (does the program give the same numbers on a real chip, or against a recorded hash) from the **Science Check** (do the paper's numbers come out), including what could not be checked. Running the program under ounce-core's engines is optional in a receipt: when it is done, engine agreement is regression evidence only (the engines share one decoder), and a receipt without an emulator run is still a receipt, as in [s42496](paper-receipts/s42496/RECEIPT.md).
 
 - [RECOVERY dexamethasone trial](paper-receipts/32678530/RECEIPT.md)
 - [Exoplanet transit ephemerides](paper-receipts/2202.03401/RECEIPT.md) — hash-pinned files inside this folder keep their pre-move `docs/paper-receipts/...` text paths (`RECEIPT.md`, `rerun.sh`, `SWEEP.md`, `EVIDENCE_BUNDLE_MANIFEST.txt`, `archive-crosscheck/`) so their SHA-256 manifests remain intact; from the repository root run `bash docs/science/paper-receipts/2202.03401/rerun.sh` (or `bash evidence-bundles/cold-check.sh` offline)
 - [Orbit table (legacy receipt, 0 of 4 rows pass its rule)](paper-receipts/s42496/RECEIPT.md) — pinned `s42496/check.py` likewise keeps `docs/paper-receipts/s42496/check.py` in its docstring; from the repository root run `python3 docs/science/paper-receipts/s42496/rerun.py` (or `python3 -I docs/science/paper-receipts/s42496/check.py`)
+- [Hydrogen molecule energy](paper-receipts/0907.3642/RECEIPT.md): a classical calculation with OpenFermion (no quantum hardware) comes within 1e-4 Ha of the value printed in arXiv:0907.3642. ounce-core and QEMU print the same bytes; the reference is QEMU, not a real chip.
 
 The raw run archives are in [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts).
 

@@ -1,0 +1,44 @@
+python 3.12.3 numpy 2.5.5 scipy 1.18.1 h5py 3.16.0 hdf5 2.0.0 openfermion 1.8.1
+data file H2_sto-3g_singlet_0.7414.hdf5 sha256 16a524893cc91d31cb4b017615e5628f148f0af415d974f081ecd9813a95bcfd
+basis sto-3g distance_angstrom 0.7414
+nuclear_repulsion_Ha 0.713753990544915
+qubits 4 pauli_terms 15
+  term I: -0.09886397351781583 0.0
+  term X0 X1 Y2 Y3: -0.04532220209856541 0.0
+  term X0 Y1 Y2 X3: 0.04532220209856541 0.0
+  term Y0 X1 X2 Y3: 0.04532220209856541 0.0
+  term Y0 Y1 X2 X3: -0.04532220209856541 0.0
+  term Z0: 0.17119774853325848 0.0
+  term Z0 Z1: 0.16862219143347554 0.0
+  term Z0 Z2: 0.12054482186554413 0.0
+  term Z0 Z3: 0.16586702396410954 0.0
+  term Z1: 0.1711977485332586 0.0
+  term Z1 Z2: 0.16586702396410954 0.0
+  term Z1 Z3: 0.12054482186554413 0.0
+  term Z2: -0.22278592890107018 0.0
+  term Z2 Z3: 0.17434844170557132 0.0
+  term Z3: -0.22278592890107013 0.0
+  eigenvalue 0: -1.1372701746253275
+  eigenvalue 1: -0.5387095810478604
+  eigenvalue 2: -0.5387095810478603
+  eigenvalue 3: -0.5324790108539936
+  eigenvalue 4: -0.5324790108539935
+  eigenvalue 5: -0.5324790108539933
+  eigenvalue 6: -0.44698572085642874
+  eigenvalue 7: -0.4469857208564286
+  eigenvalue 8: -0.1699013940654702
+  eigenvalue 9: 0.23780527327660536
+  eigenvalue 10: 0.23780527327660547
+  eigenvalue 11: 0.3524341345564201
+  eigenvalue 12: 0.3524341345564203
+  eigenvalue 13: 0.4798361105491749
+  eigenvalue 14: 0.7137539905449152
+  eigenvalue 15: 0.9201067120161617
+electrons_in_ground_state 1.9999999999999998
+ground_total_energy_Ha -1.1372701746253275
+ground_electron_energy_Ha -1.8510241651702426
+information only, fci_energy stored in the data file -1.137270174625328
+published_electron_energy_Ha -1.8516 at distance_a0 1.4
+expected_total_Ha -1.1373142857142855
+difference_Ha 4.411108895796545e-05 tolerance_Ha 0.0001
+SCIENCE CHECK: PASS

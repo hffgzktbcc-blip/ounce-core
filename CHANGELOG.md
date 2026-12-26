@@ -9,6 +9,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Science: a paper receipt for the hydrogen molecule, [`0907.3642`](docs/science/paper-receipts/0907.3642/RECEIPT.md): OpenFermion and NumPy running under `run-elf` get the ground-state energy within 1e-4 Ha of the published value and print the same bytes as under QEMU. A classical calculation; no quantum hardware.
 - Docs: the lab page's Analogue Hawking card put the correlation dip at rho=1.60; it is at rho=1.25. The card and `tools/analogue-hawking` now cover the full-length run (t = 150): 480 of its 6,000 trajectories ran under Ounce Core and matched the chip.
 - Fixed: in `run-elf`, when every thread was waiting, timed waits ran out together in thread order and `futex` ones without their time passing, so a long `futex`, `select` or `epoll_wait` timeout could end before a shorter one: Python's `threading.Event.wait(5)` returned `False` with a `Timer` due in 0.05 s. The soonest now ends first and takes its time, and an unreadable or invalid `futex` timeout is `EFAULT` or `EINVAL` as on Linux.
 - Fixed: in `run-elf`, a thread blocked in `read` on a timerfd put the whole program to sleep until the timer fired, even with other threads ready to run, so a program with a ticking timer thread (GHC's runtime, as in `pandoc`) got 20,000 instructions done per tick and did not finish. The other threads now run while it waits.
