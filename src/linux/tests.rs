@@ -1228,6 +1228,30 @@ fn a_timed_wait_ends_while_another_thread_computes_on_every_tier() {
     }
 }
 
+const THREADSLEEP: &[u8] = include_bytes!("../../tests/linux-elf/bin/threadsleep.elf");
+
+/// `threadsleep.c`: while a thread sleeps the others of its process run, a time limit of theirs runs out, and sleeps
+/// of several threads run side by side. `threadsleep.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn a_sleeping_thread_lets_the_others_run_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/threadsleep.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                max_instructions: 1_000_000_000,
+                ..Options::default()
+            };
+            let r = run(THREADSLEEP, &["threadsleep".to_string()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
+        }
+    }
+}
+
 const CNTVCT: &[u8] = include_bytes!("../../tests/linux-elf/bin/cntvct.elf");
 
 /// `cntvct.c`: under `--deterministic` the virtual counter counts retired instructions, so every engine reads the

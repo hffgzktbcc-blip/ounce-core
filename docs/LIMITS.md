@@ -465,9 +465,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   for it or does not block it, and a handled signal that is not waited for ends the wait with `EINTR` (`sigwait.elf`).
 - A `sigtimedwait` timeout ends the wait at the next system call or slice boundary after the guest clock passes it. When
   no guest task can run, it takes its turn with the timed `futex`, `pselect6` and `epoll_pwait` waits and with a
-  `SIGALRM` that ends a wait: the soonest ends first. In a run with one process, a `nanosleep` that no other thread can
-  run beside holds all of them up until it returns, even one due sooner. A wait that nothing can end stops the run as a
-  deadlock, where Linux hangs.
+  `SIGALRM` that ends a wait: the soonest ends first. A wait that nothing can end stops the run as a deadlock, where
+  Linux hangs.
 - Under `--deterministic` each process has its own virtual clock, moved by its own sleeps and by the run's retired
   instructions (one nanosecond each). Time passes for every process when a wait or a sleep in one of them runs out with
   nothing else to run. `CLOCK_MONOTONIC` does not count the instructions, so
@@ -637,10 +636,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `POLLIN|POLLRDNORM|POLLHUP` once it is reaped, whichever process holds the fd; the fd is not readable or writable.
   `waitid(P_PIDFD)` and `pidfd_send_signal(pidfd, sig, info, 0)` are supported; non-zero `pidfd_send_signal` flags
   (`EINVAL`) and passing a pidfd over a socket (`SCM_RIGHTS`) are not supported.
-- With more than one process, `nanosleep`/`clock_nanosleep` are waits that the other processes run beside, so four
-  `sleep 1` in one pipeline take 1 s, and a signal from another process ends the sleep with `EINTR` and the time left
-  (`tests/linux-elf/src/sleepside.c`). A thread's sleep while another thread of its process can run is still only a turn
-  for that thread.
+- With more than one thread or process, `nanosleep`/`clock_nanosleep` are waits that the others run beside, so four
+  `sleep 1` in one pipeline take 1 s, and a signal ends the sleep with `EINTR` and the time left
+  (`tests/linux-elf/src/sleepside.c`, `threadsleep.c`).
 
 ### `execve`/`execveat` replace the process image.
 

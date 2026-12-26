@@ -1937,7 +1937,7 @@ fn run_traced(
                 let tid_before = task.threads.current_tid();
                 let trace: Option<&mut dyn FnMut(&str)> = if opts.trace_syscalls { Some(log) } else { None };
                 let next_pid = tasks.next_pid;
-                let beside = tasks.tasks.len() > 1;
+                let beside = tasks.tasks.len() > 1 || tasks.current().threads.has_others();
                 let task = tasks.current();
                 task.proc.beside = beside;
                 task.threads.raise_next_tid(next_pid);
