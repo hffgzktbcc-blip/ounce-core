@@ -281,6 +281,11 @@ static void sigchld(void) {
     handle(SIGCHLD, (void *)on_chld, SA_SIGINFO | SA_RESTART);
     i64 child = looper();
     kill_(child, SIGSTOP);
+    /* Linux can let the parent reap the stop before it has built SIGCHLD, which then reports status 0: wait for the
+     * signal first. */
+    for (int i = 0; i < 2000 && !chld_seen; i++) {
+        nap(1);
+    }
     reap("stopped", child, WUNTRACED);
     chld_report("stop");
     kill_(child, SIGCONT);

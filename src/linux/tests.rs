@@ -1402,8 +1402,7 @@ const STOPCONT: &[u8] = include_bytes!("../../tests/linux-elf/bin/stopcont.elf")
 
 /// `stopcont.c` (#1091): `SIGSTOP`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` stop a process, `SIGCONT` resumes it, and
 /// `wait4`, `waitid` and `SIGCHLD` report both. `stopcont.expected` is what the same calls print on real Linux
-/// (x86_64 6.18; `qemu-aarch64` 8.2.2 loses a stop's `si_status` and ignores `SA_NOCLDSTOP`), and CI runs this ELF
-/// on real AArch64 Linux.
+/// (x86_64 6.18; `qemu-aarch64` 8.2.2 ignores `SA_NOCLDSTOP`), and CI runs this ELF on real AArch64 Linux.
 #[test]
 fn processes_stop_and_continue_on_every_tier() {
     let want = normalize_newlines(include_str!("../../tests/linux-elf/stopcont.expected"));
