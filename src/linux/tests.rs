@@ -1252,6 +1252,31 @@ fn a_sleeping_thread_lets_the_others_run_on_every_tier() {
     }
 }
 
+const CPUITIMER: &[u8] = include_bytes!("../../tests/linux-elf/bin/cpuitimer.elf");
+
+/// `cpuitimer.c`: `ITIMER_VIRTUAL` and `ITIMER_PROF` count their own process's CPU time. `cpuitimer.expected` is what
+/// this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn cpu_time_timers_signal_the_process_that_computes_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/cpuitimer.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            // a timer that never fires leaves the loops to end by themselves, well inside the budget
+            let opts = Options {
+                tier,
+                deterministic,
+                max_instructions: 3_000_000_000,
+                ..Options::default()
+            };
+            let r = run(CPUITIMER, &["cpuitimer".to_string()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
+        }
+    }
+}
+
 const BUSYCHILD: &[u8] = include_bytes!("../../tests/linux-elf/bin/busychild.elf");
 
 /// `busychild.c`: a child that only computes gives its parent the CPU back after a `wait4` with `WNOHANG`, a

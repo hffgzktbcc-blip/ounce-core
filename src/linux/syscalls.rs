@@ -4,7 +4,9 @@
 
 use super::elf::{PAGE, align_up};
 use super::layout::Layout;
-use super::signals::{CLD_CONTINUED, CLD_STOPPED, JobEvent, PendingSignal, SigWait, SignalRead, UNBLOCKABLE};
+use super::signals::{
+    CLD_CONTINUED, CLD_STOPPED, JobEvent, PendingSignal, SIGALRM, SIGPROF, SIGVTALRM, SigWait, SignalRead, UNBLOCKABLE,
+};
 use crate::mmu::memory::{Charge, Held, SharedFrame};
 use crate::mmu::{Memory, Permission};
 use std::cell::{Cell, Ref, RefCell, RefMut};
@@ -853,11 +855,22 @@ pub enum Outcome {
 
 const ITIMER_REAL: u64 = 0;
 
-/// An armed `ITIMER_REAL`, in nanoseconds on [`Process::itimer_now`]'s clock.
+/// An armed interval timer, in nanoseconds: on [`Process::itimer_now`]'s clock for `ITIMER_REAL`, on the process's CPU
+/// time for `ITIMER_VIRTUAL` and `ITIMER_PROF`.
 #[derive(Clone)]
 pub(super) struct ITimer {
     deadline: u128,
     interval: u128,
+}
+
+/// Moves an expired timer on: a periodic one to its next expiry after `now`, a one shot off.
+fn rearm(slot: &mut Option<ITimer>, now: u128) {
+    if let Some(timer) = slot {
+        match now.saturating_sub(timer.deadline).checked_div(timer.interval) {
+            Some(missed) => timer.deadline += (missed + 1) * timer.interval,
+            None => *slot = None,
+        }
+    }
 }
 
 /// Total real host time `nanosleep`/`clock_nanosleep` may wait in one run without `--deterministic`. A guest
@@ -1029,6 +1042,10 @@ pub struct Process {
     real_slept_ns: u128,
     /// The `ITIMER_REAL` timer behind `alarm` and `setitimer`.
     pub(super) itimer: Option<ITimer>,
+    /// The CPU time of this process: one nanosecond for each instruction its threads retired.
+    cpu_ns: u128,
+    /// `ITIMER_VIRTUAL` and `ITIMER_PROF`. No system time is kept apart, so they count alike.
+    cpu_timers: [Option<ITimer>; 2],
     retired_instructions: u64,
     /// The nice value `setpriority` set, -20 to 19. It changes no scheduling.
     nice: i32,
@@ -1362,6 +1379,8 @@ impl Process {
             deterministic_ticks: None,
             real_slept_ns: 0,
             itimer: None,
+            cpu_ns: 0,
+            cpu_timers: [None, None],
             retired_instructions: 0,
             nice: 0,
             sched_policy: SCHED_OTHER,
@@ -2467,6 +2486,8 @@ impl Process {
         child.current_tid = pid;
         child.thread_sigstate.clear();
         child.itimer = None;
+        child.cpu_ns = 0;
+        child.cpu_timers = [None, None];
         child.sched_policy &= !SCHED_RESET_ON_FORK;
         let inherited: Vec<u64> = child.files.values().map(|f| f.desc).collect();
         for desc in inherited {
@@ -9014,20 +9035,33 @@ impl Process {
     /// pending standard signal does. `Return(0)` unless the signal's default action ends the run.
     pub(super) fn fire_itimer(&mut self) -> Outcome {
         let now = self.itimer_now();
-        if let Some(timer) = &mut self.itimer {
-            match now.saturating_sub(timer.deadline).checked_div(timer.interval) {
-                Some(missed) => timer.deadline += (missed + 1) * timer.interval,
-                None => self.itimer = None, // one shot
-            }
-        }
-        self.send_alarm()
+        rearm(&mut self.itimer, now);
+        self.send_timer_signal(SIGALRM)
+    }
+
+    /// The process's threads retired `instructions` more.
+    pub(super) fn ran(&mut self, instructions: usize) {
+        self.cpu_ns += instructions as u128;
+    }
+
+    /// Raises `SIGVTALRM` or `SIGPROF` for a CPU-time timer that is due, re-arming as [`Process::fire_itimer`] does.
+    pub(super) fn fire_cpu_timer(&mut self) -> Option<Outcome> {
+        let now = self.cpu_ns;
+        let due = |timer: &Option<ITimer>| timer.as_ref().is_some_and(|t| t.deadline <= now);
+        let which = self.cpu_timers.iter().position(due)?;
+        rearm(&mut self.cpu_timers[which], now);
+        Some(self.send_timer_signal([SIGVTALRM, SIGPROF][which]))
     }
 
     /// The `(interval, value)` pair `getitimer` reports, in nanoseconds. An armed timer never reads as zero.
     fn itimer_read(&self, which: u64) -> (u128, u128) {
-        match &self.itimer {
-            Some(t) if which == ITIMER_REAL => (t.interval, t.deadline.saturating_sub(self.itimer_now()).max(1000)),
-            _ => (0, 0),
+        let (timer, now) = match which {
+            ITIMER_REAL => (&self.itimer, self.itimer_now()),
+            _ => (&self.cpu_timers[which as usize - 1], self.cpu_ns),
+        };
+        match timer {
+            Some(t) => (t.interval, t.deadline.saturating_sub(now).max(1000)),
+            None => (0, 0),
         }
     }
 
@@ -9052,7 +9086,7 @@ impl Process {
         self.write_itimer(curr, self.itimer_read(which), mmu)
     }
 
-    /// `setitimer(which, new, old)`. Only `ITIMER_REAL` runs; arming a CPU-time timer stops the run.
+    /// `setitimer(which, new, old)`.
     fn sys_setitimer(&mut self, which: u64, new: u64, old: u64, mmu: &mut Memory) -> Outcome {
         let which = u64::from(which as u32);
         let mut ns = [0u128; 2];
@@ -9075,18 +9109,18 @@ impl Process {
             return Outcome::Return(-EINVAL);
         }
         let [interval, value] = ns;
-        if which != ITIMER_REAL && value != 0 {
-            return Outcome::Unimplemented(format!(
-                "setitimer on CPU-time timer {which} (only ITIMER_REAL is built)"
-            ));
-        }
         let before = self.itimer_read(which);
-        if which == ITIMER_REAL {
-            self.itimer = (value != 0).then(|| ITimer {
-                deadline: self.itimer_now() + value,
-                interval,
-            });
-        }
+        let (timer, now) = match which {
+            ITIMER_REAL => {
+                let now = self.itimer_now();
+                (&mut self.itimer, now)
+            }
+            _ => (&mut self.cpu_timers[which as usize - 1], self.cpu_ns),
+        };
+        *timer = (value != 0).then(|| ITimer {
+            deadline: now + value,
+            interval,
+        });
         Outcome::Return(if old != 0 {
             self.write_itimer(old, before, mmu)
         } else {

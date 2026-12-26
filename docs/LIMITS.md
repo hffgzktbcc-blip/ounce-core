@@ -809,8 +809,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   `EINTR` with no handler run on that thread, where Linux leaves it waiting.
 - With `--deterministic` the timer counts one nanosecond per instruction on top of the virtual clock, so in a loop with
   no system call the engines can run the handler at different instructions.
-- Arming `ITIMER_VIRTUAL` or `ITIMER_PROF` stops the run; `ITIMER_REAL`'s `SIGALRM` handler is delivered to an unblocked
-  thread when more than one thread exists.
+- `ITIMER_VIRTUAL` and `ITIMER_PROF` count the CPU time of their process as one nanosecond for each instruction it
+  retires, so they do not follow the host's clock or the CPU-time clocks. No system time is kept apart: the two count
+  alike, and both are noticed between slices like `SIGALRM`.
+- `ITIMER_REAL`'s `SIGALRM` handler is delivered to an unblocked thread when more than one thread exists.
 - File times: a file under `--root` reads its times from the host, and a scratch file reads when it was made or last
   changed, or what `utimensat` (`touch -d`, `cp -p`, `tar`) set. What has no file of its own (a terminal, `/proc`)
   reads the time the run started. Renaming or linking a scratch file does not move its change time, and reading one

@@ -1,0 +1,9 @@
+virtual_armed=1
+virtual_fired=1
+virtual_once=1
+prof_repeats=1
+prof_disarmed=1
+sleep_used_none=1
+child_has_no_timer=1
+child_time_not_counted=1
+default_kills=1

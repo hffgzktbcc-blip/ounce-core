@@ -1786,13 +1786,17 @@ fn run_traced(
         tasks.wake_signal_waiters(Some(insns));
         tasks.expire_due_waits(insns);
         let task = tasks.current();
-        let pending_action = if task.proc.itimer_due() {
-            let outcome = task.proc.fire_itimer();
+        let expired = if task.proc.itimer_due() {
+            Some(task.proc.fire_itimer())
+        } else {
+            task.proc.fire_cpu_timer()
+        };
+        let pending_action = if let Some(outcome) = expired {
             // as on Linux, an interrupted exclusive sequence has to start again
             cpu.exclusive = None;
             Some(match outcome {
                 Outcome::Return(0) => {
-                    // a `select` or `epoll` wait on a signalfd may now find the `SIGALRM`
+                    // a `select` or `epoll` wait on a signalfd may now find the signal
                     if task.proc.has_signalfds() {
                         task.threads.io_changed();
                     }
@@ -1891,6 +1895,7 @@ fn run_traced(
             quantum_used += n;
             if matches!(exit, BlockExit::BudgetExceeded) && quantum_used < slice {
                 insns += n as u64;
+                task.proc.ran(n);
                 continue;
             }
             (n, exit)
@@ -1909,6 +1914,7 @@ fn run_traced(
         quantum_used = 0;
         insns += n as u64;
         task.threads.count_turn(n);
+        task.proc.ran(n);
         match exit {
             BlockExit::Svc { svc_id } => {
                 task.proc.set_retired_instructions(insns);
