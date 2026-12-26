@@ -546,7 +546,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - a child that a stop signal stopped or `SIGCONT` resumed is reported with `WUNTRACED`/`WSTOPPED` and `WCONTINUED`,
   once per change unless `WNOWAIT`. `waitid` without `WEXITED` is `ECHILD` when only exited children are left, except
   that with `WNOHANG` it returns 0, where Linux says `ECHILD`;
-- Tasks take turns: when every thread of a task blocks, or a child exits, the next runnable task runs;
+- Tasks take turns: when every thread of a task blocks, when a child exits, and every 1,000,000 instructions while
+  another task can run, so a process that only computes does not keep the CPU;
 - the main process is init (pid 1) - when any other process exits, its children (running tasks and unreaped exits alike)
   are reparented to the nearest ancestor that called `prctl(PR_SET_CHILD_SUBREAPER, 1)` (`PR_GET_CHILD_SUBREAPER` reads
   the flag; it is per process, off in a forked child, kept by `execve`), else to it, as Linux reparents orphans to init,
@@ -578,15 +579,12 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   runs and then reports `ECHILD` (a zombie the parent already had stays waitable).
 - Limits: a parent blocked in `read` (other than of a signalfd), `write`, `futex` or a similar wait is not woken by it,
   as for `SIGALRM` (a waiting `pselect6`, `epoll_pwait` or `ppoll` is);
-- tasks switch when one blocks or exits, and also when a guest polls for another process - a `wait4` or `waitid` with
+- tasks also switch at once when a guest polls for another process - a `wait4` or `waitid` with
   `WNOHANG` that found nothing to reap, a `waitid(P_PIDFD)` that returned `EAGAIN`, a `kill(pid, 0)` that found another
   guest process, an `rt_sigtimedwait` or signalfd `read` that returned `EAGAIN`, a `ppoll`, `pselect6` or
   `epoll_pwait` that found nothing without waiting, `sched_yield`, or a `nanosleep`/`clock_nanosleep` that returned at once hands the
   CPU to the next runnable task - so a poll loop lets its child run (the polls and `rt_sigtimedwait` also hand it to the
-  process's next thread). A
-  process with `MAP_SHARED` memory also hands it on every 1,000,000 instructions, since it may be waiting on that
-  memory alone, and every process does once another one's sleep has ended or another one had the CPU taken from it.
-  Otherwise a process that spins on plain instructions keeps the CPU;
+  process's next thread);
 - a `SIGCHLD` disposition of `SIG_IGN`, or `SA_NOCLDWAIT`, makes the kernel reap an exiting child itself, as Linux's
   `do_notify_parent` does (a child cloned with another exit signal is not affected): no zombie stays, so a later
   `wait4`/`waitid` blocks while a child still runs and then says `ECHILD`, and `kill(pid, 0)` on the gone child is

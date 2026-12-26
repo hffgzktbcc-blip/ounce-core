@@ -1025,16 +1025,13 @@ impl TaskTable {
 
     /// Ends the timed waits whose time has come in every process, though threads can still run.
     fn expire_due_waits(&mut self, retired: u64) {
-        let current = self.current;
-        for (i, Task { proc, threads, .. }) in self.tasks.iter_mut().enumerate() {
+        for Task { proc, threads, .. } in &mut self.tasks {
             if proc.stopped || threads.next_deadline().is_none() {
                 continue;
             }
             proc.set_retired_instructions(retired);
             if let Some(end) = threads.expire_due_waits(|began| proc.wait_clock_ns(began)) {
                 proc.virtual_time_reaches(end);
-                // it is owed a turn from a process that only computes
-                proc.preempted |= i != current;
             }
         }
     }
@@ -1045,13 +1042,6 @@ impl TaskTable {
             .iter()
             .enumerate()
             .any(|(i, t)| i != self.current && t.can_run())
-    }
-
-    /// Whether a task other than the running one can run and is owed the CPU: its sleep has ended, or the CPU was
-    /// taken from it. Without the second, the one woken could keep the CPU for ever.
-    fn another_is_owed_a_turn(&self) -> bool {
-        (self.tasks.iter().enumerate())
-            .any(|(i, t)| i != self.current && t.can_run() && (t.proc.preempted || t.proc.sleep_is_over()))
     }
 
     /// Interleaves every task's threads from `seed` (the tasks created later included).
@@ -1205,7 +1195,6 @@ impl TaskTable {
             let i = (start + k) % n;
             if self.tasks[i].can_run() {
                 self.current = i;
-                self.tasks[i].proc.preempted = false;
                 self.tasks[i].threads.enter_first_runnable(cpu);
                 return true;
             }
@@ -1730,13 +1719,10 @@ fn run_traced(
                 syscalls,
             );
         }
-        // A process that shares memory may spin until another one stores to it, so it cannot keep the CPU.
+        // As on Linux, a process that only computes does not keep the CPU from another that can run.
         if insns - since >= PROCESS_QUANTUM && tasks.current().proc.pid == running {
             since = insns;
-            // nor from one whose sleep has ended, or that it was taken from
-            let wanted = tasks.current().mmu.borrow().has_shared() || tasks.another_is_owed_a_turn();
-            if wanted && tasks.other_task_runnable() {
-                tasks.current().proc.preempted = true;
+            if tasks.other_task_runnable() {
                 tasks.switch_to_runnable(&mut cpu);
             }
         }

@@ -997,12 +997,6 @@ impl Process {
         matches!(self.sigwaits.get(&tid), Some(SigWait::Sleep { .. }))
     }
 
-    /// Whether a sleep in this process has ended and its thread has not run since.
-    pub(super) fn sleep_is_over(&self) -> bool {
-        let now = self.itimer_now();
-        (self.sigwaits.values()).any(|w| matches!(w, SigWait::Sleep { deadline, .. } if *deadline <= now))
-    }
-
     /// Runs a `read` of a signalfd: takes as many of the mask's pending signals as the buffers have room for, one
     /// `signalfd_siginfo` each, with no handler run. With none to take, a blocking read answers
     /// [`Outcome::WaitForSignal`], as `rt_sigtimedwait` does, until there is one or a handler is due. The handler
