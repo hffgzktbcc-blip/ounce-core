@@ -62,8 +62,13 @@ pub struct CpuRegisters {
     pub v: [u128; 32],
     /// 16 SVE predicate registers (P0 to P15), 16 bits each for a 128-bit vector length (1 bit per byte).
     pub p: [u16; 16],
-    /// SVE vector length in bytes. Only [`VL_BYTES_128`] is implemented (`Z0..Z31` are `V0..V31`), so nothing changes it.
+    /// SVE vector length in bytes: [`VL_BYTES_128`], or [`VL_BYTES_256`] under `run-elf --sve-vl=256`.
     vl_bytes: u16,
+    /// Bits 128..255 of `Z0..Z31` at a 256-bit vector length. A write to `V` clears them, and at 128 bits they
+    /// stay zero.
+    pub(crate) v_hi: [u128; 32],
+    /// Bits 16..31 of `P0..P15` at a 256-bit vector length.
+    pub(crate) p_hi: [u16; 16],
     /// FPSR: the cumulative `QC` bit (27, see [`FPSR_QC`]) and the floating-point exception flags IOC DZC OFC UFC
     /// IXC IDC, which the interpreter and Tier-3 set as the Arm pseudocode does (`softfp`). Tier-4 compiled FP
     /// does not set them until the program touches FPSR (`Cpu::fp_flags_tracked`).
@@ -73,8 +78,10 @@ pub struct CpuRegisters {
     pub fpcr: u32,
 }
 
-/// The one SVE vector length implemented: 16 bytes (128 bits).
+/// The default SVE vector length: 16 bytes (128 bits).
 pub const VL_BYTES_128: u16 = 16;
+/// The other vector length implemented: 32 bytes (256 bits), on the interpreter only.
+pub const VL_BYTES_256: u16 = 32;
 
 /// `FPSR.QC`: cumulative saturation, sticky until software clears it.
 pub const FPSR_QC: u32 = 1 << 27;
@@ -99,6 +106,8 @@ impl CpuRegisters {
             v: [0; 32],
             p: [0; 16],
             vl_bytes: VL_BYTES_128,
+            v_hi: [0; 32],
+            p_hi: [0; 16],
             fpsr: 0,
             fpcr: 0,
         }
@@ -108,6 +117,45 @@ impl CpuRegisters {
     #[inline(always)]
     pub fn vl_bytes(&self) -> u64 {
         u64::from(self.vl_bytes)
+    }
+
+    /// Sets the vector length to [`VL_BYTES_128`] or [`VL_BYTES_256`].
+    pub(crate) fn set_vl_bytes(&mut self, bytes: u16) {
+        debug_assert!(bytes == VL_BYTES_128 || bytes == VL_BYTES_256);
+        self.vl_bytes = bytes;
+    }
+
+    /// Whether any SVE state is set that the `V` registers do not hold: a predicate bit, or a `Z` bit above 128.
+    pub(crate) fn has_sve_state(&self) -> bool {
+        self.p != [0; 16] || self.p_hi != [0; 16] || self.v_hi != [0; 32]
+    }
+
+    /// The whole of `Z<reg>`: the low 128 bits (`V<reg>`) and the bits above them.
+    #[inline(always)]
+    pub(crate) fn read_z(&self, reg: u8) -> [u128; 2] {
+        let r = (reg & 0x1F) as usize;
+        [self.v[r], self.v_hi[r]]
+    }
+
+    /// Writes the whole of `Z<reg>`. At 128 bits the upper half of `val` is zero.
+    #[inline(always)]
+    pub(crate) fn write_z(&mut self, reg: u8, val: [u128; 2]) {
+        let r = (reg & 0x1F) as usize;
+        [self.v[r], self.v_hi[r]] = val;
+    }
+
+    /// The whole of predicate `P<reg>`, one bit per vector byte.
+    #[inline(always)]
+    pub(crate) fn read_p(&self, reg: u8) -> u32 {
+        let r = (reg & 0x0F) as usize;
+        u32::from(self.p[r]) | u32::from(self.p_hi[r]) << 16
+    }
+
+    #[inline(always)]
+    pub(crate) fn write_p(&mut self, reg: u8, val: u32) {
+        let r = (reg & 0x0F) as usize;
+        self.p[r] = val as u16;
+        self.p_hi[r] = (val >> 16) as u16;
     }
 
     /// Read a 64-bit general-purpose register.
@@ -164,7 +212,7 @@ impl CpuRegisters {
     /// Write 64-bit double precision float into V register (clears upper 64 bits).
     #[inline(always)]
     pub fn write_d(&mut self, reg: u8, val: f64) {
-        self.v[(reg & 0x1F) as usize] = val.to_bits() as u128;
+        self.write_q(reg, u128::from(val.to_bits()));
     }
 
     /// Read 32-bit single precision float from V register (S0..S31).
@@ -177,7 +225,7 @@ impl CpuRegisters {
     /// Write 32-bit single precision float into V register (clears upper 96 bits).
     #[inline(always)]
     pub fn write_s(&mut self, reg: u8, val: f32) {
-        self.v[(reg & 0x1F) as usize] = val.to_bits() as u128;
+        self.write_q(reg, u128::from(val.to_bits()));
     }
 
     /// Read full 128-bit NEON Q register (`Q0..Q31`).
@@ -189,7 +237,8 @@ impl CpuRegisters {
     /// Write full 128-bit NEON Q register (`Q0..Q31`).
     #[inline(always)]
     pub fn write_q(&mut self, reg: u8, val: u128) {
-        self.v[(reg & 0x1F) as usize] = val;
+        // an Advanced SIMD or FP write also clears the rest of the Z register
+        self.write_z(reg, [val, 0]);
     }
 
     /// Read 128-bit NEON register as 4 lanes of 32-bit floats (`Vd.4S`).
@@ -211,7 +260,7 @@ impl CpuRegisters {
         let l1 = (lanes[1].to_bits() as u128) << 32;
         let l2 = (lanes[2].to_bits() as u128) << 64;
         let l3 = (lanes[3].to_bits() as u128) << 96;
-        self.v[(reg & 0x1F) as usize] = l0 | l1 | l2 | l3;
+        self.write_q(reg, l0 | l1 | l2 | l3);
     }
 
     /// Advance program counter by 4 bytes (standard 32-bit ARM instruction size).

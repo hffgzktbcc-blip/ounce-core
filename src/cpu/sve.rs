@@ -1,5 +1,5 @@
-//! SVE auto-vectorisation subset. The vector length is CPU state (`CpuRegisters::vl_bytes`); only 16 bytes (128 bits)
-//! is implemented, so `Z0..Z31` alias `V0..V31` and `P0..P15` have 16 predicate bits.
+//! SVE auto-vectorisation subset. The vector length is CPU state (`CpuRegisters::vl_bytes`): 16 bytes (128 bits) by
+//! default, where `Z0..Z31` alias `V0..V31`, or 32 bytes under `run-elf --sve-vl=256` (see `sve/wide.rs`).
 //!
 //! Implements the PR 1–6 SVE instructions from #648:
 //! - `RDVL`, `CNTB`/`CNTH`/`CNTW`/`CNTD`, `CNTP`, `INCB`/`INCH`/`INCW`/`INCD`, `DECB`/`DECH`/`DECW`/`DECD`, `ADDVL`, `ADDPL`
@@ -25,6 +25,8 @@
 //! - `UADDV` / `SADDV`, `SMAXV` / `UMAXV` / `SMINV` / `UMINV`, `FADDV` / `FMAXNMV` / `FMINNMV` / `FMAXV` / `FMINV`
 //! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, `REV` (vector and predicate), and `SUNPKLO`/`SUNPKHI`/`UUNPKLO`/`UUNPKHI`/`PUNPKLO`/`PUNPKHI`
 //! - Predicated (`Pg/M`) conversions `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU` (half, single and double, same-size and mixed-size) and `FCVT` between half, single and double (an `FCVTZS` result narrower than its container is sign-extended, as on hardware)
+
+mod wide;
 
 use crate::mmu::Memory;
 
@@ -3043,8 +3045,8 @@ fn join_chunks(chunks: &[u64; 16], elem_bits: u32) -> u128 {
 }
 
 /// Arm `ZIP`/`UZP`/`TRN` element permutation over `lanes` chunks (`lanes` is even).
-fn permute_chunks(kind: PermKind, n: &[u64; 16], m: &[u64; 16], lanes: usize) -> [u64; 16] {
-    let mut out = [0u64; 16];
+fn permute_chunks<const N: usize>(kind: PermKind, n: &[u64; N], m: &[u64; N], lanes: usize) -> [u64; N] {
+    let mut out = [0u64; N];
     let half = lanes / 2;
     match kind {
         PermKind::Zip1 | PermKind::Zip2 => {
@@ -3073,7 +3075,7 @@ fn permute_chunks(kind: PermKind, n: &[u64; 16], m: &[u64; 16], lanes: usize) ->
     out
 }
 
-/// Arm `DecodePredCount` for a 128-bit vector length (`elements` in `{16, 8, 4, 2}`).
+/// Arm `DecodePredCount`: how many of `elements` the pattern selects.
 pub fn decode_pred_count(pattern: u8, elements: u64) -> u64 {
     match pattern {
         0 => 1u64 << (63 - elements.leading_zeros()), // POW2
@@ -3088,7 +3090,11 @@ pub fn decode_pred_count(pattern: u8, elements: u64) -> u64 {
                 0
             }
         }
-        10..=13 => 0, // VL32..VL256 exceed 128-bit VL
+        10..=13 => {
+            // VL32, VL64, VL128, VL256
+            let k = 32u64 << (pattern - 10);
+            if elements >= k { k } else { 0 }
+        }
         29 => elements - (elements % 4),
         30 => elements - (elements % 3),
         31 => elements,
@@ -3096,14 +3102,24 @@ pub fn decode_pred_count(pattern: u8, elements: u64) -> u64 {
     }
 }
 
-fn lane_active(pred: u16, lane: u32, esize: u8) -> bool {
-    ((pred >> (lane << esize)) & 1) != 0
+fn lane_active(pred: impl Into<u32>, lane: u32, esize: u8) -> bool {
+    ((pred.into() >> (lane << esize)) & 1) != 0
 }
 
-fn pred_from_count(count: u64, esize: u8) -> u16 {
-    let mut pred = 0u16;
+/// Lane `i`, `bits` wide, of a whole `Z` register.
+fn z_lane(z: [u128; 2], i: u32, bits: u32) -> u64 {
+    (z[(i * bits / 128) as usize] >> (i * bits % 128)) as u64 & lane_mask(bits)
+}
+
+/// Sets lane `i` of a `Z` value that was built from zero.
+fn put_lane(z: &mut [u128; 2], i: u32, bits: u32, value: u64) {
+    z[(i * bits / 128) as usize] |= u128::from(value & lane_mask(bits)) << (i * bits % 128);
+}
+
+fn pred_from_count(count: u64, esize: u8) -> u32 {
+    let mut pred = 0u32;
     for lane in 0..count {
-        pred |= 1u16 << (lane << esize);
+        pred |= 1u32 << (lane << esize);
     }
     pred
 }
@@ -3111,7 +3127,8 @@ fn pred_from_count(count: u64, esize: u8) -> u16 {
 /// Arm `PredTest(mask, result, esize)`: N = the first element active in `mask` is set in `res`, Z = no element active
 /// in `mask` is set in `res`, C = the last element active in `mask` is not set in `res`, V = 0. Only the lowest bit
 /// of each `esize` element counts, so garbage in the other predicate bits is ignored.
-fn pred_test(cpu: &mut Cpu, mask: u16, res: u16, esize: u8) {
+fn pred_test(cpu: &mut Cpu, mask: impl Into<u32>, res: impl Into<u32>, esize: u8) {
+    let (mask, res): (u32, u32) = (mask.into(), res.into());
     let (mut n, mut z, mut last, mut seen_first) = (false, true, false, false);
     for lane in 0..(cpu.regs.vl_bytes() >> esize) as u32 {
         if lane_active(mask, lane, esize) {
@@ -3131,7 +3148,7 @@ fn pred_test(cpu: &mut Cpu, mask: u16, res: u16, esize: u8) {
 }
 
 /// `PredTest` with every element active in the mask (instructions that have no governing predicate).
-fn pred_test_all_mask(cpu: &mut Cpu, res: u16, esize: u8) {
+fn pred_test_all_mask(cpu: &mut Cpu, res: u32, esize: u8) {
     let elements = (cpu.regs.vl_bytes() >> esize) as u32;
     let mut n = false;
     let mut z = true;
@@ -3233,32 +3250,31 @@ fn exec_ld1(
     base: u64,
     (esize, msz, signed): (u8, u8, bool),
 ) -> Result<(), CpuError> {
-    let pred = cpu.regs.p[pg as usize];
+    let pred = cpu.regs.read_p(pg);
     let bytes = 1u64 << msz;
     let bits = 8u32 << esize;
     let lanes = (cpu.regs.vl_bytes() >> esize) as u32;
-    let mut out = 0u128;
+    let mut out = [0u128; 2];
     for i in 0..lanes {
         if lane_active(pred, i, esize) {
             let val = load_element(mem, base.wrapping_add(u64::from(i) * bytes), msz, signed)?;
-            out |= u128::from(val & lane_mask(bits)) << (i * bits);
+            put_lane(&mut out, i, bits, val);
         }
     }
-    cpu.regs.write_q(zt, out);
+    cpu.regs.write_z(zt, out);
     Ok(())
 }
 
 fn exec_st1(cpu: &Cpu, mem: &mut Memory, zt: u8, pg: u8, base: u64, (esize, msz): (u8, u8)) -> Result<(), CpuError> {
-    let pred = cpu.regs.p[pg as usize];
+    let pred = cpu.regs.read_p(pg);
     let bytes = 1u64 << msz;
     let bits = 8u32 << esize;
-    let mask = lane_mask(bits);
     let lanes = (cpu.regs.vl_bytes() >> esize) as u32;
-    let src = cpu.regs.read_q(zt);
+    let src = cpu.regs.read_z(zt);
     for i in 0..lanes {
         if lane_active(pred, i, esize) {
             let addr = base.wrapping_add(u64::from(i) * bytes);
-            let val = ((src >> (i * bits)) as u64) & mask;
+            let val = z_lane(src, i, bits);
             match msz {
                 0 => mem.write_u8(addr, val as u8)?,
                 1 => mem.write_u16(addr, val as u16)?,
@@ -3285,18 +3301,18 @@ fn exec_ld_struct(
     (zt, pg, base): (u8, u8, u64),
     (msz, nregs): (u8, u8),
 ) -> Result<(), CpuError> {
-    let pred = cpu.regs.p[pg as usize];
+    let pred = cpu.regs.read_p(pg);
     let count = u64::from(nregs);
-    let mut out = [0u128; 4];
+    let mut out = [[0u128; 2]; 4];
     for e in (0..(cpu.regs.vl_bytes() >> msz) as u32).filter(|&e| lane_active(pred, e, msz)) {
         for (r, reg) in (0..count).zip(out.iter_mut()) {
             let addr = base.wrapping_add((u64::from(e) * count + r) << msz);
-            *reg |= u128::from(load_element(mem, addr, msz, false)?) << (e * (8u32 << msz));
+            put_lane(reg, e, 8u32 << msz, load_element(mem, addr, msz, false)?);
         }
     }
     // Registers change only when every element was read.
     for (r, value) in (0..nregs).zip(out) {
-        cpu.regs.write_q((zt + r) % 32, value);
+        cpu.regs.write_z((zt + r) % 32, value);
     }
     Ok(())
 }
@@ -3307,7 +3323,7 @@ fn exec_st_struct(
     (zt, pg, base): (u8, u8, u64),
     (msz, nregs): (u8, u8),
 ) -> Result<(), CpuError> {
-    let pred = cpu.regs.p[pg as usize];
+    let pred = cpu.regs.read_p(pg);
     let count = u64::from(nregs);
     let lanes = (cpu.regs.vl_bytes() >> msz) as u32;
     let active = |&e: &u32| lane_active(pred, e, msz);
@@ -3322,7 +3338,7 @@ fn exec_st_struct(
     for e in (0..lanes).filter(active) {
         for r in 0..nregs {
             let addr = base.wrapping_add((u64::from(e) * count + u64::from(r)) << msz);
-            let value = (cpu.regs.read_q((zt + r) % 32) >> (e * (8u32 << msz))) as u64;
+            let value = z_lane(cpu.regs.read_z((zt + r) % 32), e, 8u32 << msz);
             match msz {
                 0 => mem.write_u8(addr, value as u8)?,
                 1 => mem.write_u16(addr, value as u16)?,
@@ -3337,7 +3353,7 @@ fn exec_st_struct(
 /// The address one lane of a gather or scatter uses.
 fn lane_address(cpu: &Cpu, address: VectorAddress, lane: u32, esize: u8, msz: u8) -> u64 {
     let bits = 8u32 << esize;
-    let of = |z: u8| (cpu.regs.read_q(z) >> (lane * bits)) as u64 & lane_mask(bits);
+    let of = |z: u8| z_lane(cpu.regs.read_z(z), lane, bits);
     match address {
         VectorAddress::Offsets { rn, zm, extend, scaled } => {
             let offset = match extend {
@@ -3354,6 +3370,15 @@ fn lane_address(cpu: &Cpu, address: VectorAddress, lane: u32, esize: u8, msz: u8
 
 /// Execute a decoded [`SveOp`] on `cpu` and `mem`.
 pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
+    if cpu.regs.vl_bytes() > 16 {
+        return wide::exec(cpu, mem, op);
+    }
+    exec_vl(cpu, mem, op)
+}
+
+/// The instructions as written for a 128-bit vector. Counts, predicate generators, loads and stores use the whole
+/// vector length, so `wide` runs them from here too.
+fn exec_vl(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
     let vl = cpu.regs.vl_bytes();
     match op {
         SveOp::Rdvl { rd, imm6 } => {
@@ -3386,7 +3411,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
         } => {
             let count = decode_pred_count(pattern, vl >> esize);
             let pred = pred_from_count(count, esize);
-            cpu.regs.p[pd as usize] = pred;
+            cpu.regs.write_p(pd, pred);
             if set_flags {
                 // The host sets C = 0 whenever any element is set (N = 1, Z = 0): the result is its own mask.
                 pred_test(cpu, pred, pred, esize);
@@ -3422,7 +3447,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 cur = cur.wrapping_add(1) & rmask;
             }
             let pred = pred_from_count(count, esize);
-            cpu.regs.p[pd as usize] = pred;
+            cpu.regs.write_p(pd, pred);
             pred_test_all_mask(cpu, pred, esize);
         }
         SveOp::WhileHazard {
@@ -3444,7 +3469,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             let all = if read_after_write { diff == 0 } else { diff <= 0 };
             let count = if all { elements } else { diff.min(elements) };
             let pred = pred_from_count(count as u64, esize);
-            cpu.regs.p[pd as usize] = pred;
+            cpu.regs.write_p(pd, pred);
             pred_test_all_mask(cpu, pred, esize);
         }
         SveOp::DupElem { zd, zn, esize, index } => {
@@ -3467,18 +3492,26 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 .regs
                 .read_x_or_sp(rn)
                 .wrapping_add((i64::from(simm9) * vl as i64) as u64);
-            let lo = u128::from(mem.read_u64(addr)?);
-            let hi = u128::from(mem.read_u64(addr.wrapping_add(8))?);
-            cpu.regs.write_q(zt, lo | (hi << 64));
+            let mut out = [0u128; 2];
+            for (i, half) in out.iter_mut().enumerate().take((vl / 16) as usize) {
+                let at = addr.wrapping_add(16 * i as u64);
+                let lo = u128::from(mem.read_u64(at)?);
+                let hi = u128::from(mem.read_u64(at.wrapping_add(8))?);
+                *half = lo | (hi << 64);
+            }
+            cpu.regs.write_z(zt, out);
         }
         SveOp::StrZ { zt, rn, simm9 } => {
             let addr = cpu
                 .regs
                 .read_x_or_sp(rn)
                 .wrapping_add((i64::from(simm9) * vl as i64) as u64);
-            let q = cpu.regs.read_q(zt);
-            mem.write_u64(addr, q as u64)?;
-            mem.write_u64(addr.wrapping_add(8), (q >> 64) as u64)?;
+            let z = cpu.regs.read_z(zt);
+            for (i, half) in z.iter().enumerate().take((vl / 16) as usize) {
+                let at = addr.wrapping_add(16 * i as u64);
+                mem.write_u64(at, *half as u64)?;
+                mem.write_u64(at.wrapping_add(8), (*half >> 64) as u64)?;
+            }
         }
         SveOp::Ld1Reg {
             zt,
@@ -4826,14 +4859,23 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 .regs
                 .read_x_or_sp(rn)
                 .wrapping_add((i64::from(simm9) * (vl as i64 / 8)) as u64);
-            cpu.regs.p[pt as usize] = mem.read_u16(addr)?;
+            let value = if vl == 16 {
+                u32::from(mem.read_u16(addr)?)
+            } else {
+                mem.read_u32(addr)?
+            };
+            cpu.regs.write_p(pt, value);
         }
         SveOp::StrP { pt, rn, simm9 } => {
             let addr = cpu
                 .regs
                 .read_x_or_sp(rn)
                 .wrapping_add((i64::from(simm9) * (vl as i64 / 8)) as u64);
-            mem.write_u16(addr, cpu.regs.p[pt as usize])?;
+            if vl == 16 {
+                mem.write_u16(addr, cpu.regs.read_p(pt) as u16)?;
+            } else {
+                mem.write_u32(addr, cpu.regs.read_p(pt))?;
+            }
         }
         SveOp::IntImm { zdn, esize, op, imm } => {
             let bits = 8u32 << esize;
@@ -5100,15 +5142,14 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             signed,
         } => {
             let bits = 8u32 << esize;
-            let pred = cpu.regs.p[pg as usize];
-            let mut out = 0u128;
+            let pred = cpu.regs.read_p(pg);
+            let mut out = [0u128; 2];
             for i in (0..(vl >> esize) as u32).filter(|&i| lane_active(pred, i, esize)) {
                 let addr = lane_address(cpu, address, i, esize, msz);
-                let val = load_element(mem, addr, msz, signed)? & lane_mask(bits);
-                out |= u128::from(val) << (i * bits);
+                put_lane(&mut out, i, bits, load_element(mem, addr, msz, signed)?);
             }
             // Written last: `Zt` may be the offset register.
-            cpu.regs.write_q(zt, out);
+            cpu.regs.write_z(zt, out);
         }
         SveOp::Scatter {
             zt,
@@ -5118,16 +5159,16 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             msz,
         } => {
             let bits = 8u32 << esize;
-            let pred = cpu.regs.p[pg as usize];
+            let pred = cpu.regs.read_p(pg);
             let active = || (0..(vl >> esize) as u32).filter(move |&i| lane_active(pred, i, esize));
             // Check every address before the first write.
             for i in active() {
                 mem.check_write(lane_address(cpu, address, i, esize, msz), 1 << msz)?;
             }
-            let src = cpu.regs.read_q(zt);
+            let src = cpu.regs.read_z(zt);
             for i in active() {
                 let addr = lane_address(cpu, address, i, esize, msz);
-                let val = (src >> (i * bits)) as u64;
+                let val = z_lane(src, i, bits);
                 match msz {
                     0 => mem.write_u8(addr, val as u8)?,
                     1 => mem.write_u16(addr, val as u16)?,
@@ -5301,19 +5342,19 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
             msz,
             signed,
         } => {
-            let pred = cpu.regs.p[pg as usize];
+            let pred = cpu.regs.read_p(pg);
             let bits = 8u32 << esize;
             let lanes = (vl >> esize) as u32;
-            let mut out = 0u128;
+            let mut out = [0u128; 2];
             // The element is read once, and only when some lane is active.
             if (0..lanes).any(|i| lane_active(pred, i, esize)) {
                 let addr = cpu.regs.read_x_or_sp(rn).wrapping_add(u64::from(imm) << msz);
-                let val = load_element(mem, addr, msz, signed)? & lane_mask(bits);
+                let val = load_element(mem, addr, msz, signed)?;
                 for i in (0..lanes).filter(|&i| lane_active(pred, i, esize)) {
-                    out |= u128::from(val) << (i * bits);
+                    put_lane(&mut out, i, bits, val);
                 }
             }
-            cpu.regs.write_q(zt, out);
+            cpu.regs.write_z(zt, out);
         }
         SveOp::Ld1Quadword {
             zt,
@@ -5328,14 +5369,15 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> 
                 ScalarOffset::Reg(rm) => cpu.regs.read_x(rm) << msz,
             };
             let base = cpu.regs.read_x_or_sp(rn).wrapping_add(offset);
-            // Always 16 bytes, whatever the vector length. A longer vector repeats them; today that is the register.
+            // Always 16 bytes, whatever the vector length, under the first segment's predicate bits.
             let bits = 8u32 << msz;
             let mut out = 0u128;
             for i in (0..16u32 >> msz).filter(|&i| lane_active(pred, i, msz)) {
                 let val = load_element(mem, base.wrapping_add(u64::from(i) << msz), msz, false)?;
                 out |= u128::from(val) << (i * bits);
             }
-            cpu.regs.write_q(zt, out);
+            // A longer vector repeats them.
+            cpu.regs.write_z(zt, [out, if vl == 16 { 0 } else { out }]);
         }
         SveOp::PredShiftVec {
             zdn,

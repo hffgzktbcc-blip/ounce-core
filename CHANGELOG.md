@@ -6,6 +6,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Added: `run-elf --sve-vl=256` (experimental, interpreter only) runs a program built with SVE at a 256-bit vector length ([#1090](https://github.com/hffgzktbcc-blip/ounce-core/issues/1090), M0 and M1); the default stays 128 bits. A new check, `scripts/verify/sve_programs.sh`, builds lz4, zstd, zlib, xxHash, SQLite and Lua with SVE and compares each at 128 and 256 bits with a native run on an ARM64 runner, whose own vectors are 128 bits: no 256-bit chip has run it.
 - Fixed: in `run-elf`, a signal handler that used SVE left its predicate registers behind, so the interrupted code carried on with the handler's `P0`-`P15`. When a predicate is set the signal frame now holds an `sve_context`, and `rt_sigreturn` restores the predicates.
 - Fixed: a program inside `run-elf --root` was given its host path as `argv[0]`, which the guest cannot open, so Python's `multiprocessing` could not start its helper processes. It is now given its path inside the root.
 - Faster: Tier-3 (the default engine) hands its decoded instruction straight to the interpreter instead of looking it up again, so programs such as CPython and sequence aligners take less time.

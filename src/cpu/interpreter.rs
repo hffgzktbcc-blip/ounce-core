@@ -1237,7 +1237,7 @@ impl Cpu {
                         FpOp2::Fnmul => f.neg(softfp::binop(f, env, softfp::BinOp::Mul, a, b)),
                         _ => unreachable!("FMAX/FMIN H decoded as FpHalfMinMax"),
                     };
-                    self.regs.v[rd as usize] = r as u128;
+                    self.regs.write_q(rd, r as u128);
                     self.regs.advance_pc();
                     return Ok(StepResult::Continue);
                 }
@@ -1420,7 +1420,7 @@ impl Cpu {
                     if esize == 16 {
                         let env = softfp::Env::from_fpcr_f16(self.regs.fpcr);
                         let a = (self.regs.v[rn as usize] & 0xFFFF) as u64;
-                        self.regs.v[rd as usize] = softfp::sqrt(softfp::F16, env, a) as u128;
+                        self.regs.write_q(rd, softfp::sqrt(softfp::F16, env, a) as u128);
                     } else {
                         let is_double = esize == 64;
                         let (f, env) = self.fp_env(is_double);
@@ -1441,16 +1441,17 @@ impl Cpu {
                         4 => self.set_fp_bits(rd, false, softfp::convert(src_fmt, softfp::F32, env, src_bits)),
                         5 => self.set_fp_bits(rd, true, softfp::convert(src_fmt, softfp::F64, env, src_bits)),
                         _ => {
-                            self.regs.v[rd as usize] = softfp::convert(src_fmt, softfp::F16, env, src_bits) as u128;
+                            self.regs
+                                .write_q(rd, softfp::convert(src_fmt, softfp::F16, env, src_bits) as u128);
                         }
                     }
                     self.regs.advance_pc();
                     return Ok(StepResult::Continue);
                 }
                 match (op, esize) {
-                    (0, 16) => self.regs.v[rd as usize] = self.regs.v[rn as usize] & 0xFFFF,
-                    (1, 16) => self.regs.v[rd as usize] = self.regs.v[rn as usize] & 0x7FFF,
-                    (2, 16) => self.regs.v[rd as usize] = (self.regs.v[rn as usize] & 0xFFFF) ^ 0x8000,
+                    (0, 16) => self.regs.write_q(rd, self.regs.read_q(rn) & 0xFFFF),
+                    (1, 16) => self.regs.write_q(rd, self.regs.read_q(rn) & 0x7FFF),
+                    (2, 16) => self.regs.write_q(rd, (self.regs.read_q(rn) & 0xFFFF) ^ 0x8000),
                     (0, 32) => self.regs.write_s(rd, self.regs.read_s(rn)),
                     (0, 64) => self.regs.write_d(rd, self.regs.read_d(rn)),
                     (1, 32) => self.regs.write_s(rd, self.regs.read_s(rn).abs()),
@@ -1485,7 +1486,7 @@ impl Cpu {
                     let a = (self.regs.v[ra as usize] & 0xFFFF) as u64;
                     let n = if o0 != o1 { f.neg(n) } else { n };
                     let a = if o1 { f.neg(a) } else { a };
-                    self.regs.v[rd as usize] = softfp::fma(f, env, n, m, a) as u128;
+                    self.regs.write_q(rd, softfp::fma(f, env, n, m, a) as u128);
                 } else {
                     let is_double = esize == 64;
                     let (f, env) = self.fp_env(is_double);
