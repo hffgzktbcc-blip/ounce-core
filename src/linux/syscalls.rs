@@ -2209,7 +2209,7 @@ impl Process {
     }
 
     /// `faccessat`: existence (`F_OK`) and read permission (`R_OK`) on the scratch area and `--root`; `W_OK` under
-    /// `--root` is EROFS and `X_OK` there is EACCES (guests cannot exec).
+    /// `--root` is EROFS. `X_OK` on a file needs the owner's execute bit, as `execve` does (`read_executable`).
     fn sys_faccessat(&self, dirfd: i64, path_ptr: u64, mode: u64, mmu: &mut Memory) -> i64 {
         let path_str = match read_path(path_ptr, mmu) {
             Ok(p) => p,
@@ -2239,7 +2239,14 @@ impl Process {
         if self.is_allowed_path(&norm) {
             let known = (self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp")
                 || self.dentries().contains_key(&norm);
-            return if known { 0 } else { -ENOENT };
+            if !known {
+                return -ENOENT;
+            }
+            let ino = self.dentries().get(&norm).copied();
+            let not_executable = ino.is_some_and(|ino| {
+                matches!(self.inodes().get(&ino), Some(Inode { kind: InodeKind::Regular(_), mode: bits, .. }) if bits & 0o100 == 0)
+            });
+            return if mode & 1 != 0 && not_executable { -EACCES } else { 0 };
         }
         let Some(real) = self.host_path(&norm) else {
             return -ENOENT;
@@ -2247,7 +2254,10 @@ impl Process {
         if mode & 2 != 0 {
             return -EROFS;
         }
-        if mode & 1 != 0 && !real.is_dir() {
+        // the guest owns every file it sees; a host without permission bits has no execute bit to show
+        if mode & 1 != 0
+            && !std::fs::metadata(&real).is_ok_and(|meta| meta.is_dir() || host_perm(&meta, 0o444) & 0o100 != 0)
+        {
             return -EACCES;
         }
         0
