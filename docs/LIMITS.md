@@ -39,7 +39,7 @@ does **not** show.
   - [File locks:](#file-locks)
   - [Standard input is empty](#standard-input-is-empty)
   - [select/pselect (pselect6)](#selectpselect-pselect6)
-  - [Scheduler, priority and identity queries](#scheduler-priority-and-identity-queries)
+  - [Scheduler, priority and identity calls](#scheduler-priority-and-identity-calls)
   - [madvise zeroes private anonymous pages on MADV_DONTNEED.](#madvise-zeroes-private-anonymous-pages-on-madv_dontneed)
   - [Static, PIE and dynamically linked executables.](#static-pie-and-dynamically-linked-executables)
   - [Partial SVE; not implemented: full SVE, SVE2, SME and MTE.](#partial-sve-not-implemented-full-sve-sve2-sme-and-mte)
@@ -841,14 +841,19 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   with a zero timeout;
 - and the descriptor table that bounds `nfds` does not stay large after a high descriptor is closed.
 
-### Scheduler, priority and identity queries
+### Scheduler, priority and identity calls
 
 - (`times`, `getpriority`, `setpriority`, `sched_getscheduler`, `sched_getparam`, `sched_get_priority_max`/`min`,
   `getsid`, `getresuid`, `getresgid`) answer as Linux 7.0 does for an unprivileged process
   (`tests/linux-elf/src/procinfo_kat.c`).
-- The limits: a pid argument names only the guest process (0 or 1), so another guest thread's id gets `ESRCH`; there is
-  one nice value for the whole guest and it changes no scheduling; `times` reports all CPU time as user time and no
-  children.
+- `sched_setscheduler` and `sched_setparam` answer as for an unprivileged process: it may use `SCHED_OTHER`,
+  `SCHED_BATCH` and `SCHED_IDLE`, but not leave `SCHED_IDLE`, and a real-time policy is `EPERM`
+  (`tests/linux-elf/src/procsched.c`, compared with `qemu-aarch64` 8.2.2 on x86-64 Linux).
+- The limits: a pid argument of these, the affinity calls and `getpriority`/`setpriority` names the caller (0, its pid
+  or the calling thread's id). Another thread's id or another process's pid gets `ESRCH`, except that a forked child may
+  still give pid 1 to all but `sched_setscheduler` and `sched_setparam`, which then act on the child itself. Each
+  process has one nice value and one policy, shared by its threads; neither changes scheduling, and `/proc/self/stat`
+  shows 0 for both. `times` reports all CPU time as user time and no children.
 
 ### `madvise` zeroes private anonymous pages on `MADV_DONTNEED`.
 
@@ -898,8 +903,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   under Tier-4 only.
 - Broader glibc workloads (NSS, complex dynamic binaries) remain lightly exercised.
 - Fault symbols of a PIE are not adjusted for its load base.
-- The guest is user 1000 with no supplementary groups: `setuid`/`setgid`/`setresuid`/`setresgid` succeed only for its
-  own ids.
+- The guest is user 1000 with no supplementary groups: `setuid`/`setgid`/`setreuid`/`setregid`/`setresuid`/`setresgid`
+  succeed only for its own ids.
 - There is no networking: `socket` fails with `EAFNOSUPPORT`; `sendfile` between two files copies (matching the Apple M3
   on 15 of 16 probe calls, [verify/sendfile](verify/sendfile/README.md)), but `sendfile` into a pipe or the terminal still
   fails with `EINVAL`.

@@ -1,0 +1,103 @@
+getscheduler 0: 0
+getscheduler self: 0
+setscheduler 0 other: 0
+setscheduler self other: 0
+setscheduler policy -1: -22
+setscheduler null: -22
+setscheduler pid -1: -22
+setscheduler bad address: -14
+setscheduler no such pid: -3
+setscheduler policy 4: -22
+setscheduler deadline: -22
+setscheduler policy 8: -22
+setscheduler other priority 1: -22
+setscheduler batch priority 1: -22
+setscheduler idle priority 1: -22
+setscheduler fifo priority 0: -22
+setscheduler fifo priority 100: -22
+setscheduler fifo priority -1: -22
+setscheduler fifo priority 1: -1
+setscheduler rr priority 99: -1
+setscheduler rr reset-on-fork: -1
+setparam 0: 0
+setparam self: 0
+setparam null: -22
+setparam pid -1: -22
+setparam bad address: -14
+setparam no such pid: -3
+setparam priority 1: -22
+setparam priority -1: -22
+getparam no such pid: -3
+policy after all that: 0
+setscheduler batch: 0
+ getscheduler: 3
+ setparam: 0
+ getscheduler: 3
+ getparam: 0
+ a child inherits: 3
+setscheduler other again: 0
+ getscheduler: 0
+child getpriority self succeeds: 1
+child getpriority self is its own: 1
+child setpriority self 19: 0
+ getpriority self: 1
+child getscheduler self: 0
+child getparam self: 0
+child setscheduler idle: 0
+ getscheduler self: 5
+ idle to other: -1
+ idle to batch: -1
+ idle to idle: 0
+ setparam: 0
+ getscheduler self: 5
+child getaffinity self succeeds: 1
+child setaffinity self: 0
+child setpgid: 0
+child leads its group: 1
+child getpriority own group by id succeeds: 1
+child getpriority own group by 0 succeeds: 1
+parent's policy after the child: 0
+set batch reset-on-fork: 0
+ getscheduler: 1073741827
+ clear the flag, batch: -1
+ clear the flag, other: -1
+ setparam keeps it: 0
+ getscheduler: 1073741827
+ other reset-on-fork: 0
+ batch reset-on-fork: 0
+ grandchild: 3
+ grandchild to other: 0
+thread id differs from pid: 1
+thread getpriority own tid succeeds: 1
+thread getscheduler own tid: 0
+thread getparam own tid: 0
+thread setscheduler own tid: 0
+thread setparam own tid: 0
+setreuid
+ keep both: 0
+ keep both, 64-bit -1: 0
+ own, own: 0
+ own, keep: 0
+ keep, own: 0
+ own with high bits: 0
+ root, keep: -1
+ keep, root: -1
+ another, own: -1
+ own, another: -1
+ three, own with high bits: 0
+ three, another last: -1
+setregid
+ keep both: 0
+ keep both, 64-bit -1: 0
+ own, own: 0
+ own, keep: 0
+ keep, own: 0
+ own with high bits: 0
+ root, keep: -1
+ keep, root: -1
+ another, own: -1
+ own, another: -1
+ three, own with high bits: 0
+ three, another last: -1
+user ids unchanged: 1
+group ids unchanged: 1
