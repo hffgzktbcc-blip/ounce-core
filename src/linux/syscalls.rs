@@ -692,7 +692,6 @@ const MAP_ANONYMOUS: u64 = 0x20;
 const PROT_READ: u64 = 1;
 const PROT_WRITE: u64 = 2;
 const PROT_EXEC: u64 = 4;
-const TCGETS: u64 = 0x5401;
 const MAX_BRK_GROWTH: u64 = 512 << 20;
 const MAX_MMAP_CALL: u64 = 512 << 20;
 const MAX_MMAP_TOTAL: u64 = 1 << 30;
@@ -2965,15 +2964,7 @@ impl Process {
             }
             SYS_MREMAP => self.sys_mremap(a, mmu),
             SYS_MSYNC => self.sys_msync(a[0], a[1], a[2], mmu),
-            SYS_IOCTL => {
-                // Terminal queries are answered "not a tty" so stdio libraries choose full buffering.
-                if !self.is_fd_open(a[0]) {
-                    -EBADF
-                } else {
-                    let _ = TCGETS;
-                    -ENOTTY
-                }
-            }
+            SYS_IOCTL => self.sys_ioctl(a[0], a[1], a[2], mmu),
             SYS_SET_TID_ADDRESS => i64::from(self.pid),
             // set_robust_list(head, len): Linux accepts any head and checks only that len is the size of
             // `struct robust_list_head` (24 on AArch64). `Threads` has already kept the head, which it walks
@@ -5515,6 +5506,39 @@ impl Process {
             }
         }
         0
+    }
+
+    /// `FIONBIO`, `FIOCLEX` and `FIONCLEX` act on any open descriptor. Every other request, the terminal queries
+    /// among them, is answered "not a tty", so stdio libraries choose full buffering.
+    fn sys_ioctl(&mut self, fd: u64, request: u64, arg: u64, mmu: &mut Memory) -> i64 {
+        const FIONBIO: u32 = 0x5421;
+        const FIONCLEX: u32 = 0x5450;
+        const FIOCLEX: u32 = 0x5451;
+        if !self.is_fd_open(fd) {
+            return -EBADF;
+        }
+        // the request is a 32-bit number to the kernel
+        match request as u32 {
+            request @ (FIOCLEX | FIONCLEX) => self.sys_fcntl(fd, 2, u64::from(request == FIOCLEX), mmu),
+            FIONBIO => {
+                let mut value = [0; 4];
+                if mmu.read_bytes(arg, &mut value).is_err() {
+                    return -EFAULT;
+                }
+                let Some(slot) = u32::try_from(fd).ok().and_then(|fd| self.files.get(&fd).copied()) else {
+                    return -EBADF;
+                };
+                if let Some(f) = self.descs_mut().get_mut(&slot.desc) {
+                    f.flags = if value == [0; 4] {
+                        f.flags & !O_NONBLOCK
+                    } else {
+                        f.flags | O_NONBLOCK
+                    };
+                }
+                0
+            }
+            _ => -ENOTTY,
+        }
     }
 
     fn sys_fcntl(&mut self, fd: u64, cmd: u64, arg: u64, mmu: &mut Memory) -> i64 {

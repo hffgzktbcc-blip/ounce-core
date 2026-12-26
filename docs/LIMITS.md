@@ -729,9 +729,11 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   (`EROFS` under `--root`, `EOPNOTSUPP` in the scratch area).
 - `dup`, `dup3` and `fcntl(F_DUPFD)` give a new descriptor for the same open file, sharing its offset and status flags,
   with its own close-on-exec flag, as on Linux; descriptors above 1023 are refused.
+- `ioctl` answers `FIONBIO`, `FIOCLEX` and `FIONCLEX` on any open descriptor (`tests/linux-elf/src/fionbio.c`); every
+  other request, terminal queries among them, is `ENOTTY`.
 - `pipe2` creates an in-memory 64 KiB pipe sharing the 256-file / 1024-descriptor scratch limits (`O_CLOEXEC` and
   `O_NONBLOCK` are accepted; `read`/`readv` of an empty pipe while a write end is still open blocks the calling guest
-  thread, or returns `EAGAIN` with `O_NONBLOCK` (set by `pipe2` or `fcntl(F_SETFL)`; `ioctl(FIONBIO)` is `ENOTTY`); a
+  thread, or returns `EAGAIN` with `O_NONBLOCK` (set by `pipe2`, `fcntl(F_SETFL)` or `ioctl(FIONBIO)`); a
   write with no room waits or returns `EAGAIN` the same way, and one of up to 4096 bytes goes in whole or not at all; a
   blocking write waits until all of it fits, and one over 64 KiB returns a short count, where Linux waits until all of it
   is in; a run in which every

@@ -952,6 +952,20 @@ fn pause_waits_for_a_signal_on_every_tier() {
     }
 }
 
+const FIONBIO: &[u8] = include_bytes!("../../tests/linux-elf/bin/fionbio.elf");
+
+/// `fionbio.c`: `ioctl(FIONBIO)` sets and clears `O_NONBLOCK` on the open file description, and `FIOCLEX` and
+/// `FIONCLEX` the descriptor's own flag. `fionbio.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn ioctl_sets_the_descriptor_flags_as_on_linux_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/fionbio.expected"));
+    for tier in TIERS {
+        let (r, out) = go(FIONBIO, &["fionbio"], tier);
+        assert_eq!(out, want, "{tier:?}: {r:?}");
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+    }
+}
+
 const DEVFD: &[u8] = include_bytes!("../../tests/linux-elf/bin/devfd.elf");
 
 /// `devfd.c`: `/dev/fd/N`, `/proc/self/fd/N`, `/dev/stdout` and `/dev/stderr` open what the descriptor refers to.
