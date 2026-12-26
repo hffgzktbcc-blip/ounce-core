@@ -408,9 +408,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - Guest threads run on one host thread, one at a time: `clone` with `pthread_create`'s flags, `futex` (`WAIT`, `WAKE`,
   the `BITSET` forms, `REQUEUE`, `CMP_REQUEUE`, `WAKE_OP`, the PI locks), `CLONE_CHILD_CLEARTID` joins, per-thread
   `TPIDR_EL0`, `gettid` and `prctl(PR_SET_NAME)`.
-- A thread runs until it blocks, yields, sleeps while another can run, exits, or has run 20,000 instructions without a
-  system call, so the schedule is the same on every run. An `rt_sigtimedwait` or signalfd `read` that returns `EAGAIN`
-  also gives the next thread a turn, so that a polling loop lets the sender run.
+- A thread runs until it blocks, yields, sleeps while another can run, exits, or has had its turn of 20,000
+  instructions (with system calls in between, it stops at the next call after that), so the schedule is the same on
+  every run. An `rt_sigtimedwait` or signalfd `read` that returns `EAGAIN` also gives the next thread a turn, so that a
+  polling loop lets the sender run.
 - `run-elf --seed=N` replaces that fixed creation-order choice with a seeded one among the runnable threads: the same
   seed replays the same interleaving and a different seed explores a different one (reproducible race exploration),
   while the quantum, blocking and wake rules are unchanged; without the flag the schedule is exactly the old one.
@@ -426,10 +427,12 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   A shared futex on a `MAP_SHARED` page belongs to the page, so a wake reaches waiters in every process that maps it
   (`shmfork.elf`); on other memory it reaches only the waking process, `CLONE_VM` children included. A
   `FUTEX_REQUEUE` that would move another process's waiters stops the run as unimplemented.
-- A timed wait ends only when no guest task can run (every thread of every forked process waits), however long that
-  takes. The soonest then ends first and its time passes: the host sleeps, or the virtual clock moves under
-  `--deterministic`. A `futex` wait that would take the run's real sleeping past one hour ends at once instead. With
-  no timed wait the run stops as a deadlock (`budget_exhausted`, status 73, diagnosis `deadlock: ...`).
+- A timed `futex`, `ppoll`, `pselect6` or `epoll_pwait` wait ends at the first system call or slice boundary after its
+  time has passed, whether or not other threads can run (`timedwaits.elf`). Under `--deterministic` the instructions
+  retired while it waits count towards it, one nanosecond each. When no guest task can run, the soonest ends first and
+  its time passes: the host sleeps, or the virtual clock moves under `--deterministic`. A `futex` wait that would take
+  the run's real sleeping past one hour ends at once instead. With no timed wait the run stops as a deadlock
+  (`budget_exhausted`, status 73, diagnosis `deadlock: ...`).
 - `nanosleep`/`clock_nanosleep` move the clock without waiting under `--deterministic` and sleep the host otherwise, up
   to one hour of real sleep in total per run; a sleep that would pass that stops the run at once as `budget_exhausted`
   (status 73, diagnosis `real sleep limit: ...`) instead of waiting.

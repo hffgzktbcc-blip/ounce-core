@@ -1,0 +1,12 @@
+futex_timed_out=1
+futex_took_its_time=1
+ppoll=0
+ppoll_took_its_time=1
+pselect=0
+pselect_took_its_time=1
+epoll=0
+epoll_took_its_time=1
+thread_futex_timed_out=1
+thread_futex_took_its_time=1
+beside_calls_timed_out=1
+new_thread_ran_beside_calls=1

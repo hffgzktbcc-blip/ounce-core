@@ -1203,6 +1203,31 @@ fn a_poll_waits_on_sockets_and_for_its_timeout_as_on_linux_on_every_tier() {
     }
 }
 
+const TIMEDWAITS: &[u8] = include_bytes!("../../tests/linux-elf/bin/timedwaits.elf");
+
+/// `timedwaits.c`: a futex, `ppoll`, `pselect6` or `epoll_pwait` wait with a time limit ends on time though another
+/// thread of the process only computes. `timedwaits.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn a_timed_wait_ends_while_another_thread_computes_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/timedwaits.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            // a wait that never ends uses up the budget and fails the test instead of hanging it
+            let opts = Options {
+                tier,
+                deterministic,
+                max_instructions: 500_000_000,
+                ..Options::default()
+            };
+            let r = run(TIMEDWAITS, &["timedwaits".to_string()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
+        }
+    }
+}
+
 const CNTVCT: &[u8] = include_bytes!("../../tests/linux-elf/bin/cntvct.elf");
 
 /// `cntvct.c`: under `--deterministic` the virtual counter counts retired instructions, so every engine reads the
