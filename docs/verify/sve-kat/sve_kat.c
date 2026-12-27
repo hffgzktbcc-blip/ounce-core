@@ -38,6 +38,7 @@
  * It also covers the SVE2 HISTSEG, HISTCNT, MATCH and NMATCH.
  * It also covers LASTA, LASTB, CLASTA and CLASTB.
  * It also covers the gather loads and scatter stores that are not first-faulting.
+ * It also covers the non-temporal LDNT1 and STNT1 (contiguous and SVE2 vector-plus-scalar) and the PRF prefetches.
  * It also covers ORV, EORV and ANDV.
  * Every instruction is an inline-asm block; the compiler never generates SVE.
  *
@@ -2201,9 +2202,23 @@ static void run_multi(const char *insn, multi_fn fn) {
     MS(X, 4, h, "h", ", lsl #1", "-32") MS(X, 4, w, "s", ", lsl #2", "4") MS(X, 4, d, "d", ", lsl #3", "8")
 MULTI_ALL(MULTI_DEF)
 
+/* The non-temporal forms move one register. The prefetches change nothing, wherever they point. */
+#define NT1(X, S, T, LSL, IMM)                                                                         \
+    X(ldnt1##S##_i, "ldnt1" #S " {z0." T "}, p0/z, [%2, #" IMM ", mul vl]")                            \
+    X(ldnt1##S##_r, "ldnt1" #S " {z0." T "}, p0/z, [%2, %3" LSL "]")                                   \
+    X(stnt1##S##_i, "stnt1" #S " {z0." T "}, p0, [%2, #" IMM ", mul vl]")                              \
+    X(stnt1##S##_r, "stnt1" #S " {z0." T "}, p0, [%2, %3" LSL "]")
+#define NT_ALL(X)                                                                                      \
+    NT1(X, b, "b", "", "-8") NT1(X, h, "h", ", lsl #1", "7") NT1(X, w, "s", ", lsl #2", "-1")          \
+    NT1(X, d, "d", ", lsl #3", "3")                                                                    \
+    X(prf_then_ld1b, "prfb pldl1keep, p0, [%2]\n\tprfw pstl2strm, p0, [%2, %3, lsl #2]\n\t"            \
+      "prfd pldl3keep, p0, [%2, #-1, mul vl]\n\tprfh pldl1strm, p0, [z0.s]\n\tld1b {z0.b}, p0/z, [%2]")
+NT_ALL(MULTI_DEF)
+
 static void run_multi_register(void) {
 #define MULTI_CALL(NAME, INSN) run_multi(#NAME, NAME);
     MULTI_ALL(MULTI_CALL)
+    NT_ALL(MULTI_CALL)
 }
 
 /* ---- unpredicated multiplies, saturating arithmetic and the SVE2 table lookups ----------------------- */
@@ -2438,6 +2453,22 @@ static void run_gather(const char *insn, gather_fn fn, enum gather_kind kind) {
 #define UNSIGNED_OFFSETS(X)                                                                            \
     G(X, ld1b_s_ux, "ld1b", "s", "[%2, z1.s, uxtw]") G(X, ld1h_s_ux, "ld1h", "s", "[%2, z1.s, uxtw #1]") \
     P_(X, st1b_s_ux, "st1b", "s", "[%2, z1.s, uxtw]")
+/* LDNT1 and STNT1 add a scalar to each lane of z1, so the S forms read z1 as unsigned offsets. */
+#define NT_32(X)                                                                                       \
+    G(X, ldnt1b_s_nt, SVE2_DIR "ldnt1b", "s", "[z1.s, %2]")                                            \
+    G(X, ldnt1sh_s_nt, SVE2_DIR "ldnt1sh", "s", "[z1.s, %2]")                                          \
+    G(X, ldnt1w_s_nt, SVE2_DIR "ldnt1w", "s", "[z1.s, %2]")                                            \
+    P_(X, stnt1h_s_nt, SVE2_DIR "stnt1h", "s", "[z1.s, %2]")                                           \
+    P_(X, stnt1w_s_nt, SVE2_DIR "stnt1w", "s", "[z1.s, %2]")
+#define NT_64(X)                                                                                       \
+    G(X, ldnt1sb_d_nt, SVE2_DIR "ldnt1sb", "d", "[z1.d, %2]")                                          \
+    G(X, ldnt1w_d_nt, SVE2_DIR "ldnt1w", "d", "[z1.d, %2]")                                            \
+    G(X, ldnt1sw_d_nt, SVE2_DIR "ldnt1sw", "d", "[z1.d, %2]")                                          \
+    G(X, ldnt1d_d_nt, SVE2_DIR "ldnt1d", "d", "[z1.d, %2]")                                            \
+    P_(X, stnt1b_d_nt, SVE2_DIR "stnt1b", "d", "[z1.d, %2]")                                           \
+    P_(X, stnt1d_d_nt, SVE2_DIR "stnt1d", "d", "[z1.d, %2]")
+NT_32(GATHER_DEF)
+NT_64(GATHER_DEF)
 SIGNED_OFFSETS32(GATHER_DEF)
 SIGNED_OFFSETS32_IN_64(GATHER_DEF)
 OFFSETS_64(GATHER_DEF)
@@ -2458,6 +2489,8 @@ static void run_gathers(void) {
     BASES_32(GATHER_B32)
 #define GATHER_B64(NAME, INSN) run_gather(#NAME, NAME, BASES64);
     BASES_64(GATHER_B64)
+    NT_32(GATHER_U)
+    NT_64(GATHER_L)
 }
 
 /* ---- bitwise reductions ------------------------------------------------------------------------------- */
