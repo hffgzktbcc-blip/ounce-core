@@ -99,5 +99,19 @@ setregid
  own, another: -1
  three, own with high bits: 0
  three, another last: -1
+setfsuid
+ ask with -1 gives own: 1
+ set own gives own: 1
+ set own with high bits gives own: 1
+ set root gives own: 1
+ set another gives own: 1
+ still own: 1
+setfsgid
+ ask with -1 gives own: 1
+ set own gives own: 1
+ set own with high bits gives own: 1
+ set root gives own: 1
+ set another gives own: 1
+ still own: 1
 user ids unchanged: 1
 group ids unchanged: 1

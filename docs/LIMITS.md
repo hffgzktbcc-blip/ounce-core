@@ -907,7 +907,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - Broader glibc workloads (NSS, complex dynamic binaries) remain lightly exercised.
 - Fault symbols of a PIE are not adjusted for its load base.
 - The guest is user 1000 with no supplementary groups: `setuid`/`setgid`/`setreuid`/`setregid`/`setresuid`/`setresgid`
-  succeed only for its own ids.
+  succeed only for its own ids. `setfsuid`/`setfsgid` answer 1000, the previous id, as Linux does.
 - There is no networking: `socket` fails with `EAFNOSUPPORT`; `sendfile` between two files copies (matching the Apple M3
   on 15 of 16 probe calls, [verify/sendfile](verify/sendfile/README.md)), but `sendfile` into a pipe or the terminal still
   fails with `EINVAL`.

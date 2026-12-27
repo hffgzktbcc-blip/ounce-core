@@ -20,6 +20,8 @@
 #define SYS_getresuid 148
 #define SYS_setresgid 149
 #define SYS_getresgid 150
+#define SYS_setfsuid 151
+#define SYS_setfsgid 152
 #define SYS_setpgid 154
 #define SYS_getpgid 155
 #define SYS_getpid 172
@@ -238,11 +240,25 @@ static void ids(const char *kind, u64 set_two, u64 set_three, u64 id) {
     say(" three, another last", sc(set_three, id, id, id + 1));
 }
 
+/* setfsuid/setfsgid never fail: they answer with the previous id, also when the new one is refused */
+static void fsid(const char *kind, u64 set, u64 id) {
+    const u64 keep = 0xffffffffUL;
+    put(kind); put("\n");
+    say(" ask with -1 gives own", (u64)sc(set, keep, 0, 0) == id);
+    say(" set own gives own", (u64)sc(set, id, 0, 0) == id);
+    say(" set own with high bits gives own", (u64)sc(set, HIGH | id, 0, 0) == id);
+    say(" set root gives own", (u64)sc(set, 0, 0, 0) == id);
+    say(" set another gives own", (u64)sc(set, id + 1, 0, 0) == id);
+    say(" still own", (u64)sc(set, keep, 0, 0) == id);
+}
+
 static void identity(void) {
     u64 uid = (u64)sc(SYS_getuid, 0, 0, 0);
     u64 gid = (u64)sc(SYS_getgid, 0, 0, 0);
     ids("setreuid", SYS_setreuid, SYS_setresuid, uid);
     ids("setregid", SYS_setregid, SYS_setresgid, gid);
+    fsid("setfsuid", SYS_setfsuid, uid);
+    fsid("setfsgid", SYS_setfsgid, gid);
     unsigned r = 0, e = 0, s = 0;
     sc(SYS_getresuid, (u64)&r, (u64)&e, (u64)&s);
     say("user ids unchanged", r == uid && e == uid && s == uid && (u64)sc(SYS_geteuid, 0, 0, 0) == uid);

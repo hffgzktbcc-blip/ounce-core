@@ -3443,6 +3443,10 @@ impl Process {
                 _ => -ESRCH,
             },
             SYS_GETUID | SYS_GETEUID => UID as i64,
+            // setfsuid and setfsgid never fail: they return the previous id. The guest may change to its own ids only,
+            // so that is always its one uid or gid.
+            151 => UID as i64,
+            152 => GID as i64,
             // the guest is an unprivileged user: it may "change" to its own ids only (setre[su]id and setre[s]gid
             // take -1 to keep one), and it is in no supplementary group
             146 => {
@@ -9444,6 +9448,8 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         148 => "getresuid",
         149 => "setresgid",
         150 => "getresgid",
+        151 => "setfsuid",
+        152 => "setfsgid",
         154 => "setpgid",
         155 => "getpgid",
         156 => "getsid",
