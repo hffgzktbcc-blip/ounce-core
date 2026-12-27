@@ -989,7 +989,11 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   stop earlier and leave other values there, so only a program that goes by `FFR` gets the same answer everywhere.
 - `INCP`, `DECP`, `SQINCP`, `UQINCP`, `SQDECP` and `UQDECP`, and the SVE2 `WHILEGE`, `WHILEGT`, `WHILEHS` and `WHILEHI`,
   also run on all three.
-- The gather loads and scatter stores (`LD1*` and `ST1*` with vector addresses), except the non-temporal ones, also run on all three. A scatter store that faults writes nothing.
+- The gather loads and scatter stores (`LD1*` and `ST1*` with vector addresses) also run on all three. A scatter store that faults writes nothing.
+- The non-temporal loads and stores `LDNT1*` and `STNT1*` (contiguous, and the SVE2 vector-plus-scalar gathers and
+  scatters) run as their ordinary counterparts, and the prefetches `PRFB`/`PRFH`/`PRFW`/`PRFD` do nothing, on all three
+  at both vector lengths. From a local run that is not committed: 960 cases at each length gave the same registers and
+  memory as `qemu-aarch64` 8.2.2 (at 128 bits on the interpreter and Tier-3, at 256 on the interpreter).
 - The bitwise reductions `ORV`, `EORV` and `ANDV` also run on all three.
 - `LASTA`, `LASTB`, `CLASTA` and `CLASTB` also run on all three.
 - The SVE2 `HISTSEG`, `HISTCNT`, `MATCH` and `NMATCH` also run on all three.

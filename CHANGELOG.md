@@ -2,6 +2,10 @@
 
 Notable changes to ounce-core. Release notes for the current and recent versions live under `docs/releases/`; older ones are on the GitHub Releases page.
 
+## Unreleased
+
+- Added: in `run-elf`, the SVE prefetches (`PRFB`, `PRFH`, `PRFW`, `PRFD`) and the non-temporal loads and stores (`LDNT1*`, `STNT1*`), which stopped the run as `unimplemented_insn`. A prefetch does nothing and a non-temporal access is an ordinary one, as the architecture allows.
+
 ## v1.3.0 (2026-12-28)
 
 - Changed: `run-elf --cpu=tier4` translates a block after 1024 entries, not 64, so short programs run faster under Tier-4.
