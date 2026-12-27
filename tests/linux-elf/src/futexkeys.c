@@ -185,12 +185,17 @@ void _start(void) {
     joined(0);
     joined(1);
 
-    /* a thread's exit clears its tid word and wakes it as a shared futex */
+    /* a thread's exit clears its tid word and wakes it as a shared futex. A private wait is not woken, so it runs
+     * out; a shared one is woken, and its long limit only stops a missing wake from hanging the program. A slow host
+     * may not have run the thread to its exit when the private wait runs out, so join it before looking */
     for (u64 flag = PRIVATE;; flag = 0) {
         thread(0, sleeper, 0);
         unsigned tid = tids[0];
         put(flag ? "exit, private wait on the tid\n" : "exit, shared wait on the tid\n");
-        line("  wait", futex(&tids[0], WAIT | flag, tid, (u64)&short_wait, 0, 0));
+        line("  wait", futex(&tids[0], WAIT | flag, tid, (u64)(flag ? &short_wait : &long_wait), 0, 0));
+        if (flag) {
+            join(0);
+        }
         line("  cleared", tids[0] == 0);
         if (!flag) {
             break;
@@ -207,7 +212,10 @@ void _start(void) {
         }
         unsigned seen = word;
         put(flag ? "owner exits, private wait\n" : "owner exits, shared wait\n");
-        line("  wait", futex(&word, WAIT | flag, seen, (u64)&short_wait, 0, 0));
+        line("  wait", futex(&word, WAIT | flag, seen, (u64)(flag ? &short_wait : &long_wait), 0, 0));
+        if (flag) {
+            join(0);
+        }
         line("  owner_died", (word & OWNER_DIED) != 0);
         join(0);
         if (!flag) {
