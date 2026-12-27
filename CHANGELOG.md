@@ -7,6 +7,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 ## v1.3.0 (2026-12-28)
 
 - Fixed: in `run-elf`, a process that only computed kept the CPU for ever unless it shared memory, so a parent that looked at a busy child (`waitpid` with `WNOHANG`, a `timeout`, a pipe read) never ran again and the run ended with the instruction budget used up. Processes now take turns every 1,000,000 instructions.
+- Fixed: a `run-elf` directory listing gave each name a made-up `d_ino` that `stat` did not agree with (CPython's `os.scandir().inode()`, `ls -i`, `find -inum`). It is now the number `stat` reports.
 - Fixed: `run-elf` stopped the whole run when a program armed a CPU-time timer (`setitimer` with `ITIMER_VIRTUAL` or `ITIMER_PROF`), as CPython's `test_signal` does. Both now run and send `SIGVTALRM` and `SIGPROF`, counting one nanosecond for each instruction the process retires.
 - Fixed: in `run-elf`, a thread's `sleep` returned at once without sleeping while another thread could run, and stopped the whole program while none could, so a pacing loop spun and another thread's time limit ran out late.
 - Fixed: in `run-elf`, one thread could keep the others from running. A `futex`, `poll`, `select` or `epoll_wait` time limit did not run out while another thread had work, so a CPython program with a computing thread beside one in `Event.wait(0.5)` never finished; and a thread that kept making system calls never gave up the CPU.

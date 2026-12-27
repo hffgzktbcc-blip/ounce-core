@@ -9565,6 +9565,86 @@ fn landlock_syscalls_return_enosys_and_are_named() {
     }
 }
 
+const DIRENTINO: &[u8] = include_bytes!("../../tests/linux-elf/bin/direntino.elf");
+
+/// `direntino.c`: a directory listing gives each name the inode number `fstatat` gives it. `direntino.expected` is
+/// what this same ELF prints under `qemu-aarch64` 8.2.2.
+#[test]
+fn a_directory_listing_gives_the_inode_numbers_stat_gives_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/direntino.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                ..Options::default()
+            };
+            let r = run(DIRENTINO, &["direntino".to_string()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn host_root_listing_gives_the_host_inode_numbers() {
+    use super::syscalls::{Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    use std::os::unix::fs::MetadataExt;
+    let dir = std::env::temp_dir().join(format!("ounce-dirent-ino-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(sub.join("inner")).unwrap();
+    std::fs::write(sub.join("file"), b"x").unwrap();
+    std::os::unix::fs::symlink("file", sub.join("link")).unwrap();
+
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let at_fdcwd = (-100i64) as u64;
+
+    mem.write_bytes(0x1000, b"/sub\0").unwrap();
+    let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o40000, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("openat failed");
+    };
+    let Outcome::Return(len) = proc.dispatch(61, [fd as u64, 0x2000, 0x1000, 0, 0, 0], &mut mem, &mut out) else {
+        panic!("getdents64 failed");
+    };
+    let mut buf = vec![0u8; len as usize];
+    mem.read_bytes(0x2000, &mut buf).unwrap();
+    let mut listed = Vec::new();
+    let mut at = 0;
+    while at < buf.len() {
+        let ino = u64::from_le_bytes(buf[at..at + 8].try_into().unwrap());
+        let reclen = usize::from(u16::from_le_bytes([buf[at + 16], buf[at + 17]]));
+        let name: Vec<u8> = buf[at + 19..at + reclen]
+            .iter()
+            .copied()
+            .take_while(|&b| b != 0)
+            .collect();
+        listed.push((String::from_utf8(name).unwrap(), ino));
+        at += reclen;
+    }
+    let want: Vec<(String, u64)> = [".", "..", "file", "inner", "link"]
+        .iter()
+        .map(|&name| {
+            let path = match name {
+                "." => sub.clone(),
+                ".." => dir.clone(),
+                _ => sub.join(name),
+            };
+            (name.to_string(), std::fs::symlink_metadata(path).unwrap().ino())
+        })
+        .collect();
+    assert_eq!(listed, want);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn host_root_fstat_matches_newfstatat_dev_ino_and_nlink() {
     use super::syscalls::{Outcome, Process};

@@ -592,8 +592,8 @@ enum InodeKind {
     Symlink(String),
     /// A file under `--root`, read in full when opened (read-only; freed with its last descriptor)
     HostFile(Vec<u8>),
-    /// A directory under `--root`: its entries (name, `d_type`), `.` and `..` first, then sorted
-    HostDir(Vec<(String, u8)>),
+    /// A directory under `--root`: its entries (name, `d_type`, host inode), `.` and `..` first, then sorted
+    HostDir(Vec<(String, u8, u64)>),
 }
 
 /// The largest host file `--root` reads into the guest.
@@ -2058,8 +2058,19 @@ impl Process {
             if writes {
                 return -EISDIR;
             }
-            let mut entries = vec![(".".to_string(), 4u8), ("..".to_string(), 4u8)];
-            let mut children: Vec<(String, u8)> = std::fs::read_dir(&real)
+            // the guest's root is its own parent
+            let parent_ino = if norm == "/" {
+                host_ino(&meta)
+            } else {
+                real.parent()
+                    .and_then(|p| std::fs::metadata(p).ok())
+                    .map_or(0, |m| host_ino(&m))
+            };
+            let mut entries = vec![
+                (".".to_string(), 4u8, host_ino(&meta)),
+                ("..".to_string(), 4u8, parent_ino),
+            ];
+            let mut children: Vec<(String, u8, u64)> = std::fs::read_dir(&real)
                 .map(|rd| {
                     rd.filter_map(Result::ok)
                         .map(|e| {
@@ -2070,7 +2081,7 @@ impl Process {
                                 Some(t) if t.is_file() => 8,
                                 _ => 0,
                             };
-                            (e.file_name().to_string_lossy().into_owned(), d_type)
+                            (e.file_name().to_string_lossy().into_owned(), d_type, host_entry_ino(&e))
                         })
                         .collect()
                 })
@@ -2164,12 +2175,22 @@ impl Process {
         };
         let dentries = self.dentries();
         let inodes = self.inodes();
-        let entries: std::borrow::Cow<[(String, u8)]> = match inodes.get(&ino).map(|i| &i.kind) {
+        let entries: std::borrow::Cow<[(String, u8, u64)]> = match inodes.get(&ino).map(|i| &i.kind) {
             Some(InodeKind::HostDir(e)) => e.into(),
             // `/tmp`, `/var/tmp`, or a scratch subdirectory: `.`, `..`, then direct children, sorted
             Some(InodeKind::Directory) => {
-                let prefix = format!("{}/", file.dir.as_deref().unwrap_or("/tmp"));
-                let mut listing = vec![(".".to_string(), 4u8), ("..".to_string(), 4u8)];
+                let dir = file.dir.as_deref().unwrap_or("/tmp");
+                let prefix = format!("{dir}/");
+                let parent = match dir.rsplit_once('/') {
+                    Some(("", _)) | None => "/",
+                    Some((parent, _)) => parent,
+                };
+                // the number `fstatat` gives the same name
+                let ino_of = |path: &str| self.stat_norm(path, AT_SYMLINK_NOFOLLOW).map_or(0, |m| m.ino);
+                let mut listing = vec![
+                    (".".to_string(), 4u8, ino_of(dir)),
+                    ("..".to_string(), 4u8, ino_of(parent)),
+                ];
                 for (path, &child_ino) in dentries.iter() {
                     if let Some(name) = path.strip_prefix(&prefix)
                         && !name.contains('/')
@@ -2179,7 +2200,7 @@ impl Process {
                             Some(InodeKind::Symlink(_)) => 10u8,
                             _ => 8u8,
                         };
-                        listing.push((name.to_string(), d_type));
+                        listing.push((name.to_string(), d_type, ino_of(path)));
                     }
                 }
                 listing.into()
@@ -2188,13 +2209,15 @@ impl Process {
         };
         let mut buf = Vec::new();
         let mut next = file.offset as usize;
-        while let Some((name, d_type)) = entries.get(next) {
+        while let Some((name, d_type, entry_ino)) = entries.get(next) {
             let reclen = (19 + name.len() + 1).next_multiple_of(8);
             if buf.len() + reclen > count as usize {
                 break;
             }
             let mut rec = vec![0u8; reclen];
-            rec[0..8].copy_from_slice(&(ino * 4096 + next as u64 + 1).to_le_bytes());
+            // never 0, which a C library takes for a deleted entry
+            let d_ino = if *entry_ino == 0 { next as u64 + 1 } else { *entry_ino };
+            rec[0..8].copy_from_slice(&d_ino.to_le_bytes());
             rec[8..16].copy_from_slice(&(next as i64 + 1).to_le_bytes());
             rec[16..18].copy_from_slice(&(reclen as u16).to_le_bytes());
             rec[18] = *d_type;
@@ -7125,20 +7148,25 @@ impl Process {
         }
         let norm = self.resolve(dirfd, &path_str)?;
         let norm = self.resolve_scratch_links(&norm, flags & AT_SYMLINK_NOFOLLOW == 0 || path_str.ends_with('/'))?;
-        if self.is_under_exe_link(&norm) {
+        if self.is_exe_link(&norm) && path_str.ends_with('/') {
             return Err(-ENOTDIR);
         }
-        if self.is_exe_link(&norm) {
-            if path_str.ends_with('/') {
-                return Err(-ENOTDIR);
-            }
+        self.stat_norm(&norm, flags)
+    }
+
+    /// What `fstatat` with `flags` says about `norm`, a resolved absolute guest path.
+    fn stat_norm(&self, norm: &str, flags: i32) -> Result<StatMeta, i64> {
+        if self.is_under_exe_link(norm) {
+            return Err(-ENOTDIR);
+        }
+        if self.is_exe_link(norm) {
             if flags & AT_SYMLINK_NOFOLLOW != 0 {
                 return Ok(StatMeta::new(6, EXE_LINK_INO, 0o120777, 1, 0, 0));
             }
             let size = self.exe_image_len().ok_or(-ENOENT)?;
             return Ok(StatMeta::new(11, EXE_INO, 0o100755, 1, 0, size as i64));
         }
-        if let Some(fd) = self.fd_link(&norm) {
+        if let Some(fd) = self.fd_link(norm) {
             let target = self.stat_fd_meta(u64::from(fd)).map_err(|_| -ENOENT)?;
             return Ok(if flags & AT_SYMLINK_NOFOLLOW != 0 {
                 StatMeta::new(6, FD_LINK_INO + u64::from(fd), 0o120700, 1, 0, 64)
@@ -7146,8 +7174,8 @@ impl Process {
                 target
             });
         }
-        if !self.is_allowed_path(&norm) {
-            let real = self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0)?;
+        if !self.is_allowed_path(norm) {
+            let real = self.host_lookup(norm, flags & AT_SYMLINK_NOFOLLOW == 0)?;
             let Ok(meta) = std::fs::symlink_metadata(&real) else {
                 return Err(-ENOENT);
             };
@@ -7187,7 +7215,7 @@ impl Process {
         if norm == "/dev" {
             return Ok(StatMeta::new(5, 3, 0o40755, 2, 0, 4096));
         }
-        if let Some(&ino) = self.dentries().get(&norm)
+        if let Some(&ino) = self.dentries().get(norm)
             && let Some(inode) = self.inodes().get(&ino)
         {
             let size = match &inode.kind {
@@ -9710,6 +9738,19 @@ fn host_ino(meta: &std::fs::Metadata) -> u64 {
     #[cfg(not(unix))]
     {
         let _ = meta;
+        0
+    }
+}
+
+/// The inode number the host's directory listing gives an entry.
+fn host_entry_ino(entry: &std::fs::DirEntry) -> u64 {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::DirEntryExt::ino(entry)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = entry;
         0
     }
 }
