@@ -17,8 +17,8 @@ How the Linux runner models processes and threads, as the code implements them, 
   main process included) can exist at once; a fork past that cap fails with `EAGAIN`, and exited tasks free
   their slot.
 - A **thread** (`src/linux/threads.rs`) is its tid, saved registers, `clear_child_tid`, an optional futex
-  wait, an I/O-blocked flag, a child-wait flag, a vfork-wait child and `comm`. Memory, descriptors, cwd,
-  signal mask and handlers are the process's, shared by all its threads. A process's first tid is its pid;
+  wait, an I/O-blocked flag, a child-wait flag, a vfork-wait child and `comm`. Memory, descriptors, cwd
+  and signal handlers are the process's, shared by all its threads; each thread has its own signal mask. A process's first tid is its pid;
   pids and tids come from one counter and are never reused.
 - **Scheduling**: one host thread runs every guest thread, one at a time. Tasks take turns, round-robin
   from the current one, and the CPU moves to another task when the running task has no runnable
@@ -26,12 +26,12 @@ How the Linux runner models processes and threads, as the code implements them, 
   or `waitid` with `WNOHANG` that found nothing, `sched_yield`, a completed sleep, an `rt_sigtimedwait`
   or signalfd `read` that returned `EAGAIN`, or a `kill(pid, 0)` that found the process. Within a task a thread runs
   until it blocks, yields, sleeps while another thread can run, gets `EAGAIN` from `rt_sigtimedwait` or a signalfd
-  `read`, exits, or has run 20,000 instructions (`QUANTUM`) without a system call when the task has more than one
-  thread. A task with `MAP_SHARED` memory also gives way after 1,000,000 instructions (`PROCESS_QUANTUM`).
+  `read`, exits, or has had a turn of 20,000 instructions (`QUANTUM`) when the task has more than one
+  thread. A process also gives way after 1,000,000 instructions (`PROCESS_QUANTUM`) while another can run.
 - `exit` ends one thread; `exit_group` ends the whole process. When the leader has exited but other
   threads live, the process keeps running and the leader's status is reported when the last thread exits.
-- When no task can run, timed waits expire; if none is timed the run stops as a deadlock
-  (`budget_exhausted`, status 73, diagnosis starting `deadlock:`).
+- A timed wait ends when its time is up, also while other threads run. When no task can run and no wait is timed,
+  the run stops as a deadlock (`budget_exhausted`, status 73, diagnosis starting `deadlock:`).
 - The main process's exit ends the run, as pid 1's exit ends a PID namespace. A child's exit records its
   status for its parent (unless the parent auto-reaps it) and lets another task run.
 
@@ -110,11 +110,10 @@ How the Linux runner models processes and threads, as the code implements them, 
   a handler runs then. Default and `SIG_IGN` drop it, a blocked one stays pending, and a handler is framed
   on any thread that does not block it.
 - **Delivery boundary**: raised signals are delivered after a system call returns (or after
-  `rt_sigreturn`), on a thread switch, or before the next engine slice. A call blocked in `read` or `futex`
-  is not interrupted by a signal queued from another thread or process; it waits until the call returns. A call
-  blocked in `rt_sigtimedwait` or in a `read` of a signalfd is woken by such a signal, and takes one it waits for
-  without running a handler. A waiting `pselect6`, `epoll_pwait` or signalfd `ppoll` is woken by a handled one and
-  returns `EINTR`.
+  `rt_sigreturn`), on a thread switch, or before the next engine slice. A handled signal ends a waiting `read`, `write`, `flock`,
+  `ppoll`, `pselect6` or `epoll_pwait` with `EINTR` (`read`, `write` and `flock` run again under `SA_RESTART`); a
+  blocked `futex` wait is not interrupted. A call blocked in `rt_sigtimedwait` or in a `read` of a signalfd is also
+  woken by a signal it waits for, and takes it without running a handler.
 - The limits: each thread has its own signal mask (inherited on `clone`), `sigaltstack` (starts `SS_DISABLE`), and
   `tgkill`/`tkill` queue; robust futex lists are walked when a thread exits and when its process exits, is killed or
   execs; PI futexes work between the threads of one process; for `SIGCHLD`, `SIG_IGN` auto-reaps an exiting child

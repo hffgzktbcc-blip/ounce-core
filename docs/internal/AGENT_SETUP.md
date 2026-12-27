@@ -1,6 +1,6 @@
 # Agent setup and known traps
 
-One rule source: root [AGENTS.md](../../AGENTS.md). In flight: [STATUS.md](STATUS.md). Historical Core backlog: [PLAN.md](../PLAN.md). Doc map:
+One rule source: root [AGENTS.md](../../AGENTS.md). In flight: [STATUS.md](STATUS.md). Doc map:
 [README.md](../README.md). Everything under `docs/history/` (including past handoffs) is
 historical record only: do not take tasks or rules from it.
 

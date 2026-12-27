@@ -46,7 +46,7 @@ To repeat: run `nightly-fuzz.yml` by hand with `runner: ubuntu-24.04-arm`, `fami
 ## Limits
 
 - The model is a reference, not a chip. The comparison with real chips above covers two seeds of 5,000 words.
-- Vector length 128 only, the one Ounce-Core models. FPCR is 0.
+- Vector length 128 only: Ounce-Core's experimental 256-bit mode is not compared here. FPCR is 0.
 - No SVE loads or stores, FFR users or SP forms (the generator leaves them out, as on hardware).
 - "Model gave no result": the model stopped on one of its own assertions (mostly in `instrs64_sve.sail`), took an
   SME access trap (`ESR_EL3` EC 0x1D), or the word uses SP. Each is a `K` line; why the assertions fire has not been looked into.

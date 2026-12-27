@@ -1,6 +1,6 @@
 # Declared Cargo licence metadata inventory
 
-> **Dated snapshot (inventory date 2026-10-28).** `Cargo.lock` has grown since (now 328 packages). For the current dependency set read `Cargo.lock`, `deny.toml` and `docs/RELEASE_NOTICE_REVIEW.json`; this file is a record, not the current inventory.
+> **Dated snapshot (inventory date 2026-10-28).** `Cargo.lock` has changed since (62 packages on 27 Dec 2026). For the current dependency set read `Cargo.lock`, `deny.toml` and `docs/RELEASE_NOTICE_REVIEW.json`; this file is a record, not the current inventory.
 
 
 Inventory date: **2026-10-28**

@@ -16,15 +16,8 @@ In [community challenge #190](https://github.com/hffgzktbcc-blip/ounce-core/issu
 
 Thank you for reporting both matching and non-matching outcomes, and for supplying a concrete fix. Attribution above describes publicly linked work; a voluntary contributor spotlight or named recognition beyond this factual record should be confirmed with the contributor first.
 
-## The challenge remains open
+## These challenges are closed
 
-These are **opportunities for further work**, not requests to reopen already-resolved bugs:
-
-- [#190 — independent first-frame challenge](https://github.com/hffgzktbcc-blip/ounce-core/issues/190): new testers can reproduce the registered oracles, including a negative result, and share host, exact commit, hashes and logs.
-- [#191 — independent RomFS report](https://github.com/hffgzktbcc-blip/ounce-core/issues/191): a **different** tester can rerun the pinned recipe, produce the required canonical byte-validated evidence and compare it with the first report. The published recipe pins a different revision/build method; document deviations rather than treating them as identical.
-- [#248 — hardware differential reproduction](https://github.com/hffgzktbcc-blip/ounce-core/issues/248): reproduce on a separate ARM64 host; this is a distinct challenge from the x86_64 homebrew oracle runs.
-- [Good first issues](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) and [help wanted](https://github.com/hffgzktbcc-blip/ounce-core/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22): small code, docs, test and evidence tasks.
-
-Start with [the reproduction guide](../REPRODUCE.md) or [CONTRIBUTING.md](../../CONTRIBUTING.md). Please report failures faithfully and do not change preregistered expected outputs to manufacture passes. No retail assets, firmware, keys or redistribution of unlicensed binaries.
-
-The internal 50/50 first-frame corpus is separate from the number of people who have independently reproduced a result. Keep the **second-person rerun** requirement explicit.
+The programs above, their corpus and issues #190, #191 and #248 are closed: the Switch runtime left Ounce-Core on 29 November 2026.
+To check today's project yourself, start with [the reproduction guide](../REPRODUCE.md) or [CONTRIBUTING.md](../../CONTRIBUTING.md).
+Please report failures faithfully and do not change expected outputs to make a run pass.

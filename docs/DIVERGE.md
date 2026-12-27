@@ -1,7 +1,7 @@
 # `ounce-core diverge`: find disagreements across engines
 
 ```sh
-ounce-core diverge <program.elf> [--budget N] [--engine interpreter,tier3,tier4] [--json report.json] [-- program_args...]
+ounce-core diverge <program.elf> [--budget N] [--engine interpreter,tier3,tier4] [--root DIR] [--stdin PATH] [--root-cause] [--json report.json] [-- program_args...]
 ```
 
 `diverge` takes a 64-bit AArch64 Linux ELF (`\x7fELF` magic at offset `0`); anything else exits with `2`.

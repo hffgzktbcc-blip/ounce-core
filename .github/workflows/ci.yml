@@ -94,7 +94,6 @@ jobs:
         run: |
           bash -n scripts/gate.sh scripts/check_legal_guardrails.sh scripts/check_unsafe_boundary.sh scripts/verify-release.sh scripts/test_verify_release.sh
           python3 scripts/check_action_pins.py
-          python3 scripts/agent_workflow.py next
           python3 -m unittest discover -s scripts -p 'test_*.py'
           sh scripts/test_verify_release.sh
       - name: Fail when docs/internal/STATUS.md lists built work as waiting

@@ -1,19 +1,19 @@
 # Third-party material
 
-`THIRD_PARTY_NOTICES.txt` collects 169 available notice records from the
+`THIRD_PARTY_NOTICES.txt` collects 206 available notice records from the
 locked default release dependency graph and exact upstream revisions.
 `docs/RELEASE_NOTICE_REVIEW.json` identifies the input hashes and remaining
 questions. Release packaging includes these records and checks their
 identity. Public release packaging requires a completed review record.
 The Objective-C MIT grant/attribution supplement is retained in
-`licenses/objc2-MIT.txt` and `licenses/objc2-upstream-MIT.txt`. The unchanged
-169-record aggregate is supplemented by these separate archive entries. Runtime release packaging also
+`licenses/objc2-MIT.txt` and `licenses/objc2-upstream-MIT.txt`. The
+206-record aggregate is supplemented by these separate archive entries. Runtime release packaging also
 requires notices from the actual Rust toolchain, bound to the binary hash.
 Collecting a notice does not supply an absent third-party redistribution grant.
 
-The eleven fixture rebuilds and linker-selected inputs are recorded in
-`tests/fixtures/rebuild-evidence.json`. Fixture rights review is separate from
-runtime archive packaging, whose explicit file set excludes NROs and SDK files.
+The Switch test fixtures, and the record of their rebuilds (`tests/fixtures/rebuild-evidence.json`), left
+the tree with the Switch runtime on 29 November 2026. The libnx, newlib, deko3d and GCC notes below
+describe those removed fixtures and stay for the history and earlier releases.
 
 - **libnx**: fixture Makefiles explicitly link `-lnx`. Upstream project and notices: [switchbrew/libnx](https://github.com/switchbrew/libnx).
 - **newlib**: identified in the recorded devkitA64 toolchain metadata. Its notices are per-file; see [newlib](https://sourceware.org/newlib/). Selected archive members are recorded in the fixture rebuild evidence; redistribution review is separate.

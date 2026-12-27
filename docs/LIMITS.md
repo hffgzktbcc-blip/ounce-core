@@ -103,7 +103,7 @@ does **not** show.
 - PR matrices run smoke slices (`ubuntu-latest` for unit tests and packaging, or `ubuntu-24.04-arm` for Tier-4 and
   native execution; Windows and macOS do not run on pull requests, and the macOS unit tests run on pushes to `main`, a
   nightly 01:30 UTC schedule, the weekly run and manual runs);
-- `differential.yml` runs 3 of 63 Linux ARM64 programs (`lz4`, `xxhash`, `lua`);
+- `differential.yml` runs 5 of 64 Linux ARM64 programs (`lz4`, `xxhash`, `lua`, `sve-kat`, `sve-signal`);
 - and published known-answer checks do not run.
 - See [the detail below](#detail-for-three-long-table-rows).
 
@@ -283,7 +283,7 @@ Each bullet moves text unchanged from the row named in bold.
 - The weekly `ci.yml` schedule (Monday 03:00 UTC) and manual `workflow_dispatch` runs force all jobs regardless of
   changed files across Linux x86-64 (`ubuntu-latest`), Linux ARM64 (`ubuntu-24.04-arm`: `native-jit`, `nce`,
   `paper-checks`), macOS ARM64 (`macos-latest`) and Windows (`windows-latest`), run all 110 published known-answer checks
-  on `ubuntu-24.04-arm` (`differential.yml` runs all 63 Linux ARM64 programs on its own weekly schedule), and keep full
+  on `ubuntu-24.04-arm` (`differential.yml` runs all 64 Linux ARM64 programs on its own weekly schedule), and keep full
   GitHub job logs, `$GITHUB_STEP_SUMMARY` counts and 30-day workflow artifacts (`paper-checks-logs`;
   `linux-arm64-elf-matrix-report` in `differential.yml`) on
   [`ci.yml`](https://github.com/hffgzktbcc-blip/ounce-core/actions/workflows/ci.yml).
@@ -578,8 +578,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   disposition then in force);
 - `SIG_IGN` or `SA_NOCLDWAIT` also makes the kernel auto-reap the exiting child, so `wait4` blocks while a child still
   runs and then reports `ECHILD` (a zombie the parent already had stays waitable).
-- Limits: a parent blocked in `read` (other than of a signalfd), `write`, `futex` or a similar wait is not woken by it,
-  as for `SIGALRM` (a waiting `pselect6`, `epoll_pwait` or `ppoll` is);
+- Limits: a parent blocked in a `futex` or a similar wait is not woken by it, as for `SIGALRM` (a waiting `read`,
+  `write`, `pselect6`, `epoll_pwait` or `ppoll` is);
 - tasks also switch at once when a guest polls for another process - a `wait4` or `waitid` with
   `WNOHANG` that found nothing to reap, a `waitid(P_PIDFD)` that returned `EAGAIN`, a `kill(pid, 0)` that found another
   guest process, an `rt_sigtimedwait` or signalfd `read` that returned `EAGAIN`, a `ppoll`, `pselect6` or
@@ -810,7 +810,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - `alarm`, `setitimer` and `getitimer` work for `ITIMER_REAL`: `SIGALRM` is noticed at system calls and at least every
   200,000 instructions, and it cuts short `nanosleep`, `clock_nanosleep` and `pause`, and a waiting `pselect6`,
   `epoll_pwait`, `read`, `write` or `flock`, with `EINTR` (`read`, `write` and `flock` run again under `SA_RESTART`).
-- It does not interrupt a blocked `futex` wait, or a sleep while another thread can run.
+- It does not interrupt a blocked `futex` wait.
 - With several threads, a `SIGALRM` that one thread takes can also make another thread's `pause` or `nanosleep` return
   `EINTR` with no handler run on that thread, where Linux leaves it waiting.
 - With `--deterministic` the timer counts one nanosecond per instruction on top of the virtual clock, so in a loop with
@@ -841,9 +841,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - answer for the descriptors above as Linux 7.0 does (`tests/linux-elf/src/select_kat.c`) and wait: for
   another guest thread, a timerfd in the read set, a `SIGALRM` for a signalfd in it, a handled signal (`EINTR`), or the
   timeout.
-- The limits: a timeout runs out only once no other guest thread can run (as for timed futex waits), so a program with a
-  thread that never blocks can wait past it;
-- the time left in the timeout is not reduced by time spent waiting for another thread;
+- The limits: the time left in the timeout is not reduced by time spent waiting for another thread;
 - the signal mask is applied only while the call waits, so a pending signal that it unblocks does not interrupt a call
   with a zero timeout;
 - and the descriptor table that bounds `nfds` does not stay large after a high descriptor is closed.
@@ -1064,9 +1062,8 @@ on. The run can then exit 0 although the guest asked for something it did not ge
 these calls. A real kernel may implement the call, so a guest that takes its fallback path can behave differently from
 the same program on Linux.
 
-`--strict-syscalls` covers unknown numbers only. An unimplemented mode of a known syscall, delivery of a raised signal
-to a guest handler in a multi-threaded program and a non-zero `SVC #imm` stop with status 70 with or without it. The
-library `run_elf` is always strict. `diverge`, `ui` and `cargo-test` do not pass the flag.
+`--strict-syscalls` covers unknown numbers only. An unimplemented mode of a known syscall and a non-zero
+`SVC #imm` stop with status 70 with or without it. The library `run_elf` is always strict. `diverge`, `ui` and `cargo-test` do not pass the flag.
 
 ## Native execution (`--cpu=native`)
 
@@ -1112,7 +1109,7 @@ it does not do or show:
 
 ### `rt_sigqueueinfo` (`sigqueue`) is partial.
 
-- It reaches only the guest itself, and needs a single thread to enter a handler.
+- It reaches only the guest itself.
 - It differs from Linux here: at most 1024 real-time signals are held (then `tkill` and `sigqueue` give `EAGAIN`),
   whatever `RLIMIT_SIGPENDING` says; and a positive `si_code` with data past byte 48 of `siginfo` stops the run.
 
