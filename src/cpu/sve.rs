@@ -27,11 +27,13 @@
 //! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, `REV` (vector and predicate), and `SUNPKLO`/`SUNPKHI`/`UUNPKLO`/`UUNPKHI`/`PUNPKLO`/`PUNPKHI`
 //! - Predicated (`Pg/M`) conversions `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU` (half, single and double, same-size and mixed-size) and `FCVT` between half, single and double (an `FCVTZS` result narrower than its container is sign-extended, as on hardware)
 
+mod float;
 mod integer;
 mod maths;
 mod mul;
 mod wide;
 
+pub use float::{FpPairOp, FpPartOp};
 pub use integer::{BitPermOp, SveCryptoOp};
 pub use mul::{ComplexIntOp, LongMulOp, SameMulOp};
 
@@ -342,6 +344,87 @@ pub enum FpZeroCmpOp {
 /// Decoded SVE instruction in the PR 1 + PR 2 + PR 3 auto-vectorisation subset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SveOp {
+    /// `FADDP`, `FMAXNMP`, `FMINNMP`, `FMAXP` and `FMINP`.
+    FpPairwise {
+        zdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+        op: FpPairOp,
+    },
+    /// `FCADD`; rotation 90 or 270 degrees.
+    FpComplexAdd {
+        zdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+        rot90: bool,
+    },
+    /// `FCMLA` on vectors; `rot` is the rotation in quarter turns.
+    FpComplexMla {
+        zda: u8,
+        pg: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        rot: u8,
+    },
+    /// `FCMLA` by element.
+    FpComplexMlaElem {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        index: u8,
+        rot: u8,
+    },
+    /// `FMLALB`/`T`, `FMLSLB`/`T` and, with `bfloat`, `BFMLALB`/`T`.
+    FpMulLong {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        index: Option<u8>,
+        top: bool,
+        sub: bool,
+        bfloat: bool,
+    },
+    BfDot {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        index: Option<u8>,
+    },
+    BfMatMul {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+    },
+    /// The predicated conversions that use the top halves, round to odd or make BFloat16.
+    FpPart {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        op: FpPartOp,
+    },
+    Flogb {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+    },
+    Frecpx {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+    },
+    /// The strictly ordered reduction `FADDA`.
+    Fadda {
+        vdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+    },
     /// `ASR`, `LSR` and `LSL` (unpredicated) by the 64-bit element of `Zm` that overlaps each lane.
     ShiftWide {
         zd: u8,
@@ -3386,7 +3469,9 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             esize,
         });
     }
-    mul::decode(raw).or_else(|| integer::decode(raw))
+    mul::decode(raw)
+        .or_else(|| integer::decode(raw))
+        .or_else(|| float::decode(raw))
 }
 
 /// Map bits[23:16] of a `0x65xx_A000` conversion word to (kind, destination size, source size), sizes as log2
@@ -3908,6 +3993,17 @@ fn exec_vl(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
         | SveOp::BrkNext { .. }
         | SveOp::Pnext { .. }
         | SveOp::Cterm { .. } => integer::exec_whole(cpu, op),
+        SveOp::FpPairwise { .. }
+        | SveOp::FpComplexAdd { .. }
+        | SveOp::FpComplexMla { .. }
+        | SveOp::FpComplexMlaElem { .. }
+        | SveOp::FpMulLong { .. }
+        | SveOp::BfDot { .. }
+        | SveOp::BfMatMul { .. }
+        | SveOp::FpPart { .. }
+        | SveOp::Flogb { .. }
+        | SveOp::Frecpx { .. } => float::exec(cpu, op),
+        SveOp::Fadda { vdn, pg, zm, esize } => float::fadda(cpu, vdn, pg, zm, esize),
         SveOp::Rdvl { rd, imm6 } => {
             if rd != 31 {
                 cpu.regs.write_x(rd, (i64::from(imm6) * vl as i64) as u64);

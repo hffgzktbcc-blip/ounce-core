@@ -2245,6 +2245,72 @@ mod sve {
                 let m = if f.b("ne")? { "ctermne" } else { "ctermeq" };
                 one(m, &[gp(f.u("rn")?, sf), gp(f.u("rm")?, sf)])
             }
+            "FpPairwise" => {
+                let (zdn, e) = (f.u("zdn")?, f.u("esize")?);
+                let operands = [z(zdn, e), merge(f.u("pg")?, true), z(zdn, e), z(f.u("zm")?, e)];
+                one(f.kind("op")?, &operands)
+            }
+            "FpComplexAdd" => {
+                let (zdn, e) = (f.u("zdn")?, f.u("esize")?);
+                let rot = uimm(if f.b("rot90")? { 90 } else { 270 });
+                let operands = [z(zdn, e), merge(f.u("pg")?, true), z(zdn, e), z(f.u("zm")?, e), rot];
+                one("fcadd", &operands)
+            }
+            "FpComplexMla" => {
+                let e = f.u("esize")?;
+                let rot = uimm(u64::from(f.u("rot")?) * 90);
+                let pg = merge(f.u("pg")?, true);
+                one("fcmla", &[z(f.u("zda")?, e), pg, z(f.u("zn")?, e), z(f.u("zm")?, e), rot])
+            }
+            "FpComplexMlaElem" => {
+                let e = f.u("esize")?;
+                let rot = uimm(u64::from(f.u("rot")?) * 90);
+                let element = format!("{}[{}]", z(f.u("zm")?, e), f.u("index")?);
+                one("fcmla", &[z(f.u("zda")?, e), z(f.u("zn")?, e), element, rot])
+            }
+            "FpMulLong" => {
+                let zm = z(f.u("zm")?, 1);
+                let third = match f.opt("index")? {
+                    Some(i) => format!("{zm}[{i}]"),
+                    None => zm,
+                };
+                let prefix = if f.b("bfloat")? { "b" } else { "" };
+                let kind = if f.b("sub")? { "mls" } else { "mla" };
+                let m = format!("{prefix}f{kind}l{}", bt(f.b("top")?));
+                one(m, &[z(f.u("zda")?, 2), z(f.u("zn")?, 1), third])
+            }
+            "BfDot" => {
+                let zm = z(f.u("zm")?, 1);
+                let third = match f.opt("index")? {
+                    Some(i) => format!("{zm}[{i}]"),
+                    None => zm,
+                };
+                one("bfdot", &[z(f.u("zda")?, 2), z(f.u("zn")?, 1), third])
+            }
+            "BfMatMul" => one("bfmmla", &[z(f.u("zda")?, 2), z(f.u("zn")?, 1), z(f.u("zm")?, 1)]),
+            "FpPart" => {
+                let (m, to, from) = match f.text("op")? {
+                    "FcvtntH" => ("fcvtnt", 1, 2),
+                    "FcvtntS" => ("fcvtnt", 2, 3),
+                    "FcvtltS" => ("fcvtlt", 2, 1),
+                    "FcvtltD" => ("fcvtlt", 3, 2),
+                    "Fcvtx" => ("fcvtx", 2, 3),
+                    "Fcvtxnt" => ("fcvtxnt", 2, 3),
+                    "Bfcvt" => ("bfcvt", 1, 2),
+                    "Bfcvtnt" => ("bfcvtnt", 1, 2),
+                    _ => return None,
+                };
+                one(m, &[z(f.u("zd")?, to), merge(f.u("pg")?, true), z(f.u("zn")?, from)])
+            }
+            "Flogb" | "Frecpx" => {
+                let e = f.u("esize")?;
+                let m = if variant == "Flogb" { "flogb" } else { "frecpx" };
+                one(m, &[z(f.u("zd")?, e), merge(f.u("pg")?, true), z(f.u("zn")?, e)])
+            }
+            "Fadda" => {
+                let (vdn, e) = (f.u("vdn")?, f.u("esize")?);
+                one("fadda", &[v(vdn, e), pn(f.u("pg")?), v(vdn, e), z(f.u("zm")?, e)])
+            }
             "Adr" => {
                 let e = f.u("esize")?;
                 let shift = f.u("shift")?;

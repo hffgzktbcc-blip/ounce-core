@@ -56,7 +56,8 @@ pub(super) fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), Cpu
         | SveOp::BrkPair { .. }
         | SveOp::BrkNext { .. }
         | SveOp::Pnext { .. }
-        | SveOp::Cterm { .. } => exec_vl(cpu, mem, op),
+        | SveOp::Cterm { .. }
+        | SveOp::Fadda { .. } => exec_vl(cpu, mem, op),
 
         // each segment of the result depends on that segment of the operands
         SveOp::DupGpr { .. }
@@ -148,7 +149,17 @@ pub(super) fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), Cpu
         | SveOp::ComplexAdd { .. }
         | SveOp::PairAccumLong { .. }
         | SveOp::UnsignedEstimate { .. }
-        | SveOp::Crypto { .. } => segments(cpu, mem, op),
+        | SveOp::Crypto { .. }
+        | SveOp::FpPairwise { .. }
+        | SveOp::FpComplexAdd { .. }
+        | SveOp::FpComplexMla { .. }
+        | SveOp::FpComplexMlaElem { .. }
+        | SveOp::FpMulLong { .. }
+        | SveOp::BfDot { .. }
+        | SveOp::BfMatMul { .. }
+        | SveOp::FpPart { .. }
+        | SveOp::Flogb { .. }
+        | SveOp::Frecpx { .. } => segments(cpu, mem, op),
 
         // the lanes work by segment, the flags take in the whole predicate
         SveOp::IntCmpReg { pd, pg, esize, .. }
