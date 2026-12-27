@@ -50,6 +50,9 @@ curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-core/main/tests
 <div class="card"><h3>Analogue Hawking radiation</h3>
 <p>A classical fluid-flow analogue of a black-hole horizon: a small configuration run under ounce-core matched native Python on an Apple M3 on all three engines. The large 2,000-trajectory run was done natively, outside the emulator. On 26 December, 480 of 6,000 full-length trajectories also ran under ounce-core, all identical to an Arm chip. A computer model, not a black hole.</p>
 <p><a href="https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/analogue-hawking">Hawking archive</a></p></div>
+<div class="card"><h3>Quantum calculations</h3>
+<p>Classical simulations, no quantum hardware. The hydrogen molecule's ground-state energy from arXiv:0907.3642 comes within 1e-4 Ha of the printed value, and ounce-core and QEMU print the same bytes (the reference there is QEMU, not a chip). Small Rydberg-atom runs are compared with Pasqal's free cloud simulator.</p>
+<p>Receipts: <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/science/paper-receipts/0907.3642/RECEIPT.md">molecule</a> · <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/science/paper-receipts/pasqal-rydberg/RECEIPT.md">atoms</a></p></div>
 <div class="card"><h3>Real ARM chips</h3>
 <p>The instruction fuzzer ran 68,929 integer instruction words on an Apple M3 and an Arm server chip: 0 mismatches.</p>
 <p><a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/verify/insn-fuzzer/README.md">Fuzzer method and results</a></p></div>
