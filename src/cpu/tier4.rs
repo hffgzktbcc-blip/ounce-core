@@ -2386,6 +2386,11 @@ impl Tier4JitEngine {
         Self::with_threshold(Self::HOT_THRESHOLD)
     }
 
+    /// Changes how many entries a block needs before it is translated.
+    pub(crate) fn set_threshold(&mut self, threshold: u32) {
+        self.threshold = threshold.max(1);
+    }
+
     pub fn with_threshold(threshold: u32) -> Self {
         let (rec, unavailable) = match Recompiler::new() {
             Ok(r) => (Some(r), None),

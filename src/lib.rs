@@ -206,6 +206,7 @@ fn run_elf_with(bytes: &[u8], options: &RunOptions, sink: &mut dyn linux::syscal
     argv.extend(options.guest_args.iter().cloned());
     let linux_opts = linux::runner::Options {
         tier,
+        tier4_threshold: None,
         max_instructions: options.max_instructions,
         trace_syscalls: false,
         deterministic: options.deterministic,
