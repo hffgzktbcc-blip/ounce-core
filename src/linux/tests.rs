@@ -9588,6 +9588,29 @@ fn a_directory_listing_gives_the_inode_numbers_stat_gives_on_every_tier() {
     }
 }
 
+const DIRPOS: &[u8] = include_bytes!("../../tests/linux-elf/bin/dirpos.elf");
+
+/// `dirpos.c`: lists a scratch directory of 300 files while removing them, as `rm` does, and seeks back to a
+/// `d_off`. `dirpos.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2 as uid 1000.
+#[test]
+fn a_directory_listing_skips_no_name_while_files_are_removed_on_every_tier() {
+    let want = normalize_newlines(include_str!("../../tests/linux-elf/dirpos.expected"));
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic,
+                ..Options::default()
+            };
+            let r = run(DIRPOS, &["dirpos".to_string()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out);
+            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn host_root_listing_gives_the_host_inode_numbers() {

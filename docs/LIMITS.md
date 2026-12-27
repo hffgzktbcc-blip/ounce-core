@@ -723,6 +723,9 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   directory, and its entries show `d_type` `DT_REG` as in the reference's Docker `/dev`).
 - `getdents64` gives each name the `d_ino` that `stat` reports for it (for a name under `--root`, the host directory's;
   a host that reports none, such as Windows, gets the entry's position instead).
+- A listing of a scratch directory carries on after the last name it gave, so names removed or added between two
+  `getdents64` calls do not make it skip one. `lseek` back to an earlier `d_off` goes by position, so after removals
+  it can land further on than on Linux.
 - `lseek` `SEEK_DATA`/`SEEK_HOLE` treat every file as non-sparse: all of `[0, length)` is data and the only hole starts
   at the length, so a file grown by `ftruncate` (or a seek past the end and a write) reports no holes, where Linux reports
   them at page granularity (the reference returns `SEEK_HOLE` = 4096 for an 18-byte file extended to 65536 bytes).
