@@ -623,7 +623,7 @@ pub fn replay(c: &Case) -> Outcome {
 /// Words the interpreter does not implement are classified from an interpreter run first so the
 /// counts are comparable across engines.
 #[cfg(test)]
-fn replay_on(c: &Case, engine: Engine) -> (Outcome, u64) {
+pub(crate) fn replay_on(c: &Case, engine: Engine) -> (Outcome, u64) {
     let (outcome, native, _) = replay_details(c, engine);
     (outcome, native)
 }

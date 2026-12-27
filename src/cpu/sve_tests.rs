@@ -4822,7 +4822,8 @@ fn sve_pr7_conversion_decode_and_exact_encoding_space() {
     }
     // Every value of bits[23:16] with several register/predicate patterns: exactly the 34 table entries
     // decode (as the right instruction with the right fields) and no other byte is a conversion.
-    // The neighbours below stay Unimplemented: BFCVT (0x658A_A440), FCVTX (SVE2, 0x650A_A440) and the unknown 0x6550/0x6590/0x6598 words.
+    // The unallocated neighbours below stay Unimplemented. BFCVT (byte 0x8A) and FCVTX (byte 0x0A) are not SveOp::Cvt;
+    // `sve2_tests` covers them.
     let table = pr7_table();
     for byte in 0..=0xFFu32 {
         for (zd, pg, zn) in [(0u32, 1u32, 2u32), (31, 7, 31), (5, 0, 17), (17, 4, 0)] {
@@ -4850,7 +4851,7 @@ fn sve_pr7_conversion_decode_and_exact_encoding_space() {
         }
     }
     assert_eq!(table.len(), 34);
-    for raw in [0x658A_A440u32, 0x650A_A440, 0x6550_A440, 0x6590_A440, 0x6598_A440] {
+    for raw in [0x654A_A440u32, 0x650B_A440, 0x6550_A440, 0x6590_A440, 0x6598_A440] {
         assert!(
             matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
             "{raw:08x}"
@@ -8119,7 +8120,7 @@ fn sve_immediate_form_reserved_and_neighbouring_encodings_do_not_execute() {
         0x6593_2010,    // FP compare with zero, eq:lt:ne = 111
         0x0422_8820,    // wide shift with opc 10 (unallocated)
         0x04E2_8C20,    // wide shift with .D lanes (unallocated)
-        0x6598_2020,    // FADDA, not implemented
+        0x6518_2020,    // FADDA .B (unallocated)
         0x6585_A020,    // FRINT* with opc 101
         0x658B_8020,    // FP predicated arithmetic with opc 1011
         0x658E_8020,    // FP predicated arithmetic with opc 1110
