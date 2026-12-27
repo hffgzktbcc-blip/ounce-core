@@ -2,6 +2,10 @@
 
 Notable changes to ounce-core. Release notes for the current and recent versions live under `docs/releases/`; older ones are on the GitHub Releases page.
 
+## Unreleased
+
+- Added: in `run-elf`, the rest of the SVE and SVE2 instructions that do not touch memory and that a Neoverse-N2 has: integer multiplies by element, dot, complex and matrix products; the predicate-break, permute, carry, bit-permute, AES and SM4 instructions; and the pairwise, complex, widening and BFloat16 floating-point ones with `FADDA`. They stopped the run as `unimplemented_insn` before. Compared with `qemu-aarch64` 8.2.2, not with SVE hardware ([limits](docs/LIMITS.md)). SVE loads and stores still have gaps, and SVE is still not advertised in `AT_HWCAP`.
+
 ## v1.3.0 (2026-12-28)
 
 - Changed: `run-elf --cpu=tier4` translates a block after 1024 entries, not 64, so short programs run faster under Tier-4.
