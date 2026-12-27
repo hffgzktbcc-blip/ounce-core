@@ -1,7 +1,7 @@
 # One result per SVE/SVE2 instruction form, from qemu-aarch64 8.2.2 (-cpu neoverse-n2) running
 # docs/verify/insn-fuzzer/fuzz_host.c (--family sve). Trace format: src/fuzz_replay.rs. Registers the word
 # does not name are written as 0. The `TF` cases ran with FPCR = 0x07c80000 (RMode = RZ, FZ, FZ16, DN, AHP).
-# Read by src/cpu/sve2_tests.rs.
+# Read by the sve2_data_processing_forms test in src/fuzz_replay.rs.
 # adclb z10.d, z27.d, z21.d
 T 4555d36a 5 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 33d7b486e489c86f 0 0 0 0 0 aa571006ef809049 0 0 0 0 0 0 0 0 7c018001040080019bb8dc0ced663b34 0 0 0 0 3f58041d331eb11dbff0000000000000 dd4da78a10f0a40c630af56b7269bfd2 0 0 0 0 0 0 0 0 3ce188a3c90c08df00010001ffff7fff 00017bfffbfffd000000fc00fbff6400 3fc000003f7fffff7f7fffff00800000 0 0 0 0 7e007c0104000000ff7fffff00000000 8cf59d5e5eea54fbb074cfbeaa61e43d 0 0 0 P 0101 5555 ffff 5555 0001 ffff 0001 0001 1111 d698 9c1d 3661 8934 e7c6 d698 0000 => 5 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 33d7b486e489c86f 0 0 0 0 0 aa571006ef809049 0 0 0 0 0 0 0 0 7c018001040080019bb8dc0ced663b34 0 0 0 0 0000000000000001bf6fffff00000000 dd4da78a10f0a40c630af56b7269bfd2 0 0 0 0 0 0 0 0 3ce188a3c90c08df00010001ffff7fff 00017bfffbfffd000000fc00fbff6400 3fc000003f7fffff7f7fffff00800000 0 0 0 0 7e007c0104000000ff7fffff00000000 8cf59d5e5eea54fbb074cfbeaa61e43d 0 0 0 P 0101 5555 ffff 5555 0001 ffff 0001 0001 1111 d698 9c1d 3661 8934 e7c6 d698 0000
 # adclb z11.s, z21.s, z30.s

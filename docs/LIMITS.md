@@ -1011,8 +1011,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   elements, `XAR`, `RAX1`, `ADCLB`/`SBCLB`, `EORBT`/`EORTB`, `BEXT`/`BDEP`/`BGRP`, `CADD`/`SQCADD`, `PMUL`, `PMULLB`/`T`
   with a 128-bit result, `SADALP`/`UADALP`, `URECPE`/`URSQRTE`, AES and SM4; and in floating point the pairwise
   `FADDP`/`FMAXP`/`FMINP`/`FMAXNMP`/`FMINNMP`, `FCADD`, `FCMLA`, `FMLALB`/`T`, `FMLSLB`/`T`, `BFMLALB`/`T`, `BFDOT`,
-  `BFMMLA`, `FCVTNT`, `FCVTLT`, `FCVTX`, `FCVTXNT`, `BFCVT`, `BFCVTNT`, `FLOGB`, `FRECPX` and `FADDA`. Checked against
-  `qemu-aarch64` 8.2.2 (`-cpu neoverse-n2`, 128-bit vectors), **not against SVE hardware**. From local runs that are not
+  `BFMMLA`, `FCVTNT`, `FCVTLT`, `FCVTX`, `FCVTXNT`, `BFCVT`, `BFCVTNT`, `FLOGB`, `FRECPX` and `FADDA`. On a chip: a
+  dispatched run on an `ubuntu-24.04-arm` runner (Neoverse-V3, 128-bit vectors; run 52174044362, seed 20261227) compared
+  505,524 random SVE words that do not touch memory with Tier-3 and Tier-4: 0 unimplemented, 0 mismatches. Also checked
+  against `qemu-aarch64` 8.2.2 (`-cpu neoverse-n2`, 128-bit vectors), from local runs that are not
   committed: of 160,000 random SVE words that do not touch memory, QEMU ran 80,714, and ounce-core gives the same
   registers, predicates and NZCV for all but the one `WHILEWR` case above; about a million more cases of the new
   floating-point forms, under `FPCR` 0 and eight other values, gave the same results and `FPSR`; and 1,536 cases of the

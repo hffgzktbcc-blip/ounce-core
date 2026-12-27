@@ -4823,7 +4823,7 @@ fn sve_pr7_conversion_decode_and_exact_encoding_space() {
     // Every value of bits[23:16] with several register/predicate patterns: exactly the 34 table entries
     // decode (as the right instruction with the right fields) and no other byte is a conversion.
     // The unallocated neighbours below stay Unimplemented. BFCVT (byte 0x8A) and FCVTX (byte 0x0A) are not SveOp::Cvt;
-    // `sve2_tests` covers them.
+    // the `sve2_data_processing_forms` test in `fuzz_replay` covers them.
     let table = pr7_table();
     for byte in 0..=0xFFu32 {
         for (zd, pg, zn) in [(0u32, 1u32, 2u32), (31, 7, 31), (5, 0, 17), (17, 4, 0)] {
@@ -7622,7 +7622,7 @@ fn sve2_polynomial_multiply_long_matches_expectation_on_all_tiers() {
         }
     }
     // Size 2 (S from H) does not exist, and neither does `SQDMULLB` with size 0. Size 0 of this group is `PMULLB`
-    // with a 128-bit result (see `sve2_tests`).
+    // with a 128-bit result (covered by the `sve2_data_processing_forms` test in `fuzz_replay`).
     assert!(crate::cpu::sve::decode(0x4502_6020).is_none(), "SQDMULLB size 0");
     assert!(crate::cpu::sve::decode(0x4582_6820).is_none(), "size 2");
 }
