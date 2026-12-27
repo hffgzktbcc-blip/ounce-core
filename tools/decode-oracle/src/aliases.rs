@@ -72,9 +72,10 @@ pub fn inverts_condition(oracle: &str) -> bool {
 }
 
 /// Intentional, documented decoder choice: prefetches (`PRFM`, `PRFUM`, FEAT_RPRFM `RPRFM`) have no architectural effect and
-/// ounce decodes them as `Nop`. Counted separately as `INTENTIONAL_HINT_NOP` in the report, never as a pass.
+/// ounce decodes them as `Nop`, and the SVE `PRFB`/`PRFH`/`PRFW`/`PRFD` too. Counted separately as
+/// `INTENTIONAL_HINT_NOP` in the report, never as a pass.
 pub fn intentional_hint_nop(ounce_base: &str, oracle: &str) -> bool {
-    ounce_base == "nop" && matches!(oracle, "prfm" | "prfum" | "rprfm")
+    ounce_base == "nop" && matches!(oracle, "prfm" | "prfum" | "rprfm" | "prfb" | "prfh" | "prfw" | "prfd")
 }
 
 /// Intentional decoder choice: `BTI` and the barriers `DMB`, `DSB` and `ISB` change no state on this

@@ -162,6 +162,8 @@ pub enum VectorAddress {
     },
     /// `[Zn.<T>{, #imm}]`: each lane of `Zn` plus `imm` elements.
     Bases { zn: u8, imm: u8 },
+    /// `[Zn.<T>{, Xm}]`: each lane of `Zn` plus `Xm` (31 is `XZR`). Only `LDNT1*` and `STNT1*` have it.
+    BaseScalar { zn: u8, rm: u8 },
 }
 
 /// How a lane of `Zm` becomes an offset.
@@ -1519,6 +1521,29 @@ fn gather_scatter(raw: u32) -> Option<SveOp> {
         // Bit 13 selects the first-faulting form.
         top @ (0x42 | 0x62) => {
             let esize = if top == 0x42 { 2 } else { 3 };
+            // `LDNT1*` (vector plus scalar): bit 15 set and bits 22:21 both clear.
+            if bit15 == 1 && bit22 == 0 && bit21 == 0 {
+                let signed = match (esize, (raw >> 13) & 3) {
+                    (_, 0) => true,
+                    (2, 1) | (3, 2) => false,
+                    _ => return None,
+                };
+                if msz > esize || (signed && msz == esize) {
+                    return None;
+                }
+                return Some(SveOp::Gather {
+                    zt,
+                    pg,
+                    address: VectorAddress::BaseScalar {
+                        zn: field5,
+                        rm: field16,
+                    },
+                    esize,
+                    msz,
+                    signed,
+                    first_fault: false,
+                });
+            }
             let signed = (raw >> 14) & 1 == 0;
             if msz > esize || (signed && msz == esize) {
                 return None;
@@ -1541,6 +1566,20 @@ fn gather_scatter(raw: u32) -> Option<SveOp> {
             })
         }
         // Stores (0xE4, 0xE5): bits 15:13 are 1x0 for 32-bit offsets and 101 for 64-bit offsets or vector bases.
+        // `STNT1*` (vector plus scalar): bits 15:13 are 001 and bit 21 is clear; bit 22 picks S lanes.
+        0x72 if (raw >> 13) & 7 == 1 && bit21 == 0 => {
+            let esize = if bit22 == 1 { 2 } else { 3 };
+            (msz <= esize).then_some(SveOp::Scatter {
+                zt,
+                pg,
+                address: VectorAddress::BaseScalar {
+                    zn: field5,
+                    rm: field16,
+                },
+                esize,
+                msz,
+            })
+        }
         0x72 if bit15 == 1 => {
             let (esize, address) = if (raw >> 13) & 1 == 0 {
                 let xs = (raw >> 14) & 1;
@@ -1974,9 +2013,10 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             },
         });
     }
-    // LD2-LD4 and ST2-ST4. Bits 22:21 hold the register count less one; 00 there is LDNT1/STNT1, not decoded.
+    // LD2-LD4 and ST2-ST4. Bits 22:21 hold the register count less one. 00 there is the non-temporal `LDNT1`/`STNT1`:
+    // one register, and the hint has no effect on the result.
     let structured = (raw & 0xFE00_0000) == 0xA400_0000 || (raw & 0xFE00_0000) == 0xE400_0000;
-    if structured && (raw >> 21) & 3 != 0 {
+    if structured {
         let store = (raw >> 30) & 1 != 0;
         let rm = ((raw >> 16) & 31) as u8;
         let offset = match (store, (raw >> 13) & 7) {
@@ -3668,7 +3708,24 @@ fn lane_address(cpu: &Cpu, address: VectorAddress, lane: u32, esize: u8, msz: u8
             cpu.regs.read_x_or_sp(rn).wrapping_add(offset << shift)
         }
         VectorAddress::Bases { zn, imm } => of(zn).wrapping_add(u64::from(imm) << msz),
+        VectorAddress::BaseScalar { zn, rm } => of(zn).wrapping_add(cpu.regs.read_x(rm)),
     }
+}
+
+/// The SVE prefetches (`PRFB`/`H`/`W`/`D`) in all their addressing forms. They are hints that change nothing and
+/// never fault, so the decoder makes them `Nop`, as it does `PRFM`.
+pub(crate) fn is_prefetch(raw: u32) -> bool {
+    // Bit 4, above the prefetch operation, is reserved.
+    if raw & 0x10 != 0 {
+        return false;
+    }
+    (raw & 0xFFC0_8000) == 0x85C0_0000 // [Xn, #imm, mul vl]
+        || (raw & 0xFE60_E000) == 0x8400_C000 && (raw >> 16) & 31 != 31 // [Xn, Xm]
+        || (raw & 0xFE60_E000) == 0x8400_E000 // [Zn.S, #imm]
+        || (raw & 0xFE60_E000) == 0xC400_E000 // [Zn.D, #imm]
+        || (raw & 0xFFA0_8000) == 0x8420_0000 // [Xn, Zm.S, <extend>]
+        || (raw & 0xFFA0_8000) == 0xC420_0000 // [Xn, Zm.D, <extend>]
+        || (raw & 0xFFE0_8000) == 0xC460_8000 // [Xn, Zm.D{, LSL}]
 }
 
 /// Execute a decoded [`SveOp`] on `cpu` and `mem`.
