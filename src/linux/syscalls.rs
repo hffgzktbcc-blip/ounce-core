@@ -699,6 +699,9 @@ struct OpenFile {
     flags: u32,
     /// A directory descriptor's guest path, for `fchdir` and paths relative to it in `*at` calls
     dir: Option<String>,
+    /// Where the last `getdents64` of a scratch directory stopped, and the last name it gave: a call that starts
+    /// there resumes after that name, so removing or adding names in between does not make it skip one
+    listed: Option<(u64, String)>,
 }
 
 /// A file descriptor: the open file description it refers to, and its own close-on-exec flag.
@@ -1237,6 +1240,7 @@ impl Process {
                 offset: 0,
                 flags: O_RDONLY,
                 dir: None,
+                listed: None,
             },
         );
         std_files.insert(
@@ -1246,6 +1250,7 @@ impl Process {
                 offset: 0,
                 flags: O_WRONLY,
                 dir: None,
+                listed: None,
             },
         );
         std_files.insert(
@@ -1255,6 +1260,7 @@ impl Process {
                 offset: 0,
                 flags: O_WRONLY,
                 dir: None,
+                listed: None,
             },
         );
 
@@ -1489,6 +1495,7 @@ impl Process {
             offset: 0,
             flags,
             dir: None,
+            listed: None,
         };
         match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
             Ok(fd) => fd as i64,
@@ -1636,6 +1643,7 @@ impl Process {
             offset: 0,
             flags: O_RDWR | (flags & PIDFD_NONBLOCK),
             dir: None,
+            listed: None,
         };
         self.alloc_fd(file, true, 0)
     }
@@ -1762,6 +1770,7 @@ impl Process {
                     offset: 0,
                     flags,
                     dir,
+                    listed: None,
                 };
                 match self.alloc_fd(anew, cloexec, 0) {
                     Ok(new) => new as i64,
@@ -2141,6 +2150,7 @@ impl Process {
             offset: 0,
             flags,
             dir: meta.is_dir().then(|| norm.to_string()),
+            listed: None,
         };
         match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
             Ok(fd) => fd as i64,
@@ -2207,8 +2217,13 @@ impl Process {
             }
             _ => return Outcome::Return(-ENOTDIR),
         };
+        // only a scratch directory changes while it is listed; its names follow `.` and `..` in order
+        let scratch = matches!(entries, std::borrow::Cow::Owned(_));
         let mut buf = Vec::new();
-        let mut next = file.offset as usize;
+        let mut next = match &file.listed {
+            Some((at, last)) if *at == file.offset => 2 + entries[2..].partition_point(|e| e.0 <= *last),
+            _ => file.offset as usize,
+        };
         while let Some((name, d_type, entry_ino)) = entries.get(next) {
             let reclen = (19 + name.len() + 1).next_multiple_of(8);
             if buf.len() + reclen > count as usize {
@@ -2231,7 +2246,14 @@ impl Process {
         if mmu.write_bytes(dirp, &buf).is_err() {
             return Outcome::Return(-EFAULT);
         }
-        desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().offset = next as u64;
+        let listed = match entries.get(next.wrapping_sub(1)) {
+            Some((name, ..)) if scratch && next > 2 => Some((next as u64, name.clone())),
+            _ => None,
+        };
+        let mut descs = self.descs_mut();
+        let desc = desc_mut(&self.files, &mut descs, fd32).unwrap();
+        desc.offset = next as u64;
+        desc.listed = listed;
         Outcome::Return(buf.len() as i64)
     }
 
@@ -3665,6 +3687,7 @@ impl Process {
                     offset: 0,
                     flags,
                     dir: None,
+                    listed: None,
                 },
                 cloexec,
                 0,
@@ -3688,6 +3711,7 @@ impl Process {
                     offset: 0,
                     flags,
                     dir: None,
+                    listed: None,
                 },
                 cloexec,
                 0,
@@ -3710,6 +3734,7 @@ impl Process {
                     offset: 0,
                     flags,
                     dir: Some(norm.clone()),
+                    listed: None,
                 },
                 cloexec,
                 0,
@@ -3729,6 +3754,7 @@ impl Process {
                     offset: 0,
                     flags,
                     dir: Some(norm.clone()),
+                    listed: None,
                 },
                 cloexec,
                 0,
@@ -3748,6 +3774,7 @@ impl Process {
                     offset: 0,
                     flags,
                     dir: Some(norm.clone()),
+                    listed: None,
                 },
                 cloexec,
                 0,
@@ -3795,6 +3822,7 @@ impl Process {
                     offset: 0,
                     flags,
                     dir: is_dir.then_some(norm),
+                    listed: None,
                 },
                 cloexec,
                 0,
@@ -3833,6 +3861,7 @@ impl Process {
                     offset: 0,
                     flags,
                     dir: None,
+                    listed: None,
                 },
                 cloexec,
                 0,
@@ -3867,6 +3896,7 @@ impl Process {
                 offset: 0,
                 flags: flags & !O_TMPFILE,
                 dir: None,
+                listed: None,
             },
             cloexec,
             0,
@@ -3920,6 +3950,7 @@ impl Process {
                 offset: 0,
                 flags: O_RDWR,
                 dir: None,
+                listed: None,
             },
             cloexec,
             0,
@@ -4126,6 +4157,7 @@ impl Process {
                 offset: 0,
                 flags: O_RDWR | (flags & O_NONBLOCK),
                 dir: None,
+                listed: None,
             };
             match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
                 Ok(fd) => fds[i] = fd,
@@ -4180,6 +4212,7 @@ impl Process {
                 offset: 0,
                 flags: O_RDONLY | nonblock,
                 dir: None,
+                listed: None,
             },
             cloexec,
             0,
@@ -4196,6 +4229,7 @@ impl Process {
                 offset: 0,
                 flags: O_WRONLY | nonblock,
                 dir: None,
+                listed: None,
             },
             cloexec,
             0,
@@ -6223,6 +6257,7 @@ impl Process {
                 offset: 0,
                 flags: O_RDWR | flags & O_NONBLOCK,
                 dir: None,
+                listed: None,
             };
             return match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
                 Ok(fd) => {
@@ -6459,6 +6494,7 @@ impl Process {
             offset: 0,
             flags: O_RDWR,
             dir: None,
+            listed: None,
         };
         match self.alloc_fd(file, flags != 0, 0) {
             Ok(fd) => {
@@ -7748,6 +7784,7 @@ impl Process {
             offset: 0,
             flags: O_RDWR | (flags & O_NONBLOCK),
             dir: None,
+            listed: None,
         };
         match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
             Ok(fd) => fd as i64,
@@ -7807,6 +7844,7 @@ impl Process {
             offset: 0,
             flags: O_RDWR | (flags & O_NONBLOCK),
             dir: None,
+            listed: None,
         };
         match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
             Ok(fd) => fd as i64,
