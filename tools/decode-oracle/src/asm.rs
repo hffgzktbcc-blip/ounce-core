@@ -2143,6 +2143,108 @@ mod sve {
                 };
                 one(m, &[z(f.u("zda")?, 2), z(f.u("zn")?, 0), z(f.u("zm")?, 0)])
             }
+            "ShiftWide" => {
+                let e = f.u("esize")?;
+                one(f.kind("kind")?, &[z(f.u("zd")?, e), z(f.u("zn")?, e), z(f.u("zm")?, 3)])
+            }
+            "PmulVec" => one("pmul", &[z(f.u("zd")?, 0), z(f.u("zn")?, 0), z(f.u("zm")?, 0)]),
+            "PmullQuad" => {
+                let m = format!("pmull{}", bt(f.b("top")?));
+                one(m, &[z(f.u("zd")?, 4), z(f.u("zn")?, 3), z(f.u("zm")?, 3)])
+            }
+            "Xar" => {
+                let (zdn, e) = (f.u("zdn")?, f.u("esize")?);
+                let shift = uimm(f.u("shift")?.into());
+                one("xar", &[z(zdn, e), z(zdn, e), z(f.u("zm")?, e), shift])
+            }
+            "Rax1" => one("rax1", &[z(f.u("zd")?, 3), z(f.u("zn")?, 3), z(f.u("zm")?, 3)]),
+            "AddCarryLong" => {
+                let e = f.u("esize")?;
+                let m = format!("{}cl{}", if f.b("sub")? { "sb" } else { "ad" }, bt(f.b("top")?));
+                one(m, &[z(f.u("zda")?, e), z(f.u("zn")?, e), z(f.u("zm")?, e)])
+            }
+            "EorInterleaved" => {
+                let e = f.u("esize")?;
+                let m = if f.b("tb")? { "eortb" } else { "eorbt" };
+                one(m, &[z(f.u("zd")?, e), z(f.u("zn")?, e), z(f.u("zm")?, e)])
+            }
+            "BitPerm" => {
+                let e = f.u("esize")?;
+                one(f.kind("op")?, &[z(f.u("zd")?, e), z(f.u("zn")?, e), z(f.u("zm")?, e)])
+            }
+            "ComplexAdd" => {
+                let (zdn, e) = (f.u("zdn")?, f.u("esize")?);
+                let m = if f.b("saturating")? { "sqcadd" } else { "cadd" };
+                let rot = uimm(if f.b("rot90")? { 90 } else { 270 });
+                one(m, &[z(zdn, e), z(zdn, e), z(f.u("zm")?, e), rot])
+            }
+            "PairAccumLong" => {
+                let e = f.u("esize")?;
+                let m = format!("{}adalp", su(f.b("signed")?));
+                one(m, &[z(f.u("zda")?, e), merge(f.u("pg")?, true), z(f.u("zn")?, e.checked_sub(1)?)])
+            }
+            "UnsignedEstimate" => {
+                let m = if f.b("rsqrt")? { "ursqrte" } else { "urecpe" };
+                one(m, &[z(f.u("zd")?, 2), merge(f.u("pg")?, true), z(f.u("zn")?, 2)])
+            }
+            "Crypto" => {
+                let (zd, zn, zm) = (f.u("zd")?, f.u("zn")?, f.u("zm")?);
+                let op = f.kind("op")?;
+                match op.as_str() {
+                    "aese" | "aesd" => one(op, &[z(zd, 0), z(zn, 0), z(zm, 0)]),
+                    "aesmc" | "aesimc" => one(op, &[z(zd, 0), z(zn, 0)]),
+                    _ => one(op, &[z(zd, 2), z(zn, 2), z(zm, 2)]),
+                }
+            }
+            "ExtPair" => {
+                let zn = f.u("zn")?;
+                let pair = format!("{{{}, {}}}", z(zn, 0), z((zn + 1) % 32, 0));
+                one("ext", &[z(f.u("zd")?, 0), pair, uimm(f.u("imm")?.into())])
+            }
+            "Splice" => {
+                let e = f.u("esize")?;
+                let (zd, zn, zm) = (f.u("zd")?, f.u("zn")?, f.u("zm")?);
+                let head = [z(zd, e), pn(f.u("pv")?)];
+                let tail = if f.b("pair")? {
+                    vec![format!("{{{}, {}}}", z(zn, e), z(zm, e))]
+                } else {
+                    vec![z(zn, e), z(zm, e)]
+                };
+                one("splice", &[head.as_slice(), tail.as_slice()].concat())
+            }
+            "Insert" => {
+                let (zdn, rm, e) = (f.u("zdn")?, f.u("rm")?, f.u("esize")?);
+                let scalar = if f.b("from_simd")? { v(rm, e) } else { gp(rm, e == 3) };
+                one("insr", &[z(zdn, e), scalar])
+            }
+            "BrkPair" => {
+                let m = format!(
+                    "brkp{}{}",
+                    if f.b("before")? { "b" } else { "a" },
+                    if f.b("set_flags")? { "s" } else { "" }
+                );
+                let operands = [
+                    p(f.u("pd")?, 0),
+                    merge(f.u("pg")?, false),
+                    p(f.u("pn")?, 0),
+                    p(f.u("pm")?, 0),
+                ];
+                one(m, &operands)
+            }
+            "BrkNext" => {
+                let m = if f.b("set_flags")? { "brkns" } else { "brkn" };
+                let pdm = f.u("pdm")?;
+                one(m, &[p(pdm, 0), merge(f.u("pg")?, false), p(f.u("pn")?, 0), p(pdm, 0)])
+            }
+            "Pnext" => {
+                let (pdn, e) = (f.u("pdn")?, f.u("esize")?);
+                one("pnext", &[p(pdn, e), pn(f.u("pg")?), p(pdn, e)])
+            }
+            "Cterm" => {
+                let sf = f.b("sf")?;
+                let m = if f.b("ne")? { "ctermne" } else { "ctermeq" };
+                one(m, &[gp(f.u("rn")?, sf), gp(f.u("rm")?, sf)])
+            }
             "Adr" => {
                 let e = f.u("esize")?;
                 let shift = f.u("shift")?;

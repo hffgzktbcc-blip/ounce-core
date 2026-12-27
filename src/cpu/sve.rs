@@ -27,10 +27,12 @@
 //! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, `REV` (vector and predicate), and `SUNPKLO`/`SUNPKHI`/`UUNPKLO`/`UUNPKHI`/`PUNPKLO`/`PUNPKHI`
 //! - Predicated (`Pg/M`) conversions `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU` (half, single and double, same-size and mixed-size) and `FCVT` between half, single and double (an `FCVTZS` result narrower than its container is sign-extended, as on hardware)
 
+mod integer;
 mod maths;
 mod mul;
 mod wide;
 
+pub use integer::{BitPermOp, SveCryptoOp};
 pub use mul::{ComplexIntOp, LongMulOp, SameMulOp};
 
 use crate::mmu::Memory;
@@ -340,6 +342,142 @@ pub enum FpZeroCmpOp {
 /// Decoded SVE instruction in the PR 1 + PR 2 + PR 3 auto-vectorisation subset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SveOp {
+    /// `ASR`, `LSR` and `LSL` (unpredicated) by the 64-bit element of `Zm` that overlaps each lane.
+    ShiftWide {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        kind: ShiftKind,
+    },
+    /// `PMUL` on byte vectors.
+    PmulVec {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+    },
+    /// `PMULLB`/`PMULLT` with a 128-bit result.
+    PmullQuad {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        top: bool,
+    },
+    /// `XAR`: exclusive OR, then rotate right.
+    Xar {
+        zdn: u8,
+        zm: u8,
+        esize: u8,
+        shift: u8,
+    },
+    Rax1 {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+    },
+    /// `ADCLB`/`ADCLT` and `SBCLB`/`SBCLT`.
+    AddCarryLong {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        top: bool,
+        sub: bool,
+    },
+    /// `EORBT` and `EORTB` (`tb`).
+    EorInterleaved {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        tb: bool,
+    },
+    BitPerm {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        op: BitPermOp,
+    },
+    /// `CADD` and `SQCADD`; rotation 90 or 270 degrees.
+    ComplexAdd {
+        zdn: u8,
+        zm: u8,
+        esize: u8,
+        rot90: bool,
+        saturating: bool,
+    },
+    /// `SADALP`/`UADALP`: adds each pair of narrow lanes into the wide accumulator lane.
+    PairAccumLong {
+        zda: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+        signed: bool,
+    },
+    /// `URECPE` and `URSQRTE`.
+    UnsignedEstimate {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        rsqrt: bool,
+    },
+    Crypto {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        op: SveCryptoOp,
+    },
+    /// Constructive `EXT` from `{Zn, Zn+1}`.
+    ExtPair {
+        zd: u8,
+        zn: u8,
+        imm: u8,
+    },
+    /// `SPLICE`; `pair` marks the constructive form, whose second source is `Zn+1`.
+    Splice {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        pv: u8,
+        esize: u8,
+        pair: bool,
+    },
+    /// `INSR` from a general or a SIMD and floating-point register.
+    Insert {
+        zdn: u8,
+        rm: u8,
+        esize: u8,
+        from_simd: bool,
+    },
+    /// `BRKPA` and `BRKPB` (`before`).
+    BrkPair {
+        pd: u8,
+        pg: u8,
+        pn: u8,
+        pm: u8,
+        before: bool,
+        set_flags: bool,
+    },
+    /// `BRKN`/`BRKNS`.
+    BrkNext {
+        pdm: u8,
+        pg: u8,
+        pn: u8,
+        set_flags: bool,
+    },
+    Pnext {
+        pdn: u8,
+        pg: u8,
+        esize: u8,
+    },
+    /// `CTERMEQ`/`CTERMNE`.
+    Cterm {
+        rn: u8,
+        rm: u8,
+        sf: bool,
+        ne: bool,
+    },
     /// By-element `MLA`, `MLS`, `MUL`, `SQDMULH`, `SQRDMULH`, `SQRDMLAH` and `SQRDMLSH` (see [`mul`]); with no
     /// index, the vector `SQRDMLAH` and `SQRDMLSH`.
     MulSame {
@@ -3248,7 +3386,7 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             esize,
         });
     }
-    mul::decode(raw)
+    mul::decode(raw).or_else(|| integer::decode(raw))
 }
 
 /// Map bits[23:16] of a `0x65xx_A000` conversion word to (kind, destination size, source size), sizes as log2
@@ -3751,6 +3889,25 @@ fn exec_vl(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
         | SveOp::IntDot { .. }
         | SveOp::ComplexInt { .. }
         | SveOp::MatMul { .. } => mul::exec(cpu, op),
+        SveOp::ShiftWide { .. }
+        | SveOp::PmulVec { .. }
+        | SveOp::PmullQuad { .. }
+        | SveOp::Xar { .. }
+        | SveOp::Rax1 { .. }
+        | SveOp::AddCarryLong { .. }
+        | SveOp::EorInterleaved { .. }
+        | SveOp::BitPerm { .. }
+        | SveOp::ComplexAdd { .. }
+        | SveOp::PairAccumLong { .. }
+        | SveOp::UnsignedEstimate { .. }
+        | SveOp::Crypto { .. } => integer::exec(cpu, op),
+        SveOp::ExtPair { .. }
+        | SveOp::Splice { .. }
+        | SveOp::Insert { .. }
+        | SveOp::BrkPair { .. }
+        | SveOp::BrkNext { .. }
+        | SveOp::Pnext { .. }
+        | SveOp::Cterm { .. } => integer::exec_whole(cpu, op),
         SveOp::Rdvl { rd, imm6 } => {
             if rd != 31 {
                 cpu.regs.write_x(rd, (i64::from(imm6) * vl as i64) as u64);
