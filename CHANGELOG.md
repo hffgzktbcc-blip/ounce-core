@@ -2,10 +2,10 @@
 
 Notable changes to ounce-core. Release notes for the current and recent versions live under `docs/releases/`; older ones are on the GitHub Releases page.
 
-## Unreleased
-
 ## v1.3.0 (2026-12-28)
 
+- Changed: `run-elf --cpu=tier4` translates a block after 1024 entries, not 64, so short programs run faster under Tier-4.
+  `OUNCE_TIER4_THRESHOLD` sets the count. `diverge` and `lab` keep 64, so that they compare compiled code.
 - Fixed: in `run-elf`, a process that only computed kept the CPU for ever unless it shared memory, so a parent that looked at a busy child (`waitpid` with `WNOHANG`, a `timeout`, a pipe read) never ran again and the run ended with the instruction budget used up. Processes now take turns every 1,000,000 instructions.
 - Changed: the `run-elf` scratch area (`/tmp`, `/var/tmp`, `/dev/shm`) holds up to 4096 files, pipes and directories, where it held 256; CPython's tests that unpack an archive there ran out. The 256 MiB total is unchanged.
 - Fixed: in `run-elf`, removing files while listing their directory (a `readdir` and `unlink` loop) skipped names, so the directory stayed non-empty. A listing now carries on after the last name it gave.

@@ -27,6 +27,8 @@ permissions:
   contents: read
 
 env:
+  # Compare compiled Tier-4 code, not only run-elf's later compile point.
+  OUNCE_TIER4_THRESHOLD: '64'
   CARGO_TERM_COLOR: always
 
 jobs:

@@ -226,6 +226,26 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The child `run-elf` that one engine's comparison runs.
+fn run_elf_command(exe: &Path, program: &Path, engine: &str, budget: u64, stdin_path: Option<&Path>) -> Command {
+    let mut command = Command::new(exe);
+    command
+        .arg("run-elf")
+        .arg(program)
+        .arg(format!("--cpu={engine}"))
+        .arg(format!("--max-insns={budget}"));
+    if let Some(stdin) = stdin_path {
+        command.arg(format!("--stdin={}", stdin.display()));
+    }
+    command
+        .env_remove("OUNCE_CPU")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::linux::runner::compare_compiled_code(&mut command);
+    command
+}
+
 fn run_engine(exe: &Path, program: &Path, engine: &str, budget: u64, timeout: u64) -> EngineRun {
     run_engine_with_stdin(exe, program, engine, budget, timeout, None)
 }
@@ -251,20 +271,7 @@ fn run_engine_with_stdin(
         note: String::new(),
     };
     let start = Instant::now();
-    let mut command = Command::new(exe);
-    command
-        .arg("run-elf")
-        .arg(program)
-        .arg(format!("--cpu={engine}"))
-        .arg(format!("--max-insns={budget}"));
-    if let Some(stdin) = stdin_path {
-        command.arg(format!("--stdin={}", stdin.display()));
-    }
-    command
-        .env_remove("OUNCE_CPU")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut command = run_elf_command(exe, program, engine, budget, stdin_path);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => {
@@ -1689,6 +1696,16 @@ fn serve(options: Options) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Comparing engines on a short program must still compile it under Tier-4.
+    #[test]
+    fn a_compared_child_compiles_where_the_engine_does() {
+        let command = run_elf_command(Path::new("ounce-core"), Path::new("x.elf"), "tier4", 100, None);
+        let set = command.get_envs().find(|(name, _)| *name == "OUNCE_TIER4_THRESHOLD");
+        let chosen_by_caller = std::env::var_os("OUNCE_TIER4_THRESHOLD").is_some();
+        let want = (!chosen_by_caller).then(|| ("OUNCE_TIER4_THRESHOLD".as_ref(), Some("64".as_ref())));
+        assert_eq!(set, want);
+    }
 
     fn run(engine: &str, kind: &'static str, files: &[(&str, &str)]) -> EngineRun {
         let mut r = EngineRun {

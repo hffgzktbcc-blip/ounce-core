@@ -532,8 +532,20 @@ fn compare_elf_runs(runs: &[ElfRun], native: Option<&NativeRun>) -> ElfReport {
     }
 }
 
+/// The child `run-elf` that one engine's comparison runs.
+fn run_elf_command(options: &Options, exe: &Path, engine: Engine) -> Command {
+    let mut command = Command::new(exe);
+    command
+        .args(build_elf_command_args(options, engine))
+        .env_remove("OUNCE_CPU")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::linux::runner::compare_compiled_code(&mut command);
+    command
+}
+
 fn run_elf_engine(options: &Options, exe: &Path, engine: Engine) -> Result<ElfRun, String> {
-    let args = build_elf_command_args(options, engine);
     println!(
         "Running {} on {} (--cpu={} --deterministic, budget {} instructions)...",
         options.program.display(),
@@ -541,12 +553,7 @@ fn run_elf_engine(options: &Options, exe: &Path, engine: Engine) -> Result<ElfRu
         engine.elf_cpu_flag(),
         options.budget
     );
-    let out = Command::new(exe)
-        .args(&args)
-        .env_remove("OUNCE_CPU")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+    let out = run_elf_command(options, exe, engine)
         .output()
         .map_err(|e| format!("could not start the {} run: {e}", engine.label()))?;
     let summary = parse_run_elf_stderr(&out.stderr);
@@ -858,6 +865,17 @@ fn diverge_elf(options: &Options, exe: &Path) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Comparing engines on a short program must still compile it under Tier-4.
+    #[test]
+    fn a_compared_child_compiles_where_the_engine_does() {
+        let options = parse(&["x.elf".to_string()]).unwrap().unwrap();
+        let command = run_elf_command(&options, Path::new("ounce-core"), Engine::Tier4);
+        let set = command.get_envs().find(|(name, _)| *name == "OUNCE_TIER4_THRESHOLD");
+        let chosen_by_caller = std::env::var_os("OUNCE_TIER4_THRESHOLD").is_some();
+        let want = (!chosen_by_caller).then(|| ("OUNCE_TIER4_THRESHOLD".as_ref(), Some("64".as_ref())));
+        assert_eq!(set, want);
+    }
 
     /// A run-elf child that dies without its summary (panic status 101 or a signal) is a crash of that engine,
     /// reported as such, so default-mode `diverge` cannot skip it like a build without Tier-4.

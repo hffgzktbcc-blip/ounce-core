@@ -135,6 +135,8 @@ fn run_engine(ounce: &Path, engine: &str, elf: &Path) -> Result<Outcome, String>
     cmd.arg("run-elf").arg(elf).arg(format!("--cpu={engine}"));
     if engine == "tier4" {
         cmd.env("OUNCE_TIER4_FALLBACK_HIST", "1");
+        // The generated loops are shorter than run-elf's own compile point, and they are here to test compiled code.
+        cmd.env("OUNCE_TIER4_THRESHOLD", "64");
     }
     let outcome = start(cmd)?;
     // A run that ended normally (0) or refused its arguments (2) without the

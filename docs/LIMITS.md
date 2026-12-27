@@ -187,8 +187,9 @@ Tier-4 counts guest instructions differently from the interpreter and Tier-3:
 - Tier-3 counts every super-block instruction exactly (matches the interpreter).
 - Tier-4 runs most instructions natively through its JIT recompiler and runs cold/untranslatable code through Tier-3
   fallback.
-- A block is compiled to native only after it has been hit `HOT_THRESHOLD` (default 64) times; before that it runs on
-  Tier-3.
+- `run-elf` compiles a block to native only after it has been hit 1024 times (`OUNCE_TIER4_THRESHOLD` changes that;
+  `diverge` and `lab` use 64);
+  before that it runs on Tier-3.
 - When `MAX_TRANSLATIONS` (131,072) is reached, `flush_translations()` frees every compiled block and clears the hot
   counters, forcing recompilation on a later pass.
 

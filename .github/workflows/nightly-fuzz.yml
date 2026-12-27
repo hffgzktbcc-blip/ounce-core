@@ -107,6 +107,10 @@ concurrency:
   group: nightly-fuzz-${{ github.event.inputs.runner || 'macos-latest' }}-${{ github.event.inputs.word_mask }}-${{ github.event.inputs.corpus }}-${{ github.event.inputs.family }}-${{ github.event.inputs.testfloat }}-${{ github.event.inputs.sail }}
   cancel-in-progress: false
 
+env:
+  # Compare compiled Tier-4 code, not only run-elf's later compile point.
+  OUNCE_TIER4_THRESHOLD: '64'
+
 jobs:
   fuzz:
     name: Fresh-seed fuzz (${{ github.event.inputs.runner || 'macos-latest' }})
