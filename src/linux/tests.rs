@@ -14564,7 +14564,8 @@ fn process_and_scheduler_queries_match_linux_on_every_tier() {
     }
 }
 
-/// `procsched.c`: `sched_setscheduler`, `sched_setparam`, `setreuid` and `setregid` for an unprivileged process,
+/// `procsched.c`: `sched_setscheduler`, `sched_setparam`, `setreuid`, `setregid`, `setfsuid` and `setfsgid` for an
+/// unprivileged process,
 /// and queries naming the caller by its own pid, thread id or process group, also in a forked child.
 /// `procsched.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2 as uid and gid 1000.
 #[test]
