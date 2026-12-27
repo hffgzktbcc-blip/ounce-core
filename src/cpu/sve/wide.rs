@@ -124,7 +124,12 @@ pub(super) fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), Cpu
         | SveOp::Adr { .. }
         | SveOp::Ftssel { .. }
         | SveOp::Ftmad { .. }
-        | SveOp::Fexpa { .. } => segments(cpu, mem, op),
+        | SveOp::Fexpa { .. }
+        | SveOp::MulSame { .. }
+        | SveOp::MulLongElem { .. }
+        | SveOp::IntDot { .. }
+        | SveOp::ComplexInt { .. }
+        | SveOp::MatMul { .. } => segments(cpu, mem, op),
 
         // the lanes work by segment, the flags take in the whole predicate
         SveOp::IntCmpReg { pd, pg, esize, .. }

@@ -28,7 +28,10 @@
 //! - Predicated (`Pg/M`) conversions `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU` (half, single and double, same-size and mixed-size) and `FCVT` between half, single and double (an `FCVTZS` result narrower than its container is sign-extended, as on hardware)
 
 mod maths;
+mod mul;
 mod wide;
+
+pub use mul::{ComplexIntOp, LongMulOp, SameMulOp};
 
 use crate::mmu::Memory;
 
@@ -337,6 +340,54 @@ pub enum FpZeroCmpOp {
 /// Decoded SVE instruction in the PR 1 + PR 2 + PR 3 auto-vectorisation subset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SveOp {
+    /// By-element `MLA`, `MLS`, `MUL`, `SQDMULH`, `SQRDMULH`, `SQRDMLAH` and `SQRDMLSH` (see [`mul`]); with no
+    /// index, the vector `SQRDMLAH` and `SQRDMLSH`.
+    MulSame {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        index: Option<u8>,
+        op: SameMulOp,
+    },
+    /// By-element `SMLALB`/`T` and its family: narrow lanes into a `1 << esize`-byte accumulator or result.
+    MulLongElem {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        index: u8,
+        top: bool,
+        op: LongMulOp,
+    },
+    /// `SDOT`, `UDOT`, `USDOT` and `SUDOT`: four products of lanes a quarter as wide into each lane.
+    IntDot {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        index: Option<u8>,
+        n_signed: bool,
+        m_signed: bool,
+    },
+    /// `CMLA`, `SQRDCMLAH` and `CDOT`; `rot` counts quarter turns.
+    ComplexInt {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        index: Option<u8>,
+        rot: u8,
+        op: ComplexIntOp,
+    },
+    /// `SMMLA`, `UMMLA` and `USMMLA`.
+    MatMul {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        n_signed: bool,
+        m_signed: bool,
+    },
     /// `PFIRST`: makes the first active element of `Pdn` true.
     Pfirst {
         pg: u8,
@@ -3197,7 +3248,7 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             esize,
         });
     }
-    None
+    mul::decode(raw)
 }
 
 /// Map bits[23:16] of a `0x65xx_A000` conversion word to (kind, destination size, source size), sizes as log2
@@ -3695,6 +3746,11 @@ fn exec_vl(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
         | SveOp::Ftssel { .. }
         | SveOp::Ftmad { .. }
         | SveOp::Fexpa { .. } => maths::exec(cpu, op),
+        SveOp::MulSame { .. }
+        | SveOp::MulLongElem { .. }
+        | SveOp::IntDot { .. }
+        | SveOp::ComplexInt { .. }
+        | SveOp::MatMul { .. } => mul::exec(cpu, op),
         SveOp::Rdvl { rd, imm6 } => {
             if rd != 31 {
                 cpu.regs.write_x(rd, (i64::from(imm6) * vl as i64) as u64);

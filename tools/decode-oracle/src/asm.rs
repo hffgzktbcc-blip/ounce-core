@@ -1564,6 +1564,13 @@ mod sve {
         fn kind(&self, k: &str) -> Option<String> {
             self.text(k).map(str::to_lowercase)
         }
+        /// An `Option<u8>` field: `Some(None)` when it is absent from the instruction.
+        fn opt(&self, k: &str) -> Option<Option<u8>> {
+            match self.text(k)? {
+                "None" => Some(None),
+                some => some.strip_prefix("Some(")?.strip_suffix(')')?.parse().ok().map(Some),
+            }
+        }
     }
 
     /// Element size as log2 bytes.
@@ -2082,6 +2089,59 @@ mod sve {
                 let e = f.u("esize")?;
                 let m = if f.b("rsqrt")? { "frsqrte" } else { "frecpe" };
                 one(m, &[z(f.u("zd")?, e), z(f.u("zn")?, e)])
+            }
+            "MulSame" => {
+                let e = f.u("esize")?;
+                let zm = z(f.u("zm")?, e);
+                let third = match f.opt("index")? {
+                    Some(i) => format!("{zm}[{i}]"),
+                    None => zm,
+                };
+                one(f.kind("op")?, &[z(f.u("zda")?, e), z(f.u("zn")?, e), third])
+            }
+            "MulLongElem" => {
+                let e = f.u("esize")?;
+                let n = e.checked_sub(1)?;
+                let element = format!("{}[{}]", z(f.u("zm")?, n), f.u("index")?);
+                let m = format!("{}{}", f.kind("op")?, bt(f.b("top")?));
+                one(m, &[z(f.u("zda")?, e), z(f.u("zn")?, n), element])
+            }
+            "IntDot" => {
+                let e = f.u("esize")?;
+                let n = e.checked_sub(2)?;
+                let m = match (f.b("n_signed")?, f.b("m_signed")?) {
+                    (true, true) => "sdot",
+                    (false, false) => "udot",
+                    (false, true) => "usdot",
+                    (true, false) => "sudot",
+                };
+                let zm = z(f.u("zm")?, n);
+                let third = match f.opt("index")? {
+                    Some(i) => format!("{zm}[{i}]"),
+                    None => zm,
+                };
+                one(m, &[z(f.u("zda")?, e), z(f.u("zn")?, n), third])
+            }
+            "ComplexInt" => {
+                let e = f.u("esize")?;
+                let op = f.kind("op")?;
+                let source = if op == "cdot" { e.checked_sub(2)? } else { e };
+                let zm = z(f.u("zm")?, source);
+                let third = match f.opt("index")? {
+                    Some(i) => format!("{zm}[{i}]"),
+                    None => zm,
+                };
+                let rot = uimm(u64::from(f.u("rot")?) * 90);
+                one(op, &[z(f.u("zda")?, e), z(f.u("zn")?, source), third, rot])
+            }
+            "MatMul" => {
+                let m = match (f.b("n_signed")?, f.b("m_signed")?) {
+                    (true, true) => "smmla",
+                    (false, false) => "ummla",
+                    (false, true) => "usmmla",
+                    (true, false) => return Some(no_form()),
+                };
+                one(m, &[z(f.u("zda")?, 2), z(f.u("zn")?, 0), z(f.u("zm")?, 0)])
             }
             "Adr" => {
                 let e = f.u("esize")?;
