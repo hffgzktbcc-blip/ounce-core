@@ -440,7 +440,7 @@ pub const MAX_OPEN_FDS: usize = 1024;
 /// One past the highest descriptor number. `install_fd`, `dup3`, `fcntl` and `ppoll` refuse a descriptor at or
 /// above this, and `getrlimit` / `prlimit64` report it as `RLIMIT_NOFILE`.
 const NOFILE_LIMIT: u32 = 1024;
-pub const MAX_SCRATCH_FILES: usize = 256;
+pub const MAX_SCRATCH_FILES: usize = 4096;
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PIPE_BYTES: usize = 64 * 1024;
 /// Linux's `PIPE_BUF`: a write of up to this many bytes to a pipe goes in whole or not at all.

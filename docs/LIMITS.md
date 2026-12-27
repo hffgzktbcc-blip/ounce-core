@@ -695,8 +695,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 
 ### Files are a bounded in-memory scratch area:
 
-- `/tmp`, `/var/tmp` and `/dev/shm` (up to 256 scratch files, pipes, and subdirectories and 1024 open descriptors, 64
-  MiB per file, 256 MiB in total (raised from 64 files, 64 descriptors, 16 MiB and 64 MiB; all of it is host memory, used
+- `/tmp`, `/var/tmp` and `/dev/shm` (up to 4096 scratch files, pipes, and subdirectories and 1024 open descriptors, 64
+  MiB per file, 256 MiB in total (raised from 256 files; all of it is host memory, used
   only as files are filled); `mkdirat` creates subdirectories inside them and returns `EEXIST`, `ENOENT`, `ENOTDIR` or
   `EROFS` under `--root`), plus `open(dir, O_TMPFILE | O_RDWR)` on `/tmp`, `/var/tmp` or a scratch directory, which gives
   a nameless scratch file (not `/dev`, not a `--root` directory, and it cannot be given a name later), plus `/dev/null`,
@@ -740,7 +740,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   with its own close-on-exec flag, as on Linux; descriptors above 1023 are refused.
 - `ioctl` answers `FIONBIO`, `FIOCLEX` and `FIONCLEX` on any open descriptor (`tests/linux-elf/src/fionbio.c`); every
   other request, terminal queries among them, is `ENOTTY`.
-- `pipe2` creates an in-memory 64 KiB pipe sharing the 256-file / 1024-descriptor scratch limits (`O_CLOEXEC` and
+- `pipe2` creates an in-memory 64 KiB pipe sharing the 4096-file / 1024-descriptor scratch limits (`O_CLOEXEC` and
   `O_NONBLOCK` are accepted; `read`/`readv` of an empty pipe while a write end is still open blocks the calling guest
   thread, or returns `EAGAIN` with `O_NONBLOCK` (set by `pipe2`, `fcntl(F_SETFL)` or `ioctl(FIONBIO)`); a
   write with no room waits or returns `EAGAIN` the same way, and one of up to 4096 bytes goes in whole or not at all; a
