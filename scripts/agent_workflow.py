@@ -9,7 +9,6 @@ import sys
 
 from ci_scope import classify
 
-TASK = re.compile(r'^- \[([ x])\] \*\*([A-Za-z0-9_-]+)\. (.+)')
 FORBIDDEN = re.compile(r'\.(keys|nsp|xci|nca|nsz|xcz|tik)$|(^|/)dumps/|(^|/)ns2jb', re.I)
 BUILD = re.compile(r'(^|/)(target|dist)/|\.(o|rlib|dylib|so|dll)$', re.I)
 
@@ -18,52 +17,11 @@ def git(*args):
     return subprocess.check_output(['git', *args], text=True).strip()
 
 
-def tasks(path=Path('docs/PLAN.md')):
-    result = {}
-    current = None
-    for line in path.read_text().splitlines():
-        match = TASK.match(line)
-        if match:
-            checked, identity, title = match.groups()
-            if identity in result:
-                raise ValueError(f'duplicate task ID {identity} in {path}; use unique IDs')
-            current = {'id': identity, 'title': title.rstrip('*'), 'done': checked == 'x',
-                       'status': 'ready', 'depends': [], 'details': []}
-            result[identity] = current
-        elif line.startswith('#'):
-            current = None
-        elif current and line.startswith('      '):
-            detail = line.strip()
-            current['details'].append(detail)
-            if detail.startswith('Status:'):
-                current['status'] = detail.split(':', 1)[1].strip()
-                if current['status'] not in {'ready', 'active', 'blocked', 'parked'}:
-                    raise ValueError(f'unknown status for {current["id"]}: {current["status"]}')
-            if detail.startswith('Depends:'):
-                current['depends'] = detail.split(':', 1)[1].split()
-    for task in result.values():
-        for dependency in task['depends']:
-            if dependency not in result:
-                raise ValueError(f'unknown dependency {dependency} for {task["id"]}')
-    return result
-
-
-def ready(task, plan):
-    return (not task['done'] and task['status'] in {'ready', 'active'}
-            and all(plan[identity]['done'] for identity in task['depends']))
-
-
 def main_ref():
     for ref in ('origin/main', 'main'):
         if subprocess.run(['git', 'rev-parse', '--verify', '-q', ref], capture_output=True).returncode == 0:
             return ref
     return 'HEAD'
-
-
-def recent_merged(count):
-    out = subprocess.run(['git', 'log', main_ref(), f'-{count}', '--pretty=%h %ad %s', '--date=short'],
-                         capture_output=True, text=True)
-    return out.stdout.strip().splitlines() if out.returncode == 0 else []
 
 
 def merged_commits_citing(ref, needle, pattern, limit=12):
@@ -92,12 +50,11 @@ def done_search(args):
         number = query.lstrip('#')
         needle = f'#{number}' if number.isdigit() else query
         pattern = rf'#{number}\b' if number.isdigit() else re.escape(query)
-        print(f'== {query}  (searching {ref}, CHANGELOG, PLAN, release notes; local data only)')
+        print(f'== {query}  (searching {ref}, CHANGELOG, roadmap, release notes; local data only)')
         log = merged_commits_citing(ref, needle, pattern)
         if log:
             print('Merged commits:\n' + log)
-        for name in ['CHANGELOG.md', 'docs/PLAN.md', 'docs/history/PLAN-COMPLETED.md',
-                     'docs/roadmap/milestones.json', *sorted(str(p) for p in Path('docs/releases').glob('*.md'))]:
+        for name in ['CHANGELOG.md', 'docs/roadmap/milestones.json', *sorted(str(p) for p in Path('docs/releases').glob('*.md'))]:
             path = Path(name)
             if not path.is_file():
                 continue
@@ -113,41 +70,6 @@ def done_search(args):
             print('  No merged commit message cites it. A squash-merged PR can fix an issue without citing the number,')
             print('  so this is not proof it is open: try a keyword, `git log -S<symbol>`, and check the issue/PR on GitHub.')
     return 0
-
-
-def next_task(args):
-    plan = tasks()
-    if args.step:
-        if args.step not in plan:
-            raise ValueError(f'unknown task {args.step}; see docs/PLAN.md')
-        selected = plan[args.step]
-    else:
-        selected = next((task for task in plan.values() if ready(task, plan)), None)
-    print('ounce-core — local status (no remote queries)')
-    print(f'Branch: {git("branch", "--show-current") or "detached HEAD"}; commit: {git("rev-parse", "--short", "HEAD")}')
-    print(git('status', '--short') or 'Worktree clean')
-    if selected:
-        state = 'done' if selected['done'] else selected['status']
-        print(f'\n{selected["id"]}. {selected["title"]} [{state}]')
-        for detail in selected['details']:
-            print(f'  {detail}')
-    else:
-        print('\nNo ready task in docs/PLAN.md. Other open work lives in open PRs and issues on GitHub; check scripts/done.sh before picking anything. Do not repeat completed work.')
-    merged = recent_merged(8)
-    if merged:
-        print(f'\nRecently merged ({main_ref()}; run `git fetch` first for the latest). Check before starting work:')
-        for line in merged:
-            print(f'  {line}')
-        print('  Already done? scripts/done.sh <issue number or keyword>')
-    waiting = [t for t in plan.values() if not t['done'] and not ready(t, plan)]
-    if waiting:
-        def reason(t):
-            blocker = next((d.split(':', 1)[1].strip() for d in t['details'] if d.startswith('Blocked by:')), '')
-            return f'{t["status"]}: {blocker[:70]}' if blocker else f'{t["status"]}; depends on {" ".join(t["depends"]) or "nothing"}'
-        print('Waiting: ' + '; '.join(f'{t["id"]} ({reason(t)})' for t in waiting))
-    print('\nUsage can end at any time: commit and push early.')
-    print('Save: git add <owned paths>; scripts/gate.sh --checkpoint "what/why"')
-    print('Check: scripts/gate.sh [--check quick|runtime|full]; submit: scripts/gate.sh --submit')
 
 
 def staged_paths():
@@ -210,7 +132,7 @@ def submit(args):
         body = ('## Result\n' + (args.proof or 'Describe the user-visible result and link its reproduction evidence.')
                 + '\n\n## Validation\nSubmission does not run or certify checks. Record local validation and inspect hosted checks.\n')
         subprocess.run(['gh', 'pr', 'create', '--base', 'main', '--title', git('log', '-1', '--format=%s'), '--body', body], check=True)
-    print('PR submitted. No milestone was ticked and no merge was requested.')
+    print('PR submitted. No merge was requested.')
 
 
 def local_scope():
@@ -224,7 +146,6 @@ def local_scope():
 
 def check(args):
     mode = args.check or 'auto'
-    tasks()
     commands = [
         ['bash', 'scripts/check_legal_guardrails.sh'],
         ['bash', 'scripts/check_unsafe_boundary.sh'],
@@ -248,14 +169,12 @@ def check(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
-    next_parser = sub.add_parser('next', help='read local status and the next ready task')
-    next_parser.add_argument('step', nargs='?')
     done_parser = sub.add_parser('done', help='has this already been done? search merged history and shipped-work records')
     done_parser.add_argument('query', nargs='+', help='issue number (401 or #401) or keyword')
     gate = sub.add_parser('gate', help='validation, staged checkpoint, or PR submission')
     mode = gate.add_mutually_exclusive_group()
     mode.add_argument('--checkpoint', metavar='SUMMARY', help='commit staged files locally; no tests or push')
-    mode.add_argument('--submit', '--ship', dest='submit', action='store_true', help='push committed work and open/update a PR; never merge or tick tasks')
+    mode.add_argument('--submit', '--ship', dest='submit', action='store_true', help='push committed work and open/update a PR; never merge')
     mode.add_argument('--check', choices=('auto', 'quick', 'runtime', 'full'), help='auto checks scope; quick omits Rust; full adds feature tests')
     gate.add_argument('--push', action='store_true', help='also push a local checkpoint')
     gate.add_argument('--step', help='optional task ID recorded in checkpoint message')
@@ -267,9 +186,7 @@ def main():
     args = parser.parse_args()
     try:
         os.chdir(git('rev-parse', '--show-toplevel'))
-        if args.command == 'next':
-            next_task(args)
-        elif args.command == 'done':
+        if args.command == 'done':
             done_search(args)
         elif args.checkpoint:
             checkpoint(args)

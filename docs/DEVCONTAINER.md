@@ -4,7 +4,7 @@ This is the common Linux build and test environment for ounce-core. Claude Code,
 
 The image is Ubuntu 24.04, pinned by its multi-arch digest (`linux/arm64` and `linux/amd64`). It includes:
 
-- Rust **1.100.1** (minimal rustup profile, plus `rustfmt` and `clippy`) and the `aarch64-unknown-linux-musl` target. This matches the current stable toolchain that CI's test, `native-jit` and `nce` jobs install as `stable` (as of 25 Nov 2026). It does not preinstall the lint pin (**1.97.0**) or the MSRV (**1.89.0**); run `rustup install 1.97.0` or `rustup install 1.89.0` inside the container if you need those.
+- Rust **1.100.1** (minimal rustup profile, plus `rustfmt` and `clippy`) and the `aarch64-unknown-linux-musl` target. Inside a checkout, `rust-toolchain.toml` overrides it with **1.99.0**, the compiler CI and releases use, and rustup installs that on first use (add the musl target to it with `rustup target add aarch64-unknown-linux-musl`). It does not preinstall the lint pin (**1.97.0**) or the MSRV (**1.89.0**); run `rustup install 1.97.0` or `rustup install 1.89.0` inside the container if you need those.
 - Zig **0.17.1**, installed from the official tarball after a SHA-256 check (the same version CI installs with `pip install ziglang==0.17.1`).
 - `git`, `python3`, `clang`, `lld` and `qemu-user`, which the tests and verification scripts use.
 

@@ -56,7 +56,7 @@ COULD NOT CHECK for the Sector 86 control.
 
 ### Contents
 
-The zip contains the 42 tracked files under
+The zip contains the 45 tracked files under
 `docs/science/paper-receipts/2202.03401/` (including
 `EVIDENCE_BUNDLE_MANIFEST.txt`), plus `README.txt` and `verify.sh` at
 the zip root. In the receipt folder:

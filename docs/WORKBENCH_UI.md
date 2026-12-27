@@ -19,7 +19,7 @@ ounce-core ui --no-open --port 8787 --dir ./checks --budget 2000000000 --timeout
 A localhost-only server (safe Rust, no extra dependencies; `src/lab.rs`, page in `assets/lab/index.html`).
 Drop a static AArch64 Linux ELF; it runs with `run-elf` on Tier-3 and Tier-4, as child processes of the same binary,
 headless and under an instruction budget (Tier-4 needs `native-jit`, else it runs Tier-3). There is no run on this
-computer's CPU: `run-elf` has no native engine.
+computer's CPU: the workbench does not use `run-elf --cpu=native`.
 
 Compared per run: how it stopped (`exited`, `budget`, `unimplemented`, `fault`, ...), exit code and the program's
 console output (SHA-256, first differing line). If the file name matches a harness in `docs/verify/differential.json`
@@ -92,7 +92,7 @@ takes focus when a result arrives), and respects reduced motion. The page uses n
 | --- | --- |
 | `POST /api/checks?name=NAME&native=0\|1` | Unchanged. New optional query: `engines=tier3,tier4` (any non-empty subset), `budget=N` (positive integer, overrides the server's `--budget`), `reference=1` (run the recorded-reference comparison). Bad values return `400` with a plain message. |
 | `GET /api/checks`, `GET /api/checks/ID` | Unchanged. A check now also carries `budget` and, when requested, `host_reference` (`status` is `matches`, `differs`, `unknown-program`, `no-output`, `not-run` or `unavailable`). |
-| `POST /api/checks` with a Linux program | A static AArch64 Linux ELF is accepted and run with `run-elf --cpu=tier3\|tier4 --max-insns=BUDGET`. `native=1` is ignored for it and the result carries `native_note` saying why. The result has `format` (`nro` or `elf`). Other files get `400` with a plain message (an x86-64 ELF is named as such). For an ELF the compared evidence is its stdout, Tier-3 against Tier-4. A run that ends without a `run-elf: DIAGNOSIS:` line counts as finished whatever its exit code; a diagnosis maps to the same stop kinds as for `.nro` (missing syscall = `unhandled-svc`, undecodable instruction = `unimplemented`, budget = unfinished). The `unchecked` kind (*Could not check*) applies to these checks too. |
+| `POST /api/checks` with a Linux program | A static AArch64 Linux ELF is accepted and run with `run-elf --cpu=tier3\|tier4 --max-insns=BUDGET`. `native=1` is ignored for it and the result carries `native_note` saying why. The result has `format` (`elf`). Other files get `400` with a plain message (an x86-64 ELF is named as such). For an ELF the compared evidence is its stdout, Tier-3 against Tier-4. A run that ends without a `run-elf: DIAGNOSIS:` line counts as finished whatever its exit code; a diagnosis maps to a stop kind (missing syscall = `unhandled-svc`, undecodable instruction = `unimplemented`, budget = unfinished). The `unchecked` kind (*Could not check*) applies to these checks too. |
 | `GET /api/checks/ID/program` | New. The program the check was started with (`application/octet-stream`); `404` for an unknown id. |
 | `GET /api/config` | New. `{native, default_budget, timeout_seconds, engines, reference_data}` (`native` is always `false`). Needs the session key like every `/api/` call. |
 
@@ -136,7 +136,7 @@ actual instructions; JavaScript displays returned register snapshots. It does
 not substitute scripted register values. (The older scripted `site/lab.html`
 design preview has been removed.)
 
-[Open the live playground](https://hffgzktbcc-blip.github.io/ounce-core/playground/).
+[Open the live playground](https://hffgzktbcc-blip.github.io/ounce-core/playground/playground/).
 
 ### Run locally
 
@@ -153,7 +153,7 @@ Open `http://127.0.0.1:8090/`. The builder needs Rust and wasm-bindgen; a visito
 needs only a WebAssembly-capable browser. `WASM_BINDGEN=/path/to/wasm-bindgen` can
 select an already-installed tool. Generated outputs stay under `target/`.
 The Pages workflow builds this same artifact into the existing website's
-`playground/` route; publication is separate from building it locally.
+`playground/playground/` route; publication is separate from building it locally.
 
 The browser crate has its own workspace and lockfile. It reuses `src/cpu/` and
 `src/mmu/` directly and includes no desktop, GPU, audio or console service adapter.

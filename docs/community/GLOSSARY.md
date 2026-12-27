@@ -26,7 +26,7 @@ defined in [LIMITS.md](../LIMITS.md#maturity-labels-and-where-each-claim-sits). 
    byte for byte. Any difference is a bug in one of them, or a documented difference between
    machines.
 7. **Oracle.** The thing that decides whether a result is right. Here that is a hardware
-   reference, a published test vector, or, for the first-frame corpus, a registered image hash.
+   reference or a published test vector.
    An oracle is only as strong as how independently it was defined.
 8. **Reproducibility.** Someone else can follow the written steps and get the same result. The
    steps live in [REPRODUCE.md](../REPRODUCE.md). Reproducing on your own machine is not the same

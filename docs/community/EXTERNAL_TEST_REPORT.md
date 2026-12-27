@@ -40,7 +40,7 @@ paths, hostnames and usernames from logs.
 - Expected end line (from REPRODUCE.md):
 - What I observed:
 - First mismatch (harness, engine, first differing line), if any:
-- Logs and `differential-result.json` (attach, or link; give the SHA-256 of each file):
+- Logs and `report.json` (attach, or link; give the SHA-256 of each file):
 
 ### Honest notes
 - Steps I skipped or changed:

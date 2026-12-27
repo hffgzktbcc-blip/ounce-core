@@ -30,12 +30,16 @@ the tool touches on your machine, and gives the commands to:
 - build and test inside Docker with the network switched off,
 - check that a release archive matches `SHA256SUMS` and its GitHub build attestation.
 
-Two things to know before you run anything:
+Know these before you run anything:
 
 - `ounce-core diverge` on a Linux ARM64 host also runs the program natively, outside the
   sandbox, to compare results. Use it only on programs you would run directly.
 - `ounce-core ui` serves a page on `127.0.0.1` only and saves your checks in a local folder
   (see [docs/SAFETY.md](docs/SAFETY.md) for the path on each system).
+- `ounce-core run-elf --gdb=PORT` opens a port on `127.0.0.1` with no access token: whichever local user
+  or program connects first controls the guest.
+- `--cpu=native` (only in builds with the optional `nce` feature) runs the guest's code on the host CPU,
+  outside the emulator.
 
 ## What the automated scans cover, and what they do not
 

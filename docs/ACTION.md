@@ -1,6 +1,6 @@
 # Ounce-Core ARM64 Check: a GitHub Action
 
-`action.yml` at the root of this repository is a reusable GitHub Action. It installs a published Ounce-Core release, runs your bounded AArch64 Linux programs (static, PIE, or dynamically linked) on the Ounce-Core engines, and fails the job when they disagree or do not finish. It writes an [`ounce.run.v1` report](OUNCE_RUN_V1_SCHEMA.md) (or a `diverge` report) per program and a job summary. `--root` works with `run-elf`, so use it with `mode: run`. The default `diverge` mode rejects `--root`.
+`action.yml` at the root of this repository is a reusable GitHub Action. It installs a published Ounce-Core release, runs your bounded AArch64 Linux programs (static, PIE, or dynamically linked) on the Ounce-Core engines, and fails the job when they disagree or do not finish. It writes an [`ounce.run.v1` report](OUNCE_RUN_V1_SCHEMA.md) (or a `diverge` report) per program and a job summary. `--root` works in both modes (from v1.1.0); with it, `diverge` skips the native host comparison.
 
 **Status (21 December 2026):** the action ships in v0.13.0 and later. Pin `uses: hffgzktbcc-blip/ounce-core@v1.2.0`, the newest release (published 21 December 2026). The owner listed it on the GitHub Marketplace as [**Ounce-Core ARM64 Check**](https://github.com/marketplace/actions/ounce-core-arm64-check) on 1 December 2026.
 
@@ -28,7 +28,7 @@ jobs:
         uses: hffgzktbcc-blip/ounce-core@v1.2.0
         with:
           programs: build/myprog
-          version: v0.12.0                 # pin the Ounce-Core release for repeatable CI
+          version: v1.2.0                  # pin the Ounce-Core release for repeatable CI
 ```
 
 The simplest input is a static AArch64 Linux ELF (`-static`; `-no-pie` is the well-tested layout). `run-elf` also loads a PIE, and a dynamically linked musl program when you pass `--root` (`mode: run` with `extra-args: --root rootfs`) so the interpreter and shared libraries are visible. It does not refuse a PIE with status 72. The [`cargo test` section of the Quick Start](QUICKSTART.md#cargo-test-for-aarch64-linux-musl-through-ounce-core) shows the link flags for Rust on `aarch64-unknown-linux-musl`; a small static program built with them on Linux x86-64 passed `diverge` and `run` with this action's logic (28 November 2026, a one-off local run, not a CI job).
@@ -60,7 +60,7 @@ Check an exit status and keep the reports:
 | `mode` | `diverge` | `diverge` runs each program on every engine and fails if they disagree ([`ounce-core diverge`](DIVERGE.md)). `run` runs each program on each engine in `engines` and checks the stop reason and exit status (`ounce-core run-elf`). |
 | `engines` | empty | Comma-separated `interpreter`, `tier3`, `tier4`. Empty means all three in `diverge` mode (Tier-4 is reported as not checked when the binary lacks it) and `tier3` in `run` mode. `diverge` needs two or more. |
 | `args` | empty | Guest program arguments, split like a shell command line. |
-| `extra-args` | empty | Extra options for `diverge` or `run-elf`, split like a shell command line, for example `--root rootfs` with `mode: run`. `--root` works with `run-elf`, so use it with `mode: run`. The default `diverge` mode rejects `--root`. |
+| `extra-args` | empty | Extra options for `diverge` or `run-elf`, split like a shell command line, for example `--root rootfs`. With `--root`, `diverge` (from v1.1.0) skips the native host comparison. |
 | `max-insns` | empty | Instruction budget per run (`--budget` for `diverge`, `--max-insns` for `run-elf`). Empty uses the Ounce-Core default. |
 | `budgets` | empty | Path to an insn-budgets JSON file (schema `ounce.insn-budgets.v1`, e.g. `tests/insn-budgets.json`). Each program runs with its stored budget, overriding `max-insns`, and a run over budget fails. Empty disables per-program budgets. |
 | `expected-exit` | empty | Exit status the guest must return. Empty means `0` in `run` mode and "not checked" in `diverge` mode, where the engines only have to agree. |

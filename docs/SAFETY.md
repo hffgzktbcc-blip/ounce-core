@@ -9,6 +9,7 @@ You should not have to take our word for it. This section says what Ounce-Core t
 | `ounce-core run-elf prog` | Runs the ARM64 program inside the emulator. The guest cannot open network sockets (it gets `EAFNOSUPPORT`). Its `/tmp`, `/var/tmp` and `/dev/shm` are in memory and vanish when it exits. Without `--root`, nothing the guest does reaches your file system. |
 | `ounce-core run-elf --root=DIR prog` | Same, and the guest can read (never write) files under `DIR`. Paths cannot climb out of `DIR`. |
 | `ounce-core diverge` on a Linux ARM64 host | Also runs the program **natively, outside the sandbox**, to compare results. Only point it at programs you would run anyway. On other hosts nothing runs natively. |
+| `ounce-core run-elf --gdb=PORT prog` | Opens a port on `127.0.0.1` with **no access token**: whichever local user or program connects first can read and change the guest's registers and memory. Runs on the interpreter. |
 | `ounce-core ui` | Starts a local web page on `127.0.0.1` only, protected by a random token, and opens your browser. Saved checks go to `~/.ounce-core/checks` (Linux), `~/Library/Application Support/Ounce Core/Checks` (macOS), `%LOCALAPPDATA%\Ounce Core\Checks` (Windows), or `OUNCE_LAB_DIR`. |
 | `--cpu=native` | Off unless built with the optional `nce` feature. Runs guest code on a real ARM CPU. Not in the release archives. |
 | `cargo test` | Writes to a temp directory, binds `127.0.0.1` for the workbench tests, and may call `node`, and `cc` on ARM64 hosts. |

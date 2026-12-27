@@ -1,11 +1,13 @@
 # Which Ounce project should I use?
 
-**Two repositories are active; three earlier siblings are archived.** Start with the result you want, not the technology underneath. GitHub archive status was checked on 2026-11-24.
+**The Ounce ecosystem is three repositories: Ounce-Core, ounce-artifacts and Assay.** DeckStream is a separate project, and three earlier siblings are archived. Start with the result you want, not the technology underneath. GitHub archive status was checked on 2026-11-24.
 
 | I want to… | Choose | What it does today | What it does **not** prove |
 | --- | --- | --- | --- |
 | Check whether a **supported ARM64 program** gives the expected answer | [Ounce-Core](https://github.com/hffgzktbcc-blip/ounce-core) (active) | Runs selected programs on multiple CPU engines, compares results with recorded hardware references and helps investigate mismatches | That arbitrary ARM64 or Linux applications work; internal CI is not an outside reproduction |
-| Try launching **PC games I already own from my NAS on Steam Deck** | [DeckStream](https://github.com/hffgzktbcc-blip/deckstream) (active, separate project) | Implements a SteamOS NAS/WebDAV launcher and phone companion; maintains local/automated test evidence | A verified clean-device Steam Deck launch or independently measured LAN performance |
+| Check a paper's, thesis's or hypothesis's **numbers against real data** | [Assay](https://github.com/hffgzktbcc-blip/assay) (active) | Produces a rerunnable receipt that says what was and was not checked | That a paper's wider claims are right |
+| Read the **dated logs, data and receipts** behind the results | [ounce-artifacts](https://github.com/hffgzktbcc-blip/ounce-artifacts) (active) | Keeps the evidence, misses included, so this repository stays small | Anything beyond what each dated record says |
+| Try launching **PC games I already own from my NAS on Steam Deck** | [DeckStream](https://github.com/hffgzktbcc-blip/deckstream) (separate project) | Implements a SteamOS NAS/WebDAV launcher and phone companion; maintains local/automated test evidence | A verified clean-device Steam Deck launch or independently measured LAN performance |
 
 DeckStream is not an ARM64 emulator and does not depend on Ounce-Core's verification results.
 

@@ -21,7 +21,7 @@ from the same execution that produced the mismatch, not an extra rerun.
 
 The wrapper executes the test word followed by SVC #0. Its PC is a harness
 address, not an original application's PC. x18 is excluded because macOS reserves
-it. Only FPSR.QC is compared; other FPSR flags remain observations. FPCR is zero.
+it. Only FPSR.QC is compared; other FPSR flags remain observations. FPCR is 0, or the value on a `TF` trace line.
 Tier-4's native instruction count includes the wrapper: a nonzero count alone
 must not be described as proof that the test word ran natively.
 
@@ -90,5 +90,5 @@ Regression tests cover the actual hardware instruction and shared-helper single/
 double precision sign and operand-order cases, input NaN payload preservation,
 and FMULX's distinct result. Full local suite: 565 unit tests and 11 CLI tests
 passed, with 10 existing opt-in tests ignored. Hosted Linux, macOS and Windows qualification passed in
-[PR #267](https://github.com/hffgzktbcc-blip/ounce-core/pull/267) (recorded in PLAN.md V9). The repair does not certify legacy/scalar floating-point paths, other
+[PR #267](https://github.com/hffgzktbcc-blip/ounce-core/pull/267). The repair does not certify legacy/scalar floating-point paths, other
 invalid arithmetic, FPCR modes or FPSR exception flags.

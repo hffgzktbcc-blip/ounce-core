@@ -1,9 +1,10 @@
 # What runs on ounce-core
 
-In ounce-core this is a static copy: `index.html`, `app.js`, `style.css` and `api/board.json` (the board
-pre-rendered from the seed) are served at `/whatruns/` by GitHub Pages. The original Cloudflare Pages +
-D1 project is kept unchanged under `cloudflare/`; deploying it is the owner's call. The text below
-describes the original project.
+The board is not published. The static copy that GitHub Pages served at `/whatruns/` was removed on
+27 Dec 2026: its rows dated from 7 to 15 December and showed things as failing that now work. For what
+works today, read [What works today](../../docs/WHAT_WORKS_TODAY.md). The original Cloudflare Pages + D1
+project is kept under `cloudflare/`; deploying it is the owner's call, and its page files
+(`index.html`, `app.js`, `style.css`) are in git history. The text below describes the original project.
 
 A small public board of real AArch64 Linux workloads on [ounce-core](https://github.com/hffgzktbcc-blip/ounce-core):
 status, engine, commit, run time against native AArch64, the PRs that made it work, last check, and history.
