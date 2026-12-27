@@ -209,12 +209,15 @@ static void timer(int kind) {
     row(kind, "alarm_with_a_timeout", w.r);
     row(kind, "handler_runs", runs);
 
+    /* SIGALRM gets in only through the wait's own mask, so no alarm can land between two waits */
     fresh();
     catch(SIGALRM, SA_RESTART);
+    setmask(BIT(SIGALRM));
     alarm_every(10, 10);
     int interrupted = 0;
+    u64 none = 0;
     while (runs < 3) {
-        interrupted += wait_for(kind, fds[0], -1, 0).r == -4;
+        interrupted += wait_for(kind, fds[0], -1, &none).r == -4;
     }
     alarm_every(0, 0);
     row(kind, "periodic_alarm_interrupts", interrupted >= 3);
@@ -234,7 +237,6 @@ static void timer(int kind) {
     catch(SIGUSR1, 0);
     setmask(BIT(SIGUSR1));
     kill_(getpid_(), SIGUSR1);
-    u64 none = 0;
     alarm_every(20, 0);
     w = wait_for(kind, fds[0], -1, &none);
     row(kind, "pending_before_the_alarm", w.r);
