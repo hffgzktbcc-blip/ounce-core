@@ -2526,10 +2526,9 @@ fn sve_multi_register_store_that_faults_writes_nothing() {
 #[test]
 fn sve_multi_register_neighbours_stay_unimplemented() {
     for raw in [
-        0xa400_e000u32, // ldnt1b, immediate
-        0xa400_c000,    // ldnt1b, register
-        0xe410_e000,    // stnt1b, immediate
-        0xe400_6000,    // stnt1b, register
+        0xa410_e000u32, // ldnt1b, immediate form with bit 20 set
+        0xa41f_c000,    // ldnt1b with Rm = 31
+        0xe41f_6000,    // stnt1b with Rm = 31
         0xa430_e000,    // bit 20 set in an ld2b immediate form
         0xa43f_c000,    // ld2b with Rm = 31
         0xe43f_6000,    // st2b with Rm = 31
@@ -3688,8 +3687,8 @@ fn sve_unallocated_gathers_stay_unimplemented() {
     for raw in [
         0x8501_0000u32, // signed word load into S lanes
         0xc581_8000,    // signed doubleword load
-        0x8401_a000,    // ldnt1b, vector base (SVE2)
-        0xe480_2000,    // stnt1, not a scatter of this kind
+        0x8501_8000,    // ldnt1sw into S lanes
+        0xe5c0_2000,    // stnt1d with S lanes
         0xe5c0_8000,    // st1d with S lanes, 32-bit offsets
         0xe5e0_a000,    // st1d with S lanes, vector base
     ] {
@@ -8500,6 +8499,88 @@ fn sve_vector_fp_forms_flush_by_element_size_all_tiers() {
                 for insn in [0x6541_6001, 0x6546_8020, 0x6540_2024, 0x6546_2024, 0x654D_A043] {
                     assert_eq!(run(insn, 0).regs.fpsr, 0, "{}", at("inactive"));
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn sve_prefetches_decode_to_nop() {
+    // PRFB/H/W/D in each addressing form: [Xn, #imm, MUL VL], [Xn, Xm], [Zn, #imm] on S and D lanes, and
+    // [Xn, Zm] with 32-bit, unpacked and 64-bit offsets.
+    for raw in [
+        0x85FF_0860u32,
+        0x8584_C86D,
+        0x8503_E862,
+        0xC480_E860,
+        0x8424_0860,
+        0x8464_4860,
+        0xC424_6860,
+        0xC464_A860,
+        0xC464_8860,
+    ] {
+        assert_eq!(decoder::decode(raw), Instruction::Nop, "{raw:08x}");
+        // Bit 4, above the prefetch operation, is reserved: qemu-aarch64 8.2.2 raises SIGILL.
+        let reserved = raw | 0x10;
+        assert!(
+            matches!(decoder::decode(reserved), Instruction::Unimplemented { .. }),
+            "{reserved:08x}"
+        );
+    }
+}
+
+/// `(LDNT1 word, LD1 word with the same operands)`: the hint changes nothing, so both must leave the same `Z0`.
+const NON_TEMPORAL_LOADS: [(u32, u32); 5] = [
+    (0xA501_E000, 0xA541_A000), // ldnt1w {z0.s}, p0/z, [x0, #1, mul vl]
+    (0xA481_C000, 0xA4A1_4000), // ldnt1h {z0.h}, p0/z, [x0, x1, lsl #1]
+    (0x8402_8020, 0x8401_0040), // ldnt1sb {z0.s}, p0/z, [z1.s, x2]
+    (0xC502_C020, 0xC541_C040), // ldnt1w {z0.d}, p0/z, [z1.d, x2]
+    (0xC582_C020, 0xC5C1_C040), // ldnt1d {z0.d}, p0/z, [z1.d, x2]
+];
+
+/// `(STNT1 word, ST1 word with the same operands)`: both must leave the same memory.
+const NON_TEMPORAL_STORES: [(u32, u32); 4] = [
+    (0xE59F_E000, 0xE5EF_E000), // stnt1d {z0.d}, p0, [x0, #-1, mul vl]
+    (0xE401_6000, 0xE401_4000), // stnt1b {z0.b}, p0, [x0, x1]
+    (0xE4C2_2020, 0xE4C1_8040), // stnt1h {z0.s}, p0, [z1.s, x2]
+    (0xE502_2020, 0xE501_A040), // stnt1w {z0.d}, p0, [z1.d, x2]
+];
+
+#[test]
+fn sve_non_temporal_loads_and_stores_match_the_ordinary_ones_on_all_tiers() {
+    // Offsets for the vector-base forms: S lanes 1, 40, 9, 200 and D lanes 5, -8.
+    let words = u128::from(1u32) | 40 << 32 | 9 << 64 | 200 << 96;
+    let doubles = 5u128 | u128::from(-8i64 as u64) << 64;
+    let run = |tier: u8, word: u32, offsets: u128| {
+        let (cpu, mem) = run_program(tier, &[word, SVC0], |cpu, mem| {
+            for i in 0..0x800u64 {
+                mem.write_u8(0x2000 + i, (i * 7 + 1) as u8).unwrap();
+            }
+            cpu.regs.write_x(0, 0x2400);
+            cpu.regs.write_x(1, 3);
+            cpu.regs.write_x(2, 0x2200);
+            cpu.regs.p[0] = 0x1151;
+            cpu.regs.write_q(0, 0x0F0E_0D0C_0B0A_0908_0706_0504_0302_0100);
+            cpu.regs.write_q(1, offsets);
+        });
+        let memory: Vec<u64> = (0..0x100).map(|i| mem.read_u64(0x2000 + 8 * i).unwrap()).collect();
+        (cpu.regs.read_q(0), memory)
+    };
+    for &tier in tiers() {
+        for (pairs, stores) in [(&NON_TEMPORAL_LOADS[..], false), (&NON_TEMPORAL_STORES[..], true)] {
+            for &(non_temporal, ordinary) in pairs {
+                // The words that take a vector of S lanes have bits 31:29 = 100 (loads) or bit 22 set (stores).
+                let s_lanes = if stores {
+                    non_temporal & 0x0040_0000 != 0
+                } else {
+                    non_temporal >> 29 == 0b100
+                };
+                let offsets = if s_lanes { words } else { doubles };
+                let got = run(tier, non_temporal, offsets);
+                assert_eq!(got, run(tier, ordinary, offsets), "tier {tier} word {non_temporal:08x}");
+                // Not a vacuous comparison: something changed.
+                let untouched = run(tier, 0xD503_201F, offsets);
+                assert_ne!(got, untouched, "tier {tier} word {non_temporal:08x} did nothing");
             }
         }
     }

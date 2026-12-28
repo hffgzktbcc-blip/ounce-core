@@ -1912,6 +1912,13 @@ mod sve {
                         _ => format!(", lsl{shift}"),
                     };
                     format!("[{}, {}{extend}]", xsp(rn), z(zm, esize))
+                } else if debug.contains("address: BaseScalar") {
+                    let (zn, rm) = (inner("zn")?.parse().ok()?, inner("rm")?.parse().ok()?);
+                    if rm == 31 {
+                        format!("[{}]", z(zn, esize))
+                    } else {
+                        format!("[{}, {}]", z(zn, esize), gp(rm, true))
+                    }
                 } else {
                     let zn = inner("zn")?.parse().ok()?;
                     match inner("imm")?.parse::<i64>().ok()? << msz {
@@ -1923,7 +1930,9 @@ mod sve {
                     "{}{}{}",
                     match load {
                         true if f.b("first_fault")? => "ldff1",
+                        true if debug.contains("address: BaseScalar") => "ldnt1",
                         true => "ld1",
+                        false if debug.contains("address: BaseScalar") => "stnt1",
                         false => "st1",
                     },
                     if load && f.b("signed")? { "s" } else { "" },
@@ -2006,11 +2015,14 @@ mod sve {
                 } else {
                     pn(f.u("pg")?)
                 };
-                let m = format!(
-                    "{}{nregs}{}",
-                    if load { "ld" } else { "st" },
-                    ["b", "h", "w", "d"].get(msz as usize)?
-                );
+                // One register is the non-temporal form.
+                let name = match (load, nregs) {
+                    (true, 1) => "ldnt1".to_string(),
+                    (false, 1) => "stnt1".to_string(),
+                    (true, _) => format!("ld{nregs}"),
+                    (false, _) => format!("st{nregs}"),
+                };
+                let m = format!("{name}{}", ["b", "h", "w", "d"].get(msz as usize)?);
                 one(m, &[format!("{{{}}}", registers.join(", ")), pred, address])
             }
             "Ld1Quadword" => {

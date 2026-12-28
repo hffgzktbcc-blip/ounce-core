@@ -18,6 +18,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
   give the same per-test results under `run-elf` as natively, 37 crates and 4,071 tests in all on `ubuntu-24.04-arm`
   ([run 52201796170](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/52201796170)).
 - Added: in `run-elf`, the rest of the SVE and SVE2 instructions that do not touch memory and that a Neoverse-N2 has: integer multiplies by element, dot, complex and matrix products; the predicate-break, permute, carry, bit-permute, AES and SM4 instructions; and the pairwise, complex, widening and BFloat16 floating-point ones with `FADDA`. They stopped the run as `unimplemented_insn` before. Compared with `qemu-aarch64` 8.2.2, not with SVE hardware ([limits](docs/LIMITS.md)). SVE loads and stores still have gaps, and SVE is still not advertised in `AT_HWCAP`.
+- Added: in `run-elf`, the SVE prefetches (`PRFB`, `PRFH`, `PRFW`, `PRFD`) and the non-temporal loads and stores (`LDNT1*`, `STNT1*`), which stopped the run as `unimplemented_insn`. A prefetch does nothing and a non-temporal access is an ordinary one, as the architecture allows.
 
 ## v1.3.0 (2026-12-28)
 
