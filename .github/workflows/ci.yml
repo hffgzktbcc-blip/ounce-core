@@ -184,7 +184,8 @@ jobs:
       matrix:
         # macos-latest is GitHub-hosted Apple Silicon (arm64). It queued too long to run on pull requests, so it
         # runs on pushes to main, the nightly cron (alone), the weekly run and workflow_dispatch.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || github.event.schedule == '30 1 * * *' && fromJSON('["macos-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        # macos-15-intel (x86-64 Mac) and windows-11-arm (AArch64 Windows) run on the same events except the nightly.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || github.event.schedule == '30 1 * * *' && fromJSON('["macos-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest", "macos-15-intel", "windows-11-arm"]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -294,9 +295,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # ubuntu/windows are x86_64, macos-latest is Apple Silicon (MAP_JIT path) and
-        # ubuntu-24.04-arm is AArch64 Linux, where Tier-4 output can be replayed on the host CPU.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-24.04-arm"]') || fromJSON('["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest", "windows-latest"]') }}
+        # ubuntu-latest, windows-latest and macos-15-intel are x86_64, macos-latest is Apple Silicon (MAP_JIT path),
+        # windows-11-arm is AArch64 Windows, and ubuntu-24.04-arm is AArch64 Linux, where Tier-4 output can be replayed
+        # on the host CPU.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-24.04-arm"]') || fromJSON('["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest", "windows-latest", "macos-15-intel", "windows-11-arm"]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

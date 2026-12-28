@@ -67,12 +67,25 @@ pub fn eligible(raw: u32) -> bool {
 const HWCHECK_SOURCE: &str = include_str!("../tools/hwcheck/hwcheck.c");
 
 #[cfg(test)]
+/// The C compiler for the replay helper. On Windows it is clang, which has the helper's inline assembler; `cc` there
+/// is a GCC that cannot build it.
+fn compiler() -> Command {
+    if cfg!(windows) {
+        let mut clang = Command::new("clang");
+        clang.arg("--target=aarch64-pc-windows-msvc");
+        clang
+    } else {
+        Command::new("cc")
+    }
+}
+
+#[cfg(test)]
 /// Builds the replay helper in `dir` with the host C compiler.
 pub fn build_helper(dir: &Path) -> Result<PathBuf, String> {
     let source = dir.join("hwcheck.c");
-    let binary = dir.join("hwcheck");
+    let binary = dir.join(format!("hwcheck{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&source, HWCHECK_SOURCE).map_err(|e| format!("could not write the helper source: {e}"))?;
-    let status = Command::new("cc")
+    let status = compiler()
         .arg("-O1")
         .arg("-o")
         .arg(&binary)
@@ -98,7 +111,7 @@ mod tests {
     #[test]
     fn float_min_max_edge_cases_match_this_cpu() {
         use crate::mmu::{Memory, Permission};
-        if !cfg!(target_arch = "aarch64") || std::process::Command::new("cc").arg("--version").output().is_err() {
+        if !cfg!(target_arch = "aarch64") || compiler().arg("--version").output().is_err() {
             eprintln!("skipped: needs an AArch64 host and a C compiler");
             return;
         }
