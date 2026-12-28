@@ -29,12 +29,12 @@ Ounce-Core is not a faster QEMU. It is a *correctness* emulator: you run an ARM6
 
 Zero install: **[open the playground](https://hffgzktbcc-blip.github.io/ounce-core/playground/)**.
 
-**New on `main`, due in [v1.3.0](docs/releases/v1.3.0.md) (28 December):** GDB debugging (`run-elf --gdb=PORT`); a Tier-4 that compiles vector loads, stores, floating-point and simple atomics, and no longer spends time compiling code that runs only a few times; many fixes found by running everyday programs, so shell pipelines, timers, waits, forked processes and shared memory behave much closer to Linux ([limits](docs/LIMITS.md)); `signalfd` and `sigwait`; more SVE and an experimental 256-bit SVE mode (`run-elf --sve-vl=256`). The archive below is v1.2.0, without these; `cargo install --git https://github.com/hffgzktbcc-blip/ounce-core` builds `main` (add `--features native-jit` for Tier-4).
+**New in [v1.3.0](docs/releases/v1.3.0.md) (28 December):** GDB debugging (`run-elf --gdb=PORT`); a Tier-4 that compiles vector loads, stores, floating-point and simple atomics, and no longer spends time compiling code that runs only a few times; many fixes found by running everyday programs, so shell pipelines, timers, waits, forked processes and shared memory behave much closer to Linux ([limits](docs/LIMITS.md)); `signalfd` and `sigwait`; more SVE and an experimental 256-bit SVE mode (`run-elf --sve-vl=256`).
 
-On your machine, with the v1.2.0 release archive (Linux x86-64 and arm64, macOS Apple Silicon, Windows x86-64; Intel Mac and Windows on Arm archives start with v1.3.0). This Linux/macOS example is the Apple Silicon one; pick your platform's archive from [Releases](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest):
+On your machine, with the v1.3.0 release archive (Linux x86-64 and arm64, macOS Apple Silicon and Intel, Windows x86-64 and arm64). This Linux/macOS example is the Apple Silicon one; pick your platform's archive from [Releases](https://github.com/hffgzktbcc-blip/ounce-core/releases/latest):
 
 ```bash
-curl -LO https://github.com/hffgzktbcc-blip/ounce-core/releases/download/v1.2.0/ounce-core-macos-arm64.tar.gz
+curl -LO https://github.com/hffgzktbcc-blip/ounce-core/releases/download/v1.3.0/ounce-core-macos-arm64.tar.gz
 tar xzf ounce-core-macos-arm64.tar.gz                 # gives ./ounce-core
 curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-core/main/tests/linux-elf/bin/hello.elf
 ./ounce-core run-elf hello.elf --trace-syscalls --report-json=report.json
@@ -110,7 +110,7 @@ The long version is [VISION.md](docs/VISION.md): understand why programs fail, a
 ## In CI
 
 ```yaml
-      - uses: hffgzktbcc-blip/ounce-core@v1.2.0
+      - uses: hffgzktbcc-blip/ounce-core@v1.3.0
         with:
           programs: build/myprog                # an AArch64 Linux ELF
 ```
