@@ -13,6 +13,10 @@ Notable changes to ounce-core. Release notes for the current and recent versions
   store-exclusive pair.
 - Verify: the Sail-model comparison (`tools/sail-oracle`) now sets the model's features from the chip it is compared
   with.
+- Verify: the test suites of thirteen more crates (`aho-corasick`, `fastrand`, `bytecount`, `hashbrown`, `indexmap`,
+  `crossbeam-utils`, `num-traits`, `num-integer`, `unicode-segmentation`, `log`, `ipnet`, `heapless`, `parking_lot`)
+  give the same per-test results under `run-elf` as natively, 37 crates and 4,071 tests in all on `ubuntu-24.04-arm`
+  ([run 52201796170](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/52201796170)).
 
 ## v1.3.0 (2026-12-28)
 
