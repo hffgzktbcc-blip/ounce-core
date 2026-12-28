@@ -111,6 +111,45 @@ static int fault_on_own_stack(void (*fault)(char *, uint64_t *), const char *nam
     return 0;
 }
 
+// Which exception a lone instruction raises: the word and a `ret` in a page of their own, called with `operand` in x0.
+static uint32_t *lone;
+
+static LONG CALLBACK on_lone(EXCEPTION_POINTERS *info) {
+    CONTEXT *c = info->ContextRecord;
+    if (c->Pc != (DWORD64)lone) return EXCEPTION_CONTINUE_SEARCH;
+    seen_code = info->ExceptionRecord->ExceptionCode;
+    c->Pc += 4;   // past it, to the ret
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+static int raise_one(uint32_t word, void *operand) {
+    lone = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    DWORD old;
+    if (!lone) return 1;
+    lone[0] = word;
+    lone[1] = 0xd65f03c0;
+    if (!VirtualProtect(lone, 4096, PAGE_EXECUTE_READ, &old)) return 1;
+    FlushInstructionCache(GetCurrentProcess(), lone, 8);
+    seen_code = 0;
+    ((void (*)(void *))lone)(operand);
+    VirtualFree(lone, 0, MEM_RELEASE);
+    return 0;
+}
+
+// The same in a child process, for words that may end the process before any handler runs.
+static void raise_in_child(const char *name, const char *word) {
+    char cmd[MAX_PATH + 32], self[MAX_PATH];
+    GetModuleFileNameA(NULL, self, sizeof self);
+    snprintf(cmd, sizeof cmd, "\"%s\" word %s", self, word);
+    STARTUPINFOA start = {sizeof start};
+    PROCESS_INFORMATION child;
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &start, &child)) return;
+    WaitForSingleObject(child.hProcess, 30000);
+    DWORD code = 0;
+    GetExitCodeProcess(child.hProcess, &code);
+    printf("%s: the child ended with 0x%lx\n", name, code);
+}
+
 static volatile LONG running;
 
 static DWORD WINAPI spin_thread(void *sp) {
@@ -142,7 +181,14 @@ static void preempt(void) {
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     AddVectoredExceptionHandler(1, on_fault);
-    // The child of the last check: a fault with almost no room below sp, which may end the process.
+    AddVectoredExceptionHandler(1, on_lone);
+    static _Alignas(16) char words16[32];
+    // The children of the checks below: an instruction that may end the process, or a fault with almost no room below sp.
+    if (argc > 2) {
+        if (raise_one((uint32_t)strtoul(argv[2], NULL, 16), words16 + 12)) return 1;
+        printf("  handler got 0x%lx\n", seen_code);
+        return 0;
+    }
     if (argc > 1) return fault_on_own_stack(fault_udf, "udf", (size_t)strtoul(argv[1], NULL, 10));
 
     SYSTEM_INFO s;
@@ -159,6 +205,13 @@ int main(int argc, char **argv) {
     if (fault_on_own_stack(fault_udf, "udf", REGION / 2)) return 1;
     if (fault_on_own_stack(fault_load, "load from address 0", REGION / 2)) return 1;
     preempt();
+    raise_in_child("udf #0", "00000000");
+    raise_in_child("brk #0", "d4200000");
+    raise_in_child("brk #0x4e43 (the engine's launch slot)", "d429c860");
+    raise_in_child("brk #0xf000 (__debugbreak)", "d43e0000");
+    raise_in_child("brk #0xf003 (__fastfail)", "d43e0060");
+    raise_in_child("ldxr x1, [x0] across a 16-byte block", "c85f7c01");
+    raise_in_child("mrs x1, ttbr0_el1", "d5382001");
 
     const char *rooms[] = {"4096", "256", "16"};
     for (int i = 0; i < 3; i++) {
