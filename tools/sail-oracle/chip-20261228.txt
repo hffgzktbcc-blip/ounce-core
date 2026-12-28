@@ -1,0 +1,44 @@
+# Arm's Sail model (sail-arm 329d5009) against a chip, SVE words at VL=128, with the model's features set from the
+# chip. 28 Dec 2026, ubuntu-24.04-arm runners, commit 5c0d0b64. Workflow nightly-fuzz.yml, family=sve, words=5000,
+# sail=true. No emulator is involved in these comparisons. Both runs end red because a few words still differ, each
+# one a decoding flaw in the model (README.md); every such word is listed.
+
+== run 52206033697 (CPU part 0xd49, Neoverse-N2)
+Arm Sail model vs this chip: seed=20261213 words=5000 host=Linux aarch64
+cpu: CPU part	: 0xd49
+DISAGREE 65068d20: model ran it, chip says UNDEFINED
+DISAGREE 451c68bb: chip ran it, model says UNDEFINED
+DISAGREE 653d0b71: model ran it, chip says UNDEFINED
+DISAGREE 653a02e5: model ran it, chip says UNDEFINED
+DISAGREE 65059e33: model ran it, chip says UNDEFINED
+DISAGREE 652120e4: model ran it, chip says UNDEFINED
+DISAGREE 451369a8: chip ran it, model says UNDEFINED
+words: 5000
+both ran it, identical: 2513
+both UNDEFINED: 2445
+MISMATCH: 0
+chip ran it, model says UNDEFINED: 2
+model ran it, chip says UNDEFINED: 5
+model gave no result: 32 (chip ran 0, chip UNDEFINED 32)
+not run on either: 3
+not run on the chip only: 0
+sail_model: features from /proc/cpuinfo, turned off: svepmull ebf16 svef32mm svef64mm sve2p1 sveb16b16 sme smefa64 smef64f64 smei16i64 smef16f16 sme2 sme2p1
+
+== run 52206035908 (CPU part 0xd49, Neoverse-N2)
+Arm Sail model vs this chip: seed=20261214 words=5000 host=Linux aarch64
+cpu: CPU part	: 0xd49
+DISAGREE 652d16e5: model ran it, chip says UNDEFINED
+DISAGREE 6533097e: model ran it, chip says UNDEFINED
+DISAGREE 652a3589: model ran it, chip says UNDEFINED
+DISAGREE 653b1765: model ran it, chip says UNDEFINED
+DISAGREE 652436f2: model ran it, chip says UNDEFINED
+words: 5000
+both ran it, identical: 2499
+both UNDEFINED: 2457
+MISMATCH: 0
+chip ran it, model says UNDEFINED: 0
+model ran it, chip says UNDEFINED: 5
+model gave no result: 38 (chip ran 0, chip UNDEFINED 38)
+not run on either: 1
+not run on the chip only: 0
+sail_model: features from /proc/cpuinfo, turned off: svepmull ebf16 svef32mm svef64mm sve2p1 sveb16b16 sme smefa64 smef64f64 smei16i64 smef16f16 sme2 sme2p1

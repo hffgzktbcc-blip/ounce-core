@@ -23,6 +23,7 @@ while read -r sha f; do fetch "$raw/sail/$SAIL/lib/$f" "$out/lib/$f" "$sha"; don
 
 [ -f "$out/armv9.c" ] || gunzip -kf "$out/armv9.c.gz"
 awk '/^struct zProcState \{/,/^\};/' "$out/armv9.c" > "$out/model_types.h"
+grep -m1 '^enum zFeature {' "$out/armv9.c" >> "$out/model_types.h"
 inc=(-I "$out" -I "$out/lib"); libs=(-lgmp -lz -lm)
 if [ -n "${GMP:-}" ]; then inc+=(-I "$GMP/include"); libs=("$GMP/lib/libgmp.a" -lz -lm); fi
 

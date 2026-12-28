@@ -52,6 +52,8 @@ pub struct Case {
     /// Branch words (`--family branch`): whether the host took the branch (`B 1`) or fell through (`B 0`).
     pub taken: Option<bool>,
     pub fpcr: u32,
+    /// A word that ran just before `word` (`TX` lines: the load-exclusive before its store-exclusive).
+    pub first: Option<u32>,
     pub word: u32,
     pub nzcv_in: u32,
     pub x_in: [u64; 31],
@@ -203,6 +205,7 @@ fn parse_inputs(t: &mut Tok, fpcr: u32, word: u32) -> Result<(Case, Sections), S
         pred: None,
         taken: None,
         fpcr,
+        first: None,
         word,
         nzcv_in,
         x_in,
@@ -302,14 +305,20 @@ pub fn parse_line(line: &str) -> Result<Line, String> {
             }
             Ok(Line::Fault(Box::new(case), sig.to_string()))
         }
-        Some(tag @ ("T" | "TF")) => {
+        Some(tag @ ("T" | "TF" | "TX")) => {
             let fpcr = if tag == "TF" {
                 bounded_hex(&mut t, 32)? as u32
             } else {
                 0
             };
+            let first = if tag == "TX" {
+                Some(bounded_hex(&mut t, 32)? as u32)
+            } else {
+                None
+            };
             let word = bounded_hex(&mut t, 32)? as u32;
             let (mut case, sec_in) = parse_inputs(&mut t, fpcr, word)?;
+            case.first = first;
             if t.next() != Some("=>") {
                 return Err("missing =>".into());
             }
@@ -433,6 +442,13 @@ struct Init {
     data_addr: u64,
     /// SVE predicates to set before the word (None = leave them zero).
     pred: Option<[u16; 16]>,
+    /// A word to run just before the test word (see [`Case::first`]).
+    first: Option<u32>,
+}
+
+/// Where a case starts: at the test word, or one word before it.
+fn start_pc(i: &Init) -> u64 {
+    if i.first.is_some() { WORD_PC - 4 } else { WORD_PC }
 }
 
 fn setup(word: u32, i: &Init) -> (Cpu, Memory) {
@@ -442,12 +458,15 @@ fn setup(word: u32, i: &Init) -> (Cpu, Memory) {
         mmu.write_u32(CODE + 4 * k, SVC0).expect("code page mapped");
     }
     mmu.write_u32(WORD_PC, word).expect("code page mapped");
+    if let Some(first) = i.first {
+        mmu.write_u32(WORD_PC - 4, first).expect("code page mapped");
+    }
     if !i.data.is_empty() {
         mmu.map_range(i.data_addr, i.data.len(), Permission::READ_WRITE);
         mmu.write_bytes(i.data_addr, &i.data).expect("data page mapped");
     }
     let mut cpu = Cpu::new();
-    cpu.regs.pc = WORD_PC;
+    cpu.regs.pc = start_pc(i);
     cpu.regs.x = i.x;
     cpu.regs.sp = i.sp;
     cpu.regs.v = i.v;
@@ -521,10 +540,10 @@ fn exec(engine: Engine, word: u32, init: &Init) -> (Exec, u64) {
                     }
                     Err(
                         crate::cpu::CpuError::UnimplementedInstruction { .. } | crate::cpu::CpuError::Undefined { .. },
-                    ) if pc == WORD_PC => {
+                    ) if pc <= WORD_PC => {
                         return (Exec::Unimplemented, 0);
                     }
-                    Ok(other) if pc == WORD_PC => return (Exec::Other(format!("{other:?}")), 0),
+                    Ok(other) if pc <= WORD_PC => return (Exec::Other(format!("{other:?}")), 0),
                     Ok(_) | Err(_) => {
                         exit = format!("fault {pc:#x}");
                         break;
@@ -535,7 +554,8 @@ fn exec(engine: Engine, word: u32, init: &Init) -> (Exec, u64) {
         }
         Engine::Tier3 => {
             let mut e = Tier3JitEngine::new();
-            e.hot_pc_counters.insert(WORD_PC, Tier3JitEngine::HOT_THRESHOLD - 1);
+            e.hot_pc_counters
+                .insert(start_pc(init), Tier3JitEngine::HOT_THRESHOLD - 1);
             drive(|c, m, n| e.run_slice(c, m, n), &mut cpu, &mut mmu)
         }
         #[cfg(feature = "native-jit")]
@@ -546,7 +566,7 @@ fn exec(engine: Engine, word: u32, init: &Init) -> (Exec, u64) {
             }
             e.tier3
                 .hot_pc_counters
-                .insert(WORD_PC, Tier3JitEngine::HOT_THRESHOLD - 1);
+                .insert(start_pc(init), Tier3JitEngine::HOT_THRESHOLD - 1);
             let exit = drive(|c, m, n| e.run_slice(c, m, n), &mut cpu, &mut mmu);
             native = e.native_insns;
             exit
@@ -638,6 +658,7 @@ fn case_init(c: &Case) -> Init {
         data: c.mem.as_ref().map(|m| m.before.clone()).unwrap_or_default(),
         data_addr: c.mem.as_ref().map_or(DATA, |m| m.addr),
         pred: c.pred.map(|p| p.before),
+        first: c.first,
     }
 }
 
@@ -774,6 +795,7 @@ fn save_difference(
         "reference_provenance": "supplied trace; hardware origin must be established separately",
         "line_number": line_number,
         "word": format!("{:#010x}", c.word),
+        "first_word": c.first.map(|w| format!("{w:#010x}")),
         "harness_pc": format!("{WORD_PC:#x}"),
         "engine": engine_name,
         "tier4_native_instructions_including_wrapper": native,
@@ -844,6 +866,7 @@ fn replay_bundle_inner(args: &[String]) -> Result<(serde_json::Value, bool), Str
     let mut input = register_json(&c.x_in, &c.v_in, c.nzcv_in, 0);
     input["fpcr"] = c.fpcr.into();
     if doc["word"] != format!("{:#010x}", c.word)
+        || doc["first_word"] != serde_json::json!(c.first.map(|w| format!("{w:#010x}")))
         || doc["input"] != input
         || doc["reference"] != register_json(&c.x_out, &c.v_out, c.nzcv_out, c.fpsr_out)
     {
@@ -937,6 +960,7 @@ fn runs_undefined(word: u32) -> bool {
         data: Vec::new(),
         data_addr: DATA,
         pred: None,
+        first: None,
     };
     // A load/store the host calls UNDEFINED that the interpreter decodes would fault here (nothing is mapped), so for
     // that group "the interpreter ran past the decoder" also counts as accepting the word.
@@ -1581,6 +1605,7 @@ fn rand_init(r: &mut Rng) -> Init {
         data,
         data_addr: DATA,
         pred: None,
+        first: None,
     }
 }
 
@@ -2056,6 +2081,43 @@ mod tests {
         assert!(parse_line("H sve_vl=16 junk=1").is_err());
     }
 
+    /// Expected values are derived by hand from the instruction semantics, not copied from an emulator run.
+    #[test]
+    fn a_tx_line_runs_the_load_exclusive_and_then_the_store_succeeds() {
+        let before: [u8; 64] = std::array::from_fn(|i| i as u8);
+        let [new_lo, new_hi] = [0x1122_3344_5566_7788u64, 0x99aa_bbcc_ddee_ff00];
+        // LDXR X1, [X2]; STXR W3, X4, [X2]: X1 gets the old bytes, W3 = 0 (stored), memory gets X4.
+        let mut after = before;
+        after[0x10..0x18].copy_from_slice(&new_lo.to_le_bytes());
+        let inputs = [(2, WIN + 0x10), (3, 0x55), (4, new_lo)];
+        let outputs = [(1, 0x1716_1514_1312_1110), (3, 0)];
+        let single = mline(0xc803_7c44, &inputs, &outputs, &before, &after, None, (0, 0));
+        let single = single.replacen("T ", "TX c85f7c41 ", 1);
+        // LDXP X1, X5, [X2]; STXP W3, X4, X6, [X2]: both halves of the 16 bytes are replaced.
+        let mut after_pair = after;
+        after_pair[0x18..0x20].copy_from_slice(&new_hi.to_le_bytes());
+        let inputs = [(2, WIN + 0x10), (3, 0x55), (4, new_lo), (6, new_hi)];
+        let outputs = [(1, 0x1716_1514_1312_1110), (5, 0x1f1e_1d1c_1b1a_1918), (3, 0)];
+        let pair = mline(0xc823_1844, &inputs, &outputs, &before, &after_pair, None, (0, 0));
+        let pair = pair.replacen("T ", "TX c87f1441 ", 1);
+        for l in [&single, &pair] {
+            let c = case(l);
+            assert!(c.first.is_some(), "{l}");
+            for engine in [
+                Engine::Interp,
+                Engine::Tier3,
+                #[cfg(feature = "native-jit")]
+                Engine::Tier4,
+            ] {
+                assert_eq!(replay_on(&c, engine).0, Outcome::Ran(vec![], 0), "{engine:?}: {l}");
+            }
+        }
+        // Without its load-exclusive the same store fails, so the line's host result must be reported as a mismatch.
+        let mut alone = case(&single);
+        alone.first = None;
+        assert!(matches!(replay(&alone), Outcome::Ran(diffs, _) if !diffs.is_empty()));
+    }
+
     /// Expected memory is derived by hand from the instruction semantics, not copied from an emulator run.
     #[test]
     fn store_immediate_writes_the_register_little_endian_at_base_plus_offset() {
@@ -2289,5 +2351,44 @@ mod tests {
         for p in [ok, bad, disagree, skip, only_k] {
             std::fs::remove_file(p).unwrap();
         }
+    }
+
+    /// `cpu/sve2_qemu.trace` holds one `qemu-aarch64` result for each SVE/SVE2 data-processing form outside the
+    /// auto-vectorisation subset (#648), and the floating-point ones again under a non-default FPCR. Registers,
+    /// predicates, NZCV and the whole of FPSR are compared. The test lives here because `ounce-learn` compiles
+    /// `src/cpu` without this module.
+    #[test]
+    fn sve2_data_processing_forms_match_qemu_on_all_tiers() {
+        let mut engines = vec![Engine::Interp, Engine::Tier3];
+        if tier4_available() {
+            engines.push(Engine::Tier4);
+        }
+        let mut cases = 0;
+        let mut wrong = Vec::new();
+        for line in include_str!("cpu/sve2_qemu.trace")
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+        {
+            let Ok(Line::Test(case)) = parse_line(line) else {
+                panic!("not a test case: {line}");
+            };
+            cases += 1;
+            for &engine in &engines {
+                match replay_on(&case, engine).0 {
+                    Outcome::Ran(diffs, fpsr) if diffs.is_empty() && fpsr == case.fpsr_out => {}
+                    other => wrong.push(format!(
+                        "{:08x} {engine:?}, FPSR {:#x} expected: {other:?}",
+                        case.word, case.fpsr_out
+                    )),
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} differences, first: {:#?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(8)]
+        );
+        assert_eq!(cases, 384);
     }
 }

@@ -49,7 +49,15 @@ pub(super) fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), Cpu
         | SveOp::Ld1Quadword { .. }
         | SveOp::Pfirst { .. }
         | SveOp::Gather { .. }
-        | SveOp::Scatter { .. } => exec_vl(cpu, mem, op),
+        | SveOp::Scatter { .. }
+        | SveOp::ExtPair { .. }
+        | SveOp::Splice { .. }
+        | SveOp::Insert { .. }
+        | SveOp::BrkPair { .. }
+        | SveOp::BrkNext { .. }
+        | SveOp::Pnext { .. }
+        | SveOp::Cterm { .. }
+        | SveOp::Fadda { .. } => exec_vl(cpu, mem, op),
 
         // each segment of the result depends on that segment of the operands
         SveOp::DupGpr { .. }
@@ -124,7 +132,34 @@ pub(super) fn exec(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), Cpu
         | SveOp::Adr { .. }
         | SveOp::Ftssel { .. }
         | SveOp::Ftmad { .. }
-        | SveOp::Fexpa { .. } => segments(cpu, mem, op),
+        | SveOp::Fexpa { .. }
+        | SveOp::MulSame { .. }
+        | SveOp::MulLongElem { .. }
+        | SveOp::IntDot { .. }
+        | SveOp::ComplexInt { .. }
+        | SveOp::MatMul { .. }
+        | SveOp::ShiftWide { .. }
+        | SveOp::PmulVec { .. }
+        | SveOp::PmullQuad { .. }
+        | SveOp::Xar { .. }
+        | SveOp::Rax1 { .. }
+        | SveOp::AddCarryLong { .. }
+        | SveOp::EorInterleaved { .. }
+        | SveOp::BitPerm { .. }
+        | SveOp::ComplexAdd { .. }
+        | SveOp::PairAccumLong { .. }
+        | SveOp::UnsignedEstimate { .. }
+        | SveOp::Crypto { .. }
+        | SveOp::FpPairwise { .. }
+        | SveOp::FpComplexAdd { .. }
+        | SveOp::FpComplexMla { .. }
+        | SveOp::FpComplexMlaElem { .. }
+        | SveOp::FpMulLong { .. }
+        | SveOp::BfDot { .. }
+        | SveOp::BfMatMul { .. }
+        | SveOp::FpPart { .. }
+        | SveOp::Flogb { .. }
+        | SveOp::Frecpx { .. } => segments(cpu, mem, op),
 
         // the lanes work by segment, the flags take in the whole predicate
         SveOp::IntCmpReg { pd, pg, esize, .. }

@@ -10,7 +10,7 @@
 #include <unistd.h>
 #include "sail.h"
 #include "rts.h"
-#include "model_types.h"   // struct zProcState, cut from armv9.c by build.sh
+#include "model_types.h"   // struct zProcState and enum zFeature, cut from armv9.c by build.sh
 
 struct zbits64 { uint64_t zbits; };   // every register struct used below is one 64-bit field
 extern struct zProcState zPSTATE;
@@ -23,6 +23,9 @@ enum kind_zexception { Kind_zError_ConstrainedUnpredictable, Kind_zError_Excepti
     Kind_zError_ReservedEncoding, Kind_zError_SError, Kind_zError_See, Kind_zError_Undefined, Kind_zError_Unpredictable };
 struct zexception { enum kind_zexception kind; };
 extern struct zexception *current_exception;
+struct zfeature_table { size_t len; bool *data; };   // the model's zz5vecz8z5boolz9, indexed by znum_of_Feature
+extern struct zfeature_table zFeatureImpl;
+int64_t znum_of_Feature(enum zFeature);
 
 void model_init(void);
 unit z__InitSystem(unit);
@@ -40,6 +43,53 @@ static struct zProcState reset_state;
 static sail_int num, width;
 static lbits vec;
 
+// The chip's feature set. The model implements features up to Armv9.4, more than the chips it is compared with, so a
+// word of a missing feature ran in the model and was UNDEFINED on the chip. Each feature here is set in the model's
+// table to what the chip lists in /proc/cpuinfo, or in SAIL_CHIP_FEATURES (the same words) on another machine. With
+// neither, the model is left as configured.
+static const struct { const char *name; enum zFeature feature; } chip_features[] = {
+    {"sve2", zFEAT_SVE2}, {"sveaes", zFEAT_SVE_AES}, {"svepmull", zFEAT_SVE_PMULL128},
+    {"svebitperm", zFEAT_SVE_BitPerm}, {"svesha3", zFEAT_SVE_SHA3}, {"svesm4", zFEAT_SVE_SM4},
+    {"svei8mm", zFEAT_I8MM}, {"svebf16", zFEAT_BF16}, {"ebf16", zFEAT_EBF16}, {"svef32mm", zFEAT_F32MM},
+    {"svef64mm", zFEAT_F64MM}, {"sve2p1", zFEAT_SVE2p1}, {"sveb16b16", zFEAT_SVE_B16B16},
+    {"sme", zFEAT_SME}, {"smefa64", zFEAT_SME_FA64}, {"smef64f64", zFEAT_SME_F64F64},
+    {"smei16i64", zFEAT_SME_I16I64}, {"smef16f16", zFEAT_SME_F16F16}, {"sme2", zFEAT_SME2}, {"sme2p1", zFEAT_SME2p1},
+};
+static char feature_report[1024];
+
+static pid_t report_pid;
+// A child that fails a model assertion leaves through exit() too; only the harness itself prints.
+static void report_features(void) { if (getpid() == report_pid) fputs(feature_report, stderr); }
+
+static void use_chip_features(void) {
+    static char line[8192];
+    const char *list = getenv("SAIL_CHIP_FEATURES"), *from = "SAIL_CHIP_FEATURES";
+    if (!list) {
+        FILE *f = fopen("/proc/cpuinfo", "r");
+        from = "/proc/cpuinfo";
+        while (f && fgets(line, sizeof line, f))
+            if (!strncmp(line, "Features", 8) && strchr(line, ':')) { list = strchr(line, ':') + 1; break; }
+        if (f) fclose(f);
+    }
+    // An x86 /proc/cpuinfo has no "Features" line; an AArch64 one without "sve" cannot be what is compared.
+    char words[8192];
+    snprintf(words, sizeof words, " %s ", list ? list : "");
+    for (char *c = words; *c; c++) if (*c == '\n' || *c == '\t' || *c == ',') *c = ' ';
+    if (!strstr(words, " sve ")) {
+        snprintf(feature_report, sizeof feature_report, "sail_model: features as the model is configured (no chip SVE feature list)\n");
+        return;
+    }
+    size_t n = (size_t)snprintf(feature_report, sizeof feature_report, "sail_model: features from %s, turned off:", from);
+    for (size_t i = 0; i < sizeof chip_features / sizeof *chip_features; i++) {
+        char want[32];
+        snprintf(want, sizeof want, " %s ", chip_features[i].name);
+        int has = strstr(words, want) != NULL;
+        zFeatureImpl.data[znum_of_Feature(chip_features[i].feature)] = has;
+        if (!has && n < sizeof feature_report) n += (size_t)snprintf(feature_report + n, sizeof feature_report - n, " %s", chip_features[i].name);
+    }
+    if (n < sizeof feature_report) snprintf(feature_report + n, sizeof feature_report - n, "\n");
+}
+
 static void start(void) {
     static int started;
     if (started) return;
@@ -53,6 +103,9 @@ static void start(void) {
     mpz_set_ui(num, 1);
     z__SetConfig("cpu.has_arm_v9-0", num);   // Armv9.0-A with SVE2, the level of a Neoverse-N2
     z__InitSystem(UNIT);
+    use_chip_features();   // after reset, which fills the model's feature table
+    report_pid = getpid();
+    atexit(report_features);   // at the end, where the fuzz job's tail of this log keeps it
     zCPTR_EL3.zbits = (zCPTR_EL3.zbits | (1u << 8)) & ~(uint64_t)(1u << 10);   // EZ=1, TFP=0
     zZCR_EL3.zbits = 0;                                                        // LEN=0: 128 bits
     reset_state = zPSTATE;

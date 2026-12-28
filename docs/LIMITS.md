@@ -421,8 +421,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   Interpreter, Tier-3 and Tier-4 under default and seeded schedules; because guest threads run sequentially on one host
   thread, the emulator satisfies sequential consistency (a strict subset of Armv8-A) and never generates weak non-SC
   behaviours permitted on real Arm hardware.
-- The engines agree on the output of any program without data races, but they switch threads at different instructions,
-  so instruction counts differ.
+- The engines agree on the output of any program without data races. Instruction counts can differ between them.
 - A futex is its address together with `FUTEX_PRIVATE_FLAG`, as on Linux: private and shared waiters on one word are
   woken apart, and the kernel's own wakes (`CLONE_CHILD_CLEARTID`, the robust list) are shared ones (`futexkeys.elf`).
   A shared futex on a `MAP_SHARED` page belongs to the page, so a wake reaches waiters in every process that maps it
@@ -947,7 +946,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - The forms with an immediate operand also run on all three: `ADD`/`SUB`/`SUBR`/`SQADD`/`UQADD`/`SQSUB`/`UQSUB`,
   `SMAX`/`SMIN`/`UMAX`/`UMIN`/`MUL`, `AND`/`ORR`/`EOR`/`DUPM`, `FMOV` (`FDUP`, and predicated `FCPY`), unpredicated
   `LSL`/`LSR`/`ASR`, `ASRD`, predicated `FADD`/`FSUB`/`FSUBR`/`FMUL`/`FMAXNM`/`FMINNM`/`FMAX`/`FMIN` with their
-  constant, and `FCM{GE,GT,LT,LE,EQ,NE}` with `#0.0`. Wide-element shifts are not implemented. These were
+  constant, and `FCM{GE,GT,LT,LE,EQ,NE}` with `#0.0`. These were
   checked against `qemu-aarch64` 8.2.2 (`-cpu max,sve128=on`), **not against SVE hardware**: every immediate value of
   every encoding, with mostly fixed register fields and random plus edge-case inputs (`FPCR` `RMode`/`FZ`/`FZ16`/`DN`
   swept for the FP forms), gave the same results, `FPSR` and NZCV on all three, and the decoder accepts exactly the
@@ -978,7 +977,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   widening multiplies `SQDMULLB`/`SQDMULLT` (the three wide element sizes) and their accumulating forms
   `SQDMLALB`/`SQDMLALT`/`SQDMLSLB`/`SQDMLSLT`, and the saturating extract narrow
   `SQXTNB`/`SQXTNT`/`UQXTNB`/`UQXTNT`/`SQXTUNB`/`SQXTUNT` (all three source sizes), and the shift right narrow
-  `SHRNB`/`SHRNT`/`RSHRNB`/`RSHRNT`/`SQSHRNB`/`SQSHRNT`/`SQRSHRNB`/`SQRSHRNT`/`UQSHRNB`/`UQSHRNT`/`UQRSHRNB`/`UQRSHRNT`/`SQSHRUNB`/`SQSHRUNT`/`SQRSHRUNB`/`SQRSHRUNT` (all three source sizes and every shift amount), and the narrowing adds and subtracts `ADDHNB`/`ADDHNT`/`RADDHNB`/`RADDHNT`/`SUBHNB`/`SUBHNT`/`RSUBHNB`/`RSUBHNT` (all three source sizes), and the shift left long `SSHLLB`/`SSHLLT`/`USHLLB`/`USHLLT` (all three source sizes and every shift amount), and the shift right and accumulate `SSRA`/`USRA`/`SRSRA`/`URSRA` and shift and insert `SRI`/`SLI` (all four element sizes and every shift amount), and the polynomial multiply long `PMULLB`/`PMULLT` (H from B and D from S), also run (the first SVE2 pieces; the rest of SVE2 is not built).
+  `SHRNB`/`SHRNT`/`RSHRNB`/`RSHRNT`/`SQSHRNB`/`SQSHRNT`/`SQRSHRNB`/`SQRSHRNT`/`UQSHRNB`/`UQSHRNT`/`UQRSHRNB`/`UQRSHRNT`/`SQSHRUNB`/`SQSHRUNT`/`SQRSHRUNB`/`SQRSHRUNT` (all three source sizes and every shift amount), and the narrowing adds and subtracts `ADDHNB`/`ADDHNT`/`RADDHNB`/`RADDHNT`/`SUBHNB`/`SUBHNT`/`RSUBHNB`/`RSUBHNT` (all three source sizes), and the shift left long `SSHLLB`/`SSHLLT`/`USHLLB`/`USHLLT` (all three source sizes and every shift amount), and the shift right and accumulate `SSRA`/`USRA`/`SRSRA`/`URSRA` and shift and insert `SRI`/`SLI` (all four element sizes and every shift amount), and the polynomial multiply long `PMULLB`/`PMULLT` (H from B and D from S), also run.
 - The predicated unary instructions `SXTB`/`SXTH`/`SXTW`/`UXTB`/`UXTH`/`UXTW`, `CLS`, `CLZ`, `CNT`, `CNOT`, `NOT`,
   `REVB`/`REVH`/`REVW` and `RBIT` also run on all three.
 - The predicated shifts by vector `ASR`, `LSR` and `LSL`, their reversed forms `ASRR`, `LSRR` and `LSLR`, and the forms
@@ -989,7 +988,12 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   stop earlier and leave other values there, so only a program that goes by `FFR` gets the same answer everywhere.
 - `INCP`, `DECP`, `SQINCP`, `UQINCP`, `SQDECP` and `UQDECP`, and the SVE2 `WHILEGE`, `WHILEGT`, `WHILEHS` and `WHILEHI`,
   also run on all three.
-- The gather loads and scatter stores (`LD1*` and `ST1*` with vector addresses), except the non-temporal ones, also run on all three. A scatter store that faults writes nothing.
+- The gather loads and scatter stores (`LD1*` and `ST1*` with vector addresses) also run on all three. A scatter store that faults writes nothing.
+- The non-temporal loads and stores `LDNT1*` and `STNT1*` (contiguous, and the SVE2 vector-plus-scalar gathers and
+  scatters) run as their ordinary counterparts, and the prefetches `PRFB`/`PRFH`/`PRFW`/`PRFD` do nothing, on all three
+  at both vector lengths. From a local run that is not committed: 960 cases at each length gave the same registers and
+  memory as `qemu-aarch64` 8.2.2 (at 128 bits on the interpreter and Tier-3, at 256 on the interpreter).
+  The `sve-kat` harness includes these forms, so CI compares them with its `ubuntu-24.04-arm` runner at 128 bits.
 - The bitwise reductions `ORV`, `EORV` and `ANDV` also run on all three.
 - `LASTA`, `LASTB`, `CLASTA` and `CLASTB` also run on all three.
 - The SVE2 `HISTSEG`, `HISTCNT`, `MATCH` and `NMATCH` also run on all three.
@@ -1005,8 +1009,24 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - The SVE2 pointer overlap predicates `WHILEWR` and `WHILERW` also run on all three. For pointers less than one element
   apart but not equal they follow the Arm pseudocode (every element active); `qemu-aarch64` 8.2.2 makes none active
   there. The `sve-kat` harness includes these cases, so CI compares them with its `ubuntu-24.04-arm` runner.
-- Remaining SVE encodings, the rest of SVE2, SME and MTE remain unimplemented, and none of these is advertised in
-  `AT_HWCAP` or `AT_HWCAP2` yet.
+- The other SVE and SVE2 instructions that do not touch memory and that a Neoverse-N2 has also run on all three:
+  integer multiplies by element, `SDOT`/`UDOT`/`USDOT`/`SUDOT`, `CMLA`, `SQRDCMLAH`, `CDOT` and `SMMLA`/`UMMLA`/`USMMLA`;
+  `BRKPA`/`BRKPB`/`BRKN`, `PNEXT`, `CTERMEQ`/`NE`, constructive `EXT`, `SPLICE`, `INSR`; the unpredicated shifts by 64-bit
+  elements, `XAR`, `RAX1`, `ADCLB`/`SBCLB`, `EORBT`/`EORTB`, `BEXT`/`BDEP`/`BGRP`, `CADD`/`SQCADD`, `PMUL`, `PMULLB`/`T`
+  with a 128-bit result, `SADALP`/`UADALP`, `URECPE`/`URSQRTE`, AES and SM4; and in floating point the pairwise
+  `FADDP`/`FMAXP`/`FMINP`/`FMAXNMP`/`FMINNMP`, `FCADD`, `FCMLA`, `FMLALB`/`T`, `FMLSLB`/`T`, `BFMLALB`/`T`, `BFDOT`,
+  `BFMMLA`, `FCVTNT`, `FCVTLT`, `FCVTX`, `FCVTXNT`, `BFCVT`, `BFCVTNT`, `FLOGB`, `FRECPX` and `FADDA`. On a chip: a
+  dispatched run on an `ubuntu-24.04-arm` runner (Neoverse-V3, 128-bit vectors; run 52174044362, seed 20261227) compared
+  505,524 random SVE words that do not touch memory with Tier-3 and Tier-4: 0 unimplemented, 0 mismatches. Also checked
+  against `qemu-aarch64` 8.2.2 (`-cpu neoverse-n2`, 128-bit vectors), from local runs that are not
+  committed: of 160,000 random SVE words that do not touch memory, QEMU ran 80,714, and ounce-core gives the same
+  registers, predicates and NZCV for all but the one `WHILEWR` case above; about a million more cases of the new
+  floating-point forms, under `FPCR` 0 and eight other values, gave the same results and `FPSR`; and 1,536 cases of the
+  new forms at 256 bits (`--sve-vl=256`) matched QEMU at the same length. `cargo test` replays 384 of the results, one or
+  more for each form ([`src/cpu/sve2_qemu.trace`](../src/cpu/sve2_qemu.trace)).
+- Still unimplemented: SVE loads and stores such as the non-temporal ones (`LDNT1*`, `STNT1*`) and the prefetches
+  (`PRFB`/`H`/`W`/`D`); the SVE forms that need features a Neoverse-N2 lacks (`PSEL`, `REVD`, `SCLAMP`, `UCLAMP`, `.Q`
+  `ZIP`/`UZP`/`TRN`, `FMMLA` and the rest of SVE2.1); SME and MTE. SVE is not advertised in `AT_HWCAP` or `AT_HWCAP2` yet.
 - Tried unimplemented encodings (e.g. `SADDV .D`, SME `ZERO`, MTE `STG` and `IRG`) stop the run as `unimplemented_insn`
   (`exit_code` 10, status 71).
 - The EL0 DC operations that require MTE - DC GVA, GZVA, CGVAC, CGDVAC, CGVAP, CGDVAP, CGVADP, CGDVADP, CIGVAC and

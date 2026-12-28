@@ -37,6 +37,14 @@ pkg-fmt = "tgz"
 pkg-url = "{ repo }/releases/download/v{ version }/ounce-core-windows-x86_64.zip"
 pkg-fmt = "zip"
 
+[package.metadata.binstall.overrides.x86_64-apple-darwin]
+pkg-url = "{ repo }/releases/download/v{ version }/ounce-core-macos-x86_64.tar.gz"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/ounce-core-windows-arm64.zip"
+pkg-fmt = "zip"
+
 [workspace]
 members = [".", "crates/ounce-recompiler", "crates/ounce-nce"]
 
@@ -61,7 +69,7 @@ decode-oracle = []
 
 [dependencies]
 byteorder = "1.5.0"
-ounce-nce = { path = "crates/ounce-nce", version = "0.2.0", optional = true }
+ounce-nce = { path = "crates/ounce-nce", version = "0.2.1", optional = true }
 ounce-recompiler = { path = "crates/ounce-recompiler", version = "0.3.0", optional = true }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
