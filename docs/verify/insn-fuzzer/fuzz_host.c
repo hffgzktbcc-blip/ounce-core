@@ -112,6 +112,9 @@ void tmpl_sve_end(void);
 void tmpl_br_start(void);
 void tmpl_br_word(void);
 void tmpl_br_end(void);
+void tmpl_x_start(void);
+void tmpl_x_word(void);
+void tmpl_x_end(void);
 #define LDRP(n) ".inst 0x85800220 + ((" #n ">>3)<<16) + ((" #n "&7)<<10) + " #n "\n"   /* ldr pn, [x17, #n, mul vl] */
 #define STRP(n) ".inst 0xe5800040 + ((" #n ">>3)<<16) + ((" #n "&7)<<10) + " #n "\n"   /* str pn, [x2, #n, mul vl] */
 #define SVE_PRE "add x17, x16, #1552\n" \
@@ -127,7 +130,7 @@ void tmpl_br_end(void);
 // output block. A branch word must use imm = +4 so that taken means "land on the pad".
 #define BR_FIRST PUSH01 "mov x1, #0\nb 7f\n" PUSH01 "mov x1, #1\n7:\n"
 #define BR_SECOND "str x1, [x0, #848]\n"
-#define TMPL(sfx, pre, post, first, second) \
+#define TMPL(sfx, pre, post, first, second, lead) \
     ".text\n.p2align 4\n" \
     ".globl " SYM "tmpl" sfx "_start\n" SYM "tmpl" sfx "_start:\n" \
     "sub sp, sp, #176\n" \
@@ -147,7 +150,7 @@ void tmpl_br_end(void);
     "ldp x18, x19, [x16, #144]\nldp x20, x21, [x16, #160]\nldp x22, x23, [x16, #176]\nldp x24, x25, [x16, #192]\n" \
     "ldp x26, x27, [x16, #208]\nldp x28, x29, [x16, #224]\nldr x30, [x16, #240]\n" \
     "ldr x17, [x16, #136]\nldr x16, [x16, #128]\n" \
-    ".globl " SYM "tmpl" sfx "_word\n" SYM "tmpl" sfx "_word:\nnop\n" \
+    ".globl " SYM "tmpl" sfx "_word\n" SYM "tmpl" sfx "_word:\n" lead "nop\n" \
     first \
     "ldr x0, [sp, #176]\n" \
     "add x0, x0, #768\n" \
@@ -168,9 +171,10 @@ void tmpl_br_end(void);
     "ldp d8, d9, [sp, #96]\nldp d10, d11, [sp, #112]\nldp d12, d13, [sp, #128]\nldp d14, d15, [sp, #144]\n" \
     "add sp, sp, #176\nret\n" \
     ".globl " SYM "tmpl" sfx "_end\n" SYM "tmpl" sfx "_end:\nnop\n"
-__asm__(TMPL("", "", "", PUSH01, ""));
-__asm__(TMPL("_sve", SVE_PRE, SVE_POST, PUSH01, ""));
-__asm__(TMPL("_br", "", "", BR_FIRST, BR_SECOND));
+__asm__(TMPL("", "", "", PUSH01, "", ""));
+__asm__(TMPL("_sve", SVE_PRE, SVE_POST, PUSH01, "", ""));
+__asm__(TMPL("_br", "", "", BR_FIRST, BR_SECOND, ""));
+__asm__(TMPL("_x", "", "", PUSH01, "", "nop\n"));   // two slots, for a load-exclusive and its store-exclusive
 
 static sigjmp_buf jb;
 // 0 = SIGILL (UNDEFINED), 1 = SIGSEGV, 2 = SIGBUS. A fault outside a test word is a bug in this program: the handler
@@ -266,7 +270,8 @@ static uint32_t gen_word(void) {
 }
 
 // ---- shared execution of one case ------------------------------------------------------------------
-static uint8_t *page; static size_t woff, woff_sve, woff_br; static void (*fn)(ctx_t *), (*fn_sve)(ctx_t *), (*fn_br)(ctx_t *);
+static uint8_t *page; static size_t woff, woff_sve, woff_br, woff_x; static void (*fn)(ctx_t *), (*fn_sve)(ctx_t *), (*fn_br)(ctx_t *), (*fn_x)(ctx_t *);
+#define X_OFF 12288    /* the "_x" template copy */
 #define SVE_OFF 8192   /* the "_sve" template copy sits this far into the JIT page */
 #define BR_OFF 4096    /* the "_br" template copy; the plain one is under 4096 bytes */
 static ctx_t c;
@@ -293,11 +298,8 @@ static void print_inputs(void) {
     if (g_pred) print_preds(c.pin);
 }
 
-// The T (or TF) line of a case that ran: inputs, "=>", outputs.
-static void print_result(uint32_t w, uint64_t fpcr) {
-    if (fpcr) printf("TF %llx %08x", (unsigned long long)fpcr, w);
-    else printf("T %08x", w);
-    print_inputs();
+// The output half of a T, TF or TX line: "=>", registers, sections and the newline.
+static void print_outputs(void) {
     printf(" => %llx %llx", (unsigned long long)(c.onzcv >> 28), (unsigned long long)c.ofpsr);
     for (int i = 0; i < 31; i++) printf(" %llx", (unsigned long long)c.ox[i]);
     for (int i = 0; i < 32; i++) printf(" %016llx%016llx", (unsigned long long)c.ov[2 * i + 1], (unsigned long long)c.ov[2 * i]);
@@ -305,6 +307,14 @@ static void print_result(uint32_t w, uint64_t fpcr) {
     if (g_pred) print_preds(c.pout);
     if (g_br) printf(" B %d", (int)(c.taken & 1));
     printf("\n");
+}
+
+// The T (or TF) line of a case that ran: inputs, "=>", outputs.
+static void print_result(uint32_t w, uint64_t fpcr) {
+    if (fpcr) printf("TF %llx %08x", (unsigned long long)fpcr, w);
+    else printf("T %08x", w);
+    print_inputs();
+    print_outputs();
 }
 
 // Runs word `w` under FPCR `fpcr` with the registers in `c`, prints one trace line (T, TF when fpcr != 0, U, or S).
@@ -337,6 +347,38 @@ static void run_case(uint32_t w, uint64_t fpcr) {
     in_case = 0;
     nt++;
     print_result(w, fpcr);
+#endif
+}
+
+// Runs the load-exclusive `load` and the store-exclusive `store` back to back and prints a TX line. A monitor lost in
+// between (an interrupt, say) fails the store, which the architecture allows, so the pair is run again from the same
+// state, up to 100 times; a store that still fails is recorded as it is and compared like any other result.
+static void run_excl_pair(uint32_t load, uint32_t store) {
+#ifndef FUZZ_HOST_MODEL
+    JIT_WRITE(1);
+    memcpy(page + woff_x, &load, 4);
+    memcpy(page + woff_x + 4, &store, 4);
+    JIT_WRITE(0);
+    ICACHE(page + woff_x, 8);
+    c.fpcr = 0;
+    if (sigsetjmp(jb, 1)) {
+        fprintf(stderr, "fuzz_host: exclusive pair %08x %08x raised signal %d; nothing can be concluded\n", load, store, (int)g_sig);
+        exit(1);
+    }
+    for (int tries = 0; tries < 100; tries++) {
+        memcpy(data_page, win_in, WIN);
+        in_case = 1;
+        __asm__ volatile("clrex" ::: "memory");
+        fn_x(&c);
+        in_case = 0;
+        if (c.ox[(store >> 16) & 31] == 0) break;
+    }
+    nt++;
+    printf("TX %08x %08x", load, store);
+    print_inputs();
+    print_outputs();
+#else
+    (void)load; (void)store;
 #endif
 }
 
@@ -480,12 +522,40 @@ static uint32_t gen_atomic_word(void) {
 
 // --family excl: LDXR/LDAXR/STXR/STLXR (B, H, W, X) and LDXP/LDAXP/STXP/STLXP, addressed like the atomics. run_case()
 // clears the monitor first, so a load-exclusive is an ordinary comparison and a store-exclusive must report failure and
-// leave memory alone. A store-exclusive that SUCCEEDS needs two instructions and is not covered here: the host's monitor
-// can clear between them.
+// leave memory alone. A store-exclusive that SUCCEEDS needs a load-exclusive just before it: excl_pair_case().
 static uint32_t gen_excl_word(void) {
     uint32_t w = (uint32_t)rnd();
     if (rnd() % 4 == 0) return fixed(w, 0xBFA00000, 0x88200000);   // pairs (32- and 64-bit elements)
     return fixed(w, 0x3FA00000, 0x08000000);                       // single register
+}
+
+// A load-exclusive, then a store-exclusive of the same size to the same address, so that the store succeeds. No register
+// choice that the architecture leaves CONSTRAINED UNPREDICTABLE: the loaded registers differ from the base (and from
+// each other), and the status register differs from the base and from the stored registers.
+static void excl_pair_case(void) {
+    uint32_t pair = rnd() % 4 == 0;
+    uint32_t size = pair ? 2 + (uint32_t)(rnd() & 1) : (uint32_t)(rnd() % 4);
+    int rn = (int)pick_reg(-1, -1);
+    int lt = (int)pick_reg(rn, -1), lt2 = (int)pick_reg(rn, lt);
+    int st = rnd() % 16 ? (int)pick_reg(-1, -1) : 31, st2 = (int)pick_reg(-1, -1);   // stored registers; 31 is XZR
+    int rs = (int)pick_reg(rn, st);
+    while (pair && rs == st2) rs = (int)pick_reg(rn, st);
+    uint32_t acquire = (uint32_t)(rnd() & 1) << 15, release = (uint32_t)(rnd() & 1) << 15;
+    uint32_t load = size << 30 | acquire | (uint32_t)rn << 5 | (uint32_t)lt;
+    uint32_t store = size << 30 | release | (uint32_t)rs << 16 | (uint32_t)rn << 5 | (uint32_t)st;
+    load |= pair ? 0x087F0000u | (uint32_t)lt2 << 10 : 0x085F7C00u;
+    store |= pair ? 0x08200000u | (uint32_t)st2 << 10 : 0x08007C00u;
+    for (int i = 0; i < 31; i++) c.x[i] = rand_x();
+    c.x[18] = 0;
+    c.nzcv = (uint64_t)(rnd() & 0xF) << 28;
+    for (int i = 0; i < 64; i++) c.v[i] = rand_v64(rnd() % 6);
+    for (int i = 0; i < WIN; i += 8) { uint64_t r = rnd(); memcpy(data_page + i, &r, 8); }
+    memcpy(win_in, data_page, WIN);
+    uint64_t bytes = (uint64_t)(1u << size) << pair;   // exclusives must be aligned to the whole access
+    c.x[rn] = (uintptr_t)data_page + rnd() % (WIN / bytes) * bytes;
+    g_mem = 1;
+    g_pred = g_br = 0;
+    run_excl_pair(load, store);
 }
 
 // --family branch: the conditional branches with a register or flag condition (B.cond, BC.cond, CBZ, CBNZ, TBZ, TBNZ) and
@@ -991,6 +1061,14 @@ int main(int argc, char **argv) {
     ICACHE(page, tlen);
     ICACHE(page + SVE_OFF, tlen_sve);
     ICACHE(page + BR_OFF, tlen_br);
+    size_t tlen_x = (uintptr_t)tmpl_x_end - (uintptr_t)tmpl_x_start;
+    if (SVE_OFF + tlen_sve >= X_OFF || X_OFF + tlen_x >= 16384) { fprintf(stderr, "template copies overlap in the JIT page\n"); return 1; }
+    JIT_WRITE(1);
+    memcpy(page + X_OFF, (void *)tmpl_x_start, tlen_x);
+    JIT_WRITE(0);
+    ICACHE(page + X_OFF, tlen_x);
+    fn_x = (void (*)(ctx_t *))(page + X_OFF);
+    woff_x = X_OFF + ((uintptr_t)tmpl_x_word - (uintptr_t)tmpl_x_start);
     fn_br = (void (*)(ctx_t *))(page + BR_OFF);
     woff_br = BR_OFF + ((uintptr_t)tmpl_br_word - (uintptr_t)tmpl_br_start);
     fn = (void (*)(ctx_t *))page;
@@ -1092,10 +1170,14 @@ int main(int argc, char **argv) {
         }
         run_case(w, fpcr_mix ? mixes[rnd() % 10] : 0);
     }
+    // After the single words, so that their stream for a seed does not change.
+    uint64_t pairs = strcmp(family, "excl") || wmask ? 0 : count / 4;
+    for (uint64_t n = 0; n < pairs; n++) excl_pair_case();
     print_host_identity();
     fprintf(stderr, "fuzz_host seed=%llu words=%llu executed=%llu undefined(SIGILL)=%llu", (unsigned long long)sd,
             (unsigned long long)count, (unsigned long long)nt, (unsigned long long)nu);
     if (nf || nk) fprintf(stderr, " faulted(SIGSEGV/SIGBUS)=%llu skipped(K)=%llu", (unsigned long long)nf, (unsigned long long)nk);
+    if (pairs) fprintf(stderr, " exclusive-pairs=%llu", (unsigned long long)pairs);
     fprintf(stderr, "\n");
     return 0;
 }

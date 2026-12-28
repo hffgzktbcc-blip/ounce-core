@@ -4,6 +4,21 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Fixed: in `run-elf`, on Tier-3 (the default) and Tier-4 a guest thread's turn could end at a function return, so
+  threads switched far more often than the documented 20,000 instructions. Multi-threaded programs ran slower, and
+  `crossbeam-channel` 0.5.17's `golang` tests did not finish.
+- Added: release archives for Intel Mac (`ounce-core-macos-x86_64.tar.gz`) and Windows on Arm
+  (`ounce-core-windows-arm64.zip`), with `cargo binstall` and GitHub Action support.
+- Verify: the hardware fuzzer's `excl` family now also checks a store-exclusive that succeeds, as a load-exclusive and
+  store-exclusive pair.
+- Verify: the Sail-model comparison (`tools/sail-oracle`) now sets the model's features from the chip it is compared
+  with.
+- Verify: the test suites of thirteen more crates (`aho-corasick`, `fastrand`, `bytecount`, `hashbrown`, `indexmap`,
+  `crossbeam-utils`, `num-traits`, `num-integer`, `unicode-segmentation`, `log`, `ipnet`, `heapless`, `parking_lot`)
+  give the same per-test results under `run-elf` as natively, 37 crates and 4,071 tests in all on `ubuntu-24.04-arm`
+  ([run 52201796170](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/52201796170)).
+- Added: in `run-elf`, the rest of the SVE and SVE2 instructions that do not touch memory and that a Neoverse-N2 has: integer multiplies by element, dot, complex and matrix products; the predicate-break, permute, carry, bit-permute, AES and SM4 instructions; and the pairwise, complex, widening and BFloat16 floating-point ones with `FADDA`. They stopped the run as `unimplemented_insn` before. Compared with `qemu-aarch64` 8.2.2, not with SVE hardware ([limits](docs/LIMITS.md)). SVE loads and stores still have gaps, and SVE is still not advertised in `AT_HWCAP`.
+- Added: in `run-elf`, the SVE prefetches (`PRFB`, `PRFH`, `PRFW`, `PRFD`) and the non-temporal loads and stores (`LDNT1*`, `STNT1*`), which stopped the run as `unimplemented_insn`. A prefetch does nothing and a non-temporal access is an ordinary one, as the architecture allows.
 - Changed: `run-elf --cpu=tier4` translates a block after 1024 entries, not 64, so short programs run faster under Tier-4.
   `OUNCE_TIER4_THRESHOLD` sets the count. `diverge` and `lab` keep 64, so that they compare compiled code.
 - Fixed: in `run-elf`, a process that only computed kept the CPU for ever unless it shared memory, so a parent that looked at a busy child (`waitpid` with `WNOHANG`, a `timeout`, a pipe read) never ran again and the run ended with the instruction budget used up. Processes now take turns every 1,000,000 instructions.

@@ -27,8 +27,15 @@
 //! - Permutes: vector and predicate `ZIP1`/`ZIP2`/`UZP1`/`UZP2`/`TRN1`/`TRN2`, `EXT` (destructive), one-register `TBL`, `REV` (vector and predicate), and `SUNPKLO`/`SUNPKHI`/`UUNPKLO`/`UUNPKHI`/`PUNPKLO`/`PUNPKHI`
 //! - Predicated (`Pg/M`) conversions `SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU` (half, single and double, same-size and mixed-size) and `FCVT` between half, single and double (an `FCVTZS` result narrower than its container is sign-extended, as on hardware)
 
+mod float;
+mod integer;
 mod maths;
+mod mul;
 mod wide;
+
+pub use float::{FpPairOp, FpPartOp};
+pub use integer::{BitPermOp, SveCryptoOp};
+pub use mul::{ComplexIntOp, LongMulOp, SameMulOp};
 
 use crate::mmu::Memory;
 
@@ -162,6 +169,8 @@ pub enum VectorAddress {
     },
     /// `[Zn.<T>{, #imm}]`: each lane of `Zn` plus `imm` elements.
     Bases { zn: u8, imm: u8 },
+    /// `[Zn.<T>{, Xm}]`: each lane of `Zn` plus `Xm` (31 is `XZR`). Only `LDNT1*` and `STNT1*` have it.
+    BaseScalar { zn: u8, rm: u8 },
 }
 
 /// How a lane of `Zm` becomes an offset.
@@ -337,6 +346,271 @@ pub enum FpZeroCmpOp {
 /// Decoded SVE instruction in the PR 1 + PR 2 + PR 3 auto-vectorisation subset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SveOp {
+    /// `FADDP`, `FMAXNMP`, `FMINNMP`, `FMAXP` and `FMINP`.
+    FpPairwise {
+        zdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+        op: FpPairOp,
+    },
+    /// `FCADD`; rotation 90 or 270 degrees.
+    FpComplexAdd {
+        zdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+        rot90: bool,
+    },
+    /// `FCMLA` on vectors; `rot` is the rotation in quarter turns.
+    FpComplexMla {
+        zda: u8,
+        pg: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        rot: u8,
+    },
+    /// `FCMLA` by element.
+    FpComplexMlaElem {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        index: u8,
+        rot: u8,
+    },
+    /// `FMLALB`/`T`, `FMLSLB`/`T` and, with `bfloat`, `BFMLALB`/`T`.
+    FpMulLong {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        index: Option<u8>,
+        top: bool,
+        sub: bool,
+        bfloat: bool,
+    },
+    BfDot {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        index: Option<u8>,
+    },
+    BfMatMul {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+    },
+    /// The predicated conversions that use the top halves, round to odd or make BFloat16.
+    FpPart {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        op: FpPartOp,
+    },
+    Flogb {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+    },
+    Frecpx {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+    },
+    /// The strictly ordered reduction `FADDA`.
+    Fadda {
+        vdn: u8,
+        pg: u8,
+        zm: u8,
+        esize: u8,
+    },
+    /// `ASR`, `LSR` and `LSL` (unpredicated) by the 64-bit element of `Zm` that overlaps each lane.
+    ShiftWide {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        kind: ShiftKind,
+    },
+    /// `PMUL` on byte vectors.
+    PmulVec {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+    },
+    /// `PMULLB`/`PMULLT` with a 128-bit result.
+    PmullQuad {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        top: bool,
+    },
+    /// `XAR`: exclusive OR, then rotate right.
+    Xar {
+        zdn: u8,
+        zm: u8,
+        esize: u8,
+        shift: u8,
+    },
+    Rax1 {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+    },
+    /// `ADCLB`/`ADCLT` and `SBCLB`/`SBCLT`.
+    AddCarryLong {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        top: bool,
+        sub: bool,
+    },
+    /// `EORBT` and `EORTB` (`tb`).
+    EorInterleaved {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        tb: bool,
+    },
+    BitPerm {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        op: BitPermOp,
+    },
+    /// `CADD` and `SQCADD`; rotation 90 or 270 degrees.
+    ComplexAdd {
+        zdn: u8,
+        zm: u8,
+        esize: u8,
+        rot90: bool,
+        saturating: bool,
+    },
+    /// `SADALP`/`UADALP`: adds each pair of narrow lanes into the wide accumulator lane.
+    PairAccumLong {
+        zda: u8,
+        pg: u8,
+        zn: u8,
+        esize: u8,
+        signed: bool,
+    },
+    /// `URECPE` and `URSQRTE`.
+    UnsignedEstimate {
+        zd: u8,
+        pg: u8,
+        zn: u8,
+        rsqrt: bool,
+    },
+    Crypto {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        op: SveCryptoOp,
+    },
+    /// Constructive `EXT` from `{Zn, Zn+1}`.
+    ExtPair {
+        zd: u8,
+        zn: u8,
+        imm: u8,
+    },
+    /// `SPLICE`; `pair` marks the constructive form, whose second source is `Zn+1`.
+    Splice {
+        zd: u8,
+        zn: u8,
+        zm: u8,
+        pv: u8,
+        esize: u8,
+        pair: bool,
+    },
+    /// `INSR` from a general or a SIMD and floating-point register.
+    Insert {
+        zdn: u8,
+        rm: u8,
+        esize: u8,
+        from_simd: bool,
+    },
+    /// `BRKPA` and `BRKPB` (`before`).
+    BrkPair {
+        pd: u8,
+        pg: u8,
+        pn: u8,
+        pm: u8,
+        before: bool,
+        set_flags: bool,
+    },
+    /// `BRKN`/`BRKNS`.
+    BrkNext {
+        pdm: u8,
+        pg: u8,
+        pn: u8,
+        set_flags: bool,
+    },
+    Pnext {
+        pdn: u8,
+        pg: u8,
+        esize: u8,
+    },
+    /// `CTERMEQ`/`CTERMNE`.
+    Cterm {
+        rn: u8,
+        rm: u8,
+        sf: bool,
+        ne: bool,
+    },
+    /// By-element `MLA`, `MLS`, `MUL`, `SQDMULH`, `SQRDMULH`, `SQRDMLAH` and `SQRDMLSH` (see [`mul`]); with no
+    /// index, the vector `SQRDMLAH` and `SQRDMLSH`.
+    MulSame {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        index: Option<u8>,
+        op: SameMulOp,
+    },
+    /// By-element `SMLALB`/`T` and its family: narrow lanes into a `1 << esize`-byte accumulator or result.
+    MulLongElem {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        index: u8,
+        top: bool,
+        op: LongMulOp,
+    },
+    /// `SDOT`, `UDOT`, `USDOT` and `SUDOT`: four products of lanes a quarter as wide into each lane.
+    IntDot {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        index: Option<u8>,
+        n_signed: bool,
+        m_signed: bool,
+    },
+    /// `CMLA`, `SQRDCMLAH` and `CDOT`; `rot` counts quarter turns.
+    ComplexInt {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        esize: u8,
+        index: Option<u8>,
+        rot: u8,
+        op: ComplexIntOp,
+    },
+    /// `SMMLA`, `UMMLA` and `USMMLA`.
+    MatMul {
+        zda: u8,
+        zn: u8,
+        zm: u8,
+        n_signed: bool,
+        m_signed: bool,
+    },
     /// `PFIRST`: makes the first active element of `Pdn` true.
     Pfirst {
         pg: u8,
@@ -1519,6 +1793,29 @@ fn gather_scatter(raw: u32) -> Option<SveOp> {
         // Bit 13 selects the first-faulting form.
         top @ (0x42 | 0x62) => {
             let esize = if top == 0x42 { 2 } else { 3 };
+            // `LDNT1*` (vector plus scalar): bit 15 set and bits 22:21 both clear.
+            if bit15 == 1 && bit22 == 0 && bit21 == 0 {
+                let signed = match (esize, (raw >> 13) & 3) {
+                    (_, 0) => true,
+                    (2, 1) | (3, 2) => false,
+                    _ => return None,
+                };
+                if msz > esize || (signed && msz == esize) {
+                    return None;
+                }
+                return Some(SveOp::Gather {
+                    zt,
+                    pg,
+                    address: VectorAddress::BaseScalar {
+                        zn: field5,
+                        rm: field16,
+                    },
+                    esize,
+                    msz,
+                    signed,
+                    first_fault: false,
+                });
+            }
             let signed = (raw >> 14) & 1 == 0;
             if msz > esize || (signed && msz == esize) {
                 return None;
@@ -1541,6 +1838,20 @@ fn gather_scatter(raw: u32) -> Option<SveOp> {
             })
         }
         // Stores (0xE4, 0xE5): bits 15:13 are 1x0 for 32-bit offsets and 101 for 64-bit offsets or vector bases.
+        // `STNT1*` (vector plus scalar): bits 15:13 are 001 and bit 21 is clear; bit 22 picks S lanes.
+        0x72 if (raw >> 13) & 7 == 1 && bit21 == 0 => {
+            let esize = if bit22 == 1 { 2 } else { 3 };
+            (msz <= esize).then_some(SveOp::Scatter {
+                zt,
+                pg,
+                address: VectorAddress::BaseScalar {
+                    zn: field5,
+                    rm: field16,
+                },
+                esize,
+                msz,
+            })
+        }
         0x72 if bit15 == 1 => {
             let (esize, address) = if (raw >> 13) & 1 == 0 {
                 let xs = (raw >> 14) & 1;
@@ -1974,9 +2285,10 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             },
         });
     }
-    // LD2-LD4 and ST2-ST4. Bits 22:21 hold the register count less one; 00 there is LDNT1/STNT1, not decoded.
+    // LD2-LD4 and ST2-ST4. Bits 22:21 hold the register count less one. 00 there is the non-temporal `LDNT1`/`STNT1`:
+    // one register, and the hint has no effect on the result.
     let structured = (raw & 0xFE00_0000) == 0xA400_0000 || (raw & 0xFE00_0000) == 0xE400_0000;
-    if structured && (raw >> 21) & 3 != 0 {
+    if structured {
         let store = (raw >> 30) & 1 != 0;
         let rm = ((raw >> 16) & 31) as u8;
         let offset = match (store, (raw >> 13) & 7) {
@@ -3197,7 +3509,9 @@ pub fn decode(raw: u32) -> Option<SveOp> {
             esize,
         });
     }
-    None
+    mul::decode(raw)
+        .or_else(|| integer::decode(raw))
+        .or_else(|| float::decode(raw))
 }
 
 /// Map bits[23:16] of a `0x65xx_A000` conversion word to (kind, destination size, source size), sizes as log2
@@ -3668,7 +3982,24 @@ fn lane_address(cpu: &Cpu, address: VectorAddress, lane: u32, esize: u8, msz: u8
             cpu.regs.read_x_or_sp(rn).wrapping_add(offset << shift)
         }
         VectorAddress::Bases { zn, imm } => of(zn).wrapping_add(u64::from(imm) << msz),
+        VectorAddress::BaseScalar { zn, rm } => of(zn).wrapping_add(cpu.regs.read_x(rm)),
     }
+}
+
+/// The SVE prefetches (`PRFB`/`H`/`W`/`D`) in all their addressing forms. They are hints that change nothing and
+/// never fault, so the decoder makes them `Nop`, as it does `PRFM`.
+pub(crate) fn is_prefetch(raw: u32) -> bool {
+    // Bit 4, above the prefetch operation, is reserved.
+    if raw & 0x10 != 0 {
+        return false;
+    }
+    (raw & 0xFFC0_8000) == 0x85C0_0000 // [Xn, #imm, mul vl]
+        || (raw & 0xFE60_E000) == 0x8400_C000 && (raw >> 16) & 31 != 31 // [Xn, Xm]
+        || (raw & 0xFE60_E000) == 0x8400_E000 // [Zn.S, #imm]
+        || (raw & 0xFE60_E000) == 0xC400_E000 // [Zn.D, #imm]
+        || (raw & 0xFFA0_8000) == 0x8420_0000 // [Xn, Zm.S, <extend>]
+        || (raw & 0xFFA0_8000) == 0xC420_0000 // [Xn, Zm.D, <extend>]
+        || (raw & 0xFFE0_8000) == 0xC460_8000 // [Xn, Zm.D{, LSL}]
 }
 
 /// Execute a decoded [`SveOp`] on `cpu` and `mem`.
@@ -3695,6 +4026,41 @@ fn exec_vl(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
         | SveOp::Ftssel { .. }
         | SveOp::Ftmad { .. }
         | SveOp::Fexpa { .. } => maths::exec(cpu, op),
+        SveOp::MulSame { .. }
+        | SveOp::MulLongElem { .. }
+        | SveOp::IntDot { .. }
+        | SveOp::ComplexInt { .. }
+        | SveOp::MatMul { .. } => mul::exec(cpu, op),
+        SveOp::ShiftWide { .. }
+        | SveOp::PmulVec { .. }
+        | SveOp::PmullQuad { .. }
+        | SveOp::Xar { .. }
+        | SveOp::Rax1 { .. }
+        | SveOp::AddCarryLong { .. }
+        | SveOp::EorInterleaved { .. }
+        | SveOp::BitPerm { .. }
+        | SveOp::ComplexAdd { .. }
+        | SveOp::PairAccumLong { .. }
+        | SveOp::UnsignedEstimate { .. }
+        | SveOp::Crypto { .. } => integer::exec(cpu, op),
+        SveOp::ExtPair { .. }
+        | SveOp::Splice { .. }
+        | SveOp::Insert { .. }
+        | SveOp::BrkPair { .. }
+        | SveOp::BrkNext { .. }
+        | SveOp::Pnext { .. }
+        | SveOp::Cterm { .. } => integer::exec_whole(cpu, op),
+        SveOp::FpPairwise { .. }
+        | SveOp::FpComplexAdd { .. }
+        | SveOp::FpComplexMla { .. }
+        | SveOp::FpComplexMlaElem { .. }
+        | SveOp::FpMulLong { .. }
+        | SveOp::BfDot { .. }
+        | SveOp::BfMatMul { .. }
+        | SveOp::FpPart { .. }
+        | SveOp::Flogb { .. }
+        | SveOp::Frecpx { .. } => float::exec(cpu, op),
+        SveOp::Fadda { vdn, pg, zm, esize } => float::fadda(cpu, vdn, pg, zm, esize),
         SveOp::Rdvl { rd, imm6 } => {
             if rd != 31 {
                 cpu.regs.write_x(rd, (i64::from(imm6) * vl as i64) as u64);

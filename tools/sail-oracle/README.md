@@ -43,11 +43,33 @@ The same words and register values, run on a real chip and in the model, compare
 To repeat: run `nightly-fuzz.yml` by hand with `runner: ubuntu-24.04-arm`, `family: sve`, `sail: true` and `words`
 20000 or fewer. The step fails on any disagreement, so with these seeds it ends red.
 
+## With the chip's features (28 Dec 2026, [chip-20261228.txt](chip-20261228.txt))
+
+The wrapper now sets the model's feature table from the chip's `/proc/cpuinfo` (on another machine,
+`SAIL_CHIP_FEATURES` with the same words; with neither, the model is left as configured). The same two seeds:
+
+| seed | chip (run) | both ran it, identical | value mismatch | both UNDEFINED | model ran, chip UNDEFINED | chip ran, model UNDEFINED | model gave no result |
+|---|---|---|---|---|---|---|---|
+| 20261213 | Neoverse-N2 (52206033697) | 2,513 | 0 | 2,445 | 5 | 2 | 32 |
+| 20261214 | Neoverse-N2 (52206035908) | 2,499 | 0 | 2,457 | 5 | 0 | 38 |
+
+The 12 words left are flaws in how the pinned model decodes, which no feature setting changes:
+
+- 10 are BFloat16 arithmetic (`BFMLA`, `BFMLS`, `BFMAX`, `BFMINNM`, size 00), which the chip refuses. The model
+  decodes them as 8-bit floating point: with no active element it does nothing and reports them as run, and with one
+  it asserts.
+- 2 are `PMULLB Zd.Q`, which the chip runs. The model takes its `.H`/`.D` decode first, which is UNDEFINED for that
+  size. `PMULLT Zd.Q` goes the same way.
+
+This N2 runs `PMULLB Zd.Q` although its `/proc/cpuinfo` does not list `svepmull`, so the file is not the whole of what a
+chip runs. In both runs the emulator (Tier-3 and Tier-4) matched the chip on every word it ran (2,209 and 2,203).
+
 ## Limits
 
 - The model is a reference, not a chip. The comparison with real chips above covers two seeds of 5,000 words.
 - Vector length 128 only: Ounce-Core's experimental 256-bit mode is not compared here. FPCR is 0.
 - No SVE loads or stores, FFR users or SP forms (the generator leaves them out, as on hardware).
 - "Model gave no result": the model stopped on one of its own assertions (mostly in `instrs64_sve.sail`), took an
-  SME access trap (`ESR_EL3` EC 0x1D), or the word uses SP. Each is a `K` line; why the assertions fire has not been looked into.
+  SME access trap (`ESR_EL3` EC 0x1D), or the word uses SP. Each is a `K` line. Some assertions come from the decoding
+  flaw above; the rest have not been looked into.
 - Built and run on macOS arm64 and Linux aarch64 (the `ubuntu-24.04-arm` runner). The model is 166 MB of generated C: about 2.5 minutes and 5 GB of memory to compile.

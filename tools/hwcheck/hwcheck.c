@@ -8,13 +8,18 @@
 // The host runs the same 32-bit opcode from the same "before" registers; any register, NZCV or
 // FPSR.QC difference is a divergence. Sampled by opcode (see src/trace.rs), so absence of a report
 // means "no divergence in the sampled executions", not a proof for every operand.
+#if defined(_WIN32)
+#define _CRT_SECURE_NO_WARNINGS
+#include <windows.h>
+#else
 #include <setjmp.h>
 #include <signal.h>
+#include <sys/mman.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #if defined(__APPLE__)
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
@@ -35,7 +40,7 @@ _Static_assert(sizeof(Record) == 1584, "Record layout");
 #define SYM(s) #s
 #endif
 
-extern char tmpl_start[], tmpl_insn[], tmpl_end[];
+extern char tmpl_start[], tmpl_insn[], tmpl_end[], hw_resume[];
 extern void hw_run(State *in, State *out, void *code);
 
 __asm__(
@@ -47,6 +52,7 @@ __asm__(
     "sub sp, sp, #32\n"
     "str x1, [sp]\nstr x0, [sp, #8]\nadr x3, 1f\nstr x3, [sp, #16]\n"
     "br x2\n"
+    ".globl " SYM(hw_resume) "\n" SYM(hw_resume) ":\n"
     "1:\n"
     "add sp, sp, #32\n"
     "ldp d8, d9, [sp]\nldp d10, d11, [sp, #16]\nldp d12, d13, [sp, #32]\nldp d14, d15, [sp, #48]\nadd sp, sp, #64\n"
@@ -140,11 +146,27 @@ __asm__(
 "br x17\n"
     ".globl " SYM(tmpl_end) "\n" SYM(tmpl_end) ":\n");
 
-static sigjmp_buf jb;
-static void on_signal(int s) { (void)s; siglongjmp(jb, 1); }
-
 static uint8_t *page;
 static size_t tmpl_len(void) { return (size_t)(tmpl_end - tmpl_start); }
+
+#if defined(_WIN32)
+// A fault in the copied template is the opcode's doing: resume where the template would have returned.
+static volatile int rejected;
+static LONG CALLBACK on_exception(EXCEPTION_POINTERS *e) {
+    uint8_t *pc = (uint8_t *)(uintptr_t)e->ContextRecord->Pc;
+    if (pc < page || pc >= page + 16384) return EXCEPTION_CONTINUE_SEARCH;
+    rejected = 1;
+    e->ContextRecord->Pc = (DWORD64)(uintptr_t)hw_resume;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+static void setup_page(void) {
+    page = VirtualAlloc(NULL, 16384, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    if (!page) { fprintf(stderr, "VirtualAlloc failed: %lu\n", GetLastError()); exit(2); }
+}
+#else
+static sigjmp_buf jb;
+static void on_signal(int s) { (void)s; siglongjmp(jb, 1); }
 
 static void setup_page(void) {
     int flags = MAP_PRIVATE | MAP_ANON;
@@ -154,6 +176,7 @@ static void setup_page(void) {
     page = mmap(NULL, 16384, PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0);
     if (page == MAP_FAILED) { perror("mmap"); exit(2); }
 }
+#endif
 
 // Returns 0 on success, 1 if the host rejected the opcode (SIGILL and friends).
 static int run_on_host(uint32_t op, const State *pre, State *out) {
@@ -167,13 +190,21 @@ static int run_on_host(uint32_t op, const State *pre, State *out) {
 #if defined(__APPLE__)
     pthread_jit_write_protect_np(1);
     sys_icache_invalidate(page, tmpl_len());
+#elif defined(_WIN32)
+    FlushInstructionCache(GetCurrentProcess(), page, tmpl_len());
 #else
     __builtin___clear_cache((char *)page, (char *)page + tmpl_len());
 #endif
     memset(out, 0, sizeof *out);
+#if defined(_WIN32)
+    rejected = 0;
+    hw_run(&in, out, page);
+    return rejected;
+#else
     if (sigsetjmp(jb, 1)) return 1;
     hw_run(&in, out, page);
     return 0;
+#endif
 }
 
 typedef struct { char name[8]; unsigned __int128 expected, observed; } Diff;
@@ -214,9 +245,13 @@ int main(int argc, char **argv) {
     }
     FILE *in = fopen(argv[1], "rb");
     if (!in) { perror(argv[1]); return 2; }
+#if defined(_WIN32)
+    AddVectoredExceptionHandler(1, on_exception);
+#else
     struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = on_signal; sigemptyset(&sa.sa_mask);
     sa.sa_flags = SA_NODEFER;
     sigaction(SIGILL, &sa, NULL); sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGTRAP, &sa, NULL);
+#endif
     setup_page();
 
     FILE *js = json_path ? fopen(json_path, "w") : NULL;

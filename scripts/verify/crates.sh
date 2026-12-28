@@ -6,7 +6,8 @@
 # aarch64-unknown-linux-musl (static, rust-lld) and for the host, runs the AArch64 ones with
 # `run-elf --deterministic --cpu=tier4` and the native ones directly, then compares the per-test
 # `test NAME ... ok|FAILED|ignored` lines. A test that exists on only one side is reported; it is
-# not a failure only when it is architecture-specific (memchr's arch::aarch64:: / arch::x86_64::).
+# not a failure only when it is architecture-specific (memchr's arch::aarch64:: / arch::x86_64::, aho-corasick's
+# packed::vector::tests_aarch64_neon:: / tests_x86_64_*).
 # Any other difference, any FAILED, or a nonzero exit from either side fails the run.
 #
 #   OUNCE_CORE=target/release/ounce-core scripts/verify/crates.sh [memchr smallvec ...]
@@ -39,7 +40,20 @@ siphasher 1.0.5 54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e
 rustc-demangle 0.1.28 b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb
 bit-vec 0.10.2 72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0
 bit-set 0.11.1 56d87354e4229f54a44f7bf2435906a4656dba36026ab6eaca629a2c436a691c
-bumpalo 3.20.4 87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
+bumpalo 3.20.4 87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db
+aho-corasick 1.1.5 c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba
+fastrand 2.5.0 da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223
+bytecount 0.6.9 175812e0be2bccb6abe50bb8d566126198344f707e304f45c648fd8f2cc0365e
+hashbrown 0.17.2 735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc
+indexmap 2.15.0 79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78
+crossbeam-utils 0.8.23 a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6
+num-traits 0.2.19 071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841
+num-integer 0.1.47 7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b
+unicode-segmentation 1.14.0 8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc
+log 0.4.35 5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c
+ipnet 2.12.3 007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433
+heapless 0.9.4 411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2
+parking_lot 0.13.0 a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
 TARGET=aarch64-unknown-linux-musl
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OC=${OUNCE_CORE:-$ROOT/target/release/ounce-core}
@@ -89,7 +103,8 @@ def parse(p):
     return r
 a, n = parse(sys.argv[1]), parse(sys.argv[2])
 cnt = lambda d, k: sum(v == k for v in d.values())
-arch = lambda t: "arch::aarch64::" in t or "arch::x86_64::" in t
+arch = lambda t: any(m in t for m in ("arch::aarch64::", "arch::x86_64::", "packed::vector::tests_aarch64_neon::",
+                                      "packed::vector::tests_x86_64_"))
 diffs = [f"{t}: elf={a.get(t, 'absent')} native={n.get(t, 'absent')}" for t in sorted(set(a) | set(n))
          if a.get(t) != n.get(t) and not (arch(t) and (t not in a or t not in n))]
 only = len([t for t in set(a) ^ set(n) if arch(t)])

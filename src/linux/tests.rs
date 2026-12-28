@@ -1686,6 +1686,22 @@ fn the_coarse_clocks_answer_as_on_linux_on_every_tier() {
 
 const FUTEXKEYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/futexkeys.elf");
 
+/// Threads take turns at the same instructions on every engine. Tier-3 and Tier-4 used to end a turn at a `RET`.
+#[test]
+fn threads_switch_at_the_same_instructions_on_every_engine() {
+    let litmus: &[u8] = include_bytes!("../../tests/linux-elf/bin/litmus.elf");
+    for (name, elf) in [("futexkeys", FUTEXKEYS), ("litmus", litmus)] {
+        let [interpreter, others @ ..] = TIERS.map(|tier| {
+            let (r, out) = go(elf, &[name], tier);
+            assert_eq!(r.stop, Stop::Exited(0), "{name} {tier:?}: {r:?}");
+            (r.instructions, r.syscalls, out)
+        });
+        for other in others {
+            assert_eq!(other, interpreter, "{name}");
+        }
+    }
+}
+
 /// `futexkeys.c` (#1091): private and shared futexes on one word are woken and requeued apart, the exit and
 /// robust-list wakes are shared ones, and bad addresses fail as Linux builds a key. `futexkeys.expected` is what the
 /// same calls print on real `x86_64` Linux 6.18 (`qemu-aarch64` differs only in the robust list, which it lacks),
@@ -11979,7 +11995,14 @@ fn run_elf_cli_inherit_env_and_host_cwd() {
     assert_eq!(run_cli(&["--inherit-env"]), 0);
     // --host-cwd needs a --root that contains the working directory (the test runs in the package folder)
     assert_eq!(run_cli(&["--host-cwd"]), 2);
-    assert_eq!(run_cli(&["--host-cwd", "--root=/"]), 0);
+    // The guest's /tmp and /var/tmp are its own scratch area, so with --root=/ it cannot enter a working directory
+    // under either (status 72), as when the checkout is there.
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let in_root = cwd
+        .strip_prefix(std::path::Path::new("/").canonicalize().unwrap())
+        .unwrap();
+    let hidden = in_root.starts_with("tmp") || in_root.starts_with("var/tmp");
+    assert_eq!(run_cli(&["--host-cwd", "--root=/"]), if hidden { 72 } else { 0 });
     assert_eq!(run_cli(&["--host-cwd", "--root=."]), 0);
     // a real folder that does not contain the working directory: a child of the working directory never does,
     // whatever the host puts in TMPDIR. `std::env::temp_dir()` was used here, so a TMPDIR above the checkout made

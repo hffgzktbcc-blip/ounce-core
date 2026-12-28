@@ -1880,11 +1880,17 @@ fn run_traced(
                 break svc_stop_report(stop, Some(&cpu), None, engine_name, insns, syscalls);
             }
         }
+        // A `RET` must not end a thread's turn while there is another thread to switch to.
+        let run = if task.threads.has_others() {
+            CpuEngine::run_turn
+        } else {
+            CpuEngine::run_slice
+        };
         // Tracing and debugging both run one instruction at a time.
         let (n, exit) = if tracing || debugger.is_some() {
             let mut rec = recorder.as_deref_mut().filter(|_| tracing);
             let pending = rec.as_mut().map(|rec| rec.pre(&cpu, &task.mmu.borrow()));
-            let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut task.mmu.borrow_mut(), 1)) {
+            let (n, exit) = match guarded(|| run(&mut engine, &mut cpu, &mut task.mmu.borrow_mut(), 1)) {
                 Ok(r) => r,
                 Err(why) => {
                     break internal_error(&why, "engine", &cpu, &task.mmu.borrow(), engine_name, insns, syscalls);
@@ -1908,7 +1914,7 @@ fn run_traced(
             }
             (n, exit)
         } else {
-            let (n, exit) = match guarded(|| engine.run_slice(&mut cpu, &mut task.mmu.borrow_mut(), slice)) {
+            let (n, exit) = match guarded(|| run(&mut engine, &mut cpu, &mut task.mmu.borrow_mut(), slice)) {
                 Ok(r) => r,
                 Err(why) => {
                     break internal_error(&why, "engine", &cpu, &task.mmu.borrow(), engine_name, insns, syscalls);

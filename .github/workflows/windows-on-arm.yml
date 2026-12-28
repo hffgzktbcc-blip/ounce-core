@@ -1,0 +1,122 @@
+name: windows-on-arm
+
+# What #1097 needs measured before native execution on Windows on Arm is designed.
+#   times: run time of the engines on the same static AArch64 guest programs on Linux and on Windows, both Arm runners.
+#          Fails only when a run exits non-zero, prints other than the ELF run directly on AArch64 Linux, or falls back
+#          to another engine.
+#   probe: what native execution would rely on, asked of the Windows host (docs/verify/windows-arm/probe.c).
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-on-arm.yml
+      - docs/verify/windows-arm/probe.c
+      - scripts/bench/tier_times.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guests:
+    name: Build the guest programs
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: python3 -m pip install ziglang==0.17.1
+      - run: cargo build --release --locked
+      - name: Build each guest and record what it prints when run directly
+        run: |
+          set -euo pipefail
+          mkdir guests
+          for h in sqlite lua zlib cjson quickjs monocypher; do
+            python3 scripts/verify_linux_elf.py --harness "$h" --engines tier3 --budget 100000000000 \
+              --ounce target/release/ounce-core --work "$RUNNER_TEMP/$h" \
+              --host-cc "python3 -m ziglang cc" --elf-cc "python3 -m ziglang cc -target aarch64-linux-musl"
+            cp "$RUNNER_TEMP/$h/$h.elf" guests/
+            "guests/$h.elf" > "guests/$h.stdout"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: guests
+          path: guests
+
+  times:
+    name: Times (${{ matrix.os }})
+    needs: guests
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            features: native-jit nce
+            engines: direct,tier3,tier4,native
+          - os: windows-11-arm
+            features: native-jit
+            engines: tier3,tier4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: guests
+          path: guests
+      - name: Build ounce-core
+        shell: bash
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: cargo build --release --locked --features "$FEATURES"
+      - name: Time the engines
+        shell: bash
+        env:
+          ENGINES: ${{ matrix.engines }}
+        run: |
+          set -o pipefail
+          python scripts/bench/tier_times.py --guests guests --engines "$ENGINES" --runs 5 --out times.json \
+            | tee times.md
+          cat times.md >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: times-${{ matrix.os }}
+          path: |
+            times.md
+            times.json
+          if-no-files-found: ignore
+
+  probe:
+    name: What native execution would rely on (windows-11-arm)
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build and run the probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang --version
+          clang --target=aarch64-pc-windows-msvc -O1 docs/verify/windows-arm/probe.c -o probe.exe
+          ./probe.exe | tee probe.txt
+          { echo '```'; cat probe.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

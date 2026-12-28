@@ -208,11 +208,55 @@ impl CpuEngine {
             CpuEngine::Tier4(e) => e.run_slice(cpu, mmu, max_instructions),
         }
     }
+
+    /// [`Self::run_slice`] for a guest thread's turn: Tier-3 and Tier-4 also come back at a `RET`, where the turn must
+    /// not end. Runs on until the budget is spent, or a system call or a fault.
+    pub fn run_turn(&mut self, cpu: &mut Cpu, mmu: &mut Memory, max_instructions: usize) -> (usize, BlockExit) {
+        let mut executed = 0;
+        loop {
+            let (n, exit) = self.run_slice(cpu, mmu, max_instructions - executed);
+            executed += n;
+            match exit {
+                BlockExit::Return { .. } if executed < max_instructions => {}
+                BlockExit::Return { .. } => return (executed, BlockExit::BudgetExceeded),
+                other => return (executed, other),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_return_does_not_end_a_turn_on_any_engine() {
+        // loop: bl f; b loop; f: ret
+        const CODE: u64 = 0x8000_0000;
+        let code = [0x9400_0002u32, 0x17FF_FFFF, 0xD65F_03C0];
+        let tiers = [
+            CpuTier::Interpreter,
+            CpuTier::Tier3,
+            #[cfg(feature = "native-jit")]
+            CpuTier::Tier4,
+        ];
+        for tier in tiers {
+            let mut mmu = Memory::new();
+            mmu.map_range(CODE, 4096, crate::mmu::Permission::READ_WRITE_EXECUTE);
+            for (i, word) in code.iter().enumerate() {
+                mmu.write_u32(CODE + 4 * i as u64, *word).unwrap();
+            }
+            let mut cpu = Cpu::new();
+            cpu.regs.pc = CODE;
+            let mut engine = CpuEngine::new(tier);
+            // often enough for every block to be compiled
+            for turn in 0..200 {
+                let got = engine.run_turn(&mut cpu, &mut mmu, 300);
+                assert_eq!(got, (300, BlockExit::BudgetExceeded), "{tier:?} turn {turn}");
+                assert_eq!(cpu.regs.pc, CODE, "{tier:?} turn {turn}");
+            }
+        }
+    }
 
     #[test]
     fn parses_tier_names() {
