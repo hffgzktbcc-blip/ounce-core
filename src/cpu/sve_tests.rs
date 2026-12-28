@@ -128,7 +128,7 @@ fn sve_decode_and_unimplemented_neighbours() {
         0x0522_5820,    // predicate ZIP/UZP/TRN with opc=6 (unallocated)
         0x0522_5C20,    // predicate ZIP/UZP/TRN with opc=7 (unallocated)
         0x0530_4030,    // PUNPKLO with bit 4 set (unallocated; neighbours predicate REV)
-        0x0560_0C20,    // SVE2 EXT (constructive two-register form)
+        0x05E0_0C20,    // the constructive EXT slot with bits 23:22 = 11 (unallocated)
         0x0522_3420,    // next to TBL (bits 15:10 = 001101, unallocated in Armv9.0)
         0x0523_3420,    // the same with Zm = 3
     ] {
@@ -2856,7 +2856,7 @@ fn sve_unpredicated_multiply_saturate_and_tables_match_qemu_on_all_tiers() {
 #[test]
 fn sve_unpredicated_multiply_neighbours_stay_unimplemented() {
     for raw in [
-        0x0422_6420u32, // PMUL
+        0x0462_6420u32, // the PMUL slot with size .H (unallocated)
         0x0422_0820,    // opcode 000010
         0x0422_0C20,    // opcode 000011
         0x0422_7820,    // opcode 011110
@@ -4822,7 +4822,8 @@ fn sve_pr7_conversion_decode_and_exact_encoding_space() {
     }
     // Every value of bits[23:16] with several register/predicate patterns: exactly the 34 table entries
     // decode (as the right instruction with the right fields) and no other byte is a conversion.
-    // The neighbours below stay Unimplemented: BFCVT (0x658A_A440), FCVTX (SVE2, 0x650A_A440) and the unknown 0x6550/0x6590/0x6598 words.
+    // The unallocated neighbours below stay Unimplemented. BFCVT (byte 0x8A) and FCVTX (byte 0x0A) are not SveOp::Cvt;
+    // the `sve2_data_processing_forms` test in `fuzz_replay` covers them.
     let table = pr7_table();
     for byte in 0..=0xFFu32 {
         for (zd, pg, zn) in [(0u32, 1u32, 2u32), (31, 7, 31), (5, 0, 17), (17, 4, 0)] {
@@ -4850,7 +4851,7 @@ fn sve_pr7_conversion_decode_and_exact_encoding_space() {
         }
     }
     assert_eq!(table.len(), 34);
-    for raw in [0x658A_A440u32, 0x650A_A440, 0x6550_A440, 0x6590_A440, 0x6598_A440] {
+    for raw in [0x654A_A440u32, 0x650B_A440, 0x6550_A440, 0x6590_A440, 0x6598_A440] {
         assert!(
             matches!(decoder::decode(raw), Instruction::Unimplemented { .. }),
             "{raw:08x}"
@@ -7620,8 +7621,9 @@ fn sve2_polynomial_multiply_long_matches_expectation_on_all_tiers() {
             assert_eq!(cpu.regs.read_q(0), want, "word {word:#x} tier {tier}");
         }
     }
-    // Sizes 0 (B from nothing) and 2 (S from H) do not exist.
-    assert!(crate::cpu::sve::decode(0x4502_6820).is_none(), "size 0");
+    // Size 2 (S from H) does not exist, and neither does `SQDMULLB` with size 0. Size 0 of this group is `PMULLB`
+    // with a 128-bit result (covered by the `sve2_data_processing_forms` test in `fuzz_replay`).
+    assert!(crate::cpu::sve::decode(0x4502_6020).is_none(), "SQDMULLB size 0");
     assert!(crate::cpu::sve::decode(0x4582_6820).is_none(), "size 2");
 }
 
@@ -8116,8 +8118,9 @@ fn sve_immediate_form_reserved_and_neighbouring_encodings_do_not_execute() {
         0x6510_2000,    // FCMGE (zero) .B
         0x6592_2010,    // FP compare with zero, eq:lt:ne = 101
         0x6593_2010,    // FP compare with zero, eq:lt:ne = 111
-        0x0422_8C20,    // LSL (wide elements), not implemented
-        0x6598_2020,    // FADDA, not implemented
+        0x0422_8820,    // wide shift with opc 10 (unallocated)
+        0x04E2_8C20,    // wide shift with .D lanes (unallocated)
+        0x6518_2020,    // FADDA .B (unallocated)
         0x6585_A020,    // FRINT* with opc 101
         0x658B_8020,    // FP predicated arithmetic with opc 1011
         0x658E_8020,    // FP predicated arithmetic with opc 1110

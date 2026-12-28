@@ -422,14 +422,14 @@ fn rsqrt_estimate(a: u32) -> u32 {
     b.div_ceil(2) as u32
 }
 
-fn urecpe(x: u32) -> u32 {
+pub(super) fn urecpe(x: u32) -> u32 {
     if x >> 31 == 0 {
         return u32::MAX;
     }
     recip_estimate(x >> 23) << 23
 }
 
-fn ursqrte(x: u32) -> u32 {
+pub(super) fn ursqrte(x: u32) -> u32 {
     if x >> 30 == 0 {
         return u32::MAX;
     }
