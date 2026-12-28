@@ -11,6 +11,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
   (`ounce-core-windows-arm64.zip`), with `cargo binstall` and GitHub Action support.
 - Verify: the hardware fuzzer's `excl` family now also checks a store-exclusive that succeeds, as a load-exclusive and
   store-exclusive pair.
+- Verify: the Sail-model comparison (`tools/sail-oracle`) now sets the model's features from the chip it is compared
+  with.
 
 ## v1.3.0 (2026-12-28)
 
