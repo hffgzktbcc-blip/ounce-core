@@ -9,6 +9,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
   `crossbeam-channel` 0.5.17's `golang` tests did not finish.
 - Added: release archives for Intel Mac (`ounce-core-macos-x86_64.tar.gz`) and Windows on Arm
   (`ounce-core-windows-arm64.zip`), with `cargo binstall` and GitHub Action support.
+- Verify: the hardware fuzzer's `excl` family now also checks a store-exclusive that succeeds, as a load-exclusive and
+  store-exclusive pair.
 
 ## v1.3.0 (2026-12-28)
 
