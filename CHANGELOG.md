@@ -4,6 +4,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## v1.3.0 (2026-12-28)
 
+- Changed: `ounce-nce` is now 0.2.1, so that the `--cpu=native` fixes in this release reach crates.io; 0.2.0 there does
+  not have them.
 - Fixed: in `run-elf`, on Tier-3 (the default) and Tier-4 a guest thread's turn could end at a function return, so
   threads switched far more often than the documented 20,000 instructions. Multi-threaded programs ran slower, and
   `crossbeam-channel` 0.5.17's `golang` tests did not finish.
