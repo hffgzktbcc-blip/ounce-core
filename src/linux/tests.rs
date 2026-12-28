@@ -1687,12 +1687,21 @@ fn the_coarse_clocks_answer_as_on_linux_on_every_tier() {
 const FUTEXKEYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/futexkeys.elf");
 
 /// Threads take turns at the same instructions on every engine. Tier-3 and Tier-4 used to end a turn at a `RET`.
+/// The guest clock is the deterministic one: on the host clock, a host stall longer than a sleep lets it finish
+/// without waiting, which is one instruction fewer on any engine.
 #[test]
 fn threads_switch_at_the_same_instructions_on_every_engine() {
     let litmus: &[u8] = include_bytes!("../../tests/linux-elf/bin/litmus.elf");
     for (name, elf) in [("futexkeys", FUTEXKEYS), ("litmus", litmus)] {
         let [interpreter, others @ ..] = TIERS.map(|tier| {
-            let (r, out) = go(elf, &[name], tier);
+            let mut cap = Capture::default();
+            let opts = Options {
+                tier,
+                deterministic: true,
+                ..Options::default()
+            };
+            let r = run(elf, &[name.to_string()], &opts, &mut cap, &mut |_| {});
+            let out = String::from_utf8_lossy(&cap.out).into_owned();
             assert_eq!(r.stop, Stop::Exited(0), "{name} {tier:?}: {r:?}");
             (r.instructions, r.syscalls, out)
         });
