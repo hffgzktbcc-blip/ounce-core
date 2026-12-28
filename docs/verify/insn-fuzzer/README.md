@@ -85,7 +85,9 @@ register.
 A store-exclusive that **succeeds** is covered by `TX` lines, one for every four single words: a load-exclusive and then a
 store-exclusive of the same size to the same aligned address run back to back. If the host loses the monitor between them
 the store fails, which the architecture allows, so the pair is run again from the same state (up to 100 times); a store
-that never succeeds is recorded as a failure and compared like any other result.
+that never succeeds is recorded as a failure and compared like any other result. On a Neoverse-N2, seed 20261209,
+100,000 single words and 25,000 pairs: 117,128 cases compared and 7,872 guard-page faults agreed, with no difference on
+Tier-3 or Tier-4 ([run 52203533886](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/52203533886)).
 
 First runs, seed 20261209, 100,000 words (92,128 executed, 7,872 aimed at the no-access guard page): registers, flags and
 memory matched in all 92,128 executed cases, but the emulator ran 2,098 failing store-exclusives that the chip faulted
