@@ -2,6 +2,11 @@
 
 Notable changes to ounce-core. Release notes for the current and recent versions live under `docs/releases/`; older ones are on the GitHub Releases page.
 
+## Unreleased
+
+- Verify: the Sail-model comparison (`tools/sail-oracle`) now sets the model's features from the chip it is compared
+  with.
+
 ## v1.3.0 (2026-12-28)
 
 - Changed: `run-elf --cpu=tier4` translates a block after 1024 entries, not 64, so short programs run faster under Tier-4.
