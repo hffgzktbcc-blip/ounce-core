@@ -2,6 +2,13 @@
 
 Notable changes to ounce-core. Release notes for the current and recent versions live under `docs/releases/`; older ones are on the GitHub Releases page.
 
+## Unreleased
+
+- Verify: the test suites of thirteen more crates (`aho-corasick`, `fastrand`, `bytecount`, `hashbrown`, `indexmap`,
+  `crossbeam-utils`, `num-traits`, `num-integer`, `unicode-segmentation`, `log`, `ipnet`, `heapless`, `parking_lot`)
+  give the same per-test results under `run-elf` as natively, 37 crates and 4,071 tests in all on `ubuntu-24.04-arm`
+  ([run 52201796170](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/52201796170)).
+
 ## v1.3.0 (2026-12-28)
 
 - Changed: `run-elf --cpu=tier4` translates a block after 1024 entries, not 64, so short programs run faster under Tier-4.
