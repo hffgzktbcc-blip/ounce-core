@@ -104,7 +104,7 @@ All thirty-seven crates ran on `ubuntu-24.04-arm` (Neoverse-N2) with `scripts/ve
 - `semver` 1.0.28: its benchmark dev-dependency still needs an AArch64 C compiler.
 - `base64` 0.23.1: did not finish within an hour.
 - `httparse` 1.10.1: building and running its two test binaries took 42 minutes. The only tests that differed from an x86-64 native run are in its per-architecture SIMD modules.
-- `crossbeam-channel` 0.5.17: its `golang` test binary did not finish, because a `ret` ended a guest thread's turn early on Tier-4 ([#1731](https://github.com/hffgzktbcc-blip/ounce-core/pull/1731) fixes that; add the crate after it merges).
+- `crossbeam-channel` 0.5.17: its `golang` test binary did not finish, because a `ret` ended a guest thread's turn early on Tier-4 ([#1731](https://github.com/hffgzktbcc-blip/ounce-core/pull/1731) fixed that in v1.3.0; the crate is not in the list yet).
 
 ## How to rerun it
 
