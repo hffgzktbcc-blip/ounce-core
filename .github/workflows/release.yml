@@ -44,6 +44,14 @@ jobs:
             target: x86_64-pc-windows-msvc
             binary_name: ounce-core.exe
             archive_name: ounce-core-windows-x86_64.zip
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            binary_name: ounce-core
+            archive_name: ounce-core-macos-x86_64.tar.gz
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            binary_name: ounce-core.exe
+            archive_name: ounce-core-windows-arm64.zip
 
     steps:
       - name: Checkout repository
@@ -128,11 +136,11 @@ jobs:
           python scripts/package_release.py --binary target/${{ matrix.target }}/release/${{ matrix.binary_name }} --output ${{ matrix.archive_name }} --toolchain-notices work/toolchain-notices "${native_args[@]}"
 
       - name: Write SHA-256 checksum (Unix)
-        if: matrix.os != 'windows-latest'
+        if: runner.os != 'Windows'
         run: shasum -a 256 "${{ matrix.archive_name }}" > "${{ matrix.archive_name }}.sha256"
 
       - name: Write SHA-256 checksum (Windows)
-        if: matrix.os == 'windows-latest'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $archive = "${{ matrix.archive_name }}"

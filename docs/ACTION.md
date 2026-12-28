@@ -91,8 +91,10 @@ The job summary lists each check with its result and detail, and notes what was 
 | `ubuntu-latest` (Linux x86-64) | Downloads `ounce-core-linux-x86_64.tar.gz` from the release. |
 | `ubuntu-24.04-arm` (Linux arm64) | Downloads `ounce-core-linux-arm64.tar.gz`. `diverge` also compares against the native AArch64 host. |
 | `macos-latest` (macOS arm64) | Downloads `ounce-core-macos-arm64.tar.gz`. macOS cannot execute Linux ELFs natively, so there is no host comparison. |
-| Other Linux or macOS runners (for example Intel macOS) | No prebuilt binary: the action builds the release tag with `cargo install --locked --git ... --tag` (slow; needs Rust). |
+| `macos-15-intel` (macOS x86-64) | From the release after v1.3.0, downloads `ounce-core-macos-x86_64.tar.gz`; for an older tag it builds from source. |
 | `windows-latest` (Windows x86-64) | Downloads `ounce-core-windows-x86_64.zip`. Windows cannot execute Linux ELFs natively, so there is no host comparison. |
+| `windows-11-arm` (Windows arm64) | From the release after v1.3.0, downloads `ounce-core-windows-arm64.zip`; for an older tag it builds from source. |
+| Other Linux or macOS runners | No prebuilt binary: the action builds the release tag with `cargo install --locked --git ... --tag` (slow; needs Rust). |
 
 - The archive is checked against the SHA-256 that the same release publishes (`<archive>.sha256`, or `SHA256SUMS`). A missing or mismatching checksum fails the step; it never skips the check.
 - **Tier-4 needs a build with `native-jit`.** Release downloads have it from v0.13.0 on; v0.12.0 downloads do not (see [the Quick Start](QUICKSTART.md)). With a release that lacks it, `diverge` reports Tier-4 as not checked and `run` with `engines: tier4` fails on the fallback. Use `version: source` to build with it today.

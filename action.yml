@@ -121,7 +121,9 @@ runs:
           Linux-X64)   archive='ounce-core-linux-x86_64.tar.gz' ;;
           Linux-ARM64) archive='ounce-core-linux-arm64.tar.gz' ;;
           macOS-ARM64) archive='ounce-core-macos-arm64.tar.gz' ;;
+          macOS-X64)   archive='ounce-core-macos-x86_64.tar.gz' ;;
           Windows-X64) archive='ounce-core-windows-x86_64.zip' ;;
+          Windows-ARM64) archive='ounce-core-windows-arm64.zip' ;;
           Linux-*|macOS-*|Windows-*) archive='' ;;  # no prebuilt binary: build from source
           *) echo "::error title=Unsupported runner::Ounce-Core ARM64 Check supports Linux, macOS and Windows runners, not $RUNNER_OS-$RUNNER_ARCH."; exit 1 ;;
         esac

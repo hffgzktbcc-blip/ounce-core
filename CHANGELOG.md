@@ -2,6 +2,11 @@
 
 Notable changes to ounce-core. Release notes for the current and recent versions live under `docs/releases/`; older ones are on the GitHub Releases page.
 
+## Unreleased
+
+- Added: release archives for Intel Mac (`ounce-core-macos-x86_64.tar.gz`) and Windows on Arm
+  (`ounce-core-windows-arm64.zip`), with `cargo binstall` and GitHub Action support.
+
 ## v1.3.0 (2026-12-28)
 
 - Changed: `run-elf --cpu=tier4` translates a block after 1024 entries, not 64, so short programs run faster under Tier-4.
