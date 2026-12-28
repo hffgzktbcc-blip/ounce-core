@@ -1,13 +1,16 @@
-name: tier-times-arm
+name: windows-on-arm
 
-# Run time of the engines on the same static AArch64 guest programs on Linux and on Windows, both Arm runners (#1097 asks
-# for Tier-4 to be measured on Windows on Arm before native execution there is designed). Fails only when a run exits
-# non-zero, prints other than the ELF run directly on AArch64 Linux, or falls back to another engine.
+# What #1097 needs measured before native execution on Windows on Arm is designed.
+#   times: run time of the engines on the same static AArch64 guest programs on Linux and on Windows, both Arm runners.
+#          Fails only when a run exits non-zero, prints other than the ELF run directly on AArch64 Linux, or falls back
+#          to another engine.
+#   probe: what native execution would rely on, asked of the Windows host (docs/verify/windows-arm/probe.c).
 
 on:
   pull_request:
     paths:
-      - .github/workflows/tier-times-arm.yml
+      - .github/workflows/windows-on-arm.yml
+      - docs/verify/windows-arm/probe.c
       - scripts/bench/tier_times.py
   workflow_dispatch:
 
@@ -100,3 +103,20 @@ jobs:
             times.md
             times.json
           if-no-files-found: ignore
+
+  probe:
+    name: What native execution would rely on (windows-11-arm)
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build and run the probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang --version
+          clang --target=aarch64-pc-windows-msvc -O1 docs/verify/windows-arm/probe.c -o probe.exe
+          ./probe.exe | tee probe.txt
+          { echo '```'; cat probe.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
