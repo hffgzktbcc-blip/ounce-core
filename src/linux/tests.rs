@@ -1686,6 +1686,22 @@ fn the_coarse_clocks_answer_as_on_linux_on_every_tier() {
 
 const FUTEXKEYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/futexkeys.elf");
 
+/// Threads take turns at the same instructions on every engine. Tier-3 and Tier-4 used to end a turn at a `RET`.
+#[test]
+fn threads_switch_at_the_same_instructions_on_every_engine() {
+    let litmus: &[u8] = include_bytes!("../../tests/linux-elf/bin/litmus.elf");
+    for (name, elf) in [("futexkeys", FUTEXKEYS), ("litmus", litmus)] {
+        let [interpreter, others @ ..] = TIERS.map(|tier| {
+            let (r, out) = go(elf, &[name], tier);
+            assert_eq!(r.stop, Stop::Exited(0), "{name} {tier:?}: {r:?}");
+            (r.instructions, r.syscalls, out)
+        });
+        for other in others {
+            assert_eq!(other, interpreter, "{name}");
+        }
+    }
+}
+
 /// `futexkeys.c` (#1091): private and shared futexes on one word are woken and requeued apart, the exit and
 /// robust-list wakes are shared ones, and bad addresses fail as Linux builds a key. `futexkeys.expected` is what the
 /// same calls print on real `x86_64` Linux 6.18 (`qemu-aarch64` differs only in the robust list, which it lacks),

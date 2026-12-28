@@ -421,8 +421,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   Interpreter, Tier-3 and Tier-4 under default and seeded schedules; because guest threads run sequentially on one host
   thread, the emulator satisfies sequential consistency (a strict subset of Armv8-A) and never generates weak non-SC
   behaviours permitted on real Arm hardware.
-- The engines agree on the output of any program without data races, but they switch threads at different instructions,
-  so instruction counts differ.
+- The engines agree on the output of any program without data races. Instruction counts can differ between them.
 - A futex is its address together with `FUTEX_PRIVATE_FLAG`, as on Linux: private and shared waiters on one word are
   woken apart, and the kernel's own wakes (`CLONE_CHILD_CLEARTID`, the robust list) are shared ones (`futexkeys.elf`).
   A shared futex on a `MAP_SHARED` page belongs to the page, so a wake reaches waiters in every process that maps it
