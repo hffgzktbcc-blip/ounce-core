@@ -2,7 +2,7 @@
 
 `action.yml` at the root of this repository is a reusable GitHub Action. It installs a published Ounce-Core release, runs your bounded AArch64 Linux programs (static, PIE, or dynamically linked) on the Ounce-Core engines, and fails the job when they disagree or do not finish. It writes an [`ounce.run.v1` report](OUNCE_RUN_V1_SCHEMA.md) (or a `diverge` report) per program and a job summary. `--root` works in both modes (from v1.1.0); with it, `diverge` skips the native host comparison.
 
-**Status (21 December 2026):** the action ships in v0.13.0 and later. Pin `uses: hffgzktbcc-blip/ounce-core@v1.2.0`, the newest release (published 21 December 2026). The owner listed it on the GitHub Marketplace as [**Ounce-Core ARM64 Check**](https://github.com/marketplace/actions/ounce-core-arm64-check) on 1 December 2026.
+**Status (28 December 2026):** the action ships in v0.13.0 and later. Pin `uses: hffgzktbcc-blip/ounce-core@v1.3.0`, the newest release (published 28 December 2026). The owner listed it on the GitHub Marketplace as [**Ounce-Core ARM64 Check**](https://github.com/marketplace/actions/ounce-core-arm64-check) on 1 December 2026.
 
 ## What a pass means
 
@@ -25,10 +25,10 @@ jobs:
       - name: Build a static AArch64 Linux program
         run: ./build-aarch64.sh            # produces build/myprog
       - name: Compare Ounce-Core's engines on it
-        uses: hffgzktbcc-blip/ounce-core@v1.2.0
+        uses: hffgzktbcc-blip/ounce-core@v1.3.0
         with:
           programs: build/myprog
-          version: v1.2.0                  # pin the Ounce-Core release for repeatable CI
+          version: v1.3.0                  # pin the Ounce-Core release for repeatable CI
 ```
 
 The simplest input is a static AArch64 Linux ELF (`-static`; `-no-pie` is the well-tested layout). `run-elf` also loads a PIE, and a dynamically linked musl program when you pass `--root` (`mode: run` with `extra-args: --root rootfs`) so the interpreter and shared libraries are visible. It does not refuse a PIE with status 72. The [`cargo test` section of the Quick Start](QUICKSTART.md#cargo-test-for-aarch64-linux-musl-through-ounce-core) shows the link flags for Rust on `aarch64-unknown-linux-musl`; a small static program built with them on Linux x86-64 passed `diverge` and `run` with this action's logic (28 November 2026, a one-off local run, not a CI job).
@@ -37,7 +37,7 @@ Check an exit status and keep the reports:
 
 ```yaml
       - id: ounce
-        uses: hffgzktbcc-blip/ounce-core@v1.2.0
+        uses: hffgzktbcc-blip/ounce-core@v1.3.0
         with:
           mode: run                        # run each program on each engine in `engines`
           programs: |
