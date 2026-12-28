@@ -26,6 +26,7 @@ Licences and legal notices stay in `LICENSE`, `THIRD_PARTY.md` and
 - **bugs0000**: the census tool rejects unknown options.
 - **Yurii Bakurov**: the public docs check skips Rust test modules.
 - **AbhijitK20**: how to post a reproducibility receipt (#1583).
+- **siddiqar32**: checked the research page's references (#301).
 - **YuuGR1337**: corrected the README's claim about safe Rust (#948).
 - **Akshayasri M** (README badges, #1560), **Alima** (contributing guide, #665), **Kratos** (workbench
   wording, #696), **watson wang** (support levels, #667), **Flávio Martil** (changelog, contributing and
