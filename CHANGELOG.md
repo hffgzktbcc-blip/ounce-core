@@ -17,6 +17,12 @@ Notable changes to ounce-core. Release notes for the current and recent versions
   mostly short, take about as long as before. The caps on compiled code now hold for all processes of a run together
   ([limits](docs/LIMITS.md#host-memory-for-translated-code-is-capped-per-tier)). With `--deterministic`, Tier-4 can
   report other instruction and system call counts than before for programs with several processes.
+- Fixed: in `run-elf`, Java programs that compile while they run, `javac` among them, gave nothing for minutes on
+  Tier-3 and Tier-4. Each store to a page that also held code made the engine look at all of its compiled code; it now
+  looks only at the code on that page. On one x86-64 Linux host, OpenJDK 21
+  `java -Xcomp -XX:TieredStopAtLevel=1 -version` takes 8.2 s on Tier-3 and 28.7 s on Tier-4 (interpreter: 11.0 s; best of
+  three), and `javac` of a two-line file and then running it takes 93 s on Tier-3 and 298 s on Tier-4 (interpreter:
+  118 s; one run). Tier-4 is still the slowest of the three here.
 - Fixed: in `run-elf`, a program that mapped code again at the same address with the same bytes and then changed it could
   go on running the old instructions.
 - Verify: `once_cell` 1.21.4's test suite (75 tests) is in `scripts/verify/crates.sh`.
