@@ -866,6 +866,8 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 
 - Calling `madvise` with `MADV_DONTNEED` (`4`) gives back the pages of `MAP_PRIVATE | MAP_ANONYMOUS` mappings and the
   `brk` heap, which then read as zeros, while leaving file-backed and `MAP_SHARED` mappings intact.
+- Under `--cpu=native` the pages are cleared but their host memory is not given back: they lie in the engine's host
+  window.
 - Other advice values remain no-ops (returning 0, or `EINVAL` for an unaligned address or overflowing length).
 
 ### `mlock`, `mlock2`, `munlock`, `mlockall` and `munlockall` validate flags and ranges as no-ops.

@@ -2006,4 +2006,75 @@ mod fault_atomicity_tests {
         drop(memory);
         assert_eq!(held(), 0);
     }
+
+    #[test]
+    fn discarding_a_code_page_invalidates_its_cached_code() {
+        let mut memory = Memory::new();
+        memory.map_untouched(0x1000, 2 * PAGE_SIZE, Permission::READ_WRITE_EXECUTE);
+        memory.write_u32(0x1000, 0xD503_201F).unwrap();
+        memory.mark_code_range(0x1000, 0x2000);
+        let since = memory.code_write_gen();
+        assert!(!memory.code_written_since(0x1000, 0x2000, since));
+        memory.discard_range(0x1000, 2 * PAGE_SIZE as u64);
+        assert!(memory.code_written_since(0x1000, 0x2000, since));
+        assert!(
+            !memory.code_written_since(0x2000, 0x3000, since),
+            "the other page held no code"
+        );
+        assert_eq!(memory.fetch_u32(0x1000).unwrap(), 0);
+    }
+
+    /// A range narrower than the number of mapped pages is walked by page number, a wider one by mapped page.
+    #[test]
+    fn narrow_and_wide_ranges_see_the_same_pages() {
+        const PAGE: u64 = PAGE_SIZE as u64;
+        const BASE: u64 = 0x10_0000;
+        let build = |elsewhere: usize| {
+            let mut memory = Memory::new();
+            // Three pages among holes, mapped out of address order.
+            memory.map_untouched(BASE + 6 * PAGE, PAGE_SIZE, Permission::READ_ONLY);
+            memory.map_untouched(BASE + PAGE, PAGE_SIZE, Permission::READ_WRITE);
+            memory.map_untouched(BASE + 2 * PAGE, PAGE_SIZE, Permission::READ_WRITE_EXECUTE);
+            memory.mark_code_range(BASE + 2 * PAGE, BASE + 3 * PAGE);
+            memory.map_untouched(BASE + 0x100 * PAGE, elsewhere * PAGE_SIZE, Permission::READ_WRITE);
+            memory
+        };
+        let here = |memory: &Memory| memory.regions_in(BASE, BASE + 0x100 * PAGE);
+        // Ends inside a page as well as on its edge.
+        let edges: Vec<u64> = (0..=9u64)
+            .flat_map(|page| [BASE + page * PAGE, BASE + page * PAGE + 16])
+            .collect();
+        let mut compared = 0;
+        for &start in &edges {
+            for &end in edges.iter().filter(|&&end| end > start) {
+                let (mut narrow, mut wide) = (build(64), build(0));
+                let span = ((end - 1) >> 12) - (start >> 12);
+                assert!(span < narrow.pages.len() as u64);
+                // `protect_range` starts at the first whole page, so leave a page to spare.
+                if span <= wide.pages.len() as u64 {
+                    continue;
+                }
+                compared += 1;
+                let size = (end - start) as usize;
+                assert_eq!(
+                    narrow.regions_in(start, end),
+                    wide.regions_in(start, end),
+                    "{start:#x}..{end:#x}"
+                );
+                let since = narrow.code_write_gen();
+                assert_eq!(since, wide.code_write_gen());
+                narrow.protect_range(start, size, Permission::NONE);
+                wide.protect_range(start, size, Permission::NONE);
+                assert_eq!(here(&narrow), here(&wide), "{start:#x}..{end:#x} protected");
+                assert_ne!(here(&narrow), here(&build(0)), "something was protected");
+                assert_eq!(narrow.code_write_gen(), wide.code_write_gen());
+                let code = (BASE + 2 * PAGE, BASE + 3 * PAGE);
+                assert_eq!(
+                    narrow.code_written_since(code.0, code.1, since),
+                    wide.code_written_since(code.0, code.1, since)
+                );
+            }
+        }
+        assert!(compared > 50, "{compared}");
+    }
 }
