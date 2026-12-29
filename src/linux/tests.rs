@@ -7839,7 +7839,7 @@ fn a_root_run_with_no_environment_gets_a_path_and_a_home_on_every_tier() {
 fn a_root_run_takes_home_from_the_trees_entry_for_the_guests_uid_on_every_tier() {
     let root = std::env::temp_dir().join(format!("ounce_roothome_{}", std::process::id()));
     std::fs::create_dir_all(root.join("etc")).unwrap();
-    for (passwd, home) in [
+    for (case, (passwd, home)) in [
         // the first entry counts, as for `getpwuid`; a comment is not one
         (
             "root:x:0:0:root:/root:/bin/sh\n#old:x:1000:1000::/old:/bin/sh\ndev:x:1000:1000::/home/dev:/bin/sh\n\
@@ -7850,7 +7850,10 @@ fn a_root_run_takes_home_from_the_trees_entry_for_the_guests_uid_on_every_tier()
         ("dev:x:1000:1000:::/bin/sh\n", "/tmp"),
         ("dev:x:1000:1000:\n", "/tmp"),
         ("other:x:405:1000::/home/other:/bin/sh\n", "/tmp"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         std::fs::write(root.join("etc/passwd"), passwd).unwrap();
         let expected = format!(
             "env: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nenv: HOME={home}\ncwd: /\n"
@@ -7866,7 +7869,7 @@ fn a_root_run_takes_home_from_the_trees_entry_for_the_guests_uid_on_every_tier()
                 let mut cap = Capture::default();
                 let r = run(ENVCWD, &["envcwd".into()], &opts, &mut cap, &mut |_| {});
                 assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-                assert_eq!(String::from_utf8_lossy(&cap.out), expected, "{tier:?} {passwd:?}");
+                assert_eq!(String::from_utf8_lossy(&cap.out), expected, "{tier:?} case {case}");
             }
         }
     }
