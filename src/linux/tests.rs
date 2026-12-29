@@ -7803,8 +7803,8 @@ fn run_elf_root_option_lets_a_guest_read_host_files() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// `--root` and no environment passed in: a fixed `PATH` and `HOME`, the same under `--deterministic`. An
-/// environment that is passed in arrives as it is.
+/// `--root` and no environment passed in: a fixed `PATH`, and on a tree without a passwd file `HOME=/tmp`, the
+/// same under `--deterministic`. An environment that is passed in arrives as it is.
 #[test]
 fn a_root_run_with_no_environment_gets_a_path_and_a_home_on_every_tier() {
     let root = std::env::temp_dir().join(format!("ounce_rootenv_{}", std::process::id()));
@@ -7828,6 +7828,46 @@ fn a_root_run_with_no_environment_gets_a_path_and_a_home_on_every_tier() {
             let r = run(ENVCWD, &["envcwd".into()], &opts, &mut cap, &mut |_| {});
             assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
             assert_eq!(String::from_utf8_lossy(&cap.out), expected, "{tier:?}");
+        }
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// `HOME` is the home directory that the tree's passwd gives the guest's uid, so that it agrees with `getpwuid`.
+/// Without one, it is `/tmp`.
+#[test]
+fn a_root_run_takes_home_from_the_trees_entry_for_the_guests_uid_on_every_tier() {
+    let root = std::env::temp_dir().join(format!("ounce_roothome_{}", std::process::id()));
+    std::fs::create_dir_all(root.join("etc")).unwrap();
+    for (passwd, home) in [
+        // the first entry counts, as for `getpwuid`; a comment is not one
+        (
+            "root:x:0:0:root:/root:/bin/sh\n#old:x:1000:1000::/old:/bin/sh\ndev:x:1000:1000::/home/dev:/bin/sh\n\
+             later:x:1000:1000::/later:/bin/sh\n",
+            "/home/dev",
+        ),
+        // an empty home, a line that ends before it, and no entry for the uid
+        ("dev:x:1000:1000:::/bin/sh\n", "/tmp"),
+        ("dev:x:1000:1000:\n", "/tmp"),
+        ("other:x:405:1000::/home/other:/bin/sh\n", "/tmp"),
+    ] {
+        std::fs::write(root.join("etc/passwd"), passwd).unwrap();
+        let expected = format!(
+            "env: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nenv: HOME={home}\ncwd: /\n"
+        );
+        for tier in TIERS {
+            for deterministic in [false, true] {
+                let opts = Options {
+                    tier,
+                    deterministic,
+                    root: Some(root.clone()),
+                    ..Options::default()
+                };
+                let mut cap = Capture::default();
+                let r = run(ENVCWD, &["envcwd".into()], &opts, &mut cap, &mut |_| {});
+                assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+                assert_eq!(String::from_utf8_lossy(&cap.out), expected, "{tier:?} {passwd:?}");
+            }
         }
     }
     std::fs::remove_dir_all(&root).unwrap();

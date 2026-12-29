@@ -48,12 +48,9 @@ fn max_guest_bytes() -> u64 {
 /// Default guest instruction budget, shared by `run-elf`, `diverge`, `cargo-test` and `ui`.
 pub const DEFAULT_INSTRUCTION_BUDGET: u64 = 2_000_000_000;
 
-/// The environment of a guest run with `--root` and none passed in: a search path and a home. Both are fixed, so no
-/// host value reaches the guest and `--deterministic` builds the same stack on every host.
-const ROOT_ENV: [&str; 2] = [
-    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-    "HOME=/tmp",
-];
+/// The `PATH` of a guest run with `--root` and no environment passed in, which gets a `HOME` with it. Neither holds a
+/// host value, so `--deterministic` builds the same stack for the same tree on every host.
+const ROOT_PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -66,7 +63,8 @@ pub struct Options {
     pub deterministic: bool,
     /// `--root=DIR`: a host directory the guest sees read-only as its file system outside the scratch area
     pub root: Option<std::path::PathBuf>,
-    /// `--inherit-env`: the guest's environment strings (`NAME=value`); empty by default
+    /// `--inherit-env`: the guest's environment strings (`NAME=value`). When empty, a run with `root` gets a `PATH`
+    /// and a `HOME`, and a run without one gets no variables
     pub envp: Vec<String>,
     /// `--host-cwd`: the guest's starting working directory (a guest path); `/` when `None`
     pub cwd: Option<String>,
@@ -1642,12 +1640,12 @@ fn run_traced(
     let execfn = argv.first().map(String::as_str).unwrap_or("a.out");
     // Guest pages this thread already holds are not this run's.
     let memory_before = crate::mmu::memory::guest_bytes();
-    // with `--root` and no environment, the guest gets what a login would give it: see also `add_guest_user`
-    let bare_root = opts.root.is_some() && opts.envp.is_empty();
-    let envp: std::borrow::Cow<[String]> = if bare_root {
-        ROOT_ENV.map(String::from).to_vec().into()
-    } else {
-        (&opts.envp).into()
+    // with `--root` and no environment, the guest gets a search path, a home and (see `add_guest_user`) a passwd and
+    // a group entry where the tree has none
+    let bare_root = opts.root.as_deref().filter(|_| opts.envp.is_empty());
+    let envp: std::borrow::Cow<[String]> = match bare_root {
+        Some(root) => vec![ROOT_PATH.into(), format!("HOME={}", super::syscalls::guest_home(root))].into(),
+        None => (&opts.envp).into(),
     };
     let loaded = match load_program(elf_bytes, argv, &envp, execfn, opts.root.as_deref(), opts.deterministic) {
         Ok(loaded) => loaded,
@@ -1687,7 +1685,7 @@ fn run_traced(
         let why = format!("--root={}: {e}", dir.display());
         return fail(why, EXIT_LOAD_ERROR, StopDetail::not_started(), "none", 0, 0);
     }
-    if bare_root {
+    if bare_root.is_some() {
         proc.add_guest_user();
     }
     if let Some(cwd) = &opts.cwd

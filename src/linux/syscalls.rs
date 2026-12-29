@@ -2001,7 +2001,7 @@ impl Process {
             let (Some(real), Ok(mut data)) = (self.host_path(path), read_under_root(&root, path)) else {
                 continue;
             };
-            if has_id(&data, id) {
+            if entry_for(&data, id).is_some() {
                 continue;
             }
             if data.last().is_some_and(|&b| b != b'\n') {
@@ -9760,12 +9760,27 @@ pub fn read_under_root(root: &std::path::Path, path: &str) -> std::io::Result<Ve
     Ok(data)
 }
 
-/// Whether a passwd or group file has an entry for `id`, which is the third field of a line in both.
-fn has_id(file: &[u8], id: u64) -> bool {
+/// The first line of a passwd or group file whose third field, the id in both, is `id`: the entry a lookup by id
+/// finds.
+fn entry_for(file: &[u8], id: u64) -> Option<&[u8]> {
     file.split(|&b| b == b'\n')
         .filter(|line| !line.starts_with(b"#"))
-        .filter_map(|line| line.split(|&b| b == b':').nth(2))
-        .any(|field| std::str::from_utf8(field).is_ok_and(|f| f.parse() == Ok(id)))
+        .find(|line| {
+            let field = line.split(|&b| b == b':').nth(2);
+            field.is_some_and(|field| std::str::from_utf8(field).is_ok_and(|f| f.parse() == Ok(id)))
+        })
+}
+
+/// The `HOME` of a guest run with `--root` and no environment: the home directory that the tree's `/etc/passwd` gives
+/// the guest's uid, else `/tmp`, which is also the home in the line added to a file with no entry.
+pub(super) fn guest_home(root: &std::path::Path) -> String {
+    let passwd = read_under_root(root, "/etc/passwd").unwrap_or_default();
+    entry_for(&passwd, UID)
+        .and_then(|line| line.split(|&b| b == b':').nth(5))
+        .and_then(|home| std::str::from_utf8(home).ok())
+        .filter(|home| !home.is_empty())
+        .unwrap_or("/tmp")
+        .to_string()
 }
 
 fn normalize_path(raw: &str) -> String {

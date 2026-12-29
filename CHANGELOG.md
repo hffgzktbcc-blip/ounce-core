@@ -4,11 +4,11 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
-- Changed: with `--root` and no `--inherit-env`, `run-elf` now gives the guest `PATH` and `HOME=/tmp`, and where the
-  root's `/etc/passwd` or `/etc/group` has no entry for uid or gid 1000 the guest reads it with one added (user and
-  group `ounce`); the files are not written. Before, `gcc` could not find `cc1` (so `make` failed), and `whoami`,
-  Python's `getpass.getuser()` and Node's `os.homedir()` failed on an Alpine root. The instruction counts of such runs
-  change with the environment ([limits](docs/LIMITS.md)).
+- Changed: with `--root` and no `--inherit-env`, `run-elf` now gives the guest a `PATH` and a `HOME` (the home of uid
+  1000 in the root's `/etc/passwd`, else `/tmp`), and where the root's `/etc/passwd` or `/etc/group` has no entry for
+  uid or gid 1000 the guest reads it with one added (user and group `ounce`); the files are not written. Before, `gcc`
+  could not find `cc1` (so `make` failed), and `whoami`, Python's `getpass.getuser()` and Node's `os.homedir()` failed
+  on an Alpine root. The instruction counts of such runs change with the environment ([limits](docs/LIMITS.md)).
 - Changed: in `run-elf`, private anonymous memory (`mmap`, `mprotect` of a reservation, `brk`) takes host memory only
   when the guest writes it, `mremap` moves pages without copying them, and `MADV_DONTNEED` gives them back (under
   `--cpu=native` it only clears them). A process may now have 16 GiB mapped (was 1 GiB); all of a run's processes
