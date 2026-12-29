@@ -164,6 +164,31 @@ pub(crate) const MEM_OK: u32 = 0;
 pub(crate) const MEM_FAULT: u32 = 1;
 pub(crate) const MEM_CODE_WRITTEN: u32 = 2;
 
+/// The little-endian value of 1, 2, 4 or 8 bytes. Each width is its own fixed-size copy: a copy of a length known only
+/// at run time calls `memcpy`, which costs more than the access.
+#[inline(always)]
+fn load(bytes: &[u8]) -> u64 {
+    match *bytes {
+        [a] => u64::from(a),
+        [a, b] => u64::from(u16::from_le_bytes([a, b])),
+        [a, b, c, d] => u64::from(u32::from_le_bytes([a, b, c, d])),
+        [a, b, c, d, e, f, g, h] => u64::from_le_bytes([a, b, c, d, e, f, g, h]),
+        _ => unreachable!("an access is 1, 2, 4 or 8 bytes"),
+    }
+}
+
+/// Stores the low `bytes.len()` bytes of `value`, little-endian (see [`load`]).
+#[inline(always)]
+fn store(bytes: &mut [u8], value: u64) {
+    match bytes.len() {
+        1 => bytes[0] = value as u8,
+        2 => bytes.copy_from_slice(&(value as u16).to_le_bytes()),
+        4 => bytes.copy_from_slice(&(value as u32).to_le_bytes()),
+        8 => bytes.copy_from_slice(&value.to_le_bytes()),
+        _ => unreachable!("an access is 1, 2, 4 or 8 bytes"),
+    }
+}
+
 /// `extern "C" fn(ctx, va, size, out) -> status`: reads through the bus into `*out`.
 extern "C" fn mem_read(ctx: *mut CallCtx<'_>, va: u64, size: u32, out: *mut u64) -> u32 {
     // SAFETY: generated code passes the `CallCtx` pointer that `run_block` handed it (live and
@@ -189,9 +214,7 @@ extern "C" fn mem_read(ctx: *mut CallCtx<'_>, va: u64, size: u32, out: *mut u64)
                 _pad: 0,
             };
             if mapping.read {
-                let mut bytes = [0u8; 8];
-                bytes[..size as usize].copy_from_slice(&mapping.data[offset..offset + size as usize]);
-                return Ok(u64::from_le_bytes(bytes));
+                return Ok(load(&mapping.data[offset..offset + size as usize]));
             }
         }
         ctx.bus.read(va, size as u8)
@@ -233,7 +256,7 @@ extern "C" fn mem_write(ctx: *mut CallCtx<'_>, va: u64, size: u32, value: u64) -
                 _pad: 0,
             };
             if mapping.write && !mapping.holds_code {
-                mapping.data[offset..offset + size as usize].copy_from_slice(&value.to_le_bytes()[..size as usize]);
+                store(&mut mapping.data[offset..offset + size as usize], value);
                 return Ok(WriteEffect::Done);
             }
         }

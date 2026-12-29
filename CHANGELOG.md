@@ -7,6 +7,9 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 - Fixed: the SVE2 unpredicated `SQDMULH` and `SQRDMULH` on 64-bit elements gave the most negative value where both
   inputs are the most negative value; an Arm chip gives the largest positive value. A debug build stopped on the
   overflow.
+- Faster: guest memory pages are counted without atomic operations, and Tier-4 compiled loads and stores copy a fixed
+  width instead of calling `memcpy`. On one x86-64 Linux host, four real programs (Python, Perl, Lua, busybox `sort`)
+  took 9 to 33% less time on Tier-4 and 5 to 7% less on Tier-3 (best of three interleaved runs).
 
 ## v1.3.0 (2026-12-28)
 

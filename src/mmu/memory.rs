@@ -2,7 +2,6 @@ use super::u64_map::U64Map;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
 pub const PAGE_SIZE: usize = 4096;
 #[cfg(feature = "nce")]
@@ -170,12 +169,12 @@ impl Drop for Frame {
 /// A page's 4 KiB of bytes. Cloning shares them (one refcount bump); a write to shared bytes copies
 /// the page first, so address spaces forked from one another never see each other's stores.
 #[derive(Debug)]
-struct PageData(Arc<Frame>);
+struct PageData(Rc<Frame>);
 
 impl Clone for PageData {
     fn clone(&self) -> Self {
         charge(PAGE_ENTRY_BYTES);
-        Self(Arc::clone(&self.0))
+        Self(Rc::clone(&self.0))
     }
 }
 
@@ -188,7 +187,7 @@ impl Drop for PageData {
 impl PageData {
     fn zeroed() -> Self {
         charge(PAGE_ENTRY_BYTES);
-        Self(Arc::new(Frame::new([0u8; PAGE_SIZE])))
+        Self(Rc::new(Frame::new([0u8; PAGE_SIZE])))
     }
 
     #[inline]
@@ -199,7 +198,7 @@ impl PageData {
     /// The bytes for writing, copied first if another address space shares them.
     #[inline]
     fn write(&mut self) -> &mut [u8; PAGE_SIZE] {
-        &mut Arc::make_mut(&mut self.0).0
+        &mut Rc::make_mut(&mut self.0).0
     }
 }
 
@@ -234,11 +233,7 @@ struct Attached {
 impl Attached {
     /// Hands on the page's bytes if this space has stored to them.
     fn publish(&mut self, page: &Page) {
-        if self
-            .seen
-            .as_ref()
-            .is_none_or(|seen| !Arc::ptr_eq(&seen.0, &page.data.0))
-        {
+        if self.seen.as_ref().is_none_or(|seen| !Rc::ptr_eq(&seen.0, &page.data.0)) {
             *self.frame.latest.borrow_mut() = Some(page.data.clone());
             self.seen = Some(page.data.clone());
         }
@@ -291,7 +286,7 @@ impl Page {
     /// Whether two pages share one data allocation (tests: fork shares, a write unshares).
     #[cfg(test)]
     pub(crate) fn shares_data_with(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.data.0, &other.data.0)
+        Rc::ptr_eq(&self.data.0, &other.data.0)
     }
 }
 
@@ -662,7 +657,7 @@ impl Memory {
             if attached
                 .seen
                 .as_ref()
-                .is_some_and(|seen| Arc::ptr_eq(&seen.0, &latest.0))
+                .is_some_and(|seen| Rc::ptr_eq(&seen.0, &latest.0))
             {
                 continue;
             }
@@ -1679,7 +1674,7 @@ mod tests {
         original.data_mut()[0] = 0x11;
         let mut copy = original.clone();
         assert!(
-            Arc::ptr_eq(&original.data.0, &copy.data.0),
+            Rc::ptr_eq(&original.data.0, &copy.data.0),
             "a cloned page shares its bytes"
         );
 
@@ -1691,14 +1686,14 @@ mod tests {
         );
         assert_eq!(copy.data()[0], 0x22);
         assert!(
-            !Arc::ptr_eq(&original.data.0, &copy.data.0),
+            !Rc::ptr_eq(&original.data.0, &copy.data.0),
             "the first write unshares the page"
         );
 
-        let unshared = Arc::as_ptr(&copy.data.0);
+        let unshared = Rc::as_ptr(&copy.data.0);
         copy.data_mut()[0] = 0x33;
         assert_eq!(
-            Arc::as_ptr(&copy.data.0),
+            Rc::as_ptr(&copy.data.0),
             unshared,
             "a second write on an unshared page copies nothing"
         );
@@ -1716,13 +1711,13 @@ mod tests {
         let copy = memory.clone();
         let page = 0x10_000 >> 12;
         assert!(
-            Arc::ptr_eq(
+            Rc::ptr_eq(
                 &memory.pages.get(&page).unwrap().data.0,
                 &copy.pages.get(&page).unwrap().data.0
             ),
             "a cloned address space shares its page bytes"
         );
-        let shared = Arc::as_ptr(&copy.pages.get(&page).unwrap().data.0);
+        let shared = Rc::as_ptr(&copy.pages.get(&page).unwrap().data.0);
 
         // The scalar, slice and instruction-fetch read paths.
         assert_eq!(copy.read_u8(0x10_000).unwrap(), 0x44);
@@ -1733,11 +1728,11 @@ mod tests {
         assert_eq!(copy.fetch_u32(0x10_000).unwrap(), 0x1122_3344);
 
         assert_eq!(
-            Arc::as_ptr(&copy.pages.get(&page).unwrap().data.0),
+            Rc::as_ptr(&copy.pages.get(&page).unwrap().data.0),
             shared,
             "reads must not copy the page"
         );
-        assert_eq!(Arc::strong_count(&copy.pages.get(&page).unwrap().data.0), 2);
+        assert_eq!(Rc::strong_count(&copy.pages.get(&page).unwrap().data.0), 2);
     }
 
     /// A cloned address space copies page metadata: a permission, guarded or code mark in one is
@@ -1783,12 +1778,12 @@ mod tests {
         original.write_u8(0x10_000, 9).unwrap();
         let page = 0x10_000 >> 12;
         let copy = original.clone();
-        assert!(Arc::ptr_eq(
+        assert!(Rc::ptr_eq(
             &original.pages.get(&page).unwrap().data.0,
             &copy.pages.get(&page).unwrap().data.0
         ));
         drop(copy);
-        assert_eq!(Arc::strong_count(&original.pages.get(&page).unwrap().data.0), 1);
+        assert_eq!(Rc::strong_count(&original.pages.get(&page).unwrap().data.0), 1);
         assert_eq!(original.read_u8(0x10_000).unwrap(), 9);
     }
 }
