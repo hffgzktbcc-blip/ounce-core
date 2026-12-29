@@ -12634,13 +12634,23 @@ fn socketpair_setsockopt_handles_node_options_and_rejects_unsupported() {
 
     // Common SOL_SOCKET int options used by Node/libuv
     mem.write_bytes(0x1100, &1i32.to_le_bytes()).unwrap();
-    for opt in [2u64, 7, 8, 9, 15, 16, 18, 19, 32, 33] {
+    for opt in [2u64, 7, 8, 9, 16, 18, 32, 33] {
         assert_eq!(
             call(&mut proc, &mut mem, SYS_SETSOCKOPT, [a, SOL_SOCKET, opt, 0x1100, 4, 0]),
             0,
             "SOL_SOCKET opt {opt}"
         );
     }
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_SETSOCKOPT, [a, SOL_SOCKET, 15, 0x1100, 4, 0]),
+        -EOPNOTSUPP,
+        "SO_REUSEPORT on AF_UNIX"
+    );
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_SETSOCKOPT, [a, SOL_SOCKET, 19, 0x1100, 4, 0]),
+        -ENOPROTOOPT,
+        "SO_SNDLOWAT on Linux"
+    );
 
     // SO_RCVTIMEO / SO_SNDTIMEO (16-byte timeval) and SO_LINGER (8-byte linger)
     mem.write_bytes(0x1200, &[0u8; 16]).unwrap();
@@ -12887,6 +12897,804 @@ fn socketpair_sendmsg_and_recvmsg_deliver_iovecs_and_scm_rights() {
     assert_eq!(
         call(&mut proc, &mut mem, SYS_SENDMSG, [a, 0x2000, MSG_NOSIGNAL, 0, 0, 0]),
         -EPIPE
+    );
+}
+
+fn write_msghdr_test(mem: &mut crate::mmu::Memory, ptr: u64, iov: u64, iovlen: u64, control: u64, controllen: u64) {
+    let mut hdr = [0u8; 56];
+    hdr[16..24].copy_from_slice(&iov.to_le_bytes());
+    hdr[24..32].copy_from_slice(&iovlen.to_le_bytes());
+    hdr[32..40].copy_from_slice(&control.to_le_bytes());
+    hdr[40..48].copy_from_slice(&controllen.to_le_bytes());
+    mem.write_bytes(ptr, &hdr).unwrap();
+}
+
+#[test]
+fn socketpair_sendmsg_rejects_bad_cmsg_len_without_panic() {
+    use super::syscalls::{EINVAL, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+
+    const SYS_SOCKETPAIR: u64 = 199;
+    const SYS_SENDMSG: u64 = 211;
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call =
+        |proc: &mut Process, mem: &mut Memory, nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, mem, &mut out) {
+            Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        };
+
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 0, 0x1000, 0, 0]), 0);
+    let a = mem.read_u32(0x1000).unwrap() as u64;
+
+    mem.write_bytes(0x1100, b"x").unwrap();
+    let mut iov = [0u8; 16];
+    iov[0..8].copy_from_slice(&0x1100u64.to_le_bytes());
+    iov[8..16].copy_from_slice(&1u64.to_le_bytes());
+    mem.write_bytes(0x1200, &iov).unwrap();
+
+    // msg_controllen = 32: first cmsg_len = 16, second cmsg_len = (u64)-8
+    let mut ctrl = [0u8; 32];
+    ctrl[0..8].copy_from_slice(&16u64.to_le_bytes());
+    ctrl[8..12].copy_from_slice(&1i32.to_le_bytes());
+    ctrl[12..16].copy_from_slice(&1i32.to_le_bytes());
+    ctrl[16..24].copy_from_slice(&u64::MAX.wrapping_sub(7).to_le_bytes());
+    ctrl[24..28].copy_from_slice(&1i32.to_le_bytes());
+    ctrl[28..32].copy_from_slice(&1i32.to_le_bytes());
+    mem.write_bytes(0x1300, &ctrl).unwrap();
+
+    write_msghdr_test(&mut mem, 0x2000, 0x1200, 1, 0x1300, 32);
+    assert_eq!(call(&mut proc, &mut mem, SYS_SENDMSG, [a, 0x2000, 0, 0, 0, 0]), -EINVAL);
+}
+
+#[test]
+fn socketpair_sendmsg_caps_fds_per_message_and_in_flight() {
+    use super::syscalls::{EINVAL, Outcome, Process, SYS_CLOSE, SYS_PIPE2, SYS_READ};
+    use crate::mmu::{Memory, Permission};
+
+    const SYS_SOCKETPAIR: u64 = 199;
+    const SYS_SENDMSG: u64 = 211;
+    const ETOOMANYREFS: i64 = 109;
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x8000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call =
+        |proc: &mut Process, mem: &mut Memory, nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, mem, &mut out) {
+            Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        };
+
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 0, 0x1000, 0, 0]), 0);
+    let a = mem.read_u32(0x1000).unwrap() as u64;
+    let b = mem.read_u32(0x1004).unwrap() as u64;
+    assert_eq!(call(&mut proc, &mut mem, SYS_PIPE2, [0x1010, 0, 0, 0, 0, 0]), 0);
+    let pipe_r = mem.read_u32(0x1010).unwrap();
+    let pipe_w = mem.read_u32(0x1014).unwrap();
+
+    mem.write_bytes(0x1100, b"x").unwrap();
+    let mut iov = [0u8; 16];
+    iov[0..8].copy_from_slice(&0x1100u64.to_le_bytes());
+    iov[8..16].copy_from_slice(&1u64.to_le_bytes());
+    mem.write_bytes(0x1200, &iov).unwrap();
+
+    // 254 fds in one message -> -EINVAL
+    let cmsg_len_254 = 16 + 254 * 4;
+    let mut ctrl = vec![0u8; cmsg_len_254];
+    ctrl[0..8].copy_from_slice(&(cmsg_len_254 as u64).to_le_bytes());
+    ctrl[8..12].copy_from_slice(&1i32.to_le_bytes());
+    ctrl[12..16].copy_from_slice(&1i32.to_le_bytes());
+    for i in 0..254 {
+        ctrl[16 + i * 4..20 + i * 4].copy_from_slice(&(pipe_w as i32).to_le_bytes());
+    }
+    mem.write_bytes(0x3000, &ctrl).unwrap();
+    write_msghdr_test(&mut mem, 0x2000, 0x1200, 1, 0x3000, cmsg_len_254 as u64);
+    assert_eq!(call(&mut proc, &mut mem, SYS_SENDMSG, [a, 0x2000, 0, 0, 0, 0]), -EINVAL);
+
+    // 253 fds per message: sending 5 times exceeds in-flight cap -> -ETOOMANYREFS
+    let cmsg_len_253 = 16 + 253 * 4;
+    ctrl[0..8].copy_from_slice(&(cmsg_len_253 as u64).to_le_bytes());
+    mem.write_bytes(0x3000, &ctrl[..cmsg_len_253]).unwrap();
+    write_msghdr_test(&mut mem, 0x2000, 0x1200, 1, 0x3000, cmsg_len_253 as u64);
+    let mut hit_cap = false;
+    for _ in 0..20 {
+        let rc = call(&mut proc, &mut mem, SYS_SENDMSG, [a, 0x2000, 0, 0, 0, 0]);
+        if rc == -ETOOMANYREFS {
+            hit_cap = true;
+            break;
+        }
+        assert_eq!(rc, 1);
+    }
+    assert!(hit_cap, "expected ETOOMANYREFS on in-flight fd cap");
+
+    // Draining all queued segments with read() drops the queued fds so more can be sent and pipe reaches EOF
+    while call(&mut proc, &mut mem, SYS_READ, [b, 0x4000, 64, 0, 0, 0]) > 0 {}
+    assert_eq!(call(&mut proc, &mut mem, SYS_SENDMSG, [a, 0x2000, 0, 0, 0, 0]), 1);
+    while call(&mut proc, &mut mem, SYS_READ, [b, 0x4000, 64, 0, 0, 0]) > 0 {}
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_CLOSE, [u64::from(pipe_w), 0, 0, 0, 0, 0]),
+        0
+    );
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_READ, [u64::from(pipe_r), 0x4000, 1, 0, 0, 0]),
+        0
+    );
+}
+
+#[test]
+fn socketpair_partial_sendmsg_queues_fds_first_chunk_and_does_not_leak_write_done() {
+    use super::syscalls::{Outcome, Process, SYS_CLOSE, SYS_PIPE2, SYS_READ, SYS_WRITE};
+    use crate::mmu::{Memory, Permission};
+
+    const SYS_SOCKETPAIR: u64 = 199;
+    const SYS_SENDMSG: u64 = 211;
+    const SYS_RECVMSG: u64 = 212;
+    const MSG_DONTWAIT: u64 = 0x40;
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x3_0000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call =
+        |proc: &mut Process, mem: &mut Memory, nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, mem, &mut out) {
+            Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        };
+
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 0, 0x1000, 0, 0]), 0);
+    let a = mem.read_u32(0x1000).unwrap() as u64;
+    let b = mem.read_u32(0x1004).unwrap() as u64;
+    assert_eq!(call(&mut proc, &mut mem, SYS_PIPE2, [0x1010, 0, 0, 0, 0, 0]), 0);
+    let pipe_r = mem.read_u32(0x1010).unwrap();
+    let pipe_w = mem.read_u32(0x1014).unwrap();
+
+    // 70 KiB > 64 KiB socket buffer, with MSG_DONTWAIT and an SCM_RIGHTS fd
+    let payload = vec![b'A'; 70_000];
+    mem.write_bytes(0x10000, &payload).unwrap();
+    let mut iov = [0u8; 16];
+    iov[0..8].copy_from_slice(&0x10000u64.to_le_bytes());
+    iov[8..16].copy_from_slice(&70_000u64.to_le_bytes());
+    mem.write_bytes(0x1200, &iov).unwrap();
+
+    let mut cmsg = [0u8; 24];
+    cmsg[0..8].copy_from_slice(&20u64.to_le_bytes());
+    cmsg[8..12].copy_from_slice(&1i32.to_le_bytes());
+    cmsg[12..16].copy_from_slice(&1i32.to_le_bytes());
+    cmsg[16..20].copy_from_slice(&(pipe_w as i32).to_le_bytes());
+    mem.write_bytes(0x1300, &cmsg).unwrap();
+
+    write_msghdr_test(&mut mem, 0x2000, 0x1200, 1, 0x1300, 24);
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_SENDMSG, [a, 0x2000, MSG_DONTWAIT, 0, 0, 0]),
+        65_536
+    );
+    assert!(
+        proc.write_done.is_empty(),
+        "partial MSG_DONTWAIT must not leave write_done"
+    );
+
+    // Receive the 65536 bytes + passed fd
+    iov[0..8].copy_from_slice(&0x10000u64.to_le_bytes());
+    iov[8..16].copy_from_slice(&65_536u64.to_le_bytes());
+    mem.write_bytes(0x1400, &iov).unwrap();
+    write_msghdr_test(&mut mem, 0x2100, 0x1400, 1, 0x1500, 64);
+    assert_eq!(call(&mut proc, &mut mem, SYS_RECVMSG, [b, 0x2100, 0, 0, 0, 0]), 65_536);
+    assert!(mem.read_u64(0x2128).unwrap() >= 20, "fd arrived with first chunk");
+    let new_w = mem.read_u32(0x1510).unwrap() as u64;
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_CLOSE, [u64::from(pipe_w), 0, 0, 0, 0, 0]),
+        0
+    );
+    assert_eq!(call(&mut proc, &mut mem, SYS_CLOSE, [new_w, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_READ, [u64::from(pipe_r), 0x1600, 1, 0, 0, 0]),
+        0
+    );
+
+    // Subsequent write of "ok" must not lose bytes
+    mem.write_bytes(0x1700, b"ok").unwrap();
+    assert_eq!(call(&mut proc, &mut mem, SYS_WRITE, [a, 0x1700, 2, 0, 0, 0]), 2);
+    assert_eq!(call(&mut proc, &mut mem, SYS_READ, [b, 0x1800, 2, 0, 0, 0]), 2);
+    let mut got = [0u8; 2];
+    mem.read_bytes(0x1800, &mut got).unwrap();
+    assert_eq!(&got, b"ok");
+}
+
+#[test]
+fn socketpair_recvmsg_peek_does_not_leak_fd_refcount() {
+    use super::syscalls::{Outcome, Process, SYS_CLOSE, SYS_PIPE2, SYS_READ};
+    use crate::mmu::{Memory, Permission};
+
+    const SYS_SOCKETPAIR: u64 = 199;
+    const SYS_SENDMSG: u64 = 211;
+    const SYS_RECVMSG: u64 = 212;
+    const MSG_PEEK: u64 = 0x2;
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x5000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call =
+        |proc: &mut Process, mem: &mut Memory, nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, mem, &mut out) {
+            Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        };
+
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 0, 0x1000, 0, 0]), 0);
+    let a = mem.read_u32(0x1000).unwrap() as u64;
+    let b = mem.read_u32(0x1004).unwrap() as u64;
+    assert_eq!(call(&mut proc, &mut mem, SYS_PIPE2, [0x1010, 0, 0, 0, 0, 0]), 0);
+    let pipe_r = mem.read_u32(0x1010).unwrap();
+    let pipe_w = mem.read_u32(0x1014).unwrap();
+
+    mem.write_bytes(0x1100, b"Z").unwrap();
+    let mut iov = [0u8; 16];
+    iov[0..8].copy_from_slice(&0x1100u64.to_le_bytes());
+    iov[8..16].copy_from_slice(&1u64.to_le_bytes());
+    mem.write_bytes(0x1200, &iov).unwrap();
+
+    let mut cmsg = [0u8; 24];
+    cmsg[0..8].copy_from_slice(&20u64.to_le_bytes());
+    cmsg[8..12].copy_from_slice(&1i32.to_le_bytes());
+    cmsg[12..16].copy_from_slice(&1i32.to_le_bytes());
+    cmsg[16..20].copy_from_slice(&(pipe_w as i32).to_le_bytes());
+    mem.write_bytes(0x1300, &cmsg).unwrap();
+
+    write_msghdr_test(&mut mem, 0x2000, 0x1200, 1, 0x1300, 24);
+    assert_eq!(call(&mut proc, &mut mem, SYS_SENDMSG, [a, 0x2000, 0, 0, 0, 0]), 1);
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_CLOSE, [u64::from(pipe_w), 0, 0, 0, 0, 0]),
+        0
+    );
+
+    iov[0..8].copy_from_slice(&0x3000u64.to_le_bytes());
+    iov[8..16].copy_from_slice(&1u64.to_le_bytes());
+    mem.write_bytes(0x1400, &iov).unwrap();
+
+    write_msghdr_test(&mut mem, 0x2100, 0x1400, 1, 0x3100, 64);
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_RECVMSG, [b, 0x2100, MSG_PEEK, 0, 0, 0]),
+        1
+    );
+    let peek_fd = mem.read_u32(0x3110).unwrap() as u64;
+    assert_eq!(call(&mut proc, &mut mem, SYS_CLOSE, [peek_fd, 0, 0, 0, 0, 0]), 0);
+
+    write_msghdr_test(&mut mem, 0x2100, 0x1400, 1, 0x3200, 64);
+    assert_eq!(call(&mut proc, &mut mem, SYS_RECVMSG, [b, 0x2100, 0, 0, 0, 0]), 1);
+    let real_fd = mem.read_u32(0x3210).unwrap() as u64;
+    assert_eq!(call(&mut proc, &mut mem, SYS_CLOSE, [real_fd, 0, 0, 0, 0, 0]), 0);
+
+    // Pipe must now be at EOF
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_READ, [u64::from(pipe_r), 0x3300, 1, 0, 0, 0]),
+        0
+    );
+}
+
+#[test]
+fn socketpair_stream_and_dgram_tie_fds_to_bytes_and_drop_on_read() {
+    use super::syscalls::{Outcome, Process, SYS_CLOSE, SYS_PIPE2, SYS_READ, SYS_WRITE};
+    use crate::mmu::{Memory, Permission};
+
+    const SYS_SOCKETPAIR: u64 = 199;
+    const SYS_RECVFROM: u64 = 207;
+    const SYS_SENDMSG: u64 = 211;
+    const SYS_RECVMSG: u64 = 212;
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x6000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call =
+        |proc: &mut Process, mem: &mut Memory, nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, mem, &mut out) {
+            Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        };
+
+    // 1. Stream: "aa" (no fd), "bb" (pipe1_w), "cc" (pipe2_w)
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 0, 0x1000, 0, 0]), 0);
+    let a = mem.read_u32(0x1000).unwrap() as u64;
+    let b = mem.read_u32(0x1004).unwrap() as u64;
+    assert_eq!(call(&mut proc, &mut mem, SYS_PIPE2, [0x1010, 0, 0, 0, 0, 0]), 0);
+    let p1_r = mem.read_u32(0x1010).unwrap();
+    let p1_w = mem.read_u32(0x1014).unwrap();
+    assert_eq!(call(&mut proc, &mut mem, SYS_PIPE2, [0x1020, 0, 0, 0, 0, 0]), 0);
+    let p2_r = mem.read_u32(0x1020).unwrap();
+    let p2_w = mem.read_u32(0x1024).unwrap();
+
+    mem.write_bytes(0x1100, b"aa").unwrap();
+    assert_eq!(call(&mut proc, &mut mem, SYS_WRITE, [a, 0x1100, 2, 0, 0, 0]), 2);
+
+    let send_with_fd = |proc: &mut Process, mem: &mut Memory, sock: u64, bytes: &[u8], fd_to_pass: u32| {
+        mem.write_bytes(0x1110, bytes).unwrap();
+        let mut iov = [0u8; 16];
+        iov[0..8].copy_from_slice(&0x1110u64.to_le_bytes());
+        iov[8..16].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+        mem.write_bytes(0x1200, &iov).unwrap();
+        let mut cmsg = [0u8; 24];
+        cmsg[0..8].copy_from_slice(&20u64.to_le_bytes());
+        cmsg[8..12].copy_from_slice(&1i32.to_le_bytes());
+        cmsg[12..16].copy_from_slice(&1i32.to_le_bytes());
+        cmsg[16..20].copy_from_slice(&(fd_to_pass as i32).to_le_bytes());
+        mem.write_bytes(0x1300, &cmsg).unwrap();
+        write_msghdr_test(mem, 0x2000, 0x1200, 1, 0x1300, 24);
+        match proc.dispatch(SYS_SENDMSG, [sock, 0x2000, 0, 0, 0, 0], mem, &mut Capture::default()) {
+            Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(send_with_fd(&mut proc, &mut mem, a, b"bb", p1_w), 2);
+    assert_eq!(send_with_fd(&mut proc, &mut mem, a, b"cc", p2_w), 2);
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_CLOSE, [u64::from(p1_w), 0, 0, 0, 0, 0]),
+        0
+    );
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_CLOSE, [u64::from(p2_w), 0, 0, 0, 0, 0]),
+        0
+    );
+
+    let mut riov = [0u8; 16];
+    riov[0..8].copy_from_slice(&0x3000u64.to_le_bytes());
+    riov[8..16].copy_from_slice(&64u64.to_le_bytes());
+    mem.write_bytes(0x1400, &riov).unwrap();
+
+    // First recvmsg gets ONLY "aa" with no fds
+    write_msghdr_test(&mut mem, 0x2100, 0x1400, 1, 0x3100, 64);
+    assert_eq!(call(&mut proc, &mut mem, SYS_RECVMSG, [b, 0x2100, 0, 0, 0, 0]), 2);
+    assert_eq!(mem.read_u64(0x2128).unwrap(), 0);
+
+    // read() of "bb" drops p1_w, leaving "cc" + p2_w intact
+    assert_eq!(call(&mut proc, &mut mem, SYS_READ, [b, 0x3200, 64, 0, 0, 0]), 2);
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_READ, [u64::from(p1_r), 0x3200, 1, 0, 0, 0]),
+        0
+    );
+
+    // Third recvmsg gets "cc" + p2_w
+    write_msghdr_test(&mut mem, 0x2100, 0x1400, 1, 0x3100, 64);
+    assert_eq!(call(&mut proc, &mut mem, SYS_RECVMSG, [b, 0x2100, 0, 0, 0, 0]), 2);
+    assert!(mem.read_u64(0x2128).unwrap() >= 20);
+    let got_p2 = mem.read_u32(0x3110).unwrap() as u64;
+    assert_eq!(call(&mut proc, &mut mem, SYS_CLOSE, [got_p2, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_READ, [u64::from(p2_r), 0x3200, 1, 0, 0, 0]),
+        0
+    );
+
+    // 2. Datagram: "dd" (no fd), "ee" (pipe3_w), recvfrom drops pipe3_w
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 2, 0, 0x1000, 0, 0]), 0);
+    let da = mem.read_u32(0x1000).unwrap() as u64;
+    let db = mem.read_u32(0x1004).unwrap() as u64;
+    assert_eq!(call(&mut proc, &mut mem, SYS_PIPE2, [0x1030, 0, 0, 0, 0, 0]), 0);
+    let p3_r = mem.read_u32(0x1030).unwrap();
+    let p3_w = mem.read_u32(0x1034).unwrap();
+    mem.write_bytes(0x1100, b"dd").unwrap();
+    assert_eq!(call(&mut proc, &mut mem, SYS_WRITE, [da, 0x1100, 2, 0, 0, 0]), 2);
+    assert_eq!(send_with_fd(&mut proc, &mut mem, da, b"ee", p3_w), 2);
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_CLOSE, [u64::from(p3_w), 0, 0, 0, 0, 0]),
+        0
+    );
+
+    write_msghdr_test(&mut mem, 0x2100, 0x1400, 1, 0x3100, 64);
+    assert_eq!(call(&mut proc, &mut mem, SYS_RECVMSG, [db, 0x2100, 0, 0, 0, 0]), 2);
+    assert_eq!(mem.read_u64(0x2128).unwrap(), 0);
+    assert_eq!(call(&mut proc, &mut mem, SYS_RECVFROM, [db, 0x3200, 64, 0, 0, 0]), 2);
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_READ, [u64::from(p3_r), 0x3200, 1, 0, 0, 0]),
+        0
+    );
+}
+
+#[test]
+fn socketpair_getsockopt_so_type() {
+    use super::syscalls::{EBADF, EFAULT, EINVAL, EOPNOTSUPP, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+
+    const SYS_SOCKETPAIR: u64 = 199;
+    const SYS_GETSOCKOPT: u64 = 209;
+    const SOL_SOCKET: u64 = 1;
+    const SO_TYPE: u64 = 3;
+    const ENOTSOCK: i64 = 88;
+    const ENOPROTOOPT: i64 = 92;
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call =
+        |proc: &mut Process, mem: &mut Memory, nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, mem, &mut out) {
+            Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        };
+
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 0, 0x1000, 0, 0]), 0);
+    let stream_fd = mem.read_u32(0x1000).unwrap() as u64;
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 2, 0, 0x1008, 0, 0]), 0);
+    let dgram_fd = mem.read_u32(0x1008).unwrap() as u64;
+
+    mem.write_u32(0x1104, 4).unwrap();
+    assert_eq!(
+        call(
+            &mut proc,
+            &mut mem,
+            SYS_GETSOCKOPT,
+            [stream_fd, SOL_SOCKET, SO_TYPE, 0x1100, 0x1104, 0]
+        ),
+        0
+    );
+    assert_eq!(mem.read_u32(0x1100).unwrap(), 1);
+    assert_eq!(mem.read_u32(0x1104).unwrap(), 4);
+
+    assert_eq!(
+        call(
+            &mut proc,
+            &mut mem,
+            SYS_GETSOCKOPT,
+            [dgram_fd, SOL_SOCKET, SO_TYPE, 0x1100, 0x1104, 0]
+        ),
+        0
+    );
+    assert_eq!(mem.read_u32(0x1100).unwrap(), 2);
+    assert_eq!(mem.read_u32(0x1104).unwrap(), 4);
+
+    assert_eq!(
+        call(
+            &mut proc,
+            &mut mem,
+            SYS_GETSOCKOPT,
+            [99, SOL_SOCKET, SO_TYPE, 0x1100, 0x1104, 0]
+        ),
+        -EBADF
+    );
+    assert_eq!(
+        call(
+            &mut proc,
+            &mut mem,
+            SYS_GETSOCKOPT,
+            [1, SOL_SOCKET, SO_TYPE, 0x1100, 0x1104, 0]
+        ),
+        -ENOTSOCK
+    );
+    assert_eq!(
+        call(
+            &mut proc,
+            &mut mem,
+            SYS_GETSOCKOPT,
+            [stream_fd, 6, SO_TYPE, 0x1100, 0x1104, 0]
+        ),
+        -EOPNOTSUPP
+    );
+    assert_eq!(
+        call(
+            &mut proc,
+            &mut mem,
+            SYS_GETSOCKOPT,
+            [stream_fd, SOL_SOCKET, 9999, 0x1100, 0x1104, 0]
+        ),
+        -ENOPROTOOPT
+    );
+    assert_eq!(
+        call(
+            &mut proc,
+            &mut mem,
+            SYS_GETSOCKOPT,
+            [stream_fd, SOL_SOCKET, SO_TYPE, 0x1100, 0x9000, 0]
+        ),
+        -EFAULT
+    );
+    mem.write_u32(0x1104, (-1i32) as u32).unwrap();
+    assert_eq!(
+        call(
+            &mut proc,
+            &mut mem,
+            SYS_GETSOCKOPT,
+            [stream_fd, SOL_SOCKET, SO_TYPE, 0x1100, 0x1104, 0]
+        ),
+        -EINVAL
+    );
+}
+
+#[test]
+fn socketpair_recvmsg_bad_control_or_full_fds_returns_data_with_msg_ctrunc() {
+    use super::syscalls::{MAX_OPEN_FDS, Outcome, Process, SYS_CLOSE, SYS_DUP, SYS_PIPE2, SYS_READ};
+    use crate::mmu::{Memory, Permission};
+
+    const SYS_SOCKETPAIR: u64 = 199;
+    const SYS_SENDMSG: u64 = 211;
+    const SYS_RECVMSG: u64 = 212;
+    const MSG_CTRUNC: u32 = 0x8;
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x5000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call =
+        |proc: &mut Process, mem: &mut Memory, nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, mem, &mut out) {
+            Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        };
+
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 0, 0x1000, 0, 0]), 0);
+    let a = mem.read_u32(0x1000).unwrap() as u64;
+    let b = mem.read_u32(0x1004).unwrap() as u64;
+    assert_eq!(call(&mut proc, &mut mem, SYS_PIPE2, [0x1010, 0, 0, 0, 0, 0]), 0);
+    let pipe_r = mem.read_u32(0x1010).unwrap();
+    let pipe_w = mem.read_u32(0x1014).unwrap();
+
+    mem.write_bytes(0x1100, b"hi").unwrap();
+    let mut iov = [0u8; 16];
+    iov[0..8].copy_from_slice(&0x1100u64.to_le_bytes());
+    iov[8..16].copy_from_slice(&2u64.to_le_bytes());
+    mem.write_bytes(0x1200, &iov).unwrap();
+
+    let mut cmsg = [0u8; 24];
+    cmsg[0..8].copy_from_slice(&20u64.to_le_bytes());
+    cmsg[8..12].copy_from_slice(&1i32.to_le_bytes());
+    cmsg[12..16].copy_from_slice(&1i32.to_le_bytes());
+    cmsg[16..20].copy_from_slice(&(pipe_w as i32).to_le_bytes());
+    mem.write_bytes(0x1300, &cmsg).unwrap();
+
+    // 1. Bad msg_control pointer (unmapped 0x9000) -> returns 2 with MSG_CTRUNC
+    write_msghdr_test(&mut mem, 0x2000, 0x1200, 1, 0x1300, 24);
+    assert_eq!(call(&mut proc, &mut mem, SYS_SENDMSG, [a, 0x2000, 0, 0, 0, 0]), 2);
+
+    iov[0..8].copy_from_slice(&0x3000u64.to_le_bytes());
+    iov[8..16].copy_from_slice(&8u64.to_le_bytes());
+    mem.write_bytes(0x1400, &iov).unwrap();
+    write_msghdr_test(&mut mem, 0x2100, 0x1400, 1, 0x9000, 64);
+    assert_eq!(call(&mut proc, &mut mem, SYS_RECVMSG, [b, 0x2100, 0, 0, 0, 0]), 2);
+    assert_ne!(mem.read_u32(0x2130).unwrap() & MSG_CTRUNC, 0);
+    assert_eq!(mem.read_u64(0x2128).unwrap(), 0);
+
+    // 2. Full fd table -> returns 2 with MSG_CTRUNC
+    assert_eq!(call(&mut proc, &mut mem, SYS_SENDMSG, [a, 0x2000, 0, 0, 0, 0]), 2);
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_CLOSE, [u64::from(pipe_w), 0, 0, 0, 0, 0]),
+        0
+    );
+    let mut dups = Vec::new();
+    while dups.len() < MAX_OPEN_FDS {
+        let fd = call(&mut proc, &mut mem, SYS_DUP, [1, 0, 0, 0, 0, 0]);
+        if fd < 0 {
+            break;
+        }
+        dups.push(fd as u64);
+    }
+    write_msghdr_test(&mut mem, 0x2100, 0x1400, 1, 0x3100, 64);
+    assert_eq!(call(&mut proc, &mut mem, SYS_RECVMSG, [b, 0x2100, 0, 0, 0, 0]), 2);
+    assert_ne!(mem.read_u32(0x2130).unwrap() & MSG_CTRUNC, 0);
+    for fd in dups {
+        let _ = call(&mut proc, &mut mem, SYS_CLOSE, [fd, 0, 0, 0, 0, 0]);
+    }
+    assert_eq!(
+        call(&mut proc, &mut mem, SYS_READ, [u64::from(pipe_r), 0x3200, 1, 0, 0, 0]),
+        0
+    );
+}
+
+#[test]
+fn socketpair_recvmsg_truncated_datagram_sets_msg_trunc() {
+    use super::syscalls::{Outcome, Process, SYS_WRITE};
+    use crate::mmu::{Memory, Permission};
+
+    const SYS_SOCKETPAIR: u64 = 199;
+    const SYS_RECVMSG: u64 = 212;
+    const MSG_TRUNC: u32 = 0x20;
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call =
+        |proc: &mut Process, mem: &mut Memory, nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, mem, &mut out) {
+            Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        };
+
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 2, 0, 0x1000, 0, 0]), 0);
+    let a = mem.read_u32(0x1000).unwrap() as u64;
+    let b = mem.read_u32(0x1004).unwrap() as u64;
+
+    mem.write_bytes(0x1100, b"0123456789").unwrap();
+    assert_eq!(call(&mut proc, &mut mem, SYS_WRITE, [a, 0x1100, 10, 0, 0, 0]), 10);
+
+    let mut iov = [0u8; 16];
+    iov[0..8].copy_from_slice(&0x3000u64.to_le_bytes());
+    iov[8..16].copy_from_slice(&4u64.to_le_bytes());
+    mem.write_bytes(0x1200, &iov).unwrap();
+    write_msghdr_test(&mut mem, 0x2000, 0x1200, 1, 0, 0);
+    assert_eq!(call(&mut proc, &mut mem, SYS_RECVMSG, [b, 0x2000, 0, 0, 0, 0]), 4);
+    assert_ne!(mem.read_u32(0x2030).unwrap() & MSG_TRUNC, 0, "MSG_TRUNC must be set");
+}
+
+#[test]
+fn socketpair_dgram_epipe_does_not_raise_sigpipe() {
+    use super::syscalls::{EPIPE, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+
+    const SYS_SOCKETPAIR: u64 = 199;
+    const SYS_SENDTO: u64 = 206;
+    const SYS_SHUTDOWN: u64 = 210;
+    const SHUT_WR: u64 = 1;
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call =
+        |proc: &mut Process, mem: &mut Memory, nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, mem, &mut out) {
+            Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        };
+
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 2, 0, 0x1000, 0, 0]), 0);
+    let a = mem.read_u32(0x1000).unwrap() as u64;
+    assert_eq!(call(&mut proc, &mut mem, SYS_SHUTDOWN, [a, SHUT_WR, 0, 0, 0, 0]), 0);
+
+    mem.write_bytes(0x1100, b"x").unwrap();
+    // Without ignore_sigpipe, dispatch would return Outcome::Raise(13) if SIGPIPE were raised
+    assert_eq!(call(&mut proc, &mut mem, SYS_SENDTO, [a, 0x1100, 1, 0, 0, 0]), -EPIPE);
+}
+
+#[test]
+fn socketpair_sendmsg_refuses_self_or_peer_fd() {
+    use super::syscalls::{EINVAL, Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+
+    const SYS_SOCKETPAIR: u64 = 199;
+    const SYS_SENDMSG: u64 = 211;
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call =
+        |proc: &mut Process, mem: &mut Memory, nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, mem, &mut out) {
+            Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        };
+
+    assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 0, 0x1000, 0, 0]), 0);
+    let a = mem.read_u32(0x1000).unwrap();
+    let b = mem.read_u32(0x1004).unwrap();
+
+    mem.write_bytes(0x1100, b"x").unwrap();
+    let mut iov = [0u8; 16];
+    iov[0..8].copy_from_slice(&0x1100u64.to_le_bytes());
+    iov[8..16].copy_from_slice(&1u64.to_le_bytes());
+    mem.write_bytes(0x1200, &iov).unwrap();
+
+    for bad_fd in [a, b] {
+        let mut cmsg = [0u8; 24];
+        cmsg[0..8].copy_from_slice(&20u64.to_le_bytes());
+        cmsg[8..12].copy_from_slice(&1i32.to_le_bytes());
+        cmsg[12..16].copy_from_slice(&1i32.to_le_bytes());
+        cmsg[16..20].copy_from_slice(&(bad_fd as i32).to_le_bytes());
+        mem.write_bytes(0x1300, &cmsg).unwrap();
+        write_msghdr_test(&mut mem, 0x2000, 0x1200, 1, 0x1300, 24);
+        assert_eq!(
+            call(&mut proc, &mut mem, SYS_SENDMSG, [u64::from(a), 0x2000, 0, 0, 0, 0]),
+            -EINVAL
+        );
+    }
+}
+
+#[test]
+fn socketpair_long_chain_drop_does_not_overflow_stack() {
+    std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(|| {
+            use super::syscalls::{Outcome, Process, SYS_CLOSE};
+            use crate::mmu::{Memory, Permission};
+
+            const SYS_SOCKETPAIR: u64 = 199;
+            const SYS_SENDMSG: u64 = 211;
+
+            let mut proc = Process::new(0x10_0000);
+            let mut mem = Memory::new();
+            mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+            let mut out = Capture::default();
+            let mut call = |proc: &mut Process, mem: &mut Memory, nr: u64, a: [u64; 6]| match proc
+                .dispatch(nr, a, mem, &mut out)
+            {
+                Outcome::Return(v) => v,
+                other => panic!("{other:?}"),
+            };
+
+            mem.write_bytes(0x1100, b"x").unwrap();
+            let mut iov = [0u8; 16];
+            iov[0..8].copy_from_slice(&0x1100u64.to_le_bytes());
+            iov[8..16].copy_from_slice(&1u64.to_le_bytes());
+            mem.write_bytes(0x1200, &iov).unwrap();
+
+            assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 0, 0x1000, 0, 0]), 0);
+            let mut tail_read = mem.read_u32(0x1004).unwrap();
+            let head_write = mem.read_u32(0x1000).unwrap();
+            assert_eq!(
+                call(&mut proc, &mut mem, SYS_CLOSE, [u64::from(head_write), 0, 0, 0, 0, 0]),
+                0
+            );
+
+            // Build a chain of 1000 socketpairs where each queues the previous read end
+            for _ in 0..1000 {
+                assert_eq!(call(&mut proc, &mut mem, SYS_SOCKETPAIR, [1, 1, 0, 0x1000, 0, 0]), 0);
+                let next_a = mem.read_u32(0x1000).unwrap();
+                let next_b = mem.read_u32(0x1004).unwrap();
+                let mut cmsg = [0u8; 24];
+                cmsg[0..8].copy_from_slice(&20u64.to_le_bytes());
+                cmsg[8..12].copy_from_slice(&1i32.to_le_bytes());
+                cmsg[12..16].copy_from_slice(&1i32.to_le_bytes());
+                cmsg[16..20].copy_from_slice(&(tail_read as i32).to_le_bytes());
+                mem.write_bytes(0x1300, &cmsg).unwrap();
+                write_msghdr_test(&mut mem, 0x2000, 0x1200, 1, 0x1300, 24);
+                assert_eq!(
+                    call(
+                        &mut proc,
+                        &mut mem,
+                        SYS_SENDMSG,
+                        [u64::from(next_a), 0x2000, 0, 0, 0, 0]
+                    ),
+                    1
+                );
+                assert_eq!(
+                    call(&mut proc, &mut mem, SYS_CLOSE, [u64::from(tail_read), 0, 0, 0, 0, 0]),
+                    0
+                );
+                assert_eq!(
+                    call(&mut proc, &mut mem, SYS_CLOSE, [u64::from(next_a), 0, 0, 0, 0, 0]),
+                    0
+                );
+                tail_read = next_b;
+            }
+            assert_eq!(
+                call(&mut proc, &mut mem, SYS_CLOSE, [u64::from(tail_read), 0, 0, 0, 0, 0]),
+                0
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn socketpair_blocking_recvmsg_waits_for_runner_io() {
+    // socketpair(1, 1, 0, sp); recvmsg(sp[0], &msg, 0) on an empty socketpair must block (Stop::Blocked),
+    // not return -EAGAIN to the guest.
+    // sp = 0x400f00 (from movz/movk x3, #0x400f00 -> 0xd281e003, 0xf2a00803)
+    // msg = 0x400f20 (zeroed msghdr -> 0 bytes, 0 iovs, 0 control -> recv_stream_iov returns -EAGAIN)
+    let code = [
+        // socketpair(1, 1, 0, 0x400f00)
+        0xd2800020, // mov x0, #1
+        0xd2800021, // mov x1, #1
+        0xd2800002, // mov x2, #0
+        0xd281e003, // mov x3, #0xf00
+        0xf2a00803, // movk x3, #0x40, lsl #16
+        0xd28018e8, // mov x8, #199 (SYS_SOCKETPAIR)
+        0xd4000001, // svc #0
+        // recvmsg(sp[0], 0x400f20, 0)
+        0xd281e003, // mov x3, #0xf00
+        0xf2a00803, // movk x3, #0x40, lsl #16
+        0xb9400060, // ldr w0, [x3]
+        0x91008061, // add x1, x3, #0x20 (0x400f20)
+        0xd2800002, // mov x2, #0
+        0xd2801a88, // mov x8, #212 (SYS_RECVMSG)
+        0xd4000001, // svc #0
+        // exit(x0) -> if it did not block, exits with -EAGAIN (245) instead of Stop::Blocked
+        0xd2800ba8, // mov x8, #93 (SYS_EXIT)
+        0xd4000001, // svc #0
+    ];
+    let elf = tiny_elf(&code);
+    let (r, _out) = go(&elf, &["recvmsg_block"], TIERS[0]);
+    assert!(
+        matches!(r.stop, Stop::Failed { .. }),
+        "blocking recvmsg must block, got {:?}",
+        r.stop
     );
 }
 

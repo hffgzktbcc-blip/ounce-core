@@ -655,7 +655,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   non-blocking with that flag and always close-on-exec. `poll`/`epoll` report `POLLIN|POLLRDNORM` once the target exits and
   `POLLIN|POLLRDNORM|POLLHUP` once it is reaped, whichever process holds the fd; the fd is not readable or writable.
   `waitid(P_PIDFD)` and `pidfd_send_signal(pidfd, sig, info, 0)` are supported; non-zero `pidfd_send_signal` flags
-  (`EINVAL`) and passing a pidfd over a socket (`SCM_RIGHTS`) are not supported.
+  (`EINVAL`) are not supported.
 - With more than one thread or process, `nanosleep`/`clock_nanosleep` are waits that the others run beside, so four
   `sleep 1` in one pipeline take 1 s, and a signal ends the sleep with `EINTR` and the time left
   (`tests/linux-elf/src/sleepside.c`, `threadsleep.c`).
@@ -792,10 +792,26 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - `AF_INET` and `AF_INET6` answer as Linux does for families that cannot pair (`EOPNOTSUPP`), other families
   `EAFNOSUPPORT`, and `SOCK_SEQPACKET` `ESOCKTNOSUPPORT`.
 - `getsockname` and `getpeername` answer on them with the family alone (a pair has no name).
-- `read`, `write`, `send`, `recv`, `ppoll`, `dup` and `close` work on them; `sendmsg`/`recvmsg`, `shutdown` and the
-  socket options are not implemented.
-- `read`/`readv` and `write`/`writev`/`send` block as on pipes, `ppoll` waits on them as on pipes, `EPIPE` comes with `SIGPIPE` unless `send` has `MSG_NOSIGNAL` (the guest starts with `SIGPIPE` at its default even when `run-elf`'s own parent ignored it),
-  and `fstatfs` reports the tmpfs.
+- `read`, `write`, `send`, `recv`, `sendmsg`, `recvmsg`, `shutdown`, `setsockopt`, `getsockopt`, `ppoll`, `dup` and `close`
+  work on them:
+  - `setsockopt` accepts common `SOL_SOCKET` options (`SO_REUSEADDR`, `SO_DONTROUTE`, `SO_BROADCAST`, `SO_SNDBUF`,
+    `SO_RCVBUF`, `SO_KEEPALIVE`, `SO_OOBINLINE`, `SO_LINGER`, `SO_PASSCRED`, `SO_RCVLOWAT`, `SO_RCVTIMEO`/`SO_SNDTIMEO`,
+    `SO_SNDBUFFORCE`/`SO_RCVBUFFORCE`) after `optlen`/`optval` checks, returns `EOPNOTSUPP` for `SO_REUSEPORT` and
+    non-`SOL_SOCKET` levels on `AF_UNIX`, and returns `ENOPROTOOPT` for `SO_SNDLOWAT` and unknown `SOL_SOCKET` options;
+  - `getsockopt` supports `SOL_SOCKET`/`SO_TYPE` (`SOCK_STREAM` or `SOCK_DGRAM`), returning `ENOPROTOOPT` for other
+    `SOL_SOCKET` options and `EOPNOTSUPP` for other levels;
+  - `shutdown` (`SHUT_RD`, `SHUT_WR`, `SHUT_RDWR`) propagates half-close state to the peer end (`EOF` after draining
+    buffered data, `EPIPE` on writes, `POLLRDHUP`/`POLLHUP` in `ppoll`/`epoll`);
+  - `sendmsg`/`recvmsg` support `iovec` scatter/gather and `SCM_RIGHTS` descriptor passing (`MSG_CMSG_CLOEXEC`, `MSG_PEEK`,
+    `MSG_DONTWAIT`, `MSG_NOSIGNAL`, `MSG_TRUNC`, `MSG_CTRUNC`), capped at 253 descriptors per message (`EINVAL`) and 1,024
+    in-flight descriptors across all sockets (`ETOOMANYREFS`); passing either end of a pair over itself or its peer is
+    refused with `EINVAL`; stream `SCM_RIGHTS` descriptors are tied to their byte offset (receives stop at segment
+    boundaries and `read`/`recvfrom` drop consumed descriptors), datagram `recvmsg` sets `MSG_TRUNC` when truncated, and a
+    bad `msg_control` or full descriptor table on receive returns the data with `MSG_CTRUNC`.
+- `read`/`readv`/`recvmsg` and `write`/`writev`/`send`/`sendmsg` block as on pipes, `ppoll` waits on them as on pipes,
+  `EPIPE` comes with `SIGPIPE` on stream sockets unless `send`/`sendmsg` has `MSG_NOSIGNAL` (datagram `EPIPE` does not
+  raise `SIGPIPE`; the guest starts with `SIGPIPE` at its default even when `run-elf`'s own parent ignored it), and
+  `fstatfs` reports the tmpfs.
 - `eventfd2` (`EFD_CLOEXEC`, `EFD_NONBLOCK`, `EFD_SEMAPHORE`) takes one of the same descriptors; a `read` of a zero
   counter blocks the calling guest thread like an empty pipe, as does a `write` that would overflow, and `writev` adds
   only the first 8 bytes.
