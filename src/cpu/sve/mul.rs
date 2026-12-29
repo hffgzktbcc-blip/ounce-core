@@ -248,7 +248,7 @@ fn saturate(value: i128, bits: u32) -> i128 {
 
 /// `(2 * product + round) >> bits`, where `round` is half of `1 << bits` when asked for. Written with the factor of
 /// two taken out, because `2 * product` does not fit `i128` for two most negative 64-bit lanes.
-fn doubled_high(product: i128, bits: u32, round: bool) -> i128 {
+pub(super) fn doubled_high(product: i128, bits: u32, round: bool) -> i128 {
     let half = if round { 1i128 << (bits - 2) } else { 0 };
     (product + half) >> (bits - 1)
 }

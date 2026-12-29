@@ -5374,8 +5374,7 @@ fn exec_vl(cpu: &mut Cpu, mem: &mut Memory, op: SveOp) -> Result<(), CpuError> {
                 let b = i128::from(sign_extend_u64(((m >> shift) as u64) & mask, bits));
                 // Double the product, add half a unit in the last place when rounding, keep the high half.
                 // Only most-negative * most-negative overflows (to 2^(bits-1)); it sticks at the maximum.
-                let wide = 2 * a * b + if round { 1i128 << (bits - 1) } else { 0 };
-                let r = (wide >> bits).min(smax);
+                let r = mul::doubled_high(a * b, bits, round).min(smax);
                 out |= u128::from((r as u64) & mask) << shift;
             }
             cpu.regs.write_q(zd, out);
