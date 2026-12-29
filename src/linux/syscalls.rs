@@ -562,23 +562,28 @@ const ENOTCONN: i64 = 107;
 const ETOOMANYREFS: i64 = 109;
 const ECONNREFUSED: i64 = 111;
 
-/// Queued `SCM_RIGHTS` open file description IDs, tied to a stream byte offset (or `0` for datagrams).
+/// The `SCM_RIGHTS` open file description IDs queued with one message. On a stream socket they go with the bytes from
+/// `stream_off` up to `end`; a datagram's entry has 0 for both.
 #[derive(Debug, Clone)]
 struct CmsgFds {
     stream_off: u64,
+    end: u64,
     fds: Vec<u64>,
 }
 
-/// Maximum bytes a stream socket receive may consume before stopping at the next `SCM_RIGHTS` boundary.
+/// The most bytes one stream receive may take: as on Linux, it reads on through the message that carries descriptors
+/// and stops after it.
 fn stream_segment_limit(rx_head: u64, cmsg_fds: &VecDeque<CmsgFds>) -> usize {
-    let next_off = match cmsg_fds.front() {
-        Some(first) if first.stream_off > rx_head => Some(first.stream_off),
-        Some(_) => cmsg_fds.get(1).map(|second| second.stream_off),
-        None => None,
-    };
-    next_off.map_or(usize::MAX, |off| {
-        usize::try_from(off.saturating_sub(rx_head)).unwrap_or(usize::MAX)
+    cmsg_fds.front().map_or(usize::MAX, |c| {
+        usize::try_from(c.end.saturating_sub(rx_head)).unwrap_or(usize::MAX)
     })
+}
+
+/// What a blocked `write` of a pipe or stream socket has put in so far, and the open file description it is on.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BlockedWrite {
+    pub(super) done: usize,
+    desc: u64,
 }
 
 /// Message boundaries of a datagram socket: the length of each datagram queued in `rx`, and whether a send
@@ -1125,7 +1130,7 @@ pub struct Process {
     host_files_limit: u64,
     /// What a waiting `write` of a pipe or stream socket has put in so far, by thread: its retried call goes on from
     /// there.
-    pub(super) write_done: BTreeMap<u32, usize>,
+    pub(super) write_done: BTreeMap<u32, BlockedWrite>,
     /// Set when a write put bytes in and now waits for room, so that the runner lets the readers run.
     pub(super) wrote_part: bool,
     /// Set when the last reader left a write part way: it answers what went in, and still sends `SIGPIPE`.
@@ -1594,7 +1599,11 @@ impl Process {
                         | InodeKind::ProcStat
                         | InodeKind::Urandom
                         | InodeKind::Zero => true,
-                        InodeKind::Socket { dgram: Some(d), .. } => !d.lens.is_empty(),
+                        InodeKind::Socket {
+                            dgram: Some(d),
+                            shut_rd,
+                            ..
+                        } => !d.lens.is_empty() || *shut_rd,
                         InodeKind::Socket {
                             rx,
                             peer,
@@ -1637,6 +1646,12 @@ impl Process {
                                 true
                             } else {
                                 match self.inodes().get(peer).map(|i| &i.kind) {
+                                    // a send there is `EPIPE` at once
+                                    Some(InodeKind::Socket {
+                                        dgram: Some(_),
+                                        shut_rd: true,
+                                        ..
+                                    }) => true,
                                     Some(InodeKind::Socket { rx, dgram: Some(d), .. }) => {
                                         rx.len() < MAX_DGRAM && d.lens.len() < MAX_QUEUED_DGRAMS
                                     }
@@ -1977,7 +1992,8 @@ impl Process {
         }
     }
 
-    /// `POLLHUP` when the other end of a socket has closed, plus `POLLERR` while ECONNRESET is pending.
+    /// `POLLHUP` when the other end of a socket has closed, plus `POLLERR` while ECONNRESET is pending, and what
+    /// `shutdown` leaves.
     fn socket_poll_flags(&self, fd: u64) -> i16 {
         let Some(file) = u32::try_from(fd).ok().and_then(|fd| self.file_of(fd)) else {
             return 0;
@@ -1985,18 +2001,21 @@ impl Process {
         let FileKind::Inode(ino) = file.kind else {
             return 0;
         };
-        // a datagram socket reports neither when its peer closes
-        let (peer, reset, shut_rd, shut_wr) = match self.inodes().get(&ino).map(|i| &i.kind) {
+        let (peer, reset, shut_rd, shut_wr, datagram) = match self.inodes().get(&ino).map(|i| &i.kind) {
             Some(InodeKind::Socket {
                 peer,
                 reset,
                 shut_rd,
                 shut_wr,
-                dgram: None,
+                dgram,
                 ..
-            }) => (*peer, *reset, *shut_rd, *shut_wr),
+            }) => (*peer, *reset, *shut_rd, *shut_wr, dgram.is_some()),
             _ => return 0,
         };
+        // a datagram socket reports nothing when its peer closes, only its own shutdown
+        if datagram {
+            return if shut_rd { 0x2000 } else { 0 } | if shut_rd && shut_wr { 0x0010 } else { 0 };
+        }
         let hup = if (shut_rd && shut_wr) || !self.inodes().contains_key(&peer) {
             0x0010
         } else {
@@ -3245,7 +3264,11 @@ impl Process {
         if let Err(why) = self.sync_shared(mmu) {
             return Outcome::Unimplemented(why);
         }
-        let outcome = self.dispatch_synced(nr, a, mmu, out);
+        let mut outcome = self.dispatch_synced(nr, a, mmu, out);
+        // write, writev, sendto, sendmsg and pwritev2
+        if matches!(nr, SYS_WRITE | SYS_WRITEV | 206 | 211 | SYS_PWRITEV2) {
+            outcome = self.end_blocked_write(outcome);
+        }
         // ... and what the call wrote reaches the mapping before the guest runs again.
         match (self.sync_shared(mmu), outcome) {
             (Err(why), Outcome::Return(_)) => Outcome::Unimplemented(why),
@@ -4102,8 +4125,8 @@ impl Process {
 
     /// Takes the next datagram of socket `ino` into `bufs` (`(address, length)` pairs). What does not fit is
     /// dropped; `MSG_TRUNC` returns the full length and `MSG_PEEK` leaves the datagram queued.
-    fn recv_datagram(&mut self, ino: u64, bufs: &[(u64, u64)], flags: u64, mmu: &mut Memory) -> i64 {
-        let (got, _, fds) = self.recv_datagram_checked(ino, bufs, flags, mmu);
+    fn recv_datagram(&mut self, fd: u64, ino: u64, bufs: &[(u64, u64)], flags: u64, mmu: &mut Memory) -> i64 {
+        let (got, _, fds) = self.recv_datagram_checked(fd, ino, bufs, flags, mmu);
         if flags & MSG_PEEK == 0
             && let Some(fds) = fds
         {
@@ -4118,23 +4141,27 @@ impl Process {
     /// descriptors attached to that datagram.
     fn recv_datagram_checked(
         &mut self,
+        fd: u64,
         ino: u64,
         bufs: &[(u64, u64)],
         flags: u64,
         mmu: &mut Memory,
     ) -> (i64, bool, Option<Vec<u64>>) {
+        let waits = flags & MSG_DONTWAIT == 0 && self.is_blocking_stream(fd);
         let mut inodes = self.inodes_mut();
         let Some(InodeKind::Socket {
             rx,
             dgram: Some(d),
             cmsg_fds,
+            shut_rd,
             ..
         }) = inodes.get_mut(&ino).map(|i| &mut i.kind)
         else {
             return (-EBADF, false, None);
         };
         let Some(&len) = d.lens.front() else {
-            return (-EAGAIN, false, None);
+            // after `shutdown`, a receive that would wait ends with 0; one that must not wait is still `EAGAIN`
+            return (if *shut_rd && waits { 0 } else { -EAGAIN }, false, None);
         };
         let message: Vec<u8> = rx.iter().take(len).copied().collect();
         let mut done = 0;
@@ -4198,7 +4225,7 @@ impl Process {
             return Outcome::Unimplemented(format!("recvfrom flags {flags:#x}"));
         }
         let got = if datagram {
-            self.recv_datagram(ino, &[(buf, len)], flags, mmu)
+            self.recv_datagram(fd, ino, &[(buf, len)], flags, mmu)
         } else {
             self.recv_stream(ino, fd, buf, len.min(MAX_IO_CALL), flags, mmu)
         };
@@ -4316,7 +4343,7 @@ impl Process {
 
     /// `shutdown(fd, how)` on a socketpair end (`SHUT_RD = 0`, `SHUT_WR = 1`, `SHUT_RDWR = 2`).
     fn sys_shutdown(&mut self, fd: u64, how: u64) -> i64 {
-        let (ino, _) = match self.socket_of(fd) {
+        let (ino, datagram) = match self.socket_of(fd) {
             Ok(s) => s,
             Err(e) => return e,
         };
@@ -4337,7 +4364,10 @@ impl Process {
             }
             _ => return -EBADF,
         };
-        if let Some(InodeKind::Socket { shut_rd, shut_wr, .. }) = inodes.get_mut(&peer).map(|i| &mut i.kind) {
+        // on a datagram pair the peer is not changed: it gets `EPIPE` when it sends to an end that no longer reads
+        if !datagram
+            && let Some(InodeKind::Socket { shut_rd, shut_wr, .. }) = inodes.get_mut(&peer).map(|i| &mut i.kind)
+        {
             *shut_rd |= wr;
             *shut_wr |= rd;
         }
@@ -4390,8 +4420,11 @@ impl Process {
         let msg_control = u64::from_le_bytes(hdr[32..40].try_into().unwrap());
         let msg_controllen = u64::from_le_bytes(hdr[40..48].try_into().unwrap());
 
-        if msg_name != 0 && msg_namelen != 0 && !datagram {
-            return Outcome::Return(-EISCONN);
+        if msg_name != 0 && msg_namelen != 0 {
+            if !datagram {
+                return Outcome::Return(-EISCONN);
+            }
+            return Outcome::Unimplemented("sendmsg with a destination address".to_string());
         }
         if msg_iovlen > MAX_IOV {
             return Outcome::Return(-EINVAL);
@@ -4417,8 +4450,11 @@ impl Process {
             Some(InodeKind::Socket { peer, .. }) => *peer,
             _ => return Outcome::Return(-EBADF),
         };
+        // a blocked send that runs again with bytes already in: its descriptors went with the first of them, so they
+        // are neither looked up nor counted again
+        let retry = self.write_done.contains_key(&self.current_tid);
         let mut send_descs = Vec::new();
-        if msg_controllen > 0 {
+        if msg_controllen > 0 && !retry {
             if msg_controllen > 4096 {
                 return Outcome::Return(-EINVAL);
             }
@@ -4427,11 +4463,9 @@ impl Process {
                 return Outcome::Return(-EFAULT);
             }
             let mut off = 0usize;
-            while off < ctrl.len() {
+            // what is left after the last header may be too short to hold another, which Linux ignores
+            while off.saturating_add(16) <= ctrl.len() {
                 let remaining = ctrl.len() - off;
-                if remaining < 16 {
-                    return Outcome::Return(-EINVAL);
-                }
                 let cmsg_len_u64 = u64::from_le_bytes(ctrl[off..off + 8].try_into().unwrap());
                 let cmsg_level = i32::from_le_bytes(ctrl[off + 8..off + 12].try_into().unwrap());
                 let cmsg_type = i32::from_le_bytes(ctrl[off + 12..off + 16].try_into().unwrap());
@@ -4483,32 +4517,37 @@ impl Process {
                 return Outcome::Return(-ETOOMANYREFS);
             }
         }
-        let was_started = self.write_done.contains_key(&self.current_tid);
         let peer_tail = match self.inodes().get(&peer).map(|i| &i.kind) {
             Some(InodeKind::Socket { rx, rx_head, .. }) => rx_head + rx.len() as u64,
             _ => 0,
         };
         let outcome = self.send_socket_bytes(fd, &data, flags, out);
-        let first_chunk_written = !was_started
+        let first_chunk_written = !retry
             && (matches!(outcome, Outcome::Return(n) if n > 0 || (n == 0 && datagram))
                 || (outcome == Outcome::Return(-EAGAIN) && self.write_done.contains_key(&self.current_tid)));
         if first_chunk_written && !send_descs.is_empty() {
             for &desc in &send_descs {
                 self.ref_desc(desc);
             }
-            if let Some(InodeKind::Socket { cmsg_fds, .. }) = self.inodes_mut().get_mut(&peer).map(|i| &mut i.kind) {
+            if let Some(InodeKind::Socket {
+                rx, rx_head, cmsg_fds, ..
+            }) = self.inodes_mut().get_mut(&peer).map(|i| &mut i.kind)
+            {
                 if datagram {
                     if let Some(last) = cmsg_fds.back_mut() {
                         last.fds = send_descs;
                     } else {
                         cmsg_fds.push_back(CmsgFds {
                             stream_off: 0,
+                            end: 0,
                             fds: send_descs,
                         });
                     }
                 } else {
                     cmsg_fds.push_back(CmsgFds {
                         stream_off: peer_tail,
+                        // what has gone in by now: a send that waits for room adds the rest later
+                        end: *rx_head + rx.len() as u64,
                         fds: send_descs,
                     });
                 }
@@ -4556,7 +4595,7 @@ impl Process {
         }
 
         let (got, truncated, pending_fds) = if datagram {
-            self.recv_datagram_checked(ino, &bufs, flags, mmu)
+            self.recv_datagram_checked(fd, ino, &bufs, flags, mmu)
         } else {
             let (got, fds) = self.recv_stream_iov(ino, &bufs, flags, mmu);
             (got, false, fds)
@@ -4692,19 +4731,15 @@ impl Process {
             }
             done += n;
         }
-        let has_here = cmsg_fds.front().is_some_and(|c| c.stream_off <= *rx_head);
-        let fds = if flags & MSG_PEEK == 0 {
+        let reached = cmsg_fds.front().is_some_and(|c| c.stream_off < *rx_head + done as u64);
+        if flags & MSG_PEEK == 0 {
             rx.drain(..done);
             *rx_head += done as u64;
-            if has_here && done > 0 {
-                cmsg_fds.pop_front().map(|c| c.fds)
-            } else {
-                None
-            }
-        } else if has_here {
-            cmsg_fds.front().map(|c| c.fds.clone())
-        } else {
-            None
+        }
+        let fds = match flags & MSG_PEEK {
+            _ if !reached => None,
+            0 => cmsg_fds.pop_front().map(|c| c.fds),
+            _ => cmsg_fds.front().map(|c| c.fds.clone()),
         };
         (done as i64, fds)
     }
@@ -5527,7 +5562,7 @@ impl Process {
                     Some(InodeKind::Socket { dgram: Some(_), .. })
                 );
                 if is_dgram && count != 0 {
-                    return self.recv_datagram(ino, &[(buf, count as u64)], 0, mmu);
+                    return self.recv_datagram(fd, ino, &[(buf, count as u64)], 0, mmu);
                 }
                 if let Some(data) = self.stream_bytes(ino, count) {
                     if mmu.write_bytes(buf, &data).is_err() {
@@ -5610,12 +5645,12 @@ impl Process {
                             return -EFAULT;
                         }
                         rx.drain(..n);
-                        let drop_fds = if cmsg_fds.front().is_some_and(|c| c.stream_off <= *rx_head) {
+                        *rx_head += n as u64;
+                        let drop_fds = if cmsg_fds.front().is_some_and(|c| c.stream_off < *rx_head) {
                             cmsg_fds.pop_front().map(|c| c.fds)
                         } else {
                             None
                         };
-                        *rx_head += n as u64;
                         drop(inodes);
                         if let Some(fds) = drop_fds {
                             for desc in fds {
@@ -5767,8 +5802,8 @@ impl Process {
         if let Some(FileKind::TimerFd(id)) = self.fd_kind(fd) {
             return self.timerfd_readv(id, iov, cnt, mmu);
         }
-        // one `readv` takes one datagram, however many buffers it fills
-        if let Ok((ino, true)) = self.socket_of(fd) {
+        // one `readv` of a socket is one receive, however many buffers it fills
+        if let Ok((ino, datagram)) = self.socket_of(fd) {
             let mut bufs = Vec::new();
             for i in 0..cnt {
                 let (Ok(base), Ok(len)) = (
@@ -5782,7 +5817,14 @@ impl Process {
             if bufs.iter().all(|&(_, len)| len == 0) {
                 return 0;
             }
-            return self.recv_datagram(ino, &bufs, 0, mmu);
+            if datagram {
+                return self.recv_datagram(fd, ino, &bufs, 0, mmu);
+            }
+            let (got, fds) = self.recv_stream_iov(ino, &bufs, 0, mmu);
+            for desc in fds.into_iter().flatten() {
+                self.drop_desc(desc);
+            }
+            return got;
         }
         let mut total = 0i64;
         for i in 0..cnt {
@@ -5827,7 +5869,13 @@ impl Process {
     /// `write_data`, going on as Linux does when a blocking pipe or stream socket takes only part: the call answers
     /// `EAGAIN` to wait, and its retry puts in the rest, until all of it is in.
     fn write_waiting(&mut self, fd32: u32, data: &[u8], out: &mut dyn Output) -> i64 {
-        let done = self.write_done.remove(&self.current_tid).unwrap_or(0).min(data.len());
+        let desc = self.files.get(&fd32).map(|f| f.desc);
+        let done = match self.write_done.remove(&self.current_tid) {
+            None => 0,
+            // another thread gave the number to another file while the call waited: nothing more goes anywhere
+            Some(blocked) if Some(blocked.desc) != desc => return blocked.done as i64,
+            Some(blocked) => blocked.done.min(data.len()),
+        };
         let n = self.write_data(fd32, &data[done..], out);
         let waits = self.is_blocking_stream(u64::from(fd32))
             && matches!(self.file_of(fd32).map(|f| f.kind), Some(FileKind::Inode(ino)) if matches!(
@@ -5839,7 +5887,7 @@ impl Process {
                 return n;
             }
             if n == -EAGAIN && waits {
-                self.write_done.insert(self.current_tid, done);
+                self.block_write(desc, done);
                 return n;
             }
             let is_dgram = matches!(
@@ -5854,11 +5902,29 @@ impl Process {
         }
         let total = done + n as usize;
         if waits && total < data.len() {
-            self.write_done.insert(self.current_tid, total);
+            self.block_write(desc, total);
             self.wrote_part |= n > 0;
             return -EAGAIN;
         }
         total as i64
+    }
+
+    fn block_write(&mut self, desc: Option<u64>, done: usize) {
+        if let Some(desc) = desc {
+            self.write_done.insert(self.current_tid, BlockedWrite { done, desc });
+        }
+    }
+
+    /// The outcome of a `write`, `writev` or send. A blocked one that runs again may be refused before it reaches
+    /// `write_waiting` (its descriptor closed, its buffer unmapped): it then answers what it had sent, and leaves
+    /// nothing to be taken from the thread's next write.
+    fn end_blocked_write(&mut self, outcome: Outcome) -> Outcome {
+        if outcome != Outcome::Return(-EAGAIN)
+            && let Some(blocked) = self.write_done.remove(&self.current_tid)
+        {
+            return Outcome::Return(blocked.done as i64);
+        }
+        outcome
     }
 
     /// Writes `data` to descriptor `fd32` at its file offset (or the end, with `O_APPEND`). Shared by `write`
@@ -5913,6 +5979,7 @@ impl Process {
                             rx,
                             dgram: queue,
                             cmsg_fds,
+                            shut_rd: peer_shut_rd,
                             ..
                         }) = inodes.get_mut(&peer).map(|i| &mut i.kind)
                         else {
@@ -5931,6 +5998,9 @@ impl Process {
                             };
                         };
                         if let Some(queue) = queue {
+                            if *peer_shut_rd {
+                                return -EPIPE;
+                            }
                             if queue.lens.len() >= MAX_QUEUED_DGRAMS || rx.len() + data.len() > MAX_DGRAM {
                                 return -EAGAIN;
                             }
@@ -5941,6 +6011,7 @@ impl Process {
                             queue.lens.push_back(data.len());
                             cmsg_fds.push_back(CmsgFds {
                                 stream_off: 0,
+                                end: 0,
                                 fds: Vec::new(),
                             });
                             return data.len() as i64;
@@ -7494,9 +7565,8 @@ impl Process {
             .collect()
     }
 
-    /// Whether a `ppoll` with no timeout can wait for what it asks about: pipes and `eventfd`s, which only another
-    /// thread or process changes, and no interval timer armed. Not sockets: `shutdown`, which ends such a wait on
-    /// Linux, is not implemented. Timed waits run out together and a `SIGALRM`
+    /// Whether a `ppoll` with no timeout can wait for what it asks about: pipes, sockets and `eventfd`s, which only
+    /// another thread or process changes, and no interval timer armed. Timed waits run out together and a `SIGALRM`
     /// with a handler ends no parked wait, so anything that depends on the clock still answers at once.
     fn waits_for_peers(&self, polled: &[(i32, u16)]) -> bool {
         // a negative descriptor is skipped, and none at all is a plain wait
@@ -8396,7 +8466,7 @@ impl Process {
             return -EBADF;
         }
         let mut set = old_flags;
-        if write && flags & RWF_NOWAIT != 0 {
+        if flags & RWF_NOWAIT != 0 {
             set |= O_NONBLOCK;
         }
         if cnt <= MAX_IOV && iov_total(iov, cnt, mmu) > 0 {

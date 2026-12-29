@@ -796,22 +796,48 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   work on them:
   - `setsockopt` accepts common `SOL_SOCKET` options (`SO_REUSEADDR`, `SO_DONTROUTE`, `SO_BROADCAST`, `SO_SNDBUF`,
     `SO_RCVBUF`, `SO_KEEPALIVE`, `SO_OOBINLINE`, `SO_LINGER`, `SO_PASSCRED`, `SO_RCVLOWAT`, `SO_RCVTIMEO`/`SO_SNDTIMEO`,
-    `SO_SNDBUFFORCE`/`SO_RCVBUFFORCE`) after `optlen`/`optval` checks, returns `EOPNOTSUPP` for `SO_REUSEPORT` and
-    non-`SOL_SOCKET` levels on `AF_UNIX`, and returns `ENOPROTOOPT` for `SO_SNDLOWAT` and unknown `SOL_SOCKET` options;
+    `SO_SNDBUFFORCE`/`SO_RCVBUFFORCE`) after `optlen`/`optval` checks. **Accepted options have no effect**: a receive or
+    send waits as long as it would without `SO_RCVTIMEO` or `SO_SNDTIMEO` (a wait that nothing can end stops the run as
+    a deadlock), `SO_PASSCRED` adds no `SCM_CREDENTIALS`, and the buffers keep their size. It returns `EOPNOTSUPP` for
+    `SO_REUSEPORT` and non-`SOL_SOCKET` levels, and `ENOPROTOOPT` for every other `SOL_SOCKET` option, including some
+    that Linux accepts, such as `SO_PRIORITY`. With `optlen` under 4, Linux answers `EINVAL` for nearly all of those
+    `SOL_SOCKET` options instead;
   - `getsockopt` supports `SOL_SOCKET`/`SO_TYPE` (`SOCK_STREAM` or `SOCK_DGRAM`), returning `ENOPROTOOPT` for other
     `SOL_SOCKET` options and `EOPNOTSUPP` for other levels;
-  - `shutdown` (`SHUT_RD`, `SHUT_WR`, `SHUT_RDWR`) propagates half-close state to the peer end (`EOF` after draining
-    buffered data, `EPIPE` on writes, `POLLRDHUP`/`POLLHUP` in `ppoll`/`epoll`);
+  - `shutdown` (`SHUT_RD`, `SHUT_WR`, `SHUT_RDWR`): on a stream pair it also closes the matching half of the peer (end
+    of file after the buffered data, `EPIPE` on writes, `POLLRDHUP`/`POLLHUP` in `ppoll`/`epoll`). On a datagram pair the
+    peer is not changed and gets `EPIPE` when it sends to an end shut for reading. On the end shut for reading, once
+    nothing is queued, a receive that would wait returns 0 and one that must not wait still returns `EAGAIN`;
   - `sendmsg`/`recvmsg` support `iovec` scatter/gather and `SCM_RIGHTS` descriptor passing (`MSG_CMSG_CLOEXEC`, `MSG_PEEK`,
-    `MSG_DONTWAIT`, `MSG_NOSIGNAL`, `MSG_TRUNC`, `MSG_CTRUNC`), capped at 253 descriptors per message (`EINVAL`) and 1,024
-    in-flight descriptors across all sockets (`ETOOMANYREFS`); passing either end of a pair over itself or its peer is
-    refused with `EINVAL`; stream `SCM_RIGHTS` descriptors are tied to their byte offset (receives stop at segment
-    boundaries and `read`/`recvfrom` drop consumed descriptors), datagram `recvmsg` sets `MSG_TRUNC` when truncated, and a
-    bad `msg_control` or full descriptor table on receive returns the data with `MSG_CTRUNC`.
+    `MSG_DONTWAIT`, `MSG_NOSIGNAL`, `MSG_TRUNC`, `MSG_CTRUNC`), datagram `recvmsg` sets `MSG_TRUNC` when truncated, and a
+    bad `msg_control` or full descriptor table on receive returns the data with `MSG_CTRUNC`. `sendto` with an address,
+    and `sendmsg` with one on a datagram pair, stop the run as unimplemented;
+  - a stream receive reads on through the message that carries descriptors and stops after it, and `read`, `readv` and
+    `recvfrom` drop the descriptors they pass. Linux stops after the first 36,544 bytes of such a message; here a receive
+    can take the whole message, or, of one whose send had to wait for room, all that went in before it waited.
 - `read`/`readv`/`recvmsg` and `write`/`writev`/`send`/`sendmsg` block as on pipes, `ppoll` waits on them as on pipes,
   `EPIPE` comes with `SIGPIPE` on stream sockets unless `send`/`sendmsg` has `MSG_NOSIGNAL` (datagram `EPIPE` does not
   raise `SIGPIPE`; the guest starts with `SIGPIPE` at its default even when `run-elf`'s own parent ignored it), and
   `fstatfs` reports the tmpfs.
+- **Descriptors in flight are capped and can leak.** One message carries at most 253 (`EINVAL`), and 1,024 may be queued
+  on all sockets together (`ETOOMANYREFS`). There is no garbage collector: descriptors queued on sockets that can then
+  only be reached through each other's queues (two pairs, each with an end passed through the other, then closed) are
+  never freed and stay counted. Each such round with one descriptor each way leaks two, and after 512 of them every send
+  that carries a descriptor fails with `ETOOMANYREFS`, in every process of the run.
+- Where socket pairs differ from Linux, beyond the above:
+  - passing either end of a pair over itself or its peer is `EINVAL` (Linux accepts it);
+  - a control message other than `SOL_SOCKET`/`SCM_RIGHTS` is `EINVAL` (Linux skips other levels and takes
+    `SCM_CREDENTIALS`), as is one whose length is not 16 plus a multiple of 4 (Linux rounds down);
+  - more than 1024 buffers in one `sendmsg` or `recvmsg` is `EINVAL` (Linux: `EMSGSIZE`);
+  - `recvmsg` does not report `MSG_CMSG_CLOEXEC` in `msg_flags`;
+  - a `MSG_PEEK` that ends before the message with descriptors gets none (Linux 6.18 hands them over anyway);
+  - a blocking stream send whose reader closes or shuts down part way returns what it sent and also raises `SIGPIPE`
+    (Linux raises none then);
+  - a blocked `sendmsg` that has sent nothing yet looks up and counts its descriptors again when it goes on, so closing
+    one in another thread meanwhile gives `EBADF` (Linux takes them when the call is made).
+- A blocked `write` or send to a pipe or socket does not hold its file open, as Linux does. If another thread closes or
+  reuses the descriptor meanwhile, the call returns what it had sent; if that was nothing, it goes on with whatever the
+  descriptor names by then (`EBADF` if nothing).
 - `eventfd2` (`EFD_CLOEXEC`, `EFD_NONBLOCK`, `EFD_SEMAPHORE`) takes one of the same descriptors; a `read` of a zero
   counter blocks the calling guest thread like an empty pipe, as does a `write` that would overflow, and `writev` adds
   only the first 8 bytes.
@@ -1176,7 +1202,8 @@ it does not do or show:
 
 - The guest is the only process, so `kill` reaches it by its pid or `0`.
 - `socketpair` makes `AF_UNIX` stream and datagram pairs, not `SOCK_SEQPACKET`; `send`/`recv` take no destination
-  address and few flags, and other uses stop the run.
+  address and few flags, and other uses stop the run. Socket options have no effect, and descriptors passed over sockets
+  that are only reachable through each other are never freed (see the `socketpair` entries above).
 - One datagram end queues at most 256 datagrams or 212960 bytes.
 
 ### `rt_sigqueueinfo` (`sigqueue`) is partial.

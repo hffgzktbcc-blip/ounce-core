@@ -13243,8 +13243,11 @@ fn socketpair_stream_and_dgram_tie_fds_to_bytes_and_drop_on_read() {
     riov[8..16].copy_from_slice(&64u64.to_le_bytes());
     mem.write_bytes(0x1400, &riov).unwrap();
 
-    // First recvmsg gets ONLY "aa" with no fds
-    write_msghdr_test(&mut mem, 0x2100, 0x1400, 1, 0x3100, 64);
+    // First recvmsg, too short to reach "bb", gets "aa" with no fds (a longer one reads on into "bb", as on Linux)
+    let mut short = riov;
+    short[8..16].copy_from_slice(&2u64.to_le_bytes());
+    mem.write_bytes(0x1420, &short).unwrap();
+    write_msghdr_test(&mut mem, 0x2100, 0x1420, 1, 0x3100, 64);
     assert_eq!(call(&mut proc, &mut mem, SYS_RECVMSG, [b, 0x2100, 0, 0, 0, 0]), 2);
     assert_eq!(mem.read_u64(0x2128).unwrap(), 0);
 
@@ -13692,10 +13695,504 @@ fn socketpair_blocking_recvmsg_waits_for_runner_io() {
     let elf = tiny_elf(&code);
     let (r, _out) = go(&elf, &["recvmsg_block"], TIERS[0]);
     assert!(
-        matches!(r.stop, Stop::Failed { .. }),
-        "blocking recvmsg must block, got {:?}",
+        matches!(&r.stop, Stop::Failed { status: super::runner::EXIT_BUDGET, diagnosis } if diagnosis.contains("deadlock")),
+        "blocking recvmsg must block, and nothing can wake it: {:?}",
         r.stop
     );
+}
+
+/// Where the socket tests keep message headers and control data, and large data buffers.
+const MSGS: u64 = 0x20_0000;
+const DATA: u64 = 0x30_0000;
+
+/// Socket calls on [`Svc`].
+impl Svc {
+    /// A process with room for messages at [`MSGS`] and 256 KiB of data at [`DATA`], the first half of it `b`s.
+    fn for_sockets() -> Self {
+        let mut s = Svc::new();
+        s.mmu.map_range(MSGS, 0x4000, crate::mmu::Permission::READ_WRITE);
+        s.mmu.map_range(DATA, 0x4_0000, crate::mmu::Permission::READ_WRITE);
+        s.mmu.write_bytes(DATA, &[b'b'; 0x2_0000]).unwrap();
+        s
+    }
+
+    /// An `AF_UNIX` pair: 1 for a stream one, 2 for a datagram one.
+    fn pair(&mut self, kind: u64) -> (u64, u64) {
+        assert_eq!(self.ret(199, [1, kind, 0, 0x1000, 0, 0]), 0);
+        let a = self.mmu.read_u32(0x1000).unwrap();
+        let b = self.mmu.read_u32(0x1004).unwrap();
+        (u64::from(a), u64::from(b))
+    }
+
+    /// The arguments of a `sendmsg` of the `len` bytes at `data`, with `SCM_RIGHTS` carrying `fds` if there are any.
+    fn msg(&mut self, fd: u64, data: u64, len: u64, fds: &[u64], flags: u64) -> [u64; 6] {
+        self.mmu.write_u64(MSGS + 0x40, data).unwrap();
+        self.mmu.write_u64(MSGS + 0x48, len).unwrap();
+        let mut ctrl = Vec::new();
+        if !fds.is_empty() {
+            ctrl.extend((16 + 4 * fds.len() as u64).to_le_bytes());
+            ctrl.extend([1, 0, 0, 0, 1, 0, 0, 0]); // SOL_SOCKET, SCM_RIGHTS
+            ctrl.extend(fds.iter().flat_map(|&f| (f as u32).to_le_bytes()));
+        }
+        self.mmu.write_bytes(MSGS + 0x1000, &ctrl).unwrap();
+        let controllen = (ctrl.len() as u64).next_multiple_of(8);
+        write_msghdr_test(&mut self.mmu, MSGS, MSGS + 0x40, 1, MSGS + 0x1000, controllen);
+        [fd, MSGS, flags, 0, 0, 0]
+    }
+
+    /// The arguments of a `recvmsg` into the `len` bytes at `data`, with room for 253 descriptors.
+    fn rmsg(&mut self, fd: u64, data: u64, len: u64, flags: u64) -> [u64; 6] {
+        self.mmu.write_u64(MSGS + 0x140, data).unwrap();
+        self.mmu.write_u64(MSGS + 0x148, len).unwrap();
+        write_msghdr_test(
+            &mut self.mmu,
+            MSGS + 0x100,
+            MSGS + 0x140,
+            1,
+            MSGS + 0x2000,
+            16 + 253 * 4,
+        );
+        [fd, MSGS + 0x100, flags, 0, 0, 0]
+    }
+
+    /// The descriptors the last `recvmsg` of [`Svc::rmsg`] delivered.
+    fn passed(&mut self) -> Vec<u64> {
+        if self.mmu.read_u64(MSGS + 0x128).unwrap() == 0 {
+            return Vec::new();
+        }
+        let n = (self.mmu.read_u64(MSGS + 0x2000).unwrap() - 16) / 4;
+        (0..n)
+            .map(|i| u64::from(self.mmu.read_u32(MSGS + 0x2010 + 4 * i).unwrap()))
+            .collect()
+    }
+
+    /// `recvmsg` of up to `len` bytes: the count, and how many descriptors came, which are closed again.
+    fn recv_count(&mut self, fd: u64, len: u64, flags: u64) -> (i64, usize) {
+        let args = self.rmsg(fd, DATA + 0x2_0000, len, flags);
+        let got = self.ret(212, args);
+        let fds = if got < 0 { Vec::new() } else { self.passed() };
+        for &f in &fds {
+            assert_eq!(self.ret(57, [f, 0, 0, 0, 0, 0]), 0);
+        }
+        (got, fds.len())
+    }
+
+    /// Everything queued for `fd`, taken without waiting.
+    fn drain(&mut self, fd: u64) -> Vec<u8> {
+        let mut all = Vec::new();
+        loop {
+            let got = self.ret(207, [fd, DATA + 0x2_0000, 0x2_0000, 0x40, 0, 0]);
+            if got <= 0 {
+                return all;
+            }
+            let start = all.len();
+            all.resize(start + got as usize, 0);
+            self.mmu.read_bytes(DATA + 0x2_0000, &mut all[start..]).unwrap();
+        }
+    }
+
+    /// Blocks the current thread in `nr`, and returns once another thread runs.
+    fn blocks(&mut self, nr: u64, args: [u64; 6]) {
+        let caller = self.threads.current_tid();
+        assert!(matches!(self.call(nr, args), super::runner::SvcAction::Continue));
+        assert_ne!(
+            self.threads.current_tid(),
+            caller,
+            "{nr} waits, rather than answering {}",
+            self.cpu.regs.read_x(0) as i64
+        );
+    }
+
+    /// The answer of a call that the current thread does not wait in.
+    fn answers(&mut self, nr: u64, args: [u64; 6]) -> i64 {
+        let caller = self.threads.current_tid();
+        let ret = self.ret(nr, args);
+        assert_eq!(self.threads.current_tid(), caller, "{nr} waits");
+        ret
+    }
+
+    /// `sched_yield` to `tid`.
+    fn run(&mut self, tid: u32) {
+        self.ret(124, [0; 6]);
+        assert_eq!(self.threads.current_tid(), tid);
+    }
+}
+
+/// A blocking `sendmsg` with no room, and a blocking `recvmsg` with nothing to read, wait for another thread.
+#[test]
+fn a_blocking_sendmsg_or_recvmsg_lets_another_thread_run() {
+    for nr in [211, 212] {
+        let mut s = Svc::for_sockets();
+        let (a, b) = s.pair(1);
+        if nr == 211 {
+            assert_eq!(s.ret(64, [a, DATA, 0x1_0000, 0, 0, 0]), 0x1_0000, "the buffer is full");
+        }
+        let other = s.spawn();
+        let caller = s.threads.current_tid();
+        let args = if nr == 211 {
+            s.msg(a, DATA, 1, &[], 0)
+        } else {
+            s.rmsg(b, DATA + 0x2_0000, 8, 0)
+        };
+        s.blocks(nr, args);
+        if nr == 211 {
+            assert_eq!(s.drain(b).len(), 0x1_0000);
+        } else {
+            assert_eq!(s.ret(64, [a, DATA, 1, 0, 0, 0]), 1);
+        }
+        assert_eq!(s.threads.current_tid(), other);
+        s.run(caller);
+        assert_eq!(s.answers(nr, args), 1, "{nr}");
+    }
+}
+
+/// A blocked `sendmsg` sent its descriptors with its first bytes. When it runs again it neither looks them up (another
+/// thread may have closed them) nor counts them against the in-flight cap a second time, and it sends the rest.
+#[test]
+fn a_blocked_sendmsg_runs_again_without_its_descriptors() {
+    for at_the_cap in [false, true] {
+        let mut s = Svc::for_sockets();
+        let (a, b) = s.pair(1);
+        assert_eq!(s.ret(59, [0x1000, 0, 0, 0, 0, 0]), 0);
+        let (pr, pw) = (
+            u64::from(s.mmu.read_u32(0x1000).unwrap()),
+            u64::from(s.mmu.read_u32(0x1004).unwrap()),
+        );
+        let fds = if at_the_cap {
+            // 759 descriptors in flight elsewhere, so that 253 fit once and not twice
+            let (c, _d) = s.pair(1);
+            for _ in 0..3 {
+                let args = s.msg(c, DATA, 1, &[pr; 253], 0);
+                assert_eq!(s.ret(211, args), 1);
+            }
+            vec![pw; 253]
+        } else {
+            vec![pw]
+        };
+        let other = s.spawn();
+        let sender = s.threads.current_tid();
+        let args = s.msg(a, DATA, 100_000, &fds, 0);
+        s.blocks(211, args);
+        // any call of this thread lets the sender try again: closing the descriptor it passes, or none that matters
+        if at_the_cap {
+            s.ret(172, [0; 6]); // getpid
+        } else {
+            assert_eq!(s.ret(57, [pw, 0, 0, 0, 0, 0]), 0);
+        }
+        // it runs again with no room yet, and goes on waiting
+        s.run(sender);
+        s.blocks(211, args);
+        assert_eq!(s.threads.current_tid(), other);
+        let (first, passed) = s.recv_count(b, 0x2_0000, 0);
+        assert!(first > 0, "at_the_cap={at_the_cap}");
+        assert_eq!(passed, fds.len(), "at_the_cap={at_the_cap}");
+        let mut total = first as usize + s.drain(b).len();
+        s.run(sender);
+        assert_eq!(s.answers(211, args), 100_000, "at_the_cap={at_the_cap}");
+        s.mmu.write_bytes(DATA + 0x3_0000, b"hello\n").unwrap();
+        assert_eq!(s.ret(64, [a, DATA + 0x3_0000, 6, 0, 0, 0]), 6);
+        let rest = s.drain(b);
+        total += rest.len();
+        assert_eq!(total, 100_006, "every byte of the next write arrives");
+        assert!(rest.ends_with(b"hello\n"));
+    }
+}
+
+/// What can stop a blocked write when it runs again (its descriptor closed, or given to another file, by another
+/// thread) ends it with the count already sent. None of that count is taken from the thread's next write, and nothing
+/// goes to the other file.
+#[test]
+fn a_blocked_write_that_cannot_go_on_answers_what_it_sent() {
+    // the sends on a socket, and `write` and `writev` on a socket or a pipe
+    for (nr, socket) in [
+        (64, true),
+        (66, true),
+        (206, true),
+        (211, true),
+        (64, false),
+        (66, false),
+    ] {
+        for reused in [false, true] {
+            let mut s = Svc::for_sockets();
+            let (one, two) = s.channel(socket, 0);
+            // either end of a pair, or a pipe's writing end
+            let a = if socket { one } else { two };
+            assert_eq!(s.ret(59, [0x1000, 0o4000, 0, 0, 0, 0]), 0); // O_NONBLOCK
+            let (pr, pw) = (
+                u64::from(s.mmu.read_u32(0x1000).unwrap()),
+                u64::from(s.mmu.read_u32(0x1004).unwrap()),
+            );
+            s.spawn();
+            let sender = s.threads.current_tid();
+            let args = match nr {
+                64 => [a, DATA, 100_000, 0, 0, 0],
+                66 => {
+                    s.mmu.write_u64(MSGS + 0x200, DATA).unwrap();
+                    s.mmu.write_u64(MSGS + 0x208, 100_000).unwrap();
+                    [a, MSGS + 0x200, 1, 0, 0, 0]
+                }
+                206 => [a, DATA, 100_000, 0, 0, 0],
+                _ => s.msg(a, DATA, 100_000, &[], 0),
+            };
+            s.blocks(nr, args);
+            if reused {
+                assert_eq!(s.ret(24, [pw, a, 0, 0, 0, 0]), a as i64);
+            } else {
+                assert_eq!(s.ret(57, [a, 0, 0, 0, 0, 0]), 0);
+            }
+            s.run(sender);
+            assert_eq!(s.answers(nr, args), 0x1_0000, "nr={nr} socket={socket} reused={reused}");
+            s.mmu.write_bytes(DATA + 0x3_0000, b"hello\n").unwrap();
+            assert_eq!(s.ret(64, [pw, DATA + 0x3_0000, 6, 0, 0, 0]), 6);
+            assert_eq!(
+                s.ret(63, [pr, DATA + 0x3_0100, 0x100, 0, 0, 0]),
+                6,
+                "nr={nr} socket={socket} reused={reused}"
+            );
+            let mut got = [0u8; 6];
+            s.mmu.read_bytes(DATA + 0x3_0100, &mut got).unwrap();
+            assert_eq!(&got, b"hello\n", "nr={nr} socket={socket} reused={reused}");
+        }
+    }
+}
+
+/// A stream receive reads on through the message that carries descriptors and stops after it, as Linux does.
+#[test]
+fn a_stream_receive_stops_after_the_message_that_carries_descriptors() {
+    const PEEK: u64 = 0x2;
+    const DONTWAIT: u64 = 0x40;
+    let mut s = Svc::for_sockets();
+    let (a, b) = s.pair(1);
+    let send = |s: &mut Svc, len: u64, with_fd: bool| {
+        // standard output: the pair's own ends cannot be passed over it
+        let fds: &[u64] = if with_fd { &[1] } else { &[] };
+        let args = s.msg(a, DATA, len, fds, 0);
+        assert_eq!(s.ret(211, args), len as i64);
+    };
+
+    // "abc", "d" with a descriptor, "efg", "hij": 4 bytes with it, then 6
+    for (len, with_fd) in [(3, false), (1, true), (3, false), (3, false)] {
+        send(&mut s, len, with_fd);
+    }
+    assert_eq!(s.recv_count(b, 100, PEEK), (4, 1));
+    assert_eq!(s.recv_count(b, 100, 0), (4, 1));
+    assert_eq!(s.recv_count(b, 100, 0), (6, 0));
+    assert_eq!(s.recv_count(b, 100, DONTWAIT), (-11, 0));
+
+    // the same for `read`
+    for (len, with_fd) in [(3, false), (1, true), (3, false), (3, false)] {
+        send(&mut s, len, with_fd);
+    }
+    assert_eq!(s.ret(63, [b, DATA + 0x2_0000, 100, 0, 0, 0]), 4);
+    assert_eq!(s.ret(63, [b, DATA + 0x2_0000, 100, 0, 0, 0]), 6);
+
+    // a short receive that does not reach the message gets nothing; one that takes a byte of it gets the descriptors,
+    // and what is left of it joins what follows
+    send(&mut s, 3, false);
+    send(&mut s, 4, true);
+    send(&mut s, 3, false);
+    assert_eq!(s.recv_count(b, 2, 0), (2, 0));
+    assert_eq!(s.recv_count(b, 2, 0), (2, 1));
+    assert_eq!(s.recv_count(b, 100, 0), (6, 0));
+
+    // two such messages in a row are received one at a time
+    send(&mut s, 2, true);
+    send(&mut s, 2, true);
+    send(&mut s, 2, false);
+    for want in [(2, 1), (2, 1), (2, 0)] {
+        assert_eq!(s.recv_count(b, 100, 0), want);
+    }
+
+    // a long message is taken whole (Linux stops after its first 36,544 bytes; see docs/LIMITS.md)
+    send(&mut s, 3, false);
+    send(&mut s, 50_000, true);
+    send(&mut s, 4, false);
+    assert_eq!(s.recv_count(b, 0x2_0000, 0), (50_003, 1));
+    assert_eq!(s.recv_count(b, 0x2_0000, 0), (4, 0));
+}
+
+/// One `readv` of a stream socket is one receive: it stops after a message with descriptors, and the next message
+/// keeps its own.
+#[test]
+fn a_readv_of_a_stream_socket_is_one_receive() {
+    for nr in [65, 286] {
+        let mut s = Svc::for_sockets();
+        let (a, b) = s.pair(1);
+        assert_eq!(s.ret(59, [0x1000, 0o4000, 0, 0, 0, 0]), 0); // O_NONBLOCK
+        let (pr, pw) = (
+            u64::from(s.mmu.read_u32(0x1000).unwrap()),
+            u64::from(s.mmu.read_u32(0x1004).unwrap()),
+        );
+        for len in [1, 2] {
+            let args = s.msg(a, DATA, len, &[pw], 0);
+            assert_eq!(s.ret(211, args), len as i64);
+        }
+        assert_eq!(s.ret(57, [pw, 0, 0, 0, 0, 0]), 0);
+        for (i, (base, len)) in [(DATA + 0x2_0000, 1), (DATA + 0x2_0100, 8)].into_iter().enumerate() {
+            s.mmu.write_u64(MSGS + 0x200 + 16 * i as u64, base).unwrap();
+            s.mmu.write_u64(MSGS + 0x208 + 16 * i as u64, len).unwrap();
+        }
+        let offset = if nr == 286 { u64::MAX } else { 0 };
+        assert_eq!(s.ret(nr, [b, MSGS + 0x200, 2, offset, 0, 0]), 1, "nr={nr}");
+        let read_pipe = [pr, DATA + 0x3_0000, 1, 0, 0, 0];
+        assert_eq!(s.ret(63, read_pipe), -11, "the second descriptor is still in flight");
+        assert_eq!(s.ret(63, [b, DATA + 0x2_0000, 9, 0, 0, 0]), 2);
+        assert_eq!(s.ret(63, read_pipe), 0, "and is gone with its bytes");
+    }
+}
+
+/// `shutdown` of a datagram socket is its own: a receive that would wait answers 0, one that must not wait still
+/// answers `EAGAIN`, the peer's sends get `EPIPE`, and only the socket shut down reports it in `ppoll`.
+#[test]
+fn shutdown_of_a_datagram_socket_matches_linux() {
+    const DONTWAIT: u64 = 0x40;
+    for how in [0, 1, 2] {
+        let mut s = Svc::for_sockets();
+        let (a, b) = s.pair(2);
+        let dispatch = |s: &mut Svc, nr: u64, args: [u64; 6]| match s.proc.dispatch(nr, args, &mut s.mmu, &mut s.out) {
+            super::syscalls::Outcome::Return(v) => v,
+            other => panic!("{other:?}"),
+        };
+        let poll = |s: &mut Svc, fd: u64| {
+            s.mmu.write_u32(MSGS + 0x300, fd as u32).unwrap();
+            s.mmu.write_u32(MSGS + 0x304, 0x2005).unwrap(); // POLLIN | POLLOUT | POLLRDHUP
+            s.mmu.write_bytes(MSGS + 0x310, &[0; 16]).unwrap(); // a zero timeout
+            dispatch(s, 73, [MSGS + 0x300, 1, MSGS + 0x310, 0, 8, 0]);
+            s.mmu.read_u32(MSGS + 0x304).unwrap() >> 16
+        };
+        let recv = [a, DATA + 0x2_0000, 10, 0, 0, 0];
+        let recv_dontwait = [a, DATA + 0x2_0000, 10, DONTWAIT, 0, 0];
+        let shut_for_reading = how != 1;
+
+        // a datagram queued before the shutdown is still received
+        assert_eq!(dispatch(&mut s, 64, [b, DATA, 3, 0, 0, 0]), 3);
+        assert_eq!(dispatch(&mut s, 210, [a, how, 0, 0, 0, 0]), 0);
+        assert_eq!(dispatch(&mut s, 207, recv), 3, "how={how}");
+
+        let want = [0x2005, 0x4, 0x2015][how as usize];
+        assert_eq!(poll(&mut s, a), want, "how={how}");
+        assert_eq!(poll(&mut s, b), 0x4, "how={how}: the peer");
+
+        let empty = if shut_for_reading { 0 } else { -11 };
+        assert_eq!(dispatch(&mut s, 207, recv), empty, "how={how}: recvfrom");
+        assert_eq!(
+            dispatch(&mut s, 63, [a, DATA + 0x2_0000, 10, 0, 0, 0]),
+            empty,
+            "how={how}: read"
+        );
+        s.mmu.write_u64(MSGS + 0x200, DATA + 0x2_0000).unwrap();
+        s.mmu.write_u64(MSGS + 0x208, 10).unwrap();
+        assert_eq!(
+            dispatch(&mut s, 65, [a, MSGS + 0x200, 1, 0, 0, 0]),
+            empty,
+            "how={how}: readv"
+        );
+        let args = s.rmsg(a, DATA + 0x2_0000, 10, 0);
+        assert_eq!(dispatch(&mut s, 212, args), empty, "how={how}: recvmsg");
+
+        assert_eq!(dispatch(&mut s, 207, recv_dontwait), -11, "how={how}: MSG_DONTWAIT");
+        assert_eq!(
+            dispatch(&mut s, 286, [a, MSGS + 0x200, 1, u64::MAX, 0, 8]), // RWF_NOWAIT
+            -11,
+            "how={how}: RWF_NOWAIT"
+        );
+
+        // the peer's own receive is not ended by this shutdown
+        assert_eq!(
+            dispatch(&mut s, 207, [b, DATA + 0x2_0000, 10, 0, 0, 0]),
+            -11,
+            "how={how}"
+        );
+        let sent = if shut_for_reading { -32 } else { 1 };
+        assert_eq!(
+            dispatch(&mut s, 206, [b, DATA, 1, 0, 0, 0]),
+            sent,
+            "how={how}: peer send"
+        );
+        let sent = if how == 0 { 1 } else { -32 };
+        assert_eq!(
+            dispatch(&mut s, 206, [a, DATA, 1, 0, 0, 0]),
+            sent,
+            "how={how}: own send"
+        );
+
+        assert_eq!(dispatch(&mut s, 25, [a, 4, 0o4000, 0, 0, 0]), 0); // F_SETFL, O_NONBLOCK
+        if how == 1 {
+            assert_eq!(dispatch(&mut s, 207, recv), 1, "the peer's datagram");
+        }
+        assert_eq!(dispatch(&mut s, 207, recv), -11, "how={how}: O_NONBLOCK");
+    }
+}
+
+/// A thread waiting to receive a datagram wakes when another shuts the socket down, and gets 0.
+#[test]
+fn shutdown_wakes_a_blocked_datagram_receive() {
+    for (nr, how) in [(63, 0), (65, 2), (207, 0), (212, 2)] {
+        let mut s = Svc::for_sockets();
+        let (a, _b) = s.pair(2);
+        s.spawn();
+        let reader = s.threads.current_tid();
+        let args = match nr {
+            63 | 207 => [a, DATA + 0x2_0000, 10, 0, 0, 0],
+            65 => {
+                s.mmu.write_u64(MSGS + 0x200, DATA + 0x2_0000).unwrap();
+                s.mmu.write_u64(MSGS + 0x208, 10).unwrap();
+                [a, MSGS + 0x200, 1, 0, 0, 0]
+            }
+            _ => s.rmsg(a, DATA + 0x2_0000, 10, 0),
+        };
+        s.blocks(nr, args);
+        assert_eq!(s.ret(210, [a, how, 0, 0, 0, 0]), 0);
+        s.run(reader);
+        assert_eq!(s.answers(nr, args), 0, "nr={nr}");
+    }
+}
+
+/// `sendmsg` to an address on a datagram pair stops the run, as `sendto` to one does: Linux sends to the address,
+/// not to the peer.
+#[test]
+fn sendmsg_to_an_address_is_unimplemented() {
+    let mut s = Svc::for_sockets();
+    let (a, b) = s.pair(2);
+    let args = s.msg(a, DATA, 1, &[], 0);
+    s.mmu.write_u64(MSGS, DATA + 0x100).unwrap(); // msg_name
+    s.mmu.write_u32(MSGS + 8, 16).unwrap(); // msg_namelen
+    let outcome = s.proc.dispatch(211, args, &mut s.mmu, &mut s.out);
+    assert_eq!(
+        outcome,
+        super::syscalls::Outcome::Unimplemented("sendmsg with a destination address".to_string())
+    );
+    assert_eq!(
+        s.ret(207, [b, DATA + 0x2_0000, 10, 0x40, 0, 0]),
+        -11,
+        "the peer gets nothing"
+    );
+}
+
+/// As Linux, `sendmsg` ignores control data past the last header that is too short to hold another one.
+#[test]
+fn sendmsg_ignores_trailing_control_bytes() {
+    let mut s = Svc::for_sockets();
+    let (a, b) = s.pair(1);
+    // one descriptor, in a buffer sized for three (`CMSG_SPACE(12)`), and the longest tail that holds no header
+    for controllen in [32, 39] {
+        let args = s.msg(a, DATA, 1, &[1], 0);
+        s.mmu.write_bytes(MSGS + 0x1018, &[0; 16]).unwrap();
+        s.mmu.write_u64(MSGS + 40, controllen).unwrap();
+        assert_eq!(s.ret(211, args), 1, "controllen={controllen}");
+        assert_eq!(s.recv_count(b, 10, 0), (1, 1));
+    }
+    // too short for any header
+    for controllen in [1, 8, 15] {
+        let args = s.msg(a, DATA, 1, &[1], 0);
+        s.mmu.write_u64(MSGS + 40, controllen).unwrap();
+        assert_eq!(s.ret(211, args), 1, "controllen={controllen}");
+        assert_eq!(s.recv_count(b, 10, 0), (1, 0));
+    }
+    // room for a second header, which is all zeros
+    let args = s.msg(a, DATA, 1, &[1], 0);
+    s.mmu.write_u64(MSGS + 40, 40).unwrap();
+    assert_eq!(s.ret(211, args), -22);
 }
 
 #[test]
