@@ -48,6 +48,13 @@ fn max_guest_bytes() -> u64 {
 /// Default guest instruction budget, shared by `run-elf`, `diverge`, `cargo-test` and `ui`.
 pub const DEFAULT_INSTRUCTION_BUDGET: u64 = 2_000_000_000;
 
+/// The environment of a guest run with `--root` and none passed in: a search path and a home. Both are fixed, so no
+/// host value reaches the guest and `--deterministic` builds the same stack on every host.
+const ROOT_ENV: [&str; 2] = [
+    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "HOME=/tmp",
+];
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub tier: CpuTier,
@@ -1635,14 +1642,14 @@ fn run_traced(
     let execfn = argv.first().map(String::as_str).unwrap_or("a.out");
     // Guest pages this thread already holds are not this run's.
     let memory_before = crate::mmu::memory::guest_bytes();
-    let loaded = match load_program(
-        elf_bytes,
-        argv,
-        &opts.envp,
-        execfn,
-        opts.root.as_deref(),
-        opts.deterministic,
-    ) {
+    // with `--root` and no environment, the guest gets what a login would give it: see also `add_guest_user`
+    let bare_root = opts.root.is_some() && opts.envp.is_empty();
+    let envp: std::borrow::Cow<[String]> = if bare_root {
+        ROOT_ENV.map(String::from).to_vec().into()
+    } else {
+        (&opts.envp).into()
+    };
+    let loaded = match load_program(elf_bytes, argv, &envp, execfn, opts.root.as_deref(), opts.deterministic) {
         Ok(loaded) => loaded,
         Err(e) => return fail(e.to_string(), EXIT_LOAD_ERROR, StopDetail::not_started(), "none", 0, 0),
     };
@@ -1679,6 +1686,9 @@ fn run_traced(
     {
         let why = format!("--root={}: {e}", dir.display());
         return fail(why, EXIT_LOAD_ERROR, StopDetail::not_started(), "none", 0, 0);
+    }
+    if bare_root {
+        proc.add_guest_user();
     }
     if let Some(cwd) = &opts.cwd
         && let Err(why) = enter_cwd(&mut proc, &mut mmu, layout.stack_bottom(), cwd)

@@ -744,6 +744,13 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   the link's directory, and `..` stops at `DIR`, so no path or link reaches the host outside it (at most 40 links per
   lookup, then `ELOOP`). A program that is itself inside `DIR` gets its path there as `argv[0]`, not the host path
   `run-elf` was given, so that it can start itself again.
+- With `--root` and no environment passed in (no `--inherit-env`), the guest gets two fixed variables,
+  `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` and `HOME=/tmp`, so its stack and instruction
+  counts differ from those of a run with an empty environment. If `DIR/etc/passwd` has no entry for uid 1000, the guest
+  reads it with `ounce:x:1000:1000:ounce:/tmp:/bin/sh` added, and if `DIR/etc/group` has none for gid 1000, with
+  `ounce:x:1000:` added. A file that gets a line is read when the run starts and the guest sees that copy; the files
+  under `DIR` are not written, and a missing one is not made up. With `--inherit-env` the guest gets the host's variables
+  and both files as they are.
 - `newfstatat` with `AT_SYMLINK_NOFOLLOW` reports a link itself, `readlinkat` returns its text and `O_NOFOLLOW` on a
   link is `ELOOP`.
 - `getdents64` also lists `/tmp`, `/var/tmp` and `/dev` (`.`, `..`, `null`, `random`, `shm`, `urandom`, `zero`; `/dev` is a read-only
