@@ -834,7 +834,16 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   - a blocking stream send whose reader closes or shuts down part way returns what it sent and also raises `SIGPIPE`
     (Linux raises none then);
   - a blocked `sendmsg` that has sent nothing yet looks up and counts its descriptors again when it goes on, so closing
-    one in another thread meanwhile gives `EBADF` (Linux takes them when the call is made).
+    one in another thread meanwhile gives `EBADF` (Linux takes them when the call is made);
+  - a zero-length stream `recvmsg` at a message that carries descriptors gets none, and they come with the next receive
+    of its bytes (Linux hands them over with the count of 0);
+  - more than 4096 bytes of control data in a `sendmsg` is `EINVAL` (Linux takes more, up to `net.core.optmem_max`);
+  - on a stream pair one call sends at most 64 MiB: a `sendmsg` or `writev` of more is `EINVAL`, and a `write` or
+    `send` takes only the first 64 MiB (Linux sends it all);
+  - `SO_REUSEPORT` is `EOPNOTSUPP` for value 0 too (Linux returns 0), and for an `optlen` of 0 to 3 (Linux: `EINVAL`);
+  - an epoll instance reports a watched file only while the calling process has a descriptor of it. So one passed with
+    `SCM_RIGHTS` misses events for files its receiver does not hold, and a watched descriptor that is sent and then
+    closed goes quiet (Linux reports both; the same happens after `fork` and `close`).
 - A blocked `write` or send to a pipe or socket does not hold its file open, as Linux does. If another thread closes or
   reuses the descriptor meanwhile, the call returns what it had sent; if that was nothing, it goes on with whatever the
   descriptor names by then (`EBADF` if nothing).

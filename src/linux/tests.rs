@@ -13903,14 +13903,16 @@ fn a_blocked_sendmsg_runs_again_without_its_descriptors() {
 /// goes to the other file.
 #[test]
 fn a_blocked_write_that_cannot_go_on_answers_what_it_sent() {
-    // the sends on a socket, and `write` and `writev` on a socket or a pipe
+    // the sends on a socket, and `write`, `writev` and `pwritev2` on a socket or a pipe
     for (nr, socket) in [
         (64, true),
         (66, true),
         (206, true),
         (211, true),
+        (287, true),
         (64, false),
         (66, false),
+        (287, false),
     ] {
         for reused in [false, true] {
             let mut s = Svc::for_sockets();
@@ -13926,10 +13928,12 @@ fn a_blocked_write_that_cannot_go_on_answers_what_it_sent() {
             let sender = s.threads.current_tid();
             let args = match nr {
                 64 => [a, DATA, 100_000, 0, 0, 0],
-                66 => {
+                66 | 287 => {
                     s.mmu.write_u64(MSGS + 0x200, DATA).unwrap();
                     s.mmu.write_u64(MSGS + 0x208, 100_000).unwrap();
-                    [a, MSGS + 0x200, 1, 0, 0, 0]
+                    // `pwritev2` also takes an offset: -1 writes where `writev` would
+                    let offset = if nr == 287 { u64::MAX } else { 0 };
+                    [a, MSGS + 0x200, 1, offset, 0, 0]
                 }
                 206 => [a, DATA, 100_000, 0, 0, 0],
                 _ => s.msg(a, DATA, 100_000, &[], 0),
