@@ -2,6 +2,12 @@
 
 Notable changes to ounce-core. Release notes for the current and recent versions live under `docs/releases/`; older ones are on the GitHub Releases page.
 
+## Unreleased
+
+- Fixed: the SVE2 unpredicated `SQDMULH` and `SQRDMULH` on 64-bit elements gave the most negative value where both
+  inputs are the most negative value; an Arm chip gives the largest positive value. A debug build stopped on the
+  overflow.
+
 ## v1.3.0 (2026-12-28)
 
 - Changed: `ounce-nce` is now 0.2.1, so that the `--cpu=native` fixes in this release reach crates.io; 0.2.0 there does

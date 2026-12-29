@@ -5854,10 +5854,11 @@ fn sve2_sqabs_sqneg_match_typed_saturating_expectation_on_all_tiers() {
 fn sve2_sqdmulh_sqrdmulh_match_expectation_and_hand_worked_values_on_all_tiers() {
     let n1: u128 = 0x7F80_FF00_017F_8001_FF7F_0080_01FF_7F80;
     let m1: u128 = 0x8000_7FFF_C000_4000_0003_FFFD_1234_EDCB;
-    let vectors: [(u128, u128); 5] = [
+    let vectors: [(u128, u128); 7] = [
         (n1, m1),
         (m1, n1),
-        // The most negative value in every lane of every size, times itself: the one overflowing case.
+        // The most negative value in every lane, times itself, is the one overflowing case. It is a different bit
+        // pattern at each lane size: 8, 16, 32 and 64 bits below.
         (
             0x8080_8080_8080_8080_8080_8080_8080_8080,
             0x8080_8080_8080_8080_8080_8080_8080_8080,
@@ -5865,6 +5866,14 @@ fn sve2_sqdmulh_sqrdmulh_match_expectation_and_hand_worked_values_on_all_tiers()
         (
             0x8000_8000_8000_8000_8000_8000_8000_8000,
             0x8000_8000_8000_8000_8000_8000_8000_8000,
+        ),
+        (
+            0x8000_0000_8000_0000_8000_0000_8000_0000,
+            0x8000_0000_8000_0000_8000_0000_8000_0000,
+        ),
+        (
+            0x8000_0000_0000_0000_8000_0000_0000_0000,
+            0x8000_0000_0000_0000_8000_0000_0000_0000,
         ),
         (
             0x0102_0304_0506_0708_090A_0B0C_0D0E_0F10,
