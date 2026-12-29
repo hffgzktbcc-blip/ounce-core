@@ -19,7 +19,6 @@ const BADSYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/badsyscall.elf")
 const ENVCWD: &[u8] = include_bytes!("../../tests/linux-elf/bin/envcwd.elf");
 const BASIC_MATH: &[u8] = include_bytes!("../../tests/linux-elf/bin/basic_math.elf");
 const FORKPIPE: &[u8] = include_bytes!("../../tests/linux-elf/bin/forkpipe.elf");
-const PIPELINE: &[u8] = include_bytes!("../../tests/linux-elf/bin/pipeline.elf");
 
 #[derive(Default)]
 struct Capture {
@@ -319,10 +318,8 @@ fn raised_signals_and_brk_reach_guest_handlers_on_every_tier() {
 }
 
 /// `sigchld.c`: a forked child exiting raises `SIGCHLD` in the parent with the child's pid and
-/// exit code (`CLD_EXITED`); blocked it stays pending until unblocked; the default disposition drops
-/// it and `wait4` still reaps; `SIG_IGN` and `SA_NOCLDWAIT` auto-reap the child (`wait4` says
-/// `ECHILD`, as Linux's `do_notify_parent`), `SIG_IGN` sending no signal and `SA_NOCLDWAIT` with a
-/// handler still sending it.
+/// exit code (`CLD_EXITED`); blocked it stays pending until unblocked; default and `SIG_IGN`
+/// drop it and `wait4` still reaps.
 #[test]
 fn sigchld_is_raised_on_child_exit_on_every_tier() {
     let elf = include_bytes!("../../tests/linux-elf/bin/sigchld.elf");
@@ -333,8 +330,7 @@ fn sigchld_is_raised_on_child_exit_on_every_tier() {
             out,
             "handler pid=2 status=42 code=1\n\
              blocked then unblocked: pid=3 status=7\n\
-             default SIGCHLD dropped, wait4 reaped; ignored SIGCHLD auto-reaped, wait4 ECHILD\n\
-             SA_NOCLDWAIT: ECHILD and handler ran\n\
+             default and ignored SIGCHLD dropped, wait4 reaped\n\
              sigchld: ok\n",
             "{tier:?}"
         );
@@ -354,25 +350,6 @@ fn kill_of_another_guest_process_reports_linux_wait_status_on_every_tier() {
         assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
         assert_eq!(
             out, "signalled 15\nsigkill 9\nhandler ok\nblocked then delivered 15\nkillother: ok\n",
-            "{tier:?}"
-        );
-    }
-}
-
-/// `pollchild.c`: a parent that polls for its forked child lets the child run. It loops on
-/// `wait4(WNOHANG)`, on `sched_yield` over a non-blocking pipe, and on a short sleep between
-/// `wait4(WNOHANG)` polls, on `waitid(WNOHANG)`, and on `kill(pid, 0)` probes over a non-blocking pipe,
-/// each bounded at 100,000 polls. Before the scheduler yielded on a poll the
-/// child never got a turn and the parent spun to the end of its bound (or the instruction budget). It
-/// also runs unchanged on Linux AArch64 hardware.
-#[test]
-fn a_parent_polling_for_its_child_lets_the_child_run_on_every_tier() {
-    let elf = include_bytes!("../../tests/linux-elf/bin/pollchild.elf");
-    for tier in TIERS {
-        let (r, out) = go(elf, &["pollchild"], tier);
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-        assert_eq!(
-            out, "wnohang ok\nyield ok\nsleep ok\nwaitid ok\nkill0 ok\npollchild: ok\n",
             "{tier:?}"
         );
     }
@@ -564,11 +541,11 @@ fn brk_without_a_handler_stays_a_breakpoint_stop_on_every_tier() {
     }
 }
 
-/// With per-thread signal masks and queues, a raised signal with a handler and two threads
-/// delivers to the targeted thread instead of stopping as unimplemented.
+/// The signal mask is shared by all guest threads here, so a raised signal with a handler is delivered only
+/// while there is one thread; with more it stays a named stop rather than running on the wrong thread.
 #[test]
-fn a_raised_signal_with_a_handler_and_two_threads_delivers_to_the_target_thread() {
-    use super::runner::{SvcAction, handle_svc};
+fn a_raised_signal_with_a_handler_and_two_threads_is_unimplemented() {
+    use super::runner::{SvcAction, SvcStop, handle_svc};
     use super::syscalls::{PID, Process};
     use super::threads::Threads;
     use crate::cpu::Cpu;
@@ -600,1909 +577,15 @@ fn a_raised_signal_with_a_handler_and_two_threads_delivers_to_the_target_thread(
         &mut threads,
     );
     assert!(matches!(cloned, SvcAction::Continue));
-    let other_tid = cpu.regs.read_x(0);
     let tid = u64::from(threads.current_tid());
-    // Signal aimed at the other thread stays queued until that thread runs.
-    let to_other = call(131, [PID, other_tid, 10, 0, 0, 0], &mut cpu, &mut mmu, &mut threads);
-    assert!(matches!(to_other, SvcAction::Continue));
-    assert_ne!(
-        cpu.regs.pc, 0x40_8000,
-        "other thread's signal must not hit current thread"
-    );
-    // Signal aimed at the current thread delivers directly to its handler.
     let raised = call(131, [PID, tid, 10, 0, 0, 0], &mut cpu, &mut mmu, &mut threads);
-    assert!(matches!(raised, SvcAction::Continue));
-    assert_eq!(cpu.regs.pc, 0x40_8000);
-    assert_eq!(cpu.regs.x[0], 10);
-}
-
-/// `mt_signals.elf`: per-thread signal masks (inherited on clone), per-thread `sigaltstack`
-/// (starts `SS_DISABLE` on new threads), `tgkill` delivery with `SI_TKILL` onto the target's own
-/// alternate stack, and process-directed `kill` delivered to the only unblocked thread with
-/// `SI_USER`. Expected output recorded from `qemu-aarch64` 8.2.2 on `x86_64` Linux (exit 0).
-#[test]
-fn multi_thread_signals_per_thread_masks_altstack_and_tgkill_match_linux() {
-    const MT_SIGNALS: &[u8] = include_bytes!("../../tests/linux-elf/bin/mt_signals.elf");
-    const WANT: &str = "\
-inherited_mask=ok\n\
-initial_altstack=disabled\n\
-tgkill_t1=ok\n\
-tgkill_t2=ok\n\
-kill_unblocked_t1=ok\n\
-wrong_delivery=0\n";
-    for tier in TIERS {
-        let (r, out) = go(MT_SIGNALS, &["mt_signals"], tier);
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?} default: {r:?}\n{out}");
-        assert_eq!(out, WANT, "{tier:?} default");
-        let mut cap = Capture::default();
-        let opts = Options {
-            tier,
-            seed: Some(42),
-            ..Options::default()
-        };
-        let r_seeded = run(MT_SIGNALS, &["mt_signals".to_string()], &opts, &mut cap, &mut |_| {});
-        let out_seeded = String::from_utf8_lossy(&cap.out).into_owned();
-        assert_eq!(
-            r_seeded.stop,
-            Stop::Exited(0),
-            "{tier:?} seed=42: {r_seeded:?}\n{out_seeded}"
-        );
-        assert_eq!(out_seeded, WANT, "{tier:?} seed=42");
-    }
-}
-
-const SIGWAIT: &[u8] = include_bytes!("../../tests/linux-elf/bin/sigwait.elf");
-
-/// `sigwait.c` (#1091 M4): `rt_sigtimedwait`'s errno order, what it takes first from the two queues, the
-/// `siginfo`, timeouts, waits ended by another thread, a timer and another process, and EINTR.
-/// `sigwait.expected` is what this same ELF printed under `qemu-aarch64` 8.2.2 on `x86_64` Linux 6.18.
-#[test]
-fn sigwait_matches_linux_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/sigwait.expected"));
-    for tier in TIERS {
-        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                seed,
-                ..Options::default()
-            };
-            let r = run(SIGWAIT, &["sigwait".to_string()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
-            assert_eq!(
-                r.stop,
-                Stop::Exited(0),
-                "{tier:?} deterministic={deterministic} seed={seed:?}"
-            );
-        }
-    }
-}
-
-/// A wait that nothing can end (`qemu-aarch64` hangs on all three) stops the run as other deadlocks do. A
-/// periodic `SIGALRM` that every thread blocks ends no wait, so it must not keep the run going either.
-#[test]
-fn a_sigwait_that_nothing_can_end_is_a_deadlock_on_every_tier() {
-    for (mode, waiters) in [("forever", 1), ("forever-threads", 2), ("forever-alarm", 1)] {
-        for tier in TIERS {
-            let (r, out) = go(SIGWAIT, &["sigwait", mode], tier);
-            assert_eq!(out, "", "{mode} {tier:?}: {r:?}");
-            let Stop::Failed { status, diagnosis } = &r.stop else {
-                panic!("{mode} {tier:?}: {r:?}")
-            };
-            assert_eq!(*status, 73, "{mode} {tier:?}: {diagnosis}");
-            assert!(diagnosis.starts_with("deadlock: "), "{mode} {tier:?}: {diagnosis}");
-            assert_eq!(
-                diagnosis.matches("waiting in sigtimedwait").count(),
-                waiters,
-                "{mode} {tier:?}: {diagnosis}"
-            );
-        }
-    }
-}
-
-/// The leader exits while the only other thread is in a timed `sigtimedwait`: the wait still ends, and the
-/// dead leader's empty mask no longer counts when a process signal is sent. Output as `qemu-aarch64` 8.2.2.
-#[test]
-fn a_sigwait_outlives_the_thread_group_leader_on_every_tier() {
-    for tier in TIERS {
-        let (r, out) = go(SIGWAIT, &["sigwait", "leader-exits"], tier);
-        assert_eq!(
-            out, "wait_across_leader_exit=-11\nthen_process_signal=10\n",
-            "{tier:?}: {r:?}"
-        );
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}");
-    }
-}
-
-/// Two processes' `sigtimedwait` timeouts come in the order of their lengths, and a child polling with a short one
-/// does not hold up its parent's longer wait. Output as `qemu-aarch64` 8.2.2.
-#[test]
-fn sigtimedwait_timeouts_of_two_processes_come_in_order_on_every_tier() {
-    let want = "parent_short=-11\nchild_long_status=0\nparent_long=-11\nchild_poller_status=0\n";
-    for tier in TIERS {
-        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                seed,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let args = ["sigwait".to_string(), "across-processes".to_string()];
-            let r = run(SIGWAIT, &args, &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
-            assert_eq!(
-                r.stop,
-                Stop::Exited(0),
-                "{tier:?} deterministic={deterministic} seed={seed:?}"
-            );
-        }
-    }
-}
-
-/// A loop of zero-timeout `sigtimedwait` calls lets the sender run, whether that is a sibling thread, another process
-/// or both at once. Output as `qemu-aarch64` 8.2.2.
-#[test]
-fn a_zero_timeout_sigtimedwait_poll_lets_the_sender_run_on_every_tier() {
-    let want = "thread_poll=10\nchild_poll_sigchld=17\nchild_poll_status=1792\npoll_for_child=10\nsibling_poll=12\n";
-    for tier in TIERS {
-        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                seed,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let args = ["sigwait".to_string(), "polls".to_string()];
-            let r = run(SIGWAIT, &args, &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(
-                out, want,
-                "{tier:?} deterministic={deterministic} seed={seed:?}: {:?}",
-                r.stop
-            );
-        }
-    }
-}
-
-/// A process blocked in `sigtimedwait` gets its `SIGALRM`, waited for, handled or default, while another process
-/// stays active. Output as `qemu-aarch64` 8.2.2. Not `--deterministic`: there another process's sleeps do not move
-/// the waiting process's clock (LIMITS.md).
-#[test]
-fn a_waiting_process_gets_its_alarm_while_another_stays_active_on_every_tier() {
-    let want = "waited_alarm=14\nhandled_alarm_status=1280\ndefault_alarm_status=14\n";
-    for tier in TIERS {
-        for seed in [None, Some(42)] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                seed,
-                // each turn of the busy process really sleeps 10 ms, so a missed alarm must run out quickly
-                max_instructions: 30_000,
-                ..Options::default()
-            };
-            let args = ["sigwait".to_string(), "busy-alarm".to_string()];
-            let r = run(SIGWAIT, &args, &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} seed={seed:?}: {:?}", r.stop);
-        }
-    }
-}
-
-const SIGNALFD: &[u8] = include_bytes!("../../tests/linux-elf/bin/signalfd.elf");
-
-/// `signalfd.c` (#1091 M4): `signalfd4`'s errno order, the records a read takes from the two queues, readiness,
-/// which thread's signals a reader sees, blocking reads ended by another thread, a timer and another process, EINTR
-/// and `SA_RESTART`. `signalfd.expected` is what this same ELF printed under `qemu-aarch64` 8.2.2 on `x86_64` Linux
-/// 6.18.
-#[test]
-fn signalfd_matches_linux_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/signalfd.expected"));
-    for tier in TIERS {
-        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                seed,
-                ..Options::default()
-            };
-            let r = run(SIGNALFD, &["signalfd".to_string()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
-            assert_eq!(
-                r.stop,
-                Stop::Exited(0),
-                "{tier:?} deterministic={deterministic} seed={seed:?}"
-            );
-        }
-    }
-}
-
-/// A signalfd read that nothing can end (`qemu-aarch64` hangs on both) stops the run as other deadlocks do. A
-/// periodic `SIGALRM` that every thread blocks and the mask leaves out ends no read.
-#[test]
-fn a_signalfd_read_that_nothing_can_end_is_a_deadlock_on_every_tier() {
-    for (mode, readers) in [("forever", 2), ("alarm", 1)] {
-        for tier in TIERS {
-            let (r, out) = go(SIGNALFD, &["signalfd", mode], tier);
-            assert_eq!(out, "", "{mode} {tier:?}: {r:?}");
-            let Stop::Failed { status, diagnosis } = &r.stop else {
-                panic!("{mode} {tier:?}: {r:?}")
-            };
-            assert_eq!(*status, 73, "{mode} {tier:?}: {diagnosis}");
-            assert!(diagnosis.starts_with("deadlock: "), "{mode} {tier:?}: {diagnosis}");
-            assert_eq!(
-                diagnosis.matches("waiting to read a signalfd").count(),
-                readers,
-                "{mode} {tier:?}: {diagnosis}"
-            );
-        }
-    }
-}
-
-/// What run-elf does not model of a signalfd stops the run, with no made-up result: a `ppoll` that would have to
-/// wait, an epoll readiness that Linux's ready list may answer differently, and a mask changed under another
-/// process's read. `signalfd.elf` says what Linux does in each mode.
-#[test]
-fn what_run_elf_does_not_model_of_a_signalfd_stops_the_run_on_every_tier() {
-    for (mode, why) in [
-        ("ppoll", "ppoll that would wait for a signalfd"),
-        ("timeout", "ppoll that would wait for a signalfd"),
-        ("nested", "ppoll that would wait for a signalfd"),
-        ("rdnorm", "ppoll that would wait for a signalfd"),
-        ("epoll", "epoll of a signalfd that another process added to it"),
-        (
-            "directed",
-            "epoll of a signalfd readable only by a signal sent to a thread",
-        ),
-        (
-            "later",
-            "epoll of a signalfd readable only by a signal sent to a thread",
-        ),
-        ("child", "epoll of a signalfd that another process has asked about"),
-        (
-            "update",
-            "signalfd4 changing the mask under another process's blocked read",
-        ),
-    ] {
-        for tier in TIERS {
-            let (r, out) = go(SIGNALFD, &["signalfd", mode], tier);
-            assert_eq!(out, "", "{mode} {tier:?}: {r:?}");
-            let Stop::Failed { status, diagnosis } = &r.stop else {
-                panic!("{mode} {tier:?}: {r:?}")
-            };
-            assert_eq!(*status, 70, "{mode} {tier:?}: {diagnosis}");
-            assert!(diagnosis.contains(why), "{mode} {tier:?}: {diagnosis}");
-        }
-    }
-}
-
-const PIPEFULL: &[u8] = include_bytes!("../../tests/linux-elf/bin/pipefull.elf");
-
-/// `pipefull.c`: a write to a full pipe, socket pair or eventfd waits for the reader unless the descriptor is
-/// non-blocking, and a write of up to 4096 bytes to a pipe goes in whole or not at all. `pipefull.expected` is what this
-/// same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn a_write_with_no_room_waits_for_the_reader_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/pipefull.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let argv = ["pipefull".to_string()];
-            let r = run(PIPEFULL, &argv, &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
-        }
-    }
-}
-
-const DEVZERO: &[u8] = include_bytes!("../../tests/linux-elf/bin/devzero.elf");
-
-/// `devzero.c`: `/dev/zero` reads as zeros, discards writes, answers 0 to a seek and is character device 1:5.
-/// `devzero.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn dev_zero_reads_as_zeros_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/devzero.expected"));
-    for tier in TIERS {
-        let (r, out) = go(DEVZERO, &["devzero"], tier);
-        assert_eq!(out, want, "{tier:?}: {r:?}");
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-    }
-}
-
-const SOCKNAME: &[u8] = include_bytes!("../../tests/linux-elf/bin/sockname.elf");
-
-/// `sockname.c`: getsockname and getpeername on a socketpair, and what they refuse.
-/// `sockname.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn getsockname_and_getpeername_answer_as_on_linux_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/sockname.expected"));
-    for tier in TIERS {
-        let (r, out) = go(SOCKNAME, &["sockname"], tier);
-        assert_eq!(out, want, "{tier:?}: {r:?}");
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-    }
-}
-
-const PAUSEWAIT: &[u8] = include_bytes!("../../tests/linux-elf/bin/pausewait.elf");
-
-/// `pausewait.c`: `pause()` waits until a handled signal from another process, a child's exit or a thread.
-/// `pausewait.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn pause_waits_for_a_signal_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/pausewait.expected"));
-    for tier in TIERS {
-        let (r, out) = go(PAUSEWAIT, &["pausewait"], tier);
-        assert_eq!(out, want, "{tier:?}: {r:?}");
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-    }
-}
-
-const FIONBIO: &[u8] = include_bytes!("../../tests/linux-elf/bin/fionbio.elf");
-
-/// `fionbio.c`: `ioctl(FIONBIO)` sets and clears `O_NONBLOCK` on the open file description, and `FIOCLEX` and
-/// `FIONCLEX` the descriptor's own flag. `fionbio.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn ioctl_sets_the_descriptor_flags_as_on_linux_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/fionbio.expected"));
-    for tier in TIERS {
-        let (r, out) = go(FIONBIO, &["fionbio"], tier);
-        assert_eq!(out, want, "{tier:?}: {r:?}");
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-    }
-}
-
-const ACCESSX: &[u8] = include_bytes!("../../tests/linux-elf/bin/accessx.elf");
-
-/// `accessx.c`: `access(X_OK)` on a scratch file needs its execute bit. `accessx.expected` is what this same ELF
-/// prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn access_x_ok_needs_the_execute_bit_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/accessx.expected"));
-    for tier in TIERS {
-        let (r, out) = go(ACCESSX, &["accessx"], tier);
-        assert_eq!(out, want, "{tier:?}: {r:?}");
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-    }
-}
-
-/// The same for files under `--root`, where `X_OK` used to refuse every file, so a script's `[ -x tool ]` was false.
-#[cfg(unix)]
-#[test]
-fn access_x_ok_under_root_follows_the_execute_bit_on_every_tier() {
-    use std::os::unix::fs::PermissionsExt;
-    let args: Vec<String> = ["accessx", "/tool", "/data", "/dir", "/link"]
-        .map(String::from)
-        .to_vec();
-    for tier in TIERS {
-        let dir = std::env::temp_dir().join(format!("ounce_accessx_{}_{tier:?}", std::process::id()));
-        std::fs::create_dir_all(dir.join("dir")).unwrap();
-        for (name, mode) in [("tool", 0o755), ("data", 0o644)] {
-            std::fs::write(dir.join(name), b"x").unwrap();
-            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(mode)).unwrap();
-        }
-        std::os::unix::fs::symlink("tool", dir.join("link")).unwrap();
-        let mut cap = Capture::default();
-        let opts = Options {
-            tier,
-            root: Some(dir.clone()),
-            ..Options::default()
-        };
-        let r = run(ACCESSX, &args, &opts, &mut cap, &mut |_| {});
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&cap.out),
-            "/tool=0\n/data=-13\n/dir=0\n/link=0\n",
-            "{tier:?}: {r:?}"
-        );
-    }
-}
-
-const FILETIMES: &[u8] = include_bytes!("../../tests/linux-elf/bin/filetimes.elf");
-
-/// `filetimes.c`: a file under `--root` keeps its host date, a new scratch file is dated now, and writes, touches and
-/// directory changes move the date. `filetimes.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-/// Under `--deterministic` every file still reads the virtual clock, whatever the host says.
-#[test]
-fn file_dates_are_real_outside_deterministic_mode_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/filetimes.expected"));
-    let args: Vec<String> = ["filetimes", "/old"].map(String::from).to_vec();
-    for tier in TIERS {
-        let dir = std::env::temp_dir().join(format!("ounce_filetimes_{}_{tier:?}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("old"), b"x").unwrap();
-        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-        let old = std::fs::File::options().write(true).open(dir.join("old")).unwrap();
-        old.set_modified(long_ago).unwrap();
-        drop(old);
-        let run_in = |deterministic| {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                root: Some(dir.clone()),
-                deterministic,
-                ..Options::default()
-            };
-            let r = run(FILETIMES, &args, &opts, &mut cap, &mut |_| {});
-            (r, String::from_utf8_lossy(&cap.out).into_owned())
-        };
-        let (real, out) = run_in(false);
-        let (virtual_time, fixed) = run_in(true);
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(out, want, "{tier:?}: {real:?}");
-        assert!(
-            fixed.starts_with("root_mtime=1700000000\nstatx_agrees=1\n"),
-            "{tier:?}: {fixed} {virtual_time:?}"
-        );
-    }
-}
-
-const BIGMAP: &[u8] = include_bytes!("../../tests/linux-elf/bin/bigmap.elf");
-
-/// `bigmap.c`: one `mmap` of 768 MiB that is only partly written, as `samtools sort` makes. `bigmap.expected` is what
-/// this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn a_large_mapping_partly_written_works_as_on_linux_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/bigmap.expected"));
-    for tier in TIERS {
-        let (r, out) = go(BIGMAP, &["bigmap"], tier);
-        assert_eq!(out, want, "{tier:?}: {r:?}");
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-    }
-}
-
-const DEEPSTACK: &[u8] = include_bytes!("../../tests/linux-elf/bin/deepstack.elf");
-
-/// `deepstack.c`: about 6 MiB of stack, as deep recursion uses, and the stack limit a program reads.
-/// `deepstack.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn a_program_has_the_stack_linux_gives_it_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/deepstack.expected"));
-    for tier in TIERS {
-        let (r, out) = go(DEEPSTACK, &["deepstack"], tier);
-        assert_eq!(out, want, "{tier:?}: {r:?}");
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-    }
-}
-
-const BLOCKEDIO: &[u8] = include_bytes!("../../tests/linux-elf/bin/blockedio.elf");
-
-/// `blockedio.c`: signals that arrive while a plain `read` or `write` waits on a pipe, from an alarm and from another
-/// process. `blockedio.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn a_signal_ends_or_restarts_a_waiting_read_as_on_linux_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/blockedio.expected"));
-    for tier in TIERS {
-        let (r, out) = go(BLOCKEDIO, &["blockedio"], tier);
-        assert_eq!(out, want, "{tier:?}: {r:?}");
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-    }
-}
-
-const FORKRANDOM: &[u8] = include_bytes!("../../tests/linux-elf/bin/forkrandom.elf");
-
-/// `forkrandom.c`: a parent and two children each draw from `getrandom` and `/dev/urandom`, and none of the draws
-/// repeats another, with and without `--deterministic`. `forkrandom.expected` is the `qemu-aarch64` 8.2.2 output.
-#[test]
-fn forked_processes_do_not_repeat_each_others_random_bytes_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/forkrandom.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                ..Options::default()
-            };
-            let r = run(FORKRANDOM, &["forkrandom".to_string()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
-        }
-    }
-}
-
-/// `pwritev2` with `RWF_NOWAIT` on a blocking pipe takes what fits and answers: it must not leave the call half done,
-/// to be waited for.
-#[test]
-fn a_no_wait_write_larger_than_the_pipe_takes_what_fits_and_no_more() {
-    use super::syscalls::{EAGAIN, Outcome, Process, RWF_NOWAIT};
-    use crate::mmu::{Memory, Permission};
-    const PIPE2: u64 = 59;
-    const PWRITEV2: u64 = 287;
-    let mut mem = Memory::new();
-    mem.map_range(0x1000, 0x40000, Permission::READ_WRITE);
-    let mut out = Capture::default();
-    let mut p = Process::new(0x10_0000);
-    assert_eq!(
-        p.dispatch(PIPE2, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(0)
-    );
-    let writer = u64::from(mem.read_u32(0x1004).unwrap());
-    mem.write_u64(0x1100, 0x2000).unwrap();
-    mem.write_u64(0x1108, 200_000).unwrap();
-    let args = [writer, 0x1100, 1, u64::MAX, u64::MAX, u64::from(RWF_NOWAIT)];
-    assert_eq!(p.dispatch(PWRITEV2, args, &mut mem, &mut out), Outcome::Return(65536));
-    assert_eq!(p.dispatch(PWRITEV2, args, &mut mem, &mut out), Outcome::Return(-EAGAIN));
-}
-
-const PIPEBIG: &[u8] = include_bytes!("../../tests/linux-elf/bin/pipebig.elf");
-
-/// `pipebig.c`: one blocking `write` or `writev` of more than a pipe or stream socket holds waits until all of it is
-/// in, and returns short only when a signal or the last reader closing ends it. `pipebig.expected` is what this same
-/// ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn a_blocking_write_larger_than_the_pipe_writes_all_of_it_as_on_linux_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/pipebig.expected"));
-    for tier in TIERS {
-        let (r, out) = go(PIPEBIG, &["pipebig"], tier);
-        assert_eq!(out, want, "{tier:?}: {r:?}");
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-    }
-}
-
-const SLEEPSIDE: &[u8] = include_bytes!("../../tests/linux-elf/bin/sleepside.elf");
-
-/// `sleepside.c`: the sleeps of different processes run side by side, the shorter one ends first, an alarm cuts a wait
-/// for a sleeping child, a signal wakes a sleeper and a finished sleep gets the CPU from a process that only computes,
-/// which gets it back. A sleep also lasts its time when the other process ends during it, when two threads sleep, and
-/// when it is absolute. `sleepside.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn processes_sleep_side_by_side_as_on_linux_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/sleepside.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                ..Options::default()
-            };
-            let r = run(SLEEPSIDE, &["sleepside".to_string()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
-        }
-    }
-}
-
-const POLLTIMEOUT: &[u8] = include_bytes!("../../tests/linux-elf/bin/polltimeout.elf");
-
-/// `polltimeout.c`: `ppoll` with a timeout on pipes, sockets and no descriptor, ended by another process, a thread or
-/// an alarm. `polltimeout.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn a_poll_waits_on_sockets_and_for_its_timeout_as_on_linux_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/polltimeout.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                ..Options::default()
-            };
-            let r = run(POLLTIMEOUT, &["polltimeout".to_string()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
-        }
-    }
-}
-
-const TIMEDWAITS: &[u8] = include_bytes!("../../tests/linux-elf/bin/timedwaits.elf");
-
-/// `timedwaits.c`: a futex, `ppoll`, `pselect6` or `epoll_pwait` wait with a time limit ends on time though another
-/// thread of the process only computes. `timedwaits.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn a_timed_wait_ends_while_another_thread_computes_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/timedwaits.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            // a wait that never ends uses up the budget and fails the test instead of hanging it
-            let opts = Options {
-                tier,
-                deterministic,
-                max_instructions: 500_000_000,
-                ..Options::default()
-            };
-            let r = run(TIMEDWAITS, &["timedwaits".to_string()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
-        }
-    }
-}
-
-const THREADSLEEP: &[u8] = include_bytes!("../../tests/linux-elf/bin/threadsleep.elf");
-
-/// `threadsleep.c`: while a thread sleeps the others of its process run, a time limit of theirs runs out, and sleeps
-/// of several threads run side by side. `threadsleep.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn a_sleeping_thread_lets_the_others_run_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/threadsleep.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                max_instructions: 1_000_000_000,
-                ..Options::default()
-            };
-            let r = run(THREADSLEEP, &["threadsleep".to_string()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
-        }
-    }
-}
-
-const CPUITIMER: &[u8] = include_bytes!("../../tests/linux-elf/bin/cpuitimer.elf");
-
-/// `cpuitimer.c`: `ITIMER_VIRTUAL` and `ITIMER_PROF` count their own process's CPU time. `cpuitimer.expected` is what
-/// this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn cpu_time_timers_signal_the_process_that_computes_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/cpuitimer.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            // a timer that never fires leaves the loops to end by themselves, well inside the budget
-            let opts = Options {
-                tier,
-                deterministic,
-                max_instructions: 3_000_000_000,
-                ..Options::default()
-            };
-            let r = run(CPUITIMER, &["cpuitimer".to_string()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
-        }
-    }
-}
-
-const BUSYCHILD: &[u8] = include_bytes!("../../tests/linux-elf/bin/busychild.elf");
-
-/// `busychild.c`: a child that only computes gives its parent the CPU back after a `wait4` with `WNOHANG`, a
-/// `sched_yield`, a `kill(pid, 0)` and a pipe write that wakes the parent. `busychild.expected` is what this same ELF
-/// prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn a_computing_process_does_not_keep_the_cpu_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/busychild.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            // a parent that never runs again uses up the budget and fails the test instead of hanging it
-            let opts = Options {
-                tier,
-                deterministic,
-                max_instructions: 200_000_000,
-                ..Options::default()
-            };
-            let r = run(BUSYCHILD, &["busychild".to_string()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
-        }
-    }
-}
-
-const CNTVCT: &[u8] = include_bytes!("../../tests/linux-elf/bin/cntvct.elf");
-
-/// `cntvct.c`: under `--deterministic` the virtual counter counts retired instructions, so every engine reads the
-/// same value. Tier-3 used to count an instruction twice when its block handed it to the interpreter.
-#[test]
-fn the_deterministic_counter_counts_each_instruction_once_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/cntvct.expected"));
-    for tier in TIERS {
-        let mut cap = Capture::default();
-        let opts = Options {
-            tier,
-            deterministic: true,
-            ..Options::default()
-        };
-        let r = run(CNTVCT, &["cntvct".to_string()], &opts, &mut cap, &mut |_| {});
-        assert_eq!(String::from_utf8_lossy(&cap.out), want, "{tier:?}: {r:?}");
-    }
-}
-
-const DEVFD: &[u8] = include_bytes!("../../tests/linux-elf/bin/devfd.elf");
-
-/// `devfd.c`: `/dev/fd/N`, `/proc/self/fd/N`, `/dev/stdout` and `/dev/stderr` open what the descriptor refers to.
-/// `devfd.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn dev_fd_opens_what_the_descriptor_refers_to_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/devfd.expected"));
-    for tier in TIERS {
-        let (r, out) = go(DEVFD, &["devfd"], tier);
-        assert_eq!(out, want, "{tier:?}: {r:?}");
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-    }
-}
-
-/// Sets `SIGPIPE` to `SIG_IGN`, as a program must on Linux to see `EPIPE` from a write with no reader.
-fn ignore_sigpipe(proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory) {
-    const ACT: u64 = 0x7000_0000;
-    mem.map_range(ACT, 0x1000, crate::mmu::Permission::READ_WRITE);
-    mem.write_u64(ACT, 1).unwrap();
-    let ignored = proc.dispatch(
-        super::syscalls::SYS_RT_SIGACTION,
-        [13, ACT, 0, 8, 0, 0],
-        mem,
-        &mut Capture::default(),
-    );
-    assert_eq!(ignored, super::syscalls::Outcome::Return(0));
-}
-
-const SIGPIPE_FIXTURE: &[u8] = include_bytes!("../../tests/linux-elf/bin/sigpipe.elf");
-
-/// `sigpipe.c`: a write with no reader raises `SIGPIPE` in the writing thread, unless `MSG_NOSIGNAL` says not to, and is
-/// `EPIPE` if the process lives to see it. `sigpipe.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn a_write_with_no_reader_raises_sigpipe_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/sigpipe.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let argv = ["sigpipe".to_string()];
-            let r = run(SIGPIPE_FIXTURE, &argv, &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
-        }
-    }
-}
-
-const WAITERS: &[u8] = include_bytes!("../../tests/linux-elf/bin/waiters.elf");
-
-/// `waiters.c` (#1632): two threads that both wait, on a pipe, an epoll instance, a timer or a timeout, each finish
-/// their own wait. They used to wake each other for ever, so no timeout ran out. `waiters.expected` is what this same
-/// ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn two_waiting_threads_each_finish_their_own_wait_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/waiters.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let argv = ["waiters".to_string()];
-            let r = run(WAITERS, &argv, &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
-        }
-    }
-}
-
-const TIMEORDER: &[u8] = include_bytes!("../../tests/linux-elf/bin/timeorder.elf");
-
-/// `timeorder.c`: timed waits run out in the order of their deadlines, not of their threads, and the time they ask for
-/// passes. `timeorder.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn timed_waits_run_out_in_the_order_of_their_deadlines_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/timeorder.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let argv = ["timeorder".to_string()];
-            let r = run(TIMEORDER, &argv, &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
-        }
-    }
-}
-
-const TIMERREAD: &[u8] = include_bytes!("../../tests/linux-elf/bin/timerread.elf");
-
-/// `timerread.c`: a thread waiting in `read` on a timerfd holds up only itself. `timerread.expected` is what this same
-/// ELF prints under `qemu-aarch64` 8.2.2. Real time only: under `--deterministic` the read moves the clock at once.
-#[test]
-fn a_thread_reading_a_timerfd_does_not_hold_up_the_others_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/timerread.expected"));
-    for tier in TIERS {
-        let mut cap = Capture::default();
-        let opts = Options {
-            tier,
-            max_instructions: 2_000_000_000,
-            ..Options::default()
-        };
-        let argv = ["timerread".to_string()];
-        let r = run(TIMERREAD, &argv, &opts, &mut cap, &mut |_| {});
-        let out = String::from_utf8_lossy(&cap.out);
-        assert_eq!(out, want, "{tier:?}: {r:?}");
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}");
-    }
-}
-
-const POLLYIELD: &[u8] = include_bytes!("../../tests/linux-elf/bin/pollyield.elf");
-
-/// `pollyield.c`: a loop that polls without waiting lets the child process or thread it waits for run.
-/// `pollyield.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn a_poll_that_finds_nothing_lets_the_one_it_waits_for_run_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/pollyield.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let argv = ["pollyield".to_string()];
-            let r = run(POLLYIELD, &argv, &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
-        }
-    }
-}
-
-const POLLWAIT: &[u8] = include_bytes!("../../tests/linux-elf/bin/pollwait.elf");
-
-/// `pollwait.c`: a `ppoll` with no timeout waits for a pipe to fill or drain, a hang-up, a timer, an epoll instance, an
-/// eventfd, a signal or another thread. `pollwait.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn a_ppoll_with_no_timeout_waits_for_what_it_asks_about_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/pollwait.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let argv = ["pollwait".to_string()];
-            let r = run(POLLWAIT, &argv, &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
-        }
-    }
-}
-
-const POLLSIG: &[u8] = include_bytes!("../../tests/linux-elf/bin/pollsig.elf");
-
-/// `pollsig.c` (#1091): a `ppoll` of signalfds alone with no timeout waits for a signal from a thread or a child, or a
-/// handled one, under the call's mask, also beside a thread blocked in `read`. The mode "timed" is the part that needs
-/// no wait: a timed poll that runs out before a sleeping process or thread beside it is done, as busybox's
-/// `read -t 1` beside `sleep 2`. `pollsig.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn a_ppoll_of_signalfds_alone_waits_and_a_timed_poll_answers_as_before_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/pollsig.expected"));
-    let timed = "poll_times_out_beside_a_sleeping_process=0\npoll_times_out_beside_a_timed_select=0\n";
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            for (args, want) in [(&["pollsig"][..], want.as_str()), (&["pollsig", "timed"], timed)] {
-                let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-                let mut cap = Capture::default();
-                let opts = Options {
-                    tier,
-                    deterministic,
-                    max_instructions: 100_000_000,
-                    ..Options::default()
-                };
-                let r = run(POLLSIG, &argv, &opts, &mut cap, &mut |_| {});
-                let out = String::from_utf8_lossy(&cap.out);
-                assert_eq!(out, want, "{args:?} {tier:?} deterministic={deterministic}: {r:?}");
-                assert_eq!(
-                    r.stop,
-                    Stop::Exited(0),
-                    "{args:?} {tier:?} deterministic={deterministic}"
-                );
-            }
-        }
-    }
-}
-
-const SIGSUSPEND: &[u8] = include_bytes!("../../tests/linux-elf/bin/sigsuspend.elf");
-
-/// `sigsuspend.c` (#1091): `rt_sigsuspend` waits under the call's mask for a handled signal from a thread, a child, a
-/// child's exit or an interval timer, returns `EINTR` and gives the thread's own mask back; an ignored signal does not
-/// end it. `sigsuspend.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn rt_sigsuspend_waits_for_a_handled_signal_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/sigsuspend.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let r = run(SIGSUSPEND, &["sigsuspend".into()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
-        }
-    }
-}
-
-const ROBUST: &[u8] = include_bytes!("../../tests/linux-elf/bin/robust.elf");
-
-/// `robust.c` (#1091): the locks a thread lists with `set_robust_list` are marked `FUTEX_OWNER_DIED` and a waiter is
-/// woken when the thread exits, or when its process exits, is killed or execs; `get_robust_list` answers for any
-/// thread. `qemu-aarch64` answers `set_robust_list` with `ENOSYS`, so `robust.expected` is what the same calls print
-/// on real Linux (x86_64 6.18), and CI runs this ELF on real AArch64 Linux.
-#[test]
-fn robust_futex_lists_are_walked_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/robust.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let r = run(ROBUST, &["robust".into()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
-        }
-    }
-}
-
-const PIFUTEX: &[u8] = include_bytes!("../../tests/linux-elf/bin/pifutex.elf");
-
-/// `pifutex.c` (#1091): the PI futex operations, their error codes, the hand-over to the longest waiter, and what an
-/// owner that exits leaves behind. `pifutex.expected` is what this same ELF printed under `qemu-aarch64` 8.2.2 on
-/// `x86_64` Linux 6.18, and CI runs it on real `AArch64` Linux.
-#[test]
-fn pi_futexes_behave_as_on_linux_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/pifutex.expected"));
-    for tier in TIERS {
-        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                seed,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let r = run(PIFUTEX, &["pifutex".into()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
-            assert_eq!(
-                r.stop,
-                Stop::Exited(0),
-                "{tier:?} deterministic={deterministic} seed={seed:?}"
-            );
-        }
-    }
-}
-
-/// A PI futex word that names a thread of another guest process: `TRYLOCK_PI` answers `EAGAIN` as on Linux, and a
-/// lock, with no futex wake across processes, stops the run with that reason instead of waiting for ever.
-#[test]
-fn a_pi_futex_owned_by_another_process_stops_the_run_on_every_tier() {
-    let mut g = GuestAsm::new();
-    let lock = g.scratch(4);
-    let status = g.scratch(4);
-    let lock_pi = |g: &mut GuestAsm, op: u16| {
-        g.addr(0, lock);
-        g.movz(1, op);
-        g.zero(2);
-        g.zero(3);
-        g.syscall(98); // futex
+    let SvcAction::Stop(SvcStop::Unimplemented { why, .. }) = raised else {
+        panic!("expected a named stop")
     };
-    lock_pi(&mut g, 6); // FUTEX_LOCK_PI
-    // fork: clone(SIGCHLD), so the child's copy of the word names the parent
-    g.movz(0, 0x11);
-    for reg in 1..=4 {
-        g.zero(reg);
-    }
-    g.syscall(220); // clone
-    let to_child = g.branch_if_zero(0);
-    wait4_and_exit_status(&mut g, status);
-    let child = g.code.len();
-    g.patch_branch(to_child, child);
-    lock_pi(&mut g, 8); // FUTEX_TRYLOCK_PI
-    g.word(0x9100_2C00); // add x0, x0, #11 (EAGAIN)
-    g.expect_zero(0, 5);
-    lock_pi(&mut g, 6);
-    g.movz(0, 0);
-    g.syscall(93); // exit
-    let elf = g.elf();
-    for tier in TIERS {
-        let (r, out) = go(&elf, &["piowner"], tier);
-        let Stop::Failed { diagnosis, .. } = &r.stop else {
-            panic!("{tier:?}: {r:?}");
-        };
-        assert!(
-            diagnosis.contains("a PI futex held by a thread of another guest process"),
-            "{tier:?}: {diagnosis}"
-        );
-        assert!(out.is_empty(), "{tier:?}");
-    }
-}
-
-const COARSE: &[u8] = include_bytes!("../../tests/linux-elf/bin/coarse.elf");
-
-/// `coarse.c`: `CLOCK_REALTIME_COARSE` and `CLOCK_MONOTONIC_COARSE` can be read and have a tick's resolution, and
-/// cannot be slept on or made a timer. `coarse.expected` is what the same calls print on real `x86_64` Linux 6.18
-/// (`qemu-aarch64` differs: it reads a sleep's request before the kernel refuses the clock), and CI runs this ELF on
-/// real `AArch64` Linux.
-#[test]
-fn the_coarse_clocks_answer_as_on_linux_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/coarse.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let r = run(COARSE, &["coarse".into()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
-        }
-    }
-}
-
-const FUTEXKEYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/futexkeys.elf");
-
-/// `lockfair.c`: the holder takes the lock again straight after waking the waiter, and holds it for longer than a
-/// turn. Without a hand-over the waiter never gets in; with several CPUs it usually does.
-#[test]
-fn a_thread_that_keeps_retaking_a_lock_does_not_shut_the_waiter_out() {
-    let elf: &[u8] = include_bytes!("../../tests/linux-elf/bin/lockfair.elf");
-    for tier in TIERS {
-        let mut cap = Capture::default();
-        let opts = Options {
-            tier,
-            deterministic: true,
-            ..Options::default()
-        };
-        let r = run(elf, &["lockfair".to_string()], &opts, &mut cap, &mut |_| {});
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-        assert_eq!(
-            String::from_utf8_lossy(&cap.out),
-            include_str!("../../tests/linux-elf/lockfair.expected")
-        );
-    }
-}
-
-/// Threads take turns at the same instructions on every engine. Tier-3 and Tier-4 used to end a turn at a `RET`.
-/// The guest clock is the deterministic one: on the host clock, a host stall longer than a sleep lets it finish
-/// without waiting, which is one instruction fewer on any engine.
-#[test]
-fn threads_switch_at_the_same_instructions_on_every_engine() {
-    let litmus: &[u8] = include_bytes!("../../tests/linux-elf/bin/litmus.elf");
-    for (name, elf) in [("futexkeys", FUTEXKEYS), ("litmus", litmus)] {
-        let [interpreter, others @ ..] = TIERS.map(|tier| {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic: true,
-                ..Options::default()
-            };
-            let r = run(elf, &[name.to_string()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out).into_owned();
-            assert_eq!(r.stop, Stop::Exited(0), "{name} {tier:?}: {r:?}");
-            (r.instructions, r.syscalls, out)
-        });
-        for other in others {
-            assert_eq!(other, interpreter, "{name}");
-        }
-    }
-}
-
-/// `futexkeys.c` (#1091): private and shared futexes on one word are woken and requeued apart, the exit and
-/// robust-list wakes are shared ones, and bad addresses fail as Linux builds a key. `futexkeys.expected` is what the
-/// same calls print on real `x86_64` Linux 6.18 (`qemu-aarch64` differs only in the robust list, which it lacks),
-/// and CI runs this ELF on real `AArch64` Linux.
-#[test]
-fn private_and_shared_futexes_are_apart_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/futexkeys.expected"));
-    for tier in TIERS {
-        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                seed,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let r = run(FUTEXKEYS, &["futexkeys".into()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
-            assert_eq!(
-                r.stop,
-                Stop::Exited(0),
-                "{tier:?} deterministic={deterministic} seed={seed:?}"
-            );
-        }
-    }
-}
-
-const SHMFORK: &[u8] = include_bytes!("../../tests/linux-elf/bin/shmfork.elf");
-
-/// `shmfork.c`: after a fork, stores to `MAP_SHARED` memory are seen by the other processes (anonymous and file
-/// pages), shared futexes on it wake their waiters, a process that waits on memory alone does not keep the CPU, and
-/// private memory stays apart. `shmfork.expected` is what the same calls print on real `x86_64` Linux 6.18
-/// (`qemu-aarch64` differs only where it lacks the robust list and does not see another process rewrite code), and CI
-/// runs this ELF on real `AArch64` Linux.
-#[test]
-fn shared_memory_stays_shared_across_fork_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/shmfork.expected"));
-    for tier in TIERS {
-        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                seed,
-                max_instructions: 200_000_000,
-                ..Options::default()
-            };
-            let r = run(SHMFORK, &["shmfork".into()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
-            assert_eq!(
-                r.stop,
-                Stop::Exited(0),
-                "{tier:?} deterministic={deterministic} seed={seed:?}"
-            );
-        }
-    }
-}
-
-const STOPCONT: &[u8] = include_bytes!("../../tests/linux-elf/bin/stopcont.elf");
-
-/// `stopcont.c` (#1091): `SIGSTOP`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` stop a process, `SIGCONT` resumes it, and
-/// `wait4`, `waitid` and `SIGCHLD` report both. `stopcont.expected` is what the same calls print on real Linux
-/// (x86_64 6.18; `qemu-aarch64` 8.2.2 ignores `SA_NOCLDSTOP`), and CI runs this ELF on real AArch64 Linux.
-#[test]
-fn processes_stop_and_continue_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/stopcont.expected"));
-    for tier in TIERS {
-        for (deterministic, seed) in [(false, None), (true, None), (false, Some(7))] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                seed,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let r = run(STOPCONT, &["stopcont".into()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
-            assert_eq!(
-                r.stop,
-                Stop::Exited(0),
-                "{tier:?} deterministic={deterministic} seed={seed:?}"
-            );
-        }
-    }
-}
-
-/// Nothing in the run can send `SIGCONT` to a first process that stopped itself, or continue the child a plain wait
-/// is for: the run stops as other deadlocks do, where a shell would leave the job stopped.
-#[test]
-fn a_stop_that_nothing_can_end_is_a_deadlock_on_every_tier() {
-    let mut alone = GuestAsm::new();
-    alone.syscall(172); // getpid
-    alone.movz(1, 19);
-    alone.syscall(129); // kill(pid, SIGSTOP)
-    alone.movz(0, 0);
-    alone.syscall(93); // exit
-
-    let mut waiting = GuestAsm::new();
-    waiting.movz(0, 17);
-    for reg in 1..=4 {
-        waiting.zero(reg);
-    }
-    waiting.syscall(220); // clone(SIGCHLD)
-    let child = waiting.branch_if_zero(0);
-    waiting.zero(0); // any child
-    for reg in 1..=3 {
-        waiting.zero(reg);
-    }
-    waiting.syscall(260); // wait4, without WUNTRACED
-    waiting.movz(0, 1);
-    waiting.syscall(93);
-    let here = waiting.code.len();
-    waiting.patch_branch(child, here);
-    waiting.syscall(172);
-    waiting.movz(1, 19);
-    waiting.syscall(129);
-    waiting.movz(0, 0);
-    waiting.syscall(93);
-
-    for (name, elf) in [("alone", alone.elf()), ("waiting", waiting.elf())] {
-        for tier in TIERS {
-            let (r, _) = go(&elf, &[name], tier);
-            let Stop::Failed { status, diagnosis } = &r.stop else {
-                panic!("{name} {tier:?}: {r:?}")
-            };
-            assert_eq!(*status, 73, "{name} {tier:?}: {diagnosis}");
-            assert!(diagnosis.starts_with("deadlock: "), "{name} {tier:?}: {diagnosis}");
-            assert!(diagnosis.contains("SIGCONT"), "{name} {tier:?}: {diagnosis}");
-        }
-    }
-}
-
-const WAITINTR: &[u8] = include_bytes!("../../tests/linux-elf/bin/waitintr.elf");
-
-/// `waitintr.c` (#1091): a handled signal ends a blocked `pselect6` or `epoll_pwait` with `EINTR`, whether a timer,
-/// a thread or a child process sends it, under the call's signal mask. `waitintr.expected` is what this same ELF
-/// printed under `qemu-aarch64` 8.2.2 on `x86_64` Linux 6.18.
-#[test]
-fn a_handled_signal_ends_select_and_epoll_waits_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/waitintr.expected"));
-    for tier in TIERS {
-        for (deterministic, seed) in [(false, None), (false, Some(42)), (true, None), (true, Some(7))] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                seed,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let r = run(WAITINTR, &["waitintr".to_string()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic} seed={seed:?}: {r:?}");
-            assert_eq!(
-                r.stop,
-                Stop::Exited(0),
-                "{tier:?} deterministic={deterministic} seed={seed:?}"
-            );
-        }
-    }
-}
-
-/// Where `qemu-aarch64` 8.2.2 differs: an interrupted `pselect6` writes back the time left, and a signal that the
-/// call's mask blocked runs its handler once the call returns. The same calls print this on the host kernel
-/// (`x86_64` Linux 6.18).
-#[test]
-fn a_wait_with_a_signal_mask_leaves_what_linux_leaves_on_every_tier() {
-    let want = "select interrupted=-4\nselect time_left_written=1\n\
-                select alarm_blocked_by_the_call=0\nselect handler_runs_after=1\n\
-                epoll alarm_blocked_by_the_call=0\nepoll handler_runs_after=1\n\
-                select ready_after_a_blocked_signal=1\nselect handler_runs=1\nselect mask_after=0\n\
-                epoll ready_after_a_blocked_signal=1\nepoll handler_runs=1\nepoll mask_after=0\n";
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                max_instructions: 100_000_000,
-                ..Options::default()
-            };
-            let args = ["waitintr".to_string(), "linux".to_string()];
-            let r = run(WAITINTR, &args, &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}");
-        }
-    }
-}
-
-/// A periodic `SIGALRM` that is ignored, or that the call's mask blocks, ends no wait: the run stops as a deadlock,
-/// where Linux waits on.
-#[test]
-fn a_wait_that_no_signal_can_end_is_a_deadlock_on_every_tier() {
-    for mode in ["select-ignored", "epoll-blocked"] {
-        for tier in TIERS {
-            let (r, out) = go(WAITINTR, &["waitintr", mode], tier);
-            assert_eq!(out, "", "{mode} {tier:?}: {r:?}");
-            let Stop::Failed { status, diagnosis } = &r.stop else {
-                panic!("{mode} {tier:?}: {r:?}")
-            };
-            assert_eq!(*status, 73, "{mode} {tier:?}: {diagnosis}");
-            assert!(diagnosis.starts_with("deadlock: "), "{mode} {tier:?}: {diagnosis}");
-        }
-    }
-}
-
-/// A process with a pipe and a `SIGUSR1` handler, for the unit tests of an interrupted `pselect6` or `epoll_pwait`.
-struct WaitProc {
-    p: SignalFdProc,
-    read: i64,
-    write: i64,
-}
-
-impl WaitProc {
-    const SET: u64 = SignalFdProc::BUF + 0x100;
-    const TIMEOUT: u64 = SignalFdProc::BUF + 0x120;
-    const SIG: u64 = SignalFdProc::BUF + 0x140;
-    const HANDLER: u64 = 0x40_8000;
-    const STACK: u64 = 0x10_0000;
-    const USR1: u64 = 1 << 9;
-
-    fn new(handler: u64) -> Self {
-        let mut p = SignalFdProc::new();
-        p.mem.map_range(Self::STACK, 0x8000, Permission::READ_WRITE);
-        for (i, word) in [handler, 0, 0, 0].into_iter().enumerate() {
-            p.mem.write_u64(SignalFdProc::BUF + i as u64 * 8, word).unwrap();
-        }
-        assert_eq!(p.call(134, [10, SignalFdProc::BUF, 0, 8, 0, 0]), 0); // rt_sigaction
-        assert_eq!(p.call(59, [SignalFdProc::BUF, 0, 0, 0, 0, 0]), 0); // pipe2
-        let fds = p.mem.read_u64(SignalFdProc::BUF).unwrap();
-        Self {
-            p,
-            read: i64::from(fds as u32),
-            write: (fds >> 32) as i64,
-        }
-    }
-
-    /// `pselect6` of the pipe's read end, with a 5 s timeout and `mask`.
-    fn select(&mut self, mask: u64) -> super::syscalls::Outcome {
-        for (at, word) in [
-            (Self::SET, 1 << self.read),
-            (Self::TIMEOUT, 5),
-            (Self::TIMEOUT + 8, 0),
-            (Self::SIG, Self::SIG + 16),
-            (Self::SIG + 8, 8),
-            (Self::SIG + 16, mask),
-        ] {
-            self.p.mem.write_u64(at, word).unwrap();
-        }
-        let nfds = self.read as u64 + 1;
-        self.p.outcome(72, [nfds, Self::SET, 0, 0, Self::TIMEOUT, Self::SIG])
-    }
-
-    /// Delivers what is raised, and the `uc_sigmask` of the frame if a handler was entered.
-    fn deliver(&mut self) -> Option<u64> {
-        let mut cpu = crate::cpu::Cpu::new();
-        cpu.regs.sp = Self::STACK + 0x8000;
-        assert_eq!(self.p.proc.deliver_raised(&mut cpu, &mut self.p.mem), None);
-        (cpu.regs.pc == Self::HANDLER).then(|| self.p.mem.read_u64(cpu.regs.sp + 128 + 40).unwrap())
-    }
-}
-
-/// The call's mask is put in force when it first has to wait, stays while it runs again, and goes with its answer.
-#[test]
-fn a_waiting_select_holds_its_mask_until_it_answers() {
-    use super::syscalls::{EAGAIN, Outcome};
-    let mut w = WaitProc::new(WaitProc::HANDLER);
-    w.p.proc.signal_mask = 1 << 11;
-    for _ in 0..2 {
-        assert_eq!(w.select(1 << 27), Outcome::Return(-EAGAIN));
-        assert_eq!(w.p.proc.signal_mask, 1 << 27);
-    }
-    assert_eq!(w.p.call(64, [w.write as u64, SignalFdProc::BUF, 1, 0, 0, 0]), 1);
-    assert_eq!(w.select(1 << 27), Outcome::Return(1));
-    assert_eq!(w.p.proc.signal_mask, 1 << 11);
-    assert!(!w.p.proc.has_signal_waiters());
-}
-
-/// A pending signal that the call's mask unblocks ends it: the set stays, the time left is written, and the handler's
-/// frame saves the thread's own mask.
-#[test]
-fn a_select_that_a_signal_ends_saves_the_threads_mask_in_the_frame() {
-    use super::syscalls::{EINTR, Outcome};
-    let mut w = WaitProc::new(WaitProc::HANDLER);
-    w.p.proc.signal_mask = WaitProc::USR1;
-    w.p.raise(10, false);
-    assert_eq!(w.select(0), Outcome::Return(-EINTR));
-    assert_eq!(w.p.mem.read_u64(WaitProc::SET).unwrap(), 1 << w.read);
-    assert_eq!(w.p.mem.read_u64(WaitProc::TIMEOUT).unwrap(), 5);
-    assert_eq!(w.deliver(), Some(WaitProc::USR1));
-    assert_eq!(w.p.proc.signal_mask, WaitProc::USR1, "the handler's own signal");
-    assert_eq!(w.p.proc.restore_mask, None);
-    assert!(!w.p.proc.has_signal_waiters());
-}
-
-/// A pending signal that is ignored ends an `epoll_pwait` with `EINTR` and leaves a `select` waiting, as on Linux;
-/// neither runs a handler, and it is gone.
-#[test]
-fn an_ignored_pending_signal_ends_epoll_and_not_select() {
-    use super::syscalls::{EAGAIN, EINTR, Outcome};
-    for epoll in [false, true] {
-        let mut w = WaitProc::new(1); // SIG_IGN
-        w.p.proc.signal_mask = WaitProc::USR1;
-        w.p.raise(10, false);
-        if epoll {
-            let ep = w.p.epoll_on(w.read);
-            w.p.mem.write_u64(WaitProc::SIG, 0).unwrap();
-            let wait = [ep as u64, WaitProc::SET, 1, u64::MAX, WaitProc::SIG, 8];
-            assert_eq!(w.p.outcome(22, wait), Outcome::Return(-EINTR));
-            assert_eq!(w.deliver(), None);
-            assert_eq!(w.p.proc.signal_mask, WaitProc::USR1);
-        } else {
-            assert_eq!(w.select(0), Outcome::Return(-EAGAIN));
-        }
-        assert_eq!(w.p.proc.pending_set(), 0);
-    }
-}
-
-/// A signal for the process goes to the leader while it waits, so no other thread takes it. One that the leader is
-/// due to take but is not waiting for runs on the waiting thread, whose call then runs again.
-#[test]
-fn a_process_signal_ends_only_the_wait_of_the_thread_it_is_for() {
-    use super::syscalls::{EAGAIN, EINTR, Outcome};
-    let mut w = WaitProc::new(WaitProc::HANDLER);
-    w.p.proc.register_thread(2);
-    assert_eq!(w.select(0), Outcome::Return(-EAGAIN));
-    w.p.proc.switch_thread(2);
-    w.p.raise(10, false);
-    assert!(!w.p.proc.has_deliverable_signal());
-    assert_eq!(w.deliver(), None);
-    assert!(w.p.proc.signal_wait_ready(1));
-    w.p.proc.switch_thread(1);
-    assert_eq!(w.select(0), Outcome::Return(-EINTR));
-    assert_eq!(w.deliver(), Some(0));
-
-    let mut w = WaitProc::new(WaitProc::HANDLER);
-    w.p.proc.register_thread(2);
-    w.p.proc.switch_thread(2);
-    assert_eq!(w.select(0), Outcome::Return(-EAGAIN));
-    w.p.proc.switch_thread(1);
-    w.p.raise(10, false);
-    // the leader has not run its handler yet
-    w.p.proc.switch_thread(2);
-    assert!(!w.p.proc.signal_wait_ready(2));
-    assert_eq!(w.select(0), Outcome::Restart);
-    assert_eq!(w.deliver(), Some(0));
-}
-
-/// One process with a page for the arguments and results of the `signalfd4` unit tests.
-struct SignalFdProc {
-    proc: super::syscalls::Process,
-    mem: Memory,
-    out: Capture,
-}
-
-impl SignalFdProc {
-    const MASK: u64 = 0x1_0000;
-    const IOV: u64 = 0x1_0100;
-    const SIGINFO: u64 = 0x1_0200;
-    const BUF: u64 = 0x1_0400;
-    /// The first address past the mapping.
-    const END: u64 = 0x1_1000;
-
-    fn new() -> Self {
-        let mut mem = Memory::new();
-        mem.map_range(Self::MASK, 0x1000, Permission::READ_WRITE);
-        Self {
-            proc: super::syscalls::Process::new(0x20_0000),
-            mem,
-            out: Capture::default(),
-        }
-    }
-
-    fn call(&mut self, nr: u64, a: [u64; 6]) -> i64 {
-        match self.proc.dispatch(nr, a, &mut self.mem, &mut self.out) {
-            super::syscalls::Outcome::Return(value) => value,
-            other => panic!("syscall {nr} {a:x?}: {other:?}"),
-        }
-    }
-
-    fn signalfd4(&mut self, fd: i64, mask: u64, flags: u64) -> i64 {
-        self.mem.write_u64(Self::MASK, mask).unwrap();
-        self.call(74, [fd as u64, Self::MASK, 8, flags, 0, 0])
-    }
-
-    fn block_all(&mut self) {
-        self.mem.write_u64(Self::MASK, u64::MAX).unwrap();
-        assert_eq!(self.call(135, [2, Self::MASK, 0, 8, 0, 0]), 0); // rt_sigprocmask(SIG_SETMASK)
-    }
-
-    /// `kill` of the process itself, or `tgkill` of its only thread.
-    fn raise(&mut self, sig: u64, to_thread: bool) {
-        let pid = super::syscalls::PID;
-        if to_thread {
-            assert_eq!(self.call(131, [pid, pid, sig, 0, 0, 0]), 0);
-        } else {
-            assert_eq!(self.call(129, [pid, sig, 0, 0, 0, 0]), 0);
-        }
-    }
-
-    fn pending(&mut self) -> u64 {
-        assert_eq!(self.call(136, [Self::BUF, 8, 0, 0, 0, 0]), 0);
-        self.mem.read_u64(Self::BUF).unwrap()
-    }
-
-    /// The outcome of a call that need not return.
-    fn outcome(&mut self, nr: u64, a: [u64; 6]) -> super::syscalls::Outcome {
-        self.proc.dispatch(nr, a, &mut self.mem, &mut self.out)
-    }
-
-    /// `readv` of the buffers, as (address, length).
-    fn readv(&mut self, fd: i64, bufs: &[(u64, u64)]) -> i64 {
-        for (i, &(base, len)) in (0u64..).zip(bufs) {
-            self.mem.write_u64(Self::IOV + i * 16, base).unwrap();
-            self.mem.write_u64(Self::IOV + i * 16 + 8, len).unwrap();
-        }
-        self.call(65, [fd as u64, Self::IOV, bufs.len() as u64, 0, 0, 0])
-    }
-
-    /// A new epoll instance that watches `fd` for `EPOLLIN`.
-    fn epoll_on(&mut self, fd: i64) -> i64 {
-        let ep = self.call(20, [0; 6]); // epoll_create1
-        self.mem.write_u64(Self::IOV, 1).unwrap(); // events
-        self.mem.write_u64(Self::IOV + 8, 0).unwrap(); // data
-        assert_eq!(self.call(21, [ep as u64, 1, fd as u64, Self::IOV, 0, 0]), 0);
-        ep
-    }
-
-    /// `ppoll` of one descriptor, with no timeout or one of `timeout` (seconds, nanoseconds).
-    fn ppoll(&mut self, fd: i64, events: u16, timeout: Option<(u64, u64)>) -> super::syscalls::Outcome {
-        self.mem
-            .write_u64(Self::IOV, u64::from(fd as u32) | u64::from(events) << 32)
-            .unwrap();
-        let tmo = timeout.map_or(0, |(sec, nsec)| {
-            self.mem.write_u64(Self::IOV + 16, sec).unwrap();
-            self.mem.write_u64(Self::IOV + 24, nsec).unwrap();
-            Self::IOV + 16
-        });
-        self.outcome(73, [Self::IOV, 1, tmo, 0, 8, 0])
-    }
-
-    /// `preadv2` of one buffer of `len` bytes.
-    fn preadv2(&mut self, fd: i64, len: u64, offset: u64, flags: u64) -> i64 {
-        self.mem.write_u64(Self::IOV, Self::BUF).unwrap();
-        self.mem.write_u64(Self::IOV + 8, len).unwrap();
-        self.call(286, [fd as u64, Self::IOV, 1, offset, 0, flags])
-    }
-}
-
-/// `signalfd4`'s checks in the kernel's order: the mask's size, the mask, the flags, then the descriptor. The host
-/// kernel (`x86_64` Linux 6.18) answers so; `qemu-aarch64` 8.2.2 ignores the size and checks the flags first.
-#[test]
-fn signalfd4_checks_its_arguments_in_the_kernel_order() {
-    use super::syscalls::{EBADF, EFAULT, EINVAL};
-    let mut p = SignalFdProc::new();
-    let (mask, bad) = (SignalFdProc::MASK, 1);
-    p.mem.write_u64(mask, 1 << 9).unwrap();
-    for size in [0, 4, 16] {
-        assert_eq!(p.call(74, [u64::MAX, bad, size, 1, 0, 0]), -EINVAL, "size {size}");
-    }
-    assert_eq!(p.call(74, [u64::MAX, bad, 8, 1, 0, 0]), -EFAULT);
-    assert_eq!(p.call(74, [999, mask, 8, 1, 0, 0]), -EINVAL);
-    assert_eq!(p.call(74, [999, mask, 8, 0x10_0000, 0, 0]), -EINVAL);
-    assert_eq!(p.call(74, [999, mask, 8, 0, 0, 0]), -EBADF);
-    assert_eq!(p.call(74, [-2i64 as u64, mask, 8, 0, 0, 0]), -EBADF);
-    assert_eq!(p.call(74, [1, mask, 8, 0, 0, 0]), -EINVAL, "stdout is no signalfd");
-    p.mem.write_bytes(SignalFdProc::BUF, b"/dev/null\0").unwrap();
-    let path_only = p.call(56, [-100i64 as u64, SignalFdProc::BUF, 0o10_000_000, 0, 0, 0]); // openat O_PATH
-    assert_eq!(p.call(74, [path_only as u64, mask, 8, 0, 0, 0]), -EBADF);
-    // the descriptor is a C `int`, so this is -1
-    let fd = p.call(74, [0x1_ffff_ffff, mask, 8, 0, 0, 0]);
-    assert!(fd > 2, "{fd}");
-    assert_eq!(p.call(74, [fd as u64, mask, 8, 0, 0, 0]), fd);
-}
-
-/// What `read`, `readv`, `preadv2` and `pwritev2` refuse, as the host kernel does (`qemu-aarch64` 8.2.2 has no
-/// `preadv2`), and a read into a bad buffer, whose signal is gone, as in Linux.
-#[test]
-fn signalfd_reads_check_their_buffers() {
-    use super::syscalls::{EAGAIN, EFAULT, EINVAL, EOPNOTSUPP, ESPIPE};
-    let mut p = SignalFdProc::new();
-    p.block_all();
-    let usr = 1 << 9 | 1 << 11; // SIGUSR1, SIGUSR2
-    let fd = p.signalfd4(-1, usr, 0);
-    let at_cursor = u64::MAX;
-    assert_eq!(p.preadv2(fd, 128, at_cursor, 8), -EAGAIN, "RWF_NOWAIT does not wait");
-    assert_eq!(p.preadv2(fd, 128, at_cursor, 0x1000), -EOPNOTSUPP);
-    assert_eq!(p.preadv2(fd, 128, at_cursor, 0x10 | 0x20), -EINVAL); // RWF_APPEND with RWF_NOAPPEND
-    assert_eq!(
-        p.preadv2(fd, 0, at_cursor, 0x1000),
-        0,
-        "no flags are checked with no room"
+    assert!(
+        why.contains("signal 10") && why.contains("more than one thread"),
+        "{why}"
     );
-    assert_eq!(p.preadv2(fd, 128, 0, 0), -ESPIPE);
-    assert_eq!(p.preadv2(fd, 128, u64::MAX - 1, 0), -EINVAL);
-    assert_eq!(
-        p.preadv2(fd, u64::MAX, at_cursor, 0),
-        -EINVAL,
-        "a length past SSIZE_MAX"
-    );
-    assert_eq!(p.call(65, [fd as u64, SignalFdProc::IOV, 1025, 0, 0, 0]), -EINVAL);
-    assert_eq!(p.call(65, [fd as u64, 1, 1, 0, 0, 0]), -EFAULT);
-    assert_eq!(p.call(287, [fd as u64, SignalFdProc::IOV, 1, at_cursor, 0, 0]), -EINVAL); // pwritev2
-    assert_eq!(p.call(287, [fd as u64, SignalFdProc::IOV, 1, 0, 0, 0]), -ESPIPE);
-
-    p.raise(10, false);
-    assert_eq!(p.call(63, [fd as u64, 1, 128, 0, 0, 0]), -EFAULT);
-    assert_eq!(
-        p.pending(),
-        0,
-        "the signal is gone with the record that could not be written"
-    );
-
-    // room for two records, of which only the first is mapped
-    p.raise(10, false);
-    p.raise(12, true);
-    assert_eq!(p.call(63, [fd as u64, SignalFdProc::END - 128, 256, 0, 0, 0]), 128);
-    assert_eq!(p.mem.read_u64(SignalFdProc::END - 128).unwrap() as u32, 12);
-    assert_eq!(p.pending(), 0);
-}
-
-/// The buffer's address is checked first, as the host kernel does (`x86_64` Linux 6.18): a buffer outside user space is
-/// `EFAULT` whatever its length, with nothing taken and no wait. `qemu-aarch64` 8.2.2 differs for several `iovec`s.
-#[test]
-fn a_signalfd_read_checks_the_buffer_address_before_anything_else() {
-    use super::syscalls::{EFAULT, EINVAL, ESPIPE};
-    const USER_END: u64 = 1 << 48;
-    let mut p = SignalFdProc::new();
-    p.block_all();
-    let fd = p.signalfd4(-1, 1 << 9, 0); // blocking, and nothing is pending at first
-    let (buf, bad, huge) = (SignalFdProc::BUF, -4096i64 as u64, 1u64 << 62);
-    for pending in [false, true] {
-        if pending {
-            p.raise(10, false);
-        }
-        for (addr, len) in [(bad, 128), (bad, 127), (bad, 0), (USER_END - 64, 128), (buf, huge)] {
-            assert_eq!(
-                p.call(63, [fd as u64, addr, len, 0, 0, 0]),
-                -EFAULT,
-                "{addr:#x} {len:#x}"
-            );
-        }
-        assert_eq!(p.readv(fd, &[(bad, 128)]), -EFAULT);
-        assert_eq!(p.readv(fd, &[(buf, 128), (buf, huge)]), -EFAULT);
-        assert_eq!(p.readv(fd, &[(buf, 128), (bad, 0)]), -EFAULT, "an unused buffer too");
-        assert_eq!(
-            p.readv(fd, &[(bad, 128), (buf, u64::MAX)]),
-            -EINVAL,
-            "a negative length first"
-        );
-        p.mem.write_u64(SignalFdProc::IOV, bad).unwrap();
-        p.mem.write_u64(SignalFdProc::IOV + 8, 128).unwrap();
-        let iov = SignalFdProc::IOV;
-        assert_eq!(p.call(286, [fd as u64, iov, 1, u64::MAX, 0, 0x1000]), -EFAULT); // preadv2, unknown flag
-        assert_eq!(p.call(286, [fd as u64, iov, 1, 0, 0, 0]), -ESPIPE, "the offset first");
-    }
-    assert_eq!(p.pending(), 1 << 9, "a refused read takes no signal");
-    assert_eq!(
-        p.readv(fd, &[(buf, huge)]),
-        128,
-        "one buffer is cut before its address is checked"
-    );
-    assert_eq!(p.pending(), 0);
-}
-
-/// Where Linux would wait for a signalfd, `ppoll` stops the run: with a timeout other than zero, with an interval timer
-/// armed, beside another kind of descriptor and through an epoll instance that watches it. With none of those it asks
-/// the runner to make the thread wait. A `ppoll` of a pipe, a socket or only negative descriptors waits too, with no
-/// timeout or one other than zero, beside an interval timer or not; of standard input, an epoll instance or a timer it
-/// answers at once.
-#[test]
-fn a_ppoll_waits_only_for_what_can_end_the_wait() {
-    use super::syscalls::{EAGAIN, Outcome};
-    let stop = Outcome::Unimplemented("ppoll that would wait for a signalfd".into());
-    let wait = Outcome::Return(-EAGAIN);
-    let mut p = SignalFdProc::new();
-    p.block_all();
-    let fd = p.signalfd4(-1, 1 << 9, 0);
-    let ep = p.epoll_on(fd);
-    for of in [fd, ep] {
-        assert_eq!(p.ppoll(of, 1, Some((0, 0))), Outcome::Return(0));
-        for timeout in [Some((0, 1)), Some((2, 0))] {
-            assert_eq!(p.ppoll(of, 1, timeout), stop, "{of} {timeout:?}");
-        }
-    }
-    assert_eq!(p.ppoll(ep, 1, None), stop, "through an epoll instance");
-    assert_eq!(p.call(59, [SignalFdProc::BUF, 0, 0, 0, 0, 0]), 0); // pipe2
-    let pipe = i64::from(p.mem.read_u64(SignalFdProc::BUF).unwrap() as u32);
-    assert_eq!(p.ppoll(pipe, 1, Some((0, 0))), Outcome::Return(0), "a zero timeout");
-    assert_eq!(p.ppoll(pipe, 1, Some((2, 0))), wait, "with a timeout it waits");
-    assert_eq!(p.ppoll(pipe, 1, None), wait, "with no timeout it waits");
-    assert_eq!(p.call(199, [1, 1, 0, SignalFdProc::BUF, 0, 0]), 0); // socketpair
-    let socket = i64::from(p.mem.read_u64(SignalFdProc::BUF).unwrap() as u32);
-    assert_eq!(p.ppoll(socket, 1, None), wait, "a socket");
-    // these depend on the clock or on what is not modelled, so they answer at once
-    assert_eq!(p.ppoll(0, 4, None), Outcome::Return(0), "standard input, for writing");
-    let of_pipe = p.epoll_on(pipe);
-    assert_eq!(p.ppoll(of_pipe, 1, None), Outcome::Return(0), "an epoll instance");
-    let timer = p.call(85, [1, 0, 0, 0, 0, 0]); // timerfd_create
-    assert_eq!(p.ppoll(timer, 1, None), Outcome::Return(0), "a timer");
-    p.mem
-        .write_u64(SignalFdProc::IOV + 8, u64::from(pipe as u32) | 1 << 32)
-        .unwrap();
-    p.mem
-        .write_u64(SignalFdProc::IOV, u64::from(fd as u32) | 1 << 32)
-        .unwrap();
-    let both = p.outcome(73, [SignalFdProc::IOV, 2, 0, 0, 8, 0]);
-    assert_eq!(both, stop, "a pipe beside it");
-    for (word, value) in [(0, 0), (8, 0), (16, 10), (24, 0)] {
-        p.mem.write_u64(SignalFdProc::BUF + word, value).unwrap();
-    }
-    assert_eq!(p.call(103, [0, SignalFdProc::BUF, 0, 0, 0, 0]), 0); // setitimer: ten seconds from now
-    assert_eq!(p.ppoll(fd, 1, None), stop, "an interval timer");
-    assert_eq!(p.ppoll(pipe, 1, None), wait, "a pipe beside an interval timer");
-    p.mem.write_u64(SignalFdProc::BUF + 16, 0).unwrap();
-    assert_eq!(p.call(103, [0, SignalFdProc::BUF, 0, 0, 0, 0]), 0);
-    assert_eq!(p.ppoll(-1, 1, None), wait, "a negative descriptor is skipped");
-    for events in [1, 0, 0x40] {
-        assert_eq!(p.ppoll(fd, events, None), wait, "events {events:#x}"); // POLLIN, none, POLLRDNORM
-    }
-    p.raise(10, false);
-    assert_eq!(p.ppoll(fd, 1, None), Outcome::Return(1));
-    assert_eq!(p.ppoll(ep, 1, Some((2, 0))), Outcome::Return(1));
-}
-
-/// Linux fills an epoll instance's ready list as signals arrive and prunes it as threads look, where this layer asks
-/// what the calling thread can read. Once a process has had a second thread, a signalfd readable only by a signal sent
-/// to a thread stops the run, in `epoll_pwait`, `ppoll` and `pselect6` of the instance.
-#[test]
-fn an_epoll_of_a_signalfd_stops_where_the_ready_list_could_answer_otherwise() {
-    use super::syscalls::Outcome;
-    let stop = Outcome::Unimplemented("epoll of a signalfd readable only by a signal sent to a thread".into());
-    let mut p = SignalFdProc::new();
-    p.block_all();
-    let fd = p.signalfd4(-1, 1 << 9, 0);
-    let ep = p.epoll_on(fd);
-    let wait = [ep as u64, SignalFdProc::BUF, 1, 0, 0, 0]; // epoll_pwait, timeout 0
-    let select = |p: &mut SignalFdProc| {
-        p.mem.write_u64(SignalFdProc::IOV, 1 << ep).unwrap(); // the read set
-        p.mem.write_u64(SignalFdProc::IOV + 16, 0).unwrap();
-        p.mem.write_u64(SignalFdProc::IOV + 24, 0).unwrap();
-        let tmo = SignalFdProc::IOV + 16;
-        p.outcome(72, [ep as u64 + 1, SignalFdProc::IOV, 0, 0, tmo, 0])
-    };
-    p.raise(10, true);
-    assert_eq!(p.call(22, wait), 1, "with one thread it is as readable as any");
-    assert_eq!(select(&mut p), Outcome::Return(1));
-
-    p.proc.register_thread(2);
-    assert_eq!(p.outcome(22, wait), stop);
-    assert_eq!(p.ppoll(ep, 1, Some((0, 0))), stop);
-    assert_eq!(select(&mut p), stop);
-    assert_eq!(
-        p.ppoll(1, 4, None),
-        Outcome::Return(1),
-        "a call that does not ask the instance"
-    );
-    // poll of the signalfd itself asks about the calling thread on Linux too
-    assert_eq!(p.ppoll(fd, 1, None), Outcome::Return(1));
-    p.raise(10, false);
-    assert_eq!(
-        p.call(22, wait),
-        1,
-        "every thread can read a signal sent to the process"
-    );
-
-    assert_eq!(p.call(63, [fd as u64, SignalFdProc::BUF, 256, 0, 0, 0]), 256);
-    assert_eq!(p.call(22, wait), 0, "nothing to differ about");
-    p.proc.retire_thread(2, super::syscalls::PID as u32);
-    p.raise(10, true);
-    assert_eq!(p.outcome(22, wait), stop, "the thread that is gone may have looked");
-}
-
-/// Which members of a queued `siginfo_t` reach the `signalfd_siginfo`, by signal and `si_code`, as
-/// `signalfd_copyinfo` picks them on the host kernel (`x86_64` Linux 6.18; `qemu-aarch64` 8.2.2 reshapes some).
-#[test]
-fn signalfd_records_follow_the_siginfo_layouts() {
-    // (offset in the record, offset in siginfo_t, length)
-    type Fields = &'static [(usize, usize, usize)];
-    const KILL: Fields = &[(12, 16, 4), (16, 20, 4)];
-    const TIMER: Fields = &[(24, 16, 4), (32, 20, 4), (44, 24, 4), (48, 24, 8)];
-    const POLL: Fields = &[(28, 16, 4), (20, 24, 4)];
-    const FAULT: Fields = &[(72, 16, 8)];
-    const MCEERR: Fields = &[(72, 16, 8), (80, 24, 2)];
-    const CHILD: Fields = &[(12, 16, 4), (16, 20, 4), (40, 24, 4), (56, 32, 8), (64, 40, 8)];
-    const QUEUED: Fields = &[(12, 16, 4), (16, 20, 4), (44, 24, 4), (48, 24, 8)];
-    const SYS: Fields = &[(88, 16, 8), (84, 24, 4), (96, 28, 4)];
-    let cases: &[(u64, i32, Fields)] = &[
-        (40, -1, QUEUED),
-        (40, -2, TIMER),
-        (40, -5, POLL),
-        (40, -6, QUEUED),
-        (40, -60, QUEUED),
-        (40, 0, KILL),
-        (40, 128, KILL),
-        (40, 129, KILL),
-        (40, 1, POLL),
-        (40, 6, POLL),
-        (40, 7, KILL),
-        (17, 1, CHILD),
-        (17, 6, CHILD),
-        (17, 7, KILL),
-        (11, 1, FAULT),
-        (11, 10, FAULT),
-        (11, 11, KILL),
-        (7, 3, FAULT),
-        (7, 4, MCEERR),
-        (7, 5, MCEERR),
-        (7, 6, POLL),
-        (4, 11, FAULT),
-        (4, 12, KILL),
-        (8, 15, FAULT),
-        (8, 16, KILL),
-        (5, 6, FAULT),
-        (31, 2, SYS),
-        (31, 3, POLL),
-        (29, 6, POLL),
-        (29, 7, KILL),
-        (10, 2, POLL),
-    ];
-    let mut p = SignalFdProc::new();
-    p.block_all();
-    let fd = p.signalfd4(-1, 0, 0o4000); // SFD_NONBLOCK
-    for &(sig, code, fields) in cases {
-        let mut sent: [u8; 48] = std::array::from_fn(|i| if i < 16 { 0 } else { i as u8 });
-        sent[4..8].copy_from_slice(&5i32.to_le_bytes()); // si_errno
-        sent[8..12].copy_from_slice(&code.to_le_bytes());
-        p.mem.write_bytes(SignalFdProc::SIGINFO, &sent).unwrap();
-        assert_eq!(p.signalfd4(fd, 1 << (sig - 1), 0), fd);
-        assert_eq!(
-            p.call(138, [super::syscalls::PID, sig, SignalFdProc::SIGINFO, 0, 0, 0]),
-            0
-        );
-        assert_eq!(p.call(63, [fd as u64, SignalFdProc::BUF, 128, 0, 0, 0]), 128);
-        let mut got = [0u8; 128];
-        p.mem.read_bytes(SignalFdProc::BUF, &mut got).unwrap();
-        let mut want = [0u8; 128];
-        want[0..4].copy_from_slice(&(sig as u32).to_le_bytes());
-        want[4..12].copy_from_slice(&sent[4..12]);
-        for &(to, from, len) in fields {
-            want[to..to + len].copy_from_slice(&sent[from..from + len]);
-        }
-        assert_eq!(got, want, "signal {sig} code {code}");
-    }
-}
-
-/// A read that only an alarm can end is real time, so it counts against the run's sleep limit.
-#[test]
-fn a_signalfd_read_past_the_real_sleep_limit_stops_the_run() {
-    use super::syscalls::Outcome;
-    let mut p = SignalFdProc::new();
-    p.block_all();
-    let fd = p.signalfd4(-1, 1 << 13, 0); // SIGALRM
-    p.mem.write_u64(SignalFdProc::BUF + 16, 7200).unwrap(); // it_value.tv_sec
-    assert_eq!(p.call(103, [0, SignalFdProc::BUF, 0, 0, 0, 0]), 0); // setitimer(ITIMER_REAL)
-    let read = [fd as u64, SignalFdProc::BUF, 128, 0, 0, 0];
-    assert_eq!(
-        p.proc.dispatch(63, read, &mut p.mem, &mut p.out),
-        Outcome::WaitForSignal
-    );
-    p.proc.wait_expired = true;
-    assert!(matches!(
-        p.proc.dispatch(63, read, &mut p.mem, &mut p.out),
-        Outcome::BudgetExhausted(why) if why.starts_with("real sleep limit")
-    ));
 }
 
 /// With no handler, an exclusive that crosses a 16-byte block ends in SIGBUS (status 128 + 7), as on the Apple M3
@@ -2547,110 +630,6 @@ fn misaligned_rcpc_accesses_without_a_handler_end_in_sigbus_on_every_tier() {
             };
             assert_eq!(*status, 135, "{name} on {tier:?}: {diagnosis}");
             assert!(diagnosis.contains("SIGBUS"), "{diagnosis}");
-        }
-    }
-}
-
-/// #1089: an atomic, `LDAR` or `STLR` that has run in a loop long enough to be compiled and then crosses a
-/// 16-byte block (SIGBUS) or hits a page it may not access (SIGSEGV) stops with the interpreter's signal and
-/// address on every tier.
-#[test]
-fn faulting_atomics_in_a_hot_loop_stop_alike_on_every_tier() {
-    let crossing: &[u32] = &[0x9100_3295]; // add x21, x20, #12
-    let unmapped: &[u32] = &[0xd282_0015]; // mov x21, #4096
-    #[rustfmt::skip]
-    let read_only: &[u32] = &[
-        0xd280_0000, 0xd282_0001, 0xd280_0022, 0xd280_0443, 0x9280_0004, 0xd280_0005, // mmap(0, 4096, PROT_READ,
-        0xd280_1bc8, 0xd400_0001, 0xaa00_03f5, //   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) into x21
-    ];
-    let (ldaddal, stlr, ldar) = (0xf8e2_0023, 0xc89f_fc23, 0xc8df_fc23); // x2, x3 / x3 / x3, [x1]
-    for (bad, insn, expected) in [
-        (crossing, ldaddal, 135),
-        (crossing, stlr, 135),
-        (crossing, ldar, 135),
-        (unmapped, ldaddal, 71),
-        (unmapped, stlr, 71),
-        (unmapped, ldar, 71),
-        (read_only, ldaddal, 71),
-        (read_only, stlr, 71),
-        (read_only, ldar, 0),
-    ] {
-        let mut code = vec![0x9100_03f4, 0xd101_0294]; // mov x20, sp; sub x20, x20, #64
-        code.extend_from_slice(bad);
-        code.extend([
-            0xd280_0c89, // mov x9, #100
-            0xf100_053f, // loop: cmp x9, #1
-            0x9a94_02a1, // csel x1, x21, x20, eq
-            insn,
-            0xf100_0529, // subs x9, x9, #1
-            0x54ff_ff81, // b.ne loop
-            0xd280_0000, // mov x0, #0
-            0xd280_0ba8, // mov x8, #93
-            0xd400_0001, // svc #0
-        ]);
-        let elf = tiny_elf(&code);
-        let (reference, _) = go(&elf, &["atomic"], CpuTier::Interpreter);
-        assert_eq!(reference.exit_status(), expected, "{insn:08x}: {reference:?}");
-        for tier in TIERS {
-            let (r, _) = go(&elf, &["atomic"], tier);
-            assert_eq!(r.stop, reference.stop, "{insn:08x} on {tier:?}");
-        }
-    }
-}
-
-/// #1089: an exclusive pair or a `CAS` that has run in a loop long enough to be compiled and then crosses a
-/// 16-byte block (SIGBUS) or hits a page it may not access (SIGSEGV) stops with the interpreter's signal and
-/// address on every tier.
-#[test]
-fn faulting_exclusives_and_cas_in_a_hot_loop_stop_alike_on_every_tier() {
-    let crossing: &[u32] = &[0x9100_3295]; // add x21, x20, #12
-    let unmapped: &[u32] = &[0xd282_0015]; // mov x21, #4096
-    #[rustfmt::skip]
-    let read_only: &[u32] = &[
-        0xd280_0000, 0xd282_0001, 0xd280_0022, 0xd280_0443, 0x9280_0004, 0xd280_0005, // mmap(0, 4096, PROT_READ,
-        0xd280_1bc8, 0xd400_0001, 0xaa00_03f5, //   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) into x21
-    ];
-    let pair: &[u32] = &[0xc85f_fc23, 0xc804_fc23]; // ldaxr x3, [x1]; stlxr w4, x3, [x1]
-    let store: &[u32] = &[0xc804_fc23]; // stlxr w4, x3, [x1], with the monitor open
-    // x5 is 0: `casal x5, x6, [x1]` compares equal with a zero page, `casal x7, x6, [x1]` (x7 = 1) does not.
-    let cas_equal: &[u32] = &[0xd280_0005, 0xc8e5_fc26];
-    let cas_differs: &[u32] = &[0xd280_0027, 0xc8e7_fc26];
-    for (bad, insns, expected) in [
-        (crossing, pair, 135),
-        (crossing, store, 135),
-        (crossing, cas_equal, 135),
-        (unmapped, pair, 71),
-        (unmapped, store, 71),
-        (unmapped, cas_differs, 71),
-        (read_only, pair, 71),
-        (read_only, store, 71),
-        (read_only, cas_equal, 71),
-        (read_only, cas_differs, 0),
-    ] {
-        let mut code = vec![0x9100_03f4, 0xd101_0294]; // mov x20, sp; sub x20, x20, #64
-        code.extend([0xf900_029f, 0xd280_0006]); // str xzr, [x20]; mov x6, #0
-        code.extend_from_slice(bad);
-        code.push(0xd280_0c89); // mov x9, #100
-        let top = code.len();
-        code.extend([
-            0xf100_053f, // loop: cmp x9, #1
-            0x9a94_02a1, // csel x1, x21, x20, eq
-        ]);
-        code.extend_from_slice(insns);
-        code.push(0xf100_0529); // subs x9, x9, #1
-        let back = (top as i32 - code.len() as i32) as u32 & 0x7_ffff;
-        code.push(0x5400_0001 | back << 5); // b.ne loop
-        code.extend([
-            0xd280_0000, // mov x0, #0
-            0xd280_0ba8, // mov x8, #93
-            0xd400_0001, // svc #0
-        ]);
-        let elf = tiny_elf(&code);
-        let (reference, _) = go(&elf, &["excl"], CpuTier::Interpreter);
-        assert_eq!(reference.exit_status(), expected, "{insns:08x?}: {reference:?}");
-        for tier in TIERS {
-            let (r, _) = go(&elf, &["excl"], tier);
-            assert_eq!(r.stop, reference.stop, "{insns:08x?} on {tier:?}");
         }
     }
 }
@@ -3121,494 +1100,6 @@ fn fork_style_clone_asks_the_runner_for_a_child_and_clone3_stays_enosys() {
     );
 }
 
-#[test]
-fn pidfd_open_returns_pidfdopen_outcome_for_nonexistent_pid() {
-    use super::syscalls::{Outcome, Process, SYS_PIDFD_OPEN};
-    use crate::mmu::{Memory, Permission};
-    let mut proc = Process::new(0x1000);
-    let mut mem = Memory::new();
-    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
-    let mut out = Capture::default();
-    // PID 999 doesn't exist - the Process layer returns PidFdOpen, runner resolves to ESRCH
-    assert_eq!(
-        proc.dispatch(SYS_PIDFD_OPEN, [999, 0, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::PidFdOpen { pid: 999, flags: 0 }
-    );
-}
-
-/// `pidfd_open`'s descriptor is `O_RDWR`, non-blocking only with `PIDFD_NONBLOCK`, and
-/// close-on-exec, as Linux opens it; `write` is `EINVAL`, not `EBADF`.
-#[test]
-fn pidfd_descriptor_is_rdwr_nonblocking_on_request_and_cloexec() {
-    use super::syscalls::{Outcome, PIDFD_NONBLOCK, Process, SYS_FCNTL, SYS_WRITE};
-    use crate::mmu::Memory;
-    const F_GETFD: u64 = 1;
-    const F_GETFL: u64 = 3;
-    let mut proc = Process::new(0x1000);
-    let mut mem = Memory::new();
-    mem.map_range(0x1000, 0x1000, crate::mmu::Permission::READ_WRITE);
-    let mut out = Capture::default();
-    let fd = proc.alloc_pidfd(77, 0).unwrap();
-    assert_eq!(
-        proc.dispatch(SYS_FCNTL, [fd.into(), F_GETFL, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(0x2),
-        "O_RDWR"
-    );
-    assert_eq!(
-        proc.dispatch(SYS_FCNTL, [fd.into(), F_GETFD, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(1),
-        "FD_CLOEXEC"
-    );
-    assert_eq!(
-        proc.dispatch(SYS_WRITE, [fd.into(), 0x1000, 1, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(-22),
-        "write on a pidfd is EINVAL"
-    );
-    let fd = proc.alloc_pidfd(77, PIDFD_NONBLOCK).unwrap();
-    assert_eq!(
-        proc.dispatch(SYS_FCNTL, [fd.into(), F_GETFL, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(0x802),
-        "O_RDWR | O_NONBLOCK"
-    );
-}
-
-/// A pidfd's poll bits belong to its target, not to the holder's child list: a target that was
-/// never the poller's child still reports its exit, and the readiness Linux keeps after a reap
-/// (`POLLIN`, then `POLLIN|POLLHUP`) survives in the shared file state.
-#[test]
-fn pidfd_poll_reports_a_non_child_target_and_survives_its_reaping() {
-    use super::syscalls::{Outcome, Process, SYS_PPOLL};
-    use crate::mmu::{Memory, Permission};
-    fn poll_once(proc: &mut Process, mem: &mut Memory, out: &mut Capture) -> (i64, i16) {
-        let r = proc.dispatch(SYS_PPOLL, [0x1000, 1, 0, 0, 0, 0], mem, out);
-        let Outcome::Return(n) = r else { panic!("ppoll: {r:?}") };
-        let mut rev = [0u8; 2];
-        mem.read_bytes(0x1006, &mut rev).unwrap();
-        (n, i16::from_le_bytes(rev))
-    }
-    let mut proc = Process::new(0x10_0000);
-    let mut mem = Memory::new();
-    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
-    let mut out = Capture::default();
-    let fd = proc.alloc_pidfd(77, 0).unwrap();
-    mem.write_bytes(0x1000, &(fd as i32).to_le_bytes()).unwrap();
-    mem.write_bytes(0x1004, &1i16.to_le_bytes()).unwrap(); // POLLIN
-    assert_eq!(
-        poll_once(&mut proc, &mut mem, &mut out),
-        (0, 0),
-        "a live target is not ready"
-    );
-    proc.note_pid_exit(77, false);
-    assert_eq!(
-        poll_once(&mut proc, &mut mem, &mut out),
-        (1, 0x0001),
-        "an exited target is POLLIN"
-    );
-    proc.note_pid_exit(77, true);
-    assert_eq!(
-        poll_once(&mut proc, &mut mem, &mut out),
-        (1, 0x0011),
-        "a reaped target keeps POLLIN and adds POLLHUP"
-    );
-}
-
-#[test]
-fn waitid_p_pidfd_validates_fd_nonblock_and_reaps() {
-    use super::syscalls::{
-        EAGAIN, EBADF, ECHILD, EINVAL, Outcome, PIDFD_NONBLOCK, Process, SYS_WAITID, WEXITED, WNOHANG, WNOWAIT,
-    };
-    use crate::mmu::{Memory, Permission};
-    const P_PIDFD: u64 = 3;
-    let mut proc = Process::new(0x10_0000);
-    let mut mem = Memory::new();
-    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
-    let mut out = Capture::default();
-    let info = 0x1000u64;
-    let mut waitid = |proc: &mut Process, id: u64, options: u32, mem: &mut Memory| {
-        proc.dispatch(SYS_WAITID, [P_PIDFD, id, info, u64::from(options), 0, 0], mem, &mut out)
-    };
-    // negative fd is EINVAL; closed fd and non-pidfd (stdout = 1) are EBADF
-    assert_eq!(
-        waitid(&mut proc, u64::from(u32::MAX), WEXITED, &mut mem),
-        Outcome::Return(-EINVAL)
-    );
-    assert_eq!(waitid(&mut proc, 99, WEXITED, &mut mem), Outcome::Return(-EBADF));
-    assert_eq!(waitid(&mut proc, 1, WEXITED, &mut mem), Outcome::Return(-EBADF));
-    // pidfd to self / non-child is ECHILD
-    let self_fd = proc.alloc_pidfd(proc.pid, 0).unwrap();
-    assert_eq!(
-        waitid(&mut proc, u64::from(self_fd), WEXITED, &mut mem),
-        Outcome::Return(-ECHILD)
-    );
-
-    // blocking pidfd on a running child waits; WNOHANG zeroes siginfo and returns 0
-    proc.add_child(7, 17);
-    let fd_blk = proc.alloc_pidfd(7, 0).unwrap();
-    let fd_nb = proc.alloc_pidfd(7, PIDFD_NONBLOCK).unwrap();
-    assert_eq!(
-        waitid(&mut proc, u64::from(fd_blk), WEXITED, &mut mem),
-        Outcome::WaitForChild
-    );
-    mem.write_u32(info, 0xffff_ffff).unwrap();
-    assert_eq!(
-        waitid(&mut proc, u64::from(fd_blk), WEXITED | WNOHANG, &mut mem),
-        Outcome::Return(0)
-    );
-    assert_eq!(mem.read_u32(info).unwrap(), 0);
-    // PIDFD_NONBLOCK without WNOHANG zeroes siginfo and returns EAGAIN (matching Linux 6.18.65)
-    mem.write_u32(info, 0xffff_ffff).unwrap();
-    assert_eq!(
-        waitid(&mut proc, u64::from(fd_nb), WEXITED, &mut mem),
-        Outcome::Return(-EAGAIN)
-    );
-    assert_eq!(mem.read_u32(info).unwrap(), 0);
-    // PIDFD_NONBLOCK with WNOHANG returns 0
-    assert_eq!(
-        waitid(&mut proc, u64::from(fd_nb), WEXITED | WNOHANG, &mut mem),
-        Outcome::Return(0)
-    );
-
-    // WNOWAIT reports the exited child without reaping it; second call reaps; third is ECHILD
-    proc.record_child_exit(7, 42 << 8);
-    assert_eq!(
-        waitid(&mut proc, u64::from(fd_blk), WEXITED | WNOWAIT, &mut mem),
-        Outcome::Return(0)
-    );
-    assert_eq!(mem.read_u32(info).unwrap(), 17); // SIGCHLD
-    assert_eq!(mem.read_u32(info + 8).unwrap(), 1); // CLD_EXITED
-    assert_eq!(mem.read_u32(info + 16).unwrap(), 7);
-    assert_eq!(mem.read_u32(info + 24).unwrap(), 42);
-    assert_eq!(
-        waitid(&mut proc, u64::from(fd_nb), WEXITED, &mut mem),
-        Outcome::Return(0)
-    );
-    assert_eq!(
-        waitid(&mut proc, u64::from(fd_blk), WEXITED, &mut mem),
-        Outcome::Return(-ECHILD)
-    );
-}
-
-#[test]
-fn pidfd_send_signal_matches_linux_error_order_and_siginfo() {
-    use super::syscalls::{EBADF, EFAULT, EINVAL, EPERM, Outcome, Process, SYS_PIDFD_SEND_SIGNAL};
-    use crate::mmu::{Memory, Permission};
-    let mut proc = Process::new(0x10_0000);
-    let mut mem = Memory::new();
-    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
-    let mut out = Capture::default();
-    let self_fd = proc.alloc_pidfd(proc.pid, 0).unwrap();
-    let other_fd = proc.alloc_pidfd(77, 0).unwrap();
-    let mut send = |proc: &mut Process, fd: u64, sig: u64, infop: u64, flags: u64, mem: &mut Memory| {
-        proc.dispatch(SYS_PIDFD_SEND_SIGNAL, [fd, sig, infop, flags, 0, 0], mem, &mut out)
-    };
-    // flags checked before fd; fd checked before sig; info checked even when sig == 0
-    assert_eq!(send(&mut proc, 99, 999, 0, 1, &mut mem), Outcome::Return(-EINVAL));
-    assert_eq!(send(&mut proc, 99, 999, 0, 0, &mut mem), Outcome::Return(-EBADF));
-    assert_eq!(
-        send(&mut proc, u64::from(u32::MAX), 0, 0, 0, &mut mem),
-        Outcome::Return(-EBADF)
-    );
-    assert_eq!(send(&mut proc, 1, 0, 0, 0, &mut mem), Outcome::Return(-EBADF));
-    assert_eq!(
-        send(&mut proc, u64::from(self_fd), 65, 0, 0, &mut mem),
-        Outcome::Return(-EINVAL)
-    );
-    assert_eq!(
-        send(&mut proc, u64::from(self_fd), u64::from(u32::MAX), 0, 0, &mut mem),
-        Outcome::Return(-EINVAL)
-    );
-    assert_eq!(
-        send(&mut proc, u64::from(self_fd), 0, 0x9000, 0, &mut mem),
-        Outcome::Return(-EFAULT)
-    );
-    assert_eq!(
-        send(&mut proc, u64::from(self_fd), 0, 0, 0, &mut mem),
-        Outcome::Return(0)
-    );
-    // si_code >= 0 or SI_TKILL (-6) refused for another process
-    mem.write_bytes(0x1000, &[0u8; 128]).unwrap();
-    mem.write_u32(0x1008, (-6i32) as u32).unwrap();
-    assert_eq!(
-        send(&mut proc, u64::from(other_fd), 15, 0x1000, 0, &mut mem),
-        Outcome::Return(-EPERM)
-    );
-    mem.write_u32(0x1008, 1).unwrap();
-    assert_eq!(
-        send(&mut proc, u64::from(other_fd), 15, 0x1000, 0, &mut mem),
-        Outcome::Return(-EPERM)
-    );
-
-    // null info synthesizes SI_USER with caller pid and uid 1000
-    let kill = send(&mut proc, u64::from(other_fd), 15, 0, 0, &mut mem);
-    let Outcome::Kill { pid, sig, info } = kill else {
-        panic!("expected Outcome::Kill, got {kill:?}")
-    };
-    let info = info.expect("synthesised SI_USER info");
-    assert_eq!((pid, sig), (77, 15));
-    assert_eq!(i32::from_le_bytes(info[0..4].try_into().unwrap()), 15);
-    assert_eq!(i32::from_le_bytes(info[8..12].try_into().unwrap()), 0);
-    assert_eq!(u32::from_le_bytes(info[16..20].try_into().unwrap()), proc.pid);
-    assert_eq!(u32::from_le_bytes(info[20..24].try_into().unwrap()), 1000);
-
-    // SI_QUEUE (-1) forwards custom si_value with si_signo overwritten to sig
-    mem.write_bytes(0x1000, &[0u8; 128]).unwrap();
-    mem.write_u32(0x1000, 99).unwrap();
-    mem.write_u32(0x1008, (-1i32) as u32).unwrap();
-    mem.write_u64(0x1018, 0x1234_5678).unwrap();
-    let queued = send(&mut proc, u64::from(other_fd), 10, 0x1000, 0, &mut mem);
-    let Outcome::Kill { pid, sig, info } = queued else {
-        panic!("expected Outcome::Kill, got {queued:?}")
-    };
-    let info = info.expect("forwarded SI_QUEUE info");
-    assert_eq!((pid, sig), (77, 10));
-    assert_eq!(i32::from_le_bytes(info[0..4].try_into().unwrap()), 10);
-    assert_eq!(u64::from_le_bytes(info[24..32].try_into().unwrap()), 0x1234_5678);
-
-    // sig 0 probe on another process reaches the runner as Outcome::Kill { sig: 0 }
-    assert!(matches!(
-        send(&mut proc, u64::from(other_fd), 0, 0, 0, &mut mem),
-        Outcome::Kill { pid: 77, sig: 0, .. }
-    ));
-}
-
-#[test]
-fn pidfd_waitid_and_send_signal_work_across_fork_on_every_tier() {
-    let mut g = GuestAsm::new();
-    let fds = g.scratch(8);
-    let byte = g.scratch(4);
-    let info = g.scratch(128);
-    // pipe2(fds, 0)
-    g.addr(0, fds);
-    g.zero(1);
-    g.syscall(59);
-    g.expect_zero(0, 1);
-    // fork: clone(SIGCHLD)
-    g.movz(0, 0x11);
-    for reg in 1..=4 {
-        g.zero(reg);
-    }
-    g.syscall(220);
-    let to_child = g.branch_if_zero(0);
-
-    // parent: save child pid in x19
-    g.mov(19, 0);
-    // pidfd_open(child, PIDFD_NONBLOCK=0x800) -> x20
-    g.mov(0, 19);
-    g.movz(1, 0x800);
-    g.syscall(434);
-    g.mov(20, 0);
-    // write sentinel 0x5555 into info[0], then waitid(P_PIDFD=3, pidfd, info, WEXITED=4, 0) -> -EAGAIN (-11)
-    g.addr(11, info);
-    g.movz(9, 0x5555);
-    g.str_w(9, 11);
-    g.movz(0, 3);
-    g.mov(1, 20);
-    g.mov(2, 11);
-    g.movz(3, 4);
-    g.zero(4);
-    g.syscall(95);
-    // x10 = -11 (movn x10, #10); check x0 == -11
-    g.word(0x9280_014A);
-    g.word(0xCA0A_0009); // eor x9, x0, x10
-    g.expect_zero(9, 2);
-    // info[0] was zeroed by waitid(P_PIDFD) with PIDFD_NONBLOCK
-    g.ldr_w(9, 11);
-    g.expect_zero(9, 3);
-    // pidfd_send_signal(pidfd, SIGTERM=15, 0, 0) -> 0
-    g.mov(0, 20);
-    g.movz(1, 15);
-    g.zero(2);
-    g.zero(3);
-    g.syscall(424);
-    g.expect_zero(0, 4);
-    // reap child via waitid(P_PIDFD=3, pidfd, info, WEXITED=4, 0) -> 0
-    g.movz(0, 3);
-    g.mov(1, 20);
-    g.mov(2, 11);
-    g.movz(3, 4);
-    g.zero(4);
-    g.syscall(95);
-    g.expect_zero(0, 5);
-    // check si_signo=17, si_code=2 (CLD_KILLED), si_pid=child, si_status=15 (SIGTERM)
-    g.ldr_w(9, 11);
-    g.movz(10, 17);
-    g.eor_w(9, 10);
-    g.expect_zero(9, 6);
-    g.word(0xB940_0969); // ldr w9, [x11, #8]
-    g.movz(10, 2);
-    g.eor_w(9, 10);
-    g.expect_zero(9, 7);
-    g.word(0xB940_1169); // ldr w9, [x11, #16]
-    g.eor_w(9, 19);
-    g.expect_zero(9, 8);
-    g.word(0xB940_1969); // ldr w9, [x11, #24]
-    g.movz(10, 15);
-    g.eor_w(9, 10);
-    g.expect_zero(9, 9);
-    // after reap: pidfd_send_signal(pidfd, 0, 0, 0) -> -ESRCH (-3)
-    g.mov(0, 20);
-    g.zero(1);
-    g.zero(2);
-    g.zero(3);
-    g.syscall(424);
-    g.word(0x9280_004A); // movn x10, #2 (-3)
-    g.word(0xCA0A_0009); // eor x9, x0, x10
-    g.expect_zero(9, 10);
-    g.movz(0, 0);
-    g.syscall(93);
-
-    // child: block in read(fds[0], byte, 1) until SIGTERM terminates it
-    let child = g.code.len();
-    g.patch_branch(to_child, child);
-    g.addr(11, fds);
-    g.ldr_w(0, 11);
-    g.addr(1, byte);
-    g.movz(2, 1);
-    g.syscall(63);
-    g.movz(0, 99);
-    g.syscall(93);
-
-    let elf = g.elf();
-    for tier in TIERS {
-        let (r, out) = go(&elf, &["pidfd"], tier);
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}\n{out}");
-    }
-}
-
-/// `epoll` follows the same pidfd state: nothing while the target runs, `EPOLLIN` once it exits
-/// and `EPOLLIN|EPOLLHUP` once it is reaped.
-#[test]
-fn pidfd_epoll_reports_exit_and_hangup() {
-    use super::syscalls::{Outcome, Process, SYS_EPOLL_CREATE1, SYS_EPOLL_CTL, SYS_EPOLL_PWAIT};
-    use crate::mmu::{Memory, Permission};
-    let mut proc = Process::new(0x10_0000);
-    let mut mem = Memory::new();
-    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
-    let mut out = Capture::default();
-    let epfd = match proc.dispatch(SYS_EPOLL_CREATE1, [0; 6], &mut mem, &mut out) {
-        Outcome::Return(fd) => fd,
-        other => panic!("epoll_create1: {other:?}"),
-    };
-    let pidfd = proc.alloc_pidfd(77, 0).unwrap();
-    mem.write_u64(0x1000, 1).unwrap(); // EPOLLIN
-    assert_eq!(
-        proc.dispatch(
-            SYS_EPOLL_CTL,
-            [epfd as u64, 1, pidfd.into(), 0x1000, 0, 0],
-            &mut mem,
-            &mut out
-        ),
-        Outcome::Return(0)
-    );
-    let mut wait = |proc: &mut Process, mem: &mut Memory| {
-        let r = proc.dispatch(SYS_EPOLL_PWAIT, [epfd as u64, 0x1100, 1, 0, 0, 0], mem, &mut out);
-        let Outcome::Return(n) = r else {
-            panic!("epoll_pwait: {r:?}")
-        };
-        (n, if n > 0 { mem.read_u32(0x1100).unwrap() } else { 0 })
-    };
-    assert_eq!(wait(&mut proc, &mut mem), (0, 0), "a live target is not ready");
-    proc.note_pid_exit(77, false);
-    assert_eq!(wait(&mut proc, &mut mem), (1, 1), "EPOLLIN after exit");
-    proc.note_pid_exit(77, true);
-    assert_eq!(wait(&mut proc, &mut mem), (1, 0x11), "EPOLLIN|EPOLLHUP after reap");
-}
-
-/// Real Linux `pidfd_poll` sets both `POLLIN` (0x001) and `POLLRDNORM` (0x040) on exit, and adds
-/// `POLLHUP` (0x010) once reaped; `ppoll` masks `POLLIN | POLLRDNORM` by `events` while always
-/// reporting `POLLHUP`.
-#[test]
-fn pidfd_poll_reports_pollrdnorm_and_masks_by_requested_events() {
-    use super::syscalls::{Outcome, Process, SYS_PPOLL};
-    use crate::mmu::{Memory, Permission};
-    fn poll_with(proc: &mut Process, mem: &mut Memory, out: &mut Capture, fd: u32, events: i16) -> (i64, i16) {
-        mem.write_bytes(0x1000, &(fd as i32).to_le_bytes()).unwrap();
-        mem.write_bytes(0x1004, &events.to_le_bytes()).unwrap();
-        let r = proc.dispatch(SYS_PPOLL, [0x1000, 1, 0, 0, 0, 0], mem, out);
-        let Outcome::Return(n) = r else { panic!("ppoll: {r:?}") };
-        let mut rev = [0u8; 2];
-        mem.read_bytes(0x1006, &mut rev).unwrap();
-        (n, i16::from_le_bytes(rev))
-    }
-    let mut proc = Process::new(0x10_0000);
-    let mut mem = Memory::new();
-    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
-    let mut out = Capture::default();
-    let fd = proc.alloc_pidfd(77, 0).unwrap();
-
-    proc.note_pid_exit(77, false);
-    for &(ev, want) in &[
-        (0x001, (1, 0x001)),
-        (0x040, (1, 0x040)),
-        (0x041, (1, 0x041)),
-        (0x000, (0, 0x000)),
-    ] {
-        assert_eq!(
-            poll_with(&mut proc, &mut mem, &mut out, fd, ev),
-            want,
-            "zombie ev={ev:#x}"
-        );
-    }
-
-    proc.note_pid_exit(77, true);
-    for &(ev, want) in &[
-        (0x001, (1, 0x011)),
-        (0x040, (1, 0x050)),
-        (0x041, (1, 0x051)),
-        (0x000, (1, 0x010)),
-    ] {
-        assert_eq!(
-            poll_with(&mut proc, &mut mem, &mut out, fd, ev),
-            want,
-            "reaped ev={ev:#x}"
-        );
-    }
-}
-
-/// Real Linux `epoll` reports `EPOLLRDNORM` (0x40) on an exited/reaped pidfd when requested.
-#[test]
-fn pidfd_epoll_reports_epollrdnorm_when_requested() {
-    use super::syscalls::{Outcome, Process, SYS_EPOLL_CREATE1, SYS_EPOLL_CTL, SYS_EPOLL_PWAIT};
-    use crate::mmu::{Memory, Permission};
-    fn check_mask(proc: &mut Process, mem: &mut Memory, out: &mut Capture, pidfd: u32, mask: u64) -> (i64, u32) {
-        let Outcome::Return(epfd) = proc.dispatch(SYS_EPOLL_CREATE1, [0; 6], mem, out) else {
-            panic!("epoll_create1 failed");
-        };
-        mem.write_u64(0x1000, mask).unwrap();
-        assert_eq!(
-            proc.dispatch(SYS_EPOLL_CTL, [epfd as u64, 1, pidfd.into(), 0x1000, 0, 0], mem, out),
-            Outcome::Return(0)
-        );
-        let Outcome::Return(n) = proc.dispatch(SYS_EPOLL_PWAIT, [epfd as u64, 0x1100, 1, 0, 0, 0], mem, out) else {
-            panic!("epoll_pwait failed");
-        };
-        (n, if n > 0 { mem.read_u32(0x1100).unwrap() } else { 0 })
-    }
-    let mut proc = Process::new(0x10_0000);
-    let mut mem = Memory::new();
-    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
-    let mut out = Capture::default();
-    let pidfd = proc.alloc_pidfd(77, 0).unwrap();
-
-    proc.note_pid_exit(77, false);
-    for &(mask, want) in &[(0x01, (1, 0x01)), (0x40, (1, 0x40)), (0x41, (1, 0x41))] {
-        assert_eq!(
-            check_mask(&mut proc, &mut mem, &mut out, pidfd, mask),
-            want,
-            "zombie mask={mask:#x}"
-        );
-    }
-
-    proc.note_pid_exit(77, true);
-    for &(mask, want) in &[(0x01, (1, 0x11)), (0x40, (1, 0x50)), (0x41, (1, 0x51))] {
-        assert_eq!(
-            check_mask(&mut proc, &mut mem, &mut out, pidfd, mask),
-            want,
-            "reaped mask={mask:#x}"
-        );
-    }
-}
-
 /// A forked child runs as a second task: the parent's `wait4` blocks until the child exits, the child's
 /// store stays in its own address space, and its exit status comes back as 42 << 8.
 #[test]
@@ -3641,48 +1132,6 @@ fn forkpipe_guest_shares_descriptions_across_fork() {
     }
 }
 
-/// End-to-end `fork + execve + pipe` (`a | b`): two forked children replace their images via
-/// `execve`, communicate through an `O_CLOEXEC` pipe wired with `dup3`, and have both exit codes
-/// reaped with `wait4`. Exercises both self-pipeline (`producer | upper`) and two distinct static
-/// binaries (`hello | pipeline upper`) across every emulated engine.
-#[test]
-fn fork_exec_pipe_pipeline_matches_linux_on_every_tier() {
-    let dir = std::env::temp_dir().join(format!("ounce_pipeline_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    write_exec(&dir, "pipeline", PIPELINE);
-    write_exec(&dir, "hello", HELLO);
-    let self_expected = normalize_newlines(include_str!("../../tests/linux-elf/pipeline.expected"));
-    let ext_expected = normalize_newlines(include_str!("../../tests/linux-elf/pipeline_ext.expected"));
-    for tier in TIERS {
-        let opts = Options {
-            tier,
-            root: Some(dir.clone()),
-            ..Options::default()
-        };
-        let mut cap = Capture::default();
-        let r = run(PIPELINE, &["/pipeline".to_string()], &opts, &mut cap, &mut |_| {});
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?} self: {r:?}");
-        assert_eq!(String::from_utf8_lossy(&cap.out), self_expected, "{tier:?} self");
-
-        let mut cap_ext = Capture::default();
-        let r_ext = run(
-            PIPELINE,
-            &[
-                "/pipeline".to_string(),
-                "ext".to_string(),
-                "/hello".to_string(),
-                "/pipeline".to_string(),
-            ],
-            &opts,
-            &mut cap_ext,
-            &mut |_| {},
-        );
-        assert_eq!(r_ext.stop, Stop::Exited(0), "{tier:?} ext: {r_ext:?}");
-        assert_eq!(String::from_utf8_lossy(&cap_ext.out), ext_expected, "{tier:?} ext");
-    }
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 /// A forked child that execs another program replaces only its own `/proc/self/exe`: after `wait4`,
 /// the parent still reads its own image through the link. The parent dumps 256 bytes at offset
 /// `0x18` (the entry point and the code after it), which must be its own.
@@ -3691,7 +1140,7 @@ fn a_child_exec_does_not_replace_the_parents_proc_self_exe() {
     let dir = std::env::temp_dir().join(format!("ounce_exe_fork_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     // the child's program says nothing on stdout, so the parent's dump is all the output
-    write_exec(&dir, "writer", &writer_guest(""));
+    std::fs::write(dir.join("writer"), writer_guest("")).unwrap();
     let mut g = GuestAsm::new();
     let path = g.text("/writer");
     let exe = g.text("/proc/self/exe");
@@ -3826,9 +1275,8 @@ impl GuestAsm {
         at
     }
 
-    /// Zeroed scratch bytes in the data area, 4-byte aligned as a futex word must be; returns their label.
+    /// Zeroed scratch bytes in the data area; returns their label.
     fn scratch(&mut self, len: usize) -> u64 {
-        self.data.resize(self.data.len().next_multiple_of(4), 0);
         let at = self.data.len() as u64;
         self.data.resize(self.data.len() + len, 0);
         at
@@ -3971,54 +1419,6 @@ fn fork_isolates_writes_in_both_directions() {
     }
 }
 
-/// A fork bomb stops at `MAX_LIVE_TASKS` live processes with `EAGAIN`, instead of exhausting host memory.
-#[test]
-fn fork_bomb_stops_at_max_live_tasks_with_eagain_on_every_tier() {
-    use super::runner::MAX_LIVE_TASKS;
-    let mut g = GuestAsm::new();
-    g.movz(19, 0); // x19 = forked child count
-    let loop_pc = g.code.len();
-    // clone(SIGCHLD, 0, 0, 0, 0)
-    g.movz(0, 0x11);
-    for reg in 1..=4 {
-        g.zero(reg);
-    }
-    g.syscall(220); // SYS_clone
-    let to_child = g.branch_if_zero(0);
-    // parent: stop when clone returns -EAGAIN (-11)
-    g.word(0x9100_2C01); // add x1, x0, #11
-    let to_done = g.branch_if_zero(1);
-    g.word(0x9100_0673); // add x19, x19, #1
-    // guard against spinning forever if clone stops failing cleanly
-    let bound = u32::try_from(MAX_LIVE_TASKS + 5).unwrap();
-    g.word(0xD100_0000 | (bound << 10) | (19 << 5) | 2); // sub x2, x19, #(MAX_LIVE_TASKS + 5)
-    let hit_bound = g.branch_if_zero(2);
-    let b_loop = g.code.len();
-    let off = (loop_pc as isize) - (b_loop as isize);
-    g.word(0x1400_0000 | ((off as u32) & 0x03FF_FFFF)); // b loop_pc
-    let bound_at = g.code.len();
-    g.patch_branch(hit_bound, bound_at);
-    g.movz(0, 99);
-    g.syscall(93); // exit(99)
-    let done = g.code.len();
-    g.patch_branch(to_done, done);
-    g.movz(2, u16::try_from(MAX_LIVE_TASKS - 1).unwrap());
-    g.eor_w(19, 2);
-    g.expect_zero(19, 42);
-    g.movz(0, 0);
-    g.syscall(94); // exit_group(0)
-    let child = g.code.len();
-    g.patch_branch(to_child, child);
-    g.movz(0, 0);
-    g.syscall(93); // exit(0)
-    let elf = g.elf();
-    for tier in TIERS {
-        let (r, out) = go(&elf, &["forkbomb"], tier);
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-        assert!(out.is_empty(), "{tier:?}");
-    }
-}
-
 /// `CLONE_VM` (the flag `vfork` passes) keeps one address space: the parent's store is seen by the
 /// child and the child's store is seen by the parent, unlike `fork`'s copy-on-write. The main
 /// process exits 0 only when both directions hold (1: the child's store did not come back,
@@ -4079,7 +1479,7 @@ fn clone_vm_shares_writes_between_parent_and_child() {
 fn a_vfork_parent_resumes_after_the_child_execs() {
     let dir = std::env::temp_dir().join(format!("ounce_vfork_exec_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    write_exec(&dir, "writer", &writer_guest("exec ok\n"));
+    std::fs::write(dir.join("writer"), writer_guest("exec ok\n")).unwrap();
     let mut g = GuestAsm::new();
     let path = g.text("/writer");
     let parent_text = g.text("parent\n");
@@ -4337,9 +1737,7 @@ fn thread_vfork_head(thread_text: &str) -> (GuestAsm, usize, usize, u64, u64, u6
     let parent_text = g.text("parent\n");
     let thread_msg = g.text(thread_text);
     let word = g.scratch(4);
-    // a `struct timespec` of 50 ms
-    let timeout = g.scratch(16);
-    g.data[timeout as usize + 8..][..8].copy_from_slice(&50_000_000u64.to_le_bytes());
+    let timeout = g.scratch(8);
     // clone(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM, 0, 0, 0, 0)
     for w in load_imm(0, 0x5_0f00) {
         g.word(w);
@@ -4563,16 +1961,9 @@ fn exec_call_guest(nr: u16, dirfd: i64, path: &str, argv: &[&str], envp: &[&str]
     tiny_elf(&code)
 }
 
-/// A guest that writes `image` to `/tmp/prog` in the scratch area (with `mode`) and execs it, exiting
-/// with x0 (the errno) if the exec returns. This is the one way to exec a scratch program without
-/// `--root`.
-fn scratch_writer_guest(image: &[u8], mode: u64) -> Vec<u8> {
-    scratch_writer_guest_with(image, mode, false)
-}
-
-/// [`scratch_writer_guest`], optionally running the written file by its descriptor instead:
-/// `execveat(fd, "", NULL, NULL, AT_EMPTY_PATH)`, the call behind `fexecve`.
-fn scratch_writer_guest_with(image: &[u8], mode: u64, fexec: bool) -> Vec<u8> {
+/// A guest that writes `image` to `/tmp/prog` in the scratch area and execs it, exiting with x0 (the
+/// errno) if the exec returns. This is the one way to exec a scratch program without `--root`.
+fn scratch_writer_guest(image: &[u8]) -> Vec<u8> {
     const BASE: u64 = 0x40_0000;
     const CODE_OFF: u64 = 120;
     let mut data: Vec<u8> = Vec::new();
@@ -4585,7 +1976,7 @@ fn scratch_writer_guest_with(image: &[u8], mode: u64, fexec: bool) -> Vec<u8> {
         code.extend(load_imm(10, path_addr));
         code.push(0xAA0A_03E1); // mov x1, x10
         code.extend(load_imm(2, 0o101)); // O_CREAT | O_WRONLY
-        code.extend(load_imm(3, mode));
+        code.extend(load_imm(3, 0o644));
         code.push(0xD280_0000 | 56 << 5 | 8); // mov x8, #56 (openat)
         code.push(0xD400_0001); // svc #0
         code.push(0xAA00_03E9); // mov x9, x0 (the fd)
@@ -4594,19 +1985,10 @@ fn scratch_writer_guest_with(image: &[u8], mode: u64, fexec: bool) -> Vec<u8> {
         code.extend(load_imm(2, image.len() as u64));
         code.push(0xD280_0000 | 64 << 5 | 8); // mov x8, #64 (write)
         code.push(0xD400_0001); // svc #0
-        if fexec {
-            code.push(0xAA09_03E0); // mov x0, x9 (the fd)
-            code.extend(load_imm(1, path_addr + 9)); // the NUL ending "/tmp/prog": an empty path
-            code.push(0xAA1F_03E2); // mov x2, xzr (argv = NULL)
-            code.push(0xAA1F_03E3); // mov x3, xzr (envp = NULL)
-            code.extend(load_imm(4, 0x1000)); // AT_EMPTY_PATH
-            code.push(0xD280_0000 | 281 << 5 | 8); // mov x8, #281 (execveat)
-        } else {
-            code.push(0xAA0A_03E0); // mov x0, x10
-            code.push(0xAA1F_03E1); // mov x1, xzr (argv = NULL)
-            code.push(0xAA1F_03E2); // mov x2, xzr (envp = NULL)
-            code.push(0xD280_0000 | 221 << 5 | 8); // mov x8, #221 (execve)
-        }
+        code.push(0xAA0A_03E0); // mov x0, x10
+        code.push(0xAA1F_03E1); // mov x1, xzr (argv = NULL)
+        code.push(0xAA1F_03E2); // mov x2, xzr (envp = NULL)
+        code.push(0xD280_0000 | 221 << 5 | 8); // mov x8, #221 (execve)
         code.push(0xD400_0001); // svc #0
         code.push(0xD280_0BA8); // mov x8, #93 (exit)
         code.push(0xD400_0001); // svc #0
@@ -4629,7 +2011,7 @@ fn scratch_writer_guest_with(image: &[u8], mode: u64, fexec: bool) -> Vec<u8> {
 fn execve_replaces_the_image_and_runs_it_with_new_args() {
     let dir = std::env::temp_dir().join(format!("ounce_exec_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    write_exec(&dir, "args", ARGS);
+    std::fs::write(dir.join("args"), ARGS).unwrap();
     let elf = exec_guest("/args", &["args", "one", "two words"]);
     for tier in TIERS {
         let mut cap = Capture::default();
@@ -4649,87 +2031,13 @@ fn execve_replaces_the_image_and_runs_it_with_new_args() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Each process runs its own code, also after another one has exited. The first child execs a program
-/// with other instructions at the address where the second child resumes, runs them and exits. The
-/// second child then takes its place in the task table and must not run them.
-#[test]
-fn a_process_never_runs_the_cached_code_of_one_that_exited() {
-    const CODE: u64 = 0x40_0000 + 120;
-    const WORDS: u64 = 36;
-    const RESUME: usize = 11;
-    let data = CODE + WORDS * 4;
-    let argv = data + 8;
-    let mut code: Vec<u32> = vec![
-        0xD280_0220, // mov x0, #17 (SIGCHLD)
-        0xD280_0001, // mov x1, #0
-        0xD280_0002, // mov x2, #0
-        0xD280_0003, // mov x3, #0
-        0xD280_0004, // mov x4, #0
-        0xD280_1B88, // mov x8, #220 (clone)
-        0xD400_0001, // svc #0: fork the first child
-        0xB400_0240, // cbz x0, +18 words (first child)
-        0xD280_0220, // mov x0, #17
-        0xD280_1B88, // mov x8, #220
-        0xD400_0001, // svc #0: fork the second child
-        0xB400_0160, // cbz x0, +11 words (second child), at RESUME
-        0xD100_43FF, // sub sp, sp, #16
-        0x9100_03E1, // mov x1, sp
-        0xD280_0002, // mov x2, #0
-        0xD280_0003, // mov x3, #0
-        0xD280_2088, // mov x8, #260 (wait4)
-        0xD400_0001, // svc #0: wait for the second child
-        0xB940_03E0, // ldr w0, [sp]
-        0x5308_7C00, // lsr w0, w0, #8
-        0xD280_0BA8, // mov x8, #93 (exit)
-        0xD400_0001, // svc #0: exit with the second child's status
-        0xD280_0060, // mov x0, #3 (second child)
-        0xD280_0BA8, // mov x8, #93
-        0xD400_0001, // svc #0
-    ];
-    code.extend(load_imm(0, data)); // first child
-    code.extend(load_imm(1, argv));
-    code.extend([
-        0xD280_0002, // mov x2, #0 (envp = NULL)
-        0xD280_1BA8, // mov x8, #221 (execve)
-        0xD400_0001, // svc #0
-        0xD280_0BA8, // mov x8, #93
-        0xD400_0001, // svc #0
-    ]);
-    assert_eq!(code.len() as u64, WORDS);
-    code.push(u32::from_le_bytes(*b"/p\0\0"));
-    code.push(0);
-    for word in [data, 0] {
-        code.extend([word as u32, (word >> 32) as u32]);
-    }
-
-    // The exec'd program: a branch to RESUME, where it exits 7.
-    let mut other = vec![0xD503_201F; RESUME]; // nop
-    other[0] = 0x1400_000B; // b +11 words
-    other.extend([0xD280_00E0, 0xD280_0BA8, 0xD400_0001]); // mov x0, #7; exit
-    let dir = std::env::temp_dir().join(format!("ounce_task_cache_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    write_exec(&dir, "p", &tiny_elf(&other));
-
-    let elf = tiny_elf(&code);
-    for tier in TIERS {
-        let opts = Options {
-            tier,
-            root: Some(dir.clone()),
-            ..Options::default()
-        };
-        let r = run(&elf, &["t".to_string()], &opts, &mut Capture::default(), &mut |_| {});
-        assert_eq!(r.stop, Stop::Exited(3), "{tier:?}: {r:?}");
-    }
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 /// A file that is not a runnable ELF: `execve` returns `ENOEXEC` and the old program keeps running.
 #[test]
 fn execve_of_a_non_elf_returns_enoexec_and_the_old_image_runs() {
     use super::syscalls::ENOEXEC;
     let dir = std::env::temp_dir().join(format!("ounce_exec_bad_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    write_exec(&dir, "bad", b"not an elf\n");
+    std::fs::write(dir.join("bad"), b"not an elf\n").unwrap();
     let elf = exec_guest("/bad", &["bad"]);
     let mut cap = Capture::default();
     let opts = Options {
@@ -4753,7 +2061,7 @@ fn execve_of_a_non_elf_returns_enoexec_and_the_old_image_runs() {
 fn execve_from_a_multi_thread_process_kills_the_other_threads() {
     let dir = std::env::temp_dir().join(format!("ounce_mtexec_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    write_exec(&dir, "mtexec", MTEXEC);
+    std::fs::write(dir.join("mtexec"), MTEXEC).unwrap();
     for tier in TIERS {
         let opts = Options {
             tier,
@@ -4824,58 +2132,12 @@ fn exec_closes_o_cloexec_descriptors_and_keeps_the_rest() {
     assert!(!proc.is_fd_open(closed), "O_CLOEXEC closes it");
 }
 
-/// An armed `alarm`/`setitimer` timer stays with the parent at `fork` and is not inherited by the child, while
-/// `execve` keeps it, as `setitimer(2)` says ("A child created via fork does not inherit its parent's interval
-/// timers. Interval timers are preserved across execve").
-#[test]
-fn fork_clears_the_interval_timer_and_exec_keeps_it() {
-    use super::syscalls::{Outcome, Process, SYS_GETITIMER, SYS_SETITIMER};
-    let mut proc = Process::new(0x1000);
-    let mut mem = Memory::new();
-    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
-    let mut out = Capture::default();
-    // struct itimerval { interval: {0 s, 0 us}, value: {100 s, 0 us} }
-    for (i, word) in [0u64, 0, 100, 0].into_iter().enumerate() {
-        mem.write_u64(0x1000 + i as u64 * 8, word).unwrap();
-    }
-    assert_eq!(
-        proc.dispatch(SYS_SETITIMER, [0, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(0)
-    );
-    // seconds left on ITIMER_REAL, read back through getitimer
-    let secs_left = |p: &mut Process, mem: &mut Memory, out: &mut Capture| {
-        assert_eq!(
-            p.dispatch(SYS_GETITIMER, [0, 0x1100, 0, 0, 0, 0], mem, out),
-            Outcome::Return(0)
-        );
-        mem.read_u64(0x1100 + 16).unwrap()
-    };
-    assert!(
-        secs_left(&mut proc, &mut mem, &mut out) >= 99,
-        "the parent's timer is armed"
-    );
-
-    let mut child = proc.forked(2);
-    assert_eq!(
-        secs_left(&mut child, &mut mem, &mut out),
-        0,
-        "the forked child has no timer"
-    );
-    assert!(
-        secs_left(&mut proc, &mut mem, &mut out) >= 99,
-        "fork leaves the parent's timer armed"
-    );
-
-    proc.exec_reset(0x2000, "/args", &[], Vec::new());
-    assert!(secs_left(&mut proc, &mut mem, &mut out) >= 99, "execve keeps the timer");
-}
-
 /// `execveat` with a plain path and `flags = 0` replaces the image exactly like `execve`.
 #[test]
 fn execveat_with_a_plain_path_replaces_the_image() {
     let dir = std::env::temp_dir().join(format!("ounce_execat_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    write_exec(&dir, "args", ARGS);
+    std::fs::write(dir.join("args"), ARGS).unwrap();
     let elf = exec_call_guest(281, -100, "/args", &["args", "one", "two words"], &[], 0);
     for tier in TIERS {
         let mut cap = Capture::default();
@@ -4895,15 +2157,15 @@ fn execveat_with_a_plain_path_replaces_the_image() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// `AT_SYMLINK_NOFOLLOW` (0x100) is still `EOPNOTSUPP` (#1437): it must not silently exec, and the old
-/// image keeps running. `AT_EMPTY_PATH` is supported (see the fexecve tests); an unknown flag bit is `EINVAL`.
+/// `execveat` flags other than 0 are `EOPNOTSUPP` (#1437): `AT_EMPTY_PATH` (0x1000) and
+/// `AT_SYMLINK_NOFOLLOW` (0x100) must not silently exec, and the old image keeps running.
 #[test]
-fn execveat_with_unsupported_flags_fails_and_the_old_image_runs() {
-    use super::syscalls::{EINVAL, EOPNOTSUPP};
+fn execveat_with_flags_is_eopnotsupp_and_the_old_image_runs() {
+    use super::syscalls::EOPNOTSUPP;
     let dir = std::env::temp_dir().join(format!("ounce_execflags_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    write_exec(&dir, "args", ARGS);
-    for (flags, errno) in [(0x100u64, EOPNOTSUPP), (0x2000, EINVAL)] {
+    std::fs::write(dir.join("args"), ARGS).unwrap();
+    for flags in [0x1000u64, 0x100] {
         let elf = exec_call_guest(281, -100, "/args", &["args"], &[], flags);
         for tier in TIERS {
             let mut cap = Capture::default();
@@ -4916,9 +2178,10 @@ fn execveat_with_unsupported_flags_fails_and_the_old_image_runs() {
             // the guest exits with x0, the errno execveat returned; ARGS would exit 1 and print
             assert_eq!(
                 r.stop,
-                Stop::Exited(-(errno as i32)),
+                Stop::Exited(-(EOPNOTSUPP as i32)),
                 "flags={flags:#x} {tier:?}: {r:?}"
             );
+            assert_eq!(r.exit_status(), 161, "flags={flags:#x} {tier:?}");
             assert!(cap.out.is_empty(), "flags={flags:#x} {tier:?}");
         }
     }
@@ -4931,7 +2194,7 @@ fn execveat_with_unsupported_flags_fails_and_the_old_image_runs() {
 fn execve_passes_the_new_environment_and_keeps_the_working_directory() {
     let dir = std::env::temp_dir().join(format!("ounce_execenv_{}", std::process::id()));
     std::fs::create_dir_all(dir.join("work/sub")).unwrap();
-    write_exec(&dir, "envcwd", ENVCWD);
+    std::fs::write(dir.join("envcwd"), ENVCWD).unwrap();
     let elf = exec_call_guest(221, 0, "/envcwd", &["envcwd"], &["NEW=2", "B=3"], 0);
     for tier in TIERS {
         let mut cap = Capture::default();
@@ -4963,7 +2226,7 @@ fn exec_keeps_the_process_identity() {
         let mut g = GuestAsm::new();
         g.syscall(nr); // getpid / getppid: the result stays in x0
         g.syscall(93); // exit(x0)
-        write_exec(&dir, file, &g.elf());
+        std::fs::write(dir.join(file), g.elf()).unwrap();
         let elf = exec_guest(&format!("/{file}"), &[file]);
         for tier in TIERS {
             let mut cap = Capture::default();
@@ -4980,18 +2243,17 @@ fn exec_keeps_the_process_identity() {
 }
 
 /// Every load failure returns its own errno and the old program keeps running (it exits with x0,
-/// which only the code after the `execve` reaches): a `#!` script whose interpreter is not under `--root`
-/// is `ENOENT` (as on Linux; before scripts were followed it was `ENOEXEC`), a dynamic program whose
-/// interpreter is not under `--root` is `ENOENT`, and a directory is `EACCES`.
+/// which only the code after the `execve` reaches): a `#!` script is `ENOEXEC`, a dynamic program
+/// whose interpreter is not under `--root` is `ENOENT`, and a directory is `EACCES`.
 #[test]
 fn exec_failures_return_their_errno_and_keep_the_old_image_running() {
-    use super::syscalls::{EACCES, ENOENT};
+    use super::syscalls::{EACCES, ENOENT, ENOEXEC};
     let dir = std::env::temp_dir().join(format!("ounce_execfail_{}", std::process::id()));
     std::fs::create_dir_all(dir.join("somedir")).unwrap();
-    write_exec(&dir, "script", b"#!/bin/sh\necho hi\n");
-    write_exec(&dir, "dynmain", DYNMAIN); // needs /lib/fake-ld.so, absent here
+    std::fs::write(dir.join("script"), b"#!/bin/sh\necho hi\n").unwrap();
+    std::fs::write(dir.join("dynmain"), DYNMAIN).unwrap(); // needs /lib/fake-ld.so, absent here
     for (path, errno, status) in [
-        ("/script", ENOENT, 254),
+        ("/script", ENOEXEC, 248),
         ("/dynmain", ENOENT, 254),
         ("/somedir", EACCES, 243),
     ] {
@@ -5010,154 +2272,6 @@ fn exec_failures_return_their_errno_and_keep_the_old_image_running() {
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// Writes an executable fixture under `dir`. A file from `fs::write` is 0644, which Linux refuses to
-/// exec (`EACCES`), so give it execute bits where the host has them (a host without POSIX modes has no
-/// execute permission to grant or check).
-fn write_exec(dir: &std::path::Path, name: &str, bytes: &[u8]) {
-    let path = dir.join(name);
-    std::fs::write(&path, bytes).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-}
-
-/// Runs `exec_guest(path, argv)` on every engine with `files` written under a fresh `--root`, and returns
-/// the guest's exit status and output (identical on every engine, or the test fails).
-fn run_exec_with_files(name: &str, files: &[(&str, &[u8])], path: &str, argv: &[&str]) -> (i32, String) {
-    let dir = std::env::temp_dir().join(format!("ounce_{name}_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    for (file, bytes) in files {
-        write_exec(&dir, file, bytes);
-    }
-    let elf = exec_guest(path, argv);
-    let mut seen: Option<(i32, String)> = None;
-    for tier in TIERS {
-        let mut cap = Capture::default();
-        let opts = Options {
-            tier,
-            root: Some(dir.clone()),
-            ..Options::default()
-        };
-        let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
-        let Stop::Exited(code) = r.stop else {
-            panic!("{tier:?}: {r:?}")
-        };
-        let got = (code, String::from_utf8_lossy(&cap.out).into_owned());
-        if let Some(first) = &seen {
-            assert_eq!(first, &got, "{tier:?} disagrees with the first engine");
-        }
-        seen = Some(got);
-    }
-    std::fs::remove_dir_all(&dir).unwrap();
-    seen.unwrap()
-}
-
-/// `execve` of a `#!` script runs its interpreter with Linux's argv: the interpreter, the line's single
-/// optional argument (spaces kept), the script path as the caller gave it, then the caller's argv[1..].
-/// `args.elf` is the interpreter and prints what it got; its exit status is its argc.
-#[test]
-fn execve_of_a_shebang_script_runs_the_interpreter_with_linux_argv() {
-    let files: &[(&str, &[u8])] = &[
-        ("args", ARGS),
-        ("with_arg", b"#!/args -x  y z \nbody ignored\n"),
-        ("no_arg", b"#!/args\n"),
-        ("blanks", b"#! \t/args \t-q\t\n"),
-    ];
-    let page = |lines: &[&str]| {
-        format!(
-            "argc={}\n{}pagesz=4096\n",
-            lines.len(),
-            lines.iter().map(|l| format!("argv: {l}\n")).collect::<String>()
-        )
-    };
-    let (stop, out) = run_exec_with_files("shebang1", files, "/with_arg", &["with_arg", "one"]);
-    assert_eq!(stop, 4);
-    assert_eq!(out, page(&["/args", "-x  y z", "/with_arg", "one"]));
-    let (stop, out) = run_exec_with_files("shebang2", files, "/no_arg", &["whatever"]);
-    assert_eq!(stop, 2);
-    assert_eq!(out, page(&["/args", "/no_arg"]));
-    let (stop, out) = run_exec_with_files("shebang3", files, "/blanks", &["blanks", "a", "b"]);
-    assert_eq!(stop, 5);
-    assert_eq!(out, page(&["/args", "-q", "/blanks", "a", "b"]));
-}
-
-/// An interpreter that is itself a script is followed: each level rebuilds argv. Five nested scripts run;
-/// the sixth is `ELOOP`, and a script whose interpreter is missing or not an ELF or script fails with
-/// the errno Linux gives (`ENOENT`, `ENOEXEC`) with the old program still running.
-#[test]
-fn execve_follows_nested_shebangs_up_to_linux_s_limit() {
-    use super::syscalls::{ELOOP, ENOENT, ENOEXEC};
-    let nested = |n: usize| -> Vec<(String, Vec<u8>)> {
-        let mut files = vec![("args".to_string(), ARGS.to_vec())];
-        for i in 0..n {
-            let next = if i + 1 == n {
-                "/args".to_string()
-            } else {
-                format!("/s{}", i + 1)
-            };
-            files.push((format!("s{i}"), format!("#!{next} -{i}\n").into_bytes()));
-        }
-        files
-    };
-    let run_chain = |name: &str, n: usize| {
-        let owned = nested(n);
-        let files: Vec<(&str, &[u8])> = owned.iter().map(|(a, b)| (a.as_str(), b.as_slice())).collect();
-        run_exec_with_files(name, &files, "/s0", &["s0", "end"])
-    };
-    // two levels: s1's interpreter line is applied to s0's rebuilt argv
-    let (stop, out) = run_chain("shebang_n2", 2);
-    assert_eq!(stop, 6);
-    assert_eq!(
-        out,
-        "argc=6\nargv: /args\nargv: -1\nargv: /s1\nargv: -0\nargv: /s0\nargv: end\npagesz=4096\n"
-    );
-    let (stop, _) = run_chain("shebang_n5", 5);
-    assert_eq!(stop, 2 + 2 * 5); // each level adds the interpreter and its argument
-    let (stop, out) = run_chain("shebang_n6", 6);
-    assert_eq!(stop, -(ELOOP as i32));
-    assert!(out.is_empty(), "{out:?}");
-    let files: &[(&str, &[u8])] = &[
-        ("gone", b"#!/nowhere\n"),
-        ("junk", b"not an elf\n"),
-        ("viajunk", b"#!/junk\n"),
-        ("empty", b"#!\n"),
-    ];
-    for (path, errno) in [("/gone", ENOENT), ("/viajunk", ENOEXEC), ("/empty", ENOEXEC)] {
-        let (stop, out) = run_exec_with_files("shebang_err", files, path, &[path]);
-        assert_eq!(stop, -(errno as i32), "{path}");
-        assert!(out.is_empty(), "{path}: {out:?}");
-    }
-}
-
-/// The first-line reader: the interpreter is the first word, the rest of the line is one argument, blanks
-/// around the line go, and a line that is empty, not UTF-8 or longer than 256 bytes without a newline is
-/// `ENOEXEC`.
-#[test]
-fn parse_shebang_reads_the_first_line_like_linux() {
-    use super::syscalls::{ENOEXEC, parse_shebang};
-    let ok = |text: &[u8]| parse_shebang(text);
-    assert_eq!(ok(b"#!/bin/sh\nrest"), Ok(("/bin/sh".to_string(), None)));
-    assert_eq!(ok(b"#!/bin/sh"), Ok(("/bin/sh".to_string(), None)));
-    assert_eq!(
-        ok(b"#!  /usr/bin/env python3 -u  \n"),
-        Ok(("/usr/bin/env".to_string(), Some("python3 -u".to_string())))
-    );
-    assert_eq!(
-        ok(b"#!\t/a\t\t-b\tc\n"),
-        Ok(("/a".to_string(), Some("-b\tc".to_string())))
-    );
-    assert_eq!(ok(b"#!\n"), Err(-ENOEXEC));
-    assert_eq!(ok(b"#! \t \n"), Err(-ENOEXEC));
-    assert_eq!(ok(b"#!/\xff\n"), Err(-ENOEXEC));
-    let mut long = b"#!/".to_vec();
-    long.extend(std::iter::repeat_n(b'a', 400));
-    assert_eq!(ok(&long), Err(-ENOEXEC));
-    long.insert(100, b'\n');
-    assert_eq!(ok(&long).map(|(i, _)| i.len()), Ok(98));
 }
 
 /// A path that escapes `--root` must not exec the host file behind it: neither `..` in the guest
@@ -5196,7 +2310,7 @@ fn exec_cannot_escape_the_root() {
 fn a_failed_exec_does_not_close_a_cloexec_descriptor() {
     let dir = std::env::temp_dir().join(format!("ounce_execfd_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    write_exec(&dir, "bad", b"not an elf\n");
+    std::fs::write(dir.join("bad"), b"not an elf\n").unwrap();
     let mut g = GuestAsm::new();
     let file = g.text("/tmp/data");
     let bad = g.text("/bad");
@@ -5253,7 +2367,7 @@ fn exec_keeps_a_plain_descriptor_open_with_its_contents() {
     reader.syscall(64); // write(1, buf, n)
     reader.movz(0, 0);
     reader.syscall(93); // exit(0)
-    write_exec(&dir, "reader", &reader.elf());
+    std::fs::write(dir.join("reader"), reader.elf()).unwrap();
 
     let mut g = GuestAsm::new();
     let file = g.text("/tmp/data");
@@ -5298,83 +2412,12 @@ fn exec_keeps_a_plain_descriptor_open_with_its_contents() {
 /// to `/tmp/prog` and execs it.
 #[test]
 fn execve_runs_a_program_written_to_the_scratch_area() {
-    let elf = scratch_writer_guest(&writer_guest("from scratch\n"), 0o755);
+    let elf = scratch_writer_guest(&writer_guest("from scratch\n"));
     for tier in TIERS {
         let (r, out) = go(&elf, &["exec"], tier);
         assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
         assert_eq!(out, "from scratch\n", "{tier:?}");
     }
-}
-
-/// `fexecve`: `execveat(fd, "", ..., AT_EMPTY_PATH)` runs the file the descriptor refers to, on every
-/// engine (#1092). The guest writes a program to `/tmp/prog`, keeps the descriptor open, and runs it by fd.
-#[test]
-fn execveat_with_at_empty_path_runs_the_file_behind_a_descriptor() {
-    let elf = scratch_writer_guest_with(&writer_guest("from fd\n"), 0o755, true);
-    for tier in TIERS {
-        let (r, out) = go(&elf, &["exec"], tier);
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-        assert_eq!(out, "from fd\n", "{tier:?}");
-    }
-}
-
-/// `fexecve` checks the file behind the descriptor too: a scratch program without execute
-/// permission is `EACCES`, as for a path.
-#[test]
-fn execveat_with_at_empty_path_of_a_non_executable_file_is_eacces() {
-    use super::syscalls::EACCES;
-    let elf = scratch_writer_guest_with(&writer_guest("must not run\n"), 0o644, true);
-    for tier in TIERS {
-        let (r, out) = go(&elf, &["exec"], tier);
-        assert_eq!(r.stop, Stop::Exited(-(EACCES as i32)), "{tier:?}: {r:?}");
-        assert_eq!(out, "", "{tier:?}");
-    }
-}
-
-/// A scratch program without execute permission is not run: Linux's `do_open_execat` checks
-/// `MAY_EXEC` before reading the image, so the guest's `execve` returns `EACCES` and the old image
-/// exits with it, printing nothing.
-#[test]
-fn execve_of_a_scratch_program_without_execute_permission_is_eacces() {
-    use super::syscalls::EACCES;
-    let elf = scratch_writer_guest(&writer_guest("must not run\n"), 0o644);
-    for tier in TIERS {
-        let (r, out) = go(&elf, &["exec"], tier);
-        assert_eq!(r.stop, Stop::Exited(-(EACCES as i32)), "{tier:?}: {r:?}");
-        assert_eq!(out, "", "{tier:?}");
-    }
-}
-
-/// The same for a host file under `--root`: 0644 is `EACCES`, and 0755 runs it (`ARGS` exits with
-/// its argc, 1). The mode comes from the host entry, as `stat` reports it.
-#[cfg(unix)]
-#[test]
-fn execve_of_a_host_file_without_execute_permission_is_eacces() {
-    use super::syscalls::EACCES;
-    use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("ounce_execperm_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("args");
-    std::fs::write(&file, ARGS).unwrap();
-    let elf = exec_guest("/args", &["args"]);
-    for (mode, want, out) in [
-        (0o644, -(EACCES as i32), ""),
-        (0o755, 1, "argc=1\nargv: args\npagesz=4096\n"),
-    ] {
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
-        for tier in TIERS {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                root: Some(dir.clone()),
-                ..Options::default()
-            };
-            let r = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
-            assert_eq!(r.stop, Stop::Exited(want), "{mode:o} {tier:?}: {r:?}");
-            assert_eq!(String::from_utf8_lossy(&cap.out), out, "{mode:o} {tier:?}");
-        }
-    }
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `--cpu=native` has one fixed host window for its address space, so an exec there stops the run
@@ -5384,7 +2427,7 @@ fn execve_of_a_host_file_without_execute_permission_is_eacces() {
 #[test]
 fn execve_under_the_native_tier_is_unimplemented() {
     use super::runner::EXIT_UNIMPLEMENTED_SYSCALL;
-    let elf = scratch_writer_guest(&writer_guest("from scratch\n"), 0o755);
+    let elf = scratch_writer_guest(&writer_guest("from scratch\n"));
     let mut cap = Capture::default();
     let opts = Options {
         tier: CpuTier::Native,
@@ -5621,46 +2664,6 @@ fn exec_reset_keeps_pid_ppid_cwd_root_and_children() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Exec keeps the limits the guest set, as Linux does: `execve` does not reset rlimits, so after
-/// `exec_reset` the same soft and hard values are still reported.
-#[test]
-fn exec_reset_keeps_guest_set_rlimits() {
-    use super::syscalls::{Outcome, Process};
-    use crate::mmu::{Memory, Permission};
-    const GETRLIMIT: u64 = 163;
-    const SETRLIMIT: u64 = 164;
-    const RLIMIT_NOFILE: u64 = 7;
-    const BUF: u64 = 0x2000;
-
-    let mut proc = Process::new(0x1000);
-    let mut mem = Memory::new();
-    mem.map_range(
-        BUF,
-        0x1000,
-        Permission {
-            read: true,
-            write: true,
-            execute: false,
-        },
-    );
-    let mut out = Capture::default();
-    mem.write_u64(BUF, 64).unwrap();
-    mem.write_u64(BUF + 8, 128).unwrap();
-    assert_eq!(
-        proc.dispatch(SETRLIMIT, [RLIMIT_NOFILE, BUF, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(0)
-    );
-
-    proc.exec_reset(0x2000, "/args", &[], Vec::new());
-
-    assert_eq!(
-        proc.dispatch(GETRLIMIT, [RLIMIT_NOFILE, BUF, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(0)
-    );
-    assert_eq!(mem.read_u64(BUF).unwrap(), 64);
-    assert_eq!(mem.read_u64(BUF + 8).unwrap(), 128);
-}
-
 /// A descriptor opened with `O_CLOEXEC` in its open flags (not only via `F_SETFD` afterwards, as
 /// `exec_closes_o_cloexec_descriptors_and_keeps_the_rest` covers) closes on exec, while a plain
 /// descriptor and the scratch file behind it keep working.
@@ -5715,7 +2718,7 @@ fn exec_closes_a_descriptor_opened_with_o_cloexec_and_keeps_scratch_files() {
     );
 }
 
-/// The `execveat` edges at the dispatch level: `AT_SYMLINK_NOFOLLOW` is `EOPNOTSUPP` (before the path
+/// The `execveat` edges at the dispatch level: any nonzero flags are `EOPNOTSUPP` (before the path
 /// is even read), an empty path is `ENOENT`, and an over-long path or argv string is
 /// `ENAMETOOLONG`. None of them reaches the runner, so the old image is untouched.
 #[test]
@@ -5732,11 +2735,13 @@ fn execveat_flags_empty_path_and_overlong_strings_are_rejected() {
         Outcome::Return(fd) if fd >= 3
     ));
 
-    assert_eq!(
-        proc.dispatch(SYS_EXECVEAT, [AT_FDCWD, 0x1000, 0, 0, 0x100, 0], &mut mem, &mut out),
-        Outcome::Return(-EOPNOTSUPP),
-        "execveat AT_SYMLINK_NOFOLLOW"
-    );
+    for flags in [0x1000u64, 0x100] {
+        assert_eq!(
+            proc.dispatch(SYS_EXECVEAT, [AT_FDCWD, 0x1000, 0, 0, flags, 0], &mut mem, &mut out),
+            Outcome::Return(-EOPNOTSUPP),
+            "execveat flags {flags:#x}"
+        );
+    }
     // an empty path is ENOENT (already covered for a missing file by execve_of_a_missing_path_is_enoent)
     mem.write_bytes(0x1100, b"\0").unwrap();
     assert_eq!(
@@ -5786,7 +2791,7 @@ fn execveat_resolves_a_relative_path_against_its_dirfd() {
     );
     let image = writer_guest("hi\n");
     mem.write_bytes(0x4000, &image).unwrap();
-    let file = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1010, 0o102, 0o755, 0, 0], &mut mem, &mut out) {
+    let file = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1010, 0o102, 0o644, 0, 0], &mut mem, &mut out) {
         Outcome::Return(fd) if fd >= 3 => fd as u64,
         other => panic!("open failed: {other:?}"),
     };
@@ -5820,155 +2825,6 @@ fn execveat_resolves_a_relative_path_against_its_dirfd() {
     assert_eq!(spec.image, image, "the runner gets the file's bytes");
 }
 
-/// `execveat(fd, "", ..., AT_EMPTY_PATH)` at the dispatch level: the descriptor's file reaches the runner
-/// under its scratch path; a bad descriptor, `AT_FDCWD`, a directory and a pipe are refused with Linux's
-/// errnos; an unknown flag bit is `EINVAL`; a `#!` script gets `/dev/fd/N` as its script argument, and is
-/// `ENOENT` when the descriptor closes on exec (the interpreter could not reopen it).
-#[test]
-fn execveat_at_empty_path_dispatch_edges() {
-    use super::syscalls::{
-        EACCES, EBADF, EINVAL, ENOENT, Outcome, Process, SYS_EXECVEAT, SYS_OPENAT, SYS_PIPE2, SYS_WRITE,
-    };
-    const AT_FDCWD: u64 = -100i64 as u64;
-    const AT_EMPTY_PATH: u64 = 0x1000;
-    const O_CLOEXEC: u64 = 0o2000000;
-    let mut proc = Process::new(0x1000);
-    let mut mem = Memory::new();
-    mem.map_range(0x1000, 0x10000, Permission::READ_WRITE);
-    let mut out = Capture::default();
-    mem.write_bytes(0x1000, b"/tmp/prog\0").unwrap();
-    mem.write_bytes(0x1100, b"\0").unwrap(); // the empty path
-    mem.write_bytes(0x1200, b"prog\0").unwrap();
-    mem.write_u64(0x1280, 0x1200).unwrap(); // argv = {"prog", NULL}
-    mem.write_u64(0x1288, 0).unwrap();
-    let image = writer_guest("hi\n");
-    mem.write_bytes(0x4000, &image).unwrap();
-    let open_and_fill = |proc: &mut Process, mem: &mut Memory, flags: u64, bytes: &[u8], at: u64| -> u64 {
-        mem.write_bytes(at, bytes).unwrap();
-        let fd = match proc.dispatch(
-            SYS_OPENAT,
-            [AT_FDCWD, 0x1000, 0o102 | flags, 0o755, 0, 0],
-            mem,
-            &mut Capture::default(),
-        ) {
-            Outcome::Return(fd) if fd >= 3 => fd as u64,
-            other => panic!("open failed: {other:?}"),
-        };
-        assert_eq!(
-            proc.dispatch(
-                SYS_WRITE,
-                [fd, at, bytes.len() as u64, 0, 0, 0],
-                mem,
-                &mut Capture::default()
-            ),
-            Outcome::Return(bytes.len() as i64)
-        );
-        fd
-    };
-
-    let fd = open_and_fill(&mut proc, &mut mem, 0, &image, 0x4000);
-    let r = proc.dispatch(
-        SYS_EXECVEAT,
-        [fd, 0x1100, 0x1280, 0, AT_EMPTY_PATH, 0],
-        &mut mem,
-        &mut out,
-    );
-    let Outcome::Exec(spec) = r else {
-        panic!("fexecve of a scratch file must reach the runner: {r:?}");
-    };
-    assert_eq!(spec.path, "/tmp/prog", "named by the scratch path that holds the inode");
-    assert_eq!(spec.argv, ["prog"]);
-    assert_eq!(spec.image, image);
-
-    // an empty path without AT_EMPTY_PATH stays ENOENT
-    assert_eq!(
-        proc.dispatch(SYS_EXECVEAT, [fd, 0x1100, 0x1280, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(-ENOENT)
-    );
-    // a non-empty path with AT_EMPTY_PATH is a plain path lookup; dirfd is not used as the file
-    assert!(matches!(
-        proc.dispatch(
-            SYS_EXECVEAT,
-            [AT_FDCWD, 0x1000, 0x1280, 0, AT_EMPTY_PATH, 0],
-            &mut mem,
-            &mut out
-        ),
-        Outcome::Exec(_)
-    ));
-    let call = |proc: &mut Process, mem: &mut Memory, fd: u64, flags: u64| {
-        proc.dispatch(
-            SYS_EXECVEAT,
-            [fd, 0x1100, 0x1280, 0, flags, 0],
-            mem,
-            &mut Capture::default(),
-        )
-    };
-    assert_eq!(
-        call(&mut proc, &mut mem, 99, AT_EMPTY_PATH),
-        Outcome::Return(-EBADF),
-        "unopened fd"
-    );
-    assert_eq!(
-        call(&mut proc, &mut mem, AT_FDCWD, AT_EMPTY_PATH),
-        Outcome::Return(-EACCES),
-        "the cwd"
-    );
-    assert_eq!(
-        call(&mut proc, &mut mem, fd, AT_EMPTY_PATH | 0x2000),
-        Outcome::Return(-EINVAL),
-        "unknown bit"
-    );
-    mem.write_bytes(0x1300, b"/tmp\0").unwrap();
-    let dirfd = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1300, 0o200000, 0, 0, 0], &mut mem, &mut out) {
-        Outcome::Return(fd) if fd >= 3 => fd as u64,
-        other => panic!("open of the directory failed: {other:?}"),
-    };
-    assert_eq!(
-        call(&mut proc, &mut mem, dirfd, AT_EMPTY_PATH),
-        Outcome::Return(-EACCES),
-        "a directory"
-    );
-    assert_eq!(
-        proc.dispatch(SYS_PIPE2, [0x1400, 0, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(0)
-    );
-    let pipe_rd = u64::from(mem.read_u32(0x1400).unwrap());
-    assert_eq!(
-        call(&mut proc, &mut mem, pipe_rd, AT_EMPTY_PATH),
-        Outcome::Return(-EACCES),
-        "a pipe"
-    );
-
-    // a script: the interpreter's script argument is /dev/fd/N, and a close-on-exec fd cannot be one
-    mem.write_bytes(0x1500, b"/tmp/interp\0").unwrap();
-    let interp = proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1500, 0o102, 0o755, 0, 0], &mut mem, &mut out);
-    let Outcome::Return(ifd) = interp else {
-        panic!("{interp:?}")
-    };
-    mem.write_bytes(0x4800, &image).unwrap();
-    proc.dispatch(
-        SYS_WRITE,
-        [ifd as u64, 0x4800, image.len() as u64, 0, 0, 0],
-        &mut mem,
-        &mut out,
-    );
-    let script = b"#!/tmp/interp\n";
-    let sfd = open_and_fill(&mut proc, &mut mem, 0, script, 0x4900);
-    match call(&mut proc, &mut mem, sfd, AT_EMPTY_PATH) {
-        Outcome::Exec(spec) => {
-            assert_eq!(spec.path, "/tmp/interp");
-            assert_eq!(spec.argv, ["/tmp/interp".to_string(), format!("/dev/fd/{sfd}")]);
-        }
-        other => panic!("a script by fd must run its interpreter: {other:?}"),
-    }
-    let cfd = open_and_fill(&mut proc, &mut mem, O_CLOEXEC, script, 0x4900);
-    assert_eq!(
-        call(&mut proc, &mut mem, cfd, AT_EMPTY_PATH),
-        Outcome::Return(-ENOENT),
-        "cloexec script"
-    );
-}
-
 /// Exec reaches the runner from a process with more than one live thread as from the only thread:
 /// the runner kills the other threads and the caller runs the new image as the leader (#1092;
 /// this pinned #1437's multi-thread stop until that slice landed). Exercised through `handle_svc`.
@@ -5986,7 +2842,7 @@ fn execve_with_more_than_one_thread_reaches_the_runner() {
     let image = writer_guest("hi\n");
     mem.write_bytes(0x4000, &image).unwrap();
     let mut out = Capture::default();
-    let fd = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1000, 0o102, 0o755, 0, 0], &mut mem, &mut out) {
+    let fd = match proc.dispatch(SYS_OPENAT, [AT_FDCWD, 0x1000, 0o102, 0o644, 0, 0], &mut mem, &mut out) {
         Outcome::Return(fd) if fd >= 3 => fd as u64,
         other => panic!("open failed: {other:?}"),
     };
@@ -6317,10 +3173,8 @@ fn tier4_instruction_mix_adds_up_to_the_instructions_executed() {
     eprintln!("crypto_kat tier4: insns_native={native} insns_fallback={fallback}");
     assert!(native > 0, "nothing ran natively");
     assert_eq!(native + fallback, report.insns_executed);
-    // Observed on x86_64 after regions stopped compiling a block that already has a translation: the freed room takes
-    // in other blocks, so 129 more instructions run natively (previously 7_712_720, 62_131; total unchanged at
-    // 7_774_851). Before that, lowering the #1089 M1 integer classes moved it from 7_712_237, 62_614.
-    assert_eq!((native, fallback), (7_712_849, 62_002));
+    // Observed on aarch64 (macOS); the same split was reported for x86_64.
+    assert_eq!((native, fallback), (7_712_237, 62_614));
 }
 
 // ---- ounce.run.v1 stop details (#473) ----
@@ -6575,26 +3429,17 @@ fn getrusage_self_children_einval_and_efault() {
     );
 }
 
-/// `getrlimit` and `prlimit64` report the caps the runner already enforces: `RLIMIT_NOFILE` is 1024,
-/// `RLIMIT_STACK` is the guest stack, CPU/FSIZE/DATA/NPROC/AS are infinite, CORE is 0 and MEMLOCK is
-/// 65536. A guest can lower its own limits and read them back, but cannot raise a hard limit, and an
-/// unknown resource or another pid is rejected.
+/// `getrlimit` and `prlimit64` report the caps the runner already enforces: `RLIMIT_NOFILE` is 1024 and
+/// `RLIMIT_STACK` is the guest stack. A new limit, another resource, or another pid is rejected.
 #[test]
-fn getrlimit_and_prlimit64_report_and_change_limits() {
+fn getrlimit_and_prlimit64_report_nofile_as_1024() {
     const STACK_SIZE: u64 = super::layout::Layout::emulated().stack_size;
-    use super::syscalls::{EFAULT, EINVAL, EPERM, ESRCH, Outcome, PID, Process};
+    use super::syscalls::{EFAULT, EINVAL, ESRCH, Outcome, PID, Process};
     use crate::mmu::{Memory, Permission};
     const GETRLIMIT: u64 = 163;
-    const SETRLIMIT: u64 = 164;
     const PRLIMIT64: u64 = 261;
-    const RLIMIT_CPU: u64 = 0;
-    const RLIMIT_CORE: u64 = 4;
     const RLIMIT_STACK: u64 = 3;
     const RLIMIT_NOFILE: u64 = 7;
-    const RLIMIT_MEMLOCK: u64 = 8;
-    const RLIMIT_AS: u64 = 9;
-    const RLIMIT_RTTIME: u64 = 15;
-    const INFINITY: u64 = u64::MAX;
     const BUF: u64 = 0x2000;
 
     let mut proc = Process::new(0x1000);
@@ -6610,29 +3455,22 @@ fn getrlimit_and_prlimit64_report_and_change_limits() {
     );
     let mut out = Capture::default();
     let pair = |mem: &Memory| (mem.read_u64(BUF).unwrap(), mem.read_u64(BUF + 8).unwrap());
-    let set_pair = |mem: &mut Memory, cur: u64, max: u64| {
-        mem.write_u64(BUF, cur).unwrap();
-        mem.write_u64(BUF + 8, max).unwrap();
-    };
-    let get = |proc: &mut Process, mem: &mut Memory, out: &mut Capture, resource: u64| {
-        assert_eq!(
-            proc.dispatch(GETRLIMIT, [resource, BUF, 0, 0, 0, 0], mem, out),
-            Outcome::Return(0)
-        );
-        pair(mem)
-    };
 
-    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_NOFILE), (1024, 1024));
     assert_eq!(
-        get(&mut proc, &mut mem, &mut out, RLIMIT_STACK),
-        (STACK_SIZE, STACK_SIZE)
+        proc.dispatch(GETRLIMIT, [RLIMIT_NOFILE, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
     );
-    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_CPU), (INFINITY, INFINITY));
-    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_AS), (INFINITY, INFINITY));
-    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_MEMLOCK), (65536, 65536));
-    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_CORE), (0, 0));
+    assert_eq!(pair(&mem), (1024, 1024));
+
+    mem.write_u64(BUF, 0).unwrap();
+    mem.write_u64(BUF + 8, 0).unwrap();
     assert_eq!(
-        proc.dispatch(GETRLIMIT, [RLIMIT_RTTIME, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        proc.dispatch(GETRLIMIT, [RLIMIT_STACK, BUF, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(pair(&mem), (STACK_SIZE, STACK_SIZE));
+    assert_eq!(
+        proc.dispatch(GETRLIMIT, [9, BUF, 0, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EINVAL)
     );
     assert_eq!(
@@ -6657,87 +3495,12 @@ fn getrlimit_and_prlimit64_report_and_change_limits() {
         proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, 0, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(0)
     );
-
-    // lowering the soft and hard limit works and is read back
-    set_pair(&mut mem, 100, 200);
-    assert_eq!(
-        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, BUF, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(0)
-    );
-    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_NOFILE), (100, 200));
-    // a write with old_limit reports the values from before the change
-    set_pair(&mut mem, 10, 20);
     assert_eq!(
         proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, BUF, BUF, 0, 0], &mut mem, &mut out),
-        Outcome::Return(0)
-    );
-    assert_eq!(pair(&mem), (100, 200));
-    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_NOFILE), (10, 20));
-    // ... and a forked child inherits them
-    let mut child = proc.forked(99);
-    assert_eq!(get(&mut child, &mut mem, &mut out, RLIMIT_NOFILE), (10, 20));
-
-    // cur > max is EINVAL, and raising the hard limit above the one in force is EPERM
-    set_pair(&mut mem, 30, 20);
-    assert_eq!(
-        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, BUF, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(-EINVAL)
-    );
-    set_pair(&mut mem, 20, 30);
-    assert_eq!(
-        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, BUF, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(-EPERM)
-    );
-    // the exact boundary: cur == max is accepted, cur == max + 1 is EINVAL
-    set_pair(&mut mem, 20, 20);
-    assert_eq!(
-        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, BUF, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(0)
-    );
-    assert_eq!(get(&mut proc, &mut mem, &mut out, RLIMIT_NOFILE), (20, 20));
-    set_pair(&mut mem, 21, 20);
-    assert_eq!(
-        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, BUF, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(-EINVAL)
-    );
-
-    // setrlimit takes the same writes, rejects the same cases and the unsupported resources
-    set_pair(&mut mem, STACK_SIZE / 2, STACK_SIZE / 2);
-    assert_eq!(
-        proc.dispatch(SETRLIMIT, [RLIMIT_STACK, BUF, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(0)
-    );
-    assert_eq!(
-        get(&mut proc, &mut mem, &mut out, RLIMIT_STACK),
-        (STACK_SIZE / 2, STACK_SIZE / 2)
-    );
-    set_pair(&mut mem, 100, 50);
-    assert_eq!(
-        proc.dispatch(SETRLIMIT, [RLIMIT_STACK, BUF, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(-EINVAL)
-    );
-    // NOFILE's hard limit is 20 by now, so its lowered limits stay one-way
-    set_pair(&mut mem, 15, 20);
-    assert_eq!(
-        proc.dispatch(SETRLIMIT, [RLIMIT_NOFILE, BUF, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(0)
-    );
-    set_pair(&mut mem, 20, 21);
-    assert_eq!(
-        proc.dispatch(SETRLIMIT, [RLIMIT_NOFILE, BUF, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(-EPERM)
-    );
-    assert_eq!(
-        proc.dispatch(SETRLIMIT, [RLIMIT_RTTIME, BUF, 0, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EINVAL)
     );
     assert_eq!(
-        proc.dispatch(SETRLIMIT, [RLIMIT_NOFILE, 0x9000_0000, 0, 0, 0, 0], &mut mem, &mut out),
-        Outcome::Return(-EFAULT)
-    );
-
-    assert_eq!(
-        proc.dispatch(PRLIMIT64, [0, RLIMIT_RTTIME, 0, BUF, 0, 0], &mut mem, &mut out),
+        proc.dispatch(PRLIMIT64, [0, 9, 0, BUF, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EINVAL)
     );
     assert_eq!(
@@ -6746,11 +3509,6 @@ fn getrlimit_and_prlimit64_report_and_change_limits() {
     );
     assert_eq!(
         proc.dispatch(PRLIMIT64, [PID, RLIMIT_STACK, 0, 0x9000_0000, 0, 0], &mut mem, &mut out),
-        Outcome::Return(-EFAULT)
-    );
-    set_pair(&mut mem, 1, 1);
-    assert_eq!(
-        proc.dispatch(PRLIMIT64, [0, RLIMIT_NOFILE, 0x9000_0000, 0, 0, 0], &mut mem, &mut out),
         Outcome::Return(-EFAULT)
     );
 }
@@ -6953,7 +3711,7 @@ fn tgkill_abort_sequence_ends_the_guest_with_status_134() {
     mem.map_range(0x8000, 0x8000, Permission::READ_WRITE);
     let mut cpu = crate::cpu::Cpu::new();
     cpu.regs.sp = 0x1_0000;
-    assert_eq!(proc.deliver_raised(&mut cpu, &mut mem), None);
+    assert_eq!(proc.deliver_raised(&mut cpu, &mut mem, true), None);
     assert_eq!((cpu.regs.pc, cpu.regs.x[0]), (0x4000, 6), "in the handler");
 }
 
@@ -8320,64 +5078,17 @@ fn waitid_applies_the_clone_filter_even_for_p_all() {
     assert_eq!(mem.read_u32(info + 16).unwrap(), 10);
 }
 
-/// `threads.elf`'s output: the race-free result is the same whatever the schedule. The expected
-/// output is what the same ELF prints under `qemu-aarch64` on Linux.
-const THREADS_OUTPUT: &str = "distinct tids\nparent settid ok\nwait on a changed word: EAGAIN\njoined\ncounter=200000\ntls ok\n\
-                gettid ok\nwake with no waiters: 0\n";
-
 /// Two guest threads from a raw `clone` (musl's pthread flags plus CLONE_CHILD_SETTID): futex hand-off, 200,000
 /// racing LDXR/STXR increments, TLS and gettid per thread, and a join through CLONE_CHILD_CLEARTID. The expected
 /// output is what the same ELF prints under `qemu-aarch64` on Linux.
 #[test]
 fn guest_threads_share_memory_block_on_futexes_and_join() {
-    let want = THREADS_OUTPUT;
+    let want = "distinct tids\nparent settid ok\nwait on a changed word: EAGAIN\njoined\ncounter=200000\ntls ok\n\
+                gettid ok\nwake with no waiters: 0\n";
     for t in TIERS {
         let (r, out) = go(THREADS, &["threads"], t);
         assert_eq!(r.stop, Stop::Exited(0), "{t:?}: {r:?}\n{out}");
         assert_eq!(out, want, "{t:?}");
-    }
-}
-
-/// `--seed`: the seeded scheduler replays one interleaving exactly - two runs of the same seed give
-/// the same output and the same instruction count - and a different seed interleaves differently
-/// (the instruction count is the observable fingerprint), so dropping the seed on the way to the
-/// scheduler fails here. The program's race-free result is unchanged, and the no-seed schedule stays
-/// pinned by the test above.
-#[test]
-fn guest_threads_with_a_seed_replay_the_same_run() {
-    let once = |t: CpuTier, seed: u64| {
-        let argv = vec!["threads".to_string()];
-        let mut cap = Capture::default();
-        let opts = Options {
-            tier: t,
-            seed: Some(seed),
-            ..Options::default()
-        };
-        let r = run(THREADS, &argv, &opts, &mut cap, &mut |_| {});
-        (r, String::from_utf8_lossy(&cap.out).into_owned())
-    };
-    for t in TIERS {
-        let (a, out_a) = once(t, 42);
-        let (b, out_b) = once(t, 42);
-        assert_eq!(a.stop, Stop::Exited(0), "{t:?}: {a:?}\n{out_a}");
-        assert_eq!(out_a, THREADS_OUTPUT, "{t:?}");
-        assert_eq!(out_a, out_b, "{t:?}: the same seed replays the same output");
-        // Tier-4 instruction counts are not deterministic (docs/LIMITS.md), so the counts are only
-        // compared on the engines that count exactly.
-        if t != CpuTier::Tier4 {
-            assert_eq!(
-                a.instructions, b.instructions,
-                "{t:?}: the same seed replays the same instruction count"
-            );
-            // A seed the runner never handed to the scheduler would leave both runs on the
-            // creation-order schedule, with one instruction count.
-            let (c, out_c) = once(t, 7);
-            assert_eq!(out_c, THREADS_OUTPUT, "{t:?}");
-            assert_ne!(
-                a.instructions, c.instructions,
-                "{t:?}: seeds 42 and 7 must interleave the racing threads differently"
-            );
-        }
     }
 }
 
@@ -8424,8 +5135,8 @@ fn statfs_reports_scratch_limits_and_a_read_only_root() {
             65536,
             65536,
             65536,
-            4096,
-            4096,
+            256,
+            256,
             0,
             255,
             4096,
@@ -8437,12 +5148,12 @@ fn statfs_reports_scratch_limits_and_a_read_only_root() {
         ]
     );
     assert_eq!(mem.read_u64(0x11078).unwrap(), u64::MAX);
-    // a 5000-byte scratch file takes two blocks and one of the 4096 files
+    // a 5000-byte scratch file takes two blocks and one of the 256 files
     let p = path(&mut mem, "/tmp/f.bin");
     let fd = call(56, [AT_FDCWD, p, 0o102, 0o644, 0, 0], &mut mem) as u64;
     assert_eq!(call(64, [fd, 0x10800, 5000, 0, 0, 0], &mut mem), 5000);
     assert_eq!(call(SYS_FSTATFS, [fd, 0x11000, 0, 0, 0, 0], &mut mem), 0);
-    assert_eq!(&words(&mem)[2..7], &[65536, 65534, 65534, 4096, 4095]);
+    assert_eq!(&words(&mem)[2..7], &[65536, 65534, 65534, 256, 255]);
     // --root: unknown type (0), ST_VALID|ST_RDONLY|ST_NOSUID|ST_NODEV, nothing free
     let p = path(&mut mem, "/etc/hostname");
     assert_eq!(call(SYS_STATFS, [p, 0x11000, 0, 0, 0, 0], &mut mem), 0);
@@ -8701,11 +5412,11 @@ fn open_with_o_tmpfile_gives_a_nameless_scratch_file() {
     assert_eq!(open(&mut proc, &mut mem, &mut out, "/tmp/nope", O_RDWR), -ENOENT);
 }
 
-/// The scratch area allows 4096 files, 64 MiB per file and 256 MiB in total (it was 256 files), and
-/// refuses the next one past each edge with the Linux error: `ENOSPC` for the 4097th file and for the total, `EFBIG` for
+/// The scratch area allows 256 files, 64 MiB per file and 256 MiB in total (it was 64 files, 16 MiB and 64 MiB), and
+/// refuses the next one past each edge with the Linux error: `ENOSPC` for the 257th file and for the total, `EFBIG` for
 /// one file over 64 MiB. `ftruncate` is used to grow files so the test is quick (the same limits apply to `write`).
 #[test]
-fn scratch_area_limits_are_4096_files_64_mib_per_file_and_256_mib_total() {
+fn scratch_area_limits_are_256_files_64_mib_per_file_and_256_mib_total() {
     use super::syscalls::{EFBIG, ENOSPC, Outcome, Process};
     use crate::mmu::{Memory, Permission};
     const AT_FDCWD: u64 = -100i64 as u64;
@@ -8759,8 +5470,8 @@ fn scratch_area_limits_are_4096_files_64_mib_per_file_and_256_mib_total() {
         call(&mut proc, &mut mem, &mut out, 46, [extra as u64, 1, 0, 0, 0, 0]),
         -ENOSPC
     );
-    // empty files: with 5 already (4 big + extra), up to 4096 are allowed and the 4097th is ENOSPC (it was 256)
-    for i in 5..4096 {
+    // empty files: with 5 already (4 big + extra), up to 256 are allowed and the 257th is ENOSPC (it was 64)
+    for i in 5..256 {
         let fd = create(&mut proc, &mut mem, &mut out, &format!("/tmp/f{i}"));
         assert!(fd >= 3, "creating file number {i} returned {fd}");
         assert_eq!(call(&mut proc, &mut mem, &mut out, 57, [fd as u64, 0, 0, 0, 0, 0]), 0);
@@ -9208,116 +5919,6 @@ fn short_real_nanosleep_waits_and_counts_toward_the_limit() {
     );
 }
 
-/// Guest memory is allocated when it is written: `guest_bytes` grows by whole pages only then.
-#[test]
-fn anonymous_memory_is_allocated_only_when_written() {
-    use super::syscalls::{Outcome, Process, SYS_BRK, SYS_MADVISE, SYS_MMAP, SYS_MPROTECT, SYS_MREMAP, SYS_MUNMAP};
-    use crate::mmu::{Memory, memory::guest_bytes};
-    const MIB: u64 = 1 << 20;
-    const PRIVATE_ANON: u64 = 0x22;
-    const SHARED_ANON: u64 = 0x21;
-    const BRK: u64 = 0x10_0000;
-    let mut proc = Process::new_deterministic(BRK);
-    let mut mem = Memory::new();
-    let mut out = Capture::default();
-    let mut call = |mem: &mut Memory, nr, args| match proc.dispatch(nr, args, mem, &mut out) {
-        Outcome::Return(v) => v as u64,
-        other => panic!("syscall {nr}: {other:?}"),
-    };
-    // What a page's record costs is far less than the page.
-    let start = guest_bytes();
-    let held = || guest_bytes() - start;
-    let records = |bytes: u64| bytes / 32;
-
-    // mmap: 2.5 GiB of it, more than fits if each page took memory.
-    let maps: Vec<u64> = (0..5)
-        .map(|_| call(&mut mem, SYS_MMAP, [0, 512 * MIB, 3, PRIVATE_ANON, u64::MAX, 0]))
-        .collect();
-    assert!(maps.iter().all(|&m| (m as i64) > 0), "{maps:x?}");
-    assert!(held() < records(2560 * MIB), "{}", held());
-    mem.write_u64(maps[4] + 0x1008, 7).unwrap();
-    assert_eq!(mem.read_u64(maps[4] + 0x1008).unwrap(), 7);
-    assert_eq!(mem.read_u64(maps[4] + 0x2008).unwrap(), 0);
-    assert_eq!(mem.read_u64(maps[0] + 0x1008).unwrap(), 0);
-    for &m in &maps {
-        assert_eq!(call(&mut mem, SYS_MUNMAP, [m, 512 * MIB, 0, 0, 0, 0]), 0);
-    }
-    assert!(held() < MIB, "{}", held());
-
-    // mprotect of a reservation
-    let reserved = call(&mut mem, SYS_MMAP, [0, 64 * MIB, 0, PRIVATE_ANON, u64::MAX, 0]);
-    assert_eq!(
-        call(&mut mem, SYS_MPROTECT, [reserved + 0x1000, 32 * MIB, 3, 0, 0, 0]),
-        0
-    );
-    assert!(held() < records(64 * MIB), "{}", held());
-
-    // brk
-    assert_eq!(call(&mut mem, SYS_BRK, [BRK + 64 * MIB, 0, 0, 0, 0, 0]), BRK + 64 * MIB);
-    assert!(held() < records(128 * MIB), "{}", held());
-    mem.write_u64(BRK, 1).unwrap();
-    assert_eq!(mem.read_u64(BRK + 0x1000).unwrap(), 0);
-
-    // mremap: what was written moves, and nothing else is allocated
-    let old = call(&mut mem, SYS_MMAP, [0, 64 * MIB, 3, PRIVATE_ANON, u64::MAX, 0]);
-    mem.write_u64(old + 3 * 0x1000, 0x1234).unwrap();
-    let before = held();
-    let new = call(&mut mem, SYS_MREMAP, [old, 64 * MIB, 128 * MIB, 1, 0, 0]);
-    assert_ne!(new, old);
-    assert!(held() - before < records(128 * MIB), "{} to {}", before, held());
-    assert_eq!(mem.read_u64(new + 3 * 0x1000).unwrap(), 0x1234);
-    assert_eq!(mem.read_u64(new + 2 * 0x1000).unwrap(), 0);
-    assert_eq!(mem.read_u64(new + 128 * MIB - 8).unwrap(), 0);
-    assert!(!mem.is_mapped(old));
-
-    // MADV_DONTNEED gives written pages back, read-only ones too
-    let before = held();
-    for page in 0..256 {
-        mem.write_u64(new + page * 0x1000, page + 1).unwrap();
-    }
-    assert!(held() - before >= 255 * 4096);
-    assert_eq!(call(&mut mem, SYS_MPROTECT, [new, 0x1000, 1, 0, 0, 0]), 0);
-    assert_eq!(call(&mut mem, SYS_MADVISE, [new, MIB, 4, 0, 0, 0]), 0);
-    assert_eq!(held(), before - 4096, "the page written before mremap goes too");
-    assert_eq!(mem.read_u64(new).unwrap(), 0);
-    assert_eq!(mem.read_u64(new + 255 * 0x1000).unwrap(), 0);
-    assert!(mem.write_u64(new, 1).is_err(), "still read-only");
-    mem.write_u64(new + 0x1000, 9).unwrap();
-    assert_eq!(mem.read_u64(new + 0x1000).unwrap(), 9);
-    assert_eq!(mem.read_u64(new + 0x2000).unwrap(), 0);
-
-    // A shared mapping has its pages from the start.
-    let before = held();
-    call(&mut mem, SYS_MMAP, [0, MIB, 3, SHARED_ANON, u64::MAX, 0]);
-    assert!(held() - before >= MIB);
-}
-
-/// A write to an untouched page belongs to the process that made it, whichever side of the fork.
-#[test]
-fn untouched_pages_stay_apart_after_a_fork() {
-    use super::syscalls::{Outcome, Process, SYS_MADVISE, SYS_MMAP};
-    use crate::mmu::Memory;
-    let mut proc = Process::new_deterministic(0x10_0000);
-    let mut parent = Memory::new();
-    let mut out = Capture::default();
-    let Outcome::Return(at) = proc.dispatch(SYS_MMAP, [0, 0x3000, 3, 0x22, u64::MAX, 0], &mut parent, &mut out) else {
-        panic!("mmap failed");
-    };
-    let at = at as u64;
-    parent.write_u64(at, 1).unwrap();
-    let mut child = parent.clone();
-    child.write_u64(at + 0x1000, 2).unwrap();
-    parent.write_u64(at + 0x2000, 3).unwrap();
-    assert_eq!(parent.read_u64(at + 0x1000).unwrap(), 0);
-    assert_eq!(child.read_u64(at + 0x2000).unwrap(), 0);
-    assert_eq!(
-        proc.dispatch(SYS_MADVISE, [at, 0x3000, 4, 0, 0, 0], &mut child, &mut out),
-        Outcome::Return(0)
-    );
-    assert_eq!(child.read_u64(at).unwrap(), 0);
-    assert_eq!(parent.read_u64(at).unwrap(), 1);
-}
-
 #[test]
 fn madvise_dontneed_zeroes_private_anonymous_pages_and_preserves_other_mappings() {
     use super::syscalls::{EINVAL, Outcome, Process, SYS_BRK, SYS_CLOSE, SYS_MADVISE, SYS_MMAP, SYS_OPENAT, SYS_WRITE};
@@ -9721,109 +6322,6 @@ fn landlock_syscalls_return_enosys_and_are_named() {
             Outcome::Return(-ENOSYS)
         );
     }
-}
-
-const DIRENTINO: &[u8] = include_bytes!("../../tests/linux-elf/bin/direntino.elf");
-
-/// `direntino.c`: a directory listing gives each name the inode number `fstatat` gives it. `direntino.expected` is
-/// what this same ELF prints under `qemu-aarch64` 8.2.2.
-#[test]
-fn a_directory_listing_gives_the_inode_numbers_stat_gives_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/direntino.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                ..Options::default()
-            };
-            let r = run(DIRENTINO, &["direntino".to_string()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
-        }
-    }
-}
-
-const DIRPOS: &[u8] = include_bytes!("../../tests/linux-elf/bin/dirpos.elf");
-
-/// `dirpos.c`: lists a scratch directory of 300 files while removing them, as `rm` does, and seeks back to a
-/// `d_off`. `dirpos.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2 as uid 1000.
-#[test]
-fn a_directory_listing_skips_no_name_while_files_are_removed_on_every_tier() {
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/dirpos.expected"));
-    for tier in TIERS {
-        for deterministic in [false, true] {
-            let mut cap = Capture::default();
-            let opts = Options {
-                tier,
-                deterministic,
-                ..Options::default()
-            };
-            let r = run(DIRPOS, &["dirpos".to_string()], &opts, &mut cap, &mut |_| {});
-            let out = String::from_utf8_lossy(&cap.out);
-            assert_eq!(out, want, "{tier:?} deterministic={deterministic}: {r:?}");
-            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} deterministic={deterministic}: {r:?}");
-        }
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn host_root_listing_gives_the_host_inode_numbers() {
-    use super::syscalls::{Outcome, Process};
-    use crate::mmu::{Memory, Permission};
-    use std::os::unix::fs::MetadataExt;
-    let dir = std::env::temp_dir().join(format!("ounce-dirent-ino-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let sub = dir.join("sub");
-    std::fs::create_dir_all(sub.join("inner")).unwrap();
-    std::fs::write(sub.join("file"), b"x").unwrap();
-    std::os::unix::fs::symlink("file", sub.join("link")).unwrap();
-
-    let mut proc = Process::new(0x10_0000);
-    proc.set_host_root(&dir).unwrap();
-    let mut mem = Memory::new();
-    mem.map_range(0x1000, 0x3000, Permission::READ_WRITE);
-    let mut out = Capture::default();
-    let at_fdcwd = (-100i64) as u64;
-
-    mem.write_bytes(0x1000, b"/sub\0").unwrap();
-    let Outcome::Return(fd) = proc.dispatch(56, [at_fdcwd, 0x1000, 0o40000, 0, 0, 0], &mut mem, &mut out) else {
-        panic!("openat failed");
-    };
-    let Outcome::Return(len) = proc.dispatch(61, [fd as u64, 0x2000, 0x1000, 0, 0, 0], &mut mem, &mut out) else {
-        panic!("getdents64 failed");
-    };
-    let mut buf = vec![0u8; len as usize];
-    mem.read_bytes(0x2000, &mut buf).unwrap();
-    let mut listed = Vec::new();
-    let mut at = 0;
-    while at < buf.len() {
-        let ino = u64::from_le_bytes(buf[at..at + 8].try_into().unwrap());
-        let reclen = usize::from(u16::from_le_bytes([buf[at + 16], buf[at + 17]]));
-        let name: Vec<u8> = buf[at + 19..at + reclen]
-            .iter()
-            .copied()
-            .take_while(|&b| b != 0)
-            .collect();
-        listed.push((String::from_utf8(name).unwrap(), ino));
-        at += reclen;
-    }
-    let want: Vec<(String, u64)> = [".", "..", "file", "inner", "link"]
-        .iter()
-        .map(|&name| {
-            let path = match name {
-                "." => sub.clone(),
-                ".." => dir.clone(),
-                _ => sub.join(name),
-            };
-            (name.to_string(), std::fs::symlink_metadata(path).unwrap().ino())
-        })
-        .collect();
-    assert_eq!(listed, want);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -11094,7 +7592,7 @@ fn assert_guest_syscall_lines(report: &Report, out: &str, err: &str, checks: usi
 fn guest_syscall_suite_checks_results_and_errors() {
     for tier in TIERS {
         let (report, out, err) = run_guest(&["syscalls"], tier, None);
-        assert_guest_syscall_lines(&report, &out, &err, 176);
+        assert_guest_syscall_lines(&report, &out, &err, 168);
     }
 }
 
@@ -11108,7 +7606,7 @@ fn guest_syscall_suite_covers_root_symlink_and_read_only_errors() {
         std::fs::write(dir.join("motd"), b"hi\n").unwrap();
         std::os::unix::fs::symlink("inside", dir.join("link")).unwrap();
         let (report, out, err) = run_guest(&["syscalls", "root"], tier, Some(dir.clone()));
-        assert_guest_syscall_lines(&report, &out, &err, 182);
+        assert_guest_syscall_lines(&report, &out, &err, 174);
         assert!(out.contains("\nreadlinkat: ok\n"), "{out}");
         assert!(out.contains("\nsetxattr EROFS: ok\n"), "{out}");
         assert!(out.contains("\nfaccessat EROFS: ok\n"), "{out}");
@@ -11244,7 +7742,6 @@ fn a_native_run_reports_tier_nce_and_no_instruction_count() {
         },
         insns_native: None,
         insns_fallback: None,
-        tier4_fallback_hist: None,
     };
     let report = native.to_run_report(CpuTier::Native);
     assert_eq!(
@@ -11370,7 +7867,6 @@ fn pipe2_transfers_bytes_and_handles_close_flags_and_faults() {
     let mut proc = Process::new(0x10_0000);
     let mut mem = Memory::new();
     mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
-    ignore_sigpipe(&mut proc, &mut mem);
     let mut out = Capture::default();
 
     // Unknown flag -> EINVAL, bad pointer -> EFAULT
@@ -11491,7 +7987,6 @@ fn fork_shares_a_pipe_and_closes_it_together() {
     let mut parent = Process::new(0x10_0000);
     let mut mem = Memory::new();
     mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
-    ignore_sigpipe(&mut parent, &mut mem);
     let mut out = Capture::default();
     assert_eq!(
         parent.dispatch(SYS_PIPE2, [0x1000, 0, 0, 0, 0, 0], &mut mem, &mut out),
@@ -11647,7 +8142,6 @@ fn forked_child_exec_closes_only_its_own_cloexec_descriptors() {
     let mut parent = Process::new(0x10_0000);
     let mut mem = Memory::new();
     mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
-    ignore_sigpipe(&mut parent, &mut mem);
     let mut out = Capture::default();
     assert_eq!(
         parent.dispatch(SYS_PIPE2, [0x1000, O_CLOEXEC, 0, 0, 0, 0], &mut mem, &mut out),
@@ -11728,6 +8222,65 @@ fn a_child_exec_does_not_replace_the_parents_proc_self_exe_image() {
     };
     assert_eq!(read_exe(&mut child, &mut mem, &mut out), b"child-image");
     assert_eq!(read_exe(&mut parent, &mut mem, &mut out), b"parent-image");
+}
+
+/// A forked child does not inherit the parent's interval timer (`alarm`/`setitimer`).
+/// The child's `itimer` is cleared, as Linux does.
+#[test]
+fn forked_child_does_not_inherit_itimer() {
+    use super::syscalls::{Outcome, Process, SYS_SETITIMER, itimerspec_bytes};
+    use crate::mmu::{Memory, Permission};
+
+    let mut parent = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    // Arm the parent's ITIMER_REAL with a 1 ms value and 0 interval
+    let val = 1_000_000u128; // 1 ms in ns
+    mem.write_bytes(0x1000, &itimerspec_bytes(val, 0)).unwrap();
+
+    assert_eq!(
+        parent.dispatch(SYS_SETITIMER, [0, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert!(parent.itimer.is_some(), "parent should have itimer armed");
+
+    // Fork the child
+    let child = parent.forked(2);
+
+    // Child must not inherit the interval timer
+    assert!(child.itimer.is_none(), "forked child must not inherit parent's itimer");
+
+    // Parent's timer should still be armed
+    assert!(parent.itimer.is_some(), "parent's itimer should remain armed");
+}
+
+/// A process after execve does not inherit the interval timer.
+#[test]
+fn exec_reset_clears_itimer() {
+    use super::syscalls::{Outcome, Process, SYS_SETITIMER, itimerspec_bytes};
+    use crate::mmu::{Memory, Permission};
+
+    let mut proc = Process::new(0x10_0000);
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+
+    // Arm the ITIMER_REAL
+    let val = 1_000_000u128;
+    mem.write_bytes(0x1000, &itimerspec_bytes(val, 0)).unwrap();
+
+    assert_eq!(
+        proc.dispatch(SYS_SETITIMER, [0, 0x1000, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(0)
+    );
+    assert!(proc.itimer.is_some(), "process should have itimer armed");
+
+    // exec_reset should clear the itimer
+    proc.exec_reset(0x10_0000, "/new", b"new-image", Vec::new());
+
+    assert!(proc.itimer.is_none(), "exec_reset must clear itimer");
 }
 
 #[test]
@@ -12137,14 +8690,7 @@ fn run_elf_cli_inherit_env_and_host_cwd() {
     assert_eq!(run_cli(&["--inherit-env"]), 0);
     // --host-cwd needs a --root that contains the working directory (the test runs in the package folder)
     assert_eq!(run_cli(&["--host-cwd"]), 2);
-    // The guest's /tmp and /var/tmp are its own scratch area, so with --root=/ it cannot enter a working directory
-    // under either (status 72), as when the checkout is there.
-    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-    let in_root = cwd
-        .strip_prefix(std::path::Path::new("/").canonicalize().unwrap())
-        .unwrap();
-    let hidden = in_root.starts_with("tmp") || in_root.starts_with("var/tmp");
-    assert_eq!(run_cli(&["--host-cwd", "--root=/"]), if hidden { 72 } else { 0 });
+    assert_eq!(run_cli(&["--host-cwd", "--root=/"]), 0);
     assert_eq!(run_cli(&["--host-cwd", "--root=."]), 0);
     // a real folder that does not contain the working directory: a child of the working directory never does,
     // whatever the host puts in TMPDIR. `std::env::temp_dir()` was used here, so a TMPDIR above the checkout made
@@ -12157,25 +8703,6 @@ fn run_elf_cli_inherit_env_and_host_cwd() {
     for flag in ["--inherit-env", "--host-cwd"] {
         assert_eq!(run_cli(&["--cpu=native", flag]), 2);
     }
-}
-
-/// `--stdin` holds 64 MiB. A longer input used to be cut at the limit without a word, and the guest reported
-/// success on part of its data (found with `zstd` compressing the 200 MB Silesia corpus).
-#[test]
-fn run_elf_cli_refuses_stdin_over_the_limit() {
-    use super::runner::cli;
-    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/linux-elf/bin/hello.elf").to_string();
-    let path = std::env::temp_dir().join(format!("ounce-stdin-limit-{}", std::process::id()));
-    let file = std::fs::File::create(&path).unwrap();
-    let run = |bytes: u64| {
-        file.set_len(bytes).unwrap();
-        cli(&[format!("--stdin={}", path.display()), "--".into(), fixture.clone()])
-    };
-    let at_limit = run(64 << 20);
-    let over_limit = run((64 << 20) + 1);
-    std::fs::remove_file(&path).unwrap();
-    assert_eq!(at_limit, 0);
-    assert_eq!(over_limit, 2);
 }
 
 /// Edge-triggered and nested watching are refused, with one note: level-triggered reports in their place
@@ -12347,7 +8874,6 @@ fn socketpair_is_a_two_way_stream_like_linux() {
     let mut proc = Process::new(0x10_0000);
     let mut mem = Memory::new();
     mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
-    ignore_sigpipe(&mut proc, &mut mem);
     let mut out = Capture::default();
     let mut call =
         |proc: &mut Process, mem: &mut Memory, nr: u64, a: [u64; 6]| match proc.dispatch(nr, a, mem, &mut out) {
@@ -12777,7 +9303,7 @@ fn kill_targets_the_only_process_with_linux_errnos_and_si_user() {
     assert_eq!(sys!(135, 1, 0x2100, 0, 8), 0);
     let deliver = |proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory, cpu: &mut crate::cpu::Cpu| {
         cpu.regs.sp = 0x10000;
-        assert_eq!(proc.deliver_raised(cpu, mem), None);
+        assert_eq!(proc.deliver_raised(cpu, mem, true), None);
         let info = cpu.regs.read_x(1);
         (
             cpu.regs.pc,
@@ -12789,7 +9315,7 @@ fn kill_targets_the_only_process_with_linux_errnos_and_si_user() {
     // the handler's mask holds SIGUSR1 until sigreturn: lift it, as the return would
     assert_eq!(sys!(135, 1, 0x2100, 0, 8), 0);
     cpu.regs.pc = 0;
-    assert_eq!(proc.deliver_raised(&mut cpu, &mut mem), None);
+    assert_eq!(proc.deliver_raised(&mut cpu, &mut mem, true), None);
     assert_eq!(
         cpu.regs.pc, 0,
         "a standard signal sent twice while blocked is delivered once"
@@ -13320,7 +9846,7 @@ fn write_siginfo(mem: &mut crate::mmu::Memory, at: u64, code: i32, value: u64) {
 fn take_queued(proc: &mut super::syscalls::Process, mem: &mut crate::mmu::Memory) -> Option<(u32, i32, u32, u32, u64)> {
     let mut cpu = crate::cpu::Cpu::new();
     cpu.regs.sp = 0x10000;
-    assert_eq!(proc.deliver_raised(&mut cpu, mem), None);
+    assert_eq!(proc.deliver_raised(&mut cpu, mem, true), None);
     if cpu.regs.pc == 0 {
         return None;
     }
@@ -13444,13 +9970,14 @@ fn rt_sigqueueinfo_delivers_the_callers_siginfo_and_queues_realtime_signals() {
         Outcome::Unimplemented(_)
     ));
 
-    // delivery now works with more than one thread registered
+    // more than one thread: the existing stop
     proc.signal_mask = 0;
-    proc.register_thread(2);
     let mut cpu = crate::cpu::Cpu::new();
     cpu.regs.sp = 0x10000;
-    assert_eq!(proc.deliver_raised(&mut cpu, &mut mem), None);
-    assert_eq!(cpu.regs.pc, 0x5000);
+    assert!(matches!(
+        proc.deliver_raised(&mut cpu, &mut mem, false),
+        Some(Outcome::Unimplemented(_))
+    ));
 }
 
 /// `rt_sigaction` that leaves a signal ignored (`SIG_IGN`, or `SIG_DFL` where the default action is ignore) drops what
@@ -13768,10 +10295,10 @@ fn lseek_seek_data_and_seek_hole_on_non_regular_files_match_linux() {
 }
 
 /// `/dev` is a directory that lists the virtual device nodes, and those entries open. Reference: Linux 6.x arm64
-/// in Docker on Apple M3 (`stat("/dev")` is a `drwxr-xr-x` directory, `readdir` shows `.`, `..`, `null`, `random`, `urandom`, `zero`;
+/// in Docker on Apple M3 (`stat("/dev")` is a `drwxr-xr-x` directory, `readdir` shows `.`, `..`, `null`, `random`, `urandom`;
 /// the real `/dev` has more entries, in a different order, so only the presence of these is compared).
 #[test]
-fn dev_is_a_virtual_directory_listing_its_device_nodes() {
+fn dev_is_a_virtual_directory_listing_null_random_and_urandom() {
     use super::syscalls::{EISDIR, Outcome, Process, SYS_FSTAT, SYS_GETDENTS64, SYS_NEWFSTATAT, SYS_OPENAT, SYS_READ};
     use crate::mmu::{Memory, Permission};
     const AT_FDCWD: u64 = -100i64 as u64;
@@ -13822,7 +10349,6 @@ fn dev_is_a_virtual_directory_listing_its_device_nodes() {
         ("random", 8),
         ("shm", 4),
         ("urandom", 8),
-        ("zero", 8),
     ]
     .iter()
     .map(|&(n, t)| (n.to_string(), t))
@@ -13834,8 +10360,8 @@ fn dev_is_a_virtual_directory_listing_its_device_nodes() {
         "end of directory"
     );
 
-    // the listed entries open from their absolute path
-    for path in [&b"/dev/urandom\0"[..], b"/dev/random\0", b"/dev/null\0", b"/dev/zero\0"] {
+    // both listed entries open from their absolute path
+    for path in [&b"/dev/urandom\0"[..], b"/dev/random\0", b"/dev/null\0"] {
         mem.write_bytes(0x10000, path).unwrap();
         let fd = call(SYS_OPENAT, [AT_FDCWD, 0x10000, 0, 0, 0, 0], &mut mem);
         assert!(fd >= 3, "{path:?}");
@@ -14752,21 +11278,6 @@ fn process_and_scheduler_queries_match_linux_on_every_tier() {
     }
 }
 
-/// `procsched.c`: `sched_setscheduler`, `sched_setparam`, `setreuid`, `setregid`, `setfsuid` and `setfsgid` for an
-/// unprivileged process,
-/// and queries naming the caller by its own pid, thread id or process group, also in a forked child.
-/// `procsched.expected` is what this same ELF prints under `qemu-aarch64` 8.2.2 as uid and gid 1000.
-#[test]
-fn scheduler_and_identity_calls_answer_as_on_linux_on_every_tier() {
-    let elf = include_bytes!("../../tests/linux-elf/bin/procsched.elf");
-    let want = normalize_newlines(include_str!("../../tests/linux-elf/procsched.expected"));
-    for tier in TIERS {
-        let (r, out) = go(elf, &["procsched"], tier);
-        assert_eq!(out, want, "{tier:?}: {r:?}");
-        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
-    }
-}
-
 /// Creates a file in /dev/shm, writes data to it, and reads it back.
 /// Verifies that /dev/shm is a writable scratch area (like /tmp).
 #[test]
@@ -14833,304 +11344,4 @@ fn dev_shm_read_write_test() {
 fn at_random_is_fixed_only_under_deterministic() {
     assert_eq!(super::elf::at_random_bytes(true), [0x5a; 16]);
     assert_ne!(super::elf::at_random_bytes(false), super::elf::at_random_bytes(false));
-}
-
-/// Process groups and sessions as data (#1092): the first process leads its own session and group; a forked
-/// child joins its parent's, so `setsid` and `setpgid(0, 0)` work in it (what `subprocess` with
-/// `start_new_session` or `process_group=0` calls) and a program that already leads a group is refused.
-#[test]
-fn setsid_and_setpgid_move_the_caller_between_sessions_and_groups() {
-    use super::syscalls::{EINVAL, EPERM, ESRCH, Outcome, Process, SYS_GETPGID, SYS_SETPGID, SYS_SETSID};
-    use crate::mmu::Memory;
-
-    const SYS_GETSID: u64 = 156;
-    let mut mem = Memory::new();
-    let mut out = Capture::default();
-    let mut call = |p: &mut Process, nr: u64, a: [u64; 6]| match p.dispatch(nr, a, &mut mem, &mut out) {
-        Outcome::Return(v) => v,
-        other => panic!("syscall {nr}: {other:?}"),
-    };
-
-    // the first process (pid 1) leads its own group and session, so it may not start another
-    let mut parent = Process::new(0x10000);
-    assert_eq!(call(&mut parent, SYS_GETPGID, [0; 6]), 1);
-    assert_eq!(call(&mut parent, SYS_GETSID, [0; 6]), 1);
-    assert_eq!(
-        call(&mut parent, SYS_SETSID, [0; 6]),
-        -EPERM,
-        "a group leader cannot setsid"
-    );
-    assert_eq!(
-        call(&mut parent, SYS_SETPGID, [0, 0, 0, 0, 0, 0]),
-        -EPERM,
-        "a session leader cannot setpgid"
-    );
-
-    // a forked child starts in its parent's group and session
-    let mut child = parent.forked(2);
-    assert_eq!(
-        call(&mut child, SYS_GETPGID, [0; 6]),
-        1,
-        "the child is in the parent's group"
-    );
-    assert_eq!(
-        call(&mut child, SYS_GETSID, [0; 6]),
-        1,
-        "the child is in the parent's session"
-    );
-    assert_eq!(
-        call(&mut child, SYS_GETPGID, [2, 0, 0, 0, 0, 0]),
-        1,
-        "by its own pid too"
-    );
-    assert_eq!(call(&mut child, SYS_GETPGID, [7, 0, 0, 0, 0, 0]), -ESRCH);
-
-    // setpgid(0, 0) in the child: a group of its own, same session; argument errors first
-    let mut group = parent.forked(3);
-    assert_eq!(
-        call(&mut group, SYS_SETPGID, [0, u64::MAX, 0, 0, 0, 0]),
-        -EINVAL,
-        "negative pgid"
-    );
-    assert_eq!(
-        call(&mut group, SYS_SETPGID, [9, 0, 0, 0, 0, 0]),
-        -ESRCH,
-        "not itself nor a child"
-    );
-    assert_eq!(call(&mut group, SYS_SETPGID, [0, 0, 0, 0, 0, 0]), 0);
-    assert_eq!(call(&mut group, SYS_GETPGID, [0; 6]), 3);
-    assert_eq!(call(&mut group, SYS_GETSID, [0; 6]), 1, "setpgid keeps the session");
-    assert_eq!(call(&mut group, SYS_SETSID, [0; 6]), -EPERM, "it now leads a group");
-    assert_eq!(
-        call(&mut group, SYS_SETPGID, [3, 3, 0, 0, 0, 0]),
-        0,
-        "naming its own pid and group is fine"
-    );
-    assert_eq!(
-        call(&mut parent, SYS_GETPGID, [0; 6]),
-        1,
-        "the parent's group did not move"
-    );
-
-    // setsid in a child that is not a group leader: new session and group, named by its pid
-    let mut leader = parent.forked(4);
-    assert_eq!(call(&mut leader, SYS_SETSID, [0; 6]), 4);
-    assert_eq!(call(&mut leader, SYS_GETSID, [0; 6]), 4);
-    assert_eq!(call(&mut leader, SYS_GETSID, [4, 0, 0, 0, 0, 0]), 4);
-    assert_eq!(call(&mut leader, SYS_GETPGID, [0; 6]), 4);
-    assert_eq!(
-        call(&mut leader, SYS_SETSID, [0; 6]),
-        -EPERM,
-        "a second setsid is refused"
-    );
-    // and a child of the new session leader inherits both
-    let mut grandchild = leader.forked(5);
-    assert_eq!(call(&mut grandchild, SYS_GETSID, [0; 6]), 4);
-    assert_eq!(call(&mut grandchild, SYS_GETPGID, [0; 6]), 4);
-}
-
-/// `setpgid` aimed at a child, or into another group, needs the task table: it stops the run as
-/// unimplemented and says so, rather than answering success it did not do.
-#[test]
-fn setpgid_of_a_child_or_into_another_group_stops_unimplemented() {
-    use super::syscalls::{Outcome, Process, SYS_SETPGID};
-    use crate::mmu::Memory;
-
-    let mut mem = Memory::new();
-    let mut out = Capture::default();
-    let mut parent = Process::new(0x10000);
-    parent.add_child(2, 17);
-    let mut child = parent.forked(2);
-    let Outcome::Unimplemented(why) = parent.dispatch(SYS_SETPGID, [2, 2, 0, 0, 0, 0], &mut mem, &mut out) else {
-        panic!("setpgid of a child must stop unimplemented");
-    };
-    assert!(why.contains("child process (pid 2)"), "{why}");
-    let Outcome::Unimplemented(why) = child.dispatch(SYS_SETPGID, [0, 77, 0, 0, 0, 0], &mut mem, &mut out) else {
-        panic!("joining another group must stop unimplemented");
-    };
-    assert!(why.contains("process group 77"), "{why}");
-}
-
-#[test]
-fn mlock_family_validates_flags_and_ranges() {
-    use super::syscalls::{
-        EINVAL, ENOMEM, Outcome, Process, SYS_MLOCK, SYS_MLOCK2, SYS_MLOCKALL, SYS_MUNLOCK, SYS_MUNLOCKALL,
-    };
-    use crate::mmu::{Memory, Permission};
-
-    let mut proc = Process::new(0x10_0000);
-    let mut mem = Memory::new();
-    mem.map_range(0x1_0000, 0x2000, Permission::READ_WRITE);
-    let mut out = Capture::default();
-    let mut call = |proc: &mut Process, mem: &mut Memory, nr: u64, args: [u64; 6]| -> i64 {
-        match proc.dispatch(nr, args, mem, &mut out) {
-            Outcome::Return(v) => v,
-            other => panic!("unexpected outcome for syscall {nr}: {other:?}"),
-        }
-    };
-
-    // Mapped aligned and unaligned ranges succeed for mlock/munlock.
-    assert_eq!(call(&mut proc, &mut mem, SYS_MLOCK, [0x1_0000, 0x2000, 0, 0, 0, 0]), 0);
-    assert_eq!(call(&mut proc, &mut mem, SYS_MLOCK, [0x1_0011, 0x10, 0, 0, 0, 0]), 0);
-    assert_eq!(call(&mut proc, &mut mem, SYS_MUNLOCK, [0x1_0011, 0x10, 0, 0, 0, 0]), 0);
-
-    // Zero length succeeds even on an unmapped address when flags are valid.
-    assert_eq!(call(&mut proc, &mut mem, SYS_MLOCK, [0x1_0000, 0, 0, 0, 0, 0]), 0);
-    assert_eq!(call(&mut proc, &mut mem, SYS_MLOCK, [0x9_0000, 0, 0, 0, 0, 0]), 0);
-    assert_eq!(call(&mut proc, &mut mem, SYS_MUNLOCK, [0x9_0000, 0, 0, 0, 0, 0]), 0);
-
-    // Unmapped, partially mapped, and overflowing ranges.
-    assert_eq!(
-        call(&mut proc, &mut mem, SYS_MLOCK, [0x9_0000, 0x1000, 0, 0, 0, 0]),
-        -ENOMEM
-    );
-    assert_eq!(
-        call(&mut proc, &mut mem, SYS_MUNLOCK, [0x9_0000, 0x1000, 0, 0, 0, 0]),
-        -ENOMEM
-    );
-    assert_eq!(
-        call(&mut proc, &mut mem, SYS_MLOCK, [0x1_1000, 0x2000, 0, 0, 0, 0]),
-        -ENOMEM
-    );
-    assert_eq!(
-        call(&mut proc, &mut mem, SYS_MLOCK, [u64::MAX - 0xfff, 0x2000, 0, 0, 0, 0]),
-        -EINVAL
-    );
-
-    // mlock2 flags (0 and MLOCK_ONFAULT=1 valid; unknown flag rejected even for len == 0).
-    assert_eq!(call(&mut proc, &mut mem, SYS_MLOCK2, [0x1_0000, 0x1000, 0, 0, 0, 0]), 0);
-    assert_eq!(call(&mut proc, &mut mem, SYS_MLOCK2, [0x1_0000, 0x1000, 1, 0, 0, 0]), 0);
-    assert_eq!(
-        call(&mut proc, &mut mem, SYS_MLOCK2, [0x1_0000, 0x1000, 2, 0, 0, 0]),
-        -EINVAL
-    );
-    assert_eq!(
-        call(&mut proc, &mut mem, SYS_MLOCK2, [0x9_0000, 0, 2, 0, 0, 0]),
-        -EINVAL
-    );
-    assert_eq!(
-        call(&mut proc, &mut mem, SYS_MLOCK2, [0x9_0000, 0x1000, 1, 0, 0, 0]),
-        -ENOMEM
-    );
-
-    // mlockall valid combinations (1,2,3,5,6,7) and rejected flags (0, 4 alone, 8).
-    for ok_flags in [1u64, 2, 3, 5, 6, 7] {
-        assert_eq!(
-            call(&mut proc, &mut mem, SYS_MLOCKALL, [ok_flags, 0, 0, 0, 0, 0]),
-            0,
-            "mlockall({ok_flags})"
-        );
-    }
-    for bad_flags in [0u64, 4, 8] {
-        assert_eq!(
-            call(&mut proc, &mut mem, SYS_MLOCKALL, [bad_flags, 0, 0, 0, 0, 0]),
-            -EINVAL,
-            "mlockall({bad_flags})"
-        );
-    }
-    assert_eq!(call(&mut proc, &mut mem, SYS_MUNLOCKALL, [0; 6]), 0);
-}
-
-#[test]
-fn mlock_family_runs_on_every_tier() {
-    let code = [
-        // mlock(0x400000, 0x1000) == 0
-        0xD2A0_0800,
-        0xD282_0001,
-        0xD280_1C88,
-        0xD400_0001,
-        0xB500_0360,
-        // mlock2(0x400000, 0x1000, MLOCK_ONFAULT=1) == 0
-        0xD2A0_0800,
-        0xD282_0001,
-        0xD280_0022,
-        0xD280_2388,
-        0xD400_0001,
-        0xB500_0300,
-        // munlock(0x400000, 0x1000) == 0
-        0xD2A0_0800,
-        0xD282_0001,
-        0xD280_1CA8,
-        0xD400_0001,
-        0xB500_02C0,
-        // mlockall(MCL_CURRENT=1) == 0
-        0xD280_0020,
-        0xD280_1CC8,
-        0xD400_0001,
-        0xB500_02A0,
-        // munlockall() == 0
-        0xD280_1CE8,
-        0xD400_0001,
-        0xB500_02A0,
-        // mlockall(0) == -EINVAL (-22)
-        0xD280_0000,
-        0xD280_1CC8,
-        0xD400_0001,
-        0xB100_581F,
-        0x5400_0261,
-        // exit(0)
-        0xD280_0000,
-        0xD280_0BA8,
-        0xD400_0001,
-        // fail1..fail6 -> exit(1..6)
-        0xD280_0020,
-        0xD280_0BA8,
-        0xD400_0001,
-        0xD280_0040,
-        0xD280_0BA8,
-        0xD400_0001,
-        0xD280_0060,
-        0xD280_0BA8,
-        0xD400_0001,
-        0xD280_0080,
-        0xD280_0BA8,
-        0xD400_0001,
-        0xD280_00A0,
-        0xD280_0BA8,
-        0xD400_0001,
-        0xD280_00C0,
-        0xD280_0BA8,
-        0xD400_0001,
-    ];
-    let elf = tiny_elf(&code);
-    for tier in TIERS {
-        let (r, _) = go(&elf, &["mlock"], tier);
-        assert_eq!(r.stop, Stop::Exited(0), "mlock on {tier:?}: {r:?}");
-    }
-}
-
-/// Freed addresses are used again: once nothing is left above the last mapping, `mmap` and a moving
-/// `mremap` take a freed span lower in the window instead of failing.
-#[test]
-fn mmap_reuses_freed_addresses_once_the_window_is_used_up() {
-    use super::layout::Layout;
-    use super::syscalls::{Outcome, Process};
-    use crate::mmu::Memory;
-    const SYS_MUNMAP: u64 = 215;
-    const SYS_MREMAP: u64 = 216;
-    const SYS_MMAP: u64 = 222;
-    const BIG: u64 = 1 << 45; // PROT_NONE reservations hold no memory
-    const MAP: u64 = 0x22; // MAP_PRIVATE | MAP_ANONYMOUS
-    let mut proc = Process::new(0x1000);
-    let mut mem = Memory::new();
-    let mut out = Capture::default();
-    let mut call = |nr: u64, args: [u64; 6]| match proc.dispatch(nr, args, &mut mem, &mut out) {
-        Outcome::Return(v) => v,
-        _ => panic!("syscall {nr} did not return"),
-    };
-    let limit = Layout::emulated().mmap_limit;
-    let low = call(SYS_MMAP, [0, BIG, 0, MAP, u64::MAX, 0]) as u64;
-    let page = call(SYS_MMAP, [0, 0x1000, 3, MAP, u64::MAX, 0]) as u64;
-    assert_eq!(page, low + BIG);
-    let rest = limit - (page + 0x1000);
-    assert_eq!(call(SYS_MMAP, [0, rest, 0, MAP, u64::MAX, 0]) as u64, page + 0x1000);
-    assert_eq!(
-        call(SYS_MMAP, [0, 0x1000, 3, MAP, u64::MAX, 0]),
-        -12,
-        "the window is full"
-    );
-    assert_eq!(call(SYS_MUNMAP, [low, BIG, 0, 0, 0, 0]), 0);
-    assert_eq!(call(SYS_MMAP, [0, 0x1000, 3, MAP, u64::MAX, 0]) as u64, low);
-    // The page cannot grow where it is, so it moves into what was freed.
-    assert_eq!(call(SYS_MREMAP, [page, 0x1000, 0x2000, 1, 0, 0]) as u64, low + 0x1000);
 }

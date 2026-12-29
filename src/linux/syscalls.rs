@@ -4,14 +4,11 @@
 
 use super::elf::{PAGE, align_up};
 use super::layout::Layout;
-use super::signals::{
-    CLD_CONTINUED, CLD_STOPPED, JobEvent, PendingSignal, SIGALRM, SIGPROF, SIGVTALRM, SigWait, SignalRead, UNBLOCKABLE,
-};
-use crate::mmu::memory::{Charge, Held, SharedFrame};
+use super::signals::PendingSignal;
 use crate::mmu::{Memory, Permission};
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, VecDeque};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::time::Instant;
 
 pub const EPERM: i64 = 1;
@@ -77,7 +74,6 @@ pub const SYS_SYNCFS: u64 = 267;
 pub const SYS_CLOSE_RANGE: u64 = 436;
 pub const SYS_OPENAT: u64 = 56;
 pub const SYS_EVENTFD2: u64 = 19;
-pub const SYS_SIGNALFD4: u64 = 74;
 pub const SYS_TIMERFD_CREATE: u64 = 85;
 pub const SYS_TIMERFD_SETTIME: u64 = 86;
 pub const SYS_TIMERFD_GETTIME: u64 = 87;
@@ -122,70 +118,6 @@ pub const SYS_EXIT_GROUP: u64 = 94;
 pub const SYS_SET_TID_ADDRESS: u64 = 96;
 pub const SYS_EXECVE: u64 = 221;
 pub const SYS_EXECVEAT: u64 = 281;
-/// A file's access, modification and change times, each `(seconds since 1970, nanoseconds)`.
-#[derive(Debug, Clone, Copy)]
-struct FileTimes {
-    atime: (i64, u32),
-    mtime: (i64, u32),
-    ctime: (i64, u32),
-}
-
-impl FileTimes {
-    const fn at(when: (i64, u32)) -> Self {
-        Self {
-            atime: when,
-            mtime: when,
-            ctime: when,
-        }
-    }
-
-    fn now() -> Self {
-        Self::at(time_now())
-    }
-
-    /// A host file's own times. Where the host keeps no change time, the modification time stands for it.
-    fn of_host(meta: &std::fs::Metadata) -> Self {
-        let mtime = meta.modified().map_or((0, 0), since_epoch);
-        let atime = meta.accessed().map_or(mtime, since_epoch);
-        #[cfg(unix)]
-        let ctime = {
-            use std::os::unix::fs::MetadataExt;
-            (meta.ctime(), meta.ctime_nsec() as u32)
-        };
-        #[cfg(not(unix))]
-        let ctime = mtime;
-        Self { atime, mtime, ctime }
-    }
-
-    /// The contents changed.
-    fn wrote(&mut self) {
-        self.mtime = time_now();
-        self.ctime = self.mtime;
-    }
-
-    /// Only the mode or owner changed.
-    fn changed(&mut self) {
-        self.ctime = time_now();
-    }
-}
-
-fn since_epoch(t: std::time::SystemTime) -> (i64, u32) {
-    match t.duration_since(std::time::UNIX_EPOCH) {
-        Ok(after) => (after.as_secs() as i64, after.subsec_nanos()),
-        Err(e) => {
-            let before = e.duration();
-            match before.subsec_nanos() {
-                0 => (-(before.as_secs() as i64), 0),
-                nanos => (-(before.as_secs() as i64) - 1, 1_000_000_000 - nanos),
-            }
-        }
-    }
-}
-
-fn time_now() -> (i64, u32) {
-    since_epoch(std::time::SystemTime::now())
-}
-
 #[derive(Clone, Copy)]
 struct StatMeta {
     dev: u64,
@@ -194,8 +126,6 @@ struct StatMeta {
     nlink: u32,
     rdev: u64,
     size: i64,
-    /// `None` where there is no file of its own to date: a terminal, a timer descriptor, `/proc`.
-    times: Option<FileTimes>,
 }
 
 impl StatMeta {
@@ -207,18 +137,9 @@ impl StatMeta {
             nlink,
             rdev,
             size,
-            times: None,
         }
     }
-
-    const fn dated(mut self, times: FileTimes) -> Self {
-        self.times = Some(times);
-        self
-    }
 }
-
-/// The stat of `/dev/zero` (character device 1:5).
-const ZERO_META: StatMeta = StatMeta::new(5, ZERO_INO, 0o20666, 1, 0x0105, 0);
 
 /// The stat of `/dev/random` (character device 1:8) or `/dev/urandom` (1:9).
 const fn random_meta(ino: u64) -> StatMeta {
@@ -228,19 +149,13 @@ const fn random_meta(ino: u64) -> StatMeta {
 
 pub const SYS_CLOCK_GETTIME: u64 = 113;
 pub const SYS_CLOCK_GETRES: u64 = 114;
-const CLOCK_REALTIME_COARSE: u64 = 5;
-const CLOCK_MONOTONIC_COARSE: u64 = 6;
 pub const SYS_SCHED_SETAFFINITY: u64 = 122;
 pub const SYS_SCHED_GETAFFINITY: u64 = 123;
 pub const SYS_SCHED_YIELD: u64 = 124;
-pub const SYS_RT_SIGSUSPEND: u64 = 133;
 pub const SYS_RT_SIGACTION: u64 = 134;
 pub const SYS_RT_SIGPROCMASK: u64 = 135;
 pub const SYS_RT_SIGPENDING: u64 = 136;
-pub const SYS_RT_SIGTIMEDWAIT: u64 = 137;
-pub const SYS_SETPGID: u64 = 154;
 pub const SYS_GETPGID: u64 = 155;
-pub const SYS_SETSID: u64 = 157;
 pub const SYS_UNAME: u64 = 160;
 pub const SYS_UMASK: u64 = 166;
 pub const SYS_EPOLL_CREATE1: u64 = 20;
@@ -256,9 +171,6 @@ pub const SYS_SETITIMER: u64 = 103;
 pub const SYS_CLOCK_NANOSLEEP: u64 = 115;
 pub const SYS_GETPID: u64 = 172;
 pub const SYS_GETPPID: u64 = 173;
-/// `prctl` options that act on the process (the thread table keeps the per-thread ones).
-pub const PR_SET_CHILD_SUBREAPER: u64 = 36;
-pub const PR_GET_CHILD_SUBREAPER: u64 = 37;
 pub const SYS_GETUID: u64 = 174;
 pub const SYS_GETEUID: u64 = 175;
 pub const SYS_GETGID: u64 = 176;
@@ -275,20 +187,7 @@ pub const SYS_MMAP: u64 = 222;
 pub const SYS_FADVISE64: u64 = 223;
 pub const SYS_MPROTECT: u64 = 226;
 pub const SYS_MINCORE: u64 = 232;
-pub const SYS_MLOCK: u64 = 228;
-pub const SYS_MUNLOCK: u64 = 229;
-pub const SYS_MLOCKALL: u64 = 230;
-pub const SYS_MUNLOCKALL: u64 = 231;
-pub const SYS_MLOCK2: u64 = 284;
-const MLOCK_ONFAULT: u64 = 1;
-const MCL_CURRENT: u64 = 1;
-const MCL_FUTURE: u64 = 2;
-const MCL_ONFAULT: u64 = 4;
 pub const SYS_CLONE3: u64 = 435;
-pub const SYS_PIDFD_OPEN: u64 = 434;
-pub const SYS_PIDFD_SEND_SIGNAL: u64 = 424;
-/// `pidfd_open`'s only flag (Linux 5.10): the pidfd is opened non-blocking, as `O_NONBLOCK`.
-pub(super) const PIDFD_NONBLOCK: u32 = O_NONBLOCK;
 pub const SYS_WAIT4: u64 = 260;
 pub const SYS_WAITID: u64 = 95;
 pub const CLONE_THREAD: u64 = 0x0001_0000;
@@ -316,14 +215,14 @@ const CLONE_FORK_KNOWN: u64 = 0xFF
     | CLONE_CHILD_CLEARTID
     | CLONE_DETACHED
     | CLONE_CHILD_SETTID;
-/// `wait4`/`waitid` options: `WNOHANG` returns 0 instead of waiting; `WUNTRACED`/`WSTOPPED` and `WCONTINUED` also
-/// report a child that a stop signal stopped and one that `SIGCONT` resumed.
+/// `wait4`/`waitid` options: `WNOHANG` returns 0 instead of waiting. Stopped/continued children are
+/// never reported, so `WUNTRACED`/`WSTOPPED` and `WCONTINUED` only make the wait not hang.
 pub const WNOHANG: u32 = 1;
 const WUNTRACED: u32 = 2;
 /// `waitid`'s name for `WUNTRACED`.
 const WSTOPPED: u32 = WUNTRACED;
 const WCONTINUED: u32 = 8;
-/// `waitid` option: report exit events (`wait4` always does).
+/// `waitid` option: report exit events (the only event this model can produce).
 pub const WEXITED: u32 = 4;
 /// `waitid` option: report the child but leave it waitable for a later call.
 pub const WNOWAIT: u32 = 0x0100_0000;
@@ -440,34 +339,24 @@ pub const MAX_OPEN_FDS: usize = 1024;
 /// One past the highest descriptor number. `install_fd`, `dup3`, `fcntl` and `ppoll` refuse a descriptor at or
 /// above this, and `getrlimit` / `prlimit64` report it as `RLIMIT_NOFILE`.
 const NOFILE_LIMIT: u32 = 1024;
-pub const MAX_SCRATCH_FILES: usize = 4096;
+pub const MAX_SCRATCH_FILES: usize = 256;
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PIPE_BYTES: usize = 64 * 1024;
-/// Linux's `PIPE_BUF`: a write of up to this many bytes to a pipe goes in whole or not at all.
-const PIPE_BUF: usize = 4096;
-
-/// The room a write of `len` bytes needs in a pipe or a stream socket before any of it goes in: a pipe takes up to
-/// `PIPE_BUF` bytes whole or not at all (`whole`), and anything else goes in piece by piece.
-fn room_needed(len: usize, whole: bool) -> usize {
-    if whole && len <= PIPE_BUF { len } else { 1 }
-}
 pub const MAX_TOTAL_SCRATCH_BYTES: usize = 256 * 1024 * 1024;
 
+#[allow(dead_code)]
 const AT_FDCWD: i64 = -100;
 const AT_EMPTY_PATH: u64 = 0x1000;
 /// Inodes 1 to 3 are `/dev/null`, `/proc/self/auxv` and `/tmp`; scratch files start at 10.
 const URANDOM_INO: u64 = 4;
 /// `/dev/random`: the same stream as `/dev/urandom` (as on Linux since 5.18, once the pool is ready).
 const RANDOM_INO: u64 = 8;
-const ZERO_INO: u64 = 9;
 /// `lseek` whence values beyond `SEEK_END`
 const SEEK_DATA: u64 = 3;
 const SEEK_HOLE: u64 = 4;
 /// The program image behind `/proc/self/exe`, and the inode of that link itself.
 const EXE_INO: u64 = 5;
 const EXE_LINK_INO: u64 = 6;
-/// The inodes of the `/proc/self/fd/N` links, above any a scratch file is given.
-const FD_LINK_INO: u64 = 1 << 62;
 /// The inode of `/proc/self/stat`.
 const PROC_STAT_INO: u64 = 7;
 /// What reading `/proc/self/stat` gives: one line of the 52 fields Linux prints, in its order. The guest is one
@@ -576,8 +465,6 @@ enum InodeKind {
     ProcStat,
     /// `/dev/urandom` and `/dev/random`: the same fixed-seed stream as `getrandom`
     Urandom,
-    /// `/dev/zero`: reads are zeros, writes are discarded
-    Zero,
     /// One end of an `AF_UNIX` `socketpair`: the bytes waiting for this end, and the other end's inode
     /// (gone once its last descriptor closes). `reset`: a stream peer closed with unread data, so one read is
     /// ECONNRESET. `dgram`: set on a datagram pair.
@@ -592,8 +479,8 @@ enum InodeKind {
     Symlink(String),
     /// A file under `--root`, read in full when opened (read-only; freed with its last descriptor)
     HostFile(Vec<u8>),
-    /// A directory under `--root`: its entries (name, `d_type`, host inode), `.` and `..` first, then sorted
-    HostDir(Vec<(String, u8, u64)>),
+    /// A directory under `--root`: its entries (name, `d_type`), `.` and `..` first, then sorted
+    HostDir(Vec<(String, u8)>),
 }
 
 /// The largest host file `--root` reads into the guest.
@@ -622,7 +509,6 @@ struct Inode {
     ino: u64,
     mode: u32,
     nlink: u32,
-    times: FileTimes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -634,15 +520,10 @@ enum FileKind {
     /// read-only and seekable. Unlike [`FileKind::Inode`] it is not shared through `SharedFiles`.
     Exe,
     Inode(u64),
-    /// `signalfd4`: the key of its mask in `SharedFiles::signalfds`
-    SignalFd(u64),
     /// `timerfd_create`: the key of its `TimerFdState` in `Process::timerfds`
     TimerFd(u64),
     /// `epoll_create1`: the key of its watch list in `Process::epolls`
     Epoll(u64),
-    /// `pidfd_open` or `CLONE_PIDFD`: a file descriptor referring to a process (by PID).
-    /// Not readable/writable; pollable for process exit.
-    PidFd(u32),
 }
 
 /// The most descriptors all epoll instances may watch together; beyond it `epoll_ctl` is `ENOSPC`, as at
@@ -651,8 +532,6 @@ const MAX_EPOLL_WATCHES: usize = 65_536;
 const EPOLLIN: u32 = 0x1;
 const EPOLLOUT: u32 = 0x4;
 const EPOLLERR: u32 = 0x8;
-/// `poll`'s answer for a descriptor it cannot use
-const POLLNVAL: u16 = 0x20;
 const EPOLLHUP: u32 = 0x10;
 const EPOLLRDNORM: u32 = 0x40;
 const EPOLLWRNORM: u32 = 0x100;
@@ -665,10 +544,6 @@ const EPOLLET: u32 = 1 << 31;
 /// lasts as long as the description does, through any `dup` of it.
 #[derive(Debug, Clone, Copy)]
 struct EpollWatch {
-    /// The process that added it: Linux ties a watch on a signalfd to that process's signals.
-    pid: u32,
-    /// A call of another process asked about it, which on Linux can take it off the instance's ready list.
-    seen_elsewhere: bool,
     fd: u32,
     desc: u64,
     events: u32,
@@ -699,9 +574,6 @@ struct OpenFile {
     flags: u32,
     /// A directory descriptor's guest path, for `fchdir` and paths relative to it in `*at` calls
     dir: Option<String>,
-    /// Where the last `getdents64` of a scratch directory stopped, and the last name it gave: a call that starts
-    /// there resumes after that name, so removing or adding names in between does not make it skip one
-    listed: Option<(u64, String)>,
 }
 
 /// A file descriptor: the open file description it refers to, and its own close-on-exec flag.
@@ -714,7 +586,7 @@ struct Fd {
 /// The open file description behind descriptor `fd`. Free functions, so a caller can borrow other `Process`
 /// fields at the same time.
 /// A `struct itimerspec` (interval, then value; each seconds and nanoseconds as `i64`) for the given times.
-fn itimerspec_bytes(value_ns: u128, interval_ns: u128) -> [u8; 32] {
+pub(super) fn itimerspec_bytes(value_ns: u128, interval_ns: u128) -> [u8; 32] {
     let split = |ns: u128| {
         let sec = i64::try_from(ns / 1_000_000_000).unwrap_or(i64::MAX);
         (sec, (ns % 1_000_000_000) as i64)
@@ -765,24 +637,12 @@ const MAP_ANONYMOUS: u64 = 0x20;
 const PROT_READ: u64 = 1;
 const PROT_WRITE: u64 = 2;
 const PROT_EXEC: u64 = 4;
+const TCGETS: u64 = 0x5401;
 const MAX_BRK_GROWTH: u64 = 512 << 20;
-const MAX_MMAP_CALL: u64 = 1 << 30;
-/// What one process may have mapped. Untouched pages hold only their page-table entries; what a run really holds
-/// is limited by the runner's `MAX_GUEST_BYTES`.
-const MAX_MMAP_TOTAL: u64 = 16 << 30;
-/// The memory `sysinfo` reports.
-const TOTAL_RAM: u64 = 1 << 30;
+const MAX_MMAP_CALL: u64 = 512 << 20;
+const MAX_MMAP_TOTAL: u64 = 1 << 30;
 const MAX_IO_CALL: u64 = 64 << 20;
 const MAX_IOV: u64 = 1024;
-/// Linux's `MAX_RW_COUNT` with 4 KiB pages.
-const MAX_RW_COUNT: u64 = 0x7fff_f000;
-/// The first address past an `AArch64` process's 48-bit address space (`TASK_SIZE`).
-const USER_END: u64 = 1 << 48;
-
-/// Linux's `access_ok`: the buffer lies in user space, mapped or not.
-fn access_ok(base: u64, len: u64) -> bool {
-    len <= USER_END && base <= USER_END - len
-}
 // `preadv2`/`pwritev2` flags
 const RWF_HIPRI: u32 = 0x1;
 const RWF_DSYNC: u32 = 0x2;
@@ -797,14 +657,6 @@ const RNG_SEED: u64 = 0x6f75_6e63_655f_726e;
 pub const PID: u64 = 1;
 pub const UID: u64 = 1000;
 pub const GID: u64 = 1000;
-
-// scheduler policies, and the flag `sched_setscheduler` takes with one
-const SCHED_OTHER: i32 = 0;
-const SCHED_FIFO: i32 = 1;
-const SCHED_RR: i32 = 2;
-const SCHED_BATCH: i32 = 3;
-const SCHED_IDLE: i32 = 5;
-const SCHED_RESET_ON_FORK: i32 = 0x4000_0000;
 
 /// Whether a `chown` asks for nothing but the guest's own ids (-1 leaves an id as it is).
 fn keeps_owner(uid: u32, gid: u32) -> bool {
@@ -838,18 +690,8 @@ pub enum Outcome {
         sig: u64,
         info: Option<[u8; 48]>,
     },
-    /// `pidfd_open` for a target PID: the runner validates the PID exists and allocates a pidfd
-    /// in the calling process's descriptor table.
-    PidFdOpen {
-        pid: u32,
-        flags: u32,
-    },
     /// `wait4` found no exited child while its children still run: block the calling thread until one exits.
     WaitForChild,
-    /// `rt_sigtimedwait` or a signalfd read has nothing to return yet: block the calling thread until it does.
-    WaitForSignal,
-    /// A handler interrupted a call that `SA_RESTART` restarts: the thread runs it again once the handler returns.
-    Restart,
     /// Syscall mode (or signal delivery) this layer does not implement; the string says which. Stops the run.
     Unimplemented(String),
     /// A syscall number this layer does not implement. The runner answers `-ENOSYS`, or stops under
@@ -862,22 +704,11 @@ pub enum Outcome {
 
 const ITIMER_REAL: u64 = 0;
 
-/// An armed interval timer, in nanoseconds: on [`Process::itimer_now`]'s clock for `ITIMER_REAL`, on the process's CPU
-/// time for `ITIMER_VIRTUAL` and `ITIMER_PROF`.
+/// An armed `ITIMER_REAL`, in nanoseconds on [`Process::itimer_now`]'s clock.
 #[derive(Clone)]
 pub(super) struct ITimer {
     deadline: u128,
     interval: u128,
-}
-
-/// Moves an expired timer on: a periodic one to its next expiry after `now`, a one shot off.
-fn rearm(slot: &mut Option<ITimer>, now: u128) {
-    if let Some(timer) = slot {
-        match now.saturating_sub(timer.deadline).checked_div(timer.interval) {
-            Some(missed) => timer.deadline += (missed + 1) * timer.interval,
-            None => *slot = None,
-        }
-    }
 }
 
 /// Total real host time `nanosleep`/`clock_nanosleep` may wait in one run without `--deterministic`. A guest
@@ -893,29 +724,8 @@ struct Mapping {
     file: Option<u64>,
 }
 
-/// The most unknown syscall numbers one process reports.
-const MAX_NOTED_UNKNOWN: usize = 256;
-
-/// What the processes that map one page of a file `MAP_SHARED` have in common.
-struct FilePage {
-    /// The page as they see it.
-    frame: Rc<SharedFrame>,
-    /// The file's bytes at the last merge (none for a page past the end of the file).
-    shadow: RefCell<Held>,
-}
-
-impl FilePage {
-    fn new(bytes: &[u8]) -> Rc<Self> {
-        Rc::new(Self {
-            frame: SharedFrame::new(),
-            shadow: RefCell::new(Held::new(bytes.to_vec())),
-        })
-    }
-}
-
 /// One page of a `MAP_SHARED` mapping of a file opened for writing. Guest memory holds a copy of the file, kept
-/// coherent by `Process::sync_shared` around every system call and every change of process: only those can look
-/// at the file.
+/// coherent by `Process::sync_shared` around every system call: only a system call can look at the file.
 #[derive(Clone)]
 struct SharedPage {
     ino: u64,
@@ -924,29 +734,8 @@ struct SharedPage {
     writable: bool,
     /// The file's size at `mmap`; the mapping cannot follow a change.
     file_len: usize,
-    file: Rc<FilePage>,
-    /// Each process has its own entry.
-    _entry: Charge,
-}
-
-/// The program image for `image`: the one another live process already holds, if the bytes are the same.
-fn shared_image(image: &[u8]) -> Rc<Held> {
-    thread_local! {
-        static LIVE: RefCell<Vec<std::rc::Weak<Held>>> = const { RefCell::new(Vec::new()) };
-    }
-    LIVE.with_borrow_mut(|live| {
-        live.retain(|held| held.strong_count() > 0);
-        if let Some(held) = live
-            .iter()
-            .filter_map(std::rc::Weak::upgrade)
-            .find(|held| held[..] == *image)
-        {
-            return held;
-        }
-        let held = Rc::new(Held::new(image.to_vec()));
-        live.push(Rc::downgrade(&held));
-        held
-    })
+    /// The page's file bytes at the last sync (none for a page past the end of the file).
+    shadow: Vec<u8>,
 }
 
 /// A child process made with fork, and its raw Linux wait status once it has exited (`None` while
@@ -958,10 +747,6 @@ struct Child {
     status: Option<i32>,
     /// The clone low byte: the signal queued on this process when the child exits.
     exit_signal: u64,
-    /// The signal that stopped it, until a wait reports that or it is continued.
-    stop: Option<u64>,
-    /// It was continued, until a wait reports that or it is stopped again.
-    continued: bool,
 }
 
 /// File state shared by a process and the children it forks, as Linux shares open file descriptions:
@@ -977,23 +762,12 @@ struct SharedFiles {
     flocks: RefCell<BTreeMap<u64, bool>>,
     timerfds: RefCell<BTreeMap<u64, TimerFdState>>,
     next_timerfd: Cell<u64>,
-    /// The mask of each signalfd, which a blocked read holds too, so that it outlives the last `close`.
-    signalfds: RefCell<BTreeMap<u64, Rc<Cell<u64>>>>,
     inodes: RefCell<BTreeMap<u64, Inode>>,
     dentries: RefCell<BTreeMap<String, u64>>,
     next_desc: Cell<u64>,
     next_ino: Cell<u64>,
     /// Interest lists by epoll instance
     epolls: RefCell<BTreeMap<u64, Vec<EpollWatch>>>,
-    /// Pids that have exited, for open pidfds: `false` while a zombie lingers, `true` once reaped.
-    /// Pids are never reused, so an entry stays for the run and readiness outlives the reaping.
-    pid_exits: RefCell<BTreeMap<u32, bool>>,
-    /// The file pages that some process maps `MAP_SHARED`, by inode and offset, so that a second process that
-    /// maps one gets the same memory, also once the file is unlinked.
-    file_pages: RefCell<BTreeMap<(u64, u64), Weak<FilePage>>>,
-    /// The state of the random stream behind `getrandom` and `/dev/urandom`: one for the whole run, as for one kernel,
-    /// so that no process repeats another's bytes.
-    rng: Cell<u64>,
 }
 
 #[derive(Clone)]
@@ -1002,13 +776,6 @@ pub struct Process {
     pub pid: u32,
     /// The parent process's id (`getppid`); 0 for the first process, as on Linux.
     pub ppid: u32,
-    /// `prctl(PR_SET_CHILD_SUBREAPER)`: this process adopts the orphans of its descendants instead of
-    /// init. Per process; a forked child starts with it off, `execve` keeps it, as on Linux.
-    pub child_subreaper: bool,
-    /// The process group id (`getpgid`): the process's own pid at first; a forked child starts in its parent's group.
-    pgid: u32,
-    /// The session id (`getsid`): the process's own pid at first; a forked child starts in its parent's session.
-    sid: u32,
     /// Children made with fork: `wait4` reports an exited one and forgets it. The child's own copy is empty.
     children: Vec<Child>,
     pub brk_start: u64,
@@ -1018,49 +785,27 @@ pub struct Process {
     mmap_total: u64,
     /// Virtual mappings (anonymous and file-backed), including unbacked PROT_NONE reservations.
     mappings: Vec<Mapping>,
-    /// Counts `mappings` in `guest_bytes`: a `PROT_NONE` reservation has a record here and no pages.
-    mappings_charge: Charge,
     /// Pages to keep coherent with their files, by address.
     shared_pages: BTreeMap<u64, SharedPage>,
     pub(super) signal_mask: u64,
     /// Signals sent and not yet delivered or discarded, oldest first (see `signals.rs`).
     pub(super) signals: Vec<PendingSignal>,
-    /// The threads blocked in `rt_sigtimedwait` or in a signalfd read, by tid.
-    pub(super) sigwaits: BTreeMap<u32, SigWait>,
-    /// Linux's `saved_sigmask`: the mask to come back once the handlers of a signal that ended a `pselect6` or
-    /// `epoll_pwait` are framed. Set only between such a call and that delivery.
-    pub(super) restore_mask: Option<u64>,
-    /// Whether the process has had a second thread, which on Linux may have pruned an epoll instance's ready list.
-    pub(super) had_threads: bool,
     /// `[ss_sp, ss_flags, ss_size]` as `sigaltstack` stored them; a disabled stack is `[0, SS_DISABLE, 0]`.
     pub(super) alt_stack: [u64; 3],
-    /// Tid owning `signal_mask` and `alt_stack` (the currently running guest thread).
-    pub(super) current_tid: u32,
-    /// Saved `(signal_mask, alt_stack)` for live non-current threads of this process.
-    pub(super) thread_sigstate: BTreeMap<u32, (u64, [u64; 3])>,
     /// The guest's `sp` at the system call being handled, which `sigaltstack` needs to tell whether the guest is on the alternate stack.
     pub(super) cur_sp: u64,
     pub(super) sigactions: [[u8; 32]; 65],
     started: Instant,
-    /// The host's time when this run started, the date of whatever has none of its own.
-    started_at: (i64, u32),
-    pub(super) deterministic_ticks: Option<u64>,
+    deterministic_ticks: Option<u64>,
     /// Real host nanoseconds slept so far (outside `--deterministic`), checked against `MAX_REAL_SLEEP_NS`.
     real_slept_ns: u128,
     /// The `ITIMER_REAL` timer behind `alarm` and `setitimer`.
     pub(super) itimer: Option<ITimer>,
-    /// The CPU time of this process: one nanosecond for each instruction its threads retired.
-    cpu_ns: u128,
-    /// `ITIMER_VIRTUAL` and `ITIMER_PROF`. No system time is kept apart, so they count alike.
-    cpu_timers: [Option<ITimer>; 2],
     retired_instructions: u64,
     /// The nice value `setpriority` set, -20 to 19. It changes no scheduling.
     nice: i32,
-    /// The policy `sched_setscheduler` set, with `SCHED_RESET_ON_FORK` if asked. It changes no scheduling.
-    sched_policy: i32,
     pub auxv_data: Vec<u8>,
-    /// Shared by forked processes; each has only its own position in it.
-    pub stdin_data: Rc<[u8]>,
+    pub stdin_data: Vec<u8>,
     files: BTreeMap<u32, Fd>,
     /// Open file descriptions, inodes and the rest shared with forked children (see [`SharedFiles`]);
     /// `forked` clones this handle and bumps each inherited descriptor's reference count.
@@ -1069,27 +814,9 @@ pub struct Process {
     pub(super) wait_timed: bool,
     /// Set by the runner on the retry of a timed wait that no other thread can end.
     pub(super) wait_expired: bool,
-    /// Another process or another thread of this one exists, set by the runner before each call.
-    pub(super) beside: bool,
-    /// The call that just finished was a sleep that others ran beside, so it owes them no turn.
-    pub(super) slept: bool,
-    /// How long the select or epoll that has just asked to wait may still take.
-    pub(super) wait_for: Option<u128>,
-    /// What was left of the wait that ran out: its retried call lets this much time pass.
-    pub(super) wait_left: Option<u128>,
-    /// Job control: set while a stop signal's default action holds the process, until `SIGCONT` or `SIGKILL`.
-    pub(super) stopped: bool,
-    /// A stop or continue that the runner has not yet told the parent of.
-    pub(super) job_event: Option<JobEvent>,
     /// `MAX_HOST_FILES_TOTAL`, lowered by unit tests so they need not hold a gigabyte.
     host_files_limit: u64,
-    /// What a waiting `write` of a pipe or stream socket has put in so far, by thread: its retried call goes on from
-    /// there.
-    pub(super) write_done: BTreeMap<u32, usize>,
-    /// Set when a write put bytes in and now waits for room, so that the runner lets the readers run.
-    pub(super) wrote_part: bool,
-    /// Set when the last reader left a write part way: it answers what went in, and still sends `SIGPIPE`.
-    pub(super) reader_left: bool,
+    rng: u64,
     warned_epoll: bool,
     /// `--strict-syscalls`: an unknown syscall number stops the run instead of returning `-ENOSYS`.
     pub(super) strict_syscalls: bool,
@@ -1104,14 +831,11 @@ pub struct Process {
     /// The bytes opening `/proc/self/exe` reads: this process's own executable image. It is per
     /// process, not shared through [`SharedFiles`]: a forked child's exec replaces only its own
     /// (the `Rc` keeps a fork from copying the image).
-    exe_image: Option<Rc<Held>>,
+    exe_image: Option<Rc<[u8]>>,
     /// The file mode creation mask (`umask`); new scratch files get `mode & !umask`
     umask: u32,
     /// `membarrier(REGISTER_PRIVATE_EXPEDITED)` has been called.
     membarrier_private: bool,
-    /// Limits the guest set with `setrlimit` / `prlimit64`, by resource: they override what
-    /// `reported_rlimit` answers. Per process, so a forked child inherits them.
-    rlimits: BTreeMap<u64, (u64, u64)>,
     /// Guest address-space layout (stack, mmap area, trampoline)
     pub(super) layout: Layout,
 }
@@ -1147,14 +871,6 @@ impl Process {
 
     fn timerfds_mut(&self) -> RefMut<'_, BTreeMap<u64, TimerFdState>> {
         self.shared_files.timerfds.borrow_mut()
-    }
-
-    fn signalfds(&self) -> Ref<'_, BTreeMap<u64, Rc<Cell<u64>>>> {
-        self.shared_files.signalfds.borrow()
-    }
-
-    fn signalfds_mut(&self) -> RefMut<'_, BTreeMap<u64, Rc<Cell<u64>>>> {
-        self.shared_files.signalfds.borrow_mut()
     }
 
     fn epolls(&self) -> Ref<'_, BTreeMap<u64, Vec<EpollWatch>>> {
@@ -1201,38 +917,13 @@ impl Process {
         }
     }
 
-    /// Soft and hard limit `getrlimit` / `prlimit64` report for a resource, or `None` when the
-    /// resource stays `EINVAL`. A limit the guest set itself wins over the default.
-    fn reported_rlimit(&self, resource: u64) -> Option<(u64, u64)> {
-        if let Some(&limits) = self.rlimits.get(&resource) {
-            return Some(limits);
+    /// Soft and hard limit `getrlimit` / `prlimit64` report, or `None` when the resource stays `EINVAL`.
+    fn reported_rlimit(&self, resource: u64) -> Option<u64> {
+        match resource {
+            RLIMIT_STACK => Some(self.layout.stack_size),
+            RLIMIT_NOFILE => Some(u64::from(NOFILE_LIMIT)),
+            _ => None,
         }
-        let limit = match resource {
-            RLIMIT_CPU | RLIMIT_FSIZE | RLIMIT_DATA | RLIMIT_NPROC | RLIMIT_AS => RLIM_INFINITY,
-            RLIMIT_STACK => self.layout.stack_size,
-            RLIMIT_CORE => 0,
-            RLIMIT_NOFILE => u64::from(NOFILE_LIMIT),
-            RLIMIT_MEMLOCK => MEMLOCK_LIMIT,
-            _ => return None,
-        };
-        Some((limit, limit))
-    }
-
-    /// `setrlimit` or a `prlimit64` write: the new soft and hard limit is taken when
-    /// `cur <= max` and `max` does not exceed the hard limit already in force, `EINVAL` or
-    /// `EPERM` otherwise. Lowering the hard limit is irreversible, as without `CAP_SYS_RESOURCE`.
-    fn set_rlimit(&mut self, resource: u64, cur: u64, max: u64) -> i64 {
-        let Some((_, hard)) = self.reported_rlimit(resource) else {
-            return -EINVAL;
-        };
-        if cur > max {
-            return -EINVAL;
-        }
-        if max > hard {
-            return -EPERM;
-        }
-        self.rlimits.insert(resource, (cur, max));
-        0
     }
 
     pub fn new(brk_start: u64) -> Self {
@@ -1244,7 +935,6 @@ impl Process {
                 offset: 0,
                 flags: O_RDONLY,
                 dir: None,
-                listed: None,
             },
         );
         std_files.insert(
@@ -1254,7 +944,6 @@ impl Process {
                 offset: 0,
                 flags: O_WRONLY,
                 dir: None,
-                listed: None,
             },
         );
         std_files.insert(
@@ -1264,11 +953,9 @@ impl Process {
                 offset: 0,
                 flags: O_WRONLY,
                 dir: None,
-                listed: None,
             },
         );
 
-        let started_at = time_now();
         let mut inodes = std::collections::BTreeMap::new();
         let mut dentries = std::collections::BTreeMap::new();
 
@@ -1279,7 +966,6 @@ impl Process {
                 ino: 1,
                 mode: 0o20666,
                 nlink: 1,
-                times: FileTimes::at(started_at),
             },
         );
         dentries.insert("/dev/null".to_string(), 1);
@@ -1291,7 +977,6 @@ impl Process {
                 ino: 2,
                 mode: 0o100444,
                 nlink: 1,
-                times: FileTimes::at(started_at),
             },
         );
         dentries.insert("/proc/self/auxv".to_string(), 2);
@@ -1303,7 +988,6 @@ impl Process {
                 ino: PROC_STAT_INO,
                 mode: 0o100444,
                 nlink: 1,
-                times: FileTimes::at(started_at),
             },
         );
         dentries.insert("/proc/self/stat".to_string(), PROC_STAT_INO);
@@ -1315,7 +999,6 @@ impl Process {
                 ino: URANDOM_INO,
                 mode: 0o20666,
                 nlink: 1,
-                times: FileTimes::at(started_at),
             },
         );
         dentries.insert("/dev/urandom".to_string(), URANDOM_INO);
@@ -1327,22 +1010,9 @@ impl Process {
                 ino: RANDOM_INO,
                 mode: 0o20666,
                 nlink: 1,
-                times: FileTimes::at(started_at),
             },
         );
         dentries.insert("/dev/random".to_string(), RANDOM_INO);
-
-        inodes.insert(
-            ZERO_INO,
-            Inode {
-                kind: InodeKind::Zero,
-                ino: ZERO_INO,
-                mode: 0o20666,
-                nlink: 1,
-                times: FileTimes::at(started_at),
-            },
-        );
-        dentries.insert("/dev/zero".to_string(), ZERO_INO);
 
         inodes.insert(
             3,
@@ -1351,7 +1021,6 @@ impl Process {
                 ino: 3,
                 mode: 0o40777,
                 nlink: 2,
-                times: FileTimes::at(started_at),
             },
         );
         dentries.insert("/tmp".to_string(), 3);
@@ -1361,9 +1030,6 @@ impl Process {
         Self {
             pid: PID as u32,
             ppid: 0,
-            child_subreaper: false,
-            pgid: PID as u32,
-            sid: PID as u32,
             children: Vec::new(),
             brk_start,
             brk_cur: brk_start,
@@ -1372,30 +1038,20 @@ impl Process {
             layout: Layout::emulated(),
             mmap_total: 0,
             mappings: Vec::new(),
-            mappings_charge: Charge::default(),
             shared_pages: BTreeMap::new(),
             sigactions: [[0; 32]; 65],
             signal_mask: 0,
             signals: Vec::new(),
-            sigwaits: BTreeMap::new(),
-            restore_mask: None,
-            had_threads: false,
             alt_stack: [0, 2, 0],
-            current_tid: PID as u32,
-            thread_sigstate: BTreeMap::new(),
             cur_sp: 0,
             started: Instant::now(),
-            started_at,
             deterministic_ticks: None,
             real_slept_ns: 0,
             itimer: None,
-            cpu_ns: 0,
-            cpu_timers: [None, None],
             retired_instructions: 0,
             nice: 0,
-            sched_policy: SCHED_OTHER,
             auxv_data: Vec::new(),
-            stdin_data: Rc::from(&[][..]),
+            stdin_data: Vec::new(),
             files: (0..3)
                 .map(|fd| {
                     (
@@ -1412,29 +1068,17 @@ impl Process {
                 descs: RefCell::new(std_files),
                 flocks: RefCell::new(BTreeMap::new()),
                 timerfds: RefCell::new(BTreeMap::new()),
-                signalfds: RefCell::new(BTreeMap::new()),
                 next_timerfd: Cell::new(1),
-                pid_exits: RefCell::new(BTreeMap::new()),
                 inodes: RefCell::new(inodes),
                 dentries: RefCell::new(dentries),
                 next_desc: Cell::new(3),
                 next_ino: Cell::new(10),
                 epolls: RefCell::new(BTreeMap::new()),
-                file_pages: RefCell::new(BTreeMap::new()),
-                rng: Cell::new(super::host_entropy()),
             }),
             wait_timed: false,
             wait_expired: false,
-            beside: false,
-            slept: false,
-            wait_for: None,
-            wait_left: None,
-            stopped: false,
-            job_event: None,
             host_files_limit: MAX_HOST_FILES_TOTAL,
-            write_done: BTreeMap::new(),
-            wrote_part: false,
-            reader_left: false,
+            rng: super::host_entropy(),
             warned_epoll: false,
             strict_syscalls: false,
             noted_unknown: Default::default(),
@@ -1444,7 +1088,6 @@ impl Process {
             exe_image: None,
             umask: 0o022,
             membarrier_private: false,
-            rlimits: BTreeMap::new(),
         }
     }
 
@@ -1455,7 +1098,7 @@ impl Process {
 
     /// Sets the bytes that opening `/proc/self/exe` reads.
     pub(super) fn set_exe_image(&mut self, image: &[u8]) {
-        self.exe_image = Some(shared_image(image));
+        self.exe_image = Some(Rc::from(image));
     }
 
     /// Whether `norm` names the program's own `/proc/<self or pid>/exe` link.
@@ -1499,7 +1142,6 @@ impl Process {
             offset: 0,
             flags,
             dir: None,
-            listed: None,
         };
         match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
             Ok(fd) => fd as i64,
@@ -1512,7 +1154,7 @@ impl Process {
     }
 
     pub fn set_stdin(&mut self, data: Vec<u8>) {
-        self.stdin_data = data.into();
+        self.stdin_data = data;
     }
 
     pub fn set_retired_instructions(&mut self, retired: u64) {
@@ -1536,20 +1178,12 @@ impl Process {
             // the program image is a regular file, opened read-only
             FileKind::Exe => true,
             FileKind::TimerFd(id) => self.timerfd_readable(id),
-            FileKind::SignalFd(id) => self.signalfds().get(&id).is_some_and(|m| self.signalfd_ready(m.get())),
             // an epoll instance is never watched by another, so this cannot recurse
             FileKind::Epoll(id) => !self.epoll_scan(id, 1).is_empty(),
-            // A pidfd is readable (POLLIN) once its target has exited, whoever holds the fd and
-            // whether or not the target was ever this process's child (see `pidfd_state`).
-            FileKind::PidFd(pid) => self.pidfd_state(pid).is_some(),
             FileKind::Inode(ino) => {
                 if let Some(inode) = self.inodes().get(&ino) {
                     match &inode.kind {
-                        InodeKind::DevNull
-                        | InodeKind::ProcAuxv
-                        | InodeKind::ProcStat
-                        | InodeKind::Urandom
-                        | InodeKind::Zero => true,
+                        InodeKind::DevNull | InodeKind::ProcAuxv | InodeKind::ProcStat | InodeKind::Urandom => true,
                         InodeKind::Socket { dgram: Some(d), .. } => !d.lens.is_empty(),
                         InodeKind::Socket { rx, peer, reset, .. } => {
                             !rx.is_empty() || *reset || !self.inodes().contains_key(peer)
@@ -1578,12 +1212,11 @@ impl Process {
             FileKind::Stdin => false,
             FileKind::Stdout | FileKind::Stderr => true,
             FileKind::Exe => false,
-            FileKind::TimerFd(_) | FileKind::SignalFd(_) | FileKind::Epoll(_) => false,
-            FileKind::PidFd(_) => false,
+            FileKind::TimerFd(_) | FileKind::Epoll(_) => false,
             FileKind::Inode(ino) => {
                 if let Some(inode) = self.inodes().get(&ino) {
                     match &inode.kind {
-                        InodeKind::DevNull | InodeKind::Urandom | InodeKind::Zero => true,
+                        InodeKind::DevNull | InodeKind::Urandom => true,
                         InodeKind::Socket { peer, .. } => match self.inodes().get(peer).map(|i| &i.kind) {
                             Some(InodeKind::Socket { rx, dgram: Some(d), .. }) => {
                                 rx.len() < MAX_DGRAM && d.lens.len() < MAX_QUEUED_DGRAMS
@@ -1601,7 +1234,7 @@ impl Process {
                         InodeKind::EventFd { count, .. } => *count < u64::MAX - 1,
                         InodeKind::Pipe(buf) => {
                             f.flags & O_ACCMODE != O_RDONLY
-                                && (buf.len() + PIPE_BUF <= MAX_PIPE_BYTES || !self.pipe_has_readers(ino))
+                                && (buf.len() < MAX_PIPE_BYTES || !self.pipe_has_readers(ino))
                         }
                     }
                 } else {
@@ -1639,19 +1272,6 @@ impl Process {
         fd
     }
 
-    /// Allocates a pidfd for the given target PID: `O_RDWR`, `O_NONBLOCK` when `PIDFD_NONBLOCK`
-    /// was asked for, and always close-on-exec, as Linux opens it.
-    pub(super) fn alloc_pidfd(&mut self, pid: u32, flags: u32) -> Result<u32, i64> {
-        let file = OpenFile {
-            kind: FileKind::PidFd(pid),
-            offset: 0,
-            flags: O_RDWR | (flags & PIDFD_NONBLOCK),
-            dir: None,
-            listed: None,
-        };
-        self.alloc_fd(file, true, 0)
-    }
-
     /// The lowest free descriptor from `min_fd`, made to refer to open file description `desc`.
     fn install_fd(&mut self, desc: u64, cloexec: bool, min_fd: u32) -> Result<u32, i64> {
         if self.files.len() >= MAX_OPEN_FDS {
@@ -1682,9 +1302,6 @@ impl Process {
                 FileKind::TimerFd(id) => {
                     self.timerfds_mut().remove(&id);
                 }
-                FileKind::SignalFd(id) => {
-                    self.signalfds_mut().remove(&id);
-                }
                 FileKind::Epoll(id) => {
                     self.epolls_mut().remove(&id);
                 }
@@ -1700,88 +1317,6 @@ impl Process {
         let fds: Vec<u32> = self.files.keys().copied().collect();
         for fd in fds {
             self.close_fd(fd);
-        }
-    }
-
-    /// The descriptor `norm` names, for `/dev/fd/N`, `/proc/self/fd/N`, `/dev/stdin`, `/dev/stdout` and
-    /// `/dev/stderr`: links to whatever the descriptor refers to. A shell's `<(command)` opens one.
-    fn fd_link(&self, norm: &str) -> Option<u32> {
-        let number = match norm {
-            "/dev/stdin" => return Some(0),
-            "/dev/stdout" => return Some(1),
-            "/dev/stderr" => return Some(2),
-            _ => norm
-                .strip_prefix("/dev/fd/")
-                .or_else(|| norm.strip_prefix("/proc/self/fd/"))
-                .or_else(|| norm.strip_prefix(&format!("/proc/{}/fd/", self.pid)))?,
-        };
-        // the kernel's names are plain decimal: no sign and no leading zero
-        number.parse::<u32>().ok().filter(|fd| fd.to_string() == number)
-    }
-
-    /// `openat` of a [`Self::fd_link`]: Linux opens the object behind the descriptor anew, so a file starts at
-    /// offset 0 with the new flags, and a pipe gives another end of the same pipe. The runner's own standard
-    /// streams have one open file description each, which is shared instead.
-    fn open_fd_link(&mut self, fd: u32, flags: u32) -> i64 {
-        let Some((slot, file)) = self.files.get(&fd).copied().zip(self.file_of(fd)) else {
-            return -ENOENT;
-        };
-        if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
-            return -EEXIST;
-        }
-        let (kind, dir) = (file.kind, file.dir.clone());
-        let writes = flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0;
-        let cloexec = flags & O_CLOEXEC != 0;
-        match kind {
-            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr => {
-                if self.files.len() >= MAX_OPEN_FDS {
-                    return -EMFILE;
-                }
-                let Some(new) = (0..NOFILE_LIMIT).find(|n| !self.files.contains_key(n)) else {
-                    return -EMFILE;
-                };
-                self.files.insert(
-                    new,
-                    Fd {
-                        desc: slot.desc,
-                        cloexec,
-                    },
-                );
-                self.ref_desc(slot.desc);
-                i64::from(new)
-            }
-            FileKind::Exe => self.open_exe(flags, false),
-            FileKind::Inode(ino) => {
-                match self.inodes().get(&ino).map(|i| &i.kind) {
-                    Some(InodeKind::Socket { .. } | InodeKind::EventFd { .. }) => return -ENXIO,
-                    Some(InodeKind::HostFile(_)) if writes => return -EROFS,
-                    Some(InodeKind::Directory | InodeKind::HostDir(_)) if writes => return -EISDIR,
-                    Some(InodeKind::Directory | InodeKind::HostDir(_)) => {}
-                    Some(_) if flags & O_DIRECTORY != 0 => return -ENOTDIR,
-                    Some(_) => {}
-                    None => return -ENOENT,
-                }
-                if let Some(inode) = self.inodes_mut().get_mut(&ino)
-                    && let InodeKind::Regular(buf) = &mut inode.kind
-                    && flags & O_TRUNC != 0
-                    && flags & O_ACCMODE != O_RDONLY
-                {
-                    buf.clear();
-                    inode.times.wrote();
-                }
-                let anew = OpenFile {
-                    kind: FileKind::Inode(ino),
-                    offset: 0,
-                    flags,
-                    dir,
-                    listed: None,
-                };
-                match self.alloc_fd(anew, cloexec, 0) {
-                    Ok(new) => new as i64,
-                    Err(e) => e,
-                }
-            }
-            FileKind::SignalFd(_) | FileKind::TimerFd(_) | FileKind::Epoll(_) | FileKind::PidFd(_) => -ENXIO,
         }
     }
 
@@ -1924,12 +1459,11 @@ impl Process {
         self.is_fixed_node(path) || is_scratch_tree(path)
     }
 
-    /// The files outside the scratch tree that every guest has. `/dev/zero`, `/dev/urandom` and `/dev/random` give way
-    /// to a `--root` tree that has its own (see `set_host_root`). `/dev` is a directory of those device nodes, unless
-    /// `--root` has a `/dev`.
+    /// The files outside the scratch tree that every guest has. `/dev/urandom` and `/dev/random` give way to a `--root` tree
+    /// that has its own (see `set_host_root`). `/dev` is a directory of those device nodes, unless `--root` has a `/dev`.
     fn is_fixed_node(&self, path: &str) -> bool {
         matches!(path, "/dev/null" | "/proc/self/auxv" | "/proc/self/stat")
-            || (matches!(path, "/dev/urandom" | "/dev/random" | "/dev/zero") && self.dentries().contains_key(path))
+            || (matches!(path, "/dev/urandom" | "/dev/random") && self.dentries().contains_key(path))
             || (path == "/dev" && self.host_lookup("/dev", false).is_err())
     }
 
@@ -1974,7 +1508,7 @@ impl Process {
             ));
         }
         self.host_root = Some(canonical);
-        for node in ["/dev/urandom", "/dev/random", "/dev/zero"] {
+        for node in ["/dev/urandom", "/dev/random"] {
             if self.host_lookup(node, false).is_ok() {
                 self.dentries_mut().remove(node);
             }
@@ -2071,19 +1605,8 @@ impl Process {
             if writes {
                 return -EISDIR;
             }
-            // the guest's root is its own parent
-            let parent_ino = if norm == "/" {
-                host_ino(&meta)
-            } else {
-                real.parent()
-                    .and_then(|p| std::fs::metadata(p).ok())
-                    .map_or(0, |m| host_ino(&m))
-            };
-            let mut entries = vec![
-                (".".to_string(), 4u8, host_ino(&meta)),
-                ("..".to_string(), 4u8, parent_ino),
-            ];
-            let mut children: Vec<(String, u8, u64)> = std::fs::read_dir(&real)
+            let mut entries = vec![(".".to_string(), 4u8), ("..".to_string(), 4u8)];
+            let mut children: Vec<(String, u8)> = std::fs::read_dir(&real)
                 .map(|rd| {
                     rd.filter_map(Result::ok)
                         .map(|e| {
@@ -2094,7 +1617,7 @@ impl Process {
                                 Some(t) if t.is_file() => 8,
                                 _ => 0,
                             };
-                            (e.file_name().to_string_lossy().into_owned(), d_type, host_entry_ino(&e))
+                            (e.file_name().to_string_lossy().into_owned(), d_type)
                         })
                         .collect()
                 })
@@ -2146,7 +1669,6 @@ impl Process {
                 ino: host_ino(&meta),
                 mode,
                 nlink: 0,
-                times: FileTimes::of_host(&meta),
             },
         );
         let file = OpenFile {
@@ -2154,7 +1676,6 @@ impl Process {
             offset: 0,
             flags,
             dir: meta.is_dir().then(|| norm.to_string()),
-            listed: None,
         };
         match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
             Ok(fd) => fd as i64,
@@ -2167,16 +1688,6 @@ impl Process {
 
     /// `getdents64`: `linux_dirent64` records (`d_ino`, `d_off`, `d_reclen`, `d_type`, name) for a `--root`
     /// directory, continuing from the descriptor's offset (an entry index).
-    /// The bytes a read of `/dev/zero`, `/dev/urandom` or `/dev/random` gets; `None` for every other inode.
-    fn stream_bytes(&mut self, ino: u64, count: usize) -> Option<Vec<u8>> {
-        match self.inodes().get(&ino).map(|i| &i.kind) {
-            Some(InodeKind::Zero) => return Some(vec![0; count]),
-            Some(InodeKind::Urandom) => {}
-            _ => return None,
-        }
-        Some(random_bytes(&self.shared_files.rng, count))
-    }
-
     fn sys_getdents64(&mut self, fd: u64, dirp: u64, count: u64, mmu: &mut Memory) -> Outcome {
         let Ok(fd32) = u32::try_from(fd) else {
             return Outcome::Return(-EBADF);
@@ -2189,22 +1700,12 @@ impl Process {
         };
         let dentries = self.dentries();
         let inodes = self.inodes();
-        let entries: std::borrow::Cow<[(String, u8, u64)]> = match inodes.get(&ino).map(|i| &i.kind) {
+        let entries: std::borrow::Cow<[(String, u8)]> = match inodes.get(&ino).map(|i| &i.kind) {
             Some(InodeKind::HostDir(e)) => e.into(),
             // `/tmp`, `/var/tmp`, or a scratch subdirectory: `.`, `..`, then direct children, sorted
             Some(InodeKind::Directory) => {
-                let dir = file.dir.as_deref().unwrap_or("/tmp");
-                let prefix = format!("{dir}/");
-                let parent = match dir.rsplit_once('/') {
-                    Some(("", _)) | None => "/",
-                    Some((parent, _)) => parent,
-                };
-                // the number `fstatat` gives the same name
-                let ino_of = |path: &str| self.stat_norm(path, AT_SYMLINK_NOFOLLOW).map_or(0, |m| m.ino);
-                let mut listing = vec![
-                    (".".to_string(), 4u8, ino_of(dir)),
-                    ("..".to_string(), 4u8, ino_of(parent)),
-                ];
+                let prefix = format!("{}/", file.dir.as_deref().unwrap_or("/tmp"));
+                let mut listing = vec![(".".to_string(), 4u8), ("..".to_string(), 4u8)];
                 for (path, &child_ino) in dentries.iter() {
                     if let Some(name) = path.strip_prefix(&prefix)
                         && !name.contains('/')
@@ -2214,29 +1715,22 @@ impl Process {
                             Some(InodeKind::Symlink(_)) => 10u8,
                             _ => 8u8,
                         };
-                        listing.push((name.to_string(), d_type, ino_of(path)));
+                        listing.push((name.to_string(), d_type));
                     }
                 }
                 listing.into()
             }
             _ => return Outcome::Return(-ENOTDIR),
         };
-        // only a scratch directory changes while it is listed; its names follow `.` and `..` in order
-        let scratch = matches!(entries, std::borrow::Cow::Owned(_));
         let mut buf = Vec::new();
-        let mut next = match &file.listed {
-            Some((at, last)) if *at == file.offset => 2 + entries[2..].partition_point(|e| e.0 <= *last),
-            _ => file.offset as usize,
-        };
-        while let Some((name, d_type, entry_ino)) = entries.get(next) {
+        let mut next = file.offset as usize;
+        while let Some((name, d_type)) = entries.get(next) {
             let reclen = (19 + name.len() + 1).next_multiple_of(8);
             if buf.len() + reclen > count as usize {
                 break;
             }
             let mut rec = vec![0u8; reclen];
-            // never 0, which a C library takes for a deleted entry
-            let d_ino = if *entry_ino == 0 { next as u64 + 1 } else { *entry_ino };
-            rec[0..8].copy_from_slice(&d_ino.to_le_bytes());
+            rec[0..8].copy_from_slice(&(ino * 4096 + next as u64 + 1).to_le_bytes());
             rec[8..16].copy_from_slice(&(next as i64 + 1).to_le_bytes());
             rec[16..18].copy_from_slice(&(reclen as u16).to_le_bytes());
             rec[18] = *d_type;
@@ -2250,14 +1744,7 @@ impl Process {
         if mmu.write_bytes(dirp, &buf).is_err() {
             return Outcome::Return(-EFAULT);
         }
-        let listed = match entries.get(next.wrapping_sub(1)) {
-            Some((name, ..)) if scratch && next > 2 => Some((next as u64, name.clone())),
-            _ => None,
-        };
-        let mut descs = self.descs_mut();
-        let desc = desc_mut(&self.files, &mut descs, fd32).unwrap();
-        desc.offset = next as u64;
-        desc.listed = listed;
+        desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().offset = next as u64;
         Outcome::Return(buf.len() as i64)
     }
 
@@ -2393,7 +1880,7 @@ impl Process {
     }
 
     /// `faccessat`: existence (`F_OK`) and read permission (`R_OK`) on the scratch area and `--root`; `W_OK` under
-    /// `--root` is EROFS. `X_OK` on a file needs the owner's execute bit, as `execve` does (`read_executable`).
+    /// `--root` is EROFS and `X_OK` there is EACCES (guests cannot exec).
     fn sys_faccessat(&self, dirfd: i64, path_ptr: u64, mode: u64, mmu: &mut Memory) -> i64 {
         let path_str = match read_path(path_ptr, mmu) {
             Ok(p) => p,
@@ -2417,20 +1904,10 @@ impl Process {
                 Some(_) => 0,
             };
         }
-        if let Some(fd) = self.fd_link(&norm) {
-            return if self.files.contains_key(&fd) { 0 } else { -ENOENT };
-        }
         if self.is_allowed_path(&norm) {
             let known = (self.is_fixed_node(&norm) || norm == "/tmp" || norm == "/var/tmp")
                 || self.dentries().contains_key(&norm);
-            if !known {
-                return -ENOENT;
-            }
-            let ino = self.dentries().get(&norm).copied();
-            let not_executable = ino.is_some_and(|ino| {
-                matches!(self.inodes().get(&ino), Some(Inode { kind: InodeKind::Regular(_), mode: bits, .. }) if bits & 0o100 == 0)
-            });
-            return if mode & 1 != 0 && not_executable { -EACCES } else { 0 };
+            return if known { 0 } else { -ENOENT };
         }
         let Some(real) = self.host_path(&norm) else {
             return -ENOENT;
@@ -2438,10 +1915,7 @@ impl Process {
         if mode & 2 != 0 {
             return -EROFS;
         }
-        // the guest owns every file it sees; a host without permission bits has no execute bit to show
-        if mode & 1 != 0
-            && !std::fs::metadata(&real).is_ok_and(|meta| meta.is_dir() || host_perm(&meta, 0o444) & 0o100 != 0)
-        {
+        if mode & 1 != 0 && !real.is_dir() {
             return -EACCES;
         }
         0
@@ -2461,83 +1935,26 @@ impl Process {
     }
 
     pub fn new_deterministic(brk_start: u64) -> Self {
-        let process = Self {
+        Self {
             deterministic_ticks: Some(0),
+            rng: RNG_SEED,
             ..Self::new(brk_start)
-        };
-        process.shared_files.rng.set(RNG_SEED);
-        process
-    }
-
-    /// `setsid()`: the caller becomes the leader of a new session and of a new process group, both named by its
-    /// pid, which is the result. A process that already leads a group (`pgid == pid`) gets `EPERM`, as on Linux.
-    fn sys_setsid(&mut self) -> i64 {
-        if self.pgid == self.pid {
-            return -EPERM;
         }
-        self.pgid = self.pid;
-        self.sid = self.pid;
-        i64::from(self.pid)
-    }
-
-    /// `setpgid(pid, pgid)` for the caller (`pid` 0 or its own pid); `pgid` 0 means the caller's pid. A session
-    /// leader gets `EPERM`, a negative `pgid` `EINVAL`. Joining a group is only modelled for the caller's own
-    /// group and its own pid (a new group): another group needs the task table, and so does a child as the
-    /// target (what a shell does after `fork`); those stop the run as unimplemented. A pid that is neither the
-    /// caller nor its child is `ESRCH`.
-    fn sys_setpgid(&mut self, pid: u64, pgid: u64) -> Outcome {
-        let (pid, pgid) = (pid as i32, pgid as i32);
-        if pgid < 0 {
-            return Outcome::Return(-EINVAL);
-        }
-        if pid < 0 {
-            return Outcome::Return(-ESRCH);
-        }
-        if pid != 0 && pid != self.pid as i32 {
-            if self.children.iter().any(|c| c.pid as i32 == pid) {
-                return Outcome::Unimplemented(format!(
-                    "setpgid of a child process (pid {pid}): another process's group is not modelled"
-                ));
-            }
-            return Outcome::Return(-ESRCH);
-        }
-        let target = if pgid == 0 { self.pid } else { pgid as u32 };
-        if self.sid == self.pid {
-            return Outcome::Return(-EPERM);
-        }
-        if target == self.pid || target == self.pgid {
-            self.pgid = target;
-            return Outcome::Return(0);
-        }
-        Outcome::Unimplemented(format!(
-            "setpgid into process group {target}: joining another process's group is not modelled"
-        ))
     }
 
     /// The process state of a child made by fork: its own descriptor table (with its own close-on-exec
     /// flags) over the same open file descriptions, working directory and signal handlers under a new
     /// `pid`, whose parent is this process. The child starts with no children of its own (the parent's
-    /// list would otherwise make it wait for its siblings) and, as on Linux, no pending signals (the
-    /// parent's queued `SIGCHLD` must not be delivered again in the child) and no interval timer (an
-    /// `alarm`/`setitimer` the parent armed fires in the parent only; `execve` keeps it, see `exec_reset`).
+    /// list would otherwise make it wait for its siblings) and, as on Linux, no pending signals and
+    /// no interval timers (the parent's queued `SIGCHLD` and armed `alarm`/`setitimer` must not be
+    /// inherited by the child).
     pub fn forked(&self, pid: u32) -> Self {
         let mut child = self.clone();
         child.ppid = self.pid;
         child.pid = pid;
-        child.child_subreaper = false;
         child.children.clear();
         child.signals.clear();
-        child.sigwaits.clear();
-        child.write_done.clear();
-        child.had_threads = false;
-        child.stopped = false;
-        child.job_event = None;
-        child.current_tid = pid;
-        child.thread_sigstate.clear();
         child.itimer = None;
-        child.cpu_ns = 0;
-        child.cpu_timers = [None, None];
-        child.sched_policy &= !SCHED_RESET_ON_FORK;
         let inherited: Vec<u64> = child.files.values().map(|f| f.desc).collect();
         for desc in inherited {
             child.ref_desc(desc);
@@ -2547,9 +1964,8 @@ impl Process {
 
     /// The process state after a successful `execve`: the address-space bookkeeping starts over at
     /// `brk_start`, descriptors with `O_CLOEXEC` close, caught signal handlers go back to default and
-    /// pending signals are dropped. The pid, ppid, children, working directory, `--root`, signal mask,
-    /// remaining files, the scratch file system and an armed interval timer (`alarm`/`setitimer`) stay,
-    /// as on Linux.
+    /// pending signals are dropped. Interval timers are reset to zero. The pid, ppid, children, working
+    /// directory, `--root`, signal mask, remaining files and the scratch file system stay, as on Linux.
     pub(super) fn exec_reset(&mut self, brk_start: u64, execfn: &str, image: &[u8], auxv: Vec<u8>) {
         let cloexec: Vec<u32> = self
             .files
@@ -2566,7 +1982,6 @@ impl Process {
         self.mmap_next = self.layout.mmap_base;
         self.mmap_total = 0;
         self.mappings.clear();
-        self.count_mappings();
         self.shared_pages.clear();
         // as Linux's exec: caught handlers go back to default (ignored ones stay ignored), pending
         // signals are dropped and the alternate stack is disabled; the blocked mask is kept
@@ -2577,11 +1992,8 @@ impl Process {
             }
         }
         self.signals.clear();
-        self.sigwaits.clear();
-        self.write_done.clear();
+        self.itimer = None;
         self.alt_stack = [0, 2, 0];
-        self.current_tid = self.pid;
-        self.thread_sigstate.clear();
         self.cur_sp = 0;
         self.wait_timed = false;
         self.wait_expired = false;
@@ -2602,19 +2014,7 @@ impl Process {
             pid,
             status: None,
             exit_signal,
-            stop: None,
-            continued: false,
         });
-    }
-
-    /// Records that the running child `pid` stopped or was continued, for `WUNTRACED` and `WCONTINUED`.
-    pub(super) fn record_child_job(&mut self, pid: u32, event: JobEvent) {
-        if let Some(child) = self.children.iter_mut().find(|c| c.pid == pid) {
-            (child.stop, child.continued) = match event {
-                JobEvent::Stopped(sig) => (Some(sig), false),
-                JobEvent::Continued => (None, true),
-            };
-        }
     }
 
     /// The clone exit signal recorded for `pid`, if this process forked it.
@@ -2622,13 +2022,12 @@ impl Process {
         self.children.iter().find(|c| c.pid == pid).map(|c| c.exit_signal)
     }
 
-    /// Moves every child record (a running child or an unreaped exit) to `reaper` (init, or the
-    /// nearest ancestor that is a child subreaper), as Linux's `reparent_leader` does when a
-    /// process dies: the exit signal becomes `SIGCHLD` whatever the `clone` asked for, so an orphan
-    /// cannot kill the reaper with it, and the reaper is sent one for a child that has already
-    /// exited. Returns whether an exited child was among them, so a `wait4` blocked in the reaper
-    /// can be woken.
-    pub(super) fn reparent_children_to(&mut self, reaper: &mut Process) -> bool {
+    /// Moves every child record (a running child or an unreaped exit) to `init`, as Linux's
+    /// `reparent_leader` does when a process dies: the exit signal becomes `SIGCHLD` whatever the
+    /// `clone` asked for, so an orphan cannot kill init with it, and init is sent one for a child
+    /// that has already exited. Returns whether an exited child was among them, so a `wait4`
+    /// blocked in init can be woken.
+    pub(super) fn reparent_children_to(&mut self, init: &mut Process) -> bool {
         let mut adopted_zombie = false;
         for mut child in self.children.drain(..) {
             child.exit_signal = super::signals::SIGCHLD;
@@ -2638,95 +2037,11 @@ impl Process {
                     0 => (CLD_EXITED, raw >> 8),
                     sig => (CLD_KILLED, sig),
                 };
-                // Linux's `reparent_leader` calls `do_notify_parent` too: the new parent (init
-                // or the nearest subreaper) ignoring `SIGCHLD` (or with `SA_NOCLDWAIT`) reaps
-                // the adopted zombie on the spot
-                let (autoreap, send_signal) = reaper.child_autoreap(child.exit_signal);
-                if send_signal {
-                    reaper.queue_child_exit_signal(child.exit_signal, child.pid, status, code);
-                }
-                if autoreap {
-                    continue;
-                }
+                init.queue_child_exit_signal(child.exit_signal, child.pid, status, code);
             }
-            reaper.children.push(child);
+            init.children.push(child);
         }
         adopted_zombie
-    }
-
-    /// `prctl(PR_SET_CHILD_SUBREAPER, flag)` and `prctl(PR_GET_CHILD_SUBREAPER, &int)`: a
-    /// subreaper adopts the orphans of its descendants (see `TaskTable::remove_task`) instead of
-    /// init. Any other `prctl` option is the thread table's.
-    fn sys_prctl_subreaper(&mut self, option: u64, arg: u64, mmu: &mut Memory) -> i64 {
-        match option {
-            PR_SET_CHILD_SUBREAPER => {
-                self.child_subreaper = arg != 0;
-                0
-            }
-            PR_GET_CHILD_SUBREAPER => match mmu.write_u32(arg, u32::from(self.child_subreaper)) {
-                Ok(()) => 0,
-                Err(_) => -EFAULT,
-            },
-            _ => -EINVAL,
-        }
-    }
-
-    /// Whether a child that exits with clone exit signal `exit_signal` is reaped by the kernel at once,
-    /// and whether its exit signal is dropped. Linux's `do_notify_parent`: for `SIGCHLD`, a `SIG_IGN`
-    /// disposition or `SA_NOCLDWAIT` auto-reaps the child (no zombie, `wait4` later reports `ECHILD`),
-    /// and `SIG_IGN` also sends no signal; `SA_NOCLDWAIT` alone still sends it. Returns
-    /// `(autoreap, send_signal)`.
-    pub(super) fn child_autoreap(&self, exit_signal: u64) -> (bool, bool) {
-        const SA_NOCLDWAIT: u64 = 2;
-        if exit_signal != super::signals::SIGCHLD {
-            return (false, true);
-        }
-        let action = &self.sigactions[exit_signal as usize];
-        let handler = u64::from_le_bytes(action[0..8].try_into().unwrap());
-        let flags = u64::from_le_bytes(action[8..16].try_into().unwrap());
-        let ignored = handler == 1;
-        (ignored || flags & SA_NOCLDWAIT != 0, !ignored)
-    }
-
-    /// Forgets the child `pid` without a status to report: an auto-reaped exit (see `child_autoreap`).
-    pub(super) fn discard_child(&mut self, pid: u32) {
-        self.children.retain(|c| c.pid != pid);
-        self.note_pid_exit(pid, true);
-    }
-
-    /// Records `pid`'s exit for open pidfds (shared by every process that inherited the fd table):
-    /// `reaped` is false when the task exited and left a zombie, true when it was reaped. Linux's
-    /// pidfd stays ready for good after the exit (POLLIN, plus POLLHUP once reaped), so this state
-    /// deliberately outlives the child's entry in its parent.
-    pub(super) fn note_pid_exit(&self, pid: u32, reaped: bool) {
-        self.shared_files.pid_exits.borrow_mut().insert(pid, reaped);
-    }
-
-    /// A pidfd target's state: `None` while it runs, `Some(false)` once it exited (a zombie or an
-    /// auto-reaped exit), `Some(true)` once it was reaped.
-    fn pidfd_state(&self, pid: u32) -> Option<bool> {
-        self.shared_files.pid_exits.borrow().get(&pid).copied()
-    }
-
-    /// The pidfd target behind `fd`, if `fd` is a pidfd.
-    pub(super) fn pidfd_target(&self, fd: u64) -> Option<u32> {
-        let fd = u32::try_from(fd).ok()?;
-        match self.file_of(fd)?.kind {
-            FileKind::PidFd(pid) => Some(pid),
-            _ => None,
-        }
-    }
-
-    /// A pidfd's `poll` bits: `POLLIN | POLLRDNORM` once its target exited and `POLLHUP` once it
-    /// was reaped (matching Linux's `kernel/fork.c:pidfd_poll`); never `POLLOUT`. `None` for any
-    /// other descriptor.
-    fn pidfd_poll(&self, fd: u64) -> Option<i16> {
-        let pid = self.pidfd_target(fd)?;
-        Some(match self.pidfd_state(pid) {
-            None => 0,
-            Some(false) => 0x001 | 0x040,
-            Some(true) => 0x001 | 0x040 | 0x010,
-        })
     }
 
     /// The child `pid` exited with `status`, the raw Linux wait status a normal exit's `code << 8`
@@ -2762,10 +2077,9 @@ impl Process {
         })
     }
 
-    /// `execve`/`execveat` of a plain path: reads the program's arguments and image (the interpreter's, for a
-    /// `#!` script) and hands them to the runner, which does the loading. `execveat` accepts `AT_EMPTY_PATH`
-    /// (an empty path runs the file `dirfd` refers to, as `fexecve` does); `AT_SYMLINK_NOFOLLOW` is not
-    /// supported (`EOPNOTSUPP`) and any other flag bit is `EINVAL`.
+    /// `execve`/`execveat` of a plain path: reads the program's arguments and image and hands them to the
+    /// runner, which does the loading. `execveat` flags other than 0 (`AT_EMPTY_PATH`, `AT_SYMLINK_NOFOLLOW`)
+    /// are not supported.
     fn sys_exec(
         &mut self,
         path_ptr: u64,
@@ -2775,38 +2089,20 @@ impl Process {
         flags: u64,
         mmu: &Memory,
     ) -> Outcome {
-        if flags & !(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW as u64) != 0 {
-            return Outcome::Return(-EINVAL);
-        }
-        if flags & AT_SYMLINK_NOFOLLOW as u64 != 0 {
+        if flags != 0 {
             return Outcome::Return(-EOPNOTSUPP);
         }
         let path = match read_path(path_ptr, mmu) {
-            Ok(p) if p.is_empty() && flags & AT_EMPTY_PATH == 0 => return Outcome::Return(-ENOENT),
+            Ok(p) if p.is_empty() => return Outcome::Return(-ENOENT),
             Ok(p) => p,
             Err(e) => return Outcome::Return(e),
         };
-        // `fexecve`: an empty path with AT_EMPTY_PATH runs the file `dirfd` refers to. Linux names it
-        // `/dev/fd/N`; a script reached that way cannot be re-opened by its interpreter once the
-        // descriptor closes on exec, so it is ENOENT.
-        let (norm, path, image) = if path.is_empty() {
-            let (norm, image, cloexec) = match self.exec_image_of_fd(dirfd) {
-                Ok(v) => v,
-                Err(e) => return Outcome::Return(e),
-            };
-            if cloexec && image.starts_with(b"#!") {
-                return Outcome::Return(-ENOENT);
-            }
-            (norm, format!("/dev/fd/{dirfd}"), Some(image))
-        } else {
-            let norm = match self
-                .resolve(dirfd, &path)
-                .and_then(|n| self.resolve_scratch_links(&n, true))
-            {
-                Ok(n) => n,
-                Err(e) => return Outcome::Return(e),
-            };
-            (norm, path, None)
+        let norm = match self
+            .resolve(dirfd, &path)
+            .and_then(|n| self.resolve_scratch_links(&n, true))
+        {
+            Ok(n) => n,
+            Err(e) => return Outcome::Return(e),
         };
         let argv = match read_string_vec(argv_ptr, mmu) {
             Ok(v) => v,
@@ -2816,15 +2112,8 @@ impl Process {
             Ok(v) => v,
             Err(e) => return Outcome::Return(e),
         };
-        let image = match image {
-            Some(image) => image,
-            None => match self.read_executable(&norm) {
-                Ok(image) => image,
-                Err(e) => return Outcome::Return(e),
-            },
-        };
-        match self.follow_shebangs(norm, &path, argv, image) {
-            Ok((norm, argv, image)) => Outcome::Exec(ExecSpec {
+        match self.read_executable(&norm) {
+            Ok(image) => Outcome::Exec(ExecSpec {
                 path: norm,
                 argv,
                 envp,
@@ -2834,82 +2123,8 @@ impl Process {
         }
     }
 
-    /// The file descriptor `fd` as an exec target: its guest path (the scratch dentry that names the
-    /// inode, else `/dev/fd/N`), its bytes, and whether it closes on exec. Only a regular file with
-    /// execute permission or the running program's own image can be run; anything else (a pipe, a
-    /// directory, `AT_FDCWD`, a file without the caller's execute bit) is `EACCES`, as `do_open_execat`
-    /// checks `MAY_EXEC` for `AT_EMPTY_PATH` too.
-    fn exec_image_of_fd(&self, fd: i64) -> Result<(String, Vec<u8>, bool), i64> {
-        if fd == AT_FDCWD {
-            return Err(-EACCES);
-        }
-        let fd = u32::try_from(fd).map_err(|_| -EBADF)?;
-        let cloexec = self.files.get(&fd).map(|f| f.cloexec).ok_or(-EBADF)?;
-        let file = self.file_of(fd).ok_or(-EBADF)?;
-        let fallback = format!("/dev/fd/{fd}");
-        match file.kind {
-            FileKind::Exe => {
-                let image = self.exe_image.as_ref().ok_or(-ENOENT)?;
-                Ok((fallback, image.to_vec(), cloexec))
-            }
-            FileKind::Inode(ino) => {
-                let inodes = self.inodes();
-                match inodes.get(&ino) {
-                    Some(Inode {
-                        kind: InodeKind::Regular(data) | InodeKind::HostFile(data),
-                        mode,
-                        ..
-                    }) if mode & 0o100 != 0 => {
-                        let name = self
-                            .dentries()
-                            .iter()
-                            .find(|(_, i)| **i == ino)
-                            .map_or(fallback, |(n, _)| n.clone());
-                        Ok((name, data.clone(), cloexec))
-                    }
-                    _ => Err(-EACCES),
-                }
-            }
-            _ => Err(-EACCES),
-        }
-    }
-
-    /// Linux's `binfmt_script`: a file that starts with `#!` is not run itself, its interpreter is, with
-    /// `argv` rebuilt as `[interpreter, optional-argument, script path as given, argv[1..]]`. An interpreter
-    /// that is itself a script is followed in turn; the sixth nested script is `ELOOP`. A missing interpreter
-    /// is `ENOENT`, a first line that is empty or has no newline within 256 bytes is `ENOEXEC`.
-    fn follow_shebangs(
-        &self,
-        mut norm: String,
-        given: &str,
-        mut argv: Vec<String>,
-        mut image: Vec<u8>,
-    ) -> Result<(String, Vec<String>, Vec<u8>), i64> {
-        let mut script = given.to_string();
-        for _ in 0..=MAX_SCRIPT_DEPTH {
-            if !image.starts_with(b"#!") {
-                return Ok((norm, argv, image));
-            }
-            let (interp, arg) = parse_shebang(&image)?;
-            let mut rebuilt = vec![interp.clone()];
-            rebuilt.extend(arg);
-            rebuilt.push(script);
-            rebuilt.extend(argv.into_iter().skip(1));
-            argv = rebuilt;
-            norm = self
-                .resolve(AT_FDCWD, &interp)
-                .and_then(|n| self.resolve_scratch_links(&n, true))?;
-            image = self.read_executable(&norm)?;
-            script = interp;
-        }
-        Err(-ELOOP)
-    }
-
     /// The bytes of the file `norm` names, as `exec` would read them: a scratch inode from memory, anything
-    /// else from under `--root`. A directory is `EACCES`, as on Linux, and so is a regular file without the
-    /// caller's execute permission: Linux's `do_open_execat` checks `MAY_EXEC` before it reads the image. The
-    /// guest is the owner of every file it sees (`stat` reports uid 1000, the caller's), so the owner's
-    /// execute bit decides, as in `inode_permission`.
+    /// else from under `--root`. A directory is `EACCES`, as on Linux.
     fn read_executable(&self, norm: &str) -> Result<Vec<u8>, i64> {
         if self.is_allowed_path(norm) {
             if norm == "/tmp" || norm == "/var/tmp" {
@@ -2918,13 +2133,8 @@ impl Process {
             let Some(&ino) = self.dentries().get(norm) else {
                 return Err(-ENOENT);
             };
-            let inodes = self.inodes();
-            return match inodes.get(&ino) {
-                Some(Inode {
-                    kind: InodeKind::Regular(data),
-                    mode,
-                    ..
-                }) if mode & 0o100 != 0 => Ok(data.clone()),
+            return match self.inodes().get(&ino).map(|i| &i.kind) {
+                Some(InodeKind::Regular(data)) => Ok(data.clone()),
                 _ => Err(-EACCES),
             };
         }
@@ -2935,66 +2145,32 @@ impl Process {
         if !meta.is_file() {
             return Err(-EACCES);
         }
-        // A host without POSIX permission bits (Windows) has no execute permission to check;
-        // `host_perm`'s fallback has no execute bit, so only Unix can enforce it.
-        #[cfg(unix)]
-        {
-            if host_perm(&meta, 0o444) & 0o100 == 0 {
-                return Err(-EACCES);
-            }
-        }
         if meta.len() > MAX_HOST_FILE {
             return Err(-EFBIG);
         }
         std::fs::read(&real).map_err(|_| -EACCES)
     }
 
-    /// The first child, oldest first, that `matches` and has something `options` asks for, with the raw wait
-    /// status: an exit (`WEXITED`), a stop not yet reported (`WUNTRACED`) or a continue (`WCONTINUED`). An
-    /// exit removes the child and a stop or continue is reported once, unless `keep`.
-    fn take_child_report(&mut self, matches: impl Fn(&Child) -> bool, options: u32, keep: bool) -> Option<(u32, i32)> {
-        for index in 0..self.children.len() {
-            let child = &mut self.children[index];
-            if !matches(child) {
-                continue;
-            }
-            let pid = child.pid;
-            if let Some(status) = child.status {
-                if options & WEXITED == 0 {
-                    continue;
-                }
-                if !keep {
-                    self.children.remove(index);
-                    self.note_pid_exit(pid, true);
-                }
-                return Some((pid, status));
-            }
-            if options & WUNTRACED != 0
-                && let Some(sig) = child.stop
-            {
-                if !keep {
-                    child.stop = None;
-                }
-                return Some((pid, (sig as i32) << 8 | 0x7f));
-            }
-            if options & WCONTINUED != 0 && child.continued {
-                if !keep {
-                    child.continued = false;
-                }
-                return Some((pid, CONTINUED_STATUS));
-            }
+    /// Takes the first exited child that `matches`, removing it from the table unless `keep`, and returns
+    /// its pid and recorded status. `None` when no matching child has exited.
+    fn take_exited_child(&mut self, matches: impl Fn(&Child) -> bool, keep: bool) -> Option<(u32, i32)> {
+        let index = self.children.iter().position(|c| matches(c) && c.status.is_some())?;
+        if keep {
+            let child = &self.children[index];
+            return Some((child.pid, child.status.unwrap_or(0)));
         }
-        None
+        let child = self.children.remove(index);
+        Some((child.pid, child.status.unwrap_or(0)))
     }
 
     /// `wait4(pid, status, options, rusage)`: reaps one exited child, `WaitForChild` when a child still runs
     /// and the caller did not ask `WNOHANG`, or `ECHILD` when there is nothing to wait for. Without a real
-    /// process group, `pid <= 0` means any child; exits are always reported, stops and continues with
-    /// `WUNTRACED` and `WCONTINUED`. The child set is Linux's `eligible_child`: a child cloned with an exit signal
+    /// process group, `pid <= 0` means any child, and only exits are reported (`WUNTRACED`/`WCONTINUED` never
+    /// have anything to say). The child set is Linux's `eligible_child`: a child cloned with an exit signal
     /// other than `SIGCHLD` (0 included) is a "clone child", reported only with `__WCLONE` and skipped
     /// otherwise; `__WALL` reports both kinds (see `clone_child_matches`). The status is Linux's 16-bit wait
-    /// status: a normal exit's `code << 8`, a signal death's signal number (`WIFSIGNALED`/`WTERMSIG`),
-    /// `sig << 8 | 0x7f` for a stop or `0xffff` for a continue; `rusage` is zeroed.
+    /// status as recorded: a normal exit's `code << 8` or a signal death's signal number
+    /// (`WIFSIGNALED`/`WTERMSIG`); `rusage` is zeroed.
     fn sys_wait4(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
         let pid = a[0] as i64;
         let options = a[2] as u32;
@@ -3006,14 +2182,14 @@ impl Process {
         if !self.children.iter().any(matches) {
             return Outcome::Return(-ECHILD);
         }
-        let Some((child_pid, child_status)) = self.take_child_report(matches, options | WEXITED, false) else {
+        let Some((child_pid, child_status)) = self.take_exited_child(matches, false) else {
             return if options & WNOHANG != 0 {
                 Outcome::Return(0)
             } else {
                 Outcome::WaitForChild
             };
         };
-        // the raw wait status
+        // the raw wait status, as recorded: a normal exit's code << 8 or a signal's number
         let status = child_status as u32;
         if a[1] != 0 && mmu.write_u32(a[1], status).is_err() {
             // Linux reaps the child before copying the status out, so the error does not undo the reap
@@ -3026,20 +2202,19 @@ impl Process {
     }
 
     /// `waitid(idtype, id, infop, options[, rusage])`: reports one waitable child in Linux's 128-byte
-    /// `siginfo_t`, reaping an exit unless `WNOWAIT`. `WEXITED`, `WSTOPPED` and `WCONTINUED` say which events
-    /// are asked for; a wait that would block with only exited children left and no `WEXITED` is `ECHILD`. With
-    /// `WNOHANG` and
-    /// nothing waitable, `infop` is zeroed (POSIX requires `si_signo`/`si_pid` to read 0) and 0 returned;
-    /// for `P_PIDFD` with a `PIDFD_NONBLOCK` descriptor and a running child, `infop` is likewise zeroed
-    /// and `EAGAIN` returned (matching Linux 6.18.65). A null `infop` is accepted, as Linux accepts it
-    /// (its man page lists it as a bug); a non-null one that cannot take the 128 bytes is `EFAULT`.
+    /// `siginfo_t`, reaping it unless `WNOWAIT`. Only exits are events in this model, so only `WEXITED` can
+    /// report anything; `WSTOPPED`/`WCONTINUED` are accepted as Linux accepts them but never match, since
+    /// no stopped or continued state exists (as `wait4`'s `WUNTRACED`/`WCONTINUED`). With `WNOHANG` and
+    /// nothing waitable, `infop` is zeroed (POSIX requires `si_signo`/`si_pid` to read 0) and 0 returned.
+    /// A null `infop` is accepted, as Linux accepts it (its man page lists it as a bug); a non-null one
+    /// that cannot take the 128 bytes is `EFAULT`.
     /// A `P_PID` id of 0 or less, or a negative `P_PGID`/`P_PIDFD` id, is `EINVAL` before any child lookup,
     /// as Linux's `kernel_waitid_prepare` checks (`P_PGID` 0 means the caller's group). `P_ALL` only
     /// ignores the id: the `__WCLONE`/`__WALL` child filter still applies, as `kernel/exit.c`'s
     /// `eligible_child` runs for every child whatever the id type (its man page: these options work
     /// with `waitid` since Linux 4.7). The `siginfo`'s `si_code`/`si_status` decode the child's raw wait
-    /// status as Linux does: `CLD_EXITED` with `status >> 8`, `CLD_KILLED`/`CLD_DUMPED` with the signal,
-    /// `CLD_STOPPED` with the stop signal or `CLD_CONTINUED` with `SIGCONT`.
+    /// status as Linux's `wait_task_zombie` does: `CLD_EXITED` with `status >> 8`, or
+    /// `CLD_KILLED`/`CLD_DUMPED` with the signal.
     fn sys_waitid(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
         const P_ALL: u32 = 0;
         const P_PID: u32 = 1;
@@ -3060,17 +2235,10 @@ impl Process {
         if (idtype == P_PID && id <= 0) || ((idtype == P_PGID || idtype == P_PIDFD) && id < 0) {
             return Outcome::Return(-EINVAL);
         }
-        let (target_pid, pidfd_nonblock) = if idtype == P_PIDFD {
-            let Some(file) = self.file_of(id as u32) else {
-                return Outcome::Return(-EBADF);
-            };
-            let FileKind::PidFd(pid) = file.kind else {
-                return Outcome::Return(-EBADF);
-            };
-            (Some(pid), file.flags & PIDFD_NONBLOCK != 0)
-        } else {
-            (None, false)
-        };
+        if idtype == P_PIDFD {
+            // no pidfd is ever open here, so a non-negative descriptor is never a pidfd: EBADF
+            return Outcome::Return(-EBADF);
+        }
         let mypid = i64::from(self.pid);
         // There are no real process groups: `getpgid` reports the caller's pid and a forked child
         // inherits that group, so P_PGID matches every child for id 0 (the caller's group) or the
@@ -3080,23 +2248,20 @@ impl Process {
                 P_ALL => true,
                 P_PID => i64::from(c.pid) == id,
                 P_PGID => id == 0 || id == mypid,
-                P_PIDFD => target_pid == Some(c.pid),
-                _ => false,
+                _ => false, // P_PIDFD was answered above
             };
             id_matches && clone_child_matches(c, options)
         };
-        // as on Linux, an exited child is nothing to wait for without `WEXITED`; with `WNOHANG` the answer stays 0
-        if !(self.children.iter()).any(|c| matches(c) && (c.status.is_none() || options & (WEXITED | WNOHANG) != 0)) {
+        if !self.children.iter().any(matches) {
             return Outcome::Return(-ECHILD);
         }
-        let Some((child_pid, child_status)) = self.take_child_report(matches, options, options & WNOWAIT != 0) else {
+        let exited = if options & WEXITED != 0 {
+            self.take_exited_child(matches, options & WNOWAIT != 0)
+        } else {
+            None
+        };
+        let Some((child_pid, child_status)) = exited else {
             if options & WNOHANG == 0 {
-                if pidfd_nonblock {
-                    if infop != 0 && mmu.write_bytes(infop, &[0u8; SIGINFO_SIZE]).is_err() {
-                        return Outcome::Return(-EFAULT);
-                    }
-                    return Outcome::Return(-EAGAIN);
-                }
                 return Outcome::WaitForChild;
             }
             if infop != 0 && mmu.write_bytes(infop, &[0u8; SIGINFO_SIZE]).is_err() {
@@ -3116,8 +2281,7 @@ impl Process {
 
     /// The default answer to an unknown syscall: one stderr line per number, so a guest loop cannot flood it.
     pub(super) fn refuse_unknown(&mut self, nr: u64, out: &mut dyn Output) -> i64 {
-        // Past the cap, no more lines and no more memory.
-        if self.noted_unknown.len() < MAX_NOTED_UNKNOWN && self.noted_unknown.insert(nr) {
+        if self.noted_unknown.insert(nr) {
             let name = syscall_name(nr).map(|n| format!(" ({n})")).unwrap_or_default();
             let msg = format!("[run-elf] unimplemented Linux syscall {nr}{name}: returning -ENOSYS\n");
             out.write(2, msg.as_bytes());
@@ -3144,20 +2308,9 @@ impl Process {
         if nr == TEST_PANIC_SYSCALL {
             panic!("test-only panic syscall");
         }
-        if matches!(nr, SYS_PSELECT6 | SYS_PPOLL | SYS_EPOLL_PWAIT)
-            && let Some(why) = self.epoll_signalfd_unmodelled(nr, a, mmu)
-        {
-            return Outcome::Unimplemented(why.into());
-        }
         let r = match nr {
-            SYS_WRITE => {
-                let written = self.sys_write(a, mmu, out);
-                return self.sigpipe_after(written);
-            }
-            SYS_WRITEV => {
-                let written = self.sys_writev(a, mmu, out);
-                return self.sigpipe_after(written);
-            }
+            SYS_WRITE => self.sys_write(a, mmu, out),
+            SYS_WRITEV => self.sys_writev(a, mmu, out),
             SYS_EXIT | SYS_EXIT_GROUP => return Outcome::Exit(a[0] as i32),
             SYS_BRK => self.sys_brk(a[0], mmu),
             SYS_MMAP => match self.sys_mmap(a, mmu) {
@@ -3182,17 +2335,21 @@ impl Process {
             {
                 return Outcome::Unimplemented("mremap of a MAP_SHARED mapping of a writable file".into());
             }
-            // what a grown mapping adds would have to be shared with the other processes too
-            SYS_MREMAP if a[2].div_ceil(PAGE) > a[1].div_ceil(PAGE) && mmu.has_shared_in(a[0], a[1]) => {
-                return Outcome::Unimplemented("mremap that grows a MAP_SHARED mapping".into());
-            }
             SYS_MREMAP => self.sys_mremap(a, mmu),
             SYS_MSYNC => self.sys_msync(a[0], a[1], a[2], mmu),
-            SYS_IOCTL => self.sys_ioctl(a[0], a[1], a[2], mmu),
+            SYS_IOCTL => {
+                // Terminal queries are answered "not a tty" so stdio libraries choose full buffering.
+                if !self.is_fd_open(a[0]) {
+                    -EBADF
+                } else {
+                    let _ = TCGETS;
+                    -ENOTTY
+                }
+            }
             SYS_SET_TID_ADDRESS => i64::from(self.pid),
             // set_robust_list(head, len): Linux accepts any head and checks only that len is the size of
-            // `struct robust_list_head` (24 on AArch64). `Threads` has already kept the head, which it walks
-            // when the thread or its process ends.
+            // `struct robust_list_head` (24 on AArch64). The list is not walked when a thread exits, so a
+            // robust mutex held by a dying thread is not marked FUTEX_OWNER_DIED.
             99 => {
                 if a[1] == 24 {
                     0
@@ -3267,7 +2424,6 @@ impl Process {
             129 => return self.sys_kill(a),
             130 => return self.sys_tkill(a),
             131 => return self.sys_tgkill(a),
-            SYS_RT_SIGTIMEDWAIT => return self.sys_rt_sigtimedwait(a, mmu),
             138 => return self.sys_rt_sigqueueinfo(a, mmu),
             132 => self.sys_sigaltstack(a, mmu),
             SYS_CLOSE => self.close_fd(a[0] as u32),
@@ -3306,14 +2462,9 @@ impl Process {
             SYS_OPENAT => self.sys_openat(a, mmu),
             SYS_PIPE2 => self.sys_pipe2(a[0], a[1], mmu),
             SYS_EVENTFD2 => self.sys_eventfd2(a[0] as u32, a[1] as u32),
-            SYS_SIGNALFD4 => return self.sys_signalfd4(a, mmu),
             SYS_TIMERFD_CREATE => self.sys_timerfd_create(a[0], a[1]),
             SYS_TIMERFD_SETTIME => self.sys_timerfd_settime(a[0], a[1], a[2], a[3], mmu),
             SYS_TIMERFD_GETTIME => self.sys_timerfd_gettime(a[0], a[1], mmu),
-            // a signalfd read may wait, and a blocked one runs again whatever its descriptor names by now
-            SYS_READ | SYS_READV | SYS_PREADV2 if self.reads_signalfd(a[0]) => {
-                return self.sys_signalfd_read(nr, a, mmu);
-            }
             SYS_PREADV => self.sys_preadv(a[0], a[1], a[2], a[3], mmu),
             SYS_PWRITEV => self.sys_pwritev(a[0], a[1], a[2], a[3], mmu, out),
             SYS_PREADV2 => {
@@ -3326,10 +2477,7 @@ impl Process {
                 }
                 self.sys_preadv2(false, a, mmu, out)
             }
-            SYS_PWRITEV2 => {
-                let written = self.sys_preadv2(true, a, mmu, out);
-                return self.sigpipe_after(written);
-            }
+            SYS_PWRITEV2 => self.sys_preadv2(true, a, mmu, out),
             SYS_LSEEK => self.sys_lseek(a[0], a[1] as i64, a[2]),
             SYS_READ => {
                 if let Some(stop) = self.timerfd_wait(a[0], a[2]) {
@@ -3347,21 +2495,11 @@ impl Process {
             SYS_PWRITE64 => self.sys_pwrite64(a[0], a[1], a[2], a[3], mmu),
             SYS_COPY_FILE_RANGE => self.sys_copy_file_range(a, mmu),
             SYS_MEMFD_CREATE => self.sys_memfd_create(a[0], a[1] as u32, mmu),
-            SYS_PSELECT6 => {
-                let outcome = self.sys_pselect6(a, mmu);
-                return self.end_ready_wait(outcome);
-            }
-            SYS_RT_SIGSUSPEND => {
-                let outcome = self.sys_rt_sigsuspend(a[0], a[1], mmu);
-                return self.end_ready_wait(outcome);
-            }
+            SYS_PSELECT6 => return self.sys_pselect6(a, mmu),
             SYS_PPOLL if a[1] == 0 && a[2] == 0 && self.itimer_interrupts_within(u128::MAX).is_some() => {
                 return self.pause_for_alarm();
             }
-            SYS_PPOLL => {
-                let outcome = self.sys_ppoll(a, mmu);
-                return self.end_ready_wait(outcome);
-            }
+            SYS_PPOLL => self.sys_ppoll(a, mmu),
             SYS_READLINKAT => self.sys_readlinkat(a[0] as i64, a[1], a[2], a[3], mmu),
             SYS_NEWFSTATAT => self.sys_newfstatat(a[0] as i64, a[1], a[2], a[3] as i32, mmu),
             SYS_FSTAT => self.sys_fstat(a[0], a[1], mmu),
@@ -3376,9 +2514,7 @@ impl Process {
             // An open descriptor (stdio or a scratch inode) returns 0; a closed or unknown one is EBADF.
             // A read-only descriptor is allowed, as on Linux; do not return EROFS.
             SYS_FSYNC | SYS_FDATASYNC => {
-                if self.is_signalfd(a[0]) {
-                    -EINVAL
-                } else if self.is_fd_open(a[0]) {
+                if self.is_fd_open(a[0]) {
                     0
                 } else {
                     -EBADF
@@ -3415,28 +2551,20 @@ impl Process {
             SYS_SETITIMER => return self.sys_setitimer(a[0], a[1], a[2], mmu),
             SYS_GETPID | SYS_GETTID => i64::from(self.pid),
             SYS_GETPPID => i64::from(self.ppid),
-            super::threads::SYS_PRCTL if matches!(a[0], PR_SET_CHILD_SUBREAPER | PR_GET_CHILD_SUBREAPER) => {
-                self.sys_prctl_subreaper(a[0], a[1], mmu)
-            }
             SYS_GETPGID => {
-                // another guest process's group needs the task table, which this layer cannot see: ESRCH
-                if a[0] as i32 == 0 || a[0] as i32 == self.pid as i32 {
-                    i64::from(self.pgid)
+                if a[0] == 0 || a[0] == u64::from(self.pid) {
+                    i64::from(self.pid)
                 } else {
                     -ESRCH
                 }
             }
-            SYS_SETPGID => return self.sys_setpgid(a[0], a[1]),
-            SYS_SETSID => self.sys_setsid(),
             SYS_SYSINFO => self.sys_sysinfo(a[0], mmu),
-            // scheduler, priority and identity calls; pid arguments are `pid_t` (the low 32 bits, signed)
-            118 => self.sys_sched_setscheduler(a[0] as i32, None, a[1], mmu),
-            119 => self.sys_sched_setscheduler(a[0] as i32, Some(a[1] as i32), a[2], mmu),
-            120 => match self.sched_target(a[0]) {
-                Ok(()) => i64::from(self.sched_policy),
+            // scheduler, priority and identity queries; pid arguments are `pid_t` (the low 32 bits, signed)
+            120 => match sched_target(a[0]) {
+                Ok(()) => 0, // SCHED_OTHER
                 Err(e) => e,
             },
-            121 => self.sys_sched_getparam(a[0], a[1], mmu),
+            121 => sys_sched_getparam(a[0], a[1], mmu),
             125 | 126 => match a[0] as i32 {
                 1 | 2 => {
                     if nr == 125 {
@@ -3449,7 +2577,7 @@ impl Process {
                 _ => -EINVAL,
             },
             140 => self.sys_setpriority(a[0] as i32, a[1] as i32, a[2] as i32),
-            141 => match self.priority_target(a[0] as i32, a[1] as i32) {
+            141 => match priority_target(a[0] as i32, a[1] as i32) {
                 Ok(()) => 20 - i64::from(self.nice), // the kernel's return value, not the nice value
                 Err(e) => e,
             },
@@ -3464,17 +2592,13 @@ impl Process {
             }
             153 => self.sys_times(a[0], mmu),
             156 => match a[0] as i32 {
-                0 => i64::from(self.sid),
-                p if i64::from(p) == i64::from(self.pid) => i64::from(self.sid),
+                0 => i64::from(self.pid),
+                p if i64::from(p) == i64::from(self.pid) => i64::from(self.pid),
                 _ => -ESRCH,
             },
             SYS_GETUID | SYS_GETEUID => UID as i64,
-            // setfsuid and setfsgid never fail: they return the previous id. The guest may change to its own ids only,
-            // so that is always its one uid or gid.
-            151 => UID as i64,
-            152 => GID as i64,
-            // the guest is an unprivileged user: it may "change" to its own ids only (setre[su]id and setre[s]gid
-            // take -1 to keep one), and it is in no supplementary group
+            // the guest is an unprivileged user: it may "change" to its own ids only (setresuid/setresgid take -1 to
+            // keep one), and it is in no supplementary group
             146 => {
                 if a[0] == UID {
                     0
@@ -3489,12 +2613,9 @@ impl Process {
                     -EPERM
                 }
             }
-            // setregid 143 and setreuid 145 take two ids, setresuid 147 and setresgid 149 three
-            143 | 145 | 147 | 149 => {
-                let own = if matches!(nr, 145 | 147) { UID } else { GID } as u32;
-                let ids = if nr < 147 { 2 } else { 3 };
-                // `uid_t` and `gid_t` are the low 32 bits
-                if a[..ids].iter().all(|&id| id as u32 == own || id as u32 == u32::MAX) {
+            147 | 149 => {
+                let own = if nr == 147 { UID } else { GID };
+                if a[..3].iter().all(|&id| id == own || id as u32 == u32::MAX) {
                     0
                 } else {
                     -EPERM
@@ -3505,80 +2626,45 @@ impl Process {
             // /etc/passwd, as without nscd)
             198 => -EAFNOSUPPORT,
             199 => self.sys_socketpair(a[0], a[1], a[2], a[3], mmu),
-            // getsockname and getpeername
-            204 | 205 => self.sys_sockname(a[0], a[1], a[2], mmu),
             206 => return self.sys_sendto(a, mmu, out),
             207 => return self.sys_recvfrom(a, mmu),
             // sendfile(2) between two files copies; for anything else (pipes, terminals) EINVAL, which is what Linux
             // returns for descriptors it cannot splice, and callers such as busybox then copy with read/write
             71 => self.sys_sendfile(a[0], a[1], a[2], a[3], mmu),
-            // madvise(2): MADV_DONTNEED gives back private anonymous pages; other advice values are no-ops.
+            // madvise(2): MADV_DONTNEED zeroes private anonymous pages; other advice values are no-ops.
             SYS_MADVISE => self.sys_madvise(a[0], a[1], a[2], mmu),
             SYS_MINCORE => self.sys_mincore(a[0], a[1], a[2], mmu),
-            // mlock family: no swap exists, so validate flags/range coverage and succeed as no-ops (#1079).
-            SYS_MLOCK | SYS_MUNLOCK => self.sys_mlock(a[0], a[1], 0, mmu),
-            SYS_MLOCK2 => self.sys_mlock(a[0], a[1], a[2], mmu),
-            SYS_MLOCKALL => sys_mlockall(a[0]),
-            SYS_MUNLOCKALL => 0,
             SYS_FADVISE64 => self.sys_fadvise64(a[0], a[1], a[2], a[3]),
             SYS_GETGID | SYS_GETEGID => GID as i64,
             278 => self.sys_getrandom(a[0], a[1], a[2], mmu),
-            // prlimit64(pid, resource, new_limit, old_limit): read or change this process's limits
-            // (pid 0 or its own pid only). `old_limit`, when given, gets the values from before a
-            // change, as on Linux.
+            // prlimit64(pid, resource, new_limit, old_limit): a read of the caps already enforced. A new
+            // limit is rejected, and only this guest (pid 0 or its own pid) can be queried.
             261 => {
                 if a[0] != 0 && a[0] != PID {
                     -ESRCH
-                } else if self.reported_rlimit(a[1]).is_none() {
-                    -EINVAL
                 } else if a[2] != 0 {
-                    match (mmu.read_u64(a[2]), mmu.read_u64(a[2].saturating_add(8))) {
-                        (Ok(cur), Ok(max)) => {
-                            let old = self.reported_rlimit(a[1]).unwrap();
-                            match self.set_rlimit(a[1], cur, max) {
-                                0 if a[3] != 0 => write_rlimit(a[3], old, mmu),
-                                r => r,
-                            }
-                        }
-                        _ => -EFAULT,
-                    }
-                } else if a[3] != 0 {
-                    write_rlimit(a[3], self.reported_rlimit(a[1]).unwrap(), mmu)
+                    -EINVAL
                 } else {
-                    0
+                    match self.reported_rlimit(a[1]) {
+                        Some(_) if a[3] == 0 => 0,
+                        Some(limit) => write_rlimit(a[3], limit, mmu),
+                        None => -EINVAL,
+                    }
                 }
             }
             // getrlimit(resource, rlim)
             163 => match self.reported_rlimit(a[0]) {
-                Some(limits) => write_rlimit(a[1], limits, mmu),
+                Some(limit) => write_rlimit(a[1], limit, mmu),
                 None => -EINVAL,
-            },
-            // setrlimit(resource, rlim)
-            164 => match (
-                self.reported_rlimit(a[0]),
-                mmu.read_u64(a[1]),
-                mmu.read_u64(a[1].saturating_add(8)),
-            ) {
-                (None, _, _) => -EINVAL,
-                (Some(_), Ok(cur), Ok(max)) => self.set_rlimit(a[0], cur, max),
-                _ => -EFAULT,
             },
             SYS_CLOCK_GETTIME => self.sys_clock_gettime(a[0], a[1], mmu),
             SYS_CLOCK_GETRES => self.sys_clock_getres(a[0], a[1], mmu),
             SYS_UNAME => sys_uname(a[0], mmu),
             SYS_UMASK => std::mem::replace(&mut self.umask, a[0] as u32 & 0o777) as i64,
             SYS_MEMBARRIER => self.sys_membarrier(a[0] as i32, a[1] as u32),
-            SYS_SCHED_SETAFFINITY | SYS_SCHED_GETAFFINITY if self.sched_target(a[0]).is_err() => -ESRCH,
-            SYS_SCHED_SETAFFINITY => sys_sched_setaffinity(a[1], a[2], mmu),
-            SYS_SCHED_GETAFFINITY => sys_sched_getaffinity(a[1], a[2], mmu),
+            SYS_SCHED_SETAFFINITY => sys_sched_setaffinity(a[0], a[1], a[2], mmu),
+            SYS_SCHED_GETAFFINITY => sys_sched_getaffinity(a[0], a[1], a[2], mmu),
             SYS_GETCPU => sys_getcpu(a[0], a[1], a[2], mmu),
-            SYS_PIDFD_SEND_SIGNAL => return self.sys_pidfd_send_signal(a, mmu),
-            SYS_PIDFD_OPEN => {
-                return Outcome::PidFdOpen {
-                    pid: a[0] as u32,
-                    flags: a[1] as u32,
-                };
-            }
             // Thread clones are taken by the runner's `threads` module before dispatch; a fork-style one
             // becomes a second task. `clone3` stays ENOSYS so glibc falls back to `clone`.
             SYS_CLONE => match self.fork_spec(a) {
@@ -3593,10 +2679,7 @@ impl Process {
             SYS_WAITID => return self.sys_waitid(a, mmu),
             SYS_EPOLL_CREATE1 => self.sys_epoll_create1(a[0]),
             SYS_EPOLL_CTL => self.sys_epoll_ctl(a, mmu, out),
-            SYS_EPOLL_PWAIT => {
-                let outcome = self.sys_epoll_pwait(a, mmu);
-                return self.end_ready_wait(outcome);
-            }
+            SYS_EPOLL_PWAIT => return self.sys_epoll_pwait(a, mmu),
             _ => return Outcome::UnknownSyscall(describe_unimplemented(nr, &a)),
         };
         Outcome::Return(r)
@@ -3664,9 +2747,6 @@ impl Process {
         if self.is_exe_link(&norm) {
             return self.open_exe(flags, path_str.ends_with('/'));
         }
-        if let Some(fd) = self.fd_link(&norm) {
-            return self.open_fd_link(fd, flags);
-        }
         if !self.is_allowed_path(&norm) {
             return if self.host_root.is_some() {
                 self.open_host(&norm, flags)
@@ -3675,7 +2755,7 @@ impl Process {
             };
         }
         let wants_dir = flags & O_DIRECTORY != 0;
-        if norm == "/dev/null" || (norm.starts_with("/dev/") && self.is_fixed_node(&norm)) {
+        if matches!(norm.as_str(), "/dev/null" | "/dev/urandom" | "/dev/random") {
             if wants_dir {
                 return -ENOTDIR;
             }
@@ -3685,13 +2765,11 @@ impl Process {
                     kind: FileKind::Inode(match norm.as_str() {
                         "/dev/null" => 1,
                         "/dev/urandom" => URANDOM_INO,
-                        "/dev/zero" => ZERO_INO,
                         _ => RANDOM_INO,
                     }),
                     offset: 0,
                     flags,
                     dir: None,
-                    listed: None,
                 },
                 cloexec,
                 0,
@@ -3715,7 +2793,6 @@ impl Process {
                     offset: 0,
                     flags,
                     dir: None,
-                    listed: None,
                 },
                 cloexec,
                 0,
@@ -3738,7 +2815,6 @@ impl Process {
                     offset: 0,
                     flags,
                     dir: Some(norm.clone()),
-                    listed: None,
                 },
                 cloexec,
                 0,
@@ -3758,7 +2834,6 @@ impl Process {
                     offset: 0,
                     flags,
                     dir: Some(norm.clone()),
-                    listed: None,
                 },
                 cloexec,
                 0,
@@ -3778,7 +2853,6 @@ impl Process {
                     offset: 0,
                     flags,
                     dir: Some(norm.clone()),
-                    listed: None,
                 },
                 cloexec,
                 0,
@@ -3817,7 +2891,6 @@ impl Process {
                 && (flags & O_ACCMODE == O_WRONLY || flags & O_ACCMODE == O_RDWR)
             {
                 buf.clear();
-                inode.times.wrote();
             }
             let cloexec = flags & O_CLOEXEC != 0;
             match self.alloc_fd(
@@ -3826,7 +2899,6 @@ impl Process {
                     offset: 0,
                     flags,
                     dir: is_dir.then_some(norm),
-                    listed: None,
                 },
                 cloexec,
                 0,
@@ -3853,10 +2925,8 @@ impl Process {
                     ino,
                     mode: 0o100000 | (mode & 0o777 & !self.umask),
                     nlink: 1,
-                    times: FileTimes::now(),
                 },
             );
-            self.entry_changed(&norm);
             self.dentries_mut().insert(norm, ino);
             let cloexec = flags & O_CLOEXEC != 0;
             match self.alloc_fd(
@@ -3865,7 +2935,6 @@ impl Process {
                     offset: 0,
                     flags,
                     dir: None,
-                    listed: None,
                 },
                 cloexec,
                 0,
@@ -3890,7 +2959,6 @@ impl Process {
                 ino,
                 mode: 0o100000 | (mode & 0o777 & !self.umask),
                 nlink: 0,
-                times: FileTimes::now(),
             },
         );
         let cloexec = flags & O_CLOEXEC != 0;
@@ -3900,7 +2968,6 @@ impl Process {
                 offset: 0,
                 flags: flags & !O_TMPFILE,
                 dir: None,
-                listed: None,
             },
             cloexec,
             0,
@@ -3944,7 +3011,6 @@ impl Process {
                 ino,
                 mode: 0o100777,
                 nlink: 0,
-                times: FileTimes::now(),
             },
         );
         let cloexec = flags & MFD_CLOEXEC != 0;
@@ -3954,7 +3020,6 @@ impl Process {
                 offset: 0,
                 flags: O_RDWR,
                 dir: None,
-                listed: None,
             },
             cloexec,
             0,
@@ -4017,22 +3082,7 @@ impl Process {
         if a[4] != 0 {
             return Outcome::Unimplemented("sendto with a destination address".to_string());
         }
-        // MSG_DONTWAIT: this one call must not wait
-        let flags = u32::try_from(a[0])
-            .ok()
-            .and_then(|fd| Some((fd, self.file_of(fd)?.flags)));
-        if let Some((fd, flags)) = flags.filter(|_| a[3] & MSG_DONTWAIT != 0) {
-            desc_mut(&self.files, &mut self.descs_mut(), fd).unwrap().flags = flags | O_NONBLOCK;
-        }
-        let written = self.sys_write(a, mmu, out);
-        if let Some((fd, flags)) = flags.filter(|_| a[3] & MSG_DONTWAIT != 0) {
-            desc_mut(&self.files, &mut self.descs_mut(), fd).unwrap().flags = flags;
-        }
-        if a[3] & MSG_NOSIGNAL != 0 {
-            self.reader_left = false;
-            return Outcome::Return(written);
-        }
-        self.sigpipe_after(written)
+        Outcome::Return(self.sys_write(a, mmu, out))
     }
 
     /// `recvfrom(fd, buf, len, flags, addr, addrlen)` on a socketpair end; the peer has no address.
@@ -4081,28 +3131,6 @@ impl Process {
     }
 
     /// `socketpair(domain, type, protocol, sv)`: connected `AF_UNIX` stream or datagram ends.
-    /// getsockname and getpeername. Every socket here is one end of an `AF_UNIX` pair, which has no name, so both
-    /// answer with the address family alone.
-    fn sys_sockname(&self, fd: u64, addr: u64, addr_len: u64, mmu: &mut Memory) -> i64 {
-        if let Err(e) = self.socket_of(fd) {
-            return e;
-        }
-        let Ok(room) = mmu.read_u32(addr_len) else {
-            return -EFAULT;
-        };
-        if (room as i32) < 0 {
-            return -EINVAL;
-        }
-        let family = 1u16.to_le_bytes(); // AF_UNIX
-        let n = family.len().min(room as usize);
-        if (n > 0 && mmu.write_bytes(addr, &family[..n]).is_err())
-            || mmu.write_u32(addr_len, family.len() as u32).is_err()
-        {
-            return -EFAULT;
-        }
-        0
-    }
-
     fn sys_socketpair(&mut self, domain: u64, kind: u64, protocol: u64, sv: u64, mmu: &mut Memory) -> i64 {
         let kind = kind as u32;
         let flags = kind & !0xf;
@@ -4150,7 +3178,6 @@ impl Process {
                     ino,
                     mode: 0o140777,
                     nlink: 0,
-                    times: FileTimes::now(),
                 },
             );
         }
@@ -4161,7 +3188,6 @@ impl Process {
                 offset: 0,
                 flags: O_RDWR | (flags & O_NONBLOCK),
                 dir: None,
-                listed: None,
             };
             match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
                 Ok(fd) => fds[i] = fd,
@@ -4205,7 +3231,6 @@ impl Process {
                 ino,
                 mode: 0o010600,
                 nlink: 0,
-                times: FileTimes::now(),
             },
         );
         let cloexec = (flags & u64::from(O_CLOEXEC)) != 0;
@@ -4216,7 +3241,6 @@ impl Process {
                 offset: 0,
                 flags: O_RDONLY | nonblock,
                 dir: None,
-                listed: None,
             },
             cloexec,
             0,
@@ -4233,7 +3257,6 @@ impl Process {
                 offset: 0,
                 flags: O_WRONLY | nonblock,
                 dir: None,
-                listed: None,
             },
             cloexec,
             0,
@@ -4313,10 +3336,8 @@ impl Process {
                 ino,
                 mode: 0o40000 | (mode & 0o777 & !self.umask),
                 nlink: 2,
-                times: FileTimes::now(),
             },
         );
-        self.entry_changed(&norm);
         self.dentries_mut().insert(norm, ino);
         0
     }
@@ -4361,7 +3382,6 @@ impl Process {
             return -EISDIR;
         }
         self.dentries_mut().remove(&norm);
-        self.entry_changed(&norm);
         if let Some(inode) = self.inodes_mut().get_mut(&ino) {
             inode.nlink = if is_dir { 0 } else { inode.nlink.saturating_sub(1) };
         }
@@ -4431,10 +3451,8 @@ impl Process {
                 ino,
                 mode: 0o120777,
                 nlink: 1,
-                times: FileTimes::now(),
             },
         );
-        self.entry_changed(&norm);
         self.dentries_mut().insert(norm, ino);
         0
     }
@@ -4496,11 +3514,7 @@ impl Process {
                     };
                 }
                 InodeKind::Directory => return -EPERM,
-                InodeKind::DevNull
-                | InodeKind::ProcAuxv
-                | InodeKind::ProcStat
-                | InodeKind::Urandom
-                | InodeKind::Zero => {
+                InodeKind::DevNull | InodeKind::ProcAuxv | InodeKind::ProcStat | InodeKind::Urandom => {
                     return if !is_scratch_tree(&new_norm) { -EROFS } else { -EXDEV };
                 }
                 InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. } => return -EXDEV,
@@ -4604,20 +3618,8 @@ impl Process {
         if let Some(inode) = self.inodes_mut().get_mut(&old_ino) {
             inode.nlink = inode.nlink.saturating_add(1);
         }
-        self.entry_changed(&new_norm);
         self.dentries_mut().insert(new_norm, old_ino);
         0
-    }
-
-    /// A name added to or taken from a scratch directory moves that directory's date.
-    fn entry_changed(&self, path: &str) {
-        let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
-        let Some(ino) = self.dentries().get(parent).copied() else {
-            return;
-        };
-        if let Some(directory) = self.inodes_mut().get_mut(&ino) {
-            directory.times.wrote();
-        }
     }
 
     fn scratch_ancestor_not_dir(&self, norm: &str) -> bool {
@@ -4761,8 +3763,6 @@ impl Process {
                     .unwrap_or(k);
                 self.dentries_mut().insert(mapped, ino);
             }
-            self.entry_changed(&old_norm);
-            self.entry_changed(&new_norm);
             if let Some(mapped) =
                 remap_path(&self.cwd, &old_norm, &new_norm).or_else(|| remap_path(&self.cwd, &new_norm, &old_norm))
             {
@@ -4818,8 +3818,6 @@ impl Process {
             let mapped = remap_path(&k, &old_norm, &new_norm).unwrap_or(k);
             self.dentries_mut().insert(mapped, ino);
         }
-        self.entry_changed(&old_norm);
-        self.entry_changed(&new_norm);
         if let Some(mapped) = remap_path(&self.cwd, &old_norm, &new_norm) {
             self.cwd = mapped;
         }
@@ -4858,9 +3856,7 @@ impl Process {
                 avail as i64
             }
             FileKind::Stdout | FileKind::Stderr => -EBADF,
-            // `sys_signalfd_read` takes these before any caller gets here
-            FileKind::SignalFd(_) | FileKind::Epoll(_) => -EINVAL,
-            FileKind::PidFd(_) => -EINVAL,
+            FileKind::Epoll(_) => -EINVAL,
             FileKind::TimerFd(id) => self.timerfd_read(id, count as u64).map_or_else(
                 |e| e,
                 |ticks| {
@@ -4896,7 +3892,8 @@ impl Process {
                 if is_dgram && count != 0 {
                     return self.recv_datagram(ino, &[(buf, count as u64)], 0, mmu);
                 }
-                if let Some(data) = self.stream_bytes(ino, count) {
+                if matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Urandom)) {
+                    let data = random_bytes(&mut self.rng, count);
                     if mmu.write_bytes(buf, &data).is_err() {
                         return -EFAULT;
                     }
@@ -4945,8 +3942,8 @@ impl Process {
                         desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().offset += avail as u64;
                         avail as i64
                     }
-                    // served by `stream_bytes` before the inodes are borrowed
-                    InodeKind::Urandom | InodeKind::Zero => unreachable!(),
+                    // served by the `/dev/urandom` check before the inodes are borrowed
+                    InodeKind::Urandom => unreachable!(),
                     InodeKind::Socket { rx, peer, reset, .. } => {
                         let peer = *peer;
                         if count == 0 {
@@ -5029,12 +4026,7 @@ impl Process {
                 }
                 avail as i64
             }
-            FileKind::Stdout
-            | FileKind::Stderr
-            | FileKind::TimerFd(_)
-            | FileKind::SignalFd(_)
-            | FileKind::Epoll(_)
-            | FileKind::PidFd(_) => -ESPIPE,
+            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => -ESPIPE,
             FileKind::Exe => {
                 let Some(image) = &self.exe_image else {
                     return -EBADF;
@@ -5049,7 +4041,8 @@ impl Process {
                 avail as i64
             }
             FileKind::Inode(ino) => {
-                if let Some(data) = self.stream_bytes(ino, count) {
+                if matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Urandom)) {
+                    let data = random_bytes(&mut self.rng, count);
                     if mmu.write_bytes(buf, &data).is_err() {
                         return -EFAULT;
                     }
@@ -5093,8 +4086,8 @@ impl Process {
                         avail as i64
                     }
                     InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. } => -ESPIPE,
-                    // served by `stream_bytes` before the inodes are borrowed
-                    InodeKind::Urandom | InodeKind::Zero => unreachable!(),
+                    // served by the `/dev/urandom` check before the inodes are borrowed
+                    InodeKind::Urandom => unreachable!(),
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
                     InodeKind::Symlink(_) => -EBADF,
                 }
@@ -5163,37 +4156,7 @@ impl Process {
         if mmu.read_bytes(buf, &mut data).is_err() {
             return -EFAULT;
         }
-        self.write_waiting(fd32, &data, out)
-    }
-
-    /// `write_data`, going on as Linux does when a blocking pipe or stream socket takes only part: the call answers
-    /// `EAGAIN` to wait, and its retry puts in the rest, until all of it is in.
-    fn write_waiting(&mut self, fd32: u32, data: &[u8], out: &mut dyn Output) -> i64 {
-        let done = self.write_done.remove(&self.current_tid).unwrap_or(0).min(data.len());
-        let n = self.write_data(fd32, &data[done..], out);
-        let waits = self.is_blocking_stream(u64::from(fd32))
-            && matches!(self.file_of(fd32).map(|f| f.kind), Some(FileKind::Inode(ino)) if matches!(
-                self.inodes().get(&ino).map(|i| &i.kind),
-                Some(InodeKind::Pipe(_) | InodeKind::Socket { dgram: None, .. })
-            ));
-        if n < 0 {
-            if done == 0 {
-                return n;
-            }
-            if n == -EAGAIN && waits {
-                self.write_done.insert(self.current_tid, done);
-                return n;
-            }
-            self.reader_left = n == -EPIPE;
-            return done as i64;
-        }
-        let total = done + n as usize;
-        if waits && total < data.len() {
-            self.write_done.insert(self.current_tid, total);
-            self.wrote_part |= n > 0;
-            return -EAGAIN;
-        }
-        total as i64
+        self.write_data(fd32, &data, out)
     }
 
     /// Writes `data` to descriptor `fd32` at its file offset (or the end, with `O_APPEND`). Shared by `write`
@@ -5218,8 +4181,7 @@ impl Process {
                 out.write(2, data);
                 count as i64
             }
-            FileKind::TimerFd(_) | FileKind::SignalFd(_) | FileKind::Epoll(_) => -EINVAL,
-            FileKind::PidFd(_) => -EINVAL,
+            FileKind::TimerFd(_) | FileKind::Epoll(_) => -EINVAL,
             FileKind::Inode(ino) => {
                 let is_append = file.flags & O_APPEND != 0;
                 let cur_offset = file.offset;
@@ -5230,7 +4192,7 @@ impl Process {
                     return -EBADF;
                 };
                 match &mut inode.kind {
-                    InodeKind::DevNull | InodeKind::Urandom | InodeKind::Zero => count as i64,
+                    InodeKind::DevNull | InodeKind::Urandom => count as i64,
                     InodeKind::ProcAuxv => -EACCES,
                     // the guest is root, so the open worked; a proc file with no write handler says EINVAL
                     InodeKind::ProcStat => -EINVAL,
@@ -5270,11 +4232,10 @@ impl Process {
                         if data.is_empty() {
                             return 0;
                         }
-                        let avail = MAX_PIPE_BYTES.saturating_sub(rx.len());
-                        if avail < room_needed(data.len(), false) {
+                        let n = data.len().min(MAX_PIPE_BYTES.saturating_sub(rx.len()));
+                        if n == 0 {
                             return -EAGAIN;
                         }
-                        let n = data.len().min(avail);
                         if total_scratch + n > MAX_TOTAL_SCRATCH_BYTES {
                             return -ENOSPC;
                         }
@@ -5300,15 +4261,14 @@ impl Process {
                         8
                     }
                     InodeKind::Pipe(pipe_buf) => {
-                        // an empty write succeeds even with no reader
-                        if data.is_empty() {
-                            return 0;
-                        }
                         if !has_readers {
                             return -EPIPE;
                         }
+                        if data.is_empty() {
+                            return 0;
+                        }
                         let avail = MAX_PIPE_BYTES.saturating_sub(pipe_buf.len());
-                        if avail < room_needed(data.len(), true) {
+                        if avail == 0 {
                             return -EAGAIN;
                         }
                         let n = data.len().min(avail);
@@ -5319,9 +4279,6 @@ impl Process {
                         n as i64
                     }
                     InodeKind::Regular(content) => {
-                        if count > 0 {
-                            inode.times.wrote();
-                        }
                         let write_at = if is_append { content.len() as u64 } else { cur_offset };
                         let Some(new_end) = write_at.checked_add(count) else {
                             return -EFBIG;
@@ -5367,12 +4324,7 @@ impl Process {
         }
         match file.kind {
             FileKind::Stdin => -EBADF,
-            FileKind::Stdout
-            | FileKind::Stderr
-            | FileKind::TimerFd(_)
-            | FileKind::SignalFd(_)
-            | FileKind::Epoll(_)
-            | FileKind::PidFd(_) => -ESPIPE,
+            FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => -ESPIPE,
             FileKind::Exe => -EBADF,
             FileKind::Inode(ino) => {
                 let total_scratch = self.total_scratch_bytes();
@@ -5381,7 +4333,7 @@ impl Process {
                     return -EBADF;
                 };
                 match &mut inode.kind {
-                    InodeKind::DevNull | InodeKind::Urandom | InodeKind::Zero => count as i64,
+                    InodeKind::DevNull | InodeKind::Urandom => count as i64,
                     InodeKind::ProcAuxv => -EACCES,
                     // the guest is root, so the open worked; a proc file with no write handler says EINVAL
                     InodeKind::ProcStat => -EINVAL,
@@ -5410,9 +4362,6 @@ impl Process {
                             content.resize(new_end as usize, 0);
                         }
                         content[write_at as usize..new_end as usize].copy_from_slice(&data);
-                        if count > 0 {
-                            inode.times.wrote();
-                        }
                         count as i64
                     }
                 }
@@ -5467,9 +4416,7 @@ impl Process {
             | FileKind::Stderr
             | FileKind::Exe
             | FileKind::TimerFd(_)
-            | FileKind::SignalFd(_)
-            | FileKind::Epoll(_)
-            | FileKind::PidFd(_) => {
+            | FileKind::Epoll(_) => {
                 return -EINVAL;
             }
         };
@@ -5486,9 +4433,7 @@ impl Process {
             | FileKind::Stderr
             | FileKind::Exe
             | FileKind::TimerFd(_)
-            | FileKind::SignalFd(_)
-            | FileKind::Epoll(_)
-            | FileKind::PidFd(_) => {
+            | FileKind::Epoll(_) => {
                 return -EINVAL;
             }
         };
@@ -5568,14 +4513,11 @@ impl Process {
             }
             return -EFAULT;
         }
-        if let Some(inode) = self.inodes_mut().get_mut(&out_ino)
-            && let InodeKind::Regular(dst) = &mut inode.kind
-        {
+        if let InodeKind::Regular(dst) = &mut self.inodes_mut().get_mut(&out_ino).unwrap().kind {
             if (new_end as usize) > dst.len() {
                 dst.resize(new_end as usize, 0);
             }
             dst[out_off as usize..new_end as usize].copy_from_slice(&copied);
-            inode.times.wrote();
         }
         if off_in_ptr == 0 {
             desc_mut(&self.files, &mut self.descs_mut(), in_fd32).unwrap().offset = in_off + n;
@@ -5636,9 +4578,9 @@ impl Process {
 
     fn sys_sysinfo(&self, info_ptr: u64, mmu: &mut Memory) -> i64 {
         let mut buf = [0u8; 112];
-        let freeram = TOTAL_RAM.saturating_sub(self.mmap_total);
+        let freeram = MAX_MMAP_TOTAL.saturating_sub(self.mmap_total);
         buf[0..8].copy_from_slice(&1i64.to_le_bytes()); // uptime
-        buf[32..40].copy_from_slice(&TOTAL_RAM.to_le_bytes()); // totalram
+        buf[32..40].copy_from_slice(&MAX_MMAP_TOTAL.to_le_bytes()); // totalram
         buf[40..48].copy_from_slice(&freeram.to_le_bytes()); // freeram
         buf[80..82].copy_from_slice(&1u16.to_le_bytes()); // procs
         buf[104..108].copy_from_slice(&1u32.to_le_bytes()); // mem_unit
@@ -5658,10 +4600,6 @@ impl Process {
             FileKind::Stdin => self.stdin_data.len() as i64,
             FileKind::Stdout | FileKind::Stderr => return -ESPIPE,
             FileKind::TimerFd(_) | FileKind::Epoll(_) => return 0,
-            // `noop_llseek`, after the syscall's own check of `whence`
-            FileKind::SignalFd(_) if whence > 4 => return -EINVAL,
-            FileKind::SignalFd(_) => return 0,
-            FileKind::PidFd(_) => return -ESPIPE,
             FileKind::Exe => self.exe_image.as_ref().map_or(0, |i| i.len()) as i64,
             FileKind::Inode(ino) => {
                 let inodes = self.inodes();
@@ -5673,7 +4611,7 @@ impl Process {
                     InodeKind::DevNull if matches!(whence, SEEK_DATA | SEEK_HOLE) => return 0,
                     InodeKind::DevNull => 0,
                     InodeKind::Pipe(_) | InodeKind::Socket { .. } => return -ESPIPE,
-                    InodeKind::Urandom | InodeKind::Zero | InodeKind::EventFd { .. } => return 0,
+                    InodeKind::Urandom | InodeKind::EventFd { .. } => return 0,
                     InodeKind::ProcAuxv => self.auxv_data.len() as i64,
                     // a proc file that is generated on read has no end to seek from
                     InodeKind::ProcStat if whence == 2 => return -EINVAL, // 2 is SEEK_END
@@ -5739,7 +4677,6 @@ impl Process {
             }
         }
         data.resize(length as usize, 0);
-        inode.times.wrote();
         0
     }
 
@@ -5794,7 +4731,6 @@ impl Process {
             let stop = (end as u64).min(data.len() as u64) as usize;
             let start = (offset as u64).min(stop as u64) as usize;
             data[start..stop].fill(0);
-            inode.times.wrote();
         } else if mode == 0 {
             if end as u64 > MAX_FILE_BYTES as u64 {
                 return -EFBIG;
@@ -5805,7 +4741,6 @@ impl Process {
                     return -ENOSPC;
                 }
                 data.resize(end as usize, 0);
-                inode.times.wrote();
             }
         }
         0
@@ -5832,39 +4767,6 @@ impl Process {
             }
         }
         0
-    }
-
-    /// `FIONBIO`, `FIOCLEX` and `FIONCLEX` act on any open descriptor. Every other request, the terminal queries
-    /// among them, is answered "not a tty", so stdio libraries choose full buffering.
-    fn sys_ioctl(&mut self, fd: u64, request: u64, arg: u64, mmu: &mut Memory) -> i64 {
-        const FIONBIO: u32 = 0x5421;
-        const FIONCLEX: u32 = 0x5450;
-        const FIOCLEX: u32 = 0x5451;
-        if !self.is_fd_open(fd) {
-            return -EBADF;
-        }
-        // the request is a 32-bit number to the kernel
-        match request as u32 {
-            request @ (FIOCLEX | FIONCLEX) => self.sys_fcntl(fd, 2, u64::from(request == FIOCLEX), mmu),
-            FIONBIO => {
-                let mut value = [0; 4];
-                if mmu.read_bytes(arg, &mut value).is_err() {
-                    return -EFAULT;
-                }
-                let Some(slot) = u32::try_from(fd).ok().and_then(|fd| self.files.get(&fd).copied()) else {
-                    return -EBADF;
-                };
-                if let Some(f) = self.descs_mut().get_mut(&slot.desc) {
-                    f.flags = if value == [0; 4] {
-                        f.flags & !O_NONBLOCK
-                    } else {
-                        f.flags | O_NONBLOCK
-                    };
-                }
-                0
-            }
-            _ => -ENOTTY,
-        }
     }
 
     fn sys_fcntl(&mut self, fd: u64, cmd: u64, arg: u64, mmu: &mut Memory) -> i64 {
@@ -6011,33 +4913,11 @@ impl Process {
             return -EINVAL;
         }
         let n = len.min(MAX_GETRANDOM);
-        let data = random_bytes(&self.shared_files.rng, n as usize);
+        let data = random_bytes(&mut self.rng, n as usize);
         if mmu.write_bytes(buf, &data).is_err() {
             return -EFAULT;
         }
         n as i64
-    }
-
-    /// Whether a file has no readiness of its own, so that Linux calls it readable and writable, whatever its open mode.
-    fn is_always_ready(&self, kind: FileKind) -> bool {
-        match kind {
-            FileKind::Exe => true,
-            FileKind::Inode(ino) => matches!(
-                self.inodes().get(&ino).map(|i| &i.kind),
-                Some(
-                    InodeKind::Regular(_)
-                        | InodeKind::Directory
-                        | InodeKind::HostFile(_)
-                        | InodeKind::HostDir(_)
-                        | InodeKind::ProcAuxv
-                        | InodeKind::ProcStat
-                        | InodeKind::DevNull
-                        | InodeKind::Urandom
-                        | InodeKind::Zero
-                )
-            ),
-            _ => false,
-        }
     }
 
     /// Whether `fd` counts as ready in `select`'s read, write and except sets.
@@ -6049,8 +4929,21 @@ impl Process {
         if f.flags & O_PATH != 0 {
             return [true; 3];
         }
-        if self.is_always_ready(f.kind) {
-            return [true, true, false];
+        if let FileKind::Inode(ino) = f.kind {
+            // files with no readiness of their own are always ready, whatever their open mode
+            if let Some(
+                InodeKind::Regular(_)
+                | InodeKind::Directory
+                | InodeKind::HostFile(_)
+                | InodeKind::HostDir(_)
+                | InodeKind::ProcAuxv
+                | InodeKind::ProcStat
+                | InodeKind::DevNull
+                | InodeKind::Urandom,
+            ) = self.inodes().get(&ino).map(|i| &i.kind)
+            {
+                return [true, true, false];
+            }
         }
         // the write end of a pipe nobody reads is in error, which `select` reports as readable too
         let broken_pipe = matches!(f.kind, FileKind::Inode(ino)
@@ -6087,22 +4980,14 @@ impl Process {
         (ready, count)
     }
 
-    /// Nanoseconds until the first armed timerfd in the read set expires, or until a `SIGALRM` for a signalfd in it;
-    /// an epoll instance in the set counts with the timers and signalfds it watches.
+    /// Nanoseconds until the first armed timerfd in the read set expires.
     fn select_next_timer(&mut self, n: u32, read: &[u64]) -> Option<u128> {
         let mut first: Option<u128> = None;
         for fd in 0..n {
             if read[fd as usize / 64] & (1 << (fd % 64)) == 0 {
                 continue;
             }
-            let kind = self.file_of(fd).map(|f| f.kind);
-            if let Some(FileKind::SignalFd(id)) = kind {
-                first = first.into_iter().chain(self.signalfd_alarm(id)).min();
-            }
-            if let Some(FileKind::Epoll(id)) = kind {
-                first = first.into_iter().chain(self.epoll_next_timer(id)).min();
-            }
-            let Some(FileKind::TimerFd(id)) = kind else {
+            let Some(FileKind::TimerFd(id)) = self.file_of(fd).map(|f| f.kind) else {
                 continue;
             };
             self.timerfd_sync(id);
@@ -6115,8 +5000,8 @@ impl Process {
         first
     }
 
-    /// `pselect6`, which is what `select` and `pselect` are on AArch64. With nothing ready it returns `EAGAIN` and
-    /// the runner makes the thread wait, under the call's signal mask until a handled signal ends it with `EINTR`.
+    /// `pselect6`, which is what `select` and `pselect` are on AArch64. The signal mask is checked but not
+    /// applied. With nothing ready it returns `EAGAIN` and the runner makes the thread wait.
     fn sys_pselect6(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
         let expired = std::mem::take(&mut self.wait_expired);
         let [nfds, read_ptr, write_ptr, except_ptr, tmo_ptr, sig_ptr] = a;
@@ -6138,15 +5023,13 @@ impl Process {
             }
             timeout = Some(u128::from(sec) * 1_000_000_000 + u128::from(nsec));
         }
-        let mut mask = None;
         if mask_ptr != 0 {
             if mask_len != 8 {
                 return fail(EINVAL);
             }
-            let Ok(m) = mmu.read_u64(mask_ptr) else {
+            if mmu.read_u64(mask_ptr).is_err() {
                 return fail(EFAULT);
-            };
-            mask = Some(m);
+            }
         }
         let n = nfds as i32;
         if n < 0 {
@@ -6180,312 +5063,38 @@ impl Process {
         }
         let (mut ready, mut count) = self.select_scan(n, &want);
         let mut waited = 0;
-        let mut ended = None;
         if count == 0 && timeout != Some(0) {
-            ended = self.wait_for_ready(mask, false);
-            if ended.is_none() {
-                let timer = self.select_next_timer(n, &want[0]);
-                if !expired {
-                    self.wait_timed = timeout.is_some() || timer.is_some();
-                    self.wait_for = timer.into_iter().chain(timeout).min();
-                    return fail(EAGAIN);
-                }
-                // no other thread can run: the first of the timer, an alarm and the timeout ends the wait
-                let alarm = self.alarm_ending_ready_wait();
-                let timeout_left = timeout.map(|t| self.wait_left.map_or(t, |left| t.min(left)));
-                let Some(wait) = timer.into_iter().chain(alarm).chain(timeout_left).min() else {
-                    self.wait_timed = false;
-                    return fail(EAGAIN);
-                };
-                if let Some(stop) = self.wait_on_clock(wait, "asked select to wait") {
-                    return stop;
-                }
-                if let Some(stop) = self.alarm_before_rescan() {
-                    return stop;
-                }
-                // with what went by while other threads ran
-                waited = wait + timeout.zip(timeout_left).map_or(0, |(whole, left)| whole - left);
-                (ready, count) = self.select_scan(n, &want);
-                // the time has passed, so only a signal that ends this wait still counts: nothing starts it over
-                if count == 0 {
-                    ended = self.wait_for_ready(mask, false).filter(|end| *end != Outcome::Restart);
-                }
+            let timer = self.select_next_timer(n, &want[0]);
+            if !expired {
+                self.wait_timed = timeout.is_some() || timer.is_some();
+                return fail(EAGAIN);
             }
+            // no other thread can run: the first of the timer and the timeout ends the wait
+            let Some(wait) = timer.into_iter().chain(timeout).min() else {
+                self.wait_timed = false;
+                return fail(EAGAIN);
+            };
+            if let Some(stop) = self.wait_on_clock(wait, "asked select to wait") {
+                return stop;
+            }
+            waited = wait;
+            (ready, count) = self.select_scan(n, &want);
         }
-        match ended {
-            None => {
-                for (set, &ptr) in ready.iter().zip(&ptrs) {
-                    let bytes: Vec<u8> = set.iter().flat_map(|w| w.to_le_bytes()).collect();
-                    if ptr != 0 && mmu.write_bytes(ptr, &bytes).is_err() {
-                        return fail(EFAULT);
-                    }
-                }
+        for (set, &ptr) in ready.iter().zip(&ptrs) {
+            let bytes: Vec<u8> = set.iter().flat_map(|w| w.to_le_bytes()).collect();
+            if ptr != 0 && mmu.write_bytes(ptr, &bytes).is_err() {
+                return fail(EFAULT);
             }
-            // an interrupted call leaves the sets as they were and still reports the time left
-            Some(Outcome::Return(e)) if e == -EINTR => {}
-            Some(other) => return other,
         }
         // the raw system call leaves the time not slept in the timeout; Linux ignores a failure to write it
         if let Some(limit) = timeout.filter(|&t| t != 0) {
-            let timed_out = count == 0 && ended.is_none();
-            let left = if timed_out { 0 } else { limit.saturating_sub(waited) };
+            let left = if count == 0 { 0 } else { limit.saturating_sub(waited) };
             let mut ts = [0u8; 16];
             ts[0..8].copy_from_slice(&((left / 1_000_000_000) as u64).to_le_bytes());
             ts[8..16].copy_from_slice(&((left % 1_000_000_000) as u64).to_le_bytes());
             let _ = mmu.write_bytes(tmo_ptr, &ts);
         }
-        ended.unwrap_or(Outcome::Return(count))
-    }
-
-    /// `signalfd4(fd, mask, sizemask, flags)`, with the kernel's errno order: a new signalfd for `fd` -1, else a new
-    /// mask for the one `fd` names, whose flags stay. `SIGKILL` and `SIGSTOP` leave the mask without a word.
-    fn sys_signalfd4(&mut self, a: [u64; 6], mmu: &Memory) -> Outcome {
-        let [fd, mask_ptr, size, flags, ..] = a;
-        let fail = |e: i64| Outcome::Return(-e);
-        if size != 8 {
-            return fail(EINVAL);
-        }
-        let Ok(mask) = mmu.read_u64(mask_ptr) else {
-            return fail(EFAULT);
-        };
-        let flags = flags as u32;
-        if flags & !(O_CLOEXEC | O_NONBLOCK) != 0 {
-            return fail(EINVAL);
-        }
-        let mask = mask & !UNBLOCKABLE;
-        let fd = fd as i32;
-        if fd == -1 {
-            let id = self.shared_files.next_desc.get();
-            let file = OpenFile {
-                kind: FileKind::SignalFd(id),
-                offset: 0,
-                flags: O_RDWR | flags & O_NONBLOCK,
-                dir: None,
-                listed: None,
-            };
-            return match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
-                Ok(fd) => {
-                    self.signalfds_mut().insert(id, Rc::new(Cell::new(mask)));
-                    Outcome::Return(i64::from(fd))
-                }
-                Err(e) => Outcome::Return(e),
-            };
-        }
-        let Some(file) = u32::try_from(fd).ok().and_then(|fd| self.file_of(fd)) else {
-            return fail(EBADF);
-        };
-        if file.flags & O_PATH != 0 {
-            return fail(EBADF);
-        }
-        let FileKind::SignalFd(id) = file.kind else {
-            return fail(EINVAL);
-        };
-        let Some(shared) = self.signalfds().get(&id).cloned() else {
-            return fail(EINVAL);
-        };
-        // Linux wakes only the caller's own reads. One of another process would sleep on with the new mask, which is
-        // not modelled. The other references are the map's and this function's.
-        let here = (self.sigwaits.values())
-            .filter(|w| matches!(w, SigWait::Read(read) if Rc::ptr_eq(&read.mask, &shared)))
-            .count();
-        if Rc::strong_count(&shared) > here + 2 {
-            return Outcome::Unimplemented("signalfd4 changing the mask under another process's blocked read".into());
-        }
-        shared.set(mask);
-        Outcome::Return(i64::from(fd))
-    }
-
-    pub(super) fn is_signalfd(&self, fd: u64) -> bool {
-        matches!(self.fd_kind(fd), Some(FileKind::SignalFd(_)))
-    }
-
-    /// Whether any process of the run has a signalfd open.
-    pub(super) fn has_signalfds(&self) -> bool {
-        !self.signalfds().is_empty()
-    }
-
-    /// Whether `read`, `readv` or `preadv2` of `fd` is a signalfd read: of a signalfd, or a blocked one running again.
-    fn reads_signalfd(&self, fd: u64) -> bool {
-        matches!(self.sigwaits.get(&self.current_tid), Some(SigWait::Read(_))) || self.is_signalfd(fd)
-    }
-
-    /// `read`, `readv` and `preadv2` of a signalfd. A blocked one that runs again keeps the file and the buffers it
-    /// started with.
-    fn sys_signalfd_read(&mut self, nr: u64, a: [u64; 6], mmu: &mut Memory) -> Outcome {
-        if let Some(SigWait::Read(read)) = self.sigwaits.get(&self.current_tid) {
-            let read = read.clone();
-            return self.signalfd_read(read, false, mmu);
-        }
-        match self.new_signalfd_read(nr, a, mmu) {
-            Ok((read, nonblock)) => self.signalfd_read(read, nonblock, mmu),
-            Err(result) => Outcome::Return(result),
-        }
-    }
-
-    /// The buffers of a signalfd read and whether it may wait, or the result of one that ends here.
-    fn new_signalfd_read(&self, nr: u64, a: [u64; 6], mmu: &Memory) -> Result<(SignalRead, bool), i64> {
-        let [fd, buf, len, offset, _, rwf] = a;
-        let file = u32::try_from(fd).ok().and_then(|fd| self.file_of(fd)).ok_or(-EBADF)?;
-        let FileKind::SignalFd(id) = file.kind else {
-            return Err(-EINVAL);
-        };
-        let mask = self.signalfds().get(&id).cloned().ok_or(-EINVAL)?;
-        let mut nonblock = file.flags & O_NONBLOCK != 0;
-        if nr == SYS_PREADV2 && offset != u64::MAX {
-            return Err(if offset > i64::MAX as u64 { -EINVAL } else { -ESPIPE });
-        }
-        if nr == SYS_READ {
-            // `vfs_read` checks the whole buffer before the file sees the call
-            if !access_ok(buf, len) {
-                return Err(-EFAULT);
-            }
-            let bufs = vec![(buf, len.min(MAX_IO_CALL))];
-            return Ok((SignalRead { mask, bufs }, nonblock));
-        }
-        let (iov, cnt) = (buf, len);
-        if cnt > MAX_IOV {
-            return Err(-EINVAL);
-        }
-        let mut bufs = Vec::new();
-        for i in 0..cnt {
-            let (Ok(base), Ok(len)) = (
-                mmu.read_u64(iov.wrapping_add(i * 16)),
-                mmu.read_u64(iov.wrapping_add(i * 16 + 8)),
-            ) else {
-                return Err(-EFAULT);
-            };
-            if (len as i64) < 0 {
-                return Err(-EINVAL);
-            }
-            bufs.push((base, len));
-        }
-        // `import_iovec` checks every buffer's address, used or not; a single one is cut to `MAX_RW_COUNT` first
-        if let [(_, len)] = bufs.as_mut_slice() {
-            *len = (*len).min(MAX_RW_COUNT);
-        }
-        if !bufs.iter().all(|&(base, len)| access_ok(base, len)) {
-            return Err(-EFAULT);
-        }
-        for (_, len) in &mut bufs {
-            *len = (*len).min(MAX_IO_CALL);
-        }
-        // with no room at all `readv` returns 0, where `read` is `EINVAL`
-        if bufs.iter().all(|&(_, len)| len == 0) {
-            return Err(0);
-        }
-        if nr == SYS_PREADV2 {
-            let rwf = rwf as u32;
-            if rwf & !RWF_KNOWN != 0 {
-                return Err(-EOPNOTSUPP);
-            }
-            if rwf & RWF_APPEND != 0 && rwf & RWF_NOAPPEND != 0 {
-                return Err(-EINVAL);
-            }
-            nonblock |= rwf & RWF_NOWAIT != 0;
-        }
-        Ok((SignalRead { mask, bufs }, nonblock))
-    }
-
-    /// How long until a `SIGALRM` for the signalfd `id` ([`Process::alarm_for_signalfd`]).
-    fn signalfd_alarm(&self, id: u64) -> Option<u128> {
-        let mask = self.signalfds().get(&id)?.get();
-        self.alarm_for_signalfd(mask)
-    }
-
-    /// A `select` or `epoll` wait may have been for a `SIGALRM` that a signalfd reads: fires it, so that the look
-    /// that follows finds it. `Some` ends the call.
-    pub(super) fn alarm_before_rescan(&mut self) -> Option<Outcome> {
-        if !self.itimer_due() {
-            return None;
-        }
-        Some(self.fire_itimer()).filter(|fired| *fired != Outcome::Return(0))
-    }
-
-    /// The mask of the signalfd that `desc` is, if it is one.
-    fn signalfd_mask(&self, desc: u64) -> Option<u64> {
-        let FileKind::SignalFd(id) = self.descs().get(&desc)?.kind else {
-            return None;
-        };
-        self.signalfds().get(&id).map(|mask| mask.get())
-    }
-
-    /// The descriptors a `pollfd` array names; a negative one is skipped, as `poll` does.
-    fn polled_fds<'a>(fds: u64, nfds: u64, mmu: &'a Memory) -> impl Iterator<Item = u32> + 'a {
-        (0..nfds.min(u64::from(NOFILE_LIMIT)))
-            .filter_map(move |i| u32::try_from(mmu.read_u64(fds.wrapping_add(i * 8)).ok()? as i32).ok())
-    }
-
-    /// The epoll instances whose readiness an `epoll_pwait`, `ppoll` or `pselect6` call asks about.
-    fn epolls_asked(&self, nr: u64, a: [u64; 6], mmu: &Memory) -> Vec<u64> {
-        let epoll = |fd: u32| match self.file_of(fd)?.kind {
-            FileKind::Epoll(id) => Some(id),
-            _ => None,
-        };
-        match nr {
-            SYS_EPOLL_PWAIT => epoll(a[0] as u32).into_iter().collect(),
-            SYS_PPOLL => Self::polled_fds(a[0], a[1], mmu).filter_map(epoll).collect(),
-            _ => {
-                let in_a_set = |fd: u32| {
-                    let (at, bit) = (u64::from(fd / 64) * 8, 1u64 << (fd % 64));
-                    i64::from(fd) < i64::from(a[0] as i32)
-                        && [a[1], a[2], a[3]]
-                            .iter()
-                            .any(|&set| set != 0 && mmu.read_u64(set.wrapping_add(at)).is_ok_and(|w| w & bit != 0))
-                };
-                (self.files.keys().copied().filter(|&fd| in_a_set(fd)))
-                    .filter_map(epoll)
-                    .collect()
-            }
-        }
-    }
-
-    /// Linux keeps a list of an epoll instance's ready watches, filled when one is added or a signal is sent and pruned
-    /// by whoever looks and cannot read it, where this layer asks afresh what the calling thread can read. `Some` says
-    /// that the call asks about a signalfd for which the two answers may differ.
-    fn epoll_signalfd_unmodelled(&self, nr: u64, a: [u64; 6], mmu: &Memory) -> Option<&'static str> {
-        if !self.has_signalfds() {
-            return None;
-        }
-        for id in self.epolls_asked(nr, a, mmu) {
-            let mut epolls = self.epolls_mut();
-            for w in epolls.get_mut(&id).into_iter().flatten() {
-                if w.spent || w.events & EPOLLIN == 0 {
-                    continue;
-                }
-                let Some(mask) = self.signalfd_mask(w.desc) else {
-                    continue;
-                };
-                let ready = self.signalfd_ready(mask);
-                if w.pid != self.pid {
-                    // Linux also ties the watch to the signals of the process that added it
-                    w.seen_elsewhere = true;
-                    if ready {
-                        return Some("epoll of a signalfd that another process added to it");
-                    }
-                } else if ready && w.seen_elsewhere {
-                    return Some("epoll of a signalfd that another process has asked about");
-                } else if ready && self.had_threads && !self.process_signal_pending(mask) {
-                    return Some("epoll of a signalfd readable only by a signal sent to a thread");
-                }
-            }
-        }
-        None
-    }
-
-    /// Whether a `pollfd` array names a signalfd, or an epoll instance that watches one.
-    fn polls_signalfd(&self, fds: u64, nfds: u64, mmu: &Memory) -> bool {
-        Self::polled_fds(fds, nfds, mmu).any(|fd| match self.file_of(fd).map(|f| f.kind) {
-            Some(FileKind::SignalFd(_)) => true,
-            Some(FileKind::Epoll(id)) => {
-                (self.epolls().get(&id)).is_some_and(|list| list.iter().any(|w| self.signalfd_mask(w.desc).is_some()))
-            }
-            _ => false,
-        })
-    }
-
-    /// Whether every descriptor a `pollfd` array names is a signalfd.
-    fn polls_only_signalfds(&self, fds: u64, nfds: u64, mmu: &Memory) -> bool {
-        Self::polled_fds(fds, nfds, mmu).all(|fd| self.is_signalfd(fd.into()))
+        Outcome::Return(count)
     }
 
     fn sys_epoll_create1(&mut self, flags: u64) -> i64 {
@@ -6498,7 +5107,6 @@ impl Process {
             offset: 0,
             flags: O_RDWR,
             dir: None,
-            listed: None,
         };
         match self.alloc_fd(file, flags != 0, 0) {
             Ok(fd) => {
@@ -6525,7 +5133,6 @@ impl Process {
                 self.inodes().get(&ino).map(|i| &i.kind),
                 Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
             ),
-            FileKind::PidFd(_) => true,
             _ => true,
         }
     }
@@ -6580,8 +5187,6 @@ impl Process {
         };
         let at = list.iter().position(|w| w.fd == fd && w.desc == slot.desc);
         let watch = EpollWatch {
-            pid: self.pid,
-            seen_elsewhere: false,
             fd,
             desc: slot.desc,
             events,
@@ -6593,12 +5198,7 @@ impl Process {
             (ADD, None) if total >= MAX_EPOLL_WATCHES => return -ENOSPC,
             (ADD, None) => list.push(watch),
             (MOD, Some(_)) if events & EPOLLEXCLUSIVE != 0 => return -EINVAL,
-            (MOD, Some(i)) => {
-                list[i] = EpollWatch {
-                    pid: list[i].pid,
-                    ..watch
-                }
-            }
+            (MOD, Some(i)) => list[i] = watch,
             (DEL, Some(i)) => {
                 list.remove(i);
             }
@@ -6611,24 +5211,10 @@ impl Process {
     /// What `epoll` finds true of `fd`: `ppoll`'s answer, plus the hang-up and error bits of pipes and sockets.
     fn epoll_state(&self, fd: u32) -> u32 {
         let fd64 = u64::from(fd);
-        if let Some(pidfd) = self.pidfd_poll(fd64) {
-            // a pidfd: EPOLLIN|EPOLLRDNORM once the target exited, EPOLLHUP once reaped, never EPOLLOUT
-            let mut r = 0;
-            if pidfd & 0x001 != 0 {
-                r |= EPOLLIN;
-            }
-            if pidfd & 0x040 != 0 {
-                r |= EPOLLRDNORM;
-            }
-            if pidfd & 0x010 != 0 {
-                r |= EPOLLHUP;
-            }
-            return r;
-        }
         let mut r = 0;
         if self.is_fd_readable(fd64) {
             r |= EPOLLIN;
-            if !self.is_timerfd(fd64) && !self.is_signalfd(fd64) {
+            if !self.is_timerfd(fd64) {
                 r |= EPOLLRDNORM;
             }
         }
@@ -6676,8 +5262,7 @@ impl Process {
             .collect()
     }
 
-    /// Nanoseconds until the first watched timer expires, if one is armed, or until a `SIGALRM` for a watched
-    /// signalfd.
+    /// Nanoseconds until the first watched timer expires, if one is armed.
     fn epoll_next_timer(&mut self, id: u64) -> Option<u128> {
         let timers: Vec<u64> = self
             .epolls()
@@ -6689,13 +5274,7 @@ impl Process {
                 _ => None,
             })
             .collect();
-        let mut first: Option<u128> = (self.epolls().get(&id)?.iter())
-            .filter(|w| !w.spent && w.events & EPOLLIN != 0 && w.pid == self.pid)
-            .filter_map(|w| match self.descs().get(&w.desc)?.kind {
-                FileKind::SignalFd(s) => self.signalfd_alarm(s),
-                _ => None,
-            })
-            .min();
+        let mut first: Option<u128> = None;
         for t in timers {
             self.timerfd_sync(t);
             let Some(expiry) = self.timerfds().get(&t).and_then(|s| s.next_expiry_ns) else {
@@ -6707,23 +5286,21 @@ impl Process {
         first
     }
 
-    /// `epoll_pwait`, which is what `epoll_wait` is on AArch64. With nothing ready it returns `EAGAIN` and the runner
-    /// makes the thread wait, under the call's signal mask until a handled signal ends it, as for `pselect6`.
+    /// `epoll_pwait`, which is what `epoll_wait` is on AArch64. The signal mask is checked but not applied.
+    /// With nothing ready it returns `EAGAIN` and the runner makes the thread wait, as for `pselect6`.
     /// Ready entries are listed in the order they were added; one that has reported goes to the back, so a
     /// small `maxevents` cannot starve the rest. (Linux lists them in the order they became ready.)
     fn sys_epoll_pwait(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
         let expired = std::mem::take(&mut self.wait_expired);
         let [epfd, ptr, max, ms, mask_ptr, mask_len] = a;
         let fail = |e: i64| Outcome::Return(-e);
-        let mut mask = None;
         if mask_ptr != 0 {
             if mask_len != 8 {
                 return fail(EINVAL);
             }
-            let Ok(m) = mmu.read_u64(mask_ptr) else {
+            if mmu.read_u64(mask_ptr).is_err() {
                 return fail(EFAULT);
-            };
-            mask = Some(m);
+            }
         }
         let max = max as i32;
         if max <= 0 || max > i32::MAX / 16 {
@@ -6737,34 +5314,20 @@ impl Process {
         let timeout = (ms >= 0).then(|| u128::from(ms.unsigned_abs()) * 1_000_000);
         let mut ready = self.epoll_scan(id, max as usize);
         if ready.is_empty() && timeout != Some(0) {
-            if let Some(ended) = self.wait_for_ready(mask, true) {
-                return ended;
-            }
             let timer = self.epoll_next_timer(id);
             if !expired {
                 self.wait_timed = timeout.is_some() || timer.is_some();
-                self.wait_for = timer.into_iter().chain(timeout).min();
                 return fail(EAGAIN);
             }
-            // no other thread can run: the first of the timer, an alarm and the timeout ends the wait
-            let alarm = self.alarm_ending_ready_wait();
-            let timeout_left = timeout.map(|t| self.wait_left.map_or(t, |left| t.min(left)));
-            let Some(wait) = timer.into_iter().chain(alarm).chain(timeout_left).min() else {
+            // no other thread can run: the first of the timer and the timeout ends the wait
+            let Some(wait) = timer.into_iter().chain(timeout).min() else {
                 self.wait_timed = false;
                 return fail(EAGAIN);
             };
             if let Some(stop) = self.wait_on_clock(wait, "asked epoll to wait") {
                 return stop;
             }
-            if let Some(stop) = self.alarm_before_rescan() {
-                return stop;
-            }
             ready = self.epoll_scan(id, max as usize);
-            if ready.is_empty()
-                && let Some(ended) = self.wait_for_ready(mask, true).filter(|end| *end != Outcome::Restart)
-            {
-                return ended;
-            }
         }
         let mut epolls = self.epolls_mut();
         let Some(list) = epolls.get_mut(&id) else {
@@ -6794,168 +5357,79 @@ impl Process {
         Outcome::Return(done.len() as i64)
     }
 
-    /// What `ppoll` finds true of `fd`: what `epoll` finds, except that a file with no readiness of its own is always
-    /// ready and an `O_PATH` descriptor is invalid.
-    fn poll_state(&self, fd: u32) -> u32 {
-        match self.file_of(fd) {
-            Some(f) if f.flags & O_PATH != 0 => u32::from(POLLNVAL),
-            Some(f) if self.is_always_ready(f.kind) => EPOLLIN | EPOLLOUT | EPOLLRDNORM | EPOLLWRNORM,
-            Some(_) => self.epoll_state(fd),
-            None => u32::from(POLLNVAL),
-        }
-    }
-
-    /// The `revents` of each `(fd, events)` pair `ppoll` was given; an error or a hang-up is reported unasked.
-    fn poll_scan(&self, polled: &[(i32, u16)]) -> Vec<u16> {
-        let unasked = EPOLLERR | EPOLLHUP | u32::from(POLLNVAL);
-        polled
-            .iter()
-            .map(|&(fd, events)| {
-                u32::try_from(fd).map_or(0, |fd| (self.poll_state(fd) & (u32::from(events) | unasked)) as u16)
-            })
-            .collect()
-    }
-
-    /// Whether a `ppoll` with no timeout can wait for what it asks about: pipes and `eventfd`s, which only another
-    /// thread or process changes, and no interval timer armed. Not sockets: `shutdown`, which ends such a wait on
-    /// Linux, is not implemented. Timed waits run out together and a `SIGALRM`
-    /// with a handler ends no parked wait, so anything that depends on the clock still answers at once.
-    fn waits_for_peers(&self, polled: &[(i32, u16)]) -> bool {
-        // a negative descriptor is skipped, and none at all is a plain wait
-        polled.iter().filter_map(|&(fd, _)| u32::try_from(fd).ok()).all(|fd| {
-            let Some(FileKind::Inode(ino)) = self.file_of(fd).map(|f| f.kind) else {
-                return false;
-            };
-            matches!(
-                self.inodes().get(&ino).map(|i| &i.kind),
-                Some(InodeKind::Pipe(_) | InodeKind::EventFd { .. } | InodeKind::Socket { .. })
-            )
-        })
-    }
-
-    /// `ppoll`, which is what `poll` is on AArch64. With nothing ready and a timeout other than zero, on what
-    /// `waits_for_peers` or on signalfds with none, it returns `EAGAIN` and the runner makes the thread wait, under the
-    /// call's signal mask, until something is ready, the time runs out or a handled signal ends it with `EINTR`, as for
-    /// `pselect6`. Otherwise it answers at once.
-    fn sys_ppoll(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
-        let expired = std::mem::take(&mut self.wait_expired);
-        let [fds_ptr, nfds, tmo_ptr, sigmask_ptr, sigsetsize, _] = a;
-        let fail = |e: i64| Outcome::Return(-e);
+    fn sys_ppoll(&mut self, a: [u64; 6], mmu: &mut Memory) -> i64 {
+        let (fds_ptr, nfds, tmo_ptr, sigmask_ptr, sigsetsize) = (a[0], a[1], a[2], a[3], a[4]);
         if nfds > u64::from(NOFILE_LIMIT) {
-            return fail(EINVAL);
+            return -EINVAL;
         }
-        let mut mask = None;
         if sigmask_ptr != 0 {
             if sigsetsize != 8 {
-                return fail(EINVAL);
+                return -EINVAL;
             }
-            let Ok(m) = mmu.read_u64(sigmask_ptr) else {
-                return fail(EFAULT);
-            };
-            mask = Some(m);
+            let mut mask = [0u8; 8];
+            if mmu.read_bytes(sigmask_ptr, &mut mask).is_err() {
+                return -EFAULT;
+            }
         }
-        let mut timeout: Option<u128> = None;
         if tmo_ptr != 0 {
             let mut ts = [0u8; 16];
             if mmu.read_bytes(tmo_ptr, &mut ts).is_err() {
-                return fail(EFAULT);
+                return -EFAULT;
             }
             let sec = i64::from_le_bytes(ts[0..8].try_into().unwrap());
             let nsec = i64::from_le_bytes(ts[8..16].try_into().unwrap());
             if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
-                return fail(EINVAL);
+                return -EINVAL;
             }
-            timeout = Some(sec as u128 * 1_000_000_000 + nsec as u128);
         }
-        let mut polled = Vec::with_capacity(nfds as usize);
+        let mut count = 0i64;
         for i in 0..nfds {
+            let entry_addr = match fds_ptr.checked_add(i * 8) {
+                Some(addr) => addr,
+                None => return -EFAULT,
+            };
             let mut buf = [0u8; 8];
-            if fds_ptr
-                .checked_add(i * 8)
-                .is_none_or(|at| mmu.read_bytes(at, &mut buf).is_err())
-            {
-                return fail(EFAULT);
+            if mmu.read_bytes(entry_addr, &mut buf).is_err() {
+                return -EFAULT;
             }
             let fd = i32::from_le_bytes(buf[0..4].try_into().unwrap());
-            polled.push((fd, u16::from_le_bytes(buf[4..6].try_into().unwrap())));
-        }
-        let mut revents = self.poll_scan(&polled);
-        let mut ended = None;
-        let mut waited = 0;
-        // `pause()`: no descriptor and no timeout, so only a signal can end it
-        let pause = nfds == 0 && tmo_ptr == 0;
-        if revents.iter().all(|&r| r == 0) && timeout != Some(0) {
-            // the one wait on a signalfd that is modelled is for signalfds alone, with no timeout and no interval timer
-            let signalfd = self.polls_signalfd(fds_ptr, nfds, mmu);
-            if signalfd && (tmo_ptr != 0 || self.itimer.is_some() || !self.polls_only_signalfds(fds_ptr, nfds, mmu)) {
-                return Outcome::Unimplemented("ppoll that would wait for a signalfd".into());
-            }
-            if signalfd || self.waits_for_peers(&polled) {
-                ended = self.wait_for_ready(mask, false);
-                if ended.is_none() {
-                    if !expired {
-                        self.wait_timed = timeout.is_some();
-                        self.wait_for = timeout;
-                        return fail(EAGAIN);
-                    }
-                    // no other thread can run: an alarm or the timeout ends the wait, whichever is first
-                    let alarm = self.alarm_ending_ready_wait();
-                    let timeout_left = timeout.map(|t| self.wait_left.map_or(t, |left| t.min(left)));
-                    let Some(wait) = alarm.into_iter().chain(timeout_left).min() else {
-                        self.wait_timed = false;
-                        return fail(EAGAIN);
+            let events = i16::from_le_bytes(buf[4..6].try_into().unwrap());
+            let revents: i16 = if fd < 0 {
+                0
+            } else if !self.is_fd_open(fd as u64) {
+                0x0020
+            } else {
+                let mut r = 0i16;
+                if self.is_fd_readable(fd as u64) {
+                    // a timerfd's poll reports POLLIN alone, where other readable files also say POLLRDNORM
+                    let mask = if self.is_timerfd(fd as u64) {
+                        0x0001
+                    } else {
+                        0x0001 | 0x0040
                     };
-                    if let Some(stop) = self.wait_on_clock(wait, "asked poll to wait") {
-                        return stop;
-                    }
-                    if let Some(stop) = self.alarm_before_rescan() {
-                        return stop;
-                    }
-                    // with what went by while other threads ran
-                    waited = wait + timeout.zip(timeout_left).map_or(0, |(whole, left)| whole - left);
-                    revents = self.poll_scan(&polled);
-                    // the time has passed, so only a signal that ends this wait still counts: nothing starts it over
-                    if revents.iter().all(|&r| r == 0) {
-                        ended = self.wait_for_ready(mask, false).filter(|end| *end != Outcome::Restart);
-                    }
+                    r |= events & mask;
                 }
+                if self.is_fd_writable(fd as u64) {
+                    r |= events & (0x0004 | 0x0100);
+                }
+                r | self.socket_poll_flags(fd as u64)
+            };
+            if mmu.write_bytes(entry_addr + 6, &revents.to_le_bytes()).is_err() {
+                return -EFAULT;
+            }
+            if revents != 0 {
+                count += 1;
             }
         }
-        // a handler that has run ends a `pause` for good, `SA_RESTART` or not
-        if pause && matches!(ended, Some(Outcome::Restart)) {
-            ended = Some(Outcome::Return(-EINTR));
-        }
-        match ended {
-            // an interrupted call still says that nothing was ready
-            None => {}
-            Some(Outcome::Return(e)) if e == -EINTR => {}
-            Some(other) => return other,
-        }
-        for (i, r) in revents.iter().enumerate() {
-            if mmu.write_bytes(fds_ptr + i as u64 * 8 + 6, &r.to_le_bytes()).is_err() {
-                return fail(EFAULT);
-            }
-        }
-        let count = revents.iter().filter(|&&r| r != 0).count() as i64;
-        // the raw system call leaves the time not slept in the timeout; Linux ignores a failure to write it
-        if let Some(limit) = timeout.filter(|&t| t != 0) {
-            let timed_out = count == 0 && ended.is_none();
-            let left = if timed_out { 0 } else { limit.saturating_sub(waited) };
-            let mut ts = [0u8; 16];
-            ts[0..8].copy_from_slice(&((left / 1_000_000_000) as u64).to_le_bytes());
-            ts[8..16].copy_from_slice(&((left % 1_000_000_000) as u64).to_le_bytes());
-            let _ = mmu.write_bytes(tmo_ptr, &ts);
-        }
-        ended.unwrap_or(Outcome::Return(count))
+        count
     }
 
     #[allow(clippy::too_many_arguments)]
-    /// The times a `stat` reports. Under `--deterministic` every file reads the virtual clock. Otherwise a file reads
-    /// its own, and what has none of its own reads the time this run started.
-    fn reported_times(&self, own: Option<FileTimes>) -> FileTimes {
-        match self.deterministic_ticks {
-            Some(ticks) => FileTimes::at((1_700_000_000 + (ticks / 1000) as i64, (ticks % 1000) as u32 * 1_000_000)),
-            None => own.unwrap_or(FileTimes::at(self.started_at)),
+    fn stat_timestamps(&self) -> (u64, u64) {
+        if let Some(ticks) = self.deterministic_ticks {
+            (1_700_000_000 + ticks / 1000, (ticks % 1000) * 1_000_000)
+        } else {
+            (1_700_000_000, 0)
         }
     }
 
@@ -6972,11 +5446,13 @@ impl Process {
         b[56..60].copy_from_slice(&4096i32.to_le_bytes());
         let blocks = (m.size.max(0) + 511) / 512;
         b[64..72].copy_from_slice(&blocks.to_le_bytes());
-        let times = self.reported_times(m.times);
-        for (off, (sec, nsec)) in [(72, times.atime), (88, times.mtime), (104, times.ctime)] {
-            b[off..off + 8].copy_from_slice(&sec.to_le_bytes());
-            b[off + 8..off + 16].copy_from_slice(&u64::from(nsec).to_le_bytes());
-        }
+        let (sec, nsec) = self.stat_timestamps();
+        b[72..80].copy_from_slice(&sec.to_le_bytes());
+        b[80..88].copy_from_slice(&nsec.to_le_bytes());
+        b[88..96].copy_from_slice(&sec.to_le_bytes());
+        b[96..104].copy_from_slice(&nsec.to_le_bytes());
+        b[104..112].copy_from_slice(&sec.to_le_bytes());
+        b[112..120].copy_from_slice(&nsec.to_le_bytes());
         if mmu.write_bytes(statbuf, &b).is_err() {
             -EFAULT
         } else {
@@ -6988,7 +5464,7 @@ impl Process {
         let mut b = [0u8; 256];
         let size_u64 = m.size.max(0) as u64;
         let blocks = size_u64.div_ceil(512);
-        let times = self.reported_times(m.times);
+        let (sec, nsec) = self.stat_timestamps();
         b[0x00..0x04].copy_from_slice(&0x07ffu32.to_le_bytes()); // STATX_BASIC_STATS
         b[0x04..0x08].copy_from_slice(&4096u32.to_le_bytes()); // stx_blksize
         b[0x10..0x14].copy_from_slice(&m.nlink.to_le_bytes());
@@ -6998,10 +5474,9 @@ impl Process {
         b[0x20..0x28].copy_from_slice(&m.ino.to_le_bytes());
         b[0x28..0x30].copy_from_slice(&size_u64.to_le_bytes());
         b[0x30..0x38].copy_from_slice(&blocks.to_le_bytes());
-        // atime, ctime, mtime
-        for (off, (sec, nsec)) in [(0x40, times.atime), (0x60, times.ctime), (0x70, times.mtime)] {
-            b[off..off + 8].copy_from_slice(&sec.to_le_bytes());
-            b[off + 8..off + 12].copy_from_slice(&nsec.to_le_bytes());
+        for off in [0x40usize, 0x60, 0x70] {
+            b[off..off + 8].copy_from_slice(&(sec as i64).to_le_bytes());
+            b[off + 8..off + 12].copy_from_slice(&(nsec as u32).to_le_bytes());
         }
         b[0x80..0x84].copy_from_slice(&(((m.rdev >> 8) & 0xfff) as u32).to_le_bytes());
         b[0x84..0x88].copy_from_slice(&((m.rdev & 0xff) as u32).to_le_bytes());
@@ -7040,8 +5515,7 @@ impl Process {
         Some(match file.kind {
             FileKind::Stdin => GuestFs::Scratch,
             FileKind::Stdout | FileKind::Stderr => GuestFs::Terminal,
-            FileKind::TimerFd(_) | FileKind::SignalFd(_) | FileKind::Epoll(_) => GuestFs::Scratch,
-            FileKind::PidFd(_) => GuestFs::Scratch,
+            FileKind::TimerFd(_) | FileKind::Epoll(_) => GuestFs::Scratch,
             FileKind::Exe => GuestFs::Root,
             FileKind::Inode(ino) => match self.inodes().get(&ino)?.kind {
                 InodeKind::ProcAuxv | InodeKind::ProcStat => GuestFs::Proc,
@@ -7052,7 +5526,6 @@ impl Process {
                 | InodeKind::EventFd { .. }
                 | InodeKind::DevNull
                 | InodeKind::Urandom
-                | InodeKind::Zero
                 | InodeKind::Directory
                 | InodeKind::Symlink(_) => GuestFs::Scratch,
             },
@@ -7129,10 +5602,7 @@ impl Process {
             FileKind::Stdin => Ok(StatMeta::new(1, 0, 0o100644, 1, 0, self.stdin_data.len() as i64)),
             FileKind::Stdout => Ok(StatMeta::new(2, 1, 0o20620, 1, 0x0501, 0)),
             FileKind::Stderr => Ok(StatMeta::new(2, 2, 0o20620, 1, 0x0501, 0)),
-            FileKind::TimerFd(id) | FileKind::SignalFd(id) | FileKind::Epoll(id) => {
-                Ok(StatMeta::new(7, id, 0o600, 1, 0, 0))
-            }
-            FileKind::PidFd(_) => Ok(StatMeta::new(7, 0, 0o600, 1, 0, 0)),
+            FileKind::TimerFd(id) | FileKind::Epoll(id) => Ok(StatMeta::new(7, id, 0o600, 1, 0, 0)),
             FileKind::Exe => Ok(StatMeta::new(
                 11,
                 EXE_INO,
@@ -7146,7 +5616,7 @@ impl Process {
                 let Some(inode) = inodes.get(&ino) else {
                     return Err(-EBADF);
                 };
-                let meta = match &inode.kind {
+                match &inode.kind {
                     InodeKind::DevNull => Ok(StatMeta::new(5, 1, 0o20666, 1, 0x0103, 0)),
                     InodeKind::ProcAuxv => Ok(StatMeta::new(6, 2, 0o100444, 1, 0, self.auxv_data.len() as i64)),
                     InodeKind::ProcStat => Ok(StatMeta::new(6, PROC_STAT_INO, 0o100444, 1, 0, 0)),
@@ -7154,7 +5624,6 @@ impl Process {
                     InodeKind::HostFile(d) => Ok(StatMeta::new(11, inode.ino, inode.mode, 1, 0, d.len() as i64)),
                     InodeKind::Pipe(buf) => Ok(StatMeta::new(1, ino, inode.mode, 1, 0, buf.len() as i64)),
                     InodeKind::Urandom => Ok(random_meta(ino)),
-                    InodeKind::Zero => Ok(ZERO_META),
                     InodeKind::Socket { .. } => Ok(StatMeta::new(7, ino, inode.mode, 1, 0, 0)),
                     InodeKind::EventFd { .. } => Ok(StatMeta::new(7, ino, inode.mode, 1, 0, 0)),
                     InodeKind::Directory if file.dir.as_deref() == Some("/dev") => {
@@ -7165,12 +5634,6 @@ impl Process {
                         Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, target.len() as i64))
                     }
                     InodeKind::HostDir(_) => Ok(StatMeta::new(11, inode.ino, inode.mode, 2, 0, 4096)),
-                };
-                // `/dev` is one with the scratch directory here, whose date moves with the files made in it
-                if file.dir.as_deref() == Some("/dev") {
-                    meta
-                } else {
-                    meta.map(|m: StatMeta| m.dated(inode.times))
                 }
             }
         }
@@ -7192,34 +5655,21 @@ impl Process {
         }
         let norm = self.resolve(dirfd, &path_str)?;
         let norm = self.resolve_scratch_links(&norm, flags & AT_SYMLINK_NOFOLLOW == 0 || path_str.ends_with('/'))?;
-        if self.is_exe_link(&norm) && path_str.ends_with('/') {
+        if self.is_under_exe_link(&norm) {
             return Err(-ENOTDIR);
         }
-        self.stat_norm(&norm, flags)
-    }
-
-    /// What `fstatat` with `flags` says about `norm`, a resolved absolute guest path.
-    fn stat_norm(&self, norm: &str, flags: i32) -> Result<StatMeta, i64> {
-        if self.is_under_exe_link(norm) {
-            return Err(-ENOTDIR);
-        }
-        if self.is_exe_link(norm) {
+        if self.is_exe_link(&norm) {
+            if path_str.ends_with('/') {
+                return Err(-ENOTDIR);
+            }
             if flags & AT_SYMLINK_NOFOLLOW != 0 {
                 return Ok(StatMeta::new(6, EXE_LINK_INO, 0o120777, 1, 0, 0));
             }
             let size = self.exe_image_len().ok_or(-ENOENT)?;
             return Ok(StatMeta::new(11, EXE_INO, 0o100755, 1, 0, size as i64));
         }
-        if let Some(fd) = self.fd_link(norm) {
-            let target = self.stat_fd_meta(u64::from(fd)).map_err(|_| -ENOENT)?;
-            return Ok(if flags & AT_SYMLINK_NOFOLLOW != 0 {
-                StatMeta::new(6, FD_LINK_INO + u64::from(fd), 0o120700, 1, 0, 64)
-            } else {
-                target
-            });
-        }
-        if !self.is_allowed_path(norm) {
-            let real = self.host_lookup(norm, flags & AT_SYMLINK_NOFOLLOW == 0)?;
+        if !self.is_allowed_path(&norm) {
+            let real = self.host_lookup(&norm, flags & AT_SYMLINK_NOFOLLOW == 0)?;
             let Ok(meta) = std::fs::symlink_metadata(&real) else {
                 return Err(-ENOENT);
             };
@@ -7232,7 +5682,7 @@ impl Process {
             } else {
                 (0o100000 | host_perm(&meta, 0o444), 1, meta.len() as i64)
             };
-            return Ok(StatMeta::new(11, ino, mode, nlink, 0, size).dated(FileTimes::of_host(&meta)));
+            return Ok(StatMeta::new(11, ino, mode, nlink, 0, size));
         }
         if norm == "/dev/null" {
             return Ok(StatMeta::new(5, 1, 0o20666, 1, 0x0103, 0));
@@ -7243,9 +5693,6 @@ impl Process {
         if norm == "/dev/random" {
             return Ok(random_meta(RANDOM_INO));
         }
-        if norm == "/dev/zero" {
-            return Ok(ZERO_META);
-        }
         if norm == "/proc/self/auxv" {
             return Ok(StatMeta::new(6, 2, 0o100444, 1, 0, self.auxv_data.len() as i64));
         }
@@ -7253,13 +5700,12 @@ impl Process {
             return Ok(StatMeta::new(6, PROC_STAT_INO, 0o100444, 1, 0, 0));
         }
         if norm == "/tmp" || norm == "/var/tmp" {
-            let tmp = StatMeta::new(10, 3, 0o40777, 2, 0, 4096);
-            return Ok(self.inodes().get(&3).map_or(tmp, |inode| tmp.dated(inode.times)));
+            return Ok(StatMeta::new(10, 3, 0o40777, 2, 0, 4096));
         }
         if norm == "/dev" {
             return Ok(StatMeta::new(5, 3, 0o40755, 2, 0, 4096));
         }
-        if let Some(&ino) = self.dentries().get(norm)
+        if let Some(&ino) = self.dentries().get(&norm)
             && let Some(inode) = self.inodes().get(&ino)
         {
             let size = match &inode.kind {
@@ -7268,7 +5714,7 @@ impl Process {
                 InodeKind::Symlink(target) => target.len() as i64,
                 _ => 0,
             };
-            return Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, size).dated(inode.times));
+            return Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, size));
         }
         Err(-ENOENT)
     }
@@ -7300,23 +5746,16 @@ impl Process {
         if flags & !AT_SYMLINK_NOFOLLOW != 0 {
             return -EINVAL;
         }
-        // access and modification time: `None` leaves one as it is
-        let now = time_now();
-        let mut wanted = [Some(now), Some(now)];
         if times_ptr != 0 {
             let mut raw = [0u8; 32];
             if mmu.read_bytes(times_ptr, &mut raw).is_err() {
                 return -EFAULT;
             }
-            for (slot, at) in wanted.iter_mut().zip([0, 16]) {
-                let sec = i64::from_le_bytes(raw[at..at + 8].try_into().unwrap());
-                let nsec = i64::from_le_bytes(raw[at + 8..at + 16].try_into().unwrap());
-                *slot = match nsec {
-                    UTIME_NOW => Some(now),
-                    UTIME_OMIT => None,
-                    0..1_000_000_000 => Some((sec, nsec as u32)),
-                    _ => return -EINVAL,
-                };
+            for chunk in [8..16, 24..32] {
+                let nsec = i64::from_le_bytes(raw[chunk].try_into().unwrap());
+                if !((0..1_000_000_000).contains(&nsec) || nsec == UTIME_NOW || nsec == UTIME_OMIT) {
+                    return -EINVAL;
+                }
             }
         }
         if path_ptr == 0 {
@@ -7325,13 +5764,7 @@ impl Process {
             }
             return match self.fd_fs(dirfd as u64) {
                 Some(GuestFs::Root | GuestFs::Proc) => -EROFS,
-                Some(GuestFs::Scratch) => {
-                    if let Some(FileKind::Inode(ino)) = self.file_of(dirfd as u32).map(|f| f.kind) {
-                        self.set_times(ino, wanted);
-                    }
-                    0
-                }
-                Some(GuestFs::Terminal) => 0,
+                Some(GuestFs::Scratch | GuestFs::Terminal) => 0,
                 None => -EBADF,
             };
         }
@@ -7358,29 +5791,15 @@ impl Process {
         if norm == "/proc/self/auxv" || norm == "/proc/self/stat" {
             return -EROFS;
         }
-        if norm == "/dev/null" || norm == "/dev" {
-            return 0;
-        }
-        let ino = if norm == "/tmp" || norm == "/var/tmp" {
-            Some(3)
+        if norm == "/dev/null"
+            || norm == "/dev"
+            || norm == "/tmp"
+            || norm == "/var/tmp"
+            || self.dentries().contains_key(&norm)
+        {
+            0
         } else {
-            self.dentries().get(&norm).copied()
-        };
-        let Some(ino) = ino else {
-            return -ENOENT;
-        };
-        self.set_times(ino, wanted);
-        0
-    }
-
-    fn set_times(&self, ino: u64, [atime, mtime]: [Option<(i64, u32)>; 2]) {
-        if atime.is_none() && mtime.is_none() {
-            return;
-        }
-        if let Some(inode) = self.inodes_mut().get_mut(&ino) {
-            inode.times.atime = atime.unwrap_or(inode.times.atime);
-            inode.times.mtime = mtime.unwrap_or(inode.times.mtime);
-            inode.times.changed();
+            -ENOENT
         }
     }
 
@@ -7390,13 +5809,7 @@ impl Process {
             return -EBADF;
         };
         match kind {
-            FileKind::Stdin
-            | FileKind::Stdout
-            | FileKind::Stderr
-            | FileKind::TimerFd(_)
-            | FileKind::SignalFd(_)
-            | FileKind::Epoll(_)
-            | FileKind::PidFd(_) => 0,
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => 0,
             FileKind::Exe => -EROFS,
             FileKind::Inode(ino) => {
                 let mut inodes = self.inodes_mut();
@@ -7407,7 +5820,7 @@ impl Process {
                     InodeKind::HostFile(_) | InodeKind::HostDir(_) | InodeKind::ProcAuxv | InodeKind::ProcStat => {
                         -EROFS
                     }
-                    InodeKind::DevNull | InodeKind::Urandom | InodeKind::Zero => 0,
+                    InodeKind::DevNull | InodeKind::Urandom => 0,
                     InodeKind::Symlink(_) => -EOPNOTSUPP,
                     InodeKind::Regular(_)
                     | InodeKind::Directory
@@ -7415,7 +5828,6 @@ impl Process {
                     | InodeKind::Socket { .. }
                     | InodeKind::EventFd { .. } => {
                         inode.mode = (inode.mode & !0o7777) | (mode & 0o7777);
-                        inode.times.changed();
                         0
                     }
                 }
@@ -7431,13 +5843,7 @@ impl Process {
             return -EBADF;
         };
         match kind {
-            FileKind::Stdin
-            | FileKind::Stdout
-            | FileKind::Stderr
-            | FileKind::TimerFd(_)
-            | FileKind::SignalFd(_)
-            | FileKind::Epoll(_)
-            | FileKind::PidFd(_) => {
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => {
                 if keeps_owner(uid, gid) {
                     0
                 } else {
@@ -7476,7 +5882,6 @@ impl Process {
                 inode.mode &= !0o2000;
             }
         }
-        inode.times.changed();
         0
     }
 
@@ -7522,7 +5927,7 @@ impl Process {
         }
         if matches!(
             norm.as_str(),
-            "/dev/null" | "/dev/urandom" | "/dev/random" | "/dev/zero" | "/dev" | "/tmp" | "/var/tmp"
+            "/dev/null" | "/dev/urandom" | "/dev/random" | "/dev" | "/tmp" | "/var/tmp"
         ) {
             return if keeps_owner(uid, gid) { 0 } else { -EPERM };
         }
@@ -7558,7 +5963,7 @@ impl Process {
         }
         if matches!(
             norm.as_str(),
-            "/dev/null" | "/dev/urandom" | "/dev/random" | "/dev/zero" | "/dev" | "/tmp" | "/var/tmp"
+            "/dev/null" | "/dev/urandom" | "/dev/random" | "/dev" | "/tmp" | "/var/tmp"
         ) {
             return 0;
         }
@@ -7569,7 +5974,6 @@ impl Process {
                 return -EOPNOTSUPP;
             }
             inode.mode = (inode.mode & !0o7777) | (mode & 0o7777);
-            inode.times.changed();
             0
         } else {
             -ENOENT
@@ -7609,7 +6013,7 @@ impl Process {
         if data.is_empty() {
             return 0;
         }
-        self.write_waiting(fd32, &data, out)
+        self.write_data(fd32, &data, out)
     }
 
     /// `preadv`: one positioned read per buffer. The file offset does not move.
@@ -7658,8 +6062,6 @@ impl Process {
         let unseekable = match file.kind {
             FileKind::Stdin => false,
             FileKind::Stdout | FileKind::Stderr | FileKind::TimerFd(_) | FileKind::Epoll(_) => true,
-            FileKind::SignalFd(_) => true,
-            FileKind::PidFd(_) => true,
             FileKind::Exe => false,
             FileKind::Inode(ino) => matches!(
                 self.inodes().get(&ino).map(|i| &i.kind),
@@ -7715,9 +6117,6 @@ impl Process {
             return -EBADF;
         }
         let mut set = old_flags;
-        if write && flags & RWF_NOWAIT != 0 {
-            set |= O_NONBLOCK;
-        }
         if cnt <= MAX_IOV && iov_total(iov, cnt, mmu) > 0 {
             // an eventfd has no `write_iter`, so Linux takes only RWF_HIPRI there
             let hipri_only = write && is_eventfd;
@@ -7780,7 +6179,6 @@ impl Process {
                 ino,
                 mode: 0o600,
                 nlink: 0,
-                times: FileTimes::now(),
             },
         );
         let file = OpenFile {
@@ -7788,7 +6186,6 @@ impl Process {
             offset: 0,
             flags: O_RDWR | (flags & O_NONBLOCK),
             dir: None,
-            listed: None,
         };
         match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
             Ok(fd) => fd as i64,
@@ -7848,7 +6245,6 @@ impl Process {
             offset: 0,
             flags: O_RDWR | (flags & O_NONBLOCK),
             dir: None,
-            listed: None,
         };
         match self.alloc_fd(file, flags & O_CLOEXEC != 0, 0) {
             Ok(fd) => fd as i64,
@@ -8021,12 +6417,6 @@ impl Process {
         if space < 8 || file.flags & O_NONBLOCK != 0 {
             return None;
         }
-        let wait = self.timerfd_time_left(id)?;
-        self.wait_on_clock(wait, "read a timerfd that expires in")
-    }
-
-    /// How long until timerfd `id` fires: `None` when it is disarmed or has already fired.
-    fn timerfd_time_left(&mut self, id: u64) -> Option<u128> {
         self.timerfd_sync(id);
         let expiry = {
             let timerfds = self.timerfds();
@@ -8034,65 +6424,15 @@ impl Process {
                 .get(&id)
                 .and_then(|t| t.next_expiry_ns.filter(|_| t.expirations == 0))
         };
-        Some(expiry?.saturating_sub(self.timerfd_now(id)))
-    }
-
-    /// When the timer fires, in guest monotonic nanoseconds, that the call `nr` would now sleep the host for: a
-    /// blocking read of an armed timerfd, in real time. `--deterministic` moves the clock instead, which costs the
-    /// other threads nothing.
-    pub(super) fn timer_read_due(&mut self, nr: u64, a: &[u64; 6], mmu: &Memory) -> Option<u128> {
-        if self.deterministic_ticks.is_some() {
-            return None;
-        }
-        let space = match nr {
-            SYS_READ => a[2],
-            SYS_READV => iov_total(a[1], a[2], mmu),
-            SYS_PREADV2 if a[3] == u64::MAX && a[5] as u32 & RWF_NOWAIT == 0 => iov_total(a[1], a[2], mmu),
-            _ => return None,
-        };
-        let file = u32::try_from(a[0]).ok().and_then(|fd| self.file_of(fd))?;
-        let FileKind::TimerFd(id) = file.kind else { return None };
-        if space < 8 || file.flags & O_NONBLOCK != 0 {
-            return None;
-        }
-        let left = self.timerfd_time_left(id).filter(|&left| left > 0)?;
-        Some(self.clock_ns(1).saturating_add(left))
-    }
-
-    /// What a timed wait that begins now is measured from if other threads run on past its end. Under
-    /// `--deterministic` the virtual clock stands still while a thread only computes, so each instruction retired from
-    /// here on counts as a nanosecond, as it does for a signal wait.
-    pub(super) fn wait_began(&self) -> u64 {
-        self.retired_instructions
-    }
-
-    /// The monotonic time to compare a wait begun at `began` with.
-    pub(super) fn wait_clock_ns(&self, began: u64) -> u128 {
-        let computed = self
-            .deterministic_ticks
-            .map_or(0, |_| self.retired_instructions.saturating_sub(began));
-        self.clock_ns(1) + u128::from(computed)
-    }
-
-    /// A wait that ended at `end` on the monotonic clock is over: the virtual clock shows no earlier time.
-    pub(super) fn virtual_time_reaches(&mut self, end: u128) {
-        if let Some(ticks) = &mut self.deterministic_ticks {
-            *ticks = (*ticks).max(u64::try_from(end.div_ceil(1_000_000)).unwrap_or(u64::MAX));
-        }
-    }
-
-    /// `wait` nanoseconds went by: moves the virtual clock, which each process has of its own under
-    /// `--deterministic`. The host clock needs no help.
-    pub(super) fn pass_virtual_time(&mut self, wait: u128) {
-        if let Some(ticks) = &mut self.deterministic_ticks {
-            *ticks = ticks.saturating_add(u64::try_from(wait.div_ceil(1_000_000)).unwrap_or(u64::MAX));
-        }
+        let expiry = expiry?;
+        let wait = expiry.saturating_sub(self.timerfd_now(id));
+        self.wait_on_clock(wait, "read a timerfd that expires in")
     }
 
     /// Lets `wait` nanoseconds pass: the virtual clock moves under `--deterministic`, else the host sleeps.
-    pub(super) fn wait_on_clock(&mut self, wait: u128, what: &str) -> Option<Outcome> {
-        if self.deterministic_ticks.is_some() {
-            self.pass_virtual_time(wait);
+    fn wait_on_clock(&mut self, wait: u128, what: &str) -> Option<Outcome> {
+        if let Some(ticks) = &mut self.deterministic_ticks {
+            *ticks = ticks.saturating_add(u64::try_from(wait.div_ceil(1_000_000)).unwrap_or(u64::MAX));
             return None;
         }
         let total = self.real_slept_ns.saturating_add(wait);
@@ -8116,7 +6456,7 @@ impl Process {
         }
         let new_end = align_up(addr);
         if new_end > self.brk_mapped_end {
-            mmu.map_untouched(
+            mmu.map_range(
                 self.brk_mapped_end,
                 (new_end - self.brk_mapped_end) as usize,
                 Permission::READ_WRITE,
@@ -8130,30 +6470,25 @@ impl Process {
     }
 
     fn mapped_pages(mmu: &Memory, addr: u64, len: u64) -> u64 {
-        let end = addr.saturating_add(len);
-        mmu.regions_in(addr, end)
+        mmu.regions()
             .iter()
-            .map(|&(s, e, _)| e.min(end).saturating_sub(s.max(addr)) / PAGE)
+            .map(|&(s, e, _)| e.min(addr.saturating_add(len)).saturating_sub(s.max(addr)) / PAGE)
             .sum()
     }
 
     /// Merges each shared page with its file: bytes the guest stored go to the file, and the rest of the page takes
     /// the file's bytes. The bytes of the last page past the end of the file stay in memory only, as on Linux.
-    pub(super) fn sync_shared(&mut self, mmu: &mut Memory) -> Result<(), String> {
+    fn sync_shared(&mut self, mmu: &mut Memory) -> Result<(), String> {
         let mut inodes = self.shared_files.inodes.borrow_mut();
         for (&addr, page) in &mut self.shared_pages {
             // A file that is unlinked and closed is gone: nothing can look at it any more.
-            let Some(inode) = inodes.get_mut(&page.ino) else {
-                continue;
-            };
-            let InodeKind::Regular(data) = &mut inode.kind else {
+            let Some(InodeKind::Regular(data)) = inodes.get_mut(&page.ino).map(|inode| &mut inode.kind) else {
                 continue;
             };
             if data.len() != page.file_len {
                 return Err("a file with a MAP_SHARED writable mapping changed size".into());
             }
-            let mut shadow = page.file.shadow.borrow_mut();
-            let len = shadow.len();
+            let len = page.shadow.len();
             if len == 0 {
                 continue;
             }
@@ -8171,16 +6506,15 @@ impl Process {
             }
             read.map_err(|e| format!("syncing a MAP_SHARED mapping: {e}"))?;
             let memory = &memory[..len];
-            if memory == &shadow[..] && file == &shadow[..] {
+            if memory == page.shadow && file == page.shadow {
                 continue;
             }
-            for ((byte, &mem), &was) in file.iter_mut().zip(memory).zip(shadow.iter()) {
+            for ((byte, &mem), &was) in file.iter_mut().zip(memory).zip(&page.shadow) {
                 if mem != was {
                     *byte = mem;
-                    inode.times.wrote();
                 }
             }
-            shadow.copy_from_slice(file);
+            page.shadow.copy_from_slice(file);
             if memory != file {
                 if !perm.write {
                     mmu.protect_range(addr, PAGE as usize, Permission::READ_WRITE);
@@ -8211,29 +6545,6 @@ impl Process {
         }
     }
 
-    /// `mlock`, `munlock`, and `mlock2`: validate flags and page-rounded range coverage as a no-op
-    /// (the emulator has no swap and does not enforce `RLIMIT_MEMLOCK`).
-    fn sys_mlock(&self, addr: u64, len: u64, flags: u64, mmu: &Memory) -> i64 {
-        if flags & !MLOCK_ONFAULT != 0 {
-            return -EINVAL;
-        }
-        if len == 0 {
-            return 0;
-        }
-        let start = addr & !(PAGE - 1);
-        let off = addr & (PAGE - 1);
-        let Some(with_off) = len.checked_add(off) else {
-            return -EINVAL;
-        };
-        let Some(aligned) = with_off.checked_add(PAGE - 1).map(|v| v & !(PAGE - 1)) else {
-            return -EINVAL;
-        };
-        let Some(end) = start.checked_add(aligned) else {
-            return -EINVAL;
-        };
-        if self.covered(start, end, mmu) { 0 } else { -ENOMEM }
-    }
-
     /// `mprotect` adding `PROT_WRITE` to shared pages: stops if their file has another mapping.
     fn allow_shared_stores(&mut self, addr: u64, len: u64) -> Result<(), String> {
         for (_, page) in self.shared_pages.range_mut(addr..addr.saturating_add(len)) {
@@ -8245,17 +6556,8 @@ impl Process {
         Ok(())
     }
 
-    fn count_mappings(&mut self) {
-        let bytes = self.mappings.capacity() * std::mem::size_of::<Mapping>();
-        self.mappings_charge = Charge::new(bytes as u64);
-    }
-
     fn forget_mapping(&mut self, start: u64, end: u64) {
         self.shared_pages.retain(|&addr, _| addr < start || addr >= end);
-        // Most new mappings overlap none: keep the list, rather than build a copy of it.
-        if !self.mappings.iter().any(|m| m.start < end && m.end > start) {
-            return;
-        }
         let mut ranges = Vec::new();
         for &m in &self.mappings {
             if m.end <= start || m.start >= end {
@@ -8280,12 +6582,11 @@ impl Process {
             }
         }
         self.mappings = ranges;
-        self.count_mappings();
     }
 
     pub(super) fn covered(&self, start: u64, end: u64, mmu: &Memory) -> bool {
         let mut ranges: Vec<(u64, u64)> = self.mappings.iter().map(|m| (m.start, m.end)).collect();
-        ranges.extend(mmu.regions_in(start, end).into_iter().map(|(s, e, _)| (s, e)));
+        ranges.extend(mmu.regions().into_iter().map(|(s, e, _)| (s, e)));
         ranges.sort_unstable();
         let mut next = start;
         for (s, e) in ranges {
@@ -8301,7 +6602,8 @@ impl Process {
     }
 
     fn overlaps_mapping(&self, start: u64, end: u64, mmu: &Memory) -> bool {
-        self.mappings.iter().any(|m| m.start < end && m.end > start) || !mmu.regions_in(start, end).is_empty()
+        self.mappings.iter().any(|m| m.start < end && m.end > start)
+            || mmu.regions().into_iter().any(|(s, e, _)| s < end && e > start)
     }
 
     fn accounted_bytes(&self, mmu: &Memory, start: u64, len: u64) -> u64 {
@@ -8345,14 +6647,8 @@ impl Process {
         } else {
             None
         };
-        // A file mapping holds its bytes even while PROT_NONE, and so does a shared anonymous one, whose pages a
-        // fork has to hand on; a private anonymous one is only a reservation.
-        let shared_anon = file_map.is_none() && flags & MAP_SHARED != 0;
-        let backed = if prot == 0 && file_map.is_none() && !shared_anon {
-            0
-        } else {
-            len
-        };
+        // A file mapping holds its bytes even while PROT_NONE; an anonymous one is only a reservation.
+        let backed = if prot == 0 && file_map.is_none() { 0 } else { len };
         if backed > MAX_MMAP_CALL {
             return Ok(-ENOMEM);
         }
@@ -8368,17 +6664,28 @@ impl Process {
         } else {
             // Hints are advisory. Never overlap a live reservation or a fixed mapping.
             let hint = addr & !(PAGE - 1);
-            let from = if hint >= self.layout.mmap_base
+            let mut b = if hint >= self.layout.mmap_base
                 && hint.checked_add(len).is_some_and(|e| e <= self.layout.mmap_limit)
             {
                 hint
             } else {
                 self.mmap_next
             };
-            let Some(base) = self.free_span(from, len, None, mmu) else {
-                return Ok(-ENOMEM);
-            };
-            base
+            loop {
+                let Some(end) = b.checked_add(len).filter(|&e| e <= self.layout.mmap_limit) else {
+                    return Ok(-ENOMEM);
+                };
+                let overlap = self
+                    .mappings
+                    .iter()
+                    .filter(|m| m.start < end && m.end > b)
+                    .map(|m| m.end)
+                    .max();
+                match overlap {
+                    Some(e) => b = e,
+                    None => break b,
+                }
+            }
         };
         // Pages wholly past the end of the file are reserved but hold nothing (see `Memory::map_past_eof`).
         let in_file = match file_map {
@@ -8415,15 +6722,12 @@ impl Process {
         }
         mmu.unmap_range(base, len as usize);
         self.forget_mapping(base, base + len);
-        // Two shared mappings of one file in one process keep a copy each, merged through the file alone.
-        let mapped_here = file_map.is_some_and(|(ino, ..)| self.shared_pages.values().any(|p| p.ino == ino));
         self.mappings.push(Mapping {
             start: base,
             end: base + len,
             private_anon: file_map.is_none() && flags & MAP_SHARED == 0,
             file: file_map.map(|(ino, ..)| ino),
         });
-        self.count_mappings();
         if let Some((ino, start, end, shared)) = file_map {
             let bytes: Vec<u8> = match self.inodes().get(&ino).map(|inode| &inode.kind) {
                 Some(InodeKind::Regular(data) | InodeKind::HostFile(data)) => data[start..end].to_vec(),
@@ -8438,25 +6742,7 @@ impl Process {
                     _ => 0,
                 };
                 let mut chunks = bytes.chunks(PAGE as usize);
-                // The pages past the end of the file share one empty copy.
-                let past_end = FilePage::new(&[]);
-                self.shared_files
-                    .file_pages
-                    .borrow_mut()
-                    .retain(|_, page| page.strong_count() > 0);
                 for at in (0..len).step_by(PAGE as usize) {
-                    let file = match chunks.next() {
-                        Some(chunk) => {
-                            let file = if mapped_here {
-                                FilePage::new(chunk)
-                            } else {
-                                self.file_page(ino, offset + at, chunk)
-                            };
-                            mmu.share_page(base + at, file.frame.clone());
-                            file
-                        }
-                        None => past_end.clone(),
-                    };
                     self.shared_pages.insert(
                         base + at,
                         SharedPage {
@@ -8464,8 +6750,7 @@ impl Process {
                             offset: (offset + at) as usize,
                             writable: prot & PROT_WRITE != 0,
                             file_len,
-                            file,
-                            _entry: Charge::page_entry(),
+                            shadow: chunks.next().unwrap_or_default().to_vec(),
                         },
                     );
                 }
@@ -8473,30 +6758,11 @@ impl Process {
             mmu.protect_range(base, in_file as usize, protection(prot));
             mmu.map_past_eof(base + in_file, len - in_file, protection(prot));
         } else if backed != 0 {
-            if shared_anon {
-                mmu.map_range(base, len as usize, protection(prot));
-                for at in (0..len).step_by(PAGE as usize) {
-                    mmu.share_page(base + at, SharedFrame::new());
-                }
-            } else {
-                mmu.map_untouched(base, len as usize, protection(prot));
-            }
+            mmu.map_range(base, len as usize, protection(prot));
         }
         self.mmap_total = self.mmap_total.saturating_sub(old) + backed;
         self.mmap_next = self.mmap_next.max(base + len);
         Ok(base as i64)
-    }
-
-    /// The page of file `ino` at `offset` that a process already maps, or a new one that holds `bytes`.
-    fn file_page(&self, ino: u64, offset: u64, bytes: &[u8]) -> Rc<FilePage> {
-        let mut pages = self.shared_files.file_pages.borrow_mut();
-        let mapped = pages.get(&(ino, offset)).and_then(Weak::upgrade);
-        if let Some(page) = mapped.filter(|page| page.shadow.borrow().len() == bytes.len()) {
-            return page;
-        }
-        let page = FilePage::new(bytes);
-        pages.insert((ino, offset), Rc::downgrade(&page));
-        page
     }
 
     /// Validates a file-backed `mmap` request after `offset` alignment, `fd` lookup, and `len` page-alignment,
@@ -8637,12 +6903,12 @@ impl Process {
         {
             return -ENOMEM;
         }
-        let Some(base) = self.free_span(self.mmap_next, new_len, Some((old, old + old_len)), mmu) else {
+        let Some(base) = self.place_moved_mapping(old, old_len, new_len) else {
             return -ENOMEM;
         };
+        let mut data = vec![0u8; old_len as usize];
         // An execute-only mapping still moves: the kernel remaps its pages without reading them.
-        let perms = mmu.regions_in(old, old + old_len);
-        if !perms.iter().all(|(.., p)| p.read) && !perms.iter().all(|(.., p)| p.execute) {
+        if mmu.read_bytes(old, &mut data).is_err() && mmu.fetch_bytes(old, &mut data).is_err() {
             return -EFAULT;
         }
         let file = self
@@ -8657,49 +6923,48 @@ impl Process {
             private_anon: true,
             file,
         });
-        self.count_mappings();
         self.mmap_next = base + new_len;
-        mmu.map_untouched(base, new_len as usize, Permission::READ_WRITE);
-        mmu.move_bytes(old, base, old_len);
+        mmu.map_range(
+            base,
+            new_len as usize,
+            Permission {
+                read: true,
+                write: true,
+                execute: false,
+            },
+        );
+        if mmu.write_bytes(base, &data).is_err() {
+            return -EFAULT;
+        }
+        mmu.unmap_range(old, old_len as usize);
         self.mmap_total = rest + new_len;
         base as i64
     }
 
-    /// The first span of `len` bytes at or above `from` that meets no reservation and none of `also`,
-    /// or `None` when the window ends first.
-    fn span_from(&self, from: u64, len: u64, also: &[(u64, u64)]) -> Option<u64> {
-        let mut base = from;
+    /// A free span of `new_len` bytes at or above `mmap_next`, not overlapping `old..old+old_len`
+    /// or an existing reservation. `old + old_len` is known not to wrap.
+    fn place_moved_mapping(&self, old: u64, old_len: u64, new_len: u64) -> Option<u64> {
+        let old_end = old + old_len;
+        let mut base = self.mmap_next;
         loop {
-            let end = base.checked_add(len).filter(|&e| e <= self.layout.mmap_limit)?;
-            let taken = self
+            let end = base.checked_add(new_len).filter(|&e| e <= self.layout.mmap_limit)?;
+            let reserved = self
                 .mappings
                 .iter()
-                .map(|m| (m.start, m.end))
-                .chain(also.iter().copied())
-                .filter(|&(s, e)| s < end && e > base)
-                .map(|(_, e)| e)
+                .filter(|m| m.start < end && m.end > base)
+                .map(|m| m.end)
                 .max();
-            match taken {
-                Some(e) => base = e,
+            let source = (old < end && old_end > base).then_some(old_end);
+            match reserved.into_iter().chain(source).max() {
+                Some(e) if e > base => base = e,
+                Some(_) => return None,
                 None => return Some(base),
             }
         }
     }
 
-    /// A free span for a new or moved mapping: at or above `from`, and once nothing is left there,
-    /// from the bottom of the window, so that freed addresses are used again. That second search also
-    /// keeps clear of pages mapped without a reservation. `source` is the span a `mremap` moves from.
-    fn free_span(&self, from: u64, len: u64, source: Option<(u64, u64)>, mmu: &Memory) -> Option<u64> {
-        self.span_from(from, len, source.as_slice()).or_else(|| {
-            let mut taken: Vec<_> = mmu.regions().into_iter().map(|(s, e, _)| (s, e)).collect();
-            taken.extend(source);
-            self.span_from(self.layout.mmap_base, len, &taken)
-        })
-    }
-
-    /// `madvise(addr, len, advice)`: `MADV_DONTNEED` gives back private anonymous pages (`MAP_PRIVATE |
-    /// MAP_ANONYMOUS` and the `brk` heap), which then read as zeros; file-backed/shared mappings and other advice
-    /// values are left intact.
+    /// `madvise(addr, len, advice)`: `MADV_DONTNEED` zeroes private anonymous pages (`MAP_PRIVATE |
+    /// MAP_ANONYMOUS` and the `brk` heap); file-backed/shared mappings and other advice values are left intact.
     fn sys_madvise(&mut self, addr: u64, len: u64, advice: u64, mmu: &mut Memory) -> i64 {
         if !addr.is_multiple_of(PAGE) || len > u64::MAX - (PAGE - 1) {
             return -EINVAL;
@@ -8720,90 +6985,38 @@ impl Process {
         if self.brk_mapped_end > self.brk_start && self.brk_start < end && self.brk_mapped_end > addr {
             ranges.push((self.brk_start.max(addr), self.brk_mapped_end.min(end)));
         }
+        if ranges.is_empty() {
+            return 0;
+        }
+        let regions = mmu.regions();
+        let zero = [0u8; PAGE as usize];
         for (lo, hi) in ranges {
-            mmu.discard_range(lo, hi - lo);
+            for &(rs, re, perm) in &regions {
+                let ms = lo.max(rs);
+                let me = hi.min(re);
+                if ms >= me {
+                    continue;
+                }
+                if !perm.write {
+                    mmu.protect_range(ms, (me - ms) as usize, Permission::READ_WRITE);
+                }
+                let mut cur = ms;
+                while cur < me {
+                    let chunk = (me - cur).min(PAGE) as usize;
+                    let _ = mmu.write_bytes(cur, &zero[..chunk]);
+                    cur += chunk as u64;
+                }
+                if !perm.write {
+                    mmu.protect_range(ms, (me - ms) as usize, perm);
+                }
+            }
         }
-        0
-    }
-
-    /// Whether a `pid_t` argument names the caller: 0, its process id or the calling thread's id.
-    fn is_caller(&self, pid: i32) -> bool {
-        pid == 0 || pid == self.pid as i32 || pid == self.current_tid as i32
-    }
-
-    /// The pid argument of the scheduler queries and affinity calls: the caller, or pid 1, the first process,
-    /// which a forked child is answered about with its own values (`docs/LIMITS.md`).
-    fn sched_target(&self, pid: u64) -> Result<(), i64> {
-        match pid as i32 {
-            p if p < 0 => Err(-EINVAL),
-            p if self.is_caller(p) || p == PID as i32 => Ok(()),
-            _ => Err(-ESRCH),
-        }
-    }
-
-    /// The `which`/`who` pair of `getpriority`/`setpriority`: this process, its group, or its user.
-    fn priority_target(&self, which: i32, who: i32) -> Result<(), i64> {
-        let own = match which {
-            0 => return self.sched_target(who as u64).map_err(|_| -ESRCH),
-            1 => self.pgid as i32,
-            2 => UID as i32,
-            _ => return Err(-EINVAL),
-        };
-        if who == 0 || who == own { Ok(()) } else { Err(-ESRCH) }
-    }
-
-    fn sys_sched_getparam(&self, pid: u64, param: u64, mmu: &mut Memory) -> i64 {
-        if param == 0 || (pid as i32) < 0 {
-            return -EINVAL;
-        }
-        if let Err(e) = self.sched_target(pid) {
-            return e;
-        }
-        if mmu.write_bytes(param, &0i32.to_le_bytes()).is_err() {
-            -EFAULT
-        } else {
-            0
-        }
-    }
-
-    /// `sched_setscheduler`, and with no `policy` `sched_setparam`, which keeps the one in force. As for an
-    /// unprivileged Linux process whose `RLIMIT_RTPRIO` and `RLIMIT_NICE` are 0: it may move between
-    /// `SCHED_OTHER`, `SCHED_BATCH` and `SCHED_IDLE`, but not out of `SCHED_IDLE`, not to a real-time
-    /// policy, and it may not clear `SCHED_RESET_ON_FORK` (`EPERM`).
-    fn sys_sched_setscheduler(&mut self, pid: i32, policy: Option<i32>, param: u64, mmu: &Memory) -> i64 {
-        if policy.is_some_and(|p| p < 0) || param == 0 || pid < 0 {
-            return -EINVAL;
-        }
-        let mut priority = [0u8; 4];
-        if mmu.read_bytes(param, &mut priority).is_err() {
-            return -EFAULT;
-        }
-        if !self.is_caller(pid) {
-            return -ESRCH;
-        }
-        let priority = i32::from_le_bytes(priority);
-        let new = policy.unwrap_or(self.sched_policy);
-        let (old_base, new_base) = (self.sched_policy & !SCHED_RESET_ON_FORK, new & !SCHED_RESET_ON_FORK);
-        let realtime = matches!(new_base, SCHED_FIFO | SCHED_RR);
-        // SCHED_DEADLINE is refused too: its parameters come from `sched_setattr` and are zero here
-        if !(realtime || matches!(new_base, SCHED_OTHER | SCHED_BATCH | SCHED_IDLE))
-            || !(0..=99).contains(&priority)
-            || realtime != (priority != 0)
-        {
-            return -EINVAL;
-        }
-        let leaves_idle = old_base == SCHED_IDLE && new_base != SCHED_IDLE;
-        let clears_reset = self.sched_policy & !new & SCHED_RESET_ON_FORK != 0;
-        if realtime || leaves_idle || clears_reset {
-            return -EPERM;
-        }
-        self.sched_policy = new;
         0
     }
 
     /// `setpriority`: an unprivileged guest may only keep or raise its nice value (`EACCES` otherwise).
     fn sys_setpriority(&mut self, which: i32, who: i32, nice: i32) -> i64 {
-        if let Err(e) = self.priority_target(which, who) {
+        if let Err(e) = priority_target(which, who) {
             return e;
         }
         let nice = nice.clamp(-20, 19);
@@ -8829,15 +7042,11 @@ impl Process {
     }
 
     /// The current time of clock `clk` (`CLOCK_REALTIME` 0, `MONOTONIC` 1, the CPU-time clocks 2 and 3,
-    /// `MONOTONIC_RAW` 4, the coarse forms of 0 and 1 as 5 and 6, `BOOTTIME` 7) as seconds and nanoseconds,
-    /// without advancing the deterministic clock. A coarse clock reads the same time as its fine one.
+    /// `MONOTONIC_RAW` 4, `BOOTTIME` 7) as seconds and nanoseconds, without advancing the deterministic clock.
     fn clock_now(&self, clk: u64) -> Option<(u64, u64)> {
-        let clk = match clk {
-            0..=4 | 7 => clk,
-            CLOCK_REALTIME_COARSE => 0,
-            CLOCK_MONOTONIC_COARSE => 1,
-            _ => return None,
-        };
+        if !matches!(clk, 0 | 1 | 2 | 3 | 4 | 7) {
+            return None;
+        }
         Some(if let Some(ticks) = self.deterministic_ticks {
             if matches!(clk, 2 | 3) {
                 (
@@ -8869,12 +7078,6 @@ impl Process {
         })
     }
 
-    /// The guest's clock `clk` (0: real time, 1: monotonic) in nanoseconds.
-    pub(super) fn clock_ns(&self, clk: u64) -> u128 {
-        self.clock_now(clk)
-            .map_or(0, |(sec, nsec)| u128::from(sec) * 1_000_000_000 + u128::from(nsec))
-    }
-
     fn sys_clock_gettime(&mut self, clk: u64, ts: u64, mmu: &mut Memory) -> i64 {
         let Some((sec, nsec)) = self.clock_now(clk) else {
             return -EINVAL;
@@ -8901,14 +7104,8 @@ impl Process {
         if res == 0 {
             return 0;
         }
-        // 1 ns, or one timer tick for a coarse clock (AArch64 Linux's default HZ is 250)
-        let ns: u64 = if matches!(clk, CLOCK_REALTIME_COARSE | CLOCK_MONOTONIC_COARSE) {
-            4_000_000
-        } else {
-            1
-        };
         let mut buf = [0u8; 16];
-        buf[8..].copy_from_slice(&ns.to_le_bytes());
+        buf[8..].copy_from_slice(&1u64.to_le_bytes()); // 1 ns resolution
         if mmu.write_bytes(res, &buf).is_err() {
             -EFAULT
         } else {
@@ -8924,10 +7121,6 @@ impl Process {
     /// the time left in `rem`.
     fn sys_nanosleep(&mut self, clk: Option<u64>, flags: u64, req: u64, rem: u64, mmu: &mut Memory) -> Outcome {
         const TIMER_ABSTIME: u64 = 1;
-        // Linux cannot sleep on a coarse clock, and says so before it reads the request
-        if matches!(clk, Some(CLOCK_REALTIME_COARSE | CLOCK_MONOTONIC_COARSE)) {
-            return Outcome::Return(-EOPNOTSUPP);
-        }
         let (Ok(sec), Ok(nsec)) = (mmu.read_u64(req), mmu.read_u64(req.wrapping_add(8))) else {
             return Outcome::Return(-EFAULT);
         };
@@ -8945,10 +7138,6 @@ impl Process {
             if flags & TIMER_ABSTIME != 0 {
                 ns = ns.saturating_sub(u128::from(now_s) * 1_000_000_000 + u128::from(now_ns));
             }
-        }
-        // beside other threads or processes the sleep is a wait, so that they run meanwhile
-        if self.beside || self.is_asleep(self.current_tid) {
-            return self.sleep_beside(ns, if flags & TIMER_ABSTIME == 0 { rem } else { 0 }, mmu);
         }
         if let Some(wait) = self.itimer_interrupts_within(ns) {
             if let Err(stop) = self.wait_ns(wait) {
@@ -8976,42 +7165,8 @@ impl Process {
         }
     }
 
-    /// `rt_sigsuspend(mask, sigsetsize)`: waits under `mask` until a handled signal, then answers `EINTR`; the
-    /// thread's own mask comes back once the handler's frame is built (`end_ready_wait`). `EAGAIN` asks the runner to
-    /// make the thread wait and run the call again.
-    fn sys_rt_sigsuspend(&mut self, mask_ptr: u64, size: u64, mmu: &Memory) -> Outcome {
-        let expired = std::mem::take(&mut self.wait_expired);
-        if size != 8 {
-            return Outcome::Return(-EINVAL);
-        }
-        let Ok(mask) = mmu.read_u64(mask_ptr) else {
-            return Outcome::Return(-EFAULT);
-        };
-        let mut ended = self.wait_for_ready(Some(mask), false);
-        if ended.is_none() {
-            // an interval timer is what can still end the wait when no thread can run
-            let alarm = self.alarm_ending_ready_wait();
-            self.wait_timed = alarm.is_some();
-            self.wait_for = alarm;
-            if expired && let Some(wait) = alarm {
-                if let Some(stop) = self.wait_on_clock(wait, "asked rt_sigsuspend to wait") {
-                    return stop;
-                }
-                ended = self
-                    .alarm_before_rescan()
-                    .or_else(|| self.wait_for_ready(Some(mask), false));
-            }
-        }
-        match ended {
-            // the call is never started again: a signal whose handler this thread runs ends it
-            Some(Outcome::Restart) => Outcome::Return(-EINTR),
-            Some(outcome) => outcome,
-            None => Outcome::Return(-EAGAIN),
-        }
-    }
-
-    /// `pause()` (a `ppoll` of nothing with no timeout) while a timer is due to interrupt it. `sys_ppoll` waits
-    /// when no timer is armed; with an armed one that cannot interrupt, the call still returns at once.
+    /// `pause()` (a `ppoll` of nothing with no timeout) while a timer is due to interrupt it. Without one the
+    /// call still returns at once.
     fn pause_for_alarm(&mut self) -> Outcome {
         let Some(wait) = self.itimer_interrupts_within(u128::MAX) else {
             return Outcome::Return(0);
@@ -9048,17 +7203,11 @@ impl Process {
 
     /// The clock `ITIMER_REAL` runs on. With `--deterministic` it is the virtual clock plus one nanosecond per
     /// retired instruction, so a busy loop that makes no system call still reaches its alarm.
-    pub(super) fn itimer_now(&self) -> u128 {
+    fn itimer_now(&self) -> u128 {
         match self.deterministic_ticks {
             Some(ticks) => u128::from(ticks) * 1_000_000 + u128::from(self.retired_instructions),
             None => self.started.elapsed().as_nanos(),
         }
-    }
-
-    /// How long until an armed `ITIMER_REAL` fires.
-    pub(super) fn itimer_wait(&self) -> Option<u128> {
-        let timer = self.itimer.as_ref()?;
-        Some(timer.deadline.saturating_sub(self.itimer_now()))
     }
 
     /// How long until the timer fires, if that is within `ns` and its `SIGALRM` would do something now: one that is
@@ -9078,33 +7227,20 @@ impl Process {
     /// pending standard signal does. `Return(0)` unless the signal's default action ends the run.
     pub(super) fn fire_itimer(&mut self) -> Outcome {
         let now = self.itimer_now();
-        rearm(&mut self.itimer, now);
-        self.send_timer_signal(SIGALRM)
-    }
-
-    /// The process's threads retired `instructions` more.
-    pub(super) fn ran(&mut self, instructions: usize) {
-        self.cpu_ns += instructions as u128;
-    }
-
-    /// Raises `SIGVTALRM` or `SIGPROF` for a CPU-time timer that is due, re-arming as [`Process::fire_itimer`] does.
-    pub(super) fn fire_cpu_timer(&mut self) -> Option<Outcome> {
-        let now = self.cpu_ns;
-        let due = |timer: &Option<ITimer>| timer.as_ref().is_some_and(|t| t.deadline <= now);
-        let which = self.cpu_timers.iter().position(due)?;
-        rearm(&mut self.cpu_timers[which], now);
-        Some(self.send_timer_signal([SIGVTALRM, SIGPROF][which]))
+        if let Some(timer) = &mut self.itimer {
+            match now.saturating_sub(timer.deadline).checked_div(timer.interval) {
+                Some(missed) => timer.deadline += (missed + 1) * timer.interval,
+                None => self.itimer = None, // one shot
+            }
+        }
+        self.send_alarm()
     }
 
     /// The `(interval, value)` pair `getitimer` reports, in nanoseconds. An armed timer never reads as zero.
     fn itimer_read(&self, which: u64) -> (u128, u128) {
-        let (timer, now) = match which {
-            ITIMER_REAL => (&self.itimer, self.itimer_now()),
-            _ => (&self.cpu_timers[which as usize - 1], self.cpu_ns),
-        };
-        match timer {
-            Some(t) => (t.interval, t.deadline.saturating_sub(now).max(1000)),
-            None => (0, 0),
+        match &self.itimer {
+            Some(t) if which == ITIMER_REAL => (t.interval, t.deadline.saturating_sub(self.itimer_now()).max(1000)),
+            _ => (0, 0),
         }
     }
 
@@ -9129,7 +7265,7 @@ impl Process {
         self.write_itimer(curr, self.itimer_read(which), mmu)
     }
 
-    /// `setitimer(which, new, old)`.
+    /// `setitimer(which, new, old)`. Only `ITIMER_REAL` runs; arming a CPU-time timer stops the run.
     fn sys_setitimer(&mut self, which: u64, new: u64, old: u64, mmu: &mut Memory) -> Outcome {
         let which = u64::from(which as u32);
         let mut ns = [0u128; 2];
@@ -9152,18 +7288,18 @@ impl Process {
             return Outcome::Return(-EINVAL);
         }
         let [interval, value] = ns;
+        if which != ITIMER_REAL && value != 0 {
+            return Outcome::Unimplemented(format!(
+                "setitimer on CPU-time timer {which} (only ITIMER_REAL is built)"
+            ));
+        }
         let before = self.itimer_read(which);
-        let (timer, now) = match which {
-            ITIMER_REAL => {
-                let now = self.itimer_now();
-                (&mut self.itimer, now)
-            }
-            _ => (&mut self.cpu_timers[which as usize - 1], self.cpu_ns),
-        };
-        *timer = (value != 0).then(|| ITimer {
-            deadline: now + value,
-            interval,
-        });
+        if which == ITIMER_REAL {
+            self.itimer = (value != 0).then(|| ITimer {
+                deadline: self.itimer_now() + value,
+                interval,
+            });
+        }
         Outcome::Return(if old != 0 {
             self.write_itimer(old, before, mmu)
         } else {
@@ -9203,14 +7339,10 @@ impl Process {
 /// fourteen 8-byte longs (`ru_maxrss` .. `ru_nivcsw`).
 const RUSAGE_SIZE: usize = 2 * 16 + 14 * 8;
 
-/// The wait status of a continued child (`WIFCONTINUED`).
-const CONTINUED_STATUS: i32 = 0xffff;
-
 /// Size of the AArch64 Linux `siginfo_t`.
 const SIGINFO_SIZE: usize = 128;
 /// `si_signo` of a child state change.
 const SIGCHLD: i32 = 17;
-const SIGCONT: i32 = 18;
 /// `si_code` of a `SIGCHLD` siginfo for a child that exited normally.
 const CLD_EXITED: i32 = 1;
 /// `si_code` of a `SIGCHLD` siginfo for a child killed by a signal.
@@ -9230,17 +7362,13 @@ fn clone_child_matches(child: &Child, options: u32) -> bool {
     (child.exit_signal != super::signals::SIGCHLD) == (options & WCLONE != 0)
 }
 
-/// Linux's 128-byte `SIGCHLD` `siginfo_t` for a child a wait reports: `si_code`/`si_status` decoded from the raw
-/// wait status, and the `_sigchld` fields at their arm64 offsets (`si_pid` 16, `si_uid` 20, `si_status` 24);
-/// everything else is zero. A normal exit (`code << 8`) is `CLD_EXITED` with the exit code, a signal death (the
-/// signal number, core-dump bit 0x80) is `CLD_KILLED`/`CLD_DUMPED` with the signal, a stop (`sig << 8 | 0x7f`) is
-/// `CLD_STOPPED` and a continue (`0xffff`) `CLD_CONTINUED`.
+/// Linux's 128-byte `SIGCHLD` `siginfo_t` for an exited child: `si_code`/`si_status` decoded from the raw
+/// wait status as `wait_task_zombie` does, and the `_sigchld` fields at their arm64 offsets (`si_pid` 16,
+/// `si_uid` 20, `si_status` 24); everything else is zero. A normal exit (`code << 8`) is `CLD_EXITED` with
+/// the exit code, and a signal death (the signal number, core-dump bit 0x80) is `CLD_KILLED`/`CLD_DUMPED`
+/// with the signal.
 fn child_siginfo(pid: u32, status: i32) -> [u8; SIGINFO_SIZE] {
-    let (code, si_status) = if status == CONTINUED_STATUS {
-        (CLD_CONTINUED, SIGCONT)
-    } else if status & 0xff == 0x7f {
-        (CLD_STOPPED, status >> 8)
-    } else if status & 0x7f == 0 {
+    let (code, si_status) = if status & 0x7f == 0 {
         (CLD_EXITED, status >> 8)
     } else if status & 0x80 != 0 {
         (CLD_DUMPED, status & 0x7f)
@@ -9271,6 +7399,39 @@ fn sys_getrusage(who: i32, usage: u64, mmu: &mut Memory) -> i64 {
     }
 }
 
+/// The `which`/`who` pair of `getpriority`/`setpriority`: this process (0 or its pid), its group, or its user.
+fn priority_target(which: i32, who: i32) -> Result<(), i64> {
+    let own = match which {
+        0 | 1 => PID as i32,
+        2 => UID as i32,
+        _ => return Err(-EINVAL),
+    };
+    if who == 0 || who == own { Ok(()) } else { Err(-ESRCH) }
+}
+
+/// The pid argument of the `sched_get*` calls.
+fn sched_target(pid: u64) -> Result<(), i64> {
+    match pid as i32 {
+        p if p < 0 => Err(-EINVAL),
+        p if p == 0 || p == PID as i32 => Ok(()),
+        _ => Err(-ESRCH),
+    }
+}
+
+fn sys_sched_getparam(pid: u64, param: u64, mmu: &mut Memory) -> i64 {
+    if param == 0 || (pid as i32) < 0 {
+        return -EINVAL;
+    }
+    if let Err(e) = sched_target(pid) {
+        return e;
+    }
+    if mmu.write_bytes(param, &0i32.to_le_bytes()).is_err() {
+        -EFAULT
+    } else {
+        0
+    }
+}
+
 fn sys_uname(buf: u64, mmu: &mut Memory) -> i64 {
     let fields = ["Linux", "ounce-core", "6.1.0-ounce-core", "#1 SMP", "aarch64", "(none)"];
     let mut data = vec![0u8; 65 * 6];
@@ -9284,9 +7445,12 @@ fn sys_uname(buf: u64, mmu: &mut Memory) -> i64 {
     }
 }
 
-/// Setting affinity on a 1-CPU machine. The mask must be a multiple of 8 and include CPU 0 (the only
-/// online CPU); requesting a mask without CPU 0 returns -EINVAL.
-fn sys_sched_setaffinity(len: u64, mask: u64, mmu: &Memory) -> i64 {
+/// Setting affinity on a 1-CPU machine: pid 0 or PID is accepted. The mask must be a multiple of 8
+/// and include CPU 0 (the only online CPU); requesting a mask without CPU 0 returns -EINVAL.
+fn sys_sched_setaffinity(pid: u64, len: u64, mask: u64, mmu: &Memory) -> i64 {
+    if pid != 0 && pid != PID {
+        return -ESRCH;
+    }
     if len < 8 || !len.is_multiple_of(8) {
         return -EINVAL;
     }
@@ -9304,7 +7468,10 @@ fn sys_sched_setaffinity(len: u64, mask: u64, mmu: &Memory) -> i64 {
 /// The guest sees one CPU. Like the kernel, the mask is one `unsigned long` (8 bytes,
 /// CPU 0 set), `len` must hold it and be a multiple of 8, and the return value is the
 /// number of bytes written. musl's `sysconf(_SC_NPROCESSORS_ONLN)` asks this at startup.
-fn sys_sched_getaffinity(len: u64, mask: u64, mmu: &mut Memory) -> i64 {
+fn sys_sched_getaffinity(pid: u64, len: u64, mask: u64, mmu: &mut Memory) -> i64 {
+    if pid != 0 && pid != PID {
+        return -ESRCH;
+    }
     if len < 8 || !len.is_multiple_of(8) {
         return -EINVAL;
     }
@@ -9326,32 +7493,13 @@ fn sys_getcpu(cpu_ptr: u64, node_ptr: u64, _tcache: u64, mmu: &mut Memory) -> i6
     0
 }
 
-const RLIMIT_CPU: u64 = 0;
-const RLIMIT_FSIZE: u64 = 1;
-const RLIMIT_DATA: u64 = 2;
 const RLIMIT_STACK: u64 = 3;
-const RLIMIT_CORE: u64 = 4;
-const RLIMIT_NPROC: u64 = 6;
 const RLIMIT_NOFILE: u64 = 7;
-const RLIMIT_MEMLOCK: u64 = 8;
-const RLIMIT_AS: u64 = 9;
-const RLIM_INFINITY: u64 = u64::MAX;
-/// What `RLIMIT_MEMLOCK` reports: enough for ordinary mlock use, not the host's number.
-const MEMLOCK_LIMIT: u64 = 65536;
 
-/// Writes an `rlimit` / `rlimit64` (two `u64`s, current then maximum).
-fn write_rlimit(ptr: u64, (cur, max): (u64, u64), mmu: &mut Memory) -> i64 {
-    if mmu.write_u64(ptr, cur).is_err() || mmu.write_u64(ptr.saturating_add(8), max).is_err() {
+/// Writes an `rlimit` / `rlimit64` (two `u64`s, current then maximum), both `limit`.
+fn write_rlimit(ptr: u64, limit: u64, mmu: &mut Memory) -> i64 {
+    if mmu.write_u64(ptr, limit).is_err() || mmu.write_u64(ptr.saturating_add(8), limit).is_err() {
         -EFAULT
-    } else {
-        0
-    }
-}
-
-/// `mlockall(flags)`: validates Linux's flag rules as a no-op (no swap exists).
-fn sys_mlockall(flags: u64) -> i64 {
-    if flags == 0 || flags & !(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT) != 0 || flags == MCL_ONFAULT {
-        -EINVAL
     } else {
         0
     }
@@ -9433,10 +7581,6 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         113 => "clock_gettime",
         114 => "clock_getres",
         115 => "clock_nanosleep",
-        118 => "sched_setparam",
-        119 => "sched_setscheduler",
-        120 => "sched_getscheduler",
-        121 => "sched_getparam",
         122 => "sched_setaffinity",
         123 => "sched_getaffinity",
         124 => "sched_yield",
@@ -9444,27 +7588,18 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         130 => "tkill",
         131 => "tgkill",
         132 => "sigaltstack",
-        133 => "rt_sigsuspend",
         134 => "rt_sigaction",
         135 => "rt_sigprocmask",
         136 => "rt_sigpending",
-        137 => "rt_sigtimedwait",
         138 => "rt_sigqueueinfo",
         139 => "rt_sigreturn",
-        143 => "setregid",
         144 => "setgid",
-        145 => "setreuid",
         146 => "setuid",
         147 => "setresuid",
         148 => "getresuid",
         149 => "setresgid",
         150 => "getresgid",
-        151 => "setfsuid",
-        152 => "setfsgid",
-        154 => "setpgid",
         155 => "getpgid",
-        156 => "getsid",
-        157 => "setsid",
         158 => "getgroups",
         160 => "uname",
         163 => "getrlimit",
@@ -9488,8 +7623,6 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         201 => "listen",
         202 => "accept",
         203 => "connect",
-        204 => "getsockname",
-        205 => "getpeername",
         206 => "sendto",
         207 => "recvfrom",
         211 => "sendmsg",
@@ -9504,9 +7637,6 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         226 => "mprotect",
         227 => "msync",
         228 => "mlock",
-        229 => "munlock",
-        230 => "mlockall",
-        231 => "munlockall",
         232 => "mincore",
         233 => "madvise",
         235 => "mbind",
@@ -9528,7 +7658,6 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         285 => "copy_file_range",
         291 => "statx",
         293 => "rseq",
-        424 => "pidfd_send_signal",
         425 => "io_uring_setup",
         426 => "io_uring_enter",
         427 => "io_uring_register",
@@ -9584,35 +7713,6 @@ fn read_path(ptr: u64, mmu: &Memory) -> Result<String, i64> {
         bytes.push(b[0]);
     }
     Err(-ENAMETOOLONG)
-}
-
-/// The most `#!` scripts one `execve` follows (Linux's `binfmt` recursion limit): an interpreter that is
-/// itself a script counts, and the next one is `ELOOP`.
-const MAX_SCRIPT_DEPTH: usize = 5;
-
-/// Reads the first line of a `#!` file the way Linux's `binfmt_script` does: the first 256 bytes must hold
-/// the newline (a shorter file ends the line at its end), blanks around the line are dropped, the
-/// interpreter is the first word and everything after it is one optional argument. An empty interpreter,
-/// a line that does not fit and non-UTF-8 text are `ENOEXEC`.
-pub(super) fn parse_shebang(image: &[u8]) -> Result<(String, Option<String>), i64> {
-    const LINE_MAX: usize = 256;
-    let window = &image[..image.len().min(LINE_MAX)];
-    let end = match window.iter().position(|&b| b == b'\n') {
-        Some(i) => i,
-        None if image.len() > LINE_MAX => return Err(-ENOEXEC),
-        None => window.len(),
-    };
-    let line = std::str::from_utf8(&window[2..end]).map_err(|_| -ENOEXEC)?;
-    let blank = |c: char| c == ' ' || c == '\t';
-    let line = line.trim_matches(blank);
-    let (interp, rest) = match line.find(blank) {
-        Some(i) => (&line[..i], line[i..].trim_start_matches(blank)),
-        None => (line, ""),
-    };
-    if interp.is_empty() {
-        return Err(-ENOEXEC);
-    }
-    Ok((interp.to_string(), (!rest.is_empty()).then(|| rest.to_string())))
 }
 
 /// The NUL-terminated strings an `argv`/`envp` vector points at; a NULL vector is empty, as on Linux. Bounded
@@ -9759,19 +7859,6 @@ fn host_ino(meta: &std::fs::Metadata) -> u64 {
     }
 }
 
-/// The inode number the host's directory listing gives an entry.
-fn host_entry_ino(entry: &std::fs::DirEntry) -> u64 {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::DirEntryExt::ino(entry)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = entry;
-        0
-    }
-}
-
 /// The host entry's permission bits, as a read-only mount shows them; `fallback` where the host has none.
 fn host_perm(meta: &std::fs::Metadata, fallback: u32) -> u32 {
     #[cfg(unix)]
@@ -9810,75 +7897,16 @@ fn remap_path(path: &str, from: &str, to: &str) -> Option<String> {
 }
 
 /// The next `n` bytes of the guest's xorshift random stream (whole 8-byte steps, cut to `n`).
-fn random_bytes(rng: &Cell<u64>, n: usize) -> Vec<u8> {
+fn random_bytes(rng: &mut u64, n: usize) -> Vec<u8> {
     let mut data = Vec::with_capacity(n + 7);
     while data.len() < n {
-        let mut x = rng.get();
+        let mut x = *rng;
         x ^= x << 13;
         x ^= x >> 7;
         x ^= x << 17;
-        rng.set(x);
+        *rng = x;
         data.extend_from_slice(&x.wrapping_mul(0x2545_F491_4F6C_DD1D).to_le_bytes());
     }
     data.truncate(n);
     data
-}
-
-#[cfg(test)]
-mod mmap_limit_tests {
-    use super::*;
-
-    /// Mappings that take no memory still stop at the limit, whichever call makes them.
-    #[test]
-    fn the_mmap_total_is_limited() {
-        let mut proc = Process::new_deterministic(0x10_0000);
-        let mut mem = Memory::new();
-        let anon = |len, prot| [0, len, prot, MAP_PRIVATE | MAP_ANONYMOUS, u64::MAX, 0];
-        let reserved = proc.sys_mmap(anon(2 * PAGE, 0), &mut mem).unwrap() as u64;
-        proc.mmap_total = MAX_MMAP_TOTAL - PAGE;
-        assert_eq!(proc.sys_mmap(anon(2 * PAGE, 3), &mut mem), Ok(-ENOMEM));
-        assert_eq!(proc.sys_mprotect([reserved, 2 * PAGE, 3, 0, 0, 0], &mut mem), -ENOMEM);
-        let last = proc.sys_mmap(anon(PAGE, 3), &mut mem).unwrap();
-        assert!(last > 0);
-        assert_eq!(
-            proc.sys_mremap([last as u64, PAGE, 2 * PAGE, MREMAP_MAYMOVE, 0, 0], &mut mem),
-            -ENOMEM
-        );
-        assert_eq!(proc.sys_mmap(anon(PAGE, 3), &mut mem), Ok(-ENOMEM));
-        assert_eq!(proc.sys_munmap(last as u64, PAGE, &mut mem), 0);
-        assert!(proc.sys_mmap(anon(PAGE, 3), &mut mem).unwrap() > 0);
-    }
-}
-
-#[cfg(test)]
-mod normalize_path_tests {
-    use super::normalize_path;
-
-    #[test]
-    fn root_and_empty_inputs_collapse_to_slash() {
-        for raw in ["", "/", "///", ".", "/./.", "/.//."] {
-            assert_eq!(normalize_path(raw), "/", "raw={raw:?}");
-        }
-    }
-
-    #[test]
-    fn dot_dot_pops_preceding_segments() {
-        assert_eq!(normalize_path("/a/b/../c"), "/a/c");
-        assert_eq!(normalize_path("/a/b/../../c"), "/c");
-        assert_eq!(normalize_path("/a/b/.."), "/a");
-    }
-
-    #[test]
-    fn excess_dot_dot_clamps_at_root() {
-        assert_eq!(normalize_path("/.."), "/");
-        assert_eq!(normalize_path("/../../../etc/passwd"), "/etc/passwd");
-        assert_eq!(normalize_path("../etc/passwd"), "/etc/passwd");
-        assert_eq!(normalize_path("/a/../../b/../c"), "/c");
-    }
-
-    #[test]
-    fn slashes_and_non_special_dot_names_are_preserved_cleanly() {
-        assert_eq!(normalize_path("a//b/./c/"), "/a/b/c");
-        assert_eq!(normalize_path("/a/.../..foo/bar.."), "/a/.../..foo/bar..");
-    }
 }
