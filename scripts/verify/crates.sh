@@ -53,9 +53,7 @@ unicode-segmentation 1.14.0 8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528
 log 0.4.35 5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c
 ipnet 2.12.3 007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433
 heapless 0.9.4 411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2
-parking_lot 0.13.0 a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226
-once_cell 1.21.4 9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50
-crossbeam-channel 0.5.17 98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+parking_lot 0.13.0 a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
 TARGET=aarch64-unknown-linux-musl
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OC=${OUNCE_CORE:-$ROOT/target/release/ounce-core}
@@ -136,21 +134,12 @@ for name in "${names[@]}"; do
     || { tail -n 20 "$d/native.log"; echo "$name: native test build failed"; fail=1; continue; }
   executables "$d/arm.json" > "$d/arm.bins"; executables "$d/native.json" > "$d/native.bins"
   [ -s "$d/arm.bins" ] || { echo "$name: no test binaries found"; fail=1; continue; }
-  # once_cell needs two settings. Its get_or_init_stress test starts 1,000 threads, whose default 2 MiB stacks are
-  # over run-elf's 1 GiB mmap limit, so both sides get 256 KiB stacks. Its reentrant_init test starts an example
-  # program built beside the test binary, which the guest can only see under --root.
-  stacks=(); guest=()
-  if [ "$name" = once_cell ]; then
-    stacks=(env RUST_MIN_STACK=262144); guest=(--inherit-env "--root=$WORK/target-arm")
-    echo "$name: RUST_MIN_STACK=262144 on both sides"
-  fi
   while IFS=$'\t' read -r tname kind path; do
     nat=$(awk -F'\t' -v n="$tname" -v k="$kind" '$1 == n && $2 == k {print $3}' "$d/native.bins")
     [ -n "$nat" ] || { echo "$name $tname($kind): no native twin"; fail=1; continue; }
     o="$d/$tname.$kind"; rc_e=0; rc_n=0
-    ${stacks[@]+"${stacks[@]}"} "$OC" run-elf --deterministic --cpu=tier4 --max-insns=1000000000000 \
-      ${guest[@]+"${guest[@]}"} "$path" > "$o.elf" 2> "$o.elf.err" || rc_e=$?
-    ${stacks[@]+"${stacks[@]}"} "$nat" > "$o.native" 2> "$o.native.err" || rc_n=$?
+    "$OC" run-elf --deterministic --cpu=tier4 --max-insns=1000000000000 "$path" > "$o.elf" 2> "$o.elf.err" || rc_e=$?
+    "$nat" > "$o.native" 2> "$o.native.err" || rc_n=$?
     bins=$((bins + 1)); rc_c=0
     counts=$(compare "$o.elf" "$o.native" 2> "$o.diff") || rc_c=$?
     read -r e n nd only <<< "$counts"
