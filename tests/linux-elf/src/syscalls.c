@@ -397,7 +397,7 @@ static void file_checks(void) {
     check("fstat tty", rd32(st + 16) == 020620);
     check_eq("fstat EBADF", sys6(SYS_fstat, 99, (u64)st, 0, 0, 0, 0), -EBADF);
     check_eq("newfstatat", x6(SYS_newfstatat, (u64)AT_FDCWD, (u64)"/tmp", (u64)st, 0), 0);
-    check("newfstatat dir", rd32(st + 16) == 040777 && rd64(st + 48) == 4096);
+    check("newfstatat dir", rd32(st + 16) == 041777 && rd64(st + 48) == 4096);
     check_eq("newfstatat ENOENT", x6(SYS_newfstatat, (u64)AT_FDCWD, (u64)"/tmp/missing", (u64)st, 0), -ENOENT);
     check_eq("newfstatat EFAULT", x6(SYS_newfstatat, (u64)AT_FDCWD, 1, (u64)st, 0), -EFAULT);
 

@@ -15134,3 +15134,40 @@ fn mmap_reuses_freed_addresses_once_the_window_is_used_up() {
     // The page cannot grow where it is, so it moves into what was freed.
     assert_eq!(call(SYS_MREMAP, [page, 0x1000, 0x2000, 1, 0, 0]) as u64, low + 0x1000);
 }
+
+/// Guest scratch directories `/tmp`, `/var/tmp`, and `/dev/shm` must carry the sticky bit (`0o1777`,
+/// `S_IFDIR | 0o1777 == 0o41777`) across `newfstatat`, `statx`, and `fstat` so runtimes such as Ruby
+/// `Tempfile` accept them as sticky world-writable directories.
+#[test]
+fn guest_scratch_dirs_have_sticky_mode_1777() {
+    use super::syscalls::{Outcome, Process, SYS_CLOSE, SYS_FSTAT, SYS_NEWFSTATAT, SYS_OPENAT, SYS_STATX};
+    use crate::mmu::{Memory, Permission};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const O_DIRECTORY: u64 = 0o40000;
+    let mut proc = Process::new(0x1000);
+    let mut mem = Memory::new();
+    mem.map_range(0x10000, 0x2000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut call = |nr: u64, a: [u64; 6], mem: &mut Memory| match proc.dispatch(nr, a, mem, &mut out) {
+        Outcome::Return(v) => v,
+        other => panic!("{nr}: {other:?}"),
+    };
+
+    for path in ["/tmp", "/var/tmp", "/dev/shm"] {
+        let mut bytes = path.as_bytes().to_vec();
+        bytes.push(0);
+        mem.write_bytes(0x10000, &bytes).unwrap();
+
+        assert_eq!(call(SYS_NEWFSTATAT, [AT_FDCWD, 0x10000, 0x11000, 0, 0, 0], &mut mem), 0);
+        assert_eq!(mem.read_u32(0x11010).unwrap(), 0o41777, "newfstatat({path}) mode");
+
+        assert_eq!(call(SYS_STATX, [AT_FDCWD, 0x10000, 0, 0x07ff, 0x11200, 0], &mut mem), 0);
+        assert_eq!(u32::from(mem.read_u16(0x1121c).unwrap()), 0o41777, "statx({path}) mode");
+
+        let dfd = call(SYS_OPENAT, [AT_FDCWD, 0x10000, O_DIRECTORY, 0, 0, 0], &mut mem);
+        assert!(dfd >= 3, "openat({path}, O_DIRECTORY) = {dfd}");
+        assert_eq!(call(SYS_FSTAT, [dfd as u64, 0x11400, 0, 0, 0, 0], &mut mem), 0);
+        assert_eq!(mem.read_u32(0x11410).unwrap(), 0o41777, "fstat({path}) mode");
+        assert_eq!(call(SYS_CLOSE, [dfd as u64, 0, 0, 0, 0, 0], &mut mem), 0);
+    }
+}
