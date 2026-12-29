@@ -480,6 +480,7 @@ pub(super) fn handle_svc(
     // `preadv2` and `pwritev2`)
     let waits = matches!(nr, SYS_READ | SYS_READV | SYS_WRITE | SYS_WRITEV)
         || (matches!(nr, 206 | 207) && args[3] & MSG_DONTWAIT == 0)
+        || (matches!(nr, 211 | 212) && args[2] & MSG_DONTWAIT == 0)
         || (matches!(nr, SYS_PREADV2 | SYS_PWRITEV2) && args[5] as u32 & RWF_NOWAIT == 0);
     // a held `flock` also waits without LOCK_NB, whatever the descriptor's O_NONBLOCK says
     let locked = nr == SYS_FLOCK && args[1] as u32 & LOCK_NB == 0;
