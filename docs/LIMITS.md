@@ -417,15 +417,15 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   every run. An `rt_sigtimedwait` or signalfd `read` that returns `EAGAIN` also gives the next thread a turn, so that a
   polling loop lets the sender run.
 - Without `--seed`, a futex waiter that is being shut out breaks that order. A thread is taken to be shut out when a
-  `FUTEX_WAKE` finds the futex word at 0, as an unlock leaves it, and the woken thread sleeps on that word again, on
-  the same value, within 2,000 instructions. After 64 such wakes in a row, the next `FUTEX_WAKE` or
-  `FUTEX_WAKE_BITSET` that wakes it also gives it the CPU, and the count starts again. Linux has other CPUs, where the
-  woken thread can get in before the waker takes the lock again. Some threads that are not shut out look the same and
-  are scheduled the same way: one that does less than 2,000 instructions of work each time it is woken and then waits
-  again on a musl `pthread_cond_t` or a parking_lot `Condvar`. Rust std's `thread::park` and `Condvar` do not look
-  like this. Not covered: a lock whose word is not 0 while it is free, a waiter that calls `sched_yield` or blocks some
-  other way between the wake and the sleep, a waiter in another process, and `--cpu=native`, which counts no
-  instructions.
+  `FUTEX_WAKE` or `FUTEX_WAKE_BITSET` wakes it, the futex word has changed by the time it gets the CPU, and it sleeps
+  on that word again, on the same value, within 2,000 instructions. After 64 such wakes in a row, the next such wake
+  also gives it the CPU, and the count starts again. Linux has other CPUs, where the woken thread can get in before the
+  waker takes the lock again. A counting semaphore looks the same when it is posted again before the woken thread runs:
+  a consumer of a musl `sem_t` queue that each time drains what was posted within 2,000 instructions is handed the CPU
+  although nothing shut it out. musl's `pthread_cond_t`, parking_lot's `Condvar` and Rust std's `thread::park` and
+  `Condvar` do not look like this. Not covered: a waiter that calls `sched_yield` or blocks some other way between the
+  wake and the sleep, as one on a parking_lot `Mutex` does, a waiter woken by another kind of wake or from another
+  process, and `--cpu=native`, which counts no instructions.
 - `run-elf --seed=N` replaces that fixed creation-order choice with a seeded one among the runnable threads: the same
   seed replays the same interleaving and a different seed explores a different one (reproducible race exploration),
   while the quantum, blocking and wake rules are unchanged, apart from the hand-over above, which a seeded run leaves

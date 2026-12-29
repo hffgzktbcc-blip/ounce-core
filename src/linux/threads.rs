@@ -84,8 +84,8 @@ const ETIMEDOUT: i64 = 110;
 /// Instructions a thread runs before the next runnable one gets the CPU.
 pub const QUANTUM: usize = 20_000;
 
-/// A thread woken to a free lock (the futex word 0) that sleeps on it again, on the same value, within this many
-/// instructions got nowhere: it found the lock taken. An engine that counts no instructions (the native one) never
+/// A woken thread that finds the futex word changed, and sleeps on it again, on the same value, within this many
+/// instructions got nowhere: the lock was taken again. An engine that counts no instructions (the native one) never
 /// says so.
 const RETRY_TURN: usize = 2_000;
 /// After this many such wakes in a row, the next wake that reaches the thread hands it the CPU.
@@ -122,6 +122,15 @@ impl PartialEq for Key {
             _ => false,
         }
     }
+}
+
+/// What a woken thread needs to tell whether it was woken to a lock that was taken again before it could run.
+struct Woken {
+    key: Key,
+    /// The value it had slept on.
+    slept_on: u32,
+    /// The word's address and what the waker left in it; `None` once the thread, given the CPU, has found it changed.
+    left: Option<(u64, u32)>,
 }
 
 struct Wait {
@@ -203,9 +212,8 @@ struct Thread {
     io_expired: bool,
     /// When a timed futex wait ends, in guest monotonic nanoseconds; meaningful while `wait` is timed.
     futex_deadline: Option<u128>,
-    /// The futex this thread was woken on with the word at 0, and the value it had slept on; kept until it next gives
-    /// up the CPU or its turn is over.
-    woken_on: Option<(Key, u32)>,
+    /// The `FUTEX_WAKE` that woke this thread; kept until it next gives up the CPU or its turn is over.
+    woken_on: Option<Woken>,
     /// Wakes in a row after which it went straight back to sleep on that futex.
     shut_out: u32,
     /// When a timed select or epoll wait ends, kept while its call is tried again.
@@ -410,7 +418,7 @@ impl Threads {
     /// Carries out in this process what is left of `wake`, which another process made, after `woken` waiters.
     /// Returns how many it woke.
     pub(super) fn wake_remote(&mut self, wake: &RemoteWake, woken: u32) -> Result<u32, String> {
-        let more = self.wake(&wake.key, wake.count - woken, wake.bitset, false);
+        let more = self.wake(&wake.key, wake.count - woken, wake.bitset, None);
         if wake.requeue
             && self
                 .list
@@ -424,8 +432,8 @@ impl Threads {
 
     /// Wakes `key`'s waiters here, and notes that other processes may have more when the futex is shared and
     /// `count` is not used up. Returns how many it woke here.
-    fn wake_key(&mut self, key: &Key, count: u32, bitset: u32, released: bool) -> u32 {
-        let woken = self.wake(key, count, bitset, released);
+    fn wake_key(&mut self, key: &Key, count: u32, bitset: u32, left: Option<u32>) -> u32 {
+        let woken = self.wake(key, count, bitset, left);
         if matches!(key, Key::Shared { .. }) && woken < count {
             self.elsewhere.push(RemoteWake {
                 key: key.clone(),
@@ -557,14 +565,28 @@ impl Threads {
         self.list[self.current].name
     }
 
-    /// How many instructions the running thread may execute before the scheduler looks again.
-    pub fn slice(&self, budget_left: u64) -> usize {
+    /// How many instructions the running thread may execute before the scheduler looks again. Asked before it runs
+    /// them, so this is where a woken thread's word is first looked at.
+    pub fn slice(&mut self, budget_left: u64, mmu: &Memory) -> usize {
+        self.look_at_woken_word(mmu);
         let cap = if self.list.len() > 1 { QUANTUM } else { 200_000 };
         budget_left.min(cap as u64) as usize
     }
 
     pub fn current_tid(&self) -> u32 {
         self.list[self.current].tid
+    }
+
+    /// A word still as the waker left it was neither taken nor used before the woken thread got the CPU, so sleeping on
+    /// it again is not being shut out: a parker or a condition variable does that.
+    fn look_at_woken_word(&mut self, mmu: &Memory) {
+        let me = &mut self.list[self.current];
+        // taken: the word is compared once, before the thread has run and can have written it
+        if let Some((addr, left)) = me.woken_on.as_mut().and_then(|w| w.left.take())
+            && mmu.read_u32(addr).is_ok_and(|now| now == left)
+        {
+            me.woken_on = None;
+        }
     }
 
     /// Whether only one guest thread exists.
@@ -679,11 +701,11 @@ impl Threads {
         // an unlock or a woken waiter cut off before the wake reached the next one
         if pending && !pi && owner == 0 {
             // the kernel's own wakes are shared ones
-            self.wake_key(&Key::of(addr, false, mmu), 1, u32::MAX, false);
+            self.wake_key(&Key::of(addr, false, mmu), 1, u32::MAX, None);
         } else if owner == tid {
             mmu.write_u32(addr, (word & FUTEX_WAITERS) | FUTEX_OWNER_DIED).ok()?;
             if !pi && word & FUTEX_WAITERS != 0 {
-                self.wake_key(&Key::of(addr, false, mmu), 1, u32::MAX, false);
+                self.wake_key(&Key::of(addr, false, mmu), 1, u32::MAX, None);
             }
         }
         Some(())
@@ -943,7 +965,10 @@ impl Threads {
                     Ok(_) => {
                         let key = Key::of(addr, private, mmu);
                         let me = &mut self.list[self.current];
-                        let got_nowhere = me.woken_on.as_ref().is_some_and(|(k, v)| *k == key && *v == val)
+                        let got_nowhere = me
+                            .woken_on
+                            .as_ref()
+                            .is_some_and(|w| w.left.is_none() && w.key == key && w.slept_on == val)
                             && (1..RETRY_TURN).contains(&self.turn);
                         me.shut_out = if got_nowhere { me.shut_out + 1 } else { 0 };
                         me.wait = Some(Wait {
@@ -980,9 +1005,9 @@ impl Threads {
                     t.shut_out >= SHUT_OUT_WAKES
                         && t.wait.as_ref().is_some_and(|w| w.is_on(&key) && w.bitset & bitset != 0)
                 });
-                // an unlock stores 0 before it wakes; `thread::park` and condition variables leave something else
-                let released = matches!(mmu.read_u32(addr), Ok(0));
-                let woken = self.wake_key(&key, val, bitset, released);
+                // for the woken thread to compare with what it finds there
+                let left = mmu.read_u32(addr).ok();
+                let woken = self.wake_key(&key, val, bitset, left);
                 // Linux has other CPUs, where a woken thread can get in before the waker takes the lock again. One
                 // that never has is given the CPU here; a seeded schedule picks for itself.
                 match shut_out
@@ -1015,7 +1040,7 @@ impl Threads {
                 }
                 let to = Key::of(addr2, private, mmu);
                 // the timeout argument carries the requeue limit
-                let woken = self.wake(&key, val, u32::MAX, false);
+                let woken = self.wake(&key, val, u32::MAX, None);
                 let mut moved = 0u32;
                 for t in self.list.iter_mut() {
                     if moved == timeout as u32 {
@@ -1083,9 +1108,9 @@ impl Threads {
                 }
                 let nr_wake = (val as i32).max(0) as u32;
                 let nr_wake2 = (timeout as u32 as i32).max(0) as u32;
-                let woken1 = self.wake_key(&key, nr_wake, u32::MAX, false);
+                let woken1 = self.wake_key(&key, nr_wake, u32::MAX, None);
                 let woken2 = if wake2 {
-                    self.wake_key(&key2, nr_wake2, u32::MAX, false)
+                    self.wake_key(&key2, nr_wake2, u32::MAX, None)
                 } else {
                     0
                 };
@@ -1268,8 +1293,9 @@ impl Threads {
     }
 
     /// Wakes up to `count` threads of this process waiting on `key` whose bitset overlaps `bitset`, in creation
-    /// order. PI waiters are left alone: only a hand-over ends their wait. `released`: the word is that of a free lock.
-    fn wake(&mut self, key: &Key, count: u32, bitset: u32, released: bool) -> u32 {
+    /// order. PI waiters are left alone: only a hand-over ends their wait. `left` is the word at a `FUTEX_WAKE`; no other
+    /// kind of wake counts against the woken thread.
+    fn wake(&mut self, key: &Key, count: u32, bitset: u32, left: Option<u32>) -> u32 {
         let mut woken = 0;
         for t in self.list.iter_mut() {
             if woken == count {
@@ -1280,7 +1306,11 @@ impl Threads {
                 .as_ref()
                 .filter(|w| w.is_on(key) && w.bitset & bitset != 0 && w.pi.is_none())
             {
-                t.woken_on = released.then(|| (key.clone(), w.val));
+                t.woken_on = left.map(|left| Woken {
+                    key: key.clone(),
+                    slept_on: w.val,
+                    left: Some((w.addr, left)),
+                });
                 t.wait = None;
                 woken += 1;
             }
@@ -1299,7 +1329,7 @@ impl Threads {
         // CLONE_CHILD_CLEARTID: zero the word and wake one waiter, as the kernel does on thread exit
         let ctid = me.clear_child_tid;
         if ctid != 0 && mmu.write_u32(ctid, 0).is_ok() {
-            self.wake_key(&Key::of(ctid, false, mmu), 1, u32::MAX, false);
+            self.wake_key(&Key::of(ctid, false, mmu), 1, u32::MAX, None);
         }
         if self.list.len() == 1 {
             return Step::ProcessExit(self.leader_status.unwrap_or(status));
@@ -1669,9 +1699,10 @@ mod tests {
     }
 
     /// The rounds, of `rounds`, whose wake hands the CPU to the woken thread. Each round the thread sleeps while the
-    /// futex word holds `sleeps_on(round)`, the waker wakes it with `woken_at` in the word, and the thread runs `turn`
-    /// instructions before it sleeps again.
-    fn hand_overs(sleeps_on: fn(u32) -> u32, woken_at: u32, turn: usize, rounds: u32) -> Vec<u32> {
+    /// futex word holds `sleeps_on(round)`, and the waker wakes it with `woken_at` in the word. `found` is in the word
+    /// when the waker's turn ends and the woken thread gets the CPU. The thread then sets the word to what it sleeps on
+    /// next, makes a system call, runs `turn` instructions and sleeps again.
+    fn hand_overs(sleeps_on: fn(u32) -> u32, woken_at: u32, found: u32, turn: usize, rounds: u32) -> Vec<u32> {
         let (mut threads, mut cpu) = runnable_task(2, None);
         let mut mmu = Memory::new();
         mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
@@ -1683,44 +1714,69 @@ mod tests {
             let wake = [0x10_000, FUTEX_WAKE, 1, 0, 0, 0];
             match threads.syscall(SYS_FUTEX, wake, &mut cpu, &mut mmu) {
                 Step::Switched => handed.push(round),
-                Step::Return(1) => threads.preempt(&mut cpu),
+                Step::Return(1) => {
+                    mmu.write_u32(0x10_000, found).unwrap();
+                    threads.preempt(&mut cpu);
+                }
                 other => panic!("round {round}: {other:?}"),
             }
-            threads.count_turn(turn);
+            threads.slice(u64::MAX, &mmu);
             mmu.write_u32(0x10_000, sleeps_on(round)).unwrap();
+            threads.slice(u64::MAX, &mmu);
+            threads.count_turn(turn);
             wait_on(&mut threads, &mut cpu, &mut mmu, 1, 0x10_000);
         }
         handed
     }
 
-    /// A lock's waiter: woken when the word says the lock is free, it finds it taken and sleeps on "taken with a
-    /// waiter" again.
+    /// A lock's waiter: woken when the word says the lock is free, it gets the CPU when the lock is taken again, and
+    /// sleeps on "taken with a waiter".
     #[test]
     fn a_thread_woken_to_no_effect_is_handed_the_cpu() {
-        assert_eq!(hand_overs(|_| 2, 0, 10, 65), [SHUT_OUT_WAKES + 1]);
+        assert_eq!(hand_overs(|_| 2, 0, 1, 10, 65), [SHUT_OUT_WAKES + 1]);
     }
 
+    /// musl's `__lock`: an unlock leaves the number of waiters in the word, and a holder that takes it again puts back
+    /// the value that the waiter slept on.
+    #[test]
+    fn a_lock_whose_release_leaves_a_nonzero_value_is_a_lock_all_the_same() {
+        assert_eq!(
+            hand_overs(|_| 0x8000_0002, 1, 0x8000_0002, 10, 65),
+            [SHUT_OUT_WAKES + 1]
+        );
+    }
+
+    /// The thread that is handed the CPU finds the lock free, so that wake does not count.
     #[test]
     fn a_hand_over_starts_the_count_afresh() {
-        assert_eq!(hand_overs(|_| 2, 0, 10, 200), [65, 129, 193]);
+        assert_eq!(hand_overs(|_| 2, 0, 1, 10, 200), [65, 130, 195]);
     }
 
     /// A worker that is woken for each job and sleeps again is not shut out of anything.
     #[test]
     fn a_thread_that_does_work_after_each_wake_keeps_its_turn_in_line() {
-        assert_eq!(hand_overs(|_| 2, 0, RETRY_TURN, 200), [0u32; 0]);
+        assert_eq!(hand_overs(|_| 2, 0, 1, RETRY_TURN, 200), [0u32; 0]);
     }
 
-    /// `std::thread::park`: the waker leaves "notified" in the word, not the value of a free lock.
+    /// parking_lot's parker, then the barrier of a musl `pthread_cond_t`: the waker stores 0, and only the sleeper
+    /// sets the word again.
     #[test]
-    fn a_wake_that_leaves_the_word_set_is_not_of_a_released_lock() {
-        assert_eq!(hand_overs(|_| u32::MAX, 1, 10, 200), [0u32; 0]);
+    fn a_word_that_only_the_sleeper_sets_again_is_not_a_lock() {
+        assert_eq!(hand_overs(|_| 1, 0, 0, 10, 200), [0u32; 0]);
+        assert_eq!(hand_overs(|_| 2, 0, 0, 10, 200), [0u32; 0]);
     }
 
-    /// A condition variable that counts its signals: each wait is on a value of its own.
+    /// `std::thread::park`: the waker leaves "notified" in the word, and it stays until the sleeper reads it.
+    #[test]
+    fn a_thread_parker_is_not_a_lock() {
+        assert_eq!(hand_overs(|_| u32::MAX, 1, 1, 10, 200), [0u32; 0]);
+    }
+
+    /// A condition variable that counts its signals, signalled again before the waiter runs: each wait is on a value
+    /// of its own.
     #[test]
     fn a_thread_that_sleeps_on_a_new_value_each_time_is_not_shut_out() {
-        assert_eq!(hand_overs(|round| round, 0, 10, 200), [0u32; 0]);
+        assert_eq!(hand_overs(|round| round, 0, 1, 10, 200), [0u32; 0]);
     }
 
     /// The first shut-out waiter is not the one that this wake can reach.
@@ -1739,6 +1795,7 @@ mod tests {
         let wake = [0x10_000, FUTEX_WAKE_BITSET, 1, 0, 0, 0b01];
         assert_eq!(threads.syscall(SYS_FUTEX, wake, &mut cpu, &mut mmu), Step::Switched);
         assert_eq!(threads.current_tid(), 3);
+        assert_eq!(threads.list[2].shut_out, 0);
     }
 
     #[test]
@@ -1755,7 +1812,7 @@ mod tests {
     /// The native engine counts no instructions, so nothing there says how soon a thread slept again.
     #[test]
     fn a_thread_whose_instructions_are_not_counted_is_not_handed_the_cpu() {
-        assert_eq!(hand_overs(|_| 2, 0, 0, 200), [0u32; 0]);
+        assert_eq!(hand_overs(|_| 2, 0, 1, 0, 200), [0u32; 0]);
     }
 
     /// A woken thread that has since had a whole turn, or left the CPU with its process, did not sleep soon after the
@@ -1786,14 +1843,19 @@ mod tests {
             let (mut threads, mut cpu) = runnable_task(2, None);
             let mut mmu = Memory::new();
             mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+            mmu.write_u32(0x10_000, 2).unwrap();
             wait_on(&mut threads, &mut cpu, &mut mmu, 1, 0x10_000);
+            mmu.write_u32(0x10_000, 0).unwrap();
             let wake = [0x10_000, FUTEX_WAKE, 1, 0, 0, 0];
             assert_eq!(threads.syscall(SYS_FUTEX, wake, &mut cpu, &mut mmu), Step::Return(1));
-            // the waker sleeps elsewhere, so the woken thread runs alone
+            // the waker takes the lock again and sleeps elsewhere, so the woken thread runs alone
+            mmu.write_u32(0x10_000, 1).unwrap();
             wait_on(&mut threads, &mut cpu, &mut mmu, 0, 0x10_004);
+            threads.slice(u64::MAX, &mmu);
             between(&mut threads, &mut cpu);
             threads.count_turn(10);
-            let sleep = [0x10_000, FUTEX_WAIT, 0, 0, 0, 0];
+            mmu.write_u32(0x10_000, 2).unwrap();
+            let sleep = [0x10_000, FUTEX_WAIT, 2, 0, 0, 0];
             let step = threads.syscall(SYS_FUTEX, sleep, &mut cpu, &mut mmu);
             assert!(matches!(step, Step::Deadlock(_)), "{what}: {step:?}");
             assert_eq!(threads.list[1].shut_out, counted, "{what}");
