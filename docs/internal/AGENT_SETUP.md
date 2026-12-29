@@ -42,3 +42,10 @@ The [shared dev container](../DEVCONTAINER.md) is the preferred common environme
    CI log shows as `Download action repository 'owner/repo@v4' (SHA:...)`. `dtolnay/rust-toolchain` needs an explicit
    `with: toolchain:` once pinned, because it otherwise reads the toolchain from the ref name. Dependabot's
    `github-actions` updates keep the pins current.
+8. **Guest exits 0 with wrong output.** Trace syscalls with `run-elf --trace-syscalls` before suspecting the CPU.
+   Syscalls that handle file descriptors must use the same descriptor lookup as `read`/`write`, not compare literal fd
+   numbers like `1`/`2` (musl `fwrite` flushes via `writev`, which previously returned `EBADF` on scratch files, #673).
+9. **Differential harness flags across hosts.** Harness `cflags` in `docs/verify/differential.json` must build on every
+   workflow host architecture (`linux-arm`, `macos-arm`, x86-64 — e.g. `zig cc` on AArch64 hosts rejects `-march=armv8-a+crypto`
+   as a CPU name, #674). A harness failure before any engine runs is a build failure: report it as "not run", never as
+   an engine pass or divergence.
