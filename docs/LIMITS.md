@@ -215,7 +215,11 @@ This means:
 - Tier-4 instruction counts are **not comparable across runs** — do not use them for regression detection or budgets.
 - `scripts/insn_budgets.py` requires all tiers to count identically; Tier-4 can violate that.
 - Exclude Tier-4 from cross-tier exact-count checks, or add a tolerance.
-- Output equality (stdout hash, exit code, syscalls) is the correct regression signal for Tier-4, not instruction count.
+- Output equality (stdout hash, exit code) is the correct regression signal for Tier-4, not instruction count. For a
+  program with one process, so is the system call count.
+- With several processes Tier-4 system call counts can differ too, from the other engines and between versions, even with
+  `--deterministic`. A process's turn can end at a `RET` to code that is not compiled yet, so what is compiled decides
+  when another process runs, and so how often a pipe's reader finds it empty.
 
 This is a known trade-off: making Tier-4 deterministic would require counting every instruction on Tier-3 or
 interpreter, which forfeits the speed benefit that Tier-4 exists to deliver.
@@ -695,6 +699,11 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   Tier-3, Tier-4 and the interpreter share a decode cache of about 1,048,576 instructions; Tier-4 keeps at most 131,072
   compiled regions and 1,048,576 hot counters.
 - Each is freed whole at its cap, so a program with more hot code than a cap runs slower, not differently.
+- The caps hold for all processes of a run together. Each process keeps its code while others run and loses it when it
+  exits or execs. Over a cap, or with the code of more than 64 waiting processes, the code of the process that ran
+  longest ago is freed and compiled again if it returns. The caps are checked each time a process gets the CPU or
+  comes back from a system call, so they can be passed by what one turn adds.
+  A waiting process's tables keep room for at most twice the entries they hold, plus 8,192 each.
 - These are caps on counts, not a memory limit on the whole process: guest memory (4 GiB at most, see processes) comes
   on top.
 - Measured on one Apple M3 (peak memory footprint, programs of 1,000,000 and 4,000,000 basic blocks run 6 times,

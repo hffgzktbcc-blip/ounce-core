@@ -27,7 +27,7 @@ Out of scope:
 - `src/cpu/tier3_jit.rs`: `Tier3JitEngine` counts block entries (`HOT_THRESHOLD = 4`), fuses up to 4 blocks along static targets into a `SuperBlock`, and runs them back to back. Despite the doc comment ("Native Host JIT"), **it emits no host code**: it is fused interpretation. Tier-4 would be the first real native tier.
 - `src/mmu/memory.rs`: `Memory` is a `HashMap<u64, Page>` keyed by `va >> 12`, 4 KiB pages with a `Permission`. Every guest load/store is a hash lookup. `Memory` is not `Clone`.
 - `Pstate` holds N/Z/C/V as four `bool`s. Registers: `x[31]`, `sp`, `pc`, `v[32]` (u128), `tpidr_el0`, `tpidrro_el0`.
-- No code-cache invalidation on guest writes to executable pages today (`JitBlockCache::invalidate_all` exists but nothing calls it on writes). Fine for current workloads, not fine once compiled code is long-lived.
+- No code-cache invalidation on guest writes to executable pages today (as of this design). Fine for current workloads, not fine once compiled code is long-lived.
 
 Honest expectation: the hash-map memory model, not instruction dispatch, is likely the largest cost once code is native. Section 5 treats memory access as the central design decision.
 

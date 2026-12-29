@@ -15134,3 +15134,202 @@ fn mmap_reuses_freed_addresses_once_the_window_is_used_up() {
     // The page cannot grow where it is, so it moves into what was freed.
     assert_eq!(call(SYS_MREMAP, [page, 0x1000, 0x2000, 1, 0, 0]) as u64, low + 0x1000);
 }
+
+/// How the child of a [`turns_guest`] comes by its own code.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ChildCode {
+    /// `fork`, then the child overwrites the function in its copy-on-write page once.
+    Patched,
+    /// `fork`, then the child overwrites the function before every turn.
+    PatchedEachTurn,
+    /// `fork` and `execve` of the image at `/child`.
+    Exec,
+    /// `vfork` and `execve` of the image at `/child`.
+    VforkExec,
+}
+
+const TURNS: u16 = 40;
+const CALLS: u16 = 200;
+
+/// Two processes that take turns through a pair of pipes, `TURNS` each. A turn calls a function `CALLS` times and
+/// adds up what it returns: 1 in the parent and 2 in the child (3 on every other turn under `PatchedEachTurn`), from
+/// the same address. The run exits with 0 only if both sums are right (1: the parent's is not, 2: the child's is not).
+/// The image has the same layout for every `value` and `child`, so an exec'd one also has it at that address. All its
+/// buffers are on the stack: a store next to the code would drop the compiled code for a reason of its own.
+fn turns_guest(value: u16, child: ChildCode) -> Vec<u8> {
+    const F: u32 = 1; // word 0 branches over the function
+    let movz_x0 = |v: u16| 0xD280_0000 | u32::from(v) << 5;
+    let mut g = GuestAsm::new();
+    let path = g.text("/child");
+    let arg = g.text("c");
+    g.word(0x1400_0003); // b start
+    g.word(movz_x0(value));
+    g.word(0xD65F_03C0); // ret
+    g.word(0xD104_03F8); // start: sub x24, sp, #256
+    // for each turn: `before`, CALLS calls, `after`
+    let turns = |g: &mut GuestAsm, before: &dyn Fn(&mut GuestAsm), after: &dyn Fn(&mut GuestAsm)| {
+        g.movz(19, TURNS);
+        g.movz(21, 0);
+        let turn = g.code.len();
+        before(g);
+        g.movz(20, CALLS);
+        let call = g.code.len();
+        let back = (F as usize).wrapping_sub(call) as u32 & 0x03FF_FFFF;
+        g.word(0x9400_0000 | back); // bl f
+        g.word(0x8B00_02B5); // add x21, x21, x0
+        g.word(0xD100_0694); // sub x20, x20, #1
+        g.word(0xB500_0000 | (0x7FFFF - 2) << 5 | 20); // cbnz x20, call
+        after(g);
+        g.word(0xD100_0673); // sub x19, x19, #1
+        let back = turn.wrapping_sub(g.code.len()) as u32 & 0x7FFFF;
+        g.word(0xB500_0000 | back << 5 | 19); // cbnz x19, turn
+    };
+    // read or write one byte on `fd`
+    let byte = |g: &mut GuestAsm, nr: u16, fd: u16| {
+        g.movz(0, fd);
+        g.mov(1, 24);
+        g.movz(2, 1);
+        g.syscall(nr);
+    };
+    // x21 must be `want`, else exit(code)
+    let expect_sum = |g: &mut GuestAsm, want: u16, code: u16| {
+        g.movz(9, want);
+        g.word(0xCB09_02A9); // sub x9, x21, x9
+        g.expect_zero(9, code);
+    };
+    g.word(0xF940_03E9); // ldr x9, [sp] (argc)
+    g.word(0xD100_0529); // sub x9, x9, #1
+    let to_first = g.branch_if_zero(9);
+    g.zero(9);
+    let to_child_run = g.branch_if_zero(9);
+    let here = g.code.len();
+    g.patch_branch(to_first, here);
+    // the pipes are fds 3, 4 and 5, 6
+    for _ in 0..2 {
+        g.mov(0, 24);
+        g.movz(1, 0);
+        g.syscall(59); // pipe2
+    }
+    g.movz(0, if child == ChildCode::VforkExec { 0x4111 } else { 0x11 });
+    for reg in 1..=4 {
+        g.zero(reg);
+    }
+    g.syscall(220); // clone
+    let to_child = g.branch_if_zero(0);
+    g.mov(23, 0);
+    turns(&mut g, &|g| byte(g, 64, 4), &|g| byte(g, 63, 5));
+    g.mov(0, 23);
+    g.mov(1, 24);
+    g.zero(2);
+    g.zero(3);
+    g.syscall(260); // wait4
+    g.ldr_w(9, 24);
+    g.expect_zero(9, 2);
+    expect_sum(&mut g, TURNS * CALLS, 1);
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    let here = g.code.len();
+    g.patch_branch(to_child, here);
+    let execs = matches!(child, ChildCode::Exec | ChildCode::VforkExec);
+    g.movz(9, u16::from(execs));
+    let to_patch = g.branch_if_zero(9);
+    g.addr(0, path);
+    g.addr(2, arg);
+    g.word(0xF900_0300); // str x0, [x24]
+    g.word(0xF900_0702); // str x2, [x24, #8]
+    g.word(0xF900_0B1F); // str xzr, [x24, #16]
+    g.mov(1, 24);
+    g.zero(2);
+    g.syscall(221); // execve
+    g.movz(0, 9);
+    g.syscall(93); // exit
+    let here = g.code.len();
+    g.patch_branch(to_patch, here);
+    // x25 = the child's `movz x0`, x26 = what changes in it each turn, x27 = its address
+    g.code.extend(load_imm(25, u64::from(movz_x0(2))));
+    let each_turn = child == ChildCode::PatchedEachTurn;
+    g.movz(26, if each_turn { 1 << 5 } else { 0 });
+    let at = (F as usize).wrapping_sub(g.code.len()) as u32 & 0x7FFFF;
+    g.word(0x1000_0000 | at << 5 | 27); // adr x27, f
+    g.str_w(25, 27);
+    let here = g.code.len();
+    g.patch_branch(to_child_run, here);
+    turns(
+        &mut g,
+        &|g| {
+            byte(g, 63, 3);
+            if each_turn {
+                g.eor_w(25, 26);
+                g.str_w(25, 27);
+            }
+        },
+        &|g| byte(g, 64, 6),
+    );
+    let sum = if each_turn {
+        TURNS / 2 * CALLS * 5
+    } else {
+        TURNS * CALLS * 2
+    };
+    expect_sum(&mut g, sum, 1);
+    g.movz(0, 0);
+    g.syscall(93); // exit
+    g.elf()
+}
+
+/// Runs [`turns_guest`] and checks that each process ran its own code.
+fn take_turns(test: &str, child: ChildCode, tier: CpuTier) -> Report {
+    let name = format!("ounce_turns_{test}_{child:?}_{tier:?}_{}", std::process::id());
+    let dir = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    write_exec(&dir, "child", &turns_guest(2, child));
+    let opts = Options {
+        tier,
+        deterministic: true,
+        root: Some(dir.clone()),
+        ..Options::default()
+    };
+    let argv = ["turns".to_string()];
+    let r = run(
+        &turns_guest(1, child),
+        &argv,
+        &opts,
+        &mut Capture::default(),
+        &mut |_| {},
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(r.stop, Stop::Exited(0), "{child:?} on {tier:?}: {r:?}");
+    r
+}
+
+/// Two processes with different code at one address keep to their own through 40 switches each way, whether the
+/// child patched its copy-on-write page or replaced its image, with the same counts on every engine.
+#[test]
+fn processes_that_take_turns_run_their_own_code_on_every_tier() {
+    for child in [
+        ChildCode::Patched,
+        ChildCode::PatchedEachTurn,
+        ChildCode::Exec,
+        ChildCode::VforkExec,
+    ] {
+        let counts = TIERS.map(|tier| {
+            let r = take_turns("own", child, tier);
+            (r.instructions, r.syscalls)
+        });
+        assert!(counts.iter().all(|c| *c == counts[0]), "{child:?}: {counts:?}");
+    }
+}
+
+/// What Tier-4 compiled for a process is still there when the process gets the CPU back. Each turn is too short to
+/// compile the loop again and still run most of it natively.
+#[cfg(feature = "native-jit")]
+#[test]
+fn compiled_code_survives_a_switch_to_another_process() {
+    for child in [ChildCode::Patched, ChildCode::Exec, ChildCode::VforkExec] {
+        let r = take_turns("kept", child, CpuTier::Tier4);
+        let (native, fallback) = (r.insns_native.unwrap(), r.insns_fallback.unwrap());
+        assert!(
+            native > 9 * fallback,
+            "{child:?}: {native} native and {fallback} interpreted instructions"
+        );
+    }
+}

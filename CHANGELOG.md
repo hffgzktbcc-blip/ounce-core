@@ -10,6 +10,16 @@ Notable changes to ounce-core. Release notes for the current and recent versions
   together may still hold 4 GiB. Programs that start a thousand threads with default stacks now run. A program that keeps
   allocating and writing used to get `ENOMEM` near 1 GiB; it now goes on until the run holds 4 GiB, which stops the run
   with status 73.
+- Faster: in `run-elf`, a process keeps its compiled code while other processes run. It was thrown away at every switch
+  between processes, so a pipeline spent its time compiling the same code again. On one x86-64 Linux host, busybox
+  `seq 1 100000 | wc -l` on Tier-4 went from 35.3 s to 1.9 s and `seq 1 100000 | sort -rn | head -3` from 73.5 s to
+  28.7 s (best of three interleaved runs). A small `make` and `gcc` build and a few `git` commits, whose processes are
+  mostly short, take about as long as before. The caps on compiled code now hold for all processes of a run together
+  ([limits](docs/LIMITS.md#host-memory-for-translated-code-is-capped-per-tier)). With `--deterministic`, Tier-4 can
+  report other instruction and system call counts than before for programs with several processes.
+- Fixed: in `run-elf`, a program that mapped code again at the same address with the same bytes and then changed it could
+  go on running the old instructions. On Tier-3 and Tier-4 so could a program that replaced code by a new mapping twice
+  before it ran that code again.
 - Verify: `once_cell` 1.21.4's test suite (75 tests) is in `scripts/verify/crates.sh`.
 - Fixed: the SVE2 unpredicated `SQDMULH` and `SQRDMULH` on 64-bit elements gave the most negative value where both
   inputs are the most negative value; an Arm chip gives the largest positive value. A debug build stopped on the

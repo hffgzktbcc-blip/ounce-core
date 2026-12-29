@@ -4,7 +4,7 @@ pub mod u64_map;
 pub use memory::{Memory, MemoryError, Permission};
 
 use std::cell::{Ref, RefCell, RefMut};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// A task's handle to an address space.
 ///
@@ -38,11 +38,33 @@ impl MmuHandle {
         Rc::ptr_eq(&self.0, &other.0)
     }
 
+    /// This address space's identity.
+    pub fn id(&self) -> SpaceId {
+        SpaceId(Rc::downgrade(&self.0))
+    }
+
     pub fn borrow(&self) -> Ref<'_, Memory> {
         self.0.borrow()
     }
 
     pub fn borrow_mut(&self) -> RefMut<'_, Memory> {
         self.0.borrow_mut()
+    }
+}
+
+/// Which address space something belongs to, without keeping it alive. While a `SpaceId` exists, no other address
+/// space gets the same identity, even after the one it names is freed.
+#[derive(Debug)]
+pub struct SpaceId(Weak<RefCell<Memory>>);
+
+impl SpaceId {
+    /// Whether this is the identity of `space`.
+    pub fn is(&self, space: &MmuHandle) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Rc::as_ptr(&space.0))
+    }
+
+    /// Whether some process still has this address space.
+    pub fn is_live(&self) -> bool {
+        self.0.strong_count() != 0
     }
 }

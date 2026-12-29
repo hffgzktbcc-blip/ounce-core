@@ -139,20 +139,53 @@ impl std::error::Error for CompileError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct BlockId(u32);
 
+/// The compiled blocks of one guest address space and the links between them. A [`Recompiler`] runs the blocks of
+/// one set at a time; [`Recompiler::swap_blocks`] exchanges it for another. Dropping a set frees its host code.
+pub struct BlockSet {
+    blocks: Vec<Option<exec::BlockCode>>,
+    /// Guest pc each block is linked under, if any (parallel to `blocks`).
+    linked_pc: Vec<Option<u64>>,
+    free: Vec<u32>,
+    /// Block link table (docs/design/m4-native-linking.md). Invariant: every non-empty entry
+    /// points at a live block in `blocks`; `remove` clears an entry before freeing its code.
+    links: Box<[LinkEntry; LINK_SIZE]>,
+}
+
+impl Default for BlockSet {
+    fn default() -> Self {
+        Self {
+            blocks: Vec::new(),
+            linked_pc: Vec::new(),
+            free: Vec::new(),
+            links: Box::new([LinkEntry::default(); LINK_SIZE]),
+        }
+    }
+}
+
+impl BlockSet {
+    /// Gives back room for blocks that it no longer has places for.
+    fn give_back_room(&mut self) {
+        let most = 2 * self.blocks.len() + 1024;
+        if self.blocks.capacity() > most {
+            self.blocks.shrink_to_fit();
+        }
+        if self.linked_pc.capacity() > most {
+            self.linked_pc.shrink_to_fit();
+        }
+        if self.free.capacity() > most {
+            self.free.shrink_to_fit();
+        }
+    }
+}
+
 /// Compiles IR blocks to host code and runs them.
 pub struct Recompiler {
     isa: cranelift_codegen::isa::OwnedTargetIsa,
     ctx: cranelift_codegen::Context,
     fctx: cranelift_frontend::FunctionBuilderContext,
-    blocks: Vec<Option<exec::BlockCode>>,
-    /// Guest pc each block is linked under, if any (parallel to `blocks`).
-    linked_pc: Vec<Option<u64>>,
-    free: Vec<u32>,
+    set: BlockSet,
     tlb: Box<[exec::TlbEntry; exec::TLB_SIZE]>,
     trampoline: exec::Trampoline,
-    /// Block link table (docs/design/m4-native-linking.md). Invariant: every non-empty entry
-    /// points at a live block in `blocks`; `remove` clears an entry before freeing its code.
-    links: Box<[LinkEntry; LINK_SIZE]>,
     links_taken: u64,
 }
 
@@ -169,14 +202,20 @@ impl Recompiler {
             isa,
             ctx,
             fctx,
-            blocks: Vec::new(),
-            linked_pc: Vec::new(),
-            free: Vec::new(),
+            set: BlockSet::default(),
             tlb: Box::new([exec::TlbEntry::default(); exec::TLB_SIZE]),
             trampoline,
-            links: Box::new([LinkEntry::default(); LINK_SIZE]),
             links_taken: 0,
         })
+    }
+
+    /// Exchanges the current blocks and links for `other`, so that nothing compiled for one guest address space can
+    /// be reached from another. A [`BlockId`] is only good for the set that was current when it was made.
+    pub fn swap_blocks(&mut self, other: &mut BlockSet) {
+        std::mem::swap(&mut self.set, other);
+        other.give_back_room();
+        // it describes the other address space's pages
+        self.flush_tlb();
     }
 
     /// Flushes all entries in the software TLB (e.g. after code invalidation or memory remapping).
@@ -194,16 +233,16 @@ impl Recompiler {
     /// link or return as for a single block.
     pub fn compile_region(&mut self, blocks: &[ir::Block]) -> Result<BlockId, CompileError> {
         let code = backend::compile(&*self.isa, &mut self.ctx, &mut self.fctx, blocks)?;
-        Ok(match self.free.pop() {
+        Ok(match self.set.free.pop() {
             Some(i) => {
-                self.blocks[i as usize] = Some(code);
-                self.linked_pc[i as usize] = None;
+                self.set.blocks[i as usize] = Some(code);
+                self.set.linked_pc[i as usize] = None;
                 BlockId(i)
             }
             None => {
-                self.blocks.push(Some(code));
-                self.linked_pc.push(None);
-                BlockId((self.blocks.len() - 1) as u32)
+                self.set.blocks.push(Some(code));
+                self.set.linked_pc.push(None);
+                BlockId((self.set.blocks.len() - 1) as u32)
             }
         })
     }
@@ -212,20 +251,23 @@ impl Recompiler {
     /// The table is direct-mapped, so this replaces whatever block shared the slot. Panics if
     /// `id` was removed.
     pub fn link(&mut self, id: BlockId, guest_pc: u64) {
-        let entry = self.blocks[id.0 as usize].as_ref().expect("block was removed").entry();
-        if let Some(old) = self.linked_pc[id.0 as usize].take() {
+        let entry = self.set.blocks[id.0 as usize]
+            .as_ref()
+            .expect("block was removed")
+            .entry();
+        if let Some(old) = self.set.linked_pc[id.0 as usize].take() {
             self.unlink(old, entry);
         }
-        self.links[((guest_pc >> 2) & LINK_MASK) as usize] = LinkEntry {
+        self.set.links[((guest_pc >> 2) & LINK_MASK) as usize] = LinkEntry {
             guest_pc,
             host_entry: entry,
         };
-        self.linked_pc[id.0 as usize] = Some(guest_pc);
+        self.set.linked_pc[id.0 as usize] = Some(guest_pc);
     }
 
     /// Clears the table slot for `guest_pc` if it still points at `entry`.
     fn unlink(&mut self, guest_pc: u64, entry: u64) {
-        let slot = &mut self.links[((guest_pc >> 2) & LINK_MASK) as usize];
+        let slot = &mut self.set.links[((guest_pc >> 2) & LINK_MASK) as usize];
         if slot.guest_pc == guest_pc && slot.host_entry == entry {
             *slot = LinkEntry::default();
         }
@@ -233,8 +275,8 @@ impl Recompiler {
 
     /// Empties the link table. Blocks run one at a time again until re-linked.
     pub fn flush_links(&mut self) {
-        self.links.fill(LinkEntry::default());
-        self.linked_pc.fill(None);
+        self.set.links.fill(LinkEntry::default());
+        self.set.linked_pc.fill(None);
     }
 
     /// Links taken by generated code so far (blocks that ran without returning to Rust first).
@@ -252,10 +294,10 @@ impl Recompiler {
     /// completed stay below `budget` (the block that crosses it still finishes). `Exit::insns`
     /// counts every block that ran; the exit is the last block's.
     pub fn run_linked(&mut self, id: BlockId, state: &mut GuestState, bus: &mut dyn MemoryBus, budget: u32) -> Exit {
-        let code = self.blocks[id.0 as usize].as_ref().expect("block was removed");
+        let code = self.set.blocks[id.0 as usize].as_ref().expect("block was removed");
         let r = self
             .trampoline
-            .run(code, state, bus, &mut self.tlb, &self.links, budget as u64);
+            .run(code, state, bus, &mut self.tlb, &self.set.links, budget as u64);
         self.links_taken += r.links_taken;
         let word = r.word;
         // `chained_insns < budget <= u32::MAX`.
@@ -271,19 +313,29 @@ impl Recompiler {
     /// Frees a block's code (after guest code it came from changed), clearing its link first.
     pub fn remove(&mut self, id: BlockId) {
         let i = id.0 as usize;
-        let Some(entry) = self.blocks.get(i).and_then(|b| b.as_ref()).map(|b| b.entry()) else {
+        let Some(entry) = self.set.blocks.get(i).and_then(|b| b.as_ref()).map(|b| b.entry()) else {
             return;
         };
-        if let Some(pc) = self.linked_pc[i].take() {
+        if let Some(pc) = self.set.linked_pc[i].take() {
             self.unlink(pc, entry);
         }
-        self.blocks[i] = None;
-        self.free.push(id.0);
+        self.set.blocks[i] = None;
+        self.set.free.push(id.0);
+        if self.is_empty() {
+            self.set.blocks.clear();
+            self.set.linked_pc.clear();
+            self.set.free.clear();
+        }
+    }
+
+    /// Places for blocks, in use or free. A removed block's place is kept for the next one until no block is left.
+    pub fn slots(&self) -> usize {
+        self.set.blocks.len()
     }
 
     /// Number of live compiled blocks.
     pub fn len(&self) -> usize {
-        self.blocks.len() - self.free.len()
+        self.set.blocks.len() - self.set.free.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -886,6 +938,56 @@ mod tests {
         assert_eq!(rec.run_linked(a, &mut st, &mut TestBus::default(), 1_000).insns, 2);
         rec.flush_links();
         assert_eq!(rec.run_linked(a, &mut st, &mut TestBus::default(), 1_000).insns, 1);
+    }
+
+    #[test]
+    fn a_set_put_aside_gives_back_room_once_its_blocks_are_gone() {
+        let mut rec = Recompiler::new().unwrap();
+        let ids: Vec<_> = (0..3).map(|_| rec.compile(&counting_block(0x200)).unwrap()).collect();
+        rec.remove(ids[0]);
+        assert_eq!((rec.len(), rec.slots()), (2, 3), "the last block still has its place");
+        rec.remove(ids[1]);
+        rec.remove(ids[2]);
+        assert_eq!((rec.len(), rec.slots()), (0, 0));
+        rec.set.blocks.reserve(100_000);
+        rec.set.linked_pc.reserve(100_000);
+        rec.set.free.reserve(100_000);
+        let mut aside = BlockSet::default();
+        rec.swap_blocks(&mut aside);
+        let room = [
+            &aside.blocks.capacity(),
+            &aside.linked_pc.capacity(),
+            &aside.free.capacity(),
+        ];
+        assert!(room.iter().all(|&&room| room <= 1024), "{room:?}");
+    }
+
+    #[test]
+    fn a_block_never_links_into_another_set() {
+        let mut rec = Recompiler::new().unwrap();
+        let run = |rec: &mut Recompiler, id| {
+            let mut st = GuestState::default();
+            let exit = rec.run_linked(id, &mut st, &mut TestBus::default(), 1_000);
+            (exit.insns, st.pc)
+        };
+        let a = rec.compile(&counting_block(0x200)).unwrap();
+        let b = rec.compile(&counting_block(0x300)).unwrap();
+        rec.link(b, 0x200);
+        assert_eq!(run(&mut rec, a), (2, 0x300));
+
+        // the same guest code in another address space, where nothing is compiled at 0x200
+        let mut other = BlockSet::default();
+        rec.swap_blocks(&mut other);
+        assert!(rec.is_empty());
+        let c = rec.compile(&counting_block(0x200)).unwrap();
+        assert_eq!(run(&mut rec, c), (1, 0x200));
+
+        // back in the first one the link is still there, and gone once its block is
+        rec.swap_blocks(&mut other);
+        drop(other);
+        assert_eq!((rec.len(), run(&mut rec, a)), (2, (2, 0x300)));
+        rec.remove(b);
+        assert_eq!(run(&mut rec, a), (1, 0x200));
     }
 
     #[test]
