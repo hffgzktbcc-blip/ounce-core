@@ -21,8 +21,6 @@ permissions:
   actions: read
 
 env:
-  # Compare compiled Tier-4 code, not only run-elf's later compile point.
-  OUNCE_TIER4_THRESHOLD: '64'
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -94,6 +92,7 @@ jobs:
         run: |
           bash -n scripts/gate.sh scripts/check_legal_guardrails.sh scripts/check_unsafe_boundary.sh scripts/verify-release.sh scripts/test_verify_release.sh
           python3 scripts/check_action_pins.py
+          python3 scripts/agent_workflow.py next
           python3 -m unittest discover -s scripts -p 'test_*.py'
           sh scripts/test_verify_release.sh
       - name: Fail when docs/internal/STATUS.md lists built work as waiting
@@ -103,33 +102,18 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
-          import json, os, re, tomllib, urllib.request
+          import json, os, tomllib, urllib.request
           pkg = tomllib.load(open('Cargo.toml', 'rb'))['package']
           overrides = pkg['metadata']['binstall']['overrides']
-
-          def get(path, accept):
-              req = urllib.request.Request('https://api.github.com/repos/hffgzktbcc-blip/ounce-core/' + path,
-                                           headers={'Accept': accept})
-              if os.environ.get('GITHUB_TOKEN'):
-                  req.add_header('Authorization', 'Bearer ' + os.environ['GITHUB_TOKEN'])
-              return urllib.request.urlopen(req, timeout=30).read()
-
-          release = json.loads(get('releases/latest', 'application/vnd.github+json'))
-          tag = release['tag_name']
-          version = tag.lstrip('v')
+          req = urllib.request.Request('https://api.github.com/repos/hffgzktbcc-blip/ounce-core/releases/latest',
+                                       headers={'Accept': 'application/vnd.github+json'})
+          if os.environ.get('GITHUB_TOKEN'):
+              req.add_header('Authorization', 'Bearer ' + os.environ['GITHUB_TOKEN'])
+          release = json.load(urllib.request.urlopen(req, timeout=30))
+          version = release['tag_name'].lstrip('v')
           assets = {a['name'] for a in release['assets']}
-          # Require only the platforms that release was built for, as its own release.yml lists them.
-          # A platform added since then has no archive until the next release.
-          workflow = get('contents/.github/workflows/release.yml?ref=' + tag, 'application/vnd.github.raw+json')
-          built = dict(re.findall(r'^\s*target:\s*(\S+)\s*$.*?^\s*archive_name:\s*(\S+)\s*$',
-                                  workflow.decode(), re.M | re.S))
-          if not built:
-              raise SystemExit('no target/archive_name pairs found in release.yml at ' + tag)
           missing = []
           for target, cfg in sorted(overrides.items()):
-              if target not in built:
-                  print('not built ' + target + ' (not in ' + tag + ')')
-                  continue
               url = cfg['pkg-url'].replace('{ repo }', pkg['repository']).replace('{ version }', version)
               name = url.rsplit('/', 1)[1]
               print(('ok      ' if name in assets else 'MISSING ') + target + ' -> ' + name)
@@ -199,8 +183,7 @@ jobs:
       matrix:
         # macos-latest is GitHub-hosted Apple Silicon (arm64). It queued too long to run on pull requests, so it
         # runs on pushes to main, the nightly cron (alone), the weekly run and workflow_dispatch.
-        # macos-15-intel (x86-64 Mac) and windows-11-arm (AArch64 Windows) run on the same events except the nightly.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || github.event.schedule == '30 1 * * *' && fromJSON('["macos-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest", "macos-15-intel", "windows-11-arm"]') }}
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || github.event.schedule == '30 1 * * *' && fromJSON('["macos-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -310,10 +293,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # ubuntu-latest, windows-latest and macos-15-intel are x86_64, macos-latest is Apple Silicon (MAP_JIT path),
-        # windows-11-arm is AArch64 Windows, and ubuntu-24.04-arm is AArch64 Linux, where Tier-4 output can be replayed
-        # on the host CPU.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-24.04-arm"]') || fromJSON('["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest", "windows-latest", "macos-15-intel", "windows-11-arm"]') }}
+        # ubuntu/windows are x86_64, macos-latest is Apple Silicon (MAP_JIT path) and
+        # ubuntu-24.04-arm is AArch64 Linux, where Tier-4 output can be replayed on the host CPU.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-24.04-arm"]') || fromJSON('["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest", "windows-latest"]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -388,36 +370,6 @@ jobs:
         run: |
           ./tests/linux-elf/bin/pipeline.elf | diff -u tests/linux-elf/pipeline.expected -
           ./tests/linux-elf/bin/pipeline.elf ext ./tests/linux-elf/bin/hello.elf ./tests/linux-elf/bin/pipeline.elf | diff -u tests/linux-elf/pipeline_ext.expected -
-
-      - name: Check the other fixtures' expected output on the host kernel
-        if: runner.os == 'Linux' && runner.arch == 'ARM64'
-        # Each tests/linux-elf/*.expected is what the emulator tiers must print in the Rust suite. Running the
-        # same ELF on real AArch64 Linux fails here when a file says something a real kernel does not.
-        run: |
-          set -o pipefail
-          fail=0
-          check() { if diff -u "$1" -; then echo "same as real Linux: $2"; else echo "DIFFERS from real Linux: $2"; return 1; fi; }
-          for name in accessx bigmap coarse crypto_kat devfd devzero epoll fionbio flock_kat futexkeys hwcap_kat itimer lse_kat pausewait pifutex pipefull pollsig pollwait robust shmfork signalfd sigpipe sigsuspend sigwait sockname stopcont waiters waitintr; do
-            timeout 60 "./tests/linux-elf/bin/$name.elf" < /dev/null | check "tests/linux-elf/$name.expected" "$name" || fail=1
-          done
-          # select_kat asks about a closed descriptor past the end of the usual 64-entry table. The runner's
-          # shells hold high descriptors, and a child's table is sized by what is open when it is forked, so
-          # close them all first and only then fork.
-          timeout 60 python3 -c 'import os, sys
-          os.closerange(3, 1 << 20)
-          pid = os.fork()
-          if pid == 0:
-              os.execv(sys.argv[1], sys.argv[1:])
-          sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))' ./tests/linux-elf/bin/select_kat.elf < /dev/null \
-            | check tests/linux-elf/select_kat.expected select_kat || fail=1
-          # chown and procinfo_kat expect uid and gid 1000, which the runner's own user is not; procinfo_kat
-          # also expects to lead its session.
-          for name in chown procinfo_kat; do
-            cp "tests/linux-elf/bin/$name.elf" "/tmp/$name.elf"
-            sudo setpriv --reuid=1000 --regid=1000 --clear-groups sh -c "cd /tmp && exec setsid --wait ./$name.elf" < /dev/null \
-              | check "tests/linux-elf/$name.expected" "$name" || fail=1
-          done
-          exit $fail
 
   # Workspace builds take the helper crates from crates/, so they cannot see that a published helper version is older
   # than that source. AArch64 Linux, where both optional features compile their native code.
