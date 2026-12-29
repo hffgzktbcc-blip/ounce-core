@@ -84,7 +84,7 @@ scripts/gate.sh --check full                # runtime + optional feature tests
 scripts/gate.sh --submit                    # push and open/update a PR; no merge
 ```
 
-`--ship` is a compatibility alias for `--submit`; it does not certify evidence or enable auto-merge.
+`--ship` is a compatibility alias for `--submit`; it does not tick PLAN, certify evidence or enable auto-merge.
 A checkpoint commits only staged files and records validation as not run. `--next`,
 `--tried`, `--decision`, `--step` and `--proof` are optional commit notes. Network
 failure leaves the local checkpoint intact.
@@ -100,12 +100,12 @@ Tier-4 and native-execution jobs, on `ubuntu-24.04-arm`. It does not run
 `windows-latest` or `macos-latest` on pull requests; a nightly 01:30 UTC schedule runs
 the unit-test job on `macos-latest` (GitHub-hosted Apple Silicon, macOS arm64). A push to `main`, the weekly Monday 03:00 UTC
 schedule, and a manual `workflow_dispatch` expand to Linux x86-64, Linux ARM64, macOS
-ARM64 (GitHub-hosted Apple Silicon) and Windows, including all 110 published known-answer checks
+ARM64 (GitHub-hosted Apple Silicon) and Windows, including all 108 published known-answer checks
 (`paper-checks`, on `ubuntu-24.04-arm`), with pass/fail counts in the job summary and a
 30-day `paper-checks-logs` artifact. If CI cannot cover a machine you need for a change
 and you have that hardware, please run the check and paste the command and output in the
 PR.
-`differential.yml` runs all 64 Linux ARM64 programs on its own Monday schedule and on
+`differential.yml` runs all 63 Linux ARM64 programs on its own Monday schedule and on
 `workflow_dispatch`. Full release
 qualification remains separate. See the workflow files for exact triggers.
 Rust changes must build without warnings: the `lint` job runs
@@ -121,7 +121,7 @@ same inputs. In a PR state what changed for the user, how to reproduce/check it,
 what passed and what remains untested. A missing tool is an environment limitation,
 not a passing check; it does not prevent saving or submitting useful work.
 
-A green build,
+Mark a PLAN task complete manually with its acceptance evidence. A green build,
 PR creation or agent assertion does not by itself complete the user's scenario.
 Outside dependencies block their dependent action, not all other work.
 
@@ -150,7 +150,7 @@ A release ships only when:
 
 1. CI is green on the full platform matrix, including Linux x86-64, Linux ARM64, Windows and macOS (pull requests run only part of it,
    so run `ci.yml` and `differential.yml` by hand (`workflow_dispatch`) on the release branch: together they run the full
-   platform matrix, all 64 Linux ARM64 programs and all 110 published known-answer checks);
+   platform matrix, all 63 Linux ARM64 programs and all 108 published known-answer checks);
 2. `python3 scripts/refresh_notice_review.py --check` passes, and the notice review has no open items;
 3. the release notes (`docs/releases/vX.Y.Z.md`) use absolute links, because GitHub publishes the file as the
    release page;

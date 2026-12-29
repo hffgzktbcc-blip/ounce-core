@@ -4,7 +4,7 @@ One page for everyone who wants to look, help or check. You can explore the proj
 
 ## Three checks with the release download (no Rust build)
 
-Each block downloads the v1.3.0 release binary, checks it against its `.sha256`, installs the Zig 0.17.1 compiler into a scratch folder, and ends with one line: **MATCH**, **DIFFERENT** or **COULD NOT RUN**. You need bash, curl, git and Python 3 with `venv`, on Linux (x86-64 or arm64) or an Apple Silicon Mac. On Windows use WSL (not tried by us).
+Each block downloads the v1.2.0 release binary, checks it against its `.sha256`, installs the Zig 0.17.1 compiler into a scratch folder, and ends with one line: **MATCH**, **DIFFERENT** or **COULD NOT RUN**. You need bash, curl, git and Python 3 with `venv`, on Linux (x86-64 or arm64) or an Apple Silicon Mac. On Windows use WSL (not tried by us).
 
 ```sh
 git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core && cd ounce-core
@@ -31,22 +31,6 @@ bash scripts/reproduce.sh tcc
 **What a MATCH means.** Your machine got the same bytes we recorded. The three engines share one decoder, so their agreement alone is not independent proof. Each run prints a `real-chip comparison` line: it says **SKIPPED** unless the machine can run the ARM64 program itself, and then you have only compared with our recorded hash. **QEMU is not a real chip**: an arm64 container or VM emulated on an x86 machine does not count as hardware, even if the script reports an ARM64 host.
 
 Tell us what happened, whatever it was, with the [I reproduced this (or tried to)](https://github.com/hffgzktbcc-blip/ounce-core/issues/new?template=reproduced.yml) form.
-
-## Post a reproducibility receipt
-
-[Issue #896](https://github.com/hffgzktbcc-blip/ounce-core/issues/896) collects receipts from `scripts/repro-receipt.sh`. The script runs four bundled AArch64 fixtures (`hello`, `basic_math`, `exitcode`, `memory`) on the engines your binary supports and prints a copy-pasteable Markdown receipt.
-
-1. **Install.** Install [Rust](https://rustup.rs), `git` and a SHA-256 tool (`sha256sum` or `shasum`), then clone the repository:
-   ```sh
-   git clone https://github.com/hffgzktbcc-blip/ounce-core && cd ounce-core
-   ```
-2. **Run the script.** Let it build the binary:
-   ```sh
-   bash scripts/repro-receipt.sh --build
-   ```
-   Add `--jit` to also build Tier-4 (`bash scripts/repro-receipt.sh --build --jit`). To use an existing binary instead, pass `--bin target/release/ounce-core`.
-3. **Read the output.** The receipt lists the version, commit and dirty state, host, CPU and `rustc` version, then one table row per fixture and engine with its exit code, stdout SHA-256 and `PASS` or `FAIL`. Each engine is compared with the first engine's result (`interpreter`). `PASS` on every row means the engines agreed; `skipped (needs --features nce)` means the native engine was not built in and is not a failure. `Overall: PASS` means no engine disagreed; `Overall: FAIL` means at least one row differed and the script exits with status 1. The `Receipt SHA-256` line hashes the normalized results table.
-4. **Paste it.** Copy the whole fenced Markdown block, including the metadata lines and the `Receipt SHA-256` line, into a comment on [issue #896](https://github.com/hffgzktbcc-blip/ounce-core/issues/896). Do not edit the hashes. If a `FAIL` occurred, say which fixture and engine differed. Also mention anything in these steps that was confusing.
 
 ## Start here: five browser-only steps
 1. **See what Ounce-Core does.** It runs selected ARM64 programs on multiple CPU engines,
@@ -206,7 +190,7 @@ python3 scripts/verify_linux_elf.py \
 
 A run may fail because the program uses an unsupported instruction or system call. Record failures instead of treating matching stdout alone as a pass.
 
-**To check the broader Linux ARM64 matrix**, use `scripts/run_linux_arm64_matrix.py` and [its first-party workload guide](verify/elf-workloads/README.md). The **51-harness matrix passed in CI at the v0.10.0 tag** (the matrix had 58 harnesses on 6 Dec 2026 and has 64 now; [exact job](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/44746386566/job/136322674982)). That count does **not** mean every harness is compatible with every host, optimisation flag, or engine.
+**To check the broader Linux ARM64 matrix**, use `scripts/run_linux_arm64_matrix.py` and [its first-party workload guide](verify/elf-workloads/README.md). The **51-harness matrix passed in CI at the v0.10.0 tag** (the matrix had 58 harnesses on 6 Dec 2026 and has 63 now; [exact job](https://github.com/hffgzktbcc-blip/ounce-core/actions/runs/44746386566/job/136322674982)). That count does **not** mean every harness is compatible with every host, optimisation flag, or engine.
 
 
 ### Source and safety boundaries

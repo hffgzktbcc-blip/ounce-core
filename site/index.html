@@ -3,20 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="description" content="Run 64-bit ARM Linux programs on a Windows, Mac or Linux laptop. One download. Safe Rust core. Checked against real ARM chips and published science, with the gaps listed openly. Not a QEMU replacement.">
+  <meta name="description" content="Run 64-bit ARM Linux programs on a Windows, Mac or Linux laptop. One download. Written in safe Rust. Checked against real ARM chips and published science, with the gaps listed openly. Not a QEMU replacement.">
   <meta name="robots" content="index,follow">
   <link rel="canonical" href="https://hffgzktbcc-blip.github.io/ounce-core/">
   <meta property="og:url" content="https://hffgzktbcc-blip.github.io/ounce-core/">
   <meta property="og:image" content="https://hffgzktbcc-blip.github.io/ounce-core/assets/ounce-core-vista.png">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Ounce-Core | Run 64-bit ARM Linux programs on your laptop">
-  <meta property="og:description" content="One download. Safe Rust core. Checked against real ARM chips and published science, with the gaps listed openly. Not a QEMU replacement.">
+  <meta property="og:description" content="One download. Written in safe Rust. Checked against real ARM chips and published science, with the gaps listed openly. Not a QEMU replacement.">
   <meta name="theme-color" content="#fafaf8">
   <title>Ounce-Core | Run 64-bit ARM Linux programs on your laptop</title>
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Ounce-Core | Run 64-bit ARM Linux programs on your laptop">
-  <meta name="twitter:description" content="One download. Safe Rust core. Checked against real ARM chips and published science, with the gaps listed openly. Not a QEMU replacement.">
-  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"Ounce-Core","alternateName":"Ounce Core","codeRepository":"https://github.com/hffgzktbcc-blip/ounce-core","url":"https://github.com/hffgzktbcc-blip/ounce-core","programmingLanguage":"Rust","license":"https://github.com/hffgzktbcc-blip/ounce-core/blob/main/LICENSE","isAccessibleForFree":true,"description":"Run 64-bit ARM Linux programs on a Windows, Mac or Linux laptop. One download. Safe Rust core. Checked against real ARM chips and published science, with the gaps listed openly. Not a QEMU replacement.","keywords":["Ounce-Core","AArch64","ARM64","Rust","differential testing"]}</script>
+  <meta name="twitter:description" content="One download. Written in safe Rust. Checked against real ARM chips and published science, with the gaps listed openly. Not a QEMU replacement.">
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"Ounce-Core","alternateName":"Ounce Core","codeRepository":"https://github.com/hffgzktbcc-blip/ounce-core","url":"https://github.com/hffgzktbcc-blip/ounce-core","programmingLanguage":"Rust","license":"https://github.com/hffgzktbcc-blip/ounce-core/blob/main/LICENSE","isAccessibleForFree":true,"description":"Run 64-bit ARM Linux programs on a Windows, Mac or Linux laptop. One download. Written in safe Rust. Checked against real ARM chips and published science, with the gaps listed openly. Not a QEMU replacement.","keywords":["Ounce-Core","AArch64","ARM64","Rust","differential testing"]}</script>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -25,13 +25,13 @@
 <main id="main">
 <section>
 <h1>Run 64-bit ARM Linux programs on a Windows, Mac or Linux laptop.</h1>
-<p class="lead">One download. Safe Rust core. Checked against real ARM chips and published science, with the gaps listed openly. Not a QEMU replacement.</p>
-<div class="actions"><a class="button" href="https://github.com/hffgzktbcc-blip/ounce-core/releases/latest">Download v1.3.0</a><a class="button secondary" href="playground/playground/">Try it in your browser</a></div>
+<p class="lead">One download. Written in safe Rust. Checked against real ARM chips and published science, with the gaps listed openly. Not a QEMU replacement.</p>
+<div class="actions"><a class="button" href="https://github.com/hffgzktbcc-blip/ounce-core/releases/latest">Download v1.2.0</a><a class="button secondary" href="playground/playground/">Try it in your browser</a></div>
 </section>
 
 <section id="get-started" aria-labelledby="try">
 <h2 id="try">Try it</h2>
-<pre><code>curl -LO https://github.com/hffgzktbcc-blip/ounce-core/releases/download/v1.3.0/ounce-core-macos-arm64.tar.gz
+<pre><code>curl -LO https://github.com/hffgzktbcc-blip/ounce-core/releases/download/v1.2.0/ounce-core-macos-arm64.tar.gz
 tar xzf ounce-core-macos-arm64.tar.gz                 # gives ./ounce-core
 curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-core/main/tests/linux-elf/bin/hello.elf
 ./ounce-core run-elf hello.elf --trace-syscalls --report-json=report.json</code></pre>
@@ -48,11 +48,8 @@ curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-core/main/tests
 <p>RECOVERY dexamethasone trial: 2 of 2 percentages reproduce (482/2104 = 22.9%, 1110/4321 = 25.7%). Exoplanet transit ephemerides: the claimed ephemerides match observations for 218 of 382 rows. Orbit table: <strong>does not reproduce</strong> (0 of 4 rows), a published miss.</p>
 <p>Receipts: <a href="https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/papers/32678530/2026-12-09">trial</a> · <a href="https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/papers/2202.03401/2026-12-09">exoplanets</a> · <a href="https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/papers/s42496/2026-12-08">orbit table</a></p></div>
 <div class="card"><h3>Analogue Hawking radiation</h3>
-<p>A classical fluid-flow analogue of a black-hole horizon: a small configuration run under ounce-core matched native Python on an Apple M3 on all three engines. The large 2,000-trajectory run was done natively, outside the emulator. On 26 December, 480 of 6,000 full-length trajectories also ran under ounce-core, all identical to an Arm chip. A computer model, not a black hole.</p>
+<p>A classical fluid-flow analogue of a black-hole horizon: a small configuration run under ounce-core matched native Python on an Apple M3 on all three engines. The large 2,000-trajectory run was done natively, outside the emulator.</p>
 <p><a href="https://github.com/hffgzktbcc-blip/ounce-artifacts/tree/main/analogue-hawking">Hawking archive</a></p></div>
-<div class="card"><h3>Quantum calculations</h3>
-<p>Classical simulations, no quantum hardware. The hydrogen molecule's ground-state energy from arXiv:0907.3642 comes within 1e-4 Ha of the printed value, and ounce-core and QEMU print the same bytes (the reference there is QEMU, not a chip). Small Rydberg-atom runs are compared with Pasqal's free cloud simulator.</p>
-<p>Receipts: <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/science/paper-receipts/0907.3642/RECEIPT.md">molecule</a> · <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/science/paper-receipts/pasqal-rydberg/RECEIPT.md">atoms</a></p></div>
 <div class="card"><h3>Real ARM chips</h3>
 <p>The instruction fuzzer ran 68,929 integer instruction words on an Apple M3 and an Arm server chip: 0 mismatches.</p>
 <p><a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/verify/insn-fuzzer/README.md">Fuzzer method and results</a></p></div>
@@ -66,7 +63,7 @@ curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-core/main/tests
 <div><h3>Use ounce-core when</h3>
 <ul><li>you want to check whether an ARM64 Linux program gives the right answer against a real chip or a published value</li><li>from one download on Windows, Mac or Linux</li></ul></div>
 <div><h3>Use QEMU or a native ARM machine when</h3>
-<ul><li>you need ARM containers or whole applications</li><li>you need networking or real parallel threads</li><li>you need speed: on one measured program, Tier-4 ran about 70 times slower than the chip (<a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/verify/long-run-speed/README.md">measurement</a>)</li></ul></div>
+<ul><li>you need ARM containers or whole applications</li><li>you need networking, <code>fork</code> or real parallel threads</li><li>you need speed: on one measured program, Tier-4 ran about 70 times slower than the chip (<a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/verify/long-run-speed/README.md">measurement</a>)</li></ul></div>
 </div>
 </section>
 
@@ -78,6 +75,10 @@ curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-core/main/tests
 <p>No outside developer has independently reproduced these results yet.</p>
 </section>
 
+<section aria-labelledby="video">
+<h2 id="video">Watch the 90-second overview</h2>
+<video class="video" controls muted playsinline preload="none" poster="assets/ounce-core-poster.jpg" aria-label="A 90-second silent overview: one program, three engines, one reference, and the bugs it found."><source src="assets/ounce-core-main.mp4" type="video/mp4"></video>
+</section>
 </main>
 <footer>
 <p><a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/LIMITS.md">Limits</a> · <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/science/README.md">Science</a> · <a href="https://github.com/hffgzktbcc-blip/ounce-core/blob/main/docs/REPRODUCE.md">Reproduce</a></p>
