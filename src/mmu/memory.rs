@@ -253,7 +253,8 @@ pub struct Page {
     pub perm: Permission,
     /// Set when a block cache has compiled instructions from this page.
     pub holds_code: bool,
-    /// Value of `Memory::code_write_gen` at the last write to this page while it held code.
+    /// Value of `Memory::code_write_gen` when code at this address last changed: at a write to this page while it held
+    /// code, or when it replaced a page that did. A page that replaces this one starts with it.
     pub code_write_gen: u64,
     /// Guarded page (the stage-1 `GP` bit, FEAT_BTI): indirect branches into it need a landing pad.
     pub guarded: bool,
@@ -467,7 +468,7 @@ pub struct Memory {
     /// Bumped on writes and mapping changes that affect pages holding cached code.
     /// Block caches compare it against the value they last saw to detect self-modifying code.
     code_write_gen: u64,
-    /// Last invalidation generation for unmapped pages that held cached code. Retained until a
+    /// Last invalidation generation for unmapped pages that held cached code or replaced one that did. Retained until a
     /// replacement mapping is installed so unmap+remap between cache sweeps remains observable.
     unmapped_code_gen: U64Map<u64>,
     /// Bumped whenever executable pages are mapped (native execution rewrites new code then).
@@ -797,10 +798,15 @@ impl Memory {
                 self.guarded_pages -= 1;
             }
             let mut page = Page::with_data(data(), perm);
-            if self.pages.get(&page_idx).is_some_and(|old| old.holds_code) {
-                // Remapping over cached code replaces it.
-                self.code_write_gen += 1;
-                page.code_write_gen = self.code_write_gen;
+            if let Some(old) = self.pages.get(&page_idx) {
+                page.code_write_gen = if old.holds_code {
+                    // Remapping over cached code replaces it.
+                    self.code_write_gen += 1;
+                    self.code_write_gen
+                } else {
+                    // A cache that has not looked since may hold code of the page before the old one.
+                    old.code_write_gen
+                };
             } else if let Some(generation) = self.unmapped_code_gen.remove(&page_idx) {
                 // Preserve an unmap invalidation when the page is remapped before a JIT cache
                 // gets a chance to observe that the address was unmapped.
@@ -959,19 +965,23 @@ impl Memory {
                 if page.holds_code {
                     self.code_write_gen += 1;
                     self.unmapped_code_gen.insert(src_page_idx, self.code_write_gen);
+                } else if page.code_write_gen != 0 {
+                    self.unmapped_code_gen.insert(src_page_idx, page.code_write_gen);
                 }
 
-                let replaced_code = self.pages.remove(&dst_page_idx).is_some_and(|old| {
+                let mut replaced_code = false;
+                let mut prior_generation = self.unmapped_code_gen.remove(&dst_page_idx);
+                if let Some(old) = self.pages.remove(&dst_page_idx) {
                     if old.guarded {
                         self.guarded_pages -= 1;
                     }
-                    old.holds_code
-                });
-                let prior_unmapped_generation = self.unmapped_code_gen.remove(&dst_page_idx);
+                    replaced_code = old.holds_code;
+                    prior_generation = Some(old.code_write_gen);
+                }
                 if replaced_code {
                     self.code_write_gen += 1;
                     page.code_write_gen = self.code_write_gen;
-                } else if let Some(generation) = prior_unmapped_generation {
+                } else if let Some(generation) = prior_generation {
                     page.code_write_gen = page.code_write_gen.max(generation);
                 }
 
@@ -1015,6 +1025,9 @@ impl Memory {
                 if page.holds_code {
                     self.code_write_gen += 1;
                     self.unmapped_code_gen.insert(page_idx, self.code_write_gen);
+                } else if page.code_write_gen != 0 {
+                    // A cache that has not looked since may hold code of the page before this one.
+                    self.unmapped_code_gen.insert(page_idx, page.code_write_gen);
                 }
             }
         }
@@ -2005,6 +2018,38 @@ mod fault_atomicity_tests {
         );
         drop(memory);
         assert_eq!(held(), 0);
+    }
+
+    #[test]
+    fn a_code_change_is_still_seen_after_the_page_is_replaced_again() {
+        const CODE: u64 = 0x1000;
+        const SPARE: u64 = 0x8000;
+        type Replace = fn(&mut Memory);
+        let ways: [(&str, Replace); 3] = [
+            ("map", |m| m.map_range(CODE, PAGE_SIZE, Permission::READ_WRITE_EXECUTE)),
+            ("unmap and map", |m| {
+                m.unmap_range(CODE, PAGE_SIZE);
+                m.map_range(CODE, PAGE_SIZE, Permission::READ_WRITE_EXECUTE);
+            }),
+            ("move", |m| {
+                m.map_range(SPARE, PAGE_SIZE, Permission::READ_WRITE_EXECUTE);
+                m.move_range(SPARE, CODE, PAGE_SIZE);
+            }),
+        ];
+        for (first_name, first) in ways {
+            for (second_name, second) in ways {
+                let mut memory = Memory::new();
+                memory.map_range(CODE, PAGE_SIZE, Permission::READ_WRITE_EXECUTE);
+                memory.mark_code_range(CODE, CODE + 4);
+                let seen = memory.code_write_gen;
+                first(&mut memory);
+                second(&mut memory);
+                assert!(
+                    memory.code_written_since(CODE, CODE + 4, seen),
+                    "{first_name}, then {second_name}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -18,7 +18,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
   ([limits](docs/LIMITS.md#host-memory-for-translated-code-is-capped-per-tier)). With `--deterministic`, Tier-4 can
   report other instruction and system call counts than before for programs with several processes.
 - Fixed: in `run-elf`, a program that mapped code again at the same address with the same bytes and then changed it could
-  go on running the old instructions.
+  go on running the old instructions. On Tier-3 and Tier-4 so could a program that replaced code by a new mapping twice
+  before it ran that code again.
 - Verify: `once_cell` 1.21.4's test suite (75 tests) is in `scripts/verify/crates.sh`.
 - Fixed: the SVE2 unpredicated `SQDMULH` and `SQRDMULH` on 64-bit elements gave the most negative value where both
   inputs are the most negative value; an Arm chip gives the largest positive value. A debug build stopped on the

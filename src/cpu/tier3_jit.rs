@@ -1,7 +1,7 @@
 use super::interpreter::Cpu;
 use super::tier2_jit::{BlockExit, Tier2Block};
 use crate::mmu::Memory;
-use crate::mmu::u64_map::U64Map;
+use crate::mmu::u64_map::{U64Map, give_back_room};
 use std::sync::Arc;
 
 /// A fused execution trace (Super-Block) combining multiple hot basic blocks
@@ -177,6 +177,9 @@ impl Tier3JitEngine {
         std::mem::swap(&mut self.hot_pc_counters, &mut code.hot_pc_counters);
         std::mem::swap(&mut self.cached_insns, &mut code.cached_insns);
         std::mem::swap(&mut self.seen_code_gen, &mut code.seen_code_gen);
+        // `code` is put aside now
+        give_back_room(&mut code.super_blocks);
+        give_back_room(&mut code.hot_pc_counters);
     }
 
     /// Live super-blocks, the instructions in them, and hot counters.
@@ -525,5 +528,18 @@ mod tests {
         run_to_svc(&mut engine, &mut cpu, &mut mmu);
         assert_eq!(cpu.regs.read_x(0), 600);
         assert!(engine.hot_pc_counters.len() <= 8);
+    }
+    #[test]
+    fn code_put_aside_gives_back_room_that_freed_code_left() {
+        let mut engine = Tier3JitEngine::new();
+        for pc in 0..100_000 {
+            engine.hot_pc_counters.insert(pc, 1);
+        }
+        engine.hot_pc_counters.clear();
+        engine.super_blocks.reserve(100_000);
+        let mut code = Tier3Code::default();
+        engine.swap_code(&mut code);
+        assert!(code.hot_pc_counters.capacity() <= 8192);
+        assert!(code.super_blocks.capacity() <= 8192);
     }
 }
