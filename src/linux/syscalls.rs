@@ -1359,7 +1359,7 @@ impl Process {
             Inode {
                 kind: InodeKind::Directory,
                 ino: 3,
-                mode: 0o40777,
+                mode: 0o41777,
                 nlink: 2,
                 times: FileTimes::at(started_at),
             },
@@ -7292,9 +7292,11 @@ impl Process {
         if norm == "/proc/self/stat" {
             return Ok(StatMeta::new(6, PROC_STAT_INO, 0o100444, 1, 0, 0));
         }
-        if norm == "/tmp" || norm == "/var/tmp" {
-            let tmp = StatMeta::new(10, 3, 0o40777, 2, 0, 4096);
-            return Ok(self.inodes().get(&3).map_or(tmp, |inode| tmp.dated(inode.times)));
+        if norm == "/tmp" || norm == "/var/tmp" || norm == "/dev/shm" {
+            let tmp = StatMeta::new(10, 3, 0o41777, 2, 0, 4096);
+            return Ok(self.inodes().get(&3).map_or(tmp, |inode| {
+                StatMeta::new(10, 3, inode.mode, inode.nlink, 0, 4096).dated(inode.times)
+            }));
         }
         if norm == "/dev" {
             return Ok(StatMeta::new(5, 3, 0o40755, 2, 0, 4096));
