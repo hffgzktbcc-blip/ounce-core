@@ -4,6 +4,11 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Changed: in `run-elf`, private anonymous memory (`mmap`, `mprotect` of a reservation, `brk`) takes host memory only
+  when the guest writes it, `mremap` moves pages without copying them, and `MADV_DONTNEED` gives them back. A process may
+  now have 16 GiB mapped (was 1 GiB); all of a run's processes together may still hold 4 GiB. Programs that start a
+  thousand threads with default stacks now run.
+- Verify: `once_cell` 1.21.4's test suite (75 tests) is in `scripts/verify/crates.sh`.
 - Fixed: the SVE2 unpredicated `SQDMULH` and `SQRDMULH` on 64-bit elements gave the most negative value where both
   inputs are the most negative value; an Arm chip gives the largest positive value. A debug build stopped on the
   overflow.

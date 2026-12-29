@@ -186,8 +186,13 @@ impl Drop for PageData {
 
 impl PageData {
     fn zeroed() -> Self {
+        Self::sharing(&Rc::new(Frame::new([0u8; PAGE_SIZE])))
+    }
+
+    /// One more address space entry for `frame`.
+    fn sharing(frame: &Rc<Frame>) -> Self {
         charge(PAGE_ENTRY_BYTES);
-        Self(Rc::new(Frame::new([0u8; PAGE_SIZE])))
+        Self(Rc::clone(frame))
     }
 
     #[inline]
@@ -448,6 +453,8 @@ fn absent_write(past_eof: &std::collections::BTreeMap<u64, Permission>, addr: u6
 pub struct Memory {
     /// Maps 4KB-aligned virtual page numbers (VA >> 12) to allocated pages
     pages: PageTable,
+    /// The page of zeros that untouched pages share, once there are any.
+    zeros: Option<Rc<Frame>>,
     /// Pages of a file mapping that lie wholly past the end of the file, by page number, with the
     /// mapping's permissions. They hold no bytes, so every access faults; Linux raises SIGBUS there.
     past_eof: std::collections::BTreeMap<u64, Permission>,
@@ -482,6 +489,7 @@ impl Clone for Memory {
     fn clone(&self) -> Self {
         Self {
             pages: self.pages.clone(),
+            zeros: self.zeros.clone(),
             past_eof: self.past_eof.clone(),
             shared: self.shared.clone(),
             record_charge: self.record_charge.clone(),
@@ -499,6 +507,7 @@ impl Memory {
     pub fn new() -> Self {
         Self {
             pages: PageTable::default(),
+            zeros: None,
             past_eof: Default::default(),
             shared: BTreeMap::new(),
             record_charge: Charge::default(),
@@ -538,8 +547,26 @@ impl Memory {
 
     /// Mapped pages `(start, end, perm)` merged into runs of equal permission, in address order.
     pub fn regions(&self) -> Vec<(u64, u64, Permission)> {
-        let mut keys: Vec<(u64, Permission)> = self.pages.iter().map(|(k, page)| (k, page.perm)).collect();
-        keys.sort_unstable_by_key(|&(k, _)| k);
+        self.regions_in(0, u64::MAX)
+    }
+
+    /// [`Memory::regions`] of the pages that `start..end` touches.
+    pub(crate) fn regions_in(&self, start: u64, end: u64) -> Vec<(u64, u64, Permission)> {
+        if end <= start {
+            return Vec::new();
+        }
+        let (first, last) = (start >> 12, (end - 1) >> 12);
+        // A range wider than the address space holds pages visits the mapped pages, not every index.
+        let keys: Vec<(u64, Permission)> = if last - first >= self.pages.len() as u64 {
+            let mapped = self.pages.iter().filter(|(k, _)| (first..=last).contains(k));
+            let mut keys: Vec<_> = mapped.map(|(k, page)| (k, page.perm)).collect();
+            keys.sort_unstable_by_key(|&(k, _)| k);
+            keys
+        } else {
+            (first..=last)
+                .filter_map(|k| Some((k, self.pages.get(&k)?.perm)))
+                .collect()
+        };
         let mut out: Vec<(u64, u64, Permission)> = Vec::new();
         for (k, perm) in keys {
             match out.last_mut() {
@@ -690,11 +717,63 @@ impl Memory {
         self.map_pages(base_addr, size, perm, PageData::zeroed);
     }
 
-    /// [`Memory::map_range`] for memory a guest mostly never touches, the stack: the pages share one page of zeros,
-    /// and each gets its own at its first write, as a forked child's pages do.
+    /// [`Memory::map_range`] for private anonymous memory: the pages share one page of zeros, and each gets its own
+    /// at its first write, as a forked child's pages do.
     pub(crate) fn map_untouched(&mut self, base_addr: u64, size: usize, perm: Permission) {
-        let zeros = PageData::zeroed();
-        self.map_pages(base_addr, size, perm, || zeros.clone());
+        let zeros = self.zeros();
+        self.map_pages(base_addr, size, perm, || PageData::sharing(&zeros));
+    }
+
+    fn zeros(&mut self) -> Rc<Frame> {
+        let zeros = self.zeros.get_or_insert_with(|| Rc::new(Frame::new([0u8; PAGE_SIZE])));
+        Rc::clone(zeros)
+    }
+
+    /// Makes the mapped pages of `start..start + size` (page aligned) untouched again: they read as zeros and
+    /// hold no memory. Their permissions stay.
+    pub(crate) fn discard_range(&mut self, start: u64, size: u64) {
+        let zeros = self.zeros();
+        for (lo, hi, _) in self.regions_in(start, start.saturating_add(size)) {
+            for page_idx in lo >> 12..hi >> 12 {
+                let Some(page) = self.pages.get_mut(&page_idx) else {
+                    continue;
+                };
+                page.data = PageData::sharing(&zeros);
+                if page.holds_code {
+                    self.code_write_gen += 1;
+                    page.code_write_gen = self.code_write_gen;
+                }
+                #[cfg(feature = "nce")]
+                if let Some(arena) = &mut self.arena
+                    && let Err(error) = arena.write(page_idx << 12, &zeros.0)
+                {
+                    eprintln!("[NCE] clearing guest page {:#x} failed: {error}", page_idx << 12);
+                }
+            }
+        }
+    }
+
+    /// Moves the bytes of `src..src + size` to the pages mapped at `dst` (both page aligned, apart from each other)
+    /// without copying them, and unmaps `src`. A page that was never written stays so.
+    pub(crate) fn move_bytes(&mut self, src: u64, dst: u64, size: u64) {
+        for offset in (0..size).step_by(PAGE_SIZE) {
+            let (from, to) = (src + offset, dst + offset);
+            #[cfg(feature = "nce")]
+            if let Some(arena) = &mut self.arena {
+                let mut bytes = [0u8; PAGE_SIZE];
+                if let Err(error) = arena.read(from, &mut bytes).and_then(|()| arena.write(to, &bytes)) {
+                    eprintln!("[NCE] moving guest page {from:#x} -> {to:#x} failed: {error}");
+                }
+                continue;
+            }
+            let Some(data) = self.pages.get(&(from >> 12)).map(|page| page.data.clone()) else {
+                continue;
+            };
+            if let Some(page) = self.pages.get_mut(&(to >> 12)) {
+                page.data = data;
+            }
+        }
+        self.unmap_range(src, size as usize);
     }
 
     fn map_pages(&mut self, base_addr: u64, size: usize, perm: Permission, mut data: impl FnMut() -> PageData) {
@@ -785,6 +864,7 @@ impl Memory {
         }
         Some(Self {
             pages: self.pages.clone(),
+            zeros: self.zeros.clone(),
             past_eof: self.past_eof.clone(),
             record_charge: self.record_charge.clone(),
             guarded_pages: self.guarded_pages,
@@ -797,10 +877,13 @@ impl Memory {
 
     /// Commit missing pages and change permissions without discarding existing bytes.
     pub fn commit_range(&mut self, start: u64, size: usize, perm: Permission) {
-        for addr in (start..start + size as u64).step_by(PAGE_SIZE) {
-            if !self.is_mapped(addr) && self.past_eof(addr).is_none() {
-                self.map_range(addr, PAGE_SIZE, perm);
-            }
+        let end = start + size as u64;
+        let mut at = start;
+        while at < end {
+            let missing = |addr| !self.is_mapped(addr) && self.past_eof(addr).is_none();
+            let run = (at..end).step_by(PAGE_SIZE).take_while(|&addr| missing(addr)).count();
+            self.map_untouched(at, run * PAGE_SIZE, perm);
+            at += (run.max(1) * PAGE_SIZE) as u64;
         }
         self.protect_range(start, size, perm);
     }
@@ -811,13 +894,25 @@ impl Memory {
         for (_, old) in self.past_eof.range_mut(start >> 12..end.div_ceil(PAGE_SIZE as u64)) {
             *old = perm;
         }
-        for (idx, page) in self.pages.iter_mut() {
-            if idx << 12 >= start && idx << 12 < end {
-                if page.holds_code {
-                    self.code_write_gen += 1;
-                    page.code_write_gen = self.code_write_gen;
+        let mut protect = |page: &mut Page| {
+            if page.holds_code {
+                self.code_write_gen += 1;
+                page.code_write_gen = self.code_write_gen;
+            }
+            page.perm = perm;
+        };
+        let pages = start.div_ceil(PAGE_SIZE as u64)..end.div_ceil(PAGE_SIZE as u64);
+        // A range wider than the address space holds pages visits the mapped pages, not every index.
+        if pages.end.saturating_sub(pages.start) >= self.pages.len() as u64 {
+            self.pages
+                .iter_mut()
+                .filter(|(idx, _)| pages.contains(idx))
+                .for_each(|(_, page)| protect(page));
+        } else {
+            for idx in pages {
+                if let Some(page) = self.pages.get_mut(&idx) {
+                    protect(page);
                 }
-                page.perm = perm;
             }
         }
         if perm.execute {

@@ -40,7 +40,7 @@ does **not** show.
   - [Standard input is empty](#standard-input-is-empty)
   - [select/pselect (pselect6)](#selectpselect-pselect6)
   - [Scheduler, priority and identity calls](#scheduler-priority-and-identity-calls)
-  - [madvise zeroes private anonymous pages on MADV_DONTNEED.](#madvise-zeroes-private-anonymous-pages-on-madv_dontneed)
+  - [madvise gives back private anonymous pages on MADV_DONTNEED.](#madvise-gives-back-private-anonymous-pages-on-madv_dontneed)
   - [Static, PIE and dynamically linked executables.](#static-pie-and-dynamically-linked-executables)
   - [Partial SVE; not implemented: full SVE, SVE2, SME and MTE.](#partial-sve-not-implemented-full-sve-sve2-sme-and-mte)
 - [Unknown Linux syscalls](#unknown-linux-syscalls)
@@ -150,9 +150,12 @@ does **not** show.
 - One GitHub `ubuntu-24.04-arm` run of four single-threaded drivers.
 - Only Tier-4 ran the full sizes; the interpreter and Tier-3 ran 1/16 sizes.
 - Correctness only, no speed claim.
-- Each workload fits under `run-elf`'s memory limits (1 GiB `mmap` in total, 512 MiB `brk`
-  growth); a program needing more fails with `ENOMEM`.
-- `mremap` with `MREMAP_MAYMOVE` can move `brk` pages, as on Linux, and the moved block then counts toward the 1 GiB
+- Each workload fits under `run-elf`'s memory limits (1 GiB in one `mmap`, 16 GiB `mmap` in total for
+  each process, 512 MiB `brk` growth); a program needing more fails with `ENOMEM`.
+- Private anonymous memory takes host memory only when it is written, so the 16 GiB may be mostly untouched. What a run
+  really holds is limited to 4 GiB (see processes): a program that writes more stops with status 73, not `ENOMEM`.
+  Shared and file mappings hold their pages from the start. `sysinfo` still reports 1 GiB of memory in all.
+- `mremap` with `MREMAP_MAYMOVE` can move `brk` pages, as on Linux, and the moved block then counts toward the 16 GiB
   `mmap` total.
 
 ### Hashes and evidence are retained
@@ -622,10 +625,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - At most 1,024 live guest processes (the main process included) can exist at once; a fork beyond that fails with
   `EAGAIN`, as at a Linux process limit.
 - All of a run's processes may hold 4 GiB of guest memory together: a page that forked processes still share counts
-  once, and each process's page table counts too, as do the program images, the copies of files that shared
-  mappings keep, and the records of mappings and threads. A run that goes over stops with status 73
-  (`budget_exhausted`) and says so. It is checked between scheduler slices, so a run can pass 4 GiB by what one slice
-  or system call adds.
+  once, a private anonymous page counts from its first write, and each process's page table counts too, as do the
+  program images, the copies of files that shared mappings keep, and the records of mappings and threads. A run that
+  goes over stops with status 73 (`budget_exhausted`) and says so. It is checked between scheduler slices, so a run can
+  pass 4 GiB by what one slice or system call adds.
 - `--cpu=native` cannot fork: its address space is one host window that cannot be copied, so `clone` there fails as
   unsupported (a `kill` aimed at another pid there is `ESRCH`, the guest being the only process).
 - `pidfd_open(pid, flags)` is implemented: `pid` must be positive and exist (a live process, or a zombie of any process;
@@ -859,10 +862,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   process has one nice value and one policy, shared by its threads; neither changes scheduling, and `/proc/self/stat`
   shows 0 for both. `times` reports all CPU time as user time and no children.
 
-### `madvise` zeroes private anonymous pages on `MADV_DONTNEED`.
+### `madvise` gives back private anonymous pages on `MADV_DONTNEED`.
 
-- Calling `madvise` with `MADV_DONTNEED` (`4`) zeroes mapped pages in `MAP_PRIVATE | MAP_ANONYMOUS` mappings and the
-  `brk` heap, while leaving file-backed and `MAP_SHARED` mappings intact.
+- Calling `madvise` with `MADV_DONTNEED` (`4`) gives back the pages of `MAP_PRIVATE | MAP_ANONYMOUS` mappings and the
+  `brk` heap, which then read as zeros, while leaving file-backed and `MAP_SHARED` mappings intact.
 - Other advice values remain no-ops (returning 0, or `EINVAL` for an unaligned address or overflowing length).
 
 ### `mlock`, `mlock2`, `munlock`, `mlockall` and `munlockall` validate flags and ranges as no-ops.

@@ -767,7 +767,11 @@ const PROT_WRITE: u64 = 2;
 const PROT_EXEC: u64 = 4;
 const MAX_BRK_GROWTH: u64 = 512 << 20;
 const MAX_MMAP_CALL: u64 = 1 << 30;
-const MAX_MMAP_TOTAL: u64 = 1 << 30;
+/// What one process may have mapped. Untouched pages hold only their page-table entries; what a run really holds
+/// is limited by the runner's `MAX_GUEST_BYTES`.
+const MAX_MMAP_TOTAL: u64 = 16 << 30;
+/// The memory `sysinfo` reports.
+const TOTAL_RAM: u64 = 1 << 30;
 const MAX_IO_CALL: u64 = 64 << 20;
 const MAX_IOV: u64 = 1024;
 /// Linux's `MAX_RW_COUNT` with 4 KiB pages.
@@ -3508,7 +3512,7 @@ impl Process {
             // sendfile(2) between two files copies; for anything else (pipes, terminals) EINVAL, which is what Linux
             // returns for descriptors it cannot splice, and callers such as busybox then copy with read/write
             71 => self.sys_sendfile(a[0], a[1], a[2], a[3], mmu),
-            // madvise(2): MADV_DONTNEED zeroes private anonymous pages; other advice values are no-ops.
+            // madvise(2): MADV_DONTNEED gives back private anonymous pages; other advice values are no-ops.
             SYS_MADVISE => self.sys_madvise(a[0], a[1], a[2], mmu),
             SYS_MINCORE => self.sys_mincore(a[0], a[1], a[2], mmu),
             // mlock family: no swap exists, so validate flags/range coverage and succeed as no-ops (#1079).
@@ -5632,9 +5636,9 @@ impl Process {
 
     fn sys_sysinfo(&self, info_ptr: u64, mmu: &mut Memory) -> i64 {
         let mut buf = [0u8; 112];
-        let freeram = MAX_MMAP_TOTAL.saturating_sub(self.mmap_total);
+        let freeram = TOTAL_RAM.saturating_sub(self.mmap_total);
         buf[0..8].copy_from_slice(&1i64.to_le_bytes()); // uptime
-        buf[32..40].copy_from_slice(&MAX_MMAP_TOTAL.to_le_bytes()); // totalram
+        buf[32..40].copy_from_slice(&TOTAL_RAM.to_le_bytes()); // totalram
         buf[40..48].copy_from_slice(&freeram.to_le_bytes()); // freeram
         buf[80..82].copy_from_slice(&1u16.to_le_bytes()); // procs
         buf[104..108].copy_from_slice(&1u32.to_le_bytes()); // mem_unit
@@ -8112,7 +8116,7 @@ impl Process {
         }
         let new_end = align_up(addr);
         if new_end > self.brk_mapped_end {
-            mmu.map_range(
+            mmu.map_untouched(
                 self.brk_mapped_end,
                 (new_end - self.brk_mapped_end) as usize,
                 Permission::READ_WRITE,
@@ -8126,9 +8130,10 @@ impl Process {
     }
 
     fn mapped_pages(mmu: &Memory, addr: u64, len: u64) -> u64 {
-        mmu.regions()
+        let end = addr.saturating_add(len);
+        mmu.regions_in(addr, end)
             .iter()
-            .map(|&(s, e, _)| e.min(addr.saturating_add(len)).saturating_sub(s.max(addr)) / PAGE)
+            .map(|&(s, e, _)| e.min(end).saturating_sub(s.max(addr)) / PAGE)
             .sum()
     }
 
@@ -8280,7 +8285,7 @@ impl Process {
 
     pub(super) fn covered(&self, start: u64, end: u64, mmu: &Memory) -> bool {
         let mut ranges: Vec<(u64, u64)> = self.mappings.iter().map(|m| (m.start, m.end)).collect();
-        ranges.extend(mmu.regions().into_iter().map(|(s, e, _)| (s, e)));
+        ranges.extend(mmu.regions_in(start, end).into_iter().map(|(s, e, _)| (s, e)));
         ranges.sort_unstable();
         let mut next = start;
         for (s, e) in ranges {
@@ -8296,8 +8301,7 @@ impl Process {
     }
 
     fn overlaps_mapping(&self, start: u64, end: u64, mmu: &Memory) -> bool {
-        self.mappings.iter().any(|m| m.start < end && m.end > start)
-            || mmu.regions().into_iter().any(|(s, e, _)| s < end && e > start)
+        self.mappings.iter().any(|m| m.start < end && m.end > start) || !mmu.regions_in(start, end).is_empty()
     }
 
     fn accounted_bytes(&self, mmu: &Memory, start: u64, len: u64) -> u64 {
@@ -8469,11 +8473,13 @@ impl Process {
             mmu.protect_range(base, in_file as usize, protection(prot));
             mmu.map_past_eof(base + in_file, len - in_file, protection(prot));
         } else if backed != 0 {
-            mmu.map_range(base, len as usize, protection(prot));
             if shared_anon {
+                mmu.map_range(base, len as usize, protection(prot));
                 for at in (0..len).step_by(PAGE as usize) {
                     mmu.share_page(base + at, SharedFrame::new());
                 }
+            } else {
+                mmu.map_untouched(base, len as usize, protection(prot));
             }
         }
         self.mmap_total = self.mmap_total.saturating_sub(old) + backed;
@@ -8634,9 +8640,9 @@ impl Process {
         let Some(base) = self.free_span(self.mmap_next, new_len, Some((old, old + old_len)), mmu) else {
             return -ENOMEM;
         };
-        let mut data = vec![0u8; old_len as usize];
         // An execute-only mapping still moves: the kernel remaps its pages without reading them.
-        if mmu.read_bytes(old, &mut data).is_err() && mmu.fetch_bytes(old, &mut data).is_err() {
+        let perms = mmu.regions_in(old, old + old_len);
+        if !perms.iter().all(|(.., p)| p.read) && !perms.iter().all(|(.., p)| p.execute) {
             return -EFAULT;
         }
         let file = self
@@ -8653,19 +8659,8 @@ impl Process {
         });
         self.count_mappings();
         self.mmap_next = base + new_len;
-        mmu.map_range(
-            base,
-            new_len as usize,
-            Permission {
-                read: true,
-                write: true,
-                execute: false,
-            },
-        );
-        if mmu.write_bytes(base, &data).is_err() {
-            return -EFAULT;
-        }
-        mmu.unmap_range(old, old_len as usize);
+        mmu.map_untouched(base, new_len as usize, Permission::READ_WRITE);
+        mmu.move_bytes(old, base, old_len);
         self.mmap_total = rest + new_len;
         base as i64
     }
@@ -8702,8 +8697,9 @@ impl Process {
         })
     }
 
-    /// `madvise(addr, len, advice)`: `MADV_DONTNEED` zeroes private anonymous pages (`MAP_PRIVATE |
-    /// MAP_ANONYMOUS` and the `brk` heap); file-backed/shared mappings and other advice values are left intact.
+    /// `madvise(addr, len, advice)`: `MADV_DONTNEED` gives back private anonymous pages (`MAP_PRIVATE |
+    /// MAP_ANONYMOUS` and the `brk` heap), which then read as zeros; file-backed/shared mappings and other advice
+    /// values are left intact.
     fn sys_madvise(&mut self, addr: u64, len: u64, advice: u64, mmu: &mut Memory) -> i64 {
         if !addr.is_multiple_of(PAGE) || len > u64::MAX - (PAGE - 1) {
             return -EINVAL;
@@ -8724,31 +8720,8 @@ impl Process {
         if self.brk_mapped_end > self.brk_start && self.brk_start < end && self.brk_mapped_end > addr {
             ranges.push((self.brk_start.max(addr), self.brk_mapped_end.min(end)));
         }
-        if ranges.is_empty() {
-            return 0;
-        }
-        let regions = mmu.regions();
-        let zero = [0u8; PAGE as usize];
         for (lo, hi) in ranges {
-            for &(rs, re, perm) in &regions {
-                let ms = lo.max(rs);
-                let me = hi.min(re);
-                if ms >= me {
-                    continue;
-                }
-                if !perm.write {
-                    mmu.protect_range(ms, (me - ms) as usize, Permission::READ_WRITE);
-                }
-                let mut cur = ms;
-                while cur < me {
-                    let chunk = (me - cur).min(PAGE) as usize;
-                    let _ = mmu.write_bytes(cur, &zero[..chunk]);
-                    cur += chunk as u64;
-                }
-                if !perm.write {
-                    mmu.protect_range(ms, (me - ms) as usize, perm);
-                }
-            }
+            mmu.discard_range(lo, hi - lo);
         }
         0
     }
@@ -9849,6 +9822,32 @@ fn random_bytes(rng: &Cell<u64>, n: usize) -> Vec<u8> {
     }
     data.truncate(n);
     data
+}
+
+#[cfg(test)]
+mod mmap_limit_tests {
+    use super::*;
+
+    /// Mappings that take no memory still stop at the limit, whichever call makes them.
+    #[test]
+    fn the_mmap_total_is_limited() {
+        let mut proc = Process::new_deterministic(0x10_0000);
+        let mut mem = Memory::new();
+        let anon = |len, prot| [0, len, prot, MAP_PRIVATE | MAP_ANONYMOUS, u64::MAX, 0];
+        let reserved = proc.sys_mmap(anon(2 * PAGE, 0), &mut mem).unwrap() as u64;
+        proc.mmap_total = MAX_MMAP_TOTAL - PAGE;
+        assert_eq!(proc.sys_mmap(anon(2 * PAGE, 3), &mut mem), Ok(-ENOMEM));
+        assert_eq!(proc.sys_mprotect([reserved, 2 * PAGE, 3, 0, 0, 0], &mut mem), -ENOMEM);
+        let last = proc.sys_mmap(anon(PAGE, 3), &mut mem).unwrap();
+        assert!(last > 0);
+        assert_eq!(
+            proc.sys_mremap([last as u64, PAGE, 2 * PAGE, MREMAP_MAYMOVE, 0, 0], &mut mem),
+            -ENOMEM
+        );
+        assert_eq!(proc.sys_mmap(anon(PAGE, 3), &mut mem), Ok(-ENOMEM));
+        assert_eq!(proc.sys_munmap(last as u64, PAGE, &mut mem), 0);
+        assert!(proc.sys_mmap(anon(PAGE, 3), &mut mem).unwrap() > 0);
+    }
 }
 
 #[cfg(test)]

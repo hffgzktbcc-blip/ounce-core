@@ -69,6 +69,27 @@ mod budget_tests {
         }
     }
 
+    /// The page bytes live in the host window here, so moving and discarding pages has to reach it.
+    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+    #[test]
+    fn moved_and_discarded_pages_change_in_the_host_window() {
+        let arena = ounce_nce::Arena::reserve(1 << 32).unwrap();
+        let old = arena.base() + 0x10_0000;
+        let new = old + 0x10_0000;
+        let mut memory = Memory::with_arena(arena);
+        memory.map_untouched(old, 0x2_0000, Permission::READ_WRITE);
+        memory.write_u64(old + 0x1008, 7).unwrap();
+        memory.map_untouched(new, 0x4_0000, Permission::READ_WRITE);
+        memory.move_bytes(old, new, 0x2_0000);
+        assert_eq!(memory.read_u64(new + 0x1008).unwrap(), 7);
+        assert_eq!(memory.read_u64(new + 0x3_0008).unwrap(), 0);
+        assert!(memory.read_u64(old + 0x1008).is_err());
+        memory.write_u64(new + 0x2008, 8).unwrap();
+        memory.discard_range(new + 0x1000, 0x1000);
+        assert_eq!(memory.read_u64(new + 0x1008).unwrap(), 0);
+        assert_eq!(memory.read_u64(new + 0x2008).unwrap(), 8);
+    }
+
     #[test]
     fn rewritten_page_metadata_changes_are_rejected_on_every_host() {
         for change in 0..4 {

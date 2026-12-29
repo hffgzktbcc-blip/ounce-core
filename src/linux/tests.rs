@@ -9187,6 +9187,116 @@ fn short_real_nanosleep_waits_and_counts_toward_the_limit() {
     );
 }
 
+/// Guest memory is allocated when it is written: `guest_bytes` grows by whole pages only then.
+#[test]
+fn anonymous_memory_is_allocated_only_when_written() {
+    use super::syscalls::{Outcome, Process, SYS_BRK, SYS_MADVISE, SYS_MMAP, SYS_MPROTECT, SYS_MREMAP, SYS_MUNMAP};
+    use crate::mmu::{Memory, memory::guest_bytes};
+    const MIB: u64 = 1 << 20;
+    const PRIVATE_ANON: u64 = 0x22;
+    const SHARED_ANON: u64 = 0x21;
+    const BRK: u64 = 0x10_0000;
+    let mut proc = Process::new_deterministic(BRK);
+    let mut mem = Memory::new();
+    let mut out = Capture::default();
+    let mut call = |mem: &mut Memory, nr, args| match proc.dispatch(nr, args, mem, &mut out) {
+        Outcome::Return(v) => v as u64,
+        other => panic!("syscall {nr}: {other:?}"),
+    };
+    // What a page's record costs is far less than the page.
+    let start = guest_bytes();
+    let held = || guest_bytes() - start;
+    let records = |bytes: u64| bytes / 32;
+
+    // mmap: 2.5 GiB of it, more than fits if each page took memory.
+    let maps: Vec<u64> = (0..5)
+        .map(|_| call(&mut mem, SYS_MMAP, [0, 512 * MIB, 3, PRIVATE_ANON, u64::MAX, 0]))
+        .collect();
+    assert!(maps.iter().all(|&m| (m as i64) > 0), "{maps:x?}");
+    assert!(held() < records(2560 * MIB), "{}", held());
+    mem.write_u64(maps[4] + 0x1008, 7).unwrap();
+    assert_eq!(mem.read_u64(maps[4] + 0x1008).unwrap(), 7);
+    assert_eq!(mem.read_u64(maps[4] + 0x2008).unwrap(), 0);
+    assert_eq!(mem.read_u64(maps[0] + 0x1008).unwrap(), 0);
+    for &m in &maps {
+        assert_eq!(call(&mut mem, SYS_MUNMAP, [m, 512 * MIB, 0, 0, 0, 0]), 0);
+    }
+    assert!(held() < MIB, "{}", held());
+
+    // mprotect of a reservation
+    let reserved = call(&mut mem, SYS_MMAP, [0, 64 * MIB, 0, PRIVATE_ANON, u64::MAX, 0]);
+    assert_eq!(
+        call(&mut mem, SYS_MPROTECT, [reserved + 0x1000, 32 * MIB, 3, 0, 0, 0]),
+        0
+    );
+    assert!(held() < records(64 * MIB), "{}", held());
+
+    // brk
+    assert_eq!(call(&mut mem, SYS_BRK, [BRK + 64 * MIB, 0, 0, 0, 0, 0]), BRK + 64 * MIB);
+    assert!(held() < records(128 * MIB), "{}", held());
+    mem.write_u64(BRK, 1).unwrap();
+    assert_eq!(mem.read_u64(BRK + 0x1000).unwrap(), 0);
+
+    // mremap: what was written moves, and nothing else is allocated
+    let old = call(&mut mem, SYS_MMAP, [0, 64 * MIB, 3, PRIVATE_ANON, u64::MAX, 0]);
+    mem.write_u64(old + 3 * 0x1000, 0x1234).unwrap();
+    let before = held();
+    let new = call(&mut mem, SYS_MREMAP, [old, 64 * MIB, 128 * MIB, 1, 0, 0]);
+    assert_ne!(new, old);
+    assert!(held() - before < records(128 * MIB), "{} to {}", before, held());
+    assert_eq!(mem.read_u64(new + 3 * 0x1000).unwrap(), 0x1234);
+    assert_eq!(mem.read_u64(new + 2 * 0x1000).unwrap(), 0);
+    assert_eq!(mem.read_u64(new + 128 * MIB - 8).unwrap(), 0);
+    assert!(!mem.is_mapped(old));
+
+    // MADV_DONTNEED gives written pages back, read-only ones too
+    let before = held();
+    for page in 0..256 {
+        mem.write_u64(new + page * 0x1000, page + 1).unwrap();
+    }
+    assert!(held() - before >= 255 * 4096);
+    assert_eq!(call(&mut mem, SYS_MPROTECT, [new, 0x1000, 1, 0, 0, 0]), 0);
+    assert_eq!(call(&mut mem, SYS_MADVISE, [new, MIB, 4, 0, 0, 0]), 0);
+    assert_eq!(held(), before - 4096, "the page written before mremap goes too");
+    assert_eq!(mem.read_u64(new).unwrap(), 0);
+    assert_eq!(mem.read_u64(new + 255 * 0x1000).unwrap(), 0);
+    assert!(mem.write_u64(new, 1).is_err(), "still read-only");
+    mem.write_u64(new + 0x1000, 9).unwrap();
+    assert_eq!(mem.read_u64(new + 0x1000).unwrap(), 9);
+    assert_eq!(mem.read_u64(new + 0x2000).unwrap(), 0);
+
+    // A shared mapping has its pages from the start.
+    let before = held();
+    call(&mut mem, SYS_MMAP, [0, MIB, 3, SHARED_ANON, u64::MAX, 0]);
+    assert!(held() - before >= MIB);
+}
+
+/// A write to an untouched page belongs to the process that made it, whichever side of the fork.
+#[test]
+fn untouched_pages_stay_apart_after_a_fork() {
+    use super::syscalls::{Outcome, Process, SYS_MADVISE, SYS_MMAP};
+    use crate::mmu::Memory;
+    let mut proc = Process::new_deterministic(0x10_0000);
+    let mut parent = Memory::new();
+    let mut out = Capture::default();
+    let Outcome::Return(at) = proc.dispatch(SYS_MMAP, [0, 0x3000, 3, 0x22, u64::MAX, 0], &mut parent, &mut out) else {
+        panic!("mmap failed");
+    };
+    let at = at as u64;
+    parent.write_u64(at, 1).unwrap();
+    let mut child = parent.clone();
+    child.write_u64(at + 0x1000, 2).unwrap();
+    parent.write_u64(at + 0x2000, 3).unwrap();
+    assert_eq!(parent.read_u64(at + 0x1000).unwrap(), 0);
+    assert_eq!(child.read_u64(at + 0x2000).unwrap(), 0);
+    assert_eq!(
+        proc.dispatch(SYS_MADVISE, [at, 0x3000, 4, 0, 0, 0], &mut child, &mut out),
+        Outcome::Return(0)
+    );
+    assert_eq!(child.read_u64(at).unwrap(), 0);
+    assert_eq!(parent.read_u64(at).unwrap(), 1);
+}
+
 #[test]
 fn madvise_dontneed_zeroes_private_anonymous_pages_and_preserves_other_mappings() {
     use super::syscalls::{EINVAL, Outcome, Process, SYS_BRK, SYS_CLOSE, SYS_MADVISE, SYS_MMAP, SYS_OPENAT, SYS_WRITE};
