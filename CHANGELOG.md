@@ -26,7 +26,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
   is posted again before it runs can look the same, and is then scheduled differently although nothing shut it out
   ([limits](docs/LIMITS.md#threads-are-scheduled-not-parallel)).
 - Verify: `crossbeam-channel` 0.5.17 joins `scripts/verify/crates.sh`. Its 15 test binaries, 391 tests, give the same
-  per-test results under `run-elf` on Tier-4 as natively on an x86-64 Linux host.
+  per-test results under `run-elf` on Tier-4 as natively, on an x86-64 Linux host and on `ubuntu-24.04-arm`.
 
 ## v1.3.0 (2026-12-28)
 
