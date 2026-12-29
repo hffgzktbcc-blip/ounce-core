@@ -24,7 +24,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
   three), and `javac` of a two-line file and then running it takes 93 s on Tier-3 and 298 s on Tier-4 (interpreter:
   118 s; one run). Tier-4 is still the slowest of the three here.
 - Fixed: in `run-elf`, a program that mapped code again at the same address with the same bytes and then changed it could
-  go on running the old instructions.
+  go on running the old instructions. On Tier-3 and Tier-4 so could a program that replaced code by a new mapping twice
+  before it ran that code again.
 - Verify: `once_cell` 1.21.4's test suite (75 tests) is in `scripts/verify/crates.sh`.
 - Fixed: the SVE2 unpredicated `SQDMULH` and `SQRDMULH` on 64-bit elements gave the most negative value where both
   inputs are the most negative value; an Arm chip gives the largest positive value. A debug build stopped on the

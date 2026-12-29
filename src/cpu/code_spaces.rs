@@ -28,8 +28,10 @@ pub struct CodeSpaces {
 }
 
 impl CodeSpaces {
-    /// Address spaces whose code is put aside at most. It bounds what an address space costs with little code in it:
-    /// about half a MiB of tables.
+    /// Address spaces whose code is put aside at most. The caps bound the code of all of them together, and this bounds
+    /// what each costs besides: about half a MiB of tables that are there from the start, and room for up to 8,192
+    /// entries that are not in use in each table that grows. Room beyond that and twice the entries is given back when
+    /// the code is put aside.
     pub const MAX_PARKED: usize = 64;
 
     /// `cpu` and the engine hold code of `space` only, or none.
@@ -56,6 +58,7 @@ impl CodeSpaces {
             next.usage = usage(cpu, engine);
             std::mem::swap(&mut cpu.jit, &mut next.decoded);
             engine.swap_code(&mut next.code);
+            next.decoded.trim();
             // `next` now holds the code of the address space that ran until now
             std::mem::swap(&mut self.running, &mut next.space);
             self.parked.push(next);
@@ -359,6 +362,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Nothing runs the page between the two mappings, so no engine marks the first new one as code.
+    #[test]
+    fn code_mapped_anew_twice_before_it_runs_again_is_not_the_old_code() {
+        for &tier in TIERS {
+            for unmap in [false, true] {
+                let (a, b) = (space(1), space(9));
+                let mut m = Machine::new(&a, tier);
+                m.heat(&a, 1);
+                m.heat(&b, 9);
+                for value in [2, 3] {
+                    if unmap {
+                        a.borrow_mut().unmap_range(CODE, 4096);
+                    }
+                    a.borrow_mut().map_range(CODE, 4096, RWX);
+                    write_code(&a, value);
+                }
+                assert_eq!(m.run(&a), 3, "{tier:?} unmap={unmap}");
+                m.heat(&a, 3);
+            }
+        }
+    }
+
+    /// A cache that reaches its cap is emptied; its tables must not stay that large when it is put aside.
+    #[test]
+    fn code_put_aside_does_not_keep_the_tables_of_code_that_was_freed() {
+        const PAST_THE_CAP: u64 = JitBlockCache::MAX_ENTRIES as u64 + 0x3000;
+        let mut mmu = Memory::new();
+        mmu.map_range(CODE, 4 * PAST_THE_CAP as usize, RWX);
+        for i in 0..PAST_THE_CAP {
+            mmu.write_u32(CODE + 4 * i, 0xD503_201F).unwrap(); // nop
+        }
+        let a = MmuHandle::new(mmu);
+        let b = a.cow_copy();
+        let mut m = Machine::new(&a, CpuTier::Interpreter);
+        m.cpu.regs.pc = CODE;
+        let got = m
+            .engine
+            .run_slice(&mut m.cpu, &mut a.borrow_mut(), PAST_THE_CAP as usize);
+        assert_eq!(got.0, PAST_THE_CAP as usize);
+        m.enter(&b);
+        let kept = &m.spaces.parked[0];
+        let (held, slots) = (kept.usage[0], kept.decoded.slots());
+        assert!(held < 20_000, "{held} instructions");
+        assert!(slots <= 2 * held + 8192, "{slots} slots for {held} instructions");
     }
 
     #[test]

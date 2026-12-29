@@ -6,7 +6,7 @@
 //! made their order random per run).
 
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::{BuildHasher, BuildHasherDefault, Hash, Hasher};
 
 #[derive(Default, Clone, Copy)]
 pub struct U64Hasher(u64);
@@ -33,13 +33,25 @@ impl Hasher for U64Hasher {
     }
 }
 
+/// Gives back the room that removed entries left in a table, if it has more than twice what its entries need and a
+/// little. A table that only grew does not, so this costs a rehash only after much was removed.
+pub fn give_back_room<K: Eq + Hash, V, S: BuildHasher>(map: &mut HashMap<K, V, S>) {
+    if map.capacity() > most_room(map.len()) {
+        map.shrink_to_fit();
+    }
+}
+
+/// The most entries a table of code that is put aside keeps room for.
+pub fn most_room(len: usize) -> usize {
+    2 * len + 8192
+}
+
 pub type U64Map<V> = HashMap<u64, V, BuildHasherDefault<U64Hasher>>;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
-    use std::hash::Hash;
 
     fn finish_for(v: u64) -> u64 {
         let mut h = U64Hasher::default();

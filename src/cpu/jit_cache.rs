@@ -1,7 +1,7 @@
 use super::decoder::decode;
 use super::instructions::Instruction;
 use crate::mmu::Memory;
-use crate::mmu::u64_map::U64Map;
+use crate::mmu::u64_map::{U64Map, give_back_room};
 
 #[derive(Debug, Clone, Copy)]
 pub struct CachedInsn {
@@ -215,6 +215,17 @@ impl JitBlockCache {
                 | Instruction::Undefined { .. }
                 | Instruction::Brk { .. }
         )
+    }
+
+    /// Call when this is put aside while another address space runs: gives back the room of instructions it has dropped.
+    pub fn trim(&mut self) {
+        give_back_room(&mut self.entries);
+    }
+
+    /// Instructions the map has room for.
+    #[cfg(test)]
+    pub fn slots(&self) -> usize {
+        self.entries.capacity()
     }
 
     /// Pre-decoded instructions held, and the cap on them.

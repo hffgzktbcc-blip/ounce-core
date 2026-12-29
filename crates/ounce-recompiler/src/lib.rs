@@ -162,6 +162,22 @@ impl Default for BlockSet {
     }
 }
 
+impl BlockSet {
+    /// Gives back room for blocks that it no longer has places for.
+    fn give_back_room(&mut self) {
+        let most = 2 * self.blocks.len() + 1024;
+        if self.blocks.capacity() > most {
+            self.blocks.shrink_to_fit();
+        }
+        if self.linked_pc.capacity() > most {
+            self.linked_pc.shrink_to_fit();
+        }
+        if self.free.capacity() > most {
+            self.free.shrink_to_fit();
+        }
+    }
+}
+
 /// Compiles IR blocks to host code and runs them.
 pub struct Recompiler {
     isa: cranelift_codegen::isa::OwnedTargetIsa,
@@ -197,6 +213,7 @@ impl Recompiler {
     /// be reached from another. A [`BlockId`] is only good for the set that was current when it was made.
     pub fn swap_blocks(&mut self, other: &mut BlockSet) {
         std::mem::swap(&mut self.set, other);
+        other.give_back_room();
         // it describes the other address space's pages
         self.flush_tlb();
     }
@@ -304,6 +321,16 @@ impl Recompiler {
         }
         self.set.blocks[i] = None;
         self.set.free.push(id.0);
+        if self.is_empty() {
+            self.set.blocks.clear();
+            self.set.linked_pc.clear();
+            self.set.free.clear();
+        }
+    }
+
+    /// Places for blocks, in use or free. A removed block's place is kept for the next one until no block is left.
+    pub fn slots(&self) -> usize {
+        self.set.blocks.len()
     }
 
     /// Number of live compiled blocks.
@@ -911,6 +938,28 @@ mod tests {
         assert_eq!(rec.run_linked(a, &mut st, &mut TestBus::default(), 1_000).insns, 2);
         rec.flush_links();
         assert_eq!(rec.run_linked(a, &mut st, &mut TestBus::default(), 1_000).insns, 1);
+    }
+
+    #[test]
+    fn a_set_put_aside_gives_back_room_once_its_blocks_are_gone() {
+        let mut rec = Recompiler::new().unwrap();
+        let ids: Vec<_> = (0..3).map(|_| rec.compile(&counting_block(0x200)).unwrap()).collect();
+        rec.remove(ids[0]);
+        assert_eq!((rec.len(), rec.slots()), (2, 3), "the last block still has its place");
+        rec.remove(ids[1]);
+        rec.remove(ids[2]);
+        assert_eq!((rec.len(), rec.slots()), (0, 0));
+        rec.set.blocks.reserve(100_000);
+        rec.set.linked_pc.reserve(100_000);
+        rec.set.free.reserve(100_000);
+        let mut aside = BlockSet::default();
+        rec.swap_blocks(&mut aside);
+        let room = [
+            &aside.blocks.capacity(),
+            &aside.linked_pc.capacity(),
+            &aside.free.capacity(),
+        ];
+        assert!(room.iter().all(|&&room| room <= 1024), "{room:?}");
     }
 
     #[test]
