@@ -1,6 +1,7 @@
 /* A thread that keeps taking a futex lock again must not shut another thread out of it for good. The holder keeps
  * the lock for longer than one scheduler turn and takes it again straight after waking the waiter, so every turn
- * the waiter gets finds the lock taken. Real Linux lets the waiter in; the line is what it prints. */
+ * the waiter gets finds the lock taken. With several CPUs the waiter usually gets in (qemu-aarch64 did in 94 of
+ * 100 runs); the line is what the program prints then. */
 #include "common.h"
 
 #define SYS_futex 98

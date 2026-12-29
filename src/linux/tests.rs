@@ -1687,7 +1687,7 @@ fn the_coarse_clocks_answer_as_on_linux_on_every_tier() {
 const FUTEXKEYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/futexkeys.elf");
 
 /// `lockfair.c`: the holder takes the lock again straight after waking the waiter, and holds it for longer than a
-/// turn. Without a hand-over the waiter never gets in; real Linux lets it.
+/// turn. Without a hand-over the waiter never gets in; with several CPUs it usually does.
 #[test]
 fn a_thread_that_keeps_retaking_a_lock_does_not_shut_the_waiter_out() {
     let elf: &[u8] = include_bytes!("../../tests/linux-elf/bin/lockfair.elf");

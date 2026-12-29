@@ -29,7 +29,8 @@ How the Linux runner models processes and threads, as the code implements them, 
   `read`, exits, or has had a turn of 20,000 instructions (`QUANTUM`) when the task has more than one
   thread. A process also gives way after 1,000,000 instructions (`PROCESS_QUANTUM`) while another can run.
   Without a seed, a `FUTEX_WAKE` also switches to a thread it wakes that is shut out of its lock: one that, on each
-  of the last 64 wakes (`SHUT_OUT_WAKES`), slept on the same futex again within 2,000 instructions (`RETRY_TURN`).
+  of the last 64 wakes (`SHUT_OUT_WAKES`), was woken with the futex word at 0 and slept on it again, on the same value,
+  within 2,000 instructions (`RETRY_TURN`). The count then starts again. LIMITS.md says what else looks like that.
 - `exit` ends one thread; `exit_group` ends the whole process. When the leader has exited but other
   threads live, the process keeps running and the leader's status is reported when the last thread exits.
 - A timed wait ends when its time is up, also while other threads run. When no task can run and no wait is timed,
