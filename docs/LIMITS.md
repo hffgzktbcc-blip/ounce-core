@@ -1024,8 +1024,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   floating-point forms, under `FPCR` 0 and eight other values, gave the same results and `FPSR`; and 1,536 cases of the
   new forms at 256 bits (`--sve-vl=256`) matched QEMU at the same length. `cargo test` replays 384 of the results, one or
   more for each form ([`src/cpu/sve2_qemu.trace`](../src/cpu/sve2_qemu.trace)).
-- Still unimplemented: SVE loads and stores such as the non-temporal ones (`LDNT1*`, `STNT1*`) and the prefetches
-  (`PRFB`/`H`/`W`/`D`); the SVE forms that need features a Neoverse-N2 lacks (`PSEL`, `REVD`, `SCLAMP`, `UCLAMP`, `.Q`
+- Still unimplemented: some SVE loads and stores; the SVE forms that need features a Neoverse-N2 lacks (`PSEL`, `REVD`, `SCLAMP`, `UCLAMP`, `.Q`
   `ZIP`/`UZP`/`TRN`, `FMMLA` and the rest of SVE2.1); SME and MTE. SVE is not advertised in `AT_HWCAP` or `AT_HWCAP2` yet.
 - Tried unimplemented encodings (e.g. `SADDV .D`, SME `ZERO`, MTE `STG` and `IRG`) stop the run as `unimplemented_insn`
   (`exit_code` 10, status 71).
