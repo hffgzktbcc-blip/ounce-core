@@ -1,6 +1,6 @@
 # Native execution on Windows on Arm (#1097 M4)
 
-Status: draft for the owner, 28 December 2026. Nothing described under "Design" is built; that is M5 of
+Status: approved by the owner, 29 December 2026. Nothing described under "Design" is built; that is M5 of
 [#1097](https://github.com/hffgzktbcc-blip/ounce-core/issues/1097).
 
 Goal: `run-elf --cpu=native` on `aarch64-pc-windows-msvc`, byte-identical to the other engines on the repository's native
@@ -83,8 +83,8 @@ handler on `sigaltstack` or to a guest that keeps data below `sp`.
 ## Open
 
 - **Guest stack overflow.** On Linux, native mode reports it. On Windows the process would end with no report, because
-  there is no room for the handler. Options: document it, or run the guest in a child process that reports the child's
-  exit code. Suggested: document it first.
+  there is no room for the handler. The other option was to run the guest in a child process that reports the child's
+  exit code. Decided 29 December: document it first.
 - Whether `0x400000` is free in the `ounce-core` process itself, not only in the small probe. M5 has to check at run time
   and stop with a message when it is not.
 - A guest load or store that Windows refuses but Linux allows has not been looked for.
