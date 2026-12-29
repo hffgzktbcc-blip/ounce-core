@@ -2376,8 +2376,8 @@ impl Tier4JitEngine {
     /// Live translations (regions) allowed before the engine frees them all. This is the host-memory
     /// bound: the 11 Dec audit measured about 5.8 KB of host memory per compiled block, and that cost is
     /// per region (one executable mapping and one compiled function), so 131,072 regions is roughly
-    /// 760 MB at worst, in line with the 1 GiB guest mmap cap (SECURITY.md lists unbounded host resource
-    /// use as in scope). Reaching the cap costs hotness and recompilation, not correctness. That 760 MB is an
+    /// 760 MB at worst, on top of the 4 GiB of guest memory a run may hold (SECURITY.md lists unbounded host
+    /// resource use as in scope). Reaching the cap costs hotness and recompilation, not correctness. That 760 MB is an
     /// estimate, not the process peak: on an Apple M3 a program of 500,000 hot two-instruction blocks peaked
     /// at about 2.3 GB (14 Dec; docs/LIMITS.md).
     pub const MAX_TRANSLATIONS: usize = 131_072;

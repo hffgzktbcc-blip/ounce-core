@@ -50,5 +50,5 @@ ZIG=/path/to/zig-0.17.1/zig scripts/verify/heavy.sh linalg     # one workload
 - **Not every engine at full size.** The interpreter and Tier-3 ran the 1/16 sizes only; one CI job cannot fit their full-size runs. Only Tier-4 ran the full sizes.
 - **Not speed.** The job took about 55 minutes in total. That figure is shared CI time, not a benchmark, and no speed comparison is made.
 - **One machine type, one run, one build.** GitHub's `ubuntu-24.04-arm`, Zig 0.17.1 `-O2`, musl. Other compilers, flags or libcs were not tried. A maintainer-side run, not an outside reproduction.
-- **Not "any" big program.** It is these four drivers and inputs. Each stays under `run-elf`'s memory limits ([LIMITS.md](../../LIMITS.md)): 1 GiB of `mmap` in total, 512 MiB per `mmap` call and 512 MiB of `brk` growth. Larger programs fail with `ENOMEM` there.
+- **Not "any" big program.** It is these four drivers and inputs. Each stays under `run-elf`'s memory limits, which were lower at the time of this run than they are now; [LIMITS.md](../../LIMITS.md) has the current ones and says what happens to larger programs.
 - **Single-threaded.** None of the four uses threads, so this says nothing about guest-thread scheduling at scale.

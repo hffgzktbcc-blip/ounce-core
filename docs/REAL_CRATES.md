@@ -1,6 +1,6 @@
 # Real crates' test suites under `run-elf`
 
-**Thirty-seven popular pure-Rust crates' own unit and integration tests pass under `ounce-core run-elf`, with the same per-test results as a native run: memchr, regex-syntax, bytes, smallvec, miniz_oxide, byteorder, bitflags, cfg-if, either, proc-macro2, triomphe, percent-encoding, adler2, rustc-hash, arrayvec, slab, fixedbitset, scopeguard, bytemuck, siphasher, rustc-demangle, bit-vec, bit-set, bumpalo, aho-corasick, fastrand, bytecount, hashbrown, indexmap, crossbeam-utils, num-traits, num-integer, unicode-segmentation, log, ipnet, heapless and parking_lot.** An agent cross-compiled each crate's tests as static AArch64 Linux (musl) executables with `cargo test --no-run`, ran every test binary under `run-elf` on Tier-4, and compared each test's `ok`/`FAILED`/`ignored` line with the same tests built for the host and run natively (the first batch ran on 29 Nov 2026; the twelve new crates ran on 24 Dec 2026 on `x86_64` Linux against both native `x86_64` and `qemu-aarch64` 8.2.2; the thirteen added last ran on 28 Dec 2026 on a native AArch64 runner). Nothing was changed in Ounce-Core or in the crates to make them pass.
+**Thirty-eight popular pure-Rust crates' own unit and integration tests pass under `ounce-core run-elf`, with the same per-test results as a native run: memchr, regex-syntax, bytes, smallvec, miniz_oxide, byteorder, bitflags, cfg-if, either, proc-macro2, triomphe, percent-encoding, adler2, rustc-hash, arrayvec, slab, fixedbitset, scopeguard, bytemuck, siphasher, rustc-demangle, bit-vec, bit-set, bumpalo, aho-corasick, fastrand, bytecount, hashbrown, indexmap, crossbeam-utils, num-traits, num-integer, unicode-segmentation, log, ipnet, heapless, parking_lot and once_cell.** An agent cross-compiled each crate's tests as static AArch64 Linux (musl) executables with `cargo test --no-run`, ran every test binary under `run-elf` on Tier-4, and compared each test's `ok`/`FAILED`/`ignored` line with the same tests built for the host and run natively (the first batch ran on 29 Nov 2026; the twelve new crates ran on 24 Dec 2026 on `x86_64` Linux against both native `x86_64` and `qemu-aarch64` 8.2.2; the thirteen added last ran on 28 Dec 2026 on a native AArch64 runner). No crate was changed to make its tests pass. Ounce-Core was changed for one: `once_cell`'s 1,000 threads did not fit under the 1 GiB `mmap` limit, so `run-elf` now allocates private anonymous memory when it is first written and lets a process map 16 GiB.
 
 | Crate | Version | Test binaries | Tests passed under `run-elf` | Native | Differences |
 |---|---|---|---|---|---|
@@ -98,13 +98,23 @@ All thirty-seven crates ran on `ubuntu-24.04-arm` (Neoverse-N2) with `scripts/ve
 
 `fastrand` and `bytecount` were left out on 24 Dec for running past 60-120 s; they finish with a longer limit. Left out this time:
 
-- `once_cell` 1.21.4: its `it` test binary still exits 73, at the 1 GiB `mmap` limit.
+- `once_cell` 1.21.4: its `it` test binary exited 73, at the 1 GiB `mmap` limit of the time (added on 29 Dec, below).
 - `unicode-width` 0.2.3: one of its own tests fails natively as well as under `run-elf`.
 - `itertools` 0.16.0: three of its test targets do not build for AArch64 with `rust-lld` here.
 - `semver` 1.0.28: its benchmark dev-dependency still needs an AArch64 C compiler.
 - `base64` 0.23.1: did not finish within an hour.
 - `httparse` 1.10.1: building and running its two test binaries took 42 minutes. The only tests that differed from an x86-64 native run are in its per-architecture SIMD modules.
 - `crossbeam-channel` 0.5.17: its `golang` test binary did not finish, because a `ret` ended a guest thread's turn early on Tier-4 ([#1731](https://github.com/hffgzktbcc-blip/ounce-core/pull/1731) fixed that in v1.3.0; the crate is not in the list yet).
+
+### once_cell (29 Dec 2026)
+
+`once_cell` 1.21.4 ran with `scripts/verify/crates.sh once_cell` and Rust 1.99.0 on a Linux x86-64 host, against the same tests built for that host; it has not run on the AArch64 runner yet. Both test binaries matched, with every exit status 0:
+
+| Crate | Version | Test binaries | Tests passed under `run-elf` | Native (x86-64) | Differences |
+|---|---|---|---|---|---|
+| [once_cell](https://crates.io/crates/once_cell) | 1.21.4 | 2 | 75 / 75 | 75 / 75 | none |
+
+Its `get_or_init_stress` test starts 1,000 threads with the default 2 MiB stacks, which works because `run-elf` allocates guest memory only when it is written. Its `reentrant_init` test starts an example program built beside the test binary, so the script passes `--root` for this crate.
 
 ## How to rerun it
 
@@ -171,6 +181,7 @@ Each crate ships a `Cargo.lock`, so `--locked` builds the same dependency versio
 | ipnet-2.12.3.crate | `007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433` |
 | heapless-0.9.4.crate | `411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2` |
 | parking_lot-0.13.0.crate | `a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226` |
+| once_cell-1.21.4.crate | `9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50` |
 
 `--max-insns` must be raised: the default budget of 2 billion instructions stops memchr, regex-syntax and `test_bytes` before they finish. `run-elf` reports one CPU, so libtest runs one test at a time.
 

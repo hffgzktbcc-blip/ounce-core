@@ -44,8 +44,9 @@ Maturity: the runner implements static, PIE and dynamically linked musl AArch64 
 - No host files unless `--root=DIR` is given (then a read-only view of `DIR`; see LIMITS.md); otherwise only the in-memory scratch area above. No `AF_INET`/`AF_INET6` sockets (only connected `AF_UNIX` `socketpair` ends), no `execve` (so a forked child runs the same program), and asynchronous signals are partial; threads and forked processes run one at a time on one host thread. Synchronous memory faults can deliver a guest
   SIGSEGV handler (including an alternate stack and `rt_sigreturn`).
 - ELF segment pages are mapped with their `p_flags` (`src/linux/elf.rs`): read-only segments are read-only, so a write to code or read-only data without `mprotect` faults. `mmap` and `mprotect` do apply the requested `PROT_*` bits to pages they map.
-- Accessible memory is allocated eagerly: `brk` growth is capped at 512 MiB, one accessible
-  `mmap`/`mprotect` at 512 MiB, and backed anonymous pages at 1 GiB. `PROT_NONE` reservations
+- Private anonymous memory is allocated when it is first written; shared and file mappings are allocated when they are
+  mapped. The limits on `brk`, one `mmap`, `mmap` in total and memory held are in
+  [LIMITS.md](../../LIMITS.md). `PROT_NONE` reservations
   use virtual ranges without page buffers; `mprotect` commits bounded portions, and `munmap`
   or fixed anonymous mappings trim/replace them. Environment is empty; `AT_RANDOM` holds host-entropy bytes, or fixed bytes under `--deterministic`.
 - Time: `clock_gettime` reads the host clock by default. `--deterministic` supplies a fixed virtual clock (below), not physical time.
