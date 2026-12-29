@@ -19,6 +19,12 @@ Notable changes to ounce-core. Release notes for the current and recent versions
   took 9 to 33% less time on Tier-4 and 5 to 7% less on Tier-3 (best of three interleaved runs).
 - Faster: a Tier-4 region no longer compiles a block that already has its own translation. Python on Tier-4 on the
   same host: start-up 5.84s to 4.76s, a 1,000,000-step loop 13.50s to 12.12s; Perl and Lua about 3% less time.
+- Fixed: in `run-elf` without `--seed`, a thread that released a futex lock and took it again could shut a waiting
+  thread out for ever, so `crossbeam-channel` 0.5.17's `loop_try` test did not finish. A thread that is woken and goes
+  back to sleep on the same futex within 2,000 instructions, 64 wakes in a row, is now given the CPU by the next
+  `FUTEX_WAKE` that reaches it ([limits](docs/LIMITS.md#threads-are-scheduled-not-parallel)).
+- Verify: `crossbeam-channel` 0.5.17 joins `scripts/verify/crates.sh`. Its 15 test binaries, 391 tests, give the same
+  per-test results under `run-elf` on Tier-4 as natively on an x86-64 Linux host.
 
 ## v1.3.0 (2026-12-28)
 

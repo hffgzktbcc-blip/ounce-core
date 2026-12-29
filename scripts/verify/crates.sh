@@ -54,7 +54,8 @@ log 0.4.35 5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c
 ipnet 2.12.3 007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433
 heapless 0.9.4 411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2
 parking_lot 0.13.0 a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226
-once_cell 1.21.4 9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+once_cell 1.21.4 9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50
+crossbeam-channel 0.5.17 98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
 TARGET=aarch64-unknown-linux-musl
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OC=${OUNCE_CORE:-$ROOT/target/release/ounce-core}

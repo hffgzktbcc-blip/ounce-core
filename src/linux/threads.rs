@@ -84,6 +84,12 @@ const ETIMEDOUT: i64 = 110;
 /// Instructions a thread runs before the next runnable one gets the CPU.
 pub const QUANTUM: usize = 20_000;
 
+/// A woken thread that sleeps on the same futex again within this many instructions got nowhere: it found the lock
+/// taken. An engine that counts no instructions (the native one) never says so.
+const RETRY_TURN: usize = 2_000;
+/// After this many such wakes in a row, the next wake that reaches the thread hands it the CPU.
+const SHUT_OUT_WAKES: u32 = 64;
+
 /// What names a futex, as Linux's `union futex_key` does.
 #[derive(Clone)]
 enum Key {
@@ -194,6 +200,10 @@ struct Thread {
     io_expired: bool,
     /// When a timed futex wait ends, in guest monotonic nanoseconds; meaningful while `wait` is timed.
     futex_deadline: Option<u128>,
+    /// The futex this thread was woken on, until it next gives up the CPU or its turn is over.
+    woken_on: Option<Key>,
+    /// Wakes in a row after which it went straight back to sleep on that futex.
+    shut_out: u32,
     /// When a timed select or epoll wait ends, kept while its call is tried again.
     io_deadline: Option<u128>,
     /// What the deadline above is measured from when other threads run on past it (`Process::wait_began`).
@@ -300,6 +310,8 @@ impl Threads {
                 io_timed: false,
                 io_expired: false,
                 futex_deadline: None,
+                woken_on: None,
+                shut_out: 0,
                 io_deadline: None,
                 wait_began: 0,
                 timer_due: None,
@@ -350,6 +362,8 @@ impl Threads {
                 io_timed: false,
                 io_expired: false,
                 futex_deadline: None,
+                woken_on: None,
+                shut_out: 0,
                 io_deadline: None,
                 wait_began: 0,
                 timer_due: None,
@@ -432,8 +446,10 @@ impl Threads {
     /// registers were saved when it blocked; saving then would overwrite that thread's state (saved pc/sp)
     /// with the dead thread's, and it would resume inside the dead thread's exit path.
     pub fn save_running(&mut self, cpu: &Cpu) {
-        if self.list[self.current].regs.is_none() {
-            self.list[self.current].regs = Some(Box::new(cpu.regs.clone()));
+        let thread = &mut self.list[self.current];
+        if thread.regs.is_none() {
+            thread.regs = Some(Box::new(cpu.regs.clone()));
+            thread.woken_on = None;
         }
     }
 
@@ -576,6 +592,8 @@ impl Threads {
             io_timed: false,
             io_expired: false,
             futex_deadline: None,
+            woken_on: None,
+            shut_out: 0,
             io_deadline: None,
             wait_began: 0,
             timer_due: None,
@@ -716,6 +734,8 @@ impl Threads {
     pub fn end_long_turn(&mut self, cpu: &mut Cpu) {
         if self.turn >= QUANTUM {
             self.turn = 0;
+            // also when no other thread can run, and this one keeps the CPU
+            self.list[self.current].woken_on = None;
             self.preempt(cpu);
         }
     }
@@ -862,6 +882,8 @@ impl Threads {
             io_timed: false,
             io_expired: false,
             futex_deadline: None,
+            woken_on: None,
+            shut_out: 0,
             io_deadline: None,
             wait_began: 0,
             timer_due: None,
@@ -915,9 +937,13 @@ impl Threads {
                     Err(_) => Step::Return(-EFAULT),
                     Ok(v) if v != val => Step::Return(-EAGAIN),
                     Ok(_) => {
-                        self.list[self.current].wait = Some(Wait {
+                        let key = Key::of(addr, private, mmu);
+                        let me = &mut self.list[self.current];
+                        let got_nowhere = me.woken_on.as_ref() == Some(&key) && (1..RETRY_TURN).contains(&self.turn);
+                        me.shut_out = if got_nowhere { me.shut_out + 1 } else { 0 };
+                        me.wait = Some(Wait {
                             addr,
-                            key: Key::of(addr, private, mmu),
+                            key,
                             bitset,
                             timed: timeout != 0,
                             pi: None,
@@ -940,7 +966,27 @@ impl Threads {
                 if self.has_pi_waiter(&key) {
                     return Step::Return(-EINVAL);
                 }
-                Step::Return(self.wake_key(&key, val, bitset) as i64)
+                // a thread that wakes others got somewhere itself
+                let me = &mut self.list[self.current];
+                me.woken_on = None;
+                me.shut_out = 0;
+                let shut_out = self
+                    .list
+                    .iter()
+                    .position(|t| t.shut_out >= SHUT_OUT_WAKES && t.wait.as_ref().is_some_and(|w| w.is_on(&key)));
+                let woken = self.wake_key(&key, val, bitset);
+                // Linux has other CPUs, where a woken thread can get in before the waker takes the lock again. One
+                // that never has is given the CPU here; a seeded schedule picks for itself.
+                match shut_out
+                    .filter(|&i| self.rng.is_none() && !self.has_remote_wakes() && self.list[i].wait.is_none())
+                {
+                    Some(next) => {
+                        cpu.regs.write_x(0, u64::from(woken));
+                        self.list[self.current].regs = Some(Box::new(cpu.regs.clone()));
+                        self.resume(next, cpu)
+                    }
+                    None => Step::Return(i64::from(woken)),
+                }
             }
             FUTEX_REQUEUE | FUTEX_CMP_REQUEUE => {
                 if let Some(e) = key_error(addr, private, mmu).or_else(|| key_error(addr2, private, mmu)) {
@@ -1223,6 +1269,7 @@ impl Threads {
                 .is_some_and(|w| w.is_on(key) && w.bitset & bitset != 0 && w.pi.is_none())
             {
                 t.wait = None;
+                t.woken_on = Some(key.clone());
                 woken += 1;
             }
         }
@@ -1255,6 +1302,7 @@ impl Threads {
 
     /// Saves the running thread and switches to the next runnable one after it.
     fn switch_from_current(&mut self, cpu: &mut Cpu) -> Step {
+        self.list[self.current].woken_on = None;
         self.list[self.current].regs = Some(Box::new(cpu.regs.clone()));
         let start = (self.current + 1) % self.list.len();
         self.resume(start, cpu)
@@ -1605,6 +1653,97 @@ mod tests {
         let args = [addr, FUTEX_WAIT, mmu.read_u32(addr).unwrap() as u64, 0, 0, 0];
         assert!(matches!(threads.syscall(SYS_FUTEX, args, cpu, mmu), Step::Switched));
         assert!(threads.list[tid_idx].wait.as_ref().is_some_and(|w| w.addr == addr));
+    }
+
+    /// Which of `rounds` wakes hands the CPU to the woken thread, when that thread runs `turn` instructions each
+    /// time and then sleeps on the same futex again.
+    fn wake_that_hands_over(turn: usize, rounds: u32) -> Option<u32> {
+        let (mut threads, mut cpu) = runnable_task(2, None);
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+        wait_on(&mut threads, &mut cpu, &mut mmu, 1, 0x10_000);
+        for round in 1..=rounds {
+            let wake = [0x10_000, FUTEX_WAKE, 1, 0, 0, 0];
+            match threads.syscall(SYS_FUTEX, wake, &mut cpu, &mut mmu) {
+                Step::Switched => return Some(round),
+                Step::Return(1) => {}
+                other => panic!("round {round}: {other:?}"),
+            }
+            threads.preempt(&mut cpu);
+            threads.count_turn(turn);
+            wait_on(&mut threads, &mut cpu, &mut mmu, 1, 0x10_000);
+        }
+        None
+    }
+
+    #[test]
+    fn a_thread_woken_to_no_effect_is_handed_the_cpu() {
+        assert_eq!(wake_that_hands_over(10, 100), Some(SHUT_OUT_WAKES + 1));
+    }
+
+    /// A worker that is woken for each job and sleeps again is not shut out of anything.
+    #[test]
+    fn a_thread_that_does_work_after_each_wake_keeps_its_turn_in_line() {
+        assert_eq!(wake_that_hands_over(RETRY_TURN, 200), None);
+    }
+
+    #[test]
+    fn a_seeded_schedule_hands_nothing_over() {
+        let (mut threads, mut cpu) = runnable_task(2, Some(1));
+        let mut mmu = Memory::new();
+        mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+        wait_on(&mut threads, &mut cpu, &mut mmu, 1, 0x10_000);
+        threads.list[1].shut_out = SHUT_OUT_WAKES;
+        let wake = [0x10_000, FUTEX_WAKE, 1, 0, 0, 0];
+        assert_eq!(threads.syscall(SYS_FUTEX, wake, &mut cpu, &mut mmu), Step::Return(1));
+    }
+
+    /// The native engine counts no instructions, so nothing there says how soon a thread slept again.
+    #[test]
+    fn a_thread_whose_instructions_are_not_counted_is_not_handed_the_cpu() {
+        assert_eq!(wake_that_hands_over(0, 200), None);
+    }
+
+    /// A woken thread that has since had a whole turn, or left the CPU with its process, did not sleep soon after the
+    /// wake, however few instructions the turn that it is in has run.
+    #[test]
+    fn only_a_sleep_soon_after_the_wake_counts_against_a_thread() {
+        type Between = fn(&mut Threads, &mut Cpu);
+        let cases: [(&str, Between, u32); 3] = [
+            ("nothing", |_, _| {}, 1),
+            (
+                "a whole turn with no other thread to run",
+                |threads, cpu| {
+                    threads.count_turn(QUANTUM);
+                    threads.end_long_turn(cpu);
+                },
+                0,
+            ),
+            (
+                "another process had the CPU",
+                |threads, cpu| {
+                    threads.save_running(cpu);
+                    assert!(threads.enter_first_runnable(cpu));
+                },
+                0,
+            ),
+        ];
+        for (what, between, counted) in cases {
+            let (mut threads, mut cpu) = runnable_task(2, None);
+            let mut mmu = Memory::new();
+            mmu.map_range(0x10_000, 0x1000, Permission::READ_WRITE);
+            wait_on(&mut threads, &mut cpu, &mut mmu, 1, 0x10_000);
+            let wake = [0x10_000, FUTEX_WAKE, 1, 0, 0, 0];
+            assert_eq!(threads.syscall(SYS_FUTEX, wake, &mut cpu, &mut mmu), Step::Return(1));
+            // the waker sleeps elsewhere, so the woken thread runs alone
+            wait_on(&mut threads, &mut cpu, &mut mmu, 0, 0x10_004);
+            between(&mut threads, &mut cpu);
+            threads.count_turn(10);
+            let sleep = [0x10_000, FUTEX_WAIT, 0, 0, 0, 0];
+            let step = threads.syscall(SYS_FUTEX, sleep, &mut cpu, &mut mmu);
+            assert!(matches!(step, Step::Deadlock(_)), "{what}: {step:?}");
+            assert_eq!(threads.list[1].shut_out, counted, "{what}");
+        }
     }
 
     #[test]
