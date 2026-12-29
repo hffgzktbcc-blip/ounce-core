@@ -1861,7 +1861,7 @@ fn run_traced(
         if task.proc.stopped {
             continue;
         }
-        let slice = task.threads.slice(opts.max_instructions - insns);
+        let slice = task.threads.slice(opts.max_instructions - insns, &task.mmu.borrow());
         let slice = match recorder.as_ref().and_then(|r| r.skip_remaining()) {
             Some(rem) => slice.min(rem.min(usize::MAX as u64) as usize),
             None => slice,

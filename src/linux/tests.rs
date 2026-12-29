@@ -1686,6 +1686,27 @@ fn the_coarse_clocks_answer_as_on_linux_on_every_tier() {
 
 const FUTEXKEYS: &[u8] = include_bytes!("../../tests/linux-elf/bin/futexkeys.elf");
 
+/// `lockfair.c`: the holder takes the lock again straight after waking the waiter, and holds it for longer than a
+/// turn. Without a hand-over the waiter never gets in; with several CPUs it usually does.
+#[test]
+fn a_thread_that_keeps_retaking_a_lock_does_not_shut_the_waiter_out() {
+    let elf: &[u8] = include_bytes!("../../tests/linux-elf/bin/lockfair.elf");
+    for tier in TIERS {
+        let mut cap = Capture::default();
+        let opts = Options {
+            tier,
+            deterministic: true,
+            ..Options::default()
+        };
+        let r = run(elf, &["lockfair".to_string()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&cap.out),
+            include_str!("../../tests/linux-elf/lockfair.expected")
+        );
+    }
+}
+
 /// Threads take turns at the same instructions on every engine. Tier-3 and Tier-4 used to end a turn at a `RET`.
 /// The guest clock is the deterministic one: on the host clock, a host stall longer than a sleep lets it finish
 /// without waiting, which is one instruction fewer on any engine.

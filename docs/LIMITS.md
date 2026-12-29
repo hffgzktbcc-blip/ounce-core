@@ -416,9 +416,24 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   instructions (with system calls in between, it stops at the next call after that), so the schedule is the same on
   every run. An `rt_sigtimedwait` or signalfd `read` that returns `EAGAIN` also gives the next thread a turn, so that a
   polling loop lets the sender run.
+- Without `--seed`, a futex waiter that is being shut out breaks that order. A thread is taken to be shut out when a
+  `FUTEX_WAKE` or `FUTEX_WAKE_BITSET` wakes it, the futex word has changed by the time it gets the CPU, and it sleeps
+  on that word again, on the same value, within 2,000 instructions. After 64 such wakes in a row, the next
+  `FUTEX_WAKE` or `FUTEX_WAKE_BITSET` that wakes it also gives it the CPU, and the count starts again. Linux has other
+  CPUs, where the woken thread can get in before the waker takes the lock again. A counting semaphore looks the same
+  when it is posted again before the woken thread runs: a consumer of a musl `sem_t` queue that each time drains what
+  was posted within 2,000 instructions is handed the CPU although nothing shut it out. musl's `pthread_cond_t`,
+  parking_lot's `Condvar` and Rust std's `thread::park` and `Condvar` do not look like this. Not covered:
+  - a waiter that sleeps on a word of its own and not the lock's, as one on a parking_lot `Mutex` does;
+  - a waiter that, between the wake and the sleep, calls `sched_yield`, blocks some other way or itself wakes a futex
+    with `FUTEX_WAKE` or `FUTEX_WAKE_BITSET`;
+  - a waiter woken by `FUTEX_WAKE_OP`, a requeue or a thread's exit, or from another process;
+  - a wake of a futex in shared memory whose count is not used up in this process: it hands nothing over;
+  - `--cpu=native`, which counts no instructions.
 - `run-elf --seed=N` replaces that fixed creation-order choice with a seeded one among the runnable threads: the same
   seed replays the same interleaving and a different seed explores a different one (reproducible race exploration),
-  while the quantum, blocking and wake rules are unchanged; without the flag the schedule is exactly the old one.
+  while the quantum, blocking and wake rules are unchanged, apart from the hand-over above, which a seeded run leaves
+  out.
 - An Armv8-A litmus suite (`tests/linux-elf/src/litmus.c`, `src/linux/litmus_tests.rs`: `MP+dmb.ish`, `MP+rel-acq`,
   `SB+dmb.ish`, `LB+dmb.ish`, `IRIW+dmb.ish`, and 2-thread `LDAXR`/`STLXR`, `LDADDAL`, `CASAL` increment races) runs on
   Interpreter, Tier-3 and Tier-4 under default and seeded schedules; because guest threads run sequentially on one host
