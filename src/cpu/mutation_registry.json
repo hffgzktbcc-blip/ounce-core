@@ -82,7 +82,7 @@
     {
       "id": "sbc_carry_v_wrong_sign",
       "file": "src/cpu/interpreter.rs",
-      "line": 1730,
+      "line": 1726,
       "old": "self.regs.pstate.v = (!(a ^ b) & (a ^ res) & sign) != 0;",
       "new": "self.regs.pstate.v = ((a ^ b) & (a ^ res) & sign) != 0;",
       "bug": "SBC V flag inverts the overflow condition",
@@ -93,7 +93,7 @@
     {
       "id": "udiv0_returns_one",
       "file": "src/cpu/interpreter.rs",
-      "line": 2096,
+      "line": 2092,
       "old": "let res = if m == 0 {\n                        0\n                    } else if is_signed {",
       "new": "let res = if m == 0 {\n                        1\n                    } else if is_signed {",
       "bug": "UDIV by zero returns 1 instead of 0",
@@ -104,7 +104,7 @@
     {
       "id": "sdiv32_wrapping_div_ok",
       "file": "src/cpu/interpreter.rs",
-      "line": 2110,
+      "line": 2106,
       "old": "(n as i32).wrapping_div(m as i32) as u32",
       "new": "(n as i32).checked_div(m as i32).unwrap_or(0) as u32",
       "bug": "SDIV 32-bit uses checked_div (traps on INT_MIN/-1) instead of wrapping_div",
@@ -137,7 +137,7 @@
     {
       "id": "cls_32_trailing_zeros",
       "file": "src/cpu/interpreter.rs",
-      "line": 2805,
+      "line": 2797,
       "old": "DataProc1Op::Cls => ((w as i32 ^ ((w as i32) >> 1)) as u32).leading_zeros() - 1,",
       "new": "DataProc1Op::Cls => ((w as i32 ^ ((w as i32) >> 1)) as u32).trailing_zeros() - 1,",
       "bug": "CLS 32-bit uses trailing_zeros instead of leading_zeros",
@@ -168,25 +168,14 @@
       "expected_outcome": "caught"
     },
     {
-      "id": "rorv_64_rotate_left",
+      "id": "ror_shifted_reg_64_rotate_left_survivor",
       "file": "src/cpu/interpreter.rs",
-      "line": 2134,
-      "old": "ShiftType::Ror => n.rotate_right(shift),\n                    };\n                    self.regs.write_x(rd, res);",
-      "new": "ShiftType::Ror => n.rotate_left(shift),\n                    };\n                    self.regs.write_x(rd, res);",
-      "bug": "RORV 64-bit register rotate rotates left instead of right",
-      "family": "rorv_64",
+      "line": 2130,
+      "old": "ShiftType::Ror => n.rotate_right(shift),",
+      "new": "ShiftType::Ror => n.rotate_left(shift),",
+      "bug": "ShiftReg 64-bit ROR rotates left instead of right (15 Dec survivor)",
+      "family": "ror_shifted_reg_64",
       "expected_catching_tests": ["audit_tests::ror_register_rotates_right"],
-      "expected_outcome": "caught"
-    },
-    {
-      "id": "orr_ror_reg_64_rotate_left",
-      "file": "src/cpu/interpreter.rs",
-      "line": 611,
-      "old": "ShiftType::Ror => raw_rm.rotate_right(sh),",
-      "new": "ShiftType::Ror => raw_rm.rotate_left(sh),",
-      "bug": "Logical shifted-register 64-bit ROR rotates left instead of right (15 Dec survivor)",
-      "family": "orr_ror_reg_64",
-      "expected_catching_tests": ["blindspot_neighbor_tests::ror_shifted_reg64"],
       "expected_outcome": "caught"
     }
   ]
