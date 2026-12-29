@@ -7803,6 +7803,184 @@ fn run_elf_root_option_lets_a_guest_read_host_files() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `--root` and no environment passed in: a fixed `PATH`, and on a tree without a passwd file `HOME=/tmp`, the
+/// same under `--deterministic`. An environment that is passed in arrives as it is.
+#[test]
+fn a_root_run_with_no_environment_gets_a_path_and_a_home_on_every_tier() {
+    let root = std::env::temp_dir().join(format!("ounce_rootenv_{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    const DEFAULTS: &str =
+        "env: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nenv: HOME=/tmp\ncwd: /\n";
+    for tier in TIERS {
+        for (deterministic, envp, expected) in [
+            (false, vec![], DEFAULTS),
+            (true, vec![], DEFAULTS),
+            (false, vec!["A=1".to_string()], "env: A=1\ncwd: /\n"),
+        ] {
+            let opts = Options {
+                tier,
+                deterministic,
+                envp,
+                root: Some(root.clone()),
+                ..Options::default()
+            };
+            let mut cap = Capture::default();
+            let r = run(ENVCWD, &["envcwd".into()], &opts, &mut cap, &mut |_| {});
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+            assert_eq!(String::from_utf8_lossy(&cap.out), expected, "{tier:?}");
+        }
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// `HOME` is the home directory that the tree's passwd gives the guest's uid, so that it agrees with `getpwuid`.
+/// Without one, it is `/tmp`.
+#[test]
+fn a_root_run_takes_home_from_the_trees_entry_for_the_guests_uid_on_every_tier() {
+    let root = std::env::temp_dir().join(format!("ounce_roothome_{}", std::process::id()));
+    std::fs::create_dir_all(root.join("etc")).unwrap();
+    for (case, (passwd, home)) in [
+        // the first entry counts, as for `getpwuid`; a comment is not one
+        (
+            "root:x:0:0:root:/root:/bin/sh\n#old:x:1000:1000::/old:/bin/sh\ndev:x:1000:1000::/home/dev:/bin/sh\n\
+             later:x:1000:1000::/later:/bin/sh\n",
+            "/home/dev",
+        ),
+        // an empty home, a line that ends before it, and no entry for the uid
+        ("dev:x:1000:1000:::/bin/sh\n", "/tmp"),
+        ("dev:x:1000:1000:\n", "/tmp"),
+        ("other:x:405:1000::/home/other:/bin/sh\n", "/tmp"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        std::fs::write(root.join("etc/passwd"), passwd).unwrap();
+        let expected = format!(
+            "env: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nenv: HOME={home}\ncwd: /\n"
+        );
+        for tier in TIERS {
+            for deterministic in [false, true] {
+                let opts = Options {
+                    tier,
+                    deterministic,
+                    root: Some(root.clone()),
+                    ..Options::default()
+                };
+                let mut cap = Capture::default();
+                let r = run(ENVCWD, &["envcwd".into()], &opts, &mut cap, &mut |_| {});
+                assert_eq!(r.stop, Stop::Exited(0), "{tier:?}: {r:?}");
+                assert_eq!(String::from_utf8_lossy(&cap.out), expected, "{tier:?} case {case}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// `--root` and no environment passed in, on a tree with no entry for the guest's ids: the guest reads a passwd
+/// and a group file that have one, also after `execve`. The host files stay as they were.
+#[test]
+fn a_root_without_the_guests_ids_shows_a_user_and_a_group_for_them_on_every_tier() {
+    let dir = std::env::temp_dir().join(format!("ounce_rootuser_{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("etc")).unwrap();
+    write_exec(&dir, "readfile", READFILE);
+    // 1000 is there, but never as the id looked for; the last line has no newline
+    const PASSWD: &str = "root:x:0:0:root:/root:/bin/sh\n#old:x:1000:1000::/:\nother:x:405:1000:1000:/:/bin/sh";
+    const GROUP: &str = "root:x:0:1000\n";
+    let write = |passwd: &str, group: &str| {
+        std::fs::write(dir.join("etc/passwd"), passwd).unwrap();
+        std::fs::write(dir.join("etc/group"), group).unwrap();
+    };
+    let read = |tier: CpuTier, path: &str, envp: &[&str]| {
+        let opts = Options {
+            tier,
+            envp: envp.iter().map(|s| s.to_string()).collect(),
+            root: Some(dir.clone()),
+            ..Options::default()
+        };
+        let argv = ["readfile".to_string(), path.to_string()];
+        let mut cap = Capture::default();
+        let r = run(READFILE, &argv, &opts, &mut cap, &mut |_| {});
+        let out = String::from_utf8_lossy(&cap.out).into_owned();
+        // a program started by `execve` sees the same
+        let mut cap = Capture::default();
+        let elf = exec_guest("/readfile", &["readfile", path]);
+        let execed = run(&elf, &["exec".to_string()], &opts, &mut cap, &mut |_| {});
+        assert_eq!(execed.stop, r.stop, "{tier:?} {path}");
+        assert_eq!(String::from_utf8_lossy(&cap.out), out, "{tier:?} {path}");
+        (r.stop, out)
+    };
+    let ok = |text: &str| (Stop::Exited(0), text.to_string());
+    for tier in TIERS {
+        write(PASSWD, GROUP);
+        let added = format!("{PASSWD}\nounce:x:1000:1000:ounce:/tmp:/bin/sh\n");
+        assert_eq!(read(tier, "/etc/passwd", &[]), ok(&added), "{tier:?}");
+        assert_eq!(
+            read(tier, "/etc/group", &[]),
+            ok(&format!("{GROUP}ounce:x:1000:\n")),
+            "{tier:?}"
+        );
+        // with an environment passed in the tree is shown as it is
+        assert_eq!(read(tier, "/etc/passwd", &["A=1"]), ok(PASSWD), "{tier:?}");
+        assert_eq!(read(tier, "/etc/group", &["A=1"]), ok(GROUP), "{tier:?}");
+        // and nothing wrote to the host files
+        assert_eq!(std::fs::read_to_string(dir.join("etc/passwd")).unwrap(), PASSWD);
+        assert_eq!(std::fs::read_to_string(dir.join("etc/group")).unwrap(), GROUP);
+        // entries that are there already are left alone
+        let (mine, ours) = ("me:x:1000:1000::/home/me:/bin/sh\n", "users:x:1000:\n");
+        write(mine, ours);
+        assert_eq!(read(tier, "/etc/passwd", &[]), ok(mine), "{tier:?}");
+        assert_eq!(read(tier, "/etc/group", &[]), ok(ours), "{tier:?}");
+    }
+    // a tree without the files gets none
+    std::fs::remove_dir_all(dir.join("etc")).unwrap();
+    let missing = (Stop::Exited(1), "open failed: -2\n".to_string());
+    assert_eq!(read(CpuTier::Tier3, "/etc/passwd", &[]), missing);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A passwd file with an added entry has one size, by path (`newfstatat`, `statx`, also through a link), by
+/// descriptor and by what a read returns.
+#[test]
+fn a_passwd_file_with_an_added_entry_has_the_size_the_guest_reads_from_it() {
+    use super::syscalls::{Outcome, Process, SYS_FSTAT, SYS_NEWFSTATAT, SYS_OPENAT, SYS_READ};
+    use crate::mmu::{Memory, Permission};
+    const SYS_STATX: u64 = 291;
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const HOST: &str = "root:x:0:0:root:/root:/bin/sh\n";
+    let dir = std::env::temp_dir().join(format!("ounce_passwdsize_{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("etc")).unwrap();
+    std::fs::write(dir.join("etc/passwd"), HOST).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/etc/passwd", dir.join("link")).unwrap();
+    let paths: &[&str] = if cfg!(unix) {
+        &["/etc/passwd", "/link"]
+    } else {
+        &["/etc/passwd"]
+    };
+    let mut proc = Process::new(0x10_0000);
+    proc.set_host_root(&dir).unwrap();
+    proc.add_guest_user();
+    let mut mem = Memory::new();
+    mem.map_range(0x1000, 0x4000, Permission::READ_WRITE);
+    let mut call = |nr: u64, a: [u64; 6], mem: &mut Memory| match proc.dispatch(nr, a, mem, &mut Capture::default()) {
+        Outcome::Return(v) => v,
+        other => panic!("{nr}: {other:?}"),
+    };
+    for (fd, path) in (3..).zip(paths) {
+        mem.write_bytes(0x1000, format!("{path}\0").as_bytes()).unwrap();
+        assert_eq!(call(SYS_OPENAT, [AT_FDCWD, 0x1000, 0, 0, 0, 0], &mut mem), fd);
+        let read = call(SYS_READ, [fd as u64, 0x2000, 0x1000, 0, 0, 0], &mut mem) as u64;
+        assert!(read > HOST.len() as u64, "{path}: {read}");
+        assert_eq!(call(SYS_FSTAT, [fd as u64, 0x3000, 0, 0, 0, 0], &mut mem), 0);
+        assert_eq!(mem.read_u64(0x3000 + 48).unwrap(), read, "{path}: fstat");
+        assert_eq!(call(SYS_NEWFSTATAT, [AT_FDCWD, 0x1000, 0x3000, 0, 0, 0], &mut mem), 0);
+        assert_eq!(mem.read_u64(0x3000 + 48).unwrap(), read, "{path}: newfstatat");
+        assert_eq!(call(SYS_STATX, [AT_FDCWD, 0x1000, 0, 0x7ff, 0x3000, 0], &mut mem), 0);
+        assert_eq!(mem.read_u64(0x3000 + 40).unwrap(), read, "{path}: statx");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A static PIE (ET_DYN without PT_INTERP) is placed at a load base and runs there.
 #[test]
 fn pie_executables_load_at_a_base_address() {

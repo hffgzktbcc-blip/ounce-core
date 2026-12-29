@@ -798,6 +798,13 @@ pub const PID: u64 = 1;
 pub const UID: u64 = 1000;
 pub const GID: u64 = 1000;
 
+/// The line a guest run with `--root` and no environment reads in a file that has none for its id: the file, the id
+/// and the line. The user's home is the one `HOME` names.
+const GUEST_ENTRIES: [(&str, u64, &str); 2] = [
+    ("/etc/passwd", UID, "ounce:x:1000:1000:ounce:/tmp:/bin/sh\n"),
+    ("/etc/group", GID, "ounce:x:1000:\n"),
+];
+
 // scheduler policies, and the flag `sched_setscheduler` takes with one
 const SCHED_OTHER: i32 = 0;
 const SCHED_FIFO: i32 = 1;
@@ -1097,6 +1104,9 @@ pub struct Process {
     noted_unknown: std::collections::BTreeSet<u64>,
     /// `--root=DIR` (canonical): guest paths outside the scratch area name files under it, read-only
     host_root: Option<std::path::PathBuf>,
+    /// Files under `--root` that the guest reads with other contents than the host's: the host path and the contents
+    /// (see [`Process::add_guest_user`])
+    guest_files: Vec<(std::path::PathBuf, Rc<[u8]>)>,
     /// The working directory: a normalized absolute guest path (`/` at start)
     cwd: String,
     /// What `/proc/self/exe` links to: the program path as a normalized absolute guest path (empty: no link)
@@ -1439,6 +1449,7 @@ impl Process {
             strict_syscalls: false,
             noted_unknown: Default::default(),
             host_root: None,
+            guest_files: Vec::new(),
             cwd: "/".to_string(),
             exe: String::new(),
             exe_image: None,
@@ -1982,6 +1993,31 @@ impl Process {
         Ok(())
     }
 
+    /// Where `/etc/passwd` or `/etc/group` under `--root` has no entry for the guest's id, the guest reads the file
+    /// with one added. The host file is not written, and a missing one stays missing.
+    pub(super) fn add_guest_user(&mut self) {
+        let Some(root) = self.host_root.clone() else { return };
+        for (path, id, entry) in GUEST_ENTRIES {
+            let (Some(real), Ok(mut data)) = (self.host_path(path), read_under_root(&root, path)) else {
+                continue;
+            };
+            if entry_for(&data, id).is_some() {
+                continue;
+            }
+            if data.last().is_some_and(|&b| b != b'\n') {
+                data.push(b'\n');
+            }
+            data.extend_from_slice(entry.as_bytes());
+            self.guest_files.push((real, data.into()));
+        }
+    }
+
+    /// What the guest reads in place of the host file `real`, if anything.
+    fn guest_file(&self, real: &std::path::Path) -> Option<&[u8]> {
+        let (_, data) = self.guest_files.iter().find(|(path, _)| path == real)?;
+        Some(data)
+    }
+
     /// The host path of guest path `norm` (normalized, absolute) under `--root`, if it exists there, following
     /// symlinks inside the root (see [`lookup_in_root`]).
     fn host_path(&self, norm: &str) -> Option<std::path::PathBuf> {
@@ -2132,6 +2168,9 @@ impl Process {
             }
             if data.len() as u64 > remaining {
                 return -ENOMEM; // the file grew between the size check and the read
+            }
+            if let Some(shown) = self.guest_file(&real) {
+                data = shown.to_vec();
             }
             (InodeKind::HostFile(data), 0o100000 | host_perm(&meta, 0o444))
         };
@@ -7230,7 +7269,8 @@ impl Process {
             } else if meta.is_dir() {
                 (0o40000 | host_perm(&meta, 0o555), 2, 4096)
             } else {
-                (0o100000 | host_perm(&meta, 0o444), 1, meta.len() as i64)
+                let len = self.guest_file(&real).map_or(meta.len(), |shown| shown.len() as u64);
+                (0o100000 | host_perm(&meta, 0o444), 1, len as i64)
             };
             return Ok(StatMeta::new(11, ino, mode, nlink, 0, size).dated(FileTimes::of_host(&meta)));
         }
@@ -9718,6 +9758,29 @@ pub fn read_under_root(root: &std::path::Path, path: &str) -> std::io::Result<Ve
         )));
     }
     Ok(data)
+}
+
+/// The first line of a passwd or group file whose third field, the id in both, is `id`: the entry a lookup by id
+/// finds.
+fn entry_for(file: &[u8], id: u64) -> Option<&[u8]> {
+    file.split(|&b| b == b'\n')
+        .filter(|line| !line.starts_with(b"#"))
+        .find(|line| {
+            let field = line.split(|&b| b == b':').nth(2);
+            field.is_some_and(|field| std::str::from_utf8(field).is_ok_and(|f| f.parse() == Ok(id)))
+        })
+}
+
+/// The `HOME` of a guest run with `--root` and no environment: the home directory that the tree's `/etc/passwd` gives
+/// the guest's uid, else `/tmp`, which is also the home in the line added to a file with no entry.
+pub(super) fn guest_home(root: &std::path::Path) -> String {
+    let passwd = read_under_root(root, "/etc/passwd").unwrap_or_default();
+    entry_for(&passwd, UID)
+        .and_then(|line| line.split(|&b| b == b':').nth(5))
+        .and_then(|home| std::str::from_utf8(home).ok())
+        .filter(|home| !home.is_empty())
+        .unwrap_or("/tmp")
+        .to_string()
 }
 
 fn normalize_path(raw: &str) -> String {
