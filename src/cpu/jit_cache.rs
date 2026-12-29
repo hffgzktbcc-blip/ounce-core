@@ -103,6 +103,8 @@ impl JitBlockCache {
         {
             self.cache_hits += 1;
             let decoded = entry.decoded;
+            // the page may have been mapped anew since the instruction was decoded
+            mmu.mark_code_range(pc, pc.wrapping_add(4));
             self.l1[idx] = L1Slot {
                 pc,
                 raw: raw_word,
@@ -215,10 +217,9 @@ impl JitBlockCache {
         )
     }
 
-    pub fn invalidate_all(&mut self) {
-        self.entries.clear();
-        self.l1.fill(L1Slot::EMPTY);
-        self.last_code_gen = u64::MAX;
+    /// Pre-decoded instructions held, and the cap on them.
+    pub fn usage_and_cap(&self) -> (usize, usize) {
+        (self.entries.len(), self.max_entries)
     }
 }
 
@@ -292,5 +293,21 @@ mod tests {
         cpu.regs.pc = base;
         cpu.step(&mut mmu).unwrap();
         assert_eq!(cpu.regs.read_x(0), 2);
+    }
+
+    /// The page of an instruction that was decoded before may be a new one with the same bytes.
+    #[test]
+    fn a_patch_is_seen_after_the_same_code_was_mapped_again() {
+        let mut mmu = Memory::new();
+        let mut jit = JitBlockCache::new();
+        let base = 0x8000_0000u64;
+        let (one, two) = (0xD280_0020, 0xD280_0040); // movz x0, #1 and #2
+        for _ in 0..2 {
+            mmu.map_range(base, 4096, Permission::READ_WRITE_EXECUTE);
+            mmu.write_u32(base, one).unwrap();
+            assert_eq!(jit.fetch_or_compile_pc(base, &mut mmu).unwrap(), decode(one));
+        }
+        mmu.write_u32(base, two).unwrap();
+        assert_eq!(jit.fetch_or_compile_pc(base, &mut mmu).unwrap(), decode(two));
     }
 }

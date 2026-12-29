@@ -12,9 +12,9 @@
 
 use super::interpreter::Cpu;
 use super::tier2_jit::BlockExit;
-use super::tier3_jit::Tier3JitEngine;
+use super::tier3_jit::{Tier3Code, Tier3JitEngine};
 #[cfg(feature = "native-jit")]
-use super::tier4::Tier4JitEngine;
+use super::tier4::{Tier4Code, Tier4JitEngine};
 use crate::mmu::Memory;
 use std::sync::OnceLock;
 
@@ -113,6 +113,14 @@ pub enum CpuEngine {
     Tier4(Box<Tier4JitEngine>),
 }
 
+/// The compiled code of an address space that is not running, in the form its engine keeps it.
+pub(super) enum EngineCode {
+    Interpreter,
+    Tier3(Tier3Code),
+    #[cfg(feature = "native-jit")]
+    Tier4(Box<Tier4Code>),
+}
+
 impl CpuEngine {
     /// Builds the engine for `tier`, printing why if Tier-4 cannot run here.
     pub fn new(tier: CpuTier) -> Self {
@@ -171,15 +179,56 @@ impl CpuEngine {
         }
     }
 
-    /// Forgets every compiled guest block: an `execve` replaced the address space (or the runner
-    /// switched to another guest task, which has its own), so code cached for the old image must
-    /// never run.
-    pub fn flush_after_exec(&mut self) {
+    /// An empty set of compiled code for this engine, for an address space it has not run yet.
+    pub(super) fn new_code(&self) -> EngineCode {
         match self {
-            CpuEngine::Interpreter => {}
-            CpuEngine::Tier3(e) => e.flush_all(),
+            CpuEngine::Interpreter => EngineCode::Interpreter,
+            CpuEngine::Tier3(_) => EngineCode::Tier3(Default::default()),
             #[cfg(feature = "native-jit")]
-            CpuEngine::Tier4(e) => e.flush_all(),
+            CpuEngine::Tier4(_) => EngineCode::Tier4(Default::default()),
+        }
+    }
+
+    /// Exchanges the compiled code of the current address space for `code`, which [`Self::new_code`] of this engine made.
+    pub(super) fn swap_code(&mut self, code: &mut EngineCode) {
+        match (self, code) {
+            (CpuEngine::Interpreter, EngineCode::Interpreter) => {}
+            (CpuEngine::Tier3(e), EngineCode::Tier3(code)) => e.swap_code(code),
+            #[cfg(feature = "native-jit")]
+            (CpuEngine::Tier4(e), EngineCode::Tier4(code)) => e.swap_code(code),
+            _ => unreachable!("compiled code of another engine"),
+        }
+    }
+
+    /// How much the engine holds for the current address space, one count for each of [`Self::caps`].
+    pub(super) fn usage(&self) -> [usize; 5] {
+        match self {
+            CpuEngine::Interpreter => [0; 5],
+            CpuEngine::Tier3(e) => {
+                let [blocks, insns, hot] = e.usage();
+                [blocks, insns, hot, 0, 0]
+            }
+            #[cfg(feature = "native-jit")]
+            CpuEngine::Tier4(e) => {
+                let ([blocks, insns, hot], [regions, hot4]) = (e.tier3.usage(), e.usage());
+                [blocks, insns, hot, regions, hot4]
+            }
+        }
+    }
+
+    /// The caps on what [`Self::usage`] counts.
+    pub(super) fn caps(&self) -> [usize; 5] {
+        match self {
+            CpuEngine::Interpreter => [0; 5],
+            CpuEngine::Tier3(e) => {
+                let [blocks, insns, hot] = e.caps();
+                [blocks, insns, hot, 0, 0]
+            }
+            #[cfg(feature = "native-jit")]
+            CpuEngine::Tier4(e) => {
+                let ([blocks, insns, hot], [regions, hot4]) = (e.tier3.caps(), e.caps());
+                [blocks, insns, hot, regions, hot4]
+            }
         }
     }
 

@@ -106,6 +106,15 @@ pub struct Tier3JitEngine {
     seen_code_gen: u64,
 }
 
+/// What [`Tier3JitEngine`] keeps for one guest address space.
+#[derive(Default)]
+pub struct Tier3Code {
+    super_blocks: U64Map<Arc<SuperBlock>>,
+    hot_pc_counters: U64Map<u32>,
+    cached_insns: usize,
+    seen_code_gen: u64,
+}
+
 impl Default for Tier3JitEngine {
     fn default() -> Self {
         Self::new()
@@ -162,13 +171,22 @@ impl Tier3JitEngine {
         self.seen_code_gen = code_gen;
     }
 
-    /// Drops every super-block and hot counter: the guest's code changed under the engine (an
-    /// `execve` replaced the address space).
-    pub fn flush_all(&mut self) {
-        self.super_blocks.clear();
-        self.hot_pc_counters.clear();
-        self.cached_insns = 0;
-        self.seen_code_gen = 0;
+    /// Exchanges what this engine keeps for the current address space for `code`, another one's.
+    pub fn swap_code(&mut self, code: &mut Tier3Code) {
+        std::mem::swap(&mut self.super_blocks, &mut code.super_blocks);
+        std::mem::swap(&mut self.hot_pc_counters, &mut code.hot_pc_counters);
+        std::mem::swap(&mut self.cached_insns, &mut code.cached_insns);
+        std::mem::swap(&mut self.seen_code_gen, &mut code.seen_code_gen);
+    }
+
+    /// Live super-blocks, the instructions in them, and hot counters.
+    pub fn usage(&self) -> [usize; 3] {
+        [self.super_blocks.len(), self.cached_insns, self.hot_pc_counters.len()]
+    }
+
+    /// The caps on [`Self::usage`].
+    pub fn caps(&self) -> [usize; 3] {
+        [self.max_super_blocks, self.max_cached_insns, self.max_hot_pcs]
     }
 
     /// Evaluates if `pc` qualifies for Tier-3 Super-Block optimization.

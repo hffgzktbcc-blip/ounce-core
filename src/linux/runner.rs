@@ -10,6 +10,7 @@ use super::syscalls::{
     SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID, SYS_WRITE, SYS_WRITEV, WNOHANG,
 };
 use super::threads::{SYS_FUTEX, SYS_GET_ROBUST_LIST, Step, Threads, futex_timeout, put_robust_list};
+use crate::cpu::code_spaces::CodeSpaces;
 use crate::cpu::registers::{VL_BYTES_128, VL_BYTES_256};
 use crate::cpu::tier2_jit::BlockExit;
 use crate::cpu::{Cpu, CpuEngine, CpuError, CpuRegisters, CpuTier, StepResult};
@@ -1585,7 +1586,6 @@ fn load_program(
 fn exec_task(
     task: &mut Task,
     cpu: &mut Cpu,
-    engine: &mut CpuEngine,
     spec: ExecSpec,
     opts: &Options,
     image: &mut elf::Image,
@@ -1614,9 +1614,6 @@ fn exec_task(
     cpu.regs.pc = loaded.start;
     cpu.regs.sp = loaded.sp;
     cpu.exclusive = None;
-    // compiled code for the old image must never run in the new one
-    cpu.jit.invalidate_all();
-    engine.flush_after_exec();
     *image = loaded.image;
     Ok(())
 }
@@ -1698,8 +1695,10 @@ fn run_traced(
     .with_seed(opts.seed);
     // While a trace records, the engine runs one instruction at a time; the thread quantum still counts whole slices.
     let mut quantum_used = 0usize;
-    // The process whose code is in the engines' caches (each has its own address space). By pid, not by
-    // place in the table: removing an exited task moves the others into its place.
+    // Compiled code belongs to an address space: a fork's copy and an exec's new image have their own.
+    let mut code = CodeSpaces::new(&tasks.current().mmu);
+    // The process that has the CPU. By pid, not by place in the table: removing an exited task moves the others
+    // into its place.
     let mut running = pid;
     // the instruction count when that process was given the CPU
     let mut since = 0u64;
@@ -1744,17 +1743,14 @@ fn run_traced(
         }
         // the main process's exit ends the run; a forked child's does not
         let is_main = tasks.current == 0;
-        // The engines cache decoded and compiled code by pc alone, but each task has its own address
-        // space: after an exec the child and its parent share pcs with different code. Never let one
-        // task's cached code run in another.
-        let current = tasks.current().proc.pid;
-        if current != running {
-            running = current;
-            since = insns;
-            cpu.jit.invalidate_all();
-            engine.flush_after_exec();
-        }
         let task = tasks.current();
+        if task.proc.pid != running {
+            running = task.proc.pid;
+            since = insns;
+        }
+        // The engines find decoded and compiled code by pc alone, and two address spaces can hold different code at
+        // one pc. Never let one's cached code run in another.
+        code.enter(&task.mmu, &mut cpu, &mut engine);
         if insns >= opts.max_instructions {
             break fail(
                 format!(
@@ -2047,7 +2043,7 @@ fn run_traced(
                     }
                     SvcAction::Exec(spec) => {
                         // a failed exec returns its errno and the old image keeps running, as on Linux
-                        match exec_task(task, &mut cpu, &mut engine, spec, opts, &mut image) {
+                        match exec_task(task, &mut cpu, spec, opts, &mut image) {
                             Ok(()) => {
                                 // the robust lists' wakes reach other processes
                                 let _ = tasks.wake_elsewhere(tasks.current);
@@ -3134,7 +3130,6 @@ mod fork_tests {
         // the child writes through the shared address space before it execs
         tasks.tasks[1].mmu.borrow_mut().write_u64(0x10_000, 0xbbbb).unwrap();
 
-        let mut engine = CpuEngine::new(CpuTier::Interpreter);
         let mut image = elf::load(EXITCODE, &mut Memory::new(), &Layout::emulated()).unwrap();
         let exec = ExecSpec {
             path: "/exitcode".to_string(),
@@ -3142,15 +3137,7 @@ mod fork_tests {
             envp: Vec::new(),
             image: EXITCODE.to_vec(),
         };
-        exec_task(
-            &mut tasks.tasks[1],
-            &mut cpu,
-            &mut engine,
-            exec,
-            &Options::default(),
-            &mut image,
-        )
-        .expect("the child execs");
+        exec_task(&mut tasks.tasks[1], &mut cpu, exec, &Options::default(), &mut image).expect("the child execs");
 
         assert!(
             !tasks.tasks[1].mmu.shares_with(&tasks.tasks[0].mmu),

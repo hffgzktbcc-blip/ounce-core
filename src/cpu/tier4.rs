@@ -22,13 +22,13 @@ use super::instructions::{
 };
 use super::interpreter::Cpu;
 use super::tier2_jit::BlockExit;
-use super::tier3_jit::Tier3JitEngine;
+use super::tier3_jit::{Tier3Code, Tier3JitEngine};
 use crate::mmu::Memory;
 use ounce_recompiler::ir::{
     BinOp, BlockBuilder, ExitTo, FaultSite, FpBinOp, FpWidth, Op, Reg, Terminator, Value, Width,
 };
 use ounce_recompiler::{
-    BlockId, ExitKind, GuestState, MemFault, MemoryBus, PageMapping, PageReadMapping, Recompiler, WriteEffect,
+    BlockId, BlockSet, ExitKind, GuestState, MemFault, MemoryBus, PageMapping, PageReadMapping, Recompiler, WriteEffect,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -2363,6 +2363,33 @@ pub struct Tier4JitEngine {
     fast_cache: Box<[(u64, BlockId); 1024]>,
 }
 
+/// What [`Tier4JitEngine`] keeps for one guest address space. Dropping it frees the compiled code.
+pub struct Tier4Code {
+    set: BlockSet,
+    blocks: PcMap<Translation>,
+    hot: PcMap<u32>,
+    no_compile: HashSet<u64>,
+    seen_code_gen: u64,
+    exact_fp: bool,
+    fast_cache: Box<[(u64, BlockId); 1024]>,
+    tier3: Tier3Code,
+}
+
+impl Default for Tier4Code {
+    fn default() -> Self {
+        Self {
+            set: BlockSet::default(),
+            blocks: PcMap::default(),
+            hot: PcMap::default(),
+            no_compile: HashSet::new(),
+            seen_code_gen: 0,
+            exact_fp: false,
+            fast_cache: Box::new([(u64::MAX, BlockId::default()); 1024]),
+            tier3: Tier3Code::default(),
+        }
+    }
+}
+
 impl Default for Tier4JitEngine {
     fn default() -> Self {
         Self::new()
@@ -2480,12 +2507,28 @@ impl Tier4JitEngine {
         }
     }
 
-    /// Frees every translation: the guest's code changed under the engine (an `execve` replaced
-    /// the address space), so nothing compiled for the old image may run.
-    pub fn flush_all(&mut self) {
-        self.flush_translations();
-        self.tier3.flush_all();
-        self.seen_code_gen = 0;
+    /// Exchanges what this engine keeps for the current address space for `code`, another one's.
+    pub fn swap_code(&mut self, code: &mut Tier4Code) {
+        if let Some(rec) = self.rec.as_mut() {
+            rec.swap_blocks(&mut code.set);
+        }
+        std::mem::swap(&mut self.blocks, &mut code.blocks);
+        std::mem::swap(&mut self.hot, &mut code.hot);
+        std::mem::swap(&mut self.no_compile, &mut code.no_compile);
+        std::mem::swap(&mut self.seen_code_gen, &mut code.seen_code_gen);
+        std::mem::swap(&mut self.exact_fp, &mut code.exact_fp);
+        std::mem::swap(&mut self.fast_cache, &mut code.fast_cache);
+        self.tier3.swap_code(&mut code.tier3);
+    }
+
+    /// Live translations and hot counters.
+    pub fn usage(&self) -> [usize; 2] {
+        [self.blocks.len(), self.hot.len()]
+    }
+
+    /// The caps on [`Self::usage`].
+    pub fn caps(&self) -> [usize; 2] {
+        [self.max_translations, self.max_hot_pcs]
     }
 
     pub fn sync_code_writes(&mut self, mmu: &Memory) {
