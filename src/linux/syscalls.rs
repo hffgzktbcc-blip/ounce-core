@@ -544,12 +544,16 @@ const MAX_DGRAM: usize = 212_960;
 /// Datagrams one end may queue, so that empty ones cannot grow without bound.
 const MAX_QUEUED_DGRAMS: usize = 256;
 const MSG_PEEK: u64 = 0x2;
+const MSG_CTRUNC: u64 = 0x8;
 const MSG_TRUNC: u64 = 0x20;
 pub(super) const MSG_DONTWAIT: u64 = 0x40;
 const MSG_NOSIGNAL: u64 = 0x4000;
+const MSG_CMSG_CLOEXEC: u64 = 0x4000_0000;
 const ETXTBSY: i64 = 26;
 const ENOTSOCK: i64 = 88;
 const EMSGSIZE: i64 = 90;
+const ENOPROTOOPT: i64 = 92;
+const EISCONN: i64 = 106;
 const ENOTCONN: i64 = 107;
 const ECONNREFUSED: i64 = 111;
 
@@ -580,12 +584,16 @@ enum InodeKind {
     Zero,
     /// One end of an `AF_UNIX` `socketpair`: the bytes waiting for this end, and the other end's inode
     /// (gone once its last descriptor closes). `reset`: a stream peer closed with unread data, so one read is
-    /// ECONNRESET. `dgram`: set on a datagram pair.
+    /// ECONNRESET. `shut_rd`/`shut_wr`: half-close state from `shutdown(2)`. `dgram`: set on a datagram pair.
+    /// `cmsg_fds`: queued `SCM_RIGHTS` open file description IDs.
     Socket {
         rx: VecDeque<u8>,
         peer: u64,
         reset: bool,
+        shut_rd: bool,
+        shut_wr: bool,
         dgram: Option<Datagrams>,
+        cmsg_fds: VecDeque<Vec<u64>>,
     },
     Directory,
     /// A symbolic link in the scratch area, storing its target path verbatim.
@@ -1551,9 +1559,13 @@ impl Process {
                         | InodeKind::Urandom
                         | InodeKind::Zero => true,
                         InodeKind::Socket { dgram: Some(d), .. } => !d.lens.is_empty(),
-                        InodeKind::Socket { rx, peer, reset, .. } => {
-                            !rx.is_empty() || *reset || !self.inodes().contains_key(peer)
-                        }
+                        InodeKind::Socket {
+                            rx,
+                            peer,
+                            reset,
+                            shut_rd,
+                            ..
+                        } => !rx.is_empty() || *reset || *shut_rd || !self.inodes().contains_key(peer),
                         InodeKind::Regular(_) => f.flags & O_ACCMODE != O_WRONLY,
                         InodeKind::EventFd { count, .. } => *count > 0,
                         InodeKind::Pipe(buf) => {
@@ -1584,13 +1596,19 @@ impl Process {
                 if let Some(inode) = self.inodes().get(&ino) {
                     match &inode.kind {
                         InodeKind::DevNull | InodeKind::Urandom | InodeKind::Zero => true,
-                        InodeKind::Socket { peer, .. } => match self.inodes().get(peer).map(|i| &i.kind) {
-                            Some(InodeKind::Socket { rx, dgram: Some(d), .. }) => {
-                                rx.len() < MAX_DGRAM && d.lens.len() < MAX_QUEUED_DGRAMS
+                        InodeKind::Socket { peer, shut_wr, .. } => {
+                            if *shut_wr {
+                                true
+                            } else {
+                                match self.inodes().get(peer).map(|i| &i.kind) {
+                                    Some(InodeKind::Socket { rx, dgram: Some(d), .. }) => {
+                                        rx.len() < MAX_DGRAM && d.lens.len() < MAX_QUEUED_DGRAMS
+                                    }
+                                    Some(InodeKind::Socket { rx, .. }) => rx.len() < MAX_PIPE_BYTES,
+                                    _ => true,
+                                }
                             }
-                            Some(InodeKind::Socket { rx, .. }) => rx.len() < MAX_PIPE_BYTES,
-                            _ => true,
-                        },
+                        }
                         InodeKind::ProcAuxv
                         | InodeKind::ProcStat
                         | InodeKind::Directory
@@ -1671,11 +1689,16 @@ impl Process {
         let Some(slot) = self.files.remove(&fd) else {
             return -EBADF;
         };
-        if !self.unref_desc(slot.desc) {
-            return 0;
+        self.drop_desc(slot.desc);
+        0
+    }
+
+    fn drop_desc(&mut self, desc: u64) {
+        if !self.unref_desc(desc) {
+            return;
         }
-        self.flocks_mut().remove(&slot.desc);
-        let file = self.descs_mut().remove(&slot.desc);
+        self.flocks_mut().remove(&desc);
+        let file = self.descs_mut().remove(&desc);
         if let Some(file) = file {
             match file.kind {
                 FileKind::Inode(ino) => self.cleanup_inode(ino),
@@ -1691,7 +1714,6 @@ impl Process {
                 _ => {}
             }
         }
-        0
     }
 
     /// Closes every descriptor of this process, as exiting does; descriptions other processes still refer
@@ -1825,12 +1847,24 @@ impl Process {
             return;
         };
         if let InodeKind::Socket {
-            rx, peer, dgram: None, ..
+            rx,
+            peer,
+            dgram,
+            cmsg_fds,
+            ..
         } = inode.kind
-            && !rx.is_empty()
-            && let Some(InodeKind::Socket { reset, .. }) = self.inodes_mut().get_mut(&peer).map(|i| &mut i.kind)
         {
-            *reset = true;
+            for fds in cmsg_fds {
+                for desc in fds {
+                    self.drop_desc(desc);
+                }
+            }
+            if dgram.is_none()
+                && !rx.is_empty()
+                && let Some(InodeKind::Socket { reset, .. }) = self.inodes_mut().get_mut(&peer).map(|i| &mut i.kind)
+            {
+                *reset = true;
+            }
         }
     }
 
@@ -1906,17 +1940,24 @@ impl Process {
             return 0;
         };
         // a datagram socket reports neither when its peer closes
-        let (peer, reset) = match self.inodes().get(&ino).map(|i| &i.kind) {
+        let (peer, reset, shut_rd, shut_wr) = match self.inodes().get(&ino).map(|i| &i.kind) {
             Some(InodeKind::Socket {
                 peer,
                 reset,
+                shut_rd,
+                shut_wr,
                 dgram: None,
                 ..
-            }) => (*peer, *reset),
+            }) => (*peer, *reset, *shut_rd, *shut_wr),
             _ => return 0,
         };
-        let hup = if self.inodes().contains_key(&peer) { 0 } else { 0x0010 };
-        hup | if reset { 0x0008 } else { 0 }
+        let hup = if (shut_rd && shut_wr) || !self.inodes().contains_key(&peer) {
+            0x0010
+        } else {
+            0
+        };
+        let rdhup = if shut_rd && hup == 0 { 0x2000 } else { 0 };
+        hup | rdhup | if reset { 0x0008 } else { 0 }
     }
 
     /// A path served from memory: a fixed node or the scratch tree. Any other path is looked up under `--root`.
@@ -3509,6 +3550,10 @@ impl Process {
             204 | 205 => self.sys_sockname(a[0], a[1], a[2], mmu),
             206 => return self.sys_sendto(a, mmu, out),
             207 => return self.sys_recvfrom(a, mmu),
+            208 => self.sys_setsockopt(a[0], a[1], a[2], a[3], a[4], mmu),
+            210 => self.sys_shutdown(a[0], a[1]),
+            211 => return self.sys_sendmsg(a[0], a[1], a[2], mmu, out),
+            212 => return self.sys_recvmsg(a[0], a[1], a[2], mmu),
             // sendfile(2) between two files copies; for anything else (pipes, terminals) EINVAL, which is what Linux
             // returns for descriptors it cannot splice, and callers such as busybox then copy with read/write
             71 => self.sys_sendfile(a[0], a[1], a[2], a[3], mmu),
@@ -4058,17 +4103,17 @@ impl Process {
     }
 
     fn recv_stream(&mut self, ino: u64, fd: u64, buf: u64, len: u64, flags: u64, mmu: &mut Memory) -> i64 {
-        let (rx_empty, peer_open, peek) = {
+        let (rx_empty, closed, peek) = {
             let inodes = self.inodes();
-            let Some(InodeKind::Socket { rx, peer, .. }) = inodes.get(&ino).map(|i| &i.kind) else {
+            let Some(InodeKind::Socket { rx, peer, shut_rd, .. }) = inodes.get(&ino).map(|i| &i.kind) else {
                 return -EBADF;
             };
             let peek = (flags & MSG_PEEK != 0 && !rx.is_empty())
                 .then(|| rx.iter().take(len as usize).copied().collect::<Vec<u8>>());
-            (rx.is_empty(), inodes.contains_key(peer), peek)
+            (rx.is_empty(), *shut_rd || !inodes.contains_key(peer), peek)
         };
         // unlike `read`, an empty receive waits for data
-        if len == 0 && rx_empty && peer_open {
+        if len == 0 && rx_empty && !closed {
             return -EAGAIN;
         }
         if let Some(chunk) = peek {
@@ -4078,6 +4123,373 @@ impl Process {
             };
         }
         self.sys_read(fd, buf, len, mmu)
+    }
+
+    /// `setsockopt(fd, level, optname, optval, optlen)` on a socketpair end.
+    /// `SOL_SOCKET` options commonly used by Node/libuv are accepted after validating `optlen`/`optval`;
+    /// unknown `SOL_SOCKET` options return `ENOPROTOOPT`, and other levels on `AF_UNIX` return `EOPNOTSUPP`.
+    fn sys_setsockopt(&self, fd: u64, level: u64, optname: u64, optval: u64, optlen: u64, mmu: &Memory) -> i64 {
+        if let Err(e) = self.socket_of(fd) {
+            return e;
+        }
+        let len = optlen as i32;
+        if len < 0 {
+            return -EINVAL;
+        }
+        let len = len as usize;
+        if level as i32 != 1 {
+            return -EOPNOTSUPP;
+        }
+        let min_len = match optname as i32 {
+            // SO_REUSEADDR, SO_DONTROUTE, SO_BROADCAST, SO_SNDBUF, SO_RCVBUF, SO_KEEPALIVE,
+            // SO_OOBINLINE, SO_REUSEPORT, SO_PASSCRED, SO_RCVLOWAT, SO_SNDLOWAT, SO_SNDBUFFORCE, SO_RCVBUFFORCE
+            2 | 5 | 6 | 7 | 8 | 9 | 10 | 15 | 16 | 18 | 19 | 32 | 33 => 4,
+            // SO_LINGER
+            13 => 8,
+            // SO_RCVTIMEO / SO_SNDTIMEO (old and new)
+            20 | 21 | 66 | 67 => 16,
+            _ => return -ENOPROTOOPT,
+        };
+        if len < min_len {
+            return -EINVAL;
+        }
+        let mut scratch = vec![0u8; min_len];
+        if mmu.read_bytes(optval, &mut scratch).is_err() {
+            return -EFAULT;
+        }
+        0
+    }
+
+    /// `shutdown(fd, how)` on a socketpair end (`SHUT_RD = 0`, `SHUT_WR = 1`, `SHUT_RDWR = 2`).
+    fn sys_shutdown(&mut self, fd: u64, how: u64) -> i64 {
+        let (ino, _) = match self.socket_of(fd) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let (rd, wr) = match how as i32 {
+            0 => (true, false),
+            1 => (false, true),
+            2 => (true, true),
+            _ => return -EINVAL,
+        };
+        let mut inodes = self.inodes_mut();
+        let peer = match inodes.get_mut(&ino).map(|i| &mut i.kind) {
+            Some(InodeKind::Socket {
+                peer, shut_rd, shut_wr, ..
+            }) => {
+                *shut_rd |= rd;
+                *shut_wr |= wr;
+                *peer
+            }
+            _ => return -EBADF,
+        };
+        if let Some(InodeKind::Socket { shut_rd, shut_wr, .. }) = inodes.get_mut(&peer).map(|i| &mut i.kind) {
+            *shut_rd |= wr;
+            *shut_wr |= rd;
+        }
+        0
+    }
+
+    /// Writes `data` to socket `fd` with `MSG_DONTWAIT` and `MSG_NOSIGNAL` semantics.
+    fn send_socket_bytes(&mut self, fd: u64, data: &[u8], flags: u64, out: &mut dyn Output) -> Outcome {
+        let fd_flags = u32::try_from(fd)
+            .ok()
+            .and_then(|fd32| Some((fd32, self.file_of(fd32)?.flags)));
+        let Some((fd32, orig_flags)) = fd_flags else {
+            return Outcome::Return(-EBADF);
+        };
+        if flags & MSG_DONTWAIT != 0 {
+            desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().flags = orig_flags | O_NONBLOCK;
+        }
+        let written = self.write_waiting(fd32, data, out);
+        if flags & MSG_DONTWAIT != 0 {
+            desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().flags = orig_flags;
+        }
+        if flags & MSG_NOSIGNAL != 0 {
+            self.reader_left = false;
+            return Outcome::Return(written);
+        }
+        self.sigpipe_after(written)
+    }
+
+    /// `sendmsg(fd, msg, flags)` on a socketpair end: gathers iovecs and optional `SCM_RIGHTS` fds.
+    fn sys_sendmsg(&mut self, fd: u64, msg_ptr: u64, flags: u64, mmu: &mut Memory, out: &mut dyn Output) -> Outcome {
+        let (ino, datagram) = match self.socket_of(fd) {
+            Ok(s) => s,
+            Err(e) => return Outcome::Return(e),
+        };
+        if flags & !(MSG_DONTWAIT | MSG_NOSIGNAL) != 0 {
+            return Outcome::Unimplemented(format!("sendmsg flags {flags:#x}"));
+        }
+        let mut hdr = [0u8; 56];
+        if mmu.read_bytes(msg_ptr, &mut hdr).is_err() {
+            return Outcome::Return(-EFAULT);
+        }
+        let msg_name = u64::from_le_bytes(hdr[0..8].try_into().unwrap());
+        let msg_namelen = u32::from_le_bytes(hdr[8..12].try_into().unwrap());
+        let msg_iov = u64::from_le_bytes(hdr[16..24].try_into().unwrap());
+        let msg_iovlen = u64::from_le_bytes(hdr[24..32].try_into().unwrap());
+        let msg_control = u64::from_le_bytes(hdr[32..40].try_into().unwrap());
+        let msg_controllen = u64::from_le_bytes(hdr[40..48].try_into().unwrap());
+
+        if msg_name != 0 && msg_namelen != 0 && !datagram {
+            return Outcome::Return(-EISCONN);
+        }
+        if msg_iovlen > MAX_IOV {
+            return Outcome::Return(-EINVAL);
+        }
+        let mut data = Vec::new();
+        for i in 0..msg_iovlen {
+            let (Ok(base), Ok(len)) = (
+                mmu.read_u64(msg_iov.wrapping_add(i * 16)),
+                mmu.read_u64(msg_iov.wrapping_add(i * 16 + 8)),
+            ) else {
+                return Outcome::Return(-EFAULT);
+            };
+            if len > MAX_IO_CALL || data.len() as u64 + len > MAX_IO_CALL {
+                return Outcome::Return(-EINVAL);
+            }
+            let start = data.len();
+            data.resize(start + len as usize, 0);
+            if len > 0 && mmu.read_bytes(base, &mut data[start..]).is_err() {
+                return Outcome::Return(-EFAULT);
+            }
+        }
+        let mut send_descs = Vec::new();
+        if msg_controllen > 0 {
+            if msg_controllen > 4096 {
+                return Outcome::Return(-EINVAL);
+            }
+            let mut ctrl = vec![0u8; msg_controllen as usize];
+            if mmu.read_bytes(msg_control, &mut ctrl).is_err() {
+                return Outcome::Return(-EFAULT);
+            }
+            let mut off = 0usize;
+            while off < ctrl.len() {
+                if ctrl.len() - off < 16 {
+                    return Outcome::Return(-EINVAL);
+                }
+                let cmsg_len = u64::from_le_bytes(ctrl[off..off + 8].try_into().unwrap()) as usize;
+                let cmsg_level = i32::from_le_bytes(ctrl[off + 8..off + 12].try_into().unwrap());
+                let cmsg_type = i32::from_le_bytes(ctrl[off + 12..off + 16].try_into().unwrap());
+                if cmsg_len < 16 || off + cmsg_len > ctrl.len() {
+                    return Outcome::Return(-EINVAL);
+                }
+                // SOL_SOCKET = 1, SCM_RIGHTS = 1
+                if cmsg_level != 1 || cmsg_type != 1 {
+                    return Outcome::Return(-EINVAL);
+                }
+                let payload = &ctrl[off + 16..off + cmsg_len];
+                if !payload.len().is_multiple_of(4) {
+                    return Outcome::Return(-EINVAL);
+                }
+                for chunk in payload.chunks_exact(4) {
+                    let pass_fd = i32::from_le_bytes(chunk.try_into().unwrap());
+                    let Ok(pass_u32) = u32::try_from(pass_fd) else {
+                        return Outcome::Return(-EBADF);
+                    };
+                    let Some(slot) = self.files.get(&pass_u32) else {
+                        return Outcome::Return(-EBADF);
+                    };
+                    send_descs.push(slot.desc);
+                }
+                let step = (cmsg_len + 7) & !7;
+                off = off.saturating_add(step);
+            }
+        }
+        let outcome = self.send_socket_bytes(fd, &data, flags, out);
+        if let Outcome::Return(n) = outcome
+            && (n > 0 || (n == 0 && datagram))
+            && !send_descs.is_empty()
+        {
+            for &desc in &send_descs {
+                self.ref_desc(desc);
+            }
+            let peer = match self.inodes().get(&ino).map(|i| &i.kind) {
+                Some(InodeKind::Socket { peer, .. }) => *peer,
+                _ => return outcome,
+            };
+            if let Some(InodeKind::Socket { cmsg_fds, .. }) = self.inodes_mut().get_mut(&peer).map(|i| &mut i.kind) {
+                cmsg_fds.push_back(send_descs);
+            } else {
+                for desc in send_descs {
+                    self.drop_desc(desc);
+                }
+            }
+        }
+        outcome
+    }
+
+    /// `recvmsg(fd, msg, flags)` on a socketpair end: scatters into iovecs and delivers `SCM_RIGHTS` fds.
+    fn sys_recvmsg(&mut self, fd: u64, msg_ptr: u64, flags: u64, mmu: &mut Memory) -> Outcome {
+        let (ino, datagram) = match self.socket_of(fd) {
+            Ok(s) => s,
+            Err(e) => return Outcome::Return(e),
+        };
+        let known = MSG_PEEK | MSG_DONTWAIT | MSG_NOSIGNAL | MSG_CMSG_CLOEXEC | if datagram { MSG_TRUNC } else { 0 };
+        if flags & !known != 0 {
+            return Outcome::Unimplemented(format!("recvmsg flags {flags:#x}"));
+        }
+        let mut hdr = [0u8; 56];
+        if mmu.read_bytes(msg_ptr, &mut hdr).is_err() {
+            return Outcome::Return(-EFAULT);
+        }
+        let msg_name = u64::from_le_bytes(hdr[0..8].try_into().unwrap());
+        let msg_iov = u64::from_le_bytes(hdr[16..24].try_into().unwrap());
+        let msg_iovlen = u64::from_le_bytes(hdr[24..32].try_into().unwrap());
+        let msg_control = u64::from_le_bytes(hdr[32..40].try_into().unwrap());
+        let msg_controllen = u64::from_le_bytes(hdr[40..48].try_into().unwrap());
+
+        if msg_iovlen > MAX_IOV {
+            return Outcome::Return(-EINVAL);
+        }
+        let mut bufs = Vec::with_capacity(msg_iovlen as usize);
+        for i in 0..msg_iovlen {
+            let (Ok(base), Ok(len)) = (
+                mmu.read_u64(msg_iov.wrapping_add(i * 16)),
+                mmu.read_u64(msg_iov.wrapping_add(i * 16 + 8)),
+            ) else {
+                return Outcome::Return(-EFAULT);
+            };
+            bufs.push((base, len));
+        }
+
+        let got = if datagram {
+            self.recv_datagram(ino, &bufs, flags, mmu)
+        } else {
+            self.recv_stream_iov(ino, &bufs, flags, mmu)
+        };
+        if got < 0 {
+            return Outcome::Return(got);
+        }
+        if msg_name != 0 && mmu.write_u32(msg_ptr + 8, 0).is_err() {
+            return Outcome::Return(-EFAULT);
+        }
+
+        let mut out_controllen = 0u64;
+        let mut out_flags = 0u32;
+        let pending_fds = if flags & MSG_PEEK != 0 {
+            match self.inodes().get(&ino).map(|i| &i.kind) {
+                Some(InodeKind::Socket { cmsg_fds, .. }) => cmsg_fds.front().cloned(),
+                _ => None,
+            }
+        } else {
+            match self.inodes_mut().get_mut(&ino).map(|i| &mut i.kind) {
+                Some(InodeKind::Socket { cmsg_fds, .. }) => cmsg_fds.pop_front(),
+                _ => None,
+            }
+        };
+        if let Some(descs) = pending_fds {
+            let room_fds = if msg_control != 0 && msg_controllen >= 16 {
+                ((msg_controllen - 16) / 4) as usize
+            } else {
+                0
+            };
+            let take = descs.len().min(room_fds);
+            if take < descs.len() {
+                out_flags |= MSG_CTRUNC as u32;
+            }
+            let cloexec = flags & MSG_CMSG_CLOEXEC != 0;
+            let mut installed = Vec::with_capacity(take);
+            for &desc in &descs[..take] {
+                if flags & MSG_PEEK != 0 {
+                    self.ref_desc(desc);
+                }
+                match self.install_fd(desc, cloexec, 0) {
+                    Ok(new_fd) => installed.push(new_fd as i32),
+                    Err(e) => {
+                        for &f in &installed {
+                            self.close_fd(f as u32);
+                        }
+                        if flags & MSG_PEEK == 0 {
+                            for &d in &descs[installed.len()..] {
+                                self.drop_desc(d);
+                            }
+                        } else {
+                            self.drop_desc(desc);
+                        }
+                        return Outcome::Return(e);
+                    }
+                }
+                // `install_fd` added its own ref; release the queue's ref if we popped it.
+                if flags & MSG_PEEK == 0 {
+                    self.drop_desc(desc);
+                }
+            }
+            if flags & MSG_PEEK == 0 {
+                for &d in &descs[take..] {
+                    self.drop_desc(d);
+                }
+            }
+            if !installed.is_empty() {
+                let cmsg_len = 16 + installed.len() * 4;
+                let mut cbuf = Vec::with_capacity(cmsg_len);
+                cbuf.extend_from_slice(&(cmsg_len as u64).to_le_bytes());
+                cbuf.extend_from_slice(&1i32.to_le_bytes()); // SOL_SOCKET
+                cbuf.extend_from_slice(&1i32.to_le_bytes()); // SCM_RIGHTS
+                for f in installed {
+                    cbuf.extend_from_slice(&f.to_le_bytes());
+                }
+                if mmu.write_bytes(msg_control, &cbuf).is_err() {
+                    return Outcome::Return(-EFAULT);
+                }
+                out_controllen = (((cmsg_len + 7) & !7) as u64).min(msg_controllen);
+            }
+        }
+
+        if mmu.write_u64(msg_ptr + 40, out_controllen).is_err() || mmu.write_u32(msg_ptr + 48, out_flags).is_err() {
+            return Outcome::Return(-EFAULT);
+        }
+        Outcome::Return(got)
+    }
+
+    /// Reads stream socket bytes across `bufs`, respecting `MSG_PEEK` and `shutdown`.
+    fn recv_stream_iov(&mut self, ino: u64, bufs: &[(u64, u64)], flags: u64, mmu: &mut Memory) -> i64 {
+        let total_want: usize = bufs
+            .iter()
+            .map(|&(_, l)| l.min(MAX_IO_CALL) as usize)
+            .fold(0usize, usize::saturating_add)
+            .min(MAX_IO_CALL as usize);
+        let mut inodes = self.inodes_mut();
+        let Some(InodeKind::Socket { peer, .. }) = inodes.get(&ino).map(|i| &i.kind) else {
+            return -EBADF;
+        };
+        let peer_exists = inodes.contains_key(peer);
+        let Some(InodeKind::Socket { rx, reset, shut_rd, .. }) = inodes.get_mut(&ino).map(|i| &mut i.kind) else {
+            return -EBADF;
+        };
+        if rx.is_empty() {
+            if total_want == 0 && !*shut_rd && peer_exists {
+                return -EAGAIN;
+            }
+            if total_want == 0 {
+                return 0;
+            }
+            if std::mem::take(reset) {
+                return -ECONNRESET;
+            }
+            return if *shut_rd || !peer_exists { 0 } else { -EAGAIN };
+        }
+        if total_want == 0 {
+            return 0;
+        }
+        let avail = rx.len().min(total_want);
+        let chunk: Vec<u8> = rx.iter().take(avail).copied().collect();
+        let mut done = 0usize;
+        for &(base, len) in bufs {
+            if done >= chunk.len() {
+                break;
+            }
+            let n = (chunk.len() - done).min(len.min(MAX_IO_CALL) as usize);
+            if n > 0 && mmu.write_bytes(base, &chunk[done..done + n]).is_err() {
+                return -EFAULT;
+            }
+            done += n;
+        }
+        if flags & MSG_PEEK == 0 {
+            rx.drain(..done);
+        }
+        done as i64
     }
 
     /// `socketpair(domain, type, protocol, sv)`: connected `AF_UNIX` stream or datagram ends.
@@ -4141,7 +4553,10 @@ impl Process {
                 rx: VecDeque::new(),
                 peer,
                 reset: false,
+                shut_rd: false,
+                shut_wr: false,
                 dgram: datagram.then(Datagrams::default),
+                cmsg_fds: VecDeque::new(),
             };
             self.inodes_mut().insert(
                 ino,
@@ -4947,7 +5362,13 @@ impl Process {
                     }
                     // served by `stream_bytes` before the inodes are borrowed
                     InodeKind::Urandom | InodeKind::Zero => unreachable!(),
-                    InodeKind::Socket { rx, peer, reset, .. } => {
+                    InodeKind::Socket {
+                        rx,
+                        peer,
+                        reset,
+                        shut_rd,
+                        ..
+                    } => {
                         let peer = *peer;
                         if count == 0 {
                             return 0;
@@ -4956,7 +5377,11 @@ impl Process {
                             if std::mem::take(reset) {
                                 return -ECONNRESET;
                             }
-                            return if inodes.contains_key(&peer) { -EAGAIN } else { 0 };
+                            return if *shut_rd || !inodes.contains_key(&peer) {
+                                0
+                            } else {
+                                -EAGAIN
+                            };
                         }
                         let n = count.min(rx.len());
                         let chunk: Vec<u8> = rx.iter().take(n).copied().collect();
@@ -5234,8 +5659,13 @@ impl Process {
                     InodeKind::ProcAuxv => -EACCES,
                     // the guest is root, so the open worked; a proc file with no write handler says EINVAL
                     InodeKind::ProcStat => -EINVAL,
-                    InodeKind::Socket { peer, dgram, .. } => {
-                        let (peer, datagram) = (*peer, dgram.is_some());
+                    InodeKind::Socket {
+                        peer, dgram, shut_wr, ..
+                    } => {
+                        let (peer, datagram, shut_wr) = (*peer, dgram.is_some(), *shut_wr);
+                        if shut_wr {
+                            return -EPIPE;
+                        }
                         if datagram && data.len() > MAX_DGRAM {
                             return -EMSGSIZE;
                         }
@@ -9492,6 +9922,9 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         205 => "getpeername",
         206 => "sendto",
         207 => "recvfrom",
+        208 => "setsockopt",
+        209 => "getsockopt",
+        210 => "shutdown",
         211 => "sendmsg",
         212 => "recvmsg",
         214 => "brk",
