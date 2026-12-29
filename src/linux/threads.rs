@@ -1713,7 +1713,12 @@ mod tests {
             mmu.write_u32(0x10_000, woken_at).unwrap();
             let wake = [0x10_000, FUTEX_WAKE, 1, 0, 0, 0];
             match threads.syscall(SYS_FUTEX, wake, &mut cpu, &mut mmu) {
-                Step::Switched => handed.push(round),
+                Step::Switched => {
+                    assert_eq!(threads.current_tid(), 2, "round {round}");
+                    let waker_x0 = threads.list[0].regs.as_ref().map(|regs| regs.read_x(0));
+                    assert_eq!(waker_x0, Some(1), "round {round}");
+                    handed.push(round);
+                }
                 Step::Return(1) => {
                     mmu.write_u32(0x10_000, found).unwrap();
                     threads.preempt(&mut cpu);
@@ -1795,6 +1800,7 @@ mod tests {
         let wake = [0x10_000, FUTEX_WAKE_BITSET, 1, 0, 0, 0b01];
         assert_eq!(threads.syscall(SYS_FUTEX, wake, &mut cpu, &mut mmu), Step::Switched);
         assert_eq!(threads.current_tid(), 3);
+        assert_eq!(threads.list[0].regs.as_ref().map(|regs| regs.read_x(0)), Some(1));
         assert_eq!(threads.list[2].shut_out, 0);
     }
 
