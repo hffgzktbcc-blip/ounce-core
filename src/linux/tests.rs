@@ -6296,8 +6296,10 @@ fn tier4_instruction_mix_adds_up_to_the_instructions_executed() {
     eprintln!("crypto_kat tier4: insns_native={native} insns_fallback={fallback}");
     assert!(native > 0, "nothing ran natively");
     assert_eq!(native + fallback, report.insns_executed);
-    // Observed on x86_64 after lowering #1089 M1 integer classes (previously 7_712_237, 62_614; total unchanged at 7_774_851).
-    assert_eq!((native, fallback), (7_712_720, 62_131));
+    // Observed on x86_64 after regions stopped compiling a block that already has a translation: the freed room takes
+    // in other blocks, so 129 more instructions run natively (previously 7_712_720, 62_131; total unchanged at
+    // 7_774_851). Before that, lowering the #1089 M1 integer classes moved it from 7_712_237, 62_614.
+    assert_eq!((native, fallback), (7_712_849, 62_002));
 }
 
 // ---- ounce.run.v1 stop details (#473) ----

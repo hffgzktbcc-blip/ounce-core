@@ -2580,7 +2580,9 @@ impl Tier4JitEngine {
                     if region.len() >= MAX_REGION_BLOCKS || region.iter().any(|(p, _)| *p == target) {
                         continue;
                     }
-                    if self.no_compile.contains(&target) {
+                    // A block that already has its own translation is reached by a linked exit; compiling it
+                    // again inside this region costs more than the jump it saves.
+                    if self.no_compile.contains(&target) || self.blocks.contains_key(&target) {
                         continue;
                     }
                     if let Some(l) = lower_block_with(target, mmu, self.indirect_links, self.exact_fp)
@@ -3263,6 +3265,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A region takes in the blocks its branches reach, but not one that already has its own translation: a linked
+    /// exit reaches that one, and compiling it again costs more than the jump it saves.
+    #[test]
+    fn a_region_does_not_compile_a_block_again() {
+        #[rustfmt::skip]
+        let words = [
+            0x14000002, // 00: b    0x08
+            0xD503201F, // 04: nop
+            0x91000400, // 08: add  x0, x0, #1
+            0xD40000E1, // 0C: svc  #7
+        ];
+        let (_, mut mmu) = setup(&words);
+        let mut fresh = Tier4JitEngine::with_threshold(1);
+        assert!(fresh.lookup_or_compile(CODE, &mut mmu).is_some());
+        assert_eq!(fresh.blocks_compiled, 2, "the region takes in the branch target");
+
+        let mut warm = Tier4JitEngine::with_threshold(1);
+        assert!(warm.lookup_or_compile(CODE + 8, &mut mmu).is_some());
+        assert!(warm.lookup_or_compile(CODE, &mut mmu).is_some());
+        assert_eq!(warm.blocks_compiled, 2, "the target is not compiled a second time");
     }
 
     #[test]

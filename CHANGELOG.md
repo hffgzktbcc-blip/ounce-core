@@ -10,6 +10,8 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 - Faster: guest memory pages are counted without atomic operations, and Tier-4 compiled loads and stores copy a fixed
   width instead of calling `memcpy`. On one x86-64 Linux host, four real programs (Python, Perl, Lua, busybox `sort`)
   took 9 to 33% less time on Tier-4 and 5 to 7% less on Tier-3 (best of three interleaved runs).
+- Faster: a Tier-4 region no longer compiles a block that already has its own translation. Python on Tier-4 on the
+  same host: start-up 5.84s to 4.76s, a 1,000,000-step loop 13.50s to 12.12s; Perl and Lua about 3% less time.
 
 ## v1.3.0 (2026-12-28)
 
