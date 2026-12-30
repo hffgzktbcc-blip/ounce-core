@@ -604,6 +604,19 @@ mod tests {
     }
 
     #[test]
+    fn a_store_to_a_later_page_of_a_fused_super_block_drops_it() {
+        let (mut engine, mut cpu, mut mmu, base) = compiled_pages(3);
+        mmu.write_u32(base, 0x1400_0400).unwrap(); // b to the next page
+        for _ in 0..=Tier3JitEngine::HOT_THRESHOLD {
+            run_from(&mut engine, &mut cpu, &mut mmu, base);
+        }
+        assert_eq!(engine.super_blocks[&base].fused_blocks.len(), 2);
+        mmu.write_u32(base + 4096, 0xD280_0000 | 77 << 5).unwrap(); // movz x0, #77
+        run_from(&mut engine, &mut cpu, &mut mmu, base);
+        assert_eq!(cpu.regs.read_x(0), 77);
+    }
+
+    #[test]
     fn a_mapping_change_among_stores_still_drops_the_code_on_it() {
         let (mut engine, mut cpu, mut mmu, base) = compiled_pages(8);
         mmu.write_u32(base + 0x800, 1).unwrap();
