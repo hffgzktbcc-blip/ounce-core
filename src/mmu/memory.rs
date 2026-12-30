@@ -166,6 +166,13 @@ impl Drop for Frame {
     }
 }
 
+#[cfg(feature = "native-jit")]
+impl ounce_recompiler::PageBytes for Frame {
+    fn bytes(&self) -> &[u8; PAGE_SIZE] {
+        &self.0
+    }
+}
+
 /// A page's 4 KiB of bytes. Cloning shares them (one refcount bump); a write to shared bytes copies
 /// the page first, so address spaces forked from one another never see each other's stores.
 #[derive(Debug)]
@@ -1156,6 +1163,19 @@ impl Memory {
             return None;
         }
         self.pages.get_mut(&page_num)
+    }
+
+    /// The bytes of a readable page, for compiled code to read until it lets them go. Nothing changes them while they
+    /// are held: a store to the page copies it first.
+    #[cfg(feature = "native-jit")]
+    pub(crate) fn hold_page(&self, page_num: u64) -> Option<Rc<dyn ounce_recompiler::PageBytes>> {
+        #[cfg(feature = "nce")]
+        if self.arena.is_some() {
+            return None;
+        }
+        let page = self.pages.get(&page_num)?;
+        let bytes = page.perm.read.then(|| Rc::clone(&page.data.0))?;
+        Some(bytes)
     }
 
     /// Access the Page for a page number (VA >> 12), if mapped.

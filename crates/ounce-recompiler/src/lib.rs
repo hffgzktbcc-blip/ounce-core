@@ -15,9 +15,21 @@ pub mod ir;
 
 use exec::run_return_constant;
 pub use exec::{ExecError, LINK_MASK, LINK_SIZE, LinkEntry, TLB_MASK, TLB_SIZE, TlbEntry};
+use std::rc::Rc;
+
+/// The bytes of one guest page, held by a counted reference: see [`MemoryBus::pin_page`].
+pub trait PageBytes {
+    fn bytes(&self) -> &[u8; 4096];
+}
+
+impl PageBytes for [u8; 4096] {
+    fn bytes(&self) -> &[u8; 4096] {
+        self
+    }
+}
 
 /// A live, exclusively borrowed 4096-byte guest page for reading. The borrow ends after each
-/// access; generated code never retains a host address across bus calls or mapping changes.
+/// access: no address of it is kept. [`MemoryBus::pin_page`] is the way to have a page kept.
 #[derive(Debug)]
 pub struct PageReadMapping<'a> {
     pub data: &'a [u8; 4096],
@@ -28,8 +40,7 @@ pub struct PageReadMapping<'a> {
 
 /// A live, exclusively borrowed 4096-byte guest page for writing. The bus may have to materialise
 /// copy-on-write bytes to hand it out, so a load must ask for [`PageReadMapping`] instead. The
-/// borrow ends after each access; generated code never retains a host address across bus calls or
-/// mapping changes.
+/// borrow ends after each access: no address of it is kept.
 #[derive(Debug)]
 pub struct PageMapping<'a> {
     pub data: &'a mut [u8; 4096],
@@ -79,6 +90,13 @@ pub trait MemoryBus {
     /// that does not implement it faults rather than letting part of an access be written.
     fn check_write(&mut self, _va: u64, _size: u8) -> Result<(), MemFault> {
         Err(MemFault)
+    }
+    /// Optional: hands out a readable guest page (VA >> 12) to keep, so that generated code reads it without calling
+    /// the bus. The reference is dropped before this bus writes that page, and by the end of the run. The bytes must be
+    /// the ones [`Self::read`] would give, and only a [`Self::write`] to the same page number may change what it gives:
+    /// a bus that maps two page numbers to one page must answer `None`. Handing a page out must change nothing.
+    fn pin_page(&mut self, _page_num: u64) -> Option<Rc<dyn PageBytes>> {
+        None
     }
     /// Optional borrowed fast path for reading a guest page (VA >> 12). Never cache this borrow.
     fn query_page_read(&mut self, _page_num: u64) -> Option<PageReadMapping<'_>> {
@@ -184,7 +202,7 @@ pub struct Recompiler {
     ctx: cranelift_codegen::Context,
     fctx: cranelift_frontend::FunctionBuilderContext,
     set: BlockSet,
-    tlb: Box<[exec::TlbEntry; exec::TLB_SIZE]>,
+    held: exec::Held,
     trampoline: exec::Trampoline,
     links_taken: u64,
 }
@@ -203,7 +221,7 @@ impl Recompiler {
             ctx,
             fctx,
             set: BlockSet::default(),
-            tlb: Box::new([exec::TlbEntry::default(); exec::TLB_SIZE]),
+            held: exec::Held::new(),
             trampoline,
             links_taken: 0,
         })
@@ -218,9 +236,9 @@ impl Recompiler {
         self.flush_tlb();
     }
 
-    /// Flushes all entries in the software TLB (e.g. after code invalidation or memory remapping).
+    /// Empties the table of held pages. A run already leaves it empty.
     pub fn flush_tlb(&mut self) {
-        self.tlb.fill(exec::TlbEntry::default());
+        self.held.release_all();
     }
 
     pub fn compile(&mut self, block: &ir::Block) -> Result<BlockId, CompileError> {
@@ -297,7 +315,7 @@ impl Recompiler {
         let code = self.set.blocks[id.0 as usize].as_ref().expect("block was removed");
         let r = self
             .trampoline
-            .run(code, state, bus, &mut self.tlb, &self.set.links, budget as u64);
+            .run(code, state, bus, &mut self.held, &self.set.links, budget as u64);
         self.links_taken += r.links_taken;
         let word = r.word;
         // `chained_insns < budget <= u32::MAX`.
@@ -577,6 +595,164 @@ mod tests {
         let mut rec = Recompiler::new().unwrap();
         let id = rec.compile(&block).unwrap();
         rec.run(id, state, bus)
+    }
+
+    /// Guest memory that lets its pages be held, and counts how it is asked.
+    struct PinBus {
+        pages: HashMap<u64, Rc<[u8; 4096]>>,
+        pins: u32,
+        reads: u32,
+        /// How many holders the first page of each write had.
+        holders: Vec<usize>,
+    }
+
+    impl PinBus {
+        fn new(pages: &[u64]) -> Self {
+            let page = |n: u64| {
+                let mut bytes = [0u8; 4096];
+                for (i, b) in bytes.iter_mut().enumerate() {
+                    *b = (n as usize * 7 + i) as u8;
+                }
+                (n, Rc::new(bytes))
+            };
+            PinBus {
+                pages: pages.iter().copied().map(page).collect(),
+                pins: 0,
+                reads: 0,
+                holders: Vec::new(),
+            }
+        }
+
+        /// The little-endian value of the `size` bytes at `va`.
+        fn value(&self, va: u64, size: u8) -> u64 {
+            (0..u64::from(size)).fold(0, |v, i| {
+                let a = va + i;
+                v | u64::from(self.pages[&(a >> 12)][(a & 0xfff) as usize]) << (8 * i)
+            })
+        }
+    }
+
+    impl MemoryBus for PinBus {
+        fn read(&mut self, va: u64, size: u8) -> Result<u64, MemFault> {
+            self.reads += 1;
+            let mapped = (va..va + u64::from(size)).all(|a| self.pages.contains_key(&(a >> 12)));
+            if mapped {
+                Ok(self.value(va, size))
+            } else {
+                Err(MemFault)
+            }
+        }
+
+        fn write(&mut self, va: u64, size: u8, value: u64) -> Result<WriteEffect, MemFault> {
+            self.holders
+                .push(self.pages.get(&(va >> 12)).map_or(0, Rc::strong_count));
+            for i in 0..u64::from(size) {
+                let a = va + i;
+                let page = self.pages.get_mut(&(a >> 12)).ok_or(MemFault)?;
+                Rc::make_mut(page)[(a & 0xfff) as usize] = (value >> (8 * i)) as u8;
+            }
+            Ok(WriteEffect::Done)
+        }
+
+        fn pin_page(&mut self, page_num: u64) -> Option<Rc<dyn PageBytes>> {
+            self.pins += 1;
+            let page = Rc::clone(self.pages.get(&page_num)?);
+            Some(page)
+        }
+    }
+
+    /// A block that loads `(address, size)` into `X0`, `X1` and so on.
+    fn loads(from: &[(u64, u8)]) -> ir::Block {
+        let mut b = BlockBuilder::new();
+        for (i, &(va, size)) in from.iter().enumerate() {
+            let addr = b.konst(va);
+            let v = b.push(Op::Load(size, addr, FaultSite { pc: 0x80, insns: 0 }));
+            b.set(Reg::X(i as u8), v);
+        }
+        let exit = exit_to(&mut b, 0, 0x84, 1);
+        b.finish(Terminator::Exit(exit))
+    }
+
+    #[test]
+    fn a_held_page_is_read_without_calling_the_bus() {
+        // every width, unaligned, up to the last bytes of the page, then one read that leaves it
+        let from = [
+            (0x1000, 8),
+            (0x1003, 4),
+            (0x1005, 2),
+            (0x1007, 1),
+            (0x1ff8, 8),
+            (0x1ffc, 4),
+            (0x1ffe, 2),
+            (0x1fff, 1),
+            (0x1ffd, 8),
+        ];
+        let mut bus = PinBus::new(&[1, 2]);
+        let mut rec = Recompiler::new().unwrap();
+        let id = rec.compile(&loads(&from)).unwrap();
+        let mut state = GuestState::default();
+        assert_eq!(rec.run(id, &mut state, &mut bus).kind, ExitKind::Code(0));
+        for (i, (va, size)) in from.into_iter().enumerate() {
+            assert_eq!(state.x[i], bus.value(va, size), "{size} bytes at {va:#x}");
+        }
+        assert_eq!((bus.pins, bus.reads), (1, 1));
+        // nothing is held once the run is over
+        assert_eq!(Rc::strong_count(&bus.pages[&1]), 1);
+        // so the next run sees a page that was replaced, or gone
+        bus.pages.insert(1, Rc::new([9; 4096]));
+        assert_eq!(rec.run(id, &mut state, &mut bus).kind, ExitKind::Code(0));
+        assert_eq!(state.x[3], 9);
+        bus.pages.remove(&1);
+        assert_eq!(rec.run(id, &mut state, &mut bus).kind, ExitKind::Fault);
+    }
+
+    #[test]
+    fn a_page_is_let_go_before_the_bus_writes_it() {
+        let mut b = BlockBuilder::new();
+        let site = FaultSite { pc: 0x80, insns: 0 };
+        let low = b.konst(0x1ff8);
+        let across = b.konst(0x1ffc);
+        let high = b.konst(0x2000);
+        let value = b.konst(0x0102_0304_0506_0708);
+        // hold both pages, write across them, and read both again
+        b.push(Op::Load(8, low, site));
+        b.push(Op::Load(8, high, site));
+        b.push(Op::Store(8, across, value, site));
+        let x0 = b.push(Op::Load(8, low, site));
+        let x1 = b.push(Op::Load(8, high, site));
+        b.set(Reg::X(0), x0);
+        b.set(Reg::X(1), x1);
+        let exit = exit_to(&mut b, 0, 0x84, 1);
+        let block = b.finish(Terminator::Exit(exit));
+        let mut bus = PinBus::new(&[1, 2]);
+        let mut state = GuestState::default();
+        let mut rec = Recompiler::new().unwrap();
+        let id = rec.compile(&block).unwrap();
+        assert_eq!(rec.run(id, &mut state, &mut bus).kind, ExitKind::Code(0));
+        assert_eq!((state.x[0], state.x[1]), (bus.value(0x1ff8, 8), bus.value(0x2000, 8)));
+        assert_eq!(state.x[0] >> 32, 0x0506_0708);
+        // held twice, let go for the write (only the bus had the page then), held twice again
+        assert_eq!((bus.pins, bus.holders.as_slice()), (4, [1].as_slice()));
+    }
+
+    #[test]
+    fn pages_that_share_a_table_slot_are_told_apart() {
+        let other = 1 + TLB_SIZE as u64;
+        let from = [
+            (0x1010, 8),
+            (other << 12 | 0x20, 8),
+            (0x1030, 8),
+            (other << 12 | 0x40, 8),
+        ];
+        let mut bus = PinBus::new(&[1, other]);
+        let mut state = GuestState::default();
+        let mut rec = Recompiler::new().unwrap();
+        let id = rec.compile(&loads(&from)).unwrap();
+        assert_eq!(rec.run(id, &mut state, &mut bus).kind, ExitKind::Code(0));
+        for (i, (va, size)) in from.into_iter().enumerate() {
+            assert_eq!(state.x[i], bus.value(va, size), "{va:#x}");
+        }
+        assert_eq!(Rc::strong_count(&bus.pages[&other]), 1);
     }
 
     #[test]

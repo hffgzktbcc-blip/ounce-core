@@ -155,6 +155,12 @@ Each PR keeps the gates: default build unchanged, all unit tests, 25 stages `0xE
 
 ## 12. Implementation notes
 
+Memory plan B, loads (30 Dec 2026):
+- `MemoryBus::pin_page` hands out a counted reference to a page's bytes (`ounce-core` answers for readable pages). The recompiler keeps it in a direct-mapped table of 512 slots (`exec::Held`), and generated code looks there before a load: a hit reads the bytes with no call, a miss or a load that leaves the page calls as before.
+- A store still calls, and the page is let go before the bus writes it. Every page is let go when the run ends, so a later run cannot see an unmapped, replaced or newly protected page through the table.
+- The table of raw host addresses removed on 5 Nov 2026 could outlive its page. Here the reference keeps the bytes alive, and bytes with a second holder are copied before a write, so a bus that breaks the `pin_page` contract can give stale data but not freed memory.
+- No change to how `Memory` stores pages or counts them.
+
 Step 1 (workspace, crate skeleton, executable memory):
 - `crates/ounce-recompiler/src/exec.rs` holds all `unsafe`; `lib.rs` has `#![deny(unsafe_code)]`, so the compiler rejects `unsafe` anywhere else in the crate.
 - `ExecBuffer::seal` maps, copies once and seals. Buffers are never reopened for writing; step 2 adds an arena on the same rules.
