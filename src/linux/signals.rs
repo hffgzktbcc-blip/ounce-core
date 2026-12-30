@@ -844,8 +844,8 @@ impl Process {
     fn interrupted(&mut self) -> Outcome {
         self.sigwaits.remove(&self.current_tid);
         // a write part way answers what went in, and is not run again
-        if let Some(done) = self.write_done.remove(&self.current_tid) {
-            return Outcome::Return(done as i64);
+        if let Some(blocked) = self.write_done.remove(&self.current_tid) {
+            return Outcome::Return(blocked.done as i64);
         }
         let restart = self.next_signal_for_current(!self.signal_mask).is_some_and(|i| {
             let action = self.sigactions[self.signals[i].sig as usize];

@@ -4,6 +4,20 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: `AF_UNIX` `socketpair` ends now implement `setsockopt` (common `SOL_SOCKET` options; `SO_REUSEPORT` returns
+  `EOPNOTSUPP`, `SO_SNDLOWAT` returns `ENOPROTOOPT`), `getsockopt(SO_TYPE)`, `shutdown`, and `sendmsg`/`recvmsg` with
+  `SCM_RIGHTS` descriptor passing (capped at 253 per message and 1,024 in-flight, tied to stream/datagram boundaries,
+  with `MSG_CTRUNC`/`MSG_TRUNC` and self/peer refusal). Accepted socket options have no effect, and descriptors passed
+  in a cycle of sockets are never freed; `docs/LIMITS.md` lists these and other differences from Linux.
+- Fixed: in `run-elf`, a blocked `write` whose descriptor another thread closed returned `EBADF` although it had sent
+  part of the data, and the thread's next write then silently skipped that many bytes. It now returns the count it had
+  sent. A descriptor reused for another file meanwhile no longer gets the rest of the data.
+- Changed: with `--root` and no `--inherit-env`, `run-elf` now gives the guest a `PATH` and a `HOME` (the home of uid
+  1000 in the root's `/etc/passwd`, else `/tmp`), and where the root's `/etc/passwd` or `/etc/group` has no entry for
+  uid or gid 1000 the guest reads it with one added (user and group `ounce`); the files are not written. Before, `gcc`
+  could not find `cc1` (so `make` failed), and `whoami`, Python's `getpass.getuser()` and Node's `os.homedir()` failed
+  on an Alpine root. The instruction counts of such runs change with the environment ([limits](docs/LIMITS.md)).
+- Fixed: guest scratch directories `/tmp`, `/var/tmp`, and `/dev/shm` now have sticky mode `1777` (`0o41777`) instead of `0777` (`0o40777`) in `Process::new` and `stat` (`newfstatat`, `statx`, `fstat`), matching Linux tmpfs permissions for programs that check sticky bits on temp directories.
 - Changed: in `run-elf`, private anonymous memory (`mmap`, `mprotect` of a reservation, `brk`) takes host memory only
   when the guest writes it, `mremap` moves pages without copying them, and `MADV_DONTNEED` gives them back (under
   `--cpu=native` it only clears them). A process may now have 16 GiB mapped (was 1 GiB); all of a run's processes
