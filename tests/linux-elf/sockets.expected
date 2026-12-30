@@ -1,0 +1,136 @@
+== tcp
+is socket: 1
+type 1 domain 2 protocol 6 listening 0
+fresh poll: 0x14
+fresh name: inet 0.0.0.0 port=0 len 16
+fresh peer: ENOTCONN
+fresh recv: ENOTCONN
+fresh send: EPIPE
+fresh accept: EINVAL
+fresh recvmsg: ENOTCONN
+fresh sendmsg: EPIPE
+reuseaddr: 0
+bind: 0
+bind again: EINVAL
+bound: inet 127.0.0.1 port!=0 len 16
+ephemeral: 1
+listen: 0
+listening 1 reuse 1
+idle listener poll: 0
+connect: 0
+pending listener poll: 0x1
+early send: 5
+accepted: 1 cloexec 1
+client name: inet 127.0.0.1 port!=0 len 16
+client peer: inet 127.0.0.1 port!=0 len 16
+server name: inet 127.0.0.1 port!=0 len 16
+server peer: inet 127.0.0.1 port!=0 len 16
+ports agree: 1 1
+server got 5 early
+client got 4 pong
+connect twice: EISCONN
+nodelay 0
+set nodelay: 0
+nodelay 1
+bind taken port: EADDRINUSE
+bind taken port, any: EADDRINUSE
+bind foreign address: EADDRNOTAVAIL
+shutdown: 0
+server after shutdown: 0
+server still sends: 4
+client still reads: 4
+client after close: 0
+== tcp errors
+connect: ECONNREFUSED
+empty accept: EAGAIN
+connect: EINPROGRESS
+writable: 0x4
+so_error 0
+connect again: 0
+and again: EISCONN
+accepted: 1 blocking: 1
+nothing yet: EAGAIN
+closed peer poll: 0x2005
+first send to closed peer: 1
+second send to closed peer: EPIPE
+nonblocking connect, nothing there: EINPROGRESS
+poll: 0x1d
+so_error is ECONNREFUSED: 1
+so_error then 0
+connect: 0
+listener closed before accept: ECONNRESET
+listen unbound: 0
+got a port: 1
+== unix /tmp/ounce-sockets-test
+fresh poll: 0x14
+connect before bind: ENOENT
+bind: 0
+socket file: 1
+bind in use: EADDRINUSE
+connect before listen: ECONNREFUSED
+listen: 0
+connect: 0
+pending listener poll: 0x1
+server name: unix /tmp/ounce-sockets-test len 26
+server peer: unix unnamed
+client name: unix unnamed
+client peer: unix /tmp/ounce-sockets-test len 26
+server got 2 hi
+client after close: 0
+send to closed peer: EPIPE
+connect after close: ECONNREFUSED
+unlink: 0
+connect after unlink: ENOENT
+== unix @ounce-sockets-test
+fresh poll: 0x14
+connect before bind: ECONNREFUSED
+bind: 0
+bind in use: EADDRINUSE
+connect before listen: ECONNREFUSED
+listen: 0
+connect: 0
+pending listener poll: 0x1
+server name: unix abstract ounce-sockets-test len 21
+server peer: unix unnamed
+client name: unix unnamed
+client peer: unix abstract ounce-sockets-test len 21
+server got 2 hi
+client after close: 0
+send to closed peer: EPIPE
+connect after close: ECONNREFUSED
+== more cases
+connect: 0
+sendto with an address: 3
+recvfrom: 3
+address length 0
+shutdown read: 0
+peer still sends: 1
+so_error 0
+connect: 0
+send after reset: ECONNRESET
+then: EPIPE
+connect: 0
+recv after reset: ECONNRESET
+then: 0
+listener shutdown: 0
+accept after shutdown: EINVAL
+connect: ECONNREFUSED
+unix fresh recv: EINVAL
+unix fresh send: ENOTCONN
+unix fresh accept: EINVAL
+unix fresh shutdown: 0
+bind: 0
+closed peer poll: 0x2015
+== full backlog
+first: 0
+nonblocking: EAGAIN
+blocking: 0
+== signals
+restart 0: EINTR
+restart 1: accepted
+== threads and processes
+connect: 0
+echoed 4 echo
+epoll listener: 1
+received 1048576, child 0
+done

@@ -8030,7 +8030,8 @@ fn a_dynamic_executable_without_root_names_its_interpreter() {
 }
 
 /// The guest is an unprivileged user with no network: it may only "change" to its own ids, it has no supplementary
-/// groups, `socket` fails as for an unsupported family, and `sendfile` is EINVAL so callers copy with read/write.
+/// groups, `socket` makes an `AF_UNIX` stream socket and fails for `AF_INET6` as for an unsupported family, and
+/// `sendfile` is EINVAL so callers copy with read/write.
 #[test]
 fn identity_socket_and_sendfile_answers() {
     use super::syscalls::{EAFNOSUPPORT, EINVAL, EPERM, GID, Outcome, Process, UID};
@@ -8053,10 +8054,16 @@ fn identity_socket_and_sendfile_answers() {
     );
     assert_eq!(call(158, [0, 0, 0, 0, 0, 0]), Outcome::Return(0), "getgroups: none");
     assert_eq!(
-        call(198, [1, 0x80001, 0, 0, 0, 0]),
+        call(198, [10, 0x80001, 0, 0, 0, 0]),
         Outcome::Return(-EAFNOSUPPORT),
+        "socket(AF_INET6)"
+    );
+    assert_eq!(
+        call(198, [1, 0x80001, 0, 0, 0, 0]),
+        Outcome::Return(3),
         "socket(AF_UNIX)"
     );
+    assert_eq!(call(57, [3, 0, 0, 0, 0, 0]), Outcome::Return(0), "close it again");
     // sendfile from the terminal (not a file) is EINVAL; from a descriptor that is not open it is EBADF
     assert_eq!(
         call(71, [1, 0, 0, 1 << 24, 0, 0]),
@@ -12408,6 +12415,69 @@ fn epoll_answers_like_linux() {
             );
         }
     }
+}
+
+/// Stream sockets between programs, on every engine: each line is what real Linux printed
+/// (`tests/linux-elf/libc/sockets.c`).
+#[test]
+fn loopback_and_unix_sockets_answer_like_linux() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/sockets.elf");
+    let expected = include_str!("../../tests/linux-elf/sockets.expected");
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let opts = Options {
+                tier,
+                deterministic,
+                strict_syscalls: true,
+                ..Options::default()
+            };
+            let mut cap = Capture::default();
+            let r = run(elf, &["sockets".into()], &opts, &mut cap, &mut |_| {});
+            assert_eq!(
+                normalize_newlines(&String::from_utf8_lossy(&cap.out)),
+                normalize_newlines(expected),
+                "{tier:?} deterministic={deterministic}: {r:?}"
+            );
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} {deterministic}: {r:?}");
+        }
+    }
+}
+
+/// No socket of a guest reaches the host: a TCP listener on the host's loopback and a socket file under `--root` both
+/// refuse the guest's connect, neither sees a connection, and `--root` takes no new socket file.
+#[cfg(unix)]
+#[test]
+fn a_guest_socket_never_reaches_the_host() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/sockets.elf");
+    // short: a host socket path holds little more than 100 bytes
+    let dir = std::env::temp_dir().join(format!("ounce_sock_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let unix = std::os::unix::net::UnixListener::bind(dir.join("host.sock")).unwrap();
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    unix.set_nonblocking(true).unwrap();
+    tcp.set_nonblocking(true).unwrap();
+    let port = tcp.local_addr().unwrap().port().to_string();
+    let args: Vec<String> = ["sockets", "probe", &port, "/host.sock"].map(String::from).to_vec();
+    let opts = Options {
+        root: Some(dir.clone()),
+        strict_syscalls: true,
+        ..Options::default()
+    };
+    let mut cap = Capture::default();
+    let r = run(elf, &args, &opts, &mut cap, &mut |_| {});
+    let made = dir.join("new.sock").exists();
+    let unix_heard = unix.accept().map(|_| ()).map_err(|e| e.kind());
+    let tcp_heard = tcp.accept().map(|_| ()).map_err(|e| e.kind());
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&cap.out),
+        "host port: ECONNREFUSED\nhost socket file: ECONNREFUSED\nbind on a host path: EADDRINUSE\n\
+         new file outside /tmp: EROFS\n",
+        "{r:?}"
+    );
+    assert_eq!(unix_heard, Err(std::io::ErrorKind::WouldBlock));
+    assert_eq!(tcp_heard, Err(std::io::ErrorKind::WouldBlock));
+    assert!(!made);
 }
 
 /// `membarrier(2)`: guest threads run one at a time on one host thread, so a supported barrier has nothing to do.

@@ -6,7 +6,7 @@ You should not have to take our word for it. This section says what Ounce-Core t
 
 | When you run | What it does on your machine |
 |---|---|
-| `ounce-core run-elf prog` | Runs the ARM64 program inside the emulator. The guest cannot open network sockets (it gets `EAFNOSUPPORT`). Its `/tmp`, `/var/tmp` and `/dev/shm` are in memory and vanish when it exits. Without `--root`, nothing the guest does reaches your file system. |
+| `ounce-core run-elf prog` | Runs the ARM64 program inside the emulator. The guest reaches no network: its sockets are kept in memory, connect only to other programs of the same run, and no host socket is opened for them. Its `/tmp`, `/var/tmp` and `/dev/shm` are in memory and vanish when it exits. Without `--root`, nothing the guest does reaches your file system. |
 | `ounce-core run-elf --root=DIR prog` | Same, and the guest can read (never write) files under `DIR`. Paths cannot climb out of `DIR`. |
 | `ounce-core diverge` on a Linux ARM64 host | Also runs the program **natively, outside the sandbox**, to compare results. Only point it at programs you would run anyway. On other hosts nothing runs natively. |
 | `ounce-core run-elf --gdb=PORT prog` | Opens a port on `127.0.0.1` with **no access token**: whichever local user or program connects first can read and change the guest's registers and memory. Runs on the interpreter. |
