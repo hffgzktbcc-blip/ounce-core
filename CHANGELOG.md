@@ -4,6 +4,9 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Fixed: under `--cpu=native`, a program that reserves a large block of address space now gets it: the `mmap` range
+  is 64 GiB instead of 1 GiB. wasm3, which reserves at least 8 GiB for a module's memory, stopped with its own `memory
+  allocation failed`.
 - Added: `AF_UNIX` `socketpair` ends now implement `setsockopt` (common `SOL_SOCKET` options; `SO_REUSEPORT` returns
   `EOPNOTSUPP`, `SO_SNDLOWAT` returns `ENOPROTOOPT`), `getsockopt(SO_TYPE)`, `shutdown`, and `sendmsg`/`recvmsg` with
   `SCM_RIGHTS` descriptor passing (capped at 253 per message and 1,024 in-flight, tied to stream/datagram boundaries,

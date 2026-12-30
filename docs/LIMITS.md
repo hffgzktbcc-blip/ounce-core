@@ -1185,11 +1185,12 @@ it does not do or show:
 - A `CASP` with `x18` in a register pair stops the run with a rewrite error, also if the program never reaches it
   (`casp_keeps_both_registers_of_each_pair`).
 
-### `mmap` has a 1 GiB address range.
+### `mmap` has a 64 GiB address range.
 
 - Reserved space counts too: a `PROT_NONE` mapping that does not fit is `ENOMEM`, though Linux and the other engines
-  accept it. wasm3 reserves at least 8 GiB for a module's memory, so it stops with its own `memory allocation failed`
-  (`bench-vs-qemu` run 52083893454, 27 December 2026).
+  accept larger ones. wasm3 asks for 1 TiB first and settles for what fits, at least 8 GiB for a module's memory.
+- The range is reserved on the host, without memory behind it, when the program starts. A host that will not reserve
+  that much, as under `ulimit -v`, gets a 1 GiB range instead.
 
 ### Static executables only.
 
