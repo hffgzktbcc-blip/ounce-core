@@ -397,7 +397,7 @@ pub(crate) fn native_window_lock() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::linux::layout::Layout;
+    use crate::linux::layout::{Layout, NATIVE_MMAP_ROOM};
     use crate::linux::syscalls::Outcome;
     use crate::mmu::Permission;
 
@@ -797,7 +797,7 @@ mod tests {
         let hello = include_bytes!("../../tests/linux-elf/bin/hello.elf");
         let mut mmu = Memory::new();
         let image = elf::load(hello, &mut mmu, &Layout::emulated()).unwrap();
-        let (layout, window) = Layout::native(0x20_0000, 0x21_1000).unwrap();
+        let (layout, window) = Layout::native(0x20_0000, 0x21_1000, NATIVE_MMAP_ROOM).unwrap();
         let args = ["prog".to_string(), "x".to_string()];
         let (sp, _) = elf::build_stack_with_auxv(
             &mut mmu,
@@ -825,7 +825,7 @@ mod tests {
     fn process_mmap_follows_its_layout() {
         const SYS_MMAP: u64 = 222;
         let args = [0, 0x1000, 3, 0x22, u64::MAX, 0];
-        let (native, _) = Layout::native(0x20_0000, 0x21_1000).unwrap();
+        let (native, _) = Layout::native(0x20_0000, 0x21_1000, NATIVE_MMAP_ROOM).unwrap();
         let mut mmu = Memory::new();
         let mut out = Capture::default();
         let mut p = Process::with_layout(0x21_1000, native);
@@ -842,6 +842,27 @@ mod tests {
         };
         let a = a as u64;
         assert!(a >= emulated.mmap_base && a + 0x1000 <= emulated.mmap_limit, "{a:#x}");
+    }
+
+    /// A runtime may reserve address space it never touches, to use as guard pages: wasm3 asks for 8 GiB and
+    /// more with `PROT_NONE` for each module. The other engines have room, so the native window needs it too.
+    #[test]
+    fn a_native_window_has_room_for_guard_reservations() {
+        const SYS_MMAP: u64 = 222;
+        const MAP_PRIVATE_ANONYMOUS_NORESERVE: u64 = 0x4022;
+        let args = [0, 0x2_0000_2000, 0, MAP_PRIVATE_ANONYMOUS_NORESERVE, u64::MAX, 0];
+        let (native, _) = Layout::native(0x20_0000, 0x21_1000, NATIVE_MMAP_ROOM).unwrap();
+        let mut mmu = Memory::new();
+        let mut out = Capture::default();
+        let mut p = Process::with_layout(0x21_1000, native);
+        for reservation in 0..2 {
+            let Outcome::Return(a) = p.dispatch(SYS_MMAP, args, &mut mmu, &mut out) else {
+                panic!("mmap did not return");
+            };
+            assert!(a >= 0, "reservation {reservation}: errno {}", -a);
+            let a = a as u64;
+            assert!(a >= native.mmap_base && a + args[1] <= native.mmap_limit, "{a:#x}");
+        }
     }
 
     /// A program with a `PT_INTERP` is refused while loading, before any window is reserved, on every host.

@@ -36,8 +36,13 @@ pub(crate) const NATIVE_PATCH_BYTES: u64 = 0x1_0000 + 0x10_0000;
 const NATIVE_MAX_IMAGE: u64 = 120 << 20;
 #[cfg(any(feature = "nce", test))]
 const NATIVE_BRK_ROOM: u64 = 512 << 20;
+/// Room for `mmap`. It is reserved, not committed, and has to hold what a program reserves without using: wasm3
+/// takes 8 GiB and more of `PROT_NONE` for each module.
 #[cfg(any(feature = "nce", test))]
-const NATIVE_MMAP_ROOM: u64 = 1 << 30;
+pub(crate) const NATIVE_MMAP_ROOM: u64 = 64 << 30;
+/// Used instead when the host will not reserve the whole window, as under `ulimit -v`.
+#[cfg(feature = "nce")]
+pub(crate) const NATIVE_MMAP_ROOM_SMALL: u64 = 1 << 30;
 #[cfg(any(feature = "nce", test))]
 const NATIVE_GUARD: u64 = 1 << 20;
 #[cfg(any(feature = "nce", test))]
@@ -79,7 +84,7 @@ impl Layout {
     /// (+-128 MiB) of the code they replace, so the patch area sits right below the image and the
     /// image may span at most `NATIVE_MAX_IMAGE` bytes. Pure arithmetic: nothing is reserved or mapped.
     #[cfg(any(feature = "nce", test))]
-    pub fn native(image_lo: u64, image_hi: u64) -> Result<(Self, NativeWindow), String> {
+    pub fn native(image_lo: u64, image_hi: u64, mmap_room: u64) -> Result<(Self, NativeWindow), String> {
         let ctx_va = image_lo
             .checked_sub(NATIVE_PATCH_BYTES)
             .map(|v| v & !(NATIVE_ALIGN - 1))
@@ -93,7 +98,7 @@ impl Layout {
         }
         let brk_end = image_hi.next_multiple_of(NATIVE_ALIGN) + NATIVE_BRK_ROOM;
         let mmap_base = brk_end + NATIVE_ALIGN;
-        let mmap_limit = mmap_base + NATIVE_MMAP_ROOM;
+        let mmap_limit = mmap_base + mmap_room;
         let stack_bottom = mmap_limit + NATIVE_GUARD;
         let stack_top = stack_bottom + NATIVE_STACK;
         let layout = Self {
@@ -140,7 +145,7 @@ mod tests {
 
     #[test]
     fn native_layout_orders_the_regions_inside_one_window() {
-        let (l, w) = Layout::native(0x20_0000, 0x21_1000).unwrap();
+        let (l, w) = Layout::native(0x20_0000, 0x21_1000, NATIVE_MMAP_ROOM).unwrap();
         assert_eq!(w.ctx_va, 0xF_0000);
         assert_eq!(w.lo, w.ctx_va);
         assert!(
@@ -162,12 +167,18 @@ mod tests {
 
     #[test]
     fn native_layout_refuses_what_the_stubs_cannot_reach() {
-        assert!(Layout::native(0x1000, 0x2000).is_err(), "no room for the patch area");
-        assert!(Layout::native(0x20_0000, 0x20_0000).is_err(), "empty image");
         assert!(
-            Layout::native(0x20_0000, 0x20_0000 + (121 << 20)).is_err(),
+            Layout::native(0x1000, 0x2000, NATIVE_MMAP_ROOM).is_err(),
+            "no room for the patch area"
+        );
+        assert!(
+            Layout::native(0x20_0000, 0x20_0000, NATIVE_MMAP_ROOM).is_err(),
+            "empty image"
+        );
+        assert!(
+            Layout::native(0x20_0000, 0x20_0000 + (121 << 20), NATIVE_MMAP_ROOM).is_err(),
             "image too long"
         );
-        assert!(Layout::native(0x20_0000, 0x20_0000 + (100 << 20)).is_ok());
+        assert!(Layout::native(0x20_0000, 0x20_0000 + (100 << 20), NATIVE_MMAP_ROOM).is_ok());
     }
 }

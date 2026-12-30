@@ -563,6 +563,13 @@ pub struct NativeProgram {
 /// that same refusal.
 #[cfg(feature = "nce")]
 pub fn load_native(bytes: &[u8]) -> Result<NativeProgram, ElfError> {
+    use super::layout::{NATIVE_MMAP_ROOM, NATIVE_MMAP_ROOM_SMALL};
+    // A host that limits address space cannot reserve the large window; what fits in the small one still runs.
+    load_native_with(bytes, NATIVE_MMAP_ROOM).or_else(|_| load_native_with(bytes, NATIVE_MMAP_ROOM_SMALL))
+}
+
+#[cfg(feature = "nce")]
+fn load_native_with(bytes: &[u8], mmap_room: u64) -> Result<NativeProgram, ElfError> {
     let emulated = Layout::emulated();
     let initial_plan = plan(bytes, emulated.pie_base, &emulated)?;
     if let Some(interp) = &initial_plan.interp {
@@ -572,7 +579,7 @@ pub fn load_native(bytes: &[u8]) -> Result<NativeProgram, ElfError> {
     }
     let is_pie = initial_plan.base != 0;
     let (lo, hi) = initial_plan.span();
-    let (mut layout, mut window) = Layout::native(lo, hi).map_err(ElfError::Unsupported)?;
+    let (mut layout, mut window) = Layout::native(lo, hi, mmap_room).map_err(ElfError::Unsupported)?;
     let window_size = window.hi - window.lo;
     let (arena, final_plan) = match ounce_nce::Arena::reserve_at(window.lo, window_size) {
         Ok(arena) => (arena, initial_plan),
@@ -603,7 +610,7 @@ pub fn load_native(bytes: &[u8]) -> Result<NativeProgram, ElfError> {
             unbounded.mmap_base = u64::MAX;
             let relocated = plan(bytes, chosen_pie_base, &unbounded)?;
             let (new_lo, new_hi) = relocated.span();
-            let (new_layout, new_window) = Layout::native(new_lo, new_hi).map_err(ElfError::Unsupported)?;
+            let (new_layout, new_window) = Layout::native(new_lo, new_hi, mmap_room).map_err(ElfError::Unsupported)?;
             if new_window.lo < arena.base() || new_window.hi > arena.base() + arena.size() {
                 return Err(ElfError::Unsupported(format!(
                     "relocated PIE window {:#x}..{:#x} exceeds reserved arena {:#x}..{:#x}",
