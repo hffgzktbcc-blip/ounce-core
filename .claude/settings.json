@@ -23,7 +23,16 @@
       "Bash(shellcheck *)",
       "Bash(llvm-objdump *)",
       "mcp__claude-code-remote__get_environment",
-      "mcp__claude-code-remote__list_computer_folders"
+      "mcp__claude-code-remote__list_computer_folders",
+      "mcp__claude-code-remote__read_documentation",
+      "mcp__claude-artifacts__read_file",
+      "mcp__claude-artifacts__list_files",
+      "mcp__PubMed__search_articles",
+      "mcp__claude-code-remote__list_repos",
+      "mcp__claude-artifacts__list_artifacts",
+      "mcp__claude-code-remote__list_triggers",
+      "mcp__PubMed__get_article_metadata",
+      "mcp__PubMed__get_full_text_article"
     ]
   }
 }
