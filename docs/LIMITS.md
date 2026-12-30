@@ -36,6 +36,7 @@ does **not** show.
   - [Host memory for translated code is capped, per tier.](#host-memory-for-translated-code-is-capped-per-tier)
   - [Tier-4 can under-report FPSR exception flags.](#tier-4-can-under-report-fpsr-exception-flags)
   - [Files are a bounded in-memory scratch area:](#files-are-a-bounded-in-memory-scratch-area)
+  - [Sockets connect guest programs to each other, never to a network.](#sockets-connect-guest-programs-to-each-other-never-to-a-network)
   - [File locks:](#file-locks)
   - [Standard input is empty](#standard-input-is-empty)
   - [select/pselect (pselect6)](#selectpselect-pselect6)
@@ -503,7 +504,7 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   one waits for a signal as `sigtimedwait` does; a delivered handler ends it with `EINTR`, or with `SA_RESTART` has it
   run again (`signalfd.elf`). `dup` and forked processes share the mask, and each reader sees its own signals.
 - `ppoll` with nothing ready waits, for its timeout or for ever, when it asks only about pipes, `eventfd`s and
-  sockets (`tests/linux-elf/src/polltimeout.c`, `pollwait.c`), under the call's mask; a handled signal ends it with
+  sockets, listening ones among them (`tests/linux-elf/src/polltimeout.c`, `pollwait.c`), under the call's mask; a handled signal ends it with
   `EINTR`, and the time left is written back. With no descriptor at all (a sleep, or `pause` with no timeout) it waits
   the same way (`tests/linux-elf/src/pausewait.c`).
   Anything else (a timerfd, an epoll instance, standard input, a file) is answered at once,
@@ -910,6 +911,30 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   does not move its access time. Under `--deterministic` every file reads the virtual clock, from `1700000000`, and
   set times are not kept.
 
+### Sockets connect guest programs to each other, never to a network.
+
+- `socket` makes `AF_INET` and `AF_UNIX` stream sockets. They live in the emulator's memory and no host socket is
+  opened, so a guest reaches no network, not the host's own loopback, and no socket file under `--root`.
+- `AF_INET` is 127.0.0.0/8 and `0.0.0.0` only: `connect` to any other address is `ENETUNREACH`, `bind` to one
+  `EADDRNOTAVAIL`. A port under 1024 is `EACCES`, as for uid 1000 on Linux (Docker lowers that limit; this does not).
+- `AF_INET6`, datagram (`SOCK_DGRAM`), `SOCK_SEQPACKET` and raw sockets, and every other family, are `EAFNOSUPPORT`.
+  So there is no DNS: a name resolves only from `/etc/hosts` under `--root`.
+- `bind`, `listen`, `accept`, `accept4`, `connect`, `getsockname`, `getpeername`, `shutdown`, `send`, `recv`, `read`,
+  `write`, `ppoll` and `epoll` answer as Linux 6.18 did in the cases of `tests/linux-elf/libc/sockets.c`, on every
+  engine.
+- Where they differ from Linux:
+  - a connection is made at once, and a TCP `connect` to a listener whose backlog is full succeeds (Linux retries
+    until there is room);
+  - a program that waits for ever for a connection none of the run's programs will make is stopped as a deadlock;
+  - `SO_RCVTIMEO` and `SO_SNDTIMEO` with a time other than zero are `ENOPROTOOPT` on these sockets. The other options
+    that are accepted are kept for `getsockopt` and have no effect, and `SO_SNDBUF`/`SO_RCVBUF` report 65536, what a
+    connection holds each way;
+  - `SO_PEERCRED` and other options not listed are `ENOPROTOOPT`, and an `AF_UNIX` `bind` with no name (autobind) is
+    `EINVAL`;
+  - `MSG_OOB`, `MSG_WAITALL`, `MSG_MORE` and most other send and receive flags stop the run as unimplemented;
+  - `sendfile` into a socket is `EINVAL`, so a server that needs it fails;
+  - TCP has no `TIME_WAIT`: a port is free as soon as its sockets are closed.
+
 ### File locks:
 
 - `flock` works between a program's own open files and threads; nothing outside the run can hold a lock.
@@ -997,9 +1022,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - Fault symbols of a PIE are not adjusted for its load base.
 - The guest is user 1000 with no supplementary groups: `setuid`/`setgid`/`setreuid`/`setregid`/`setresuid`/`setresgid`
   succeed only for its own ids. `setfsuid`/`setfsgid` answer 1000, the previous id, as Linux does.
-- There is no networking: `socket` fails with `EAFNOSUPPORT`; `sendfile` between two files copies (matching the Apple M3
-  on 15 of 16 probe calls, [verify/sendfile](verify/sendfile/README.md)), but `sendfile` into a pipe or the terminal still
-  fails with `EINVAL`.
+- There is no networking: [sockets](#sockets-connect-guest-programs-to-each-other-never-to-a-network) reach only the
+  run's own programs; `sendfile` between two files copies (matching the Apple M3 on 15 of 16 probe calls,
+  [verify/sendfile](verify/sendfile/README.md)), but `sendfile` into a pipe, a socket or the terminal still fails with
+  `EINVAL`.
 
 ### Partial SVE; not implemented: full SVE, SVE2, SME and MTE.
 

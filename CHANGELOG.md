@@ -4,6 +4,12 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: in `run-elf`, programs of one run can talk over sockets: `socket`, `bind`, `listen`, `accept`, `connect` and
+  the rest for `AF_INET` stream sockets on loopback and `AF_UNIX` stream sockets with names, so a server and its client
+  run as they do on Linux (tried with Python's HTTP server, `curl`, Node's HTTP server and `redis-server` with
+  `redis-cli`). The sockets live in memory and no host socket is opened: there is still no network, and no IPv6,
+  datagram or DNS ([limits](docs/LIMITS.md)). Before, `socket` failed with `EAFNOSUPPORT`.
+- Fixed: `ppoll` on a `socketpair` end whose peer had closed did not report `POLLRDHUP`.
 - Fixed: under `--cpu=native`, a program that reserves a large block of address space now gets it: the `mmap` range
   is 64 GiB instead of 1 GiB. wasm3, which reserves at least 8 GiB for a module's memory, stopped with its own `memory
   allocation failed`.

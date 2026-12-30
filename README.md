@@ -43,7 +43,7 @@ curl -LO https://raw.githubusercontent.com/hffgzktbcc-blip/ounce-core/main/tests
 It prints `hello from aarch64 linux`, a `[run-elf] engine=Tier-3 instructions=17 syscalls=2` line, the system calls it made, and writes the JSON report. For Linux use `ounce-core-linux-x86_64.tar.gz` or `ounce-core-linux-arm64.tar.gz`; for Windows use `ounce-core-windows-x86_64.zip`. From v1.3.0 there are also `ounce-core-macos-x86_64.tar.gz` (Intel Mac) and `ounce-core-windows-arm64.zip` (Windows on Arm). Each release ships `.sha256` files, `SHA256SUMS`, SBOMs and build attestations ([verify your download](docs/QUICKSTART.md#verify-your-download) with `sha256sum -c`, `gh attestation verify`, `scripts/verify-release.sh <archive>`, or by building the same tag from source). Also available: `cargo install ounce-core` and a [container](docs/QUICKSTART.md#install-from-cratesio-container-or-source).
 
 ## Is this safe to run? Check it yourself
-Guest programs cannot open network sockets, keep `/tmp` in memory, and see your files only through a read-only `--root`; `diverge` on a Linux ARM64 host also runs the program natively, outside the sandbox. Every push to main and every pull request is scanned for committed secrets (gitleaks) and known malware (ClamAV). [SAFETY.md](docs/SAFETY.md) lists what each command touches, the commands to rerun every scan, how to build and run with no network, and how to check a download.
+Guest programs reach no network (their sockets connect only to each other), keep `/tmp` in memory, and see your files only through a read-only `--root`; `diverge` on a Linux ARM64 host also runs the program natively, outside the sandbox. Every push to main and every pull request is scanned for committed secrets (gitleaks) and known malware (ClamAV). [SAFETY.md](docs/SAFETY.md) lists what each command touches, the commands to rerun every scan, how to build and run with no network, and how to check a download.
 
 ## Reproduce our results in one command
 `git clone --depth 1 https://github.com/hffgzktbcc-blip/ounce-core && cd ounce-core && bash scripts/reproduce.sh paper`
@@ -99,7 +99,8 @@ The long version is [VISION.md](docs/VISION.md): understand why programs fail, a
 >
 > - **ARM containers or whole applications**: use QEMU, Docker with `binfmt`, or a native ARM machine.
 > - **CI on a public repository**: GitHub's `ubuntu-24.04-arm` runners are free and native.
-> - **Networking or real parallel threads**: not supported (threads and forked processes run one at a time).
+> - **Networking or real parallel threads**: not supported (sockets connect only the run's own programs; threads and
+>   forked processes run one at a time).
 > - **Speed**: on the one long program timed against its chip, Tier-4 ran about 70 times slower ([measured 9 December with v1.0.1](docs/verify/long-run-speed/README.md)).
 > - **x86 programs on an ARM machine, or a whole operating system**: use QEMU full-system or Rosetta.
 

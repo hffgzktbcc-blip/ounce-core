@@ -5,8 +5,8 @@
  * directory that contains a file "motd" and a symlink "link" whose text is "inside".
  *
  * A few calls have no failure return in this emulator: getpid/getppid/getuid/geteuid/getgid/
- * getegid, getgroups, sched_yield, set_tid_address and umask. socket, sendfile and clone3 only
- * fail, and that failure is the result checked here. */
+ * getegid, getgroups, sched_yield, set_tid_address and umask. For socket (of a family with no
+ * sockets here), sendfile and clone3 the failure is the result checked. */
 #include "common.h"
 
 typedef unsigned int u32;
@@ -288,7 +288,8 @@ static void ids_and_scheduler(void) {
 
     check_eq("ioctl", sys6(SYS_ioctl, 1, 0x5401, 0, 0, 0, 0), -ENOTTY);
     check_eq("ioctl EBADF", sys6(SYS_ioctl, 99, 0, 0, 0, 0, 0), -EBADF);
-    check_eq("socket", sys6(SYS_socket, 1, 1, 0, 0, 0, 0), -EAFNOSUPPORT);
+    /* AF_INET6: only AF_INET and AF_UNIX stream sockets exist (tests/linux-elf/libc/sockets.c) */
+    check_eq("socket", sys6(SYS_socket, 10, 1, 0, 0, 0, 0), -EAFNOSUPPORT);
     check_eq("sendfile", sys6(SYS_sendfile, 1, 0, 0, 1, 0, 0), -EINVAL);
 
     u64 clone_args[11];

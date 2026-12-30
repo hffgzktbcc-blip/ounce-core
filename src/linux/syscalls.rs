@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
+mod sockets;
+
 pub const EPERM: i64 = 1;
 pub(super) const E2BIG: i64 = 7;
 pub(super) const ENOEXEC: i64 = 8;
@@ -614,7 +616,7 @@ enum InodeKind {
     /// One end of an `AF_UNIX` `socketpair`: the bytes waiting for this end, and the other end's inode
     /// (gone once its last descriptor closes). `reset`: a stream peer closed with unread data, so one read is
     /// ECONNRESET. `shut_rd`/`shut_wr`: half-close state from `shutdown(2)`. `dgram`: set on a datagram pair.
-    /// `cmsg_fds`: queued `SCM_RIGHTS` open file description IDs.
+    /// `cmsg_fds`: queued `SCM_RIGHTS` open file description IDs. `meta`: set on a connection made by `connect`.
     Socket {
         rx: VecDeque<u8>,
         rx_head: u64,
@@ -624,7 +626,12 @@ enum InodeKind {
         shut_wr: bool,
         dgram: Option<Datagrams>,
         cmsg_fds: VecDeque<CmsgFds>,
+        meta: Option<Box<sockets::SockMeta>>,
     },
+    /// A socket made by `socket` that is not connected: fresh, bound or listening
+    Unconnected(Box<sockets::Unconnected>),
+    /// What `bind` leaves at an `AF_UNIX` path: the inode of the socket that was bound there
+    SocketFile(u64),
     Directory,
     /// A symbolic link in the scratch area, storing its target path verbatim.
     Symlink(String),
@@ -1028,6 +1035,8 @@ struct SharedFiles {
     dentries: RefCell<BTreeMap<String, u64>>,
     next_desc: Cell<u64>,
     next_ino: Cell<u64>,
+    /// Where the next search for a free TCP port starts
+    next_port: Cell<u16>,
     /// Interest lists by epoll instance
     epolls: RefCell<BTreeMap<u64, Vec<EpollWatch>>>,
     /// Pids that have exited, for open pidfds: `false` while a zombie lingers, `true` once reaped.
@@ -1467,6 +1476,7 @@ impl Process {
                 dentries: RefCell::new(dentries),
                 next_desc: Cell::new(3),
                 next_ino: Cell::new(10),
+                next_port: Cell::new(0),
                 epolls: RefCell::new(BTreeMap::new()),
                 file_pages: RefCell::new(BTreeMap::new()),
                 rng: Cell::new(super::host_entropy()),
@@ -1599,6 +1609,9 @@ impl Process {
                         | InodeKind::ProcStat
                         | InodeKind::Urandom
                         | InodeKind::Zero => true,
+                        // a connection waits for `accept`, or a refused `connect` left nothing to wait for
+                        InodeKind::Unconnected(u) => u.refused || u.pending.as_ref().is_some_and(|p| !p.is_empty()),
+                        InodeKind::SocketFile(_) => false,
                         InodeKind::Socket {
                             dgram: Some(d),
                             shut_rd,
@@ -1641,6 +1654,8 @@ impl Process {
                 if let Some(inode) = self.inodes().get(&ino) {
                     match &inode.kind {
                         InodeKind::DevNull | InodeKind::Urandom | InodeKind::Zero => true,
+                        InodeKind::Unconnected(u) => u.pending.is_none(),
+                        InodeKind::SocketFile(_) => false,
                         InodeKind::Socket { peer, shut_wr, .. } => {
                             if *shut_wr {
                                 true
@@ -1832,7 +1847,12 @@ impl Process {
             FileKind::Exe => self.open_exe(flags, false),
             FileKind::Inode(ino) => {
                 match self.inodes().get(&ino).map(|i| &i.kind) {
-                    Some(InodeKind::Socket { .. } | InodeKind::EventFd { .. }) => return -ENXIO,
+                    Some(
+                        InodeKind::Socket { .. }
+                        | InodeKind::Unconnected(_)
+                        | InodeKind::SocketFile(_)
+                        | InodeKind::EventFd { .. },
+                    ) => return -ENXIO,
                     Some(InodeKind::HostFile(_)) if writes => return -EROFS,
                     Some(InodeKind::Directory | InodeKind::HostDir(_)) if writes => return -EISDIR,
                     Some(InodeKind::Directory | InodeKind::HostDir(_)) => {}
@@ -1909,7 +1929,12 @@ impl Process {
         let Some(inode) = self.inodes_mut().remove(&ino) else {
             return;
         };
-        if let InodeKind::Socket {
+        if let InodeKind::Unconnected(u) = inode.kind {
+            // connections that nobody accepted are reset, and what was on its way to them is dropped
+            if let Some(pending) = u.pending {
+                worklist.extend(self.reset_pending(pending));
+            }
+        } else if let InodeKind::Socket {
             rx,
             peer,
             dgram,
@@ -1922,9 +1947,10 @@ impl Process {
             }
             if dgram.is_none()
                 && !rx.is_empty()
-                && let Some(InodeKind::Socket { reset, .. }) = self.inodes_mut().get_mut(&peer).map(|i| &mut i.kind)
+                && let Some(InodeKind::Socket { reset, meta, .. }) =
+                    self.inodes_mut().get_mut(&peer).map(|i| &mut i.kind)
             {
-                *reset = true;
+                sockets::reset_connection(reset, meta);
             }
         }
     }
@@ -1951,6 +1977,8 @@ impl Process {
                         InodeKind::Regular(_)
                             | InodeKind::Pipe(_)
                             | InodeKind::Socket { .. }
+                            | InodeKind::Unconnected(_)
+                            | InodeKind::SocketFile(_)
                             | InodeKind::EventFd { .. }
                             | InodeKind::Directory
                     )
@@ -1993,36 +2021,48 @@ impl Process {
     }
 
     /// `POLLHUP` when the other end of a socket has closed, plus `POLLERR` while ECONNRESET is pending, and what
-    /// `shutdown` leaves.
+    /// `shutdown` leaves. A TCP connection reports `POLLHUP` only once both directions are shut.
     fn socket_poll_flags(&self, fd: u64) -> i16 {
+        const HUP: i16 = 0x0010;
+        const RDHUP: i16 = 0x2000;
+        const ERR: i16 = 0x0008;
         let Some(file) = u32::try_from(fd).ok().and_then(|fd| self.file_of(fd)) else {
             return 0;
         };
         let FileKind::Inode(ino) = file.kind else {
             return 0;
         };
-        let (peer, reset, shut_rd, shut_wr, datagram) = match self.inodes().get(&ino).map(|i| &i.kind) {
+        let inodes = self.inodes();
+        let (peer, reset, shut_rd, shut_wr, datagram, meta) = match inodes.get(&ino).map(|i| &i.kind) {
             Some(InodeKind::Socket {
                 peer,
                 reset,
                 shut_rd,
                 shut_wr,
                 dgram,
+                meta,
                 ..
-            }) => (*peer, *reset, *shut_rd, *shut_wr, dgram.is_some()),
+            }) => (*peer, *reset, *shut_rd, *shut_wr, dgram.is_some(), meta),
+            // a socket that is neither listening nor connected is hung up
+            Some(InodeKind::Unconnected(u)) if u.pending.is_none() => {
+                let refused = if u.refused { RDHUP } else { 0 };
+                return HUP | refused | if u.error != 0 { ERR } else { 0 };
+            }
             _ => return 0,
         };
         // a datagram socket reports nothing when its peer closes, only its own shutdown
         if datagram {
-            return if shut_rd { 0x2000 } else { 0 } | if shut_rd && shut_wr { 0x0010 } else { 0 };
+            return if shut_rd { RDHUP } else { 0 } | if shut_rd && shut_wr { HUP } else { 0 };
         }
-        let hup = if (shut_rd && shut_wr) || !self.inodes().contains_key(&peer) {
-            0x0010
-        } else {
-            0
+        let gone = !inodes.contains_key(&peer);
+        let hup = match meta {
+            Some(m) if m.domain == sockets::AF_INET => (shut_wr && (shut_rd || gone)) || (gone && m.sent_to_closed),
+            _ => (shut_rd && shut_wr) || gone,
         };
-        let rdhup = if shut_rd && hup == 0 { 0x2000 } else { 0 };
-        hup | rdhup | if reset { 0x0008 } else { 0 }
+        let err = if reset { ERR } else { 0 };
+        let hup = if hup { HUP } else { 0 };
+        let rdhup = if shut_rd || gone { RDHUP } else { 0 };
+        hup | rdhup | err
     }
 
     /// A path served from memory: a fixed node or the scratch tree. Any other path is looked up under `--root`.
@@ -2053,7 +2093,12 @@ impl Process {
         file.flags & O_NONBLOCK == 0
             && matches!(
                 self.inodes().get(&ino).map(|i| &i.kind),
-                Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
+                Some(
+                    InodeKind::Pipe(_)
+                        | InodeKind::Socket { .. }
+                        | InodeKind::Unconnected(_)
+                        | InodeKind::EventFd { .. }
+                )
             )
     }
 
@@ -2346,6 +2391,7 @@ impl Process {
                         let d_type = match inodes.get(&child_ino).map(|i| &i.kind) {
                             Some(InodeKind::Directory) => 4u8,
                             Some(InodeKind::Symlink(_)) => 10u8,
+                            Some(InodeKind::SocketFile(_)) => 12u8,
                             _ => 8u8,
                         };
                         listing.push((name.to_string(), d_type, ino_of(path)));
@@ -3639,17 +3685,30 @@ impl Process {
                 }
             }
             158 => 0,
-            // no networking: socket(2) fails as for an unsupported address family (musl's user lookup then reads
-            // /etc/passwd, as without nscd)
-            198 => -EAFNOSUPPORT,
+            // sockets between guest programs only, in memory: no host socket is ever opened (see `sockets.rs`)
+            198 => self.sys_socket(a[0], a[1], a[2]),
             199 => self.sys_socketpair(a[0], a[1], a[2], a[3], mmu),
+            200 => self.sys_bind(a[0], a[1], a[2], mmu),
+            201 => self.sys_listen(a[0], a[1]),
+            202 => self.sys_accept(a[0], a[1], a[2], 0, mmu),
+            203 => self.sys_connect(a[0], a[1], a[2], mmu),
             // getsockname and getpeername
-            204 | 205 => self.sys_sockname(a[0], a[1], a[2], mmu),
+            204 | 205 => self.sys_sockname(a[0], a[1], a[2], nr == 205, mmu),
+            242 => self.sys_accept(a[0], a[1], a[2], a[3], mmu),
             206 => return self.sys_sendto(a, mmu, out),
             207 => return self.sys_recvfrom(a, mmu),
-            208 => self.sys_setsockopt(a[0], a[1], a[2], a[3], a[4], mmu),
-            209 => self.sys_getsockopt(a[0], a[1], a[2], a[3], a[4], mmu),
-            210 => self.sys_shutdown(a[0], a[1]),
+            208 => match self.setsockopt_named(a[0], a[1], a[2], a[3], a[4], mmu) {
+                Some(answer) => answer,
+                None => self.sys_setsockopt(a[0], a[1], a[2], a[3], a[4], mmu),
+            },
+            209 => match self.getsockopt_named(a[0], a[1], a[2], a[3], a[4], mmu) {
+                Some(answer) => answer,
+                None => self.sys_getsockopt(a[0], a[1], a[2], a[3], a[4], mmu),
+            },
+            210 => match self.shutdown_unconnected(a[0], a[1]) {
+                Some(answer) => answer,
+                None => self.sys_shutdown(a[0], a[1]),
+            },
             211 => return self.sys_sendmsg(a[0], a[1], a[2], mmu, out),
             212 => return self.sys_recvmsg(a[0], a[1], a[2], mmu),
             // sendfile(2) between two files copies; for anything else (pipes, terminals) EINVAL, which is what Linux
@@ -4190,6 +4249,9 @@ impl Process {
 
     /// `sendto(fd, buf, len, flags, NULL, 0)` on a socketpair end, which is `send`.
     fn sys_sendto(&mut self, a: [u64; 6], mmu: &mut Memory, out: &mut dyn Output) -> Outcome {
+        if let Some(e) = self.unconnected_error(a[0], true) {
+            return self.socket_sigpipe_after(a[0], e, a[3] & MSG_NOSIGNAL != 0);
+        }
         if let Err(e) = self.socket_of(a[0]) {
             return Outcome::Return(e);
         }
@@ -4197,7 +4259,12 @@ impl Process {
             return Outcome::Unimplemented(format!("sendto flags {:#x}", a[3]));
         }
         if a[4] != 0 {
-            return Outcome::Unimplemented("sendto with a destination address".to_string());
+            match self.connected_domain(a[0]) {
+                // a connected TCP socket ignores the address
+                Some(sockets::AF_INET) => {}
+                Some(_) => return Outcome::Return(-EISCONN),
+                None => return Outcome::Unimplemented("sendto with a destination address".to_string()),
+            }
         }
         // MSG_DONTWAIT: this one call must not wait
         let flags = u32::try_from(a[0])
@@ -4216,6 +4283,9 @@ impl Process {
     /// `recvfrom(fd, buf, len, flags, addr, addrlen)` on a socketpair end; the peer has no address.
     fn sys_recvfrom(&mut self, a: [u64; 6], mmu: &mut Memory) -> Outcome {
         let [fd, buf, len, flags, addr, addr_len] = a;
+        if let Some(e) = self.unconnected_error(fd, false) {
+            return Outcome::Return(e);
+        }
         let (ino, datagram) = match self.socket_of(fd) {
             Ok(s) => s,
             Err(e) => return Outcome::Return(e),
@@ -4354,13 +4424,17 @@ impl Process {
             _ => return -EINVAL,
         };
         let mut inodes = self.inodes_mut();
-        let peer = match inodes.get_mut(&ino).map(|i| &mut i.kind) {
+        let (peer, tcp) = match inodes.get_mut(&ino).map(|i| &mut i.kind) {
             Some(InodeKind::Socket {
-                peer, shut_rd, shut_wr, ..
+                peer,
+                shut_rd,
+                shut_wr,
+                meta,
+                ..
             }) => {
                 *shut_rd |= rd;
                 *shut_wr |= wr;
-                *peer
+                (*peer, meta.as_ref().is_some_and(|m| m.domain == sockets::AF_INET))
             }
             _ => return -EBADF,
         };
@@ -4369,7 +4443,8 @@ impl Process {
             && let Some(InodeKind::Socket { shut_rd, shut_wr, .. }) = inodes.get_mut(&peer).map(|i| &mut i.kind)
         {
             *shut_rd |= wr;
-            *shut_wr |= rd;
+            // over TCP the peer is not told that this end stopped reading, and may go on sending
+            *shut_wr |= rd && !tcp;
         }
         0
     }
@@ -4402,6 +4477,9 @@ impl Process {
 
     /// `sendmsg(fd, msg, flags)` on a socketpair end: gathers iovecs and optional `SCM_RIGHTS` fds.
     fn sys_sendmsg(&mut self, fd: u64, msg_ptr: u64, flags: u64, mmu: &mut Memory, out: &mut dyn Output) -> Outcome {
+        if let Some(e) = self.unconnected_error(fd, true) {
+            return self.socket_sigpipe_after(fd, e, flags & MSG_NOSIGNAL != 0);
+        }
         let (ino, datagram) = match self.socket_of(fd) {
             Ok(s) => s,
             Err(e) => return Outcome::Return(e),
@@ -4420,7 +4498,7 @@ impl Process {
         let msg_control = u64::from_le_bytes(hdr[32..40].try_into().unwrap());
         let msg_controllen = u64::from_le_bytes(hdr[40..48].try_into().unwrap());
 
-        if msg_name != 0 && msg_namelen != 0 {
+        if msg_name != 0 && msg_namelen != 0 && self.connected_domain(fd) != Some(sockets::AF_INET) {
             if !datagram {
                 return Outcome::Return(-EISCONN);
             }
@@ -4562,6 +4640,9 @@ impl Process {
 
     /// `recvmsg(fd, msg, flags)` on a socketpair end: scatters into iovecs and delivers `SCM_RIGHTS` fds.
     fn sys_recvmsg(&mut self, fd: u64, msg_ptr: u64, flags: u64, mmu: &mut Memory) -> Outcome {
+        if let Some(e) = self.unconnected_error(fd, false) {
+            return Outcome::Return(e);
+        }
         let (ino, datagram) = match self.socket_of(fd) {
             Ok(s) => s,
             Err(e) => return Outcome::Return(e),
@@ -4744,29 +4825,6 @@ impl Process {
         (done as i64, fds)
     }
 
-    /// `socketpair(domain, type, protocol, sv)`: connected `AF_UNIX` stream or datagram ends.
-    /// getsockname and getpeername. Every socket here is one end of an `AF_UNIX` pair, which has no name, so both
-    /// answer with the address family alone.
-    fn sys_sockname(&self, fd: u64, addr: u64, addr_len: u64, mmu: &mut Memory) -> i64 {
-        if let Err(e) = self.socket_of(fd) {
-            return e;
-        }
-        let Ok(room) = mmu.read_u32(addr_len) else {
-            return -EFAULT;
-        };
-        if (room as i32) < 0 {
-            return -EINVAL;
-        }
-        let family = 1u16.to_le_bytes(); // AF_UNIX
-        let n = family.len().min(room as usize);
-        if (n > 0 && mmu.write_bytes(addr, &family[..n]).is_err())
-            || mmu.write_u32(addr_len, family.len() as u32).is_err()
-        {
-            return -EFAULT;
-        }
-        0
-    }
-
     fn sys_socketpair(&mut self, domain: u64, kind: u64, protocol: u64, sv: u64, mmu: &mut Memory) -> i64 {
         let kind = kind as u32;
         let flags = kind & !0xf;
@@ -4810,6 +4868,7 @@ impl Process {
                 shut_wr: false,
                 dgram: datagram.then(Datagrams::default),
                 cmsg_fds: VecDeque::new(),
+                meta: None,
             };
             self.inodes_mut().insert(
                 ino,
@@ -5171,8 +5230,11 @@ impl Process {
                 | InodeKind::Zero => {
                     return if !is_scratch_tree(&new_norm) { -EROFS } else { -EXDEV };
                 }
-                InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. } => return -EXDEV,
-                InodeKind::Regular(_) | InodeKind::Symlink(_) => {
+                InodeKind::Pipe(_)
+                | InodeKind::Socket { .. }
+                | InodeKind::Unconnected(_)
+                | InodeKind::EventFd { .. } => return -EXDEV,
+                InodeKind::Regular(_) | InodeKind::Symlink(_) | InodeKind::SocketFile(_) => {
                     if inode.nlink == 0 {
                         return -ENOENT;
                     }
@@ -5615,6 +5677,8 @@ impl Process {
                     }
                     // served by `stream_bytes` before the inodes are borrowed
                     InodeKind::Urandom | InodeKind::Zero => unreachable!(),
+                    InodeKind::Unconnected(u) => sockets::no_peer_error(u.meta.domain, false),
+                    InodeKind::SocketFile(_) => -EBADF,
                     InodeKind::Socket {
                         rx,
                         rx_head,
@@ -5785,7 +5849,11 @@ impl Process {
                         }
                         avail as i64
                     }
-                    InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. } => -ESPIPE,
+                    InodeKind::Pipe(_)
+                    | InodeKind::Socket { .. }
+                    | InodeKind::Unconnected(_)
+                    | InodeKind::EventFd { .. } => -ESPIPE,
+                    InodeKind::SocketFile(_) => -EBADF,
                     // served by `stream_bytes` before the inodes are borrowed
                     InodeKind::Urandom | InodeKind::Zero => unreachable!(),
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
@@ -5965,12 +6033,24 @@ impl Process {
                     InodeKind::ProcAuxv => -EACCES,
                     // the guest is root, so the open worked; a proc file with no write handler says EINVAL
                     InodeKind::ProcStat => -EINVAL,
+                    InodeKind::Unconnected(u) => sockets::no_peer_error(u.meta.domain, true),
+                    InodeKind::SocketFile(_) => -EBADF,
                     InodeKind::Socket {
-                        peer, dgram, shut_wr, ..
+                        peer,
+                        dgram,
+                        shut_wr,
+                        reset,
+                        meta,
+                        ..
                     } => {
                         let (peer, datagram, shut_wr) = (*peer, dgram.is_some(), *shut_wr);
+                        let tcp = meta.as_ref().is_some_and(|m| m.domain == sockets::AF_INET);
                         if shut_wr {
                             return -EPIPE;
+                        }
+                        // a TCP connection that was reset says so once
+                        if tcp && std::mem::take(reset) {
+                            return -ECONNRESET;
                         }
                         if datagram && data.len() > MAX_DGRAM {
                             return -EMSGSIZE;
@@ -5984,6 +6064,14 @@ impl Process {
                         }) = inodes.get_mut(&peer).map(|i| &mut i.kind)
                         else {
                             if !datagram {
+                                // TCP takes the first send after the peer closed: the reset comes back after it
+                                if let Some(InodeKind::Socket { meta: Some(m), .. }) =
+                                    inodes.get_mut(&ino).map(|i| &mut i.kind)
+                                    && m.domain == sockets::AF_INET
+                                    && !std::mem::replace(&mut m.sent_to_closed, true)
+                                {
+                                    return data.len() as i64;
+                                }
                                 return -EPIPE;
                             }
                             let Some(InodeKind::Socket { dgram: Some(own), .. }) =
@@ -6134,7 +6222,8 @@ impl Process {
                     InodeKind::ProcAuxv => -EACCES,
                     // the guest is root, so the open worked; a proc file with no write handler says EINVAL
                     InodeKind::ProcStat => -EINVAL,
-                    InodeKind::Socket { .. } | InodeKind::EventFd { .. } => -ESPIPE,
+                    InodeKind::Socket { .. } | InodeKind::Unconnected(_) | InodeKind::EventFd { .. } => -ESPIPE,
+                    InodeKind::SocketFile(_) => -EBADF,
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
                     InodeKind::Symlink(_) => -EBADF,
                     InodeKind::HostFile(_) => -EBADF,
@@ -6421,7 +6510,8 @@ impl Process {
                     // Character devices answer SEEK_DATA/SEEK_HOLE with 0 and keep offset 0, as Linux does
                     InodeKind::DevNull if matches!(whence, SEEK_DATA | SEEK_HOLE) => return 0,
                     InodeKind::DevNull => 0,
-                    InodeKind::Pipe(_) | InodeKind::Socket { .. } => return -ESPIPE,
+                    InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::Unconnected(_) => return -ESPIPE,
+                    InodeKind::SocketFile(_) => return -EBADF,
                     InodeKind::Urandom | InodeKind::Zero | InodeKind::EventFd { .. } => return 0,
                     InodeKind::ProcAuxv => self.auxv_data.len() as i64,
                     // a proc file that is generated on read has no end to seek from
@@ -7272,7 +7362,12 @@ impl Process {
         match kind {
             FileKind::Inode(ino) => matches!(
                 self.inodes().get(&ino).map(|i| &i.kind),
-                Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
+                Some(
+                    InodeKind::Pipe(_)
+                        | InodeKind::Socket { .. }
+                        | InodeKind::Unconnected(_)
+                        | InodeKind::EventFd { .. }
+                )
             ),
             FileKind::PidFd(_) => true,
             _ => true,
@@ -7576,7 +7671,12 @@ impl Process {
             };
             matches!(
                 self.inodes().get(&ino).map(|i| &i.kind),
-                Some(InodeKind::Pipe(_) | InodeKind::EventFd { .. } | InodeKind::Socket { .. })
+                Some(
+                    InodeKind::Pipe(_)
+                        | InodeKind::EventFd { .. }
+                        | InodeKind::Socket { .. }
+                        | InodeKind::Unconnected(_)
+                )
             )
         })
     }
@@ -7797,6 +7897,8 @@ impl Process {
                 InodeKind::Regular(_)
                 | InodeKind::Pipe(_)
                 | InodeKind::Socket { .. }
+                | InodeKind::Unconnected(_)
+                | InodeKind::SocketFile(_)
                 | InodeKind::EventFd { .. }
                 | InodeKind::DevNull
                 | InodeKind::Urandom
@@ -7903,7 +8005,10 @@ impl Process {
                     InodeKind::Pipe(buf) => Ok(StatMeta::new(1, ino, inode.mode, 1, 0, buf.len() as i64)),
                     InodeKind::Urandom => Ok(random_meta(ino)),
                     InodeKind::Zero => Ok(ZERO_META),
-                    InodeKind::Socket { .. } => Ok(StatMeta::new(7, ino, inode.mode, 1, 0, 0)),
+                    InodeKind::Socket { .. } | InodeKind::Unconnected(_) => {
+                        Ok(StatMeta::new(7, ino, inode.mode, 1, 0, 0))
+                    }
+                    InodeKind::SocketFile(_) => Ok(StatMeta::new(10, ino, inode.mode, inode.nlink, 0, 0)),
                     InodeKind::EventFd { .. } => Ok(StatMeta::new(7, ino, inode.mode, 1, 0, 0)),
                     InodeKind::Directory if file.dir.as_deref() == Some("/dev") => {
                         Ok(StatMeta::new(5, ino, 0o40755, 2, 0, 4096))
@@ -8164,6 +8269,8 @@ impl Process {
                     | InodeKind::Directory
                     | InodeKind::Pipe(_)
                     | InodeKind::Socket { .. }
+                    | InodeKind::Unconnected(_)
+                    | InodeKind::SocketFile(_)
                     | InodeKind::EventFd { .. } => {
                         inode.mode = (inode.mode & !0o7777) | (mode & 0o7777);
                         inode.times.changed();
@@ -8414,7 +8521,12 @@ impl Process {
             FileKind::Exe => false,
             FileKind::Inode(ino) => matches!(
                 self.inodes().get(&ino).map(|i| &i.kind),
-                Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. })
+                Some(
+                    InodeKind::Pipe(_)
+                        | InodeKind::Socket { .. }
+                        | InodeKind::Unconnected(_)
+                        | InodeKind::EventFd { .. }
+                )
             ),
         };
         if unseekable {
@@ -8445,7 +8557,12 @@ impl Process {
             FileKind::Inode(ino) => {
                 let inodes = self.inodes();
                 match inodes.get(&ino).map(|i| &i.kind) {
-                    Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::EventFd { .. }) => (
+                    Some(
+                        InodeKind::Pipe(_)
+                        | InodeKind::Socket { .. }
+                        | InodeKind::Unconnected(_)
+                        | InodeKind::EventFd { .. },
+                    ) => (
                         true,
                         matches!(inodes.get(&ino).map(|i| &i.kind), Some(InodeKind::EventFd { .. })),
                         false,

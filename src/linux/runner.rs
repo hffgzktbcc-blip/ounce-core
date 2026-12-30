@@ -482,9 +482,9 @@ pub(super) fn handle_svc(
         Err(why) => return SvcAction::Stop(SvcStop::Panic { nr, why }),
     };
     // `dispatch` answers EAGAIN for any empty or full pipe or socket; without O_NONBLOCK the thread waits instead
-    // (206 and 207 are `sendto` and `recvfrom`, which MSG_DONTWAIT keeps from waiting; RWF_NOWAIT does the same for
-    // `preadv2` and `pwritev2`)
-    let waits = matches!(nr, SYS_READ | SYS_READV | SYS_WRITE | SYS_WRITEV)
+    // (202, 242 and 203 are `accept`, `accept4` and `connect`; 206 and 207 are `sendto` and `recvfrom`, which
+    // MSG_DONTWAIT keeps from waiting; RWF_NOWAIT does the same for `preadv2` and `pwritev2`)
+    let waits = matches!(nr, SYS_READ | SYS_READV | SYS_WRITE | SYS_WRITEV | 202 | 203 | 242)
         || (matches!(nr, 206 | 207) && args[3] & MSG_DONTWAIT == 0)
         || (matches!(nr, 211 | 212) && args[2] & MSG_DONTWAIT == 0)
         || (matches!(nr, SYS_PREADV2 | SYS_PWRITEV2) && args[5] as u32 & RWF_NOWAIT == 0);
