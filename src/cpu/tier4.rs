@@ -21,6 +21,7 @@ use super::instructions::{
     SimdFpElementOp, SimdFpOp3, SimdImmOp, SimdOp2, SimdOp3, SimdShiftOp,
 };
 use super::interpreter::Cpu;
+use super::page_index::PageIndex;
 use super::tier2_jit::BlockExit;
 use super::tier3_jit::{Tier3Code, Tier3JitEngine};
 use crate::mmu::Memory;
@@ -2318,6 +2319,8 @@ struct Translation {
 pub struct Tier4JitEngine {
     rec: Option<Recompiler>,
     blocks: PcMap<Translation>,
+    /// Where the guest code of `blocks` lies.
+    by_page: PageIndex,
     hot: PcMap<u32>,
     no_compile: HashSet<u64>,
     threshold: u32,
@@ -2343,6 +2346,8 @@ pub struct Tier4JitEngine {
     /// Guest instructions covered by all translations made so far.
     pub translated_insns: u64,
     pub blocks_invalidated: u64,
+    /// Translations that invalidation sweeps looked at.
+    pub blocks_swept: u64,
     /// Times every translation was freed at once (the [`Self::MAX_TRANSLATIONS`] cap or FPSR tracking).
     pub flushes: u64,
     pub compile_failures: u64,
@@ -2368,6 +2373,7 @@ pub struct Tier4JitEngine {
 pub struct Tier4Code {
     set: BlockSet,
     blocks: PcMap<Translation>,
+    by_page: PageIndex,
     hot: PcMap<u32>,
     no_compile: HashSet<u64>,
     seen_code_gen: u64,
@@ -2381,6 +2387,7 @@ impl Default for Tier4Code {
         Self {
             set: BlockSet::default(),
             blocks: PcMap::default(),
+            by_page: PageIndex::default(),
             hot: PcMap::default(),
             no_compile: HashSet::new(),
             seen_code_gen: 0,
@@ -2428,6 +2435,7 @@ impl Tier4JitEngine {
         Self {
             rec,
             blocks: PcMap::default(),
+            by_page: PageIndex::default(),
             hot: PcMap::default(),
             no_compile: HashSet::new(),
             threshold: threshold.max(1),
@@ -2445,6 +2453,7 @@ impl Tier4JitEngine {
             regions_compiled: 0,
             translated_insns: 0,
             blocks_invalidated: 0,
+            blocks_swept: 0,
             flushes: 0,
             compile_failures: 0,
             unavailable,
@@ -2499,6 +2508,7 @@ impl Tier4JitEngine {
             }
             self.blocks_invalidated += 1;
         }
+        self.by_page.clear();
         self.flushes += 1;
         self.hot.clear();
         self.no_compile.clear();
@@ -2514,6 +2524,7 @@ impl Tier4JitEngine {
             rec.swap_blocks(&mut code.set);
         }
         std::mem::swap(&mut self.blocks, &mut code.blocks);
+        std::mem::swap(&mut self.by_page, &mut code.by_page);
         std::mem::swap(&mut self.hot, &mut code.hot);
         std::mem::swap(&mut self.no_compile, &mut code.no_compile);
         std::mem::swap(&mut self.seen_code_gen, &mut code.seen_code_gen);
@@ -2544,21 +2555,31 @@ impl Tier4JitEngine {
             return;
         }
         let since = self.seen_code_gen;
-        let stale: Vec<u64> = self
-            .blocks
-            .iter()
-            .filter(|(_, t)| {
-                t.ranges
+        let stale: Vec<u64> = match mmu.code_pages_stored_since(since) {
+            Some(pages) => {
+                let stale = self.by_page.on_pages(pages);
+                self.blocks_swept += stale.len() as u64;
+                stale
+            }
+            None => {
+                self.blocks_swept += self.blocks.len() as u64;
+                self.blocks
                     .iter()
-                    .any(|&(start, end)| mmu.code_written_since(start, end, since))
-            })
-            .map(|(&pc, _)| pc)
-            .collect();
+                    .filter(|(_, t)| {
+                        t.ranges
+                            .iter()
+                            .any(|&(start, end)| mmu.code_written_since(start, end, since))
+                    })
+                    .map(|(&pc, _)| pc)
+                    .collect()
+            }
+        };
         for pc in stale {
-            if let Some(t) = self.blocks.remove(&pc)
-                && let Some(rec) = self.rec.as_mut()
-            {
-                rec.remove(t.id);
+            if let Some(t) = self.blocks.remove(&pc) {
+                self.by_page.remove(pc, t.ranges.iter().copied());
+                if let Some(rec) = self.rec.as_mut() {
+                    rec.remove(t.id);
+                }
             }
             self.hot.remove(&pc);
             self.blocks_invalidated += 1;
@@ -2670,6 +2691,7 @@ impl Tier4JitEngine {
                 }
                 self.blocks_compiled += ranges.len() as u64;
                 self.regions_compiled += 1;
+                self.by_page.insert(pc, ranges.iter().copied());
                 self.blocks.insert(pc, Translation { id, ranges });
                 self.translated_insns += insns as u64;
                 Some(id)
@@ -3675,6 +3697,41 @@ mod tests {
 
         assert_eq!(e.run_slice(&mut cpu, &mut mmu, 100).1, BlockExit::Fault { pc: CODE });
         assert!(e.blocks_invalidated >= 1);
+    }
+
+    #[test]
+    fn a_store_drops_the_code_on_its_page_without_looking_at_the_rest() {
+        let (mut cpu, mut mmu) = setup(&[]);
+        let page = |n: u64| CODE + n * 0x1000;
+        mmu.map_range(CODE, 200 * 0x1000, Permission::READ_WRITE_EXECUTE);
+        let mut e = Tier4JitEngine::with_threshold(1);
+        let mut run = |e: &mut Tier4JitEngine, mmu: &mut Memory, n: u64| {
+            cpu.regs.pc = page(n);
+            assert_eq!(e.run_slice(&mut cpu, mmu, 100).1, BlockExit::Svc { svc_id: 0 });
+            cpu.regs.read_x(0)
+        };
+        for n in 0..200 {
+            mmu.write_u32(page(n), 0xD280_0000 | (n as u32) << 5).unwrap(); // movz x0, #n
+            mmu.write_u32(page(n) + 4, 0xD400_0001).unwrap(); // svc #0
+        }
+        // page 0 branches to page 1, so its region has code on both
+        mmu.write_u32(page(0), 0x1400_0400).unwrap(); // b page(1)
+        for n in 0..200 {
+            assert_eq!(run(&mut e, &mut mmu, n), n.max(1));
+        }
+        let live = e.blocks.len();
+        let (swept, invalidated) = (e.blocks_swept, e.blocks_invalidated);
+        for i in 0..100 {
+            mmu.write_u32(page(7) + 0x800, i).unwrap(); // data next to code
+            assert_eq!(run(&mut e, &mut mmu, 9), 9);
+        }
+        assert_eq!((e.blocks.len(), e.blocks_invalidated), (live - 1, invalidated + 1));
+        let swept = e.blocks_swept - swept;
+        assert!(swept <= 100, "{swept} translations looked at for 100 stores");
+
+        mmu.write_u32(page(1), 0xD280_0000 | 500 << 5).unwrap(); // movz x0, #500
+        assert_eq!(run(&mut e, &mut mmu, 0), 500, "the region entered on page 0 is stale");
+        assert_eq!(run(&mut e, &mut mmu, 1), 500);
     }
 
     /// Linked blocks must see a store into code they link to (design m4-native-linking.md, risk 2).

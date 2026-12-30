@@ -6,6 +6,7 @@ pub mod interpreter;
 pub mod jit_cache;
 #[cfg(feature = "nce")]
 pub mod nce;
+mod page_index;
 pub mod pauth;
 pub mod registers;
 pub mod simd;

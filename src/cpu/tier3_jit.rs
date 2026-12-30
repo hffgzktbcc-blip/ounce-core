@@ -1,4 +1,5 @@
 use super::interpreter::Cpu;
+use super::page_index::PageIndex;
 use super::tier2_jit::{BlockExit, Tier2Block};
 use crate::mmu::Memory;
 use crate::mmu::u64_map::{U64Map, give_back_room};
@@ -20,6 +21,11 @@ impl SuperBlock {
             total_instructions: 0,
             static_exit_pc: None,
         }
+    }
+
+    /// The guest code `[start, end)` of each fused block.
+    fn ranges(&self) -> impl Iterator<Item = (u64, u64)> {
+        self.fused_blocks.iter().map(|b| (b.start_pc, b.end_pc))
     }
 
     /// Forms a Super-Block trace by unrolling and fusing blocks along hot execution paths.
@@ -91,10 +97,14 @@ impl SuperBlock {
 #[derive(Debug)]
 pub struct Tier3JitEngine {
     pub super_blocks: U64Map<Arc<SuperBlock>>,
+    /// Where the code of `super_blocks` lies.
+    by_page: PageIndex,
     pub hot_pc_counters: U64Map<u32>,
     pub total_super_block_executions: u64,
     pub total_super_block_insns: u64,
     pub super_blocks_invalidated: u64,
+    /// Super-blocks that invalidation sweeps looked at.
+    pub super_blocks_swept: u64,
     /// Times every super-block was freed at once because a cache cap was reached.
     pub flushes: u64,
     /// Guest instructions held by all live super-blocks.
@@ -110,6 +120,7 @@ pub struct Tier3JitEngine {
 #[derive(Default)]
 pub struct Tier3Code {
     super_blocks: U64Map<Arc<SuperBlock>>,
+    by_page: PageIndex,
     hot_pc_counters: U64Map<u32>,
     cached_insns: usize,
     seen_code_gen: u64,
@@ -135,10 +146,12 @@ impl Tier3JitEngine {
     pub fn new() -> Self {
         Self {
             super_blocks: U64Map::with_capacity_and_hasher(512, Default::default()),
+            by_page: PageIndex::default(),
             hot_pc_counters: U64Map::with_capacity_and_hasher(1024, Default::default()),
             total_super_block_executions: 0,
             total_super_block_insns: 0,
             super_blocks_invalidated: 0,
+            super_blocks_swept: 0,
             flushes: 0,
             cached_insns: 0,
             max_super_blocks: Self::MAX_SUPER_BLOCKS,
@@ -155,25 +168,38 @@ impl Tier3JitEngine {
             return;
         }
         let since = self.seen_code_gen;
-        let before = self.super_blocks.len();
-        let cached_insns = &mut self.cached_insns;
-        self.super_blocks.retain(|_, sb| {
-            let stale = sb
-                .fused_blocks
-                .iter()
-                .any(|b| mmu.code_written_since(b.start_pc, b.end_pc, since));
-            if stale {
-                *cached_insns -= sb.total_instructions;
+        let stale: Vec<u64> = match mmu.code_pages_stored_since(since) {
+            Some(pages) => {
+                let stale = self.by_page.on_pages(pages);
+                self.super_blocks_swept += stale.len() as u64;
+                stale
             }
-            !stale
-        });
-        self.super_blocks_invalidated += (before - self.super_blocks.len()) as u64;
+            None => {
+                self.super_blocks_swept += self.super_blocks.len() as u64;
+                self.super_blocks
+                    .iter()
+                    .filter(|(_, sb)| {
+                        sb.ranges()
+                            .any(|(start, end)| mmu.code_written_since(start, end, since))
+                    })
+                    .map(|(&pc, _)| pc)
+                    .collect()
+            }
+        };
+        for pc in stale {
+            if let Some(sb) = self.super_blocks.remove(&pc) {
+                self.by_page.remove(pc, sb.ranges());
+                self.cached_insns -= sb.total_instructions;
+                self.super_blocks_invalidated += 1;
+            }
+        }
         self.seen_code_gen = code_gen;
     }
 
     /// Exchanges what this engine keeps for the current address space for `code`, another one's.
     pub fn swap_code(&mut self, code: &mut Tier3Code) {
         std::mem::swap(&mut self.super_blocks, &mut code.super_blocks);
+        std::mem::swap(&mut self.by_page, &mut code.by_page);
         std::mem::swap(&mut self.hot_pc_counters, &mut code.hot_pc_counters);
         std::mem::swap(&mut self.cached_insns, &mut code.cached_insns);
         std::mem::swap(&mut self.seen_code_gen, &mut code.seen_code_gen);
@@ -216,10 +242,12 @@ impl Tier3JitEngine {
                 || self.cached_insns + sb.total_instructions > self.max_cached_insns
             {
                 self.super_blocks.clear();
+                self.by_page.clear();
                 self.cached_insns = 0;
                 self.flushes += 1;
             }
             self.cached_insns += sb.total_instructions;
+            self.by_page.insert(pc, sb.ranges());
             let arc_sb = Arc::new(sb);
             self.super_blocks.insert(pc, Arc::clone(&arc_sb));
             return Some(arc_sb);
@@ -529,6 +557,79 @@ mod tests {
         assert_eq!(cpu.regs.read_x(0), 600);
         assert!(engine.hot_pc_counters.len() <= 8);
     }
+
+    /// Maps `pages` pages with `movz x0, #page; svc #0` on each, compiled.
+    fn compiled_pages(pages: u64) -> (Tier3JitEngine, Cpu, Memory, u64) {
+        let (mut engine, mut cpu, mut mmu) = (Tier3JitEngine::new(), Cpu::new(), Memory::new());
+        let base = 0x8000_0000u64;
+        mmu.map_range(base, pages as usize * 4096, Permission::READ_WRITE_EXECUTE);
+        for page in 0..pages {
+            let pc = base + page * 4096;
+            mmu.write_u32(pc, 0xD280_0000 | (page as u32) << 5).unwrap();
+            mmu.write_u32(pc + 4, 0xD400_0001).unwrap();
+            for _ in 0..=Tier3JitEngine::HOT_THRESHOLD {
+                run_from(&mut engine, &mut cpu, &mut mmu, pc);
+            }
+        }
+        assert_eq!(engine.super_blocks.len(), pages as usize);
+        (engine, cpu, mmu, base)
+    }
+
+    #[test]
+    fn a_store_to_a_code_page_costs_nothing_for_code_on_other_pages() {
+        let (mut engine, mut cpu, mut mmu, base) = compiled_pages(500);
+        let swept = engine.super_blocks_swept;
+        for i in 0..100 {
+            // data on the page of block 7, then block 9 runs
+            mmu.write_u32(base + 7 * 4096 + 0x800, i).unwrap();
+            run_from(&mut engine, &mut cpu, &mut mmu, base + 9 * 4096);
+            assert_eq!(cpu.regs.read_x(0), 9);
+        }
+        assert!(!engine.super_blocks.contains_key(&(base + 7 * 4096)));
+        assert_eq!(engine.super_blocks.len(), 499);
+        let swept = engine.super_blocks_swept - swept;
+        assert!(swept <= 100, "{swept} super-blocks looked at for 100 stores");
+    }
+
+    #[test]
+    fn more_stores_than_are_kept_still_drop_every_block_written() {
+        let (mut engine, mut cpu, mut mmu, base) = compiled_pages(500);
+        for page in 0..400 {
+            mmu.write_u32(base + page * 4096, 0xD280_0000 | 0x7000 << 5).unwrap();
+        }
+        for page in 0..500 {
+            run_from(&mut engine, &mut cpu, &mut mmu, base + page * 4096);
+            assert_eq!(cpu.regs.read_x(0), if page < 400 { 0x7000 } else { page });
+        }
+    }
+
+    #[test]
+    fn a_store_to_a_later_page_of_a_fused_super_block_drops_it() {
+        let (mut engine, mut cpu, mut mmu, base) = compiled_pages(3);
+        mmu.write_u32(base, 0x1400_0400).unwrap(); // b to the next page
+        for _ in 0..=Tier3JitEngine::HOT_THRESHOLD {
+            run_from(&mut engine, &mut cpu, &mut mmu, base);
+        }
+        assert_eq!(engine.super_blocks[&base].fused_blocks.len(), 2);
+        mmu.write_u32(base + 4096, 0xD280_0000 | 77 << 5).unwrap(); // movz x0, #77
+        run_from(&mut engine, &mut cpu, &mut mmu, base);
+        assert_eq!(cpu.regs.read_x(0), 77);
+    }
+
+    #[test]
+    fn a_mapping_change_among_stores_still_drops_the_code_on_it() {
+        let (mut engine, mut cpu, mut mmu, base) = compiled_pages(8);
+        mmu.write_u32(base + 0x800, 1).unwrap();
+        mmu.map_range(base + 3 * 4096, 4096, Permission::READ_WRITE_EXECUTE);
+        mmu.write_u32(base + 4096 + 0x800, 1).unwrap();
+        mmu.write_u32(base + 3 * 4096, 0xD280_0000 | 77 << 5).unwrap();
+        mmu.write_u32(base + 3 * 4096 + 4, 0xD400_0001).unwrap();
+        run_from(&mut engine, &mut cpu, &mut mmu, base + 3 * 4096);
+        assert_eq!(cpu.regs.read_x(0), 77);
+        let live = |page: u64| engine.super_blocks.contains_key(&(base + page * 4096));
+        assert!(!live(0) && !live(1) && live(2) && live(4));
+    }
+
     #[test]
     fn code_put_aside_gives_back_room_that_freed_code_left() {
         let mut engine = Tier3JitEngine::new();

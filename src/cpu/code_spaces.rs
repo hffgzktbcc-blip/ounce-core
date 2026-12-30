@@ -230,6 +230,21 @@ mod tests {
     }
 
     #[test]
+    fn dropping_code_of_one_space_does_not_hide_that_of_another_from_stores() {
+        for &tier in TIERS {
+            let (a, b) = (space(1), space(2));
+            let mut m = Machine::new(&a, tier);
+            m.heat(&a, 1);
+            m.heat(&b, 2);
+            write_code(&b, 3);
+            // `b` drops its code at `CODE` and does not compile it again
+            m.run_at(&b, CODE + 4);
+            write_code(&a, 4);
+            assert_eq!(m.run(&a), 4, "{tier:?}: ran stale code");
+        }
+    }
+
+    #[test]
     fn processes_that_share_an_address_space_share_its_code() {
         for &tier in TIERS {
             let parent = space(1);

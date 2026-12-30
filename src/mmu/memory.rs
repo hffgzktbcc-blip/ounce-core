@@ -296,6 +296,31 @@ impl Page {
     }
 }
 
+/// `(Memory::code_write_gen, page number)` of the latest stores that bumped it, at index `code_write_gen % LEN`.
+#[derive(Debug, Clone)]
+struct CodeStores(Box<[(u64, u64); Self::LEN]>);
+
+impl CodeStores {
+    const LEN: usize = 256;
+
+    #[inline]
+    fn record(&mut self, generation: u64, page_idx: u64) {
+        self.0[generation as usize % Self::LEN] = (generation, page_idx);
+    }
+
+    /// The page of the store that made `generation`, unless something else made it or it is too long ago.
+    fn page(&self, generation: u64) -> Option<u64> {
+        let (stored_at, page_idx) = self.0[generation as usize % Self::LEN];
+        (stored_at == generation).then_some(page_idx)
+    }
+}
+
+impl Default for CodeStores {
+    fn default() -> Self {
+        Self(Box::new([(0, 0); Self::LEN]))
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MemoryError {
     #[error("Unmapped memory access at virtual address: 0x{addr:016X}")]
@@ -468,6 +493,7 @@ pub struct Memory {
     /// Bumped on writes and mapping changes that affect pages holding cached code.
     /// Block caches compare it against the value they last saw to detect self-modifying code.
     code_write_gen: u64,
+    code_stores: CodeStores,
     /// Last invalidation generation for unmapped pages that held cached code or replaced one that did. Retained until a
     /// replacement mapping is installed so unmap+remap between cache sweeps remains observable.
     unmapped_code_gen: U64Map<u64>,
@@ -496,6 +522,7 @@ impl Clone for Memory {
             record_charge: self.record_charge.clone(),
             guarded_pages: self.guarded_pages,
             code_write_gen: self.code_write_gen,
+            code_stores: self.code_stores.clone(),
             unmapped_code_gen: self.unmapped_code_gen.clone(),
             exec_map_gen: self.exec_map_gen,
             #[cfg(feature = "nce")]
@@ -514,6 +541,7 @@ impl Memory {
             record_charge: Charge::default(),
             guarded_pages: 0,
             code_write_gen: 0,
+            code_stores: CodeStores::default(),
             unmapped_code_gen: U64Map::default(),
             exec_map_gen: 0,
             #[cfg(feature = "nce")]
@@ -618,6 +646,17 @@ impl Memory {
             // Unmapped since compile: the cached copy is stale too.
             None => true,
         })
+    }
+
+    /// The pages with cached code that were stored to after `since`, or `None` if they are not known: too many stores
+    /// since then, or a mapping change. [`Self::code_written_since`] answers in every case.
+    pub fn code_pages_stored_since(&self, since: u64) -> Option<Vec<u64>> {
+        if self.code_write_gen.checked_sub(since)? > CodeStores::LEN as u64 {
+            return None;
+        }
+        (since + 1..=self.code_write_gen)
+            .map(|generation| self.code_stores.page(generation))
+            .collect()
     }
 
     /// Computes live memory allocation telemetry categorized by Horizon OS virtual address buckets.
@@ -875,6 +914,7 @@ impl Memory {
             record_charge: self.record_charge.clone(),
             guarded_pages: self.guarded_pages,
             code_write_gen: self.code_write_gen,
+            code_stores: self.code_stores.clone(),
             unmapped_code_gen: self.unmapped_code_gen.clone(),
             exec_map_gen: self.exec_map_gen,
             ..Self::new()
@@ -1265,6 +1305,7 @@ impl Memory {
             if page.holds_code {
                 self.code_write_gen += 1;
                 page.code_write_gen = self.code_write_gen;
+                self.code_stores.record(self.code_write_gen, page_idx);
             }
 
             offset += bytes_in_page;
@@ -1328,6 +1369,7 @@ impl Memory {
             if page.holds_code {
                 self.code_write_gen += 1;
                 page.code_write_gen = self.code_write_gen;
+                self.code_stores.record(self.code_write_gen, addr >> 12);
             }
             return Ok(());
         }
@@ -1696,6 +1738,37 @@ mod tests {
         assert_eq!(memory.code_write_gen(), start + 2);
         memory.write_u32(0x1000, 3).unwrap();
         assert_eq!(memory.code_write_gen(), start + 3);
+    }
+
+    #[test]
+    fn stored_code_pages_are_named_or_said_to_be_unknown() {
+        let mut memory = Memory::new();
+        memory.map_range(0x1000, 4 * PAGE_SIZE, Permission::READ_WRITE_EXECUTE);
+        memory.mark_code_range(0x1000, 0x4000);
+        let start = memory.code_write_gen();
+        assert_eq!(memory.code_pages_stored_since(start), Some(vec![]));
+        memory.write_u32(0x1000, 1).unwrap();
+        memory.write_bytes(0x2FFE, &[1; 4]).unwrap(); // pages 2 and 3
+        memory.write_u32(0x4000, 1).unwrap(); // holds no code
+        assert_eq!(memory.code_pages_stored_since(start), Some(vec![1, 2, 3]));
+        assert_eq!(memory.clone().code_pages_stored_since(start + 1), Some(vec![2, 3]));
+        assert_eq!(memory.code_pages_stored_since(start + 4), None, "not this memory's");
+
+        memory.protect_range(0x2000, PAGE_SIZE, Permission::READ_WRITE_EXECUTE);
+        let changed = memory.code_write_gen();
+        memory.write_u32(0x1000, 1).unwrap();
+        assert_eq!(memory.code_pages_stored_since(start), None);
+        assert_eq!(memory.code_pages_stored_since(changed), Some(vec![1]));
+
+        for _ in 1..CodeStores::LEN {
+            memory.write_u32(0x1000, 1).unwrap();
+        }
+        assert_eq!(memory.code_pages_stored_since(changed), Some(vec![1; CodeStores::LEN]));
+        memory.write_u32(0x1000, 1).unwrap();
+        assert_eq!(memory.code_pages_stored_since(changed), None);
+        // the unmapping leaves the older store at its index, which must not be taken for it
+        memory.unmap_range(0x1000, PAGE_SIZE);
+        assert_eq!(memory.code_pages_stored_since(memory.code_write_gen() - 1), None);
     }
 
     #[test]
