@@ -13,7 +13,8 @@
 //! The return value is `code | insns << 32`; the exit `pc` is stored in `state.pc`.
 
 use crate::exec::{
-    self, BlockCode, CallCtx, LINK_MASK, LinkEntry, MEM_CODE_WRITTEN, MEM_FAULT, TLB_MASK, TlbEntry, Trampoline,
+    self, BlockCode, CallCtx, LINK_MASK, LinkEntry, MEM_CODE_WRITTEN, MEM_FAULT, MEM_OK, Stub, Stubs, TLB_MASK,
+    TlbEntry, Trampoline,
 };
 use crate::ir::{BinOp, Block, ExitTo, FaultSite, FpBinOp, FpWidth, Op, Reg, Terminator, Value, Width};
 use crate::{CompileError, EXIT_CODE_WRITTEN, EXIT_FAULT, GuestState};
@@ -28,6 +29,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::offset_of;
+use std::rc::Rc;
 
 pub(crate) fn host_isa() -> Result<OwnedTargetIsa, CompileError> {
     let mut flags = settings::builder();
@@ -111,11 +113,144 @@ pub(crate) fn compile_trampoline(
     Trampoline::new(&finish(isa, ctx)?).map_err(CompileError::Exec)
 }
 
+/// Looks `addr` up in the table of held pages ([`exec::Held`]): whether all `size` bytes are in a held page, the
+/// address of its slot, and the offset in the page.
+fn probe(
+    b: &mut FunctionBuilder<'_>,
+    call_ctx: clif::Value,
+    size: u8,
+    addr: clif::Value,
+) -> (clif::Value, clif::Value, clif::Value) {
+    let flags = MemFlagsData::trusted();
+    let page = b.ins().ushr_imm_u(addr, 12);
+    let slot = b.ins().band_imm_u(page, TLB_MASK as i64);
+    let slot = b.ins().imul_imm_u(slot, size_of::<TlbEntry>() as i64);
+    let table = b
+        .ins()
+        .load(types::I64, flags, call_ctx, offset_of!(CallCtx, table) as i32);
+    let entry = b.ins().iadd(table, slot);
+    let tag = b
+        .ins()
+        .load(types::I64, flags, entry, offset_of!(TlbEntry, page_tag) as i32);
+    let offset = b.ins().band_imm_u(addr, 0xfff);
+    let held = b.ins().icmp(IntCC::Equal, tag, page);
+    let inside = b
+        .ins()
+        .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, offset, 4096 - i64::from(size));
+    (b.ins().band(held, inside), entry, offset)
+}
+
+/// The host address of the guest bytes of a [`probe`] that hit, and how to access them.
+fn held_bytes(b: &mut FunctionBuilder<'_>, entry: clif::Value, offset: clif::Value) -> (clif::Value, MemFlagsData) {
+    let base = b.ins().load(
+        types::I64,
+        MemFlagsData::trusted(),
+        entry,
+        offset_of!(TlbEntry, host_base) as i32,
+    );
+    // the guest's address need not be aligned
+    let flags = MemFlagsData::new().with_notrap().with_endianness(Endianness::Little);
+    (b.ins().iadd(base, offset), flags)
+}
+
+/// The signature of the memory trampolines and of the routines block code calls in their place.
+fn mem_signature(isa: &dyn TargetIsa) -> clif::Signature {
+    let mut sig = clif::Signature::new(isa.default_call_conv());
+    for t in [types::I64, types::I64, types::I32, types::I64] {
+        sig.params.push(AbiParam::new(t));
+    }
+    sig.returns.push(AbiParam::new(types::I32));
+    sig
+}
+
+/// A routine with [`mem_signature`] for one access size, which block code calls for a store (`write`) or for
+/// [`Op::CheckWrite`]. On a page the bus lent it does the work itself; anything else it passes to the trampoline.
+/// Compiled once, so that the lookup costs nothing to compile at each store.
+fn compile_stub(
+    isa: &dyn TargetIsa,
+    ctx: &mut Context,
+    fctx: &mut FunctionBuilderContext,
+    size: u8,
+    write: bool,
+) -> Result<Stub, CompileError> {
+    ctx.clear();
+    ctx.func.signature = mem_signature(isa);
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, fctx);
+        let start = b.create_block();
+        b.append_block_params_for_function_params(start);
+        b.switch_to_block(start);
+        let p = b.block_params(start).to_vec();
+        let (call_ctx, addr, value) = (p[0], p[1], p[3]);
+
+        let (hit, entry, offset) = probe(&mut b, call_ctx, size, addr);
+        let slot_flags = b.ins().load(
+            types::I32,
+            MemFlagsData::trusted(),
+            entry,
+            offset_of!(TlbEntry, flags) as i32,
+        );
+        let lent = b.ins().icmp_imm_u(IntCC::Equal, slot_flags, i64::from(exec::LENT));
+        let hit = b.ins().band(hit, lent);
+        let direct = b.create_block();
+        let call = b.create_block();
+        b.ins().brif(hit, direct, &[], call, &[]);
+
+        b.switch_to_block(direct);
+        if write {
+            let (at, flags) = held_bytes(&mut b, entry, offset);
+            match size {
+                1 => b.ins().istore8(flags, value, at, 0),
+                2 => b.ins().istore16(flags, value, at, 0),
+                4 => b.ins().istore32(flags, value, at, 0),
+                _ => b.ins().store(flags, value, at, 0),
+            };
+        }
+        let ok = b.ins().iconst(types::I32, i64::from(MEM_OK));
+        b.ins().return_(&[ok]);
+
+        b.switch_to_block(call);
+        let trampoline = if write {
+            exec::mem_write_addr()
+        } else {
+            exec::mem_check_write_addr()
+        };
+        let sig = b.import_signature(mem_signature(isa));
+        let callee = b.ins().iconst(types::I64, trampoline as i64);
+        let passed = b.ins().call_indirect(sig, callee, &p);
+        let status = b.inst_results(passed)[0];
+        b.ins().return_(&[status]);
+        b.seal_all_blocks();
+        b.finalize(isa.frontend_config());
+    }
+    Stub::new(&finish(isa, ctx)?).map_err(CompileError::Exec)
+}
+
+/// The routines block code stores through ([`compile_stub`]).
+pub(crate) fn compile_stubs(
+    isa: &dyn TargetIsa,
+    ctx: &mut Context,
+    fctx: &mut FunctionBuilderContext,
+) -> Result<Stubs, CompileError> {
+    let mut one = |size, write| compile_stub(isa, ctx, fctx, size, write);
+    Ok(Stubs {
+        store: [one(1, true)?, one(2, true)?, one(4, true)?, one(8, true)?],
+        check: [
+            one(1, false)?,
+            one(2, false)?,
+            one(4, false)?,
+            one(8, false)?,
+            one(16, false)?,
+        ],
+    })
+}
+
 pub(crate) fn compile(
     isa: &dyn TargetIsa,
     ctx: &mut Context,
     fctx: &mut FunctionBuilderContext,
     blocks: &[Block],
+    stubs: &Rc<Stubs>,
 ) -> Result<BlockCode, CompileError> {
     // A region: the first block is the entry; the others are guest blocks its direct links may
     // reach, each with its `entry_pc`, compiled into the same function (loops across blocks stay
@@ -138,9 +273,6 @@ pub(crate) fn compile(
         ));
     }
 
-    // The memory trampolines are plain `extern "C"` functions.
-    let call_conv = isa.default_call_conv();
-
     ctx.clear();
     ctx.func.signature = block_sig();
     {
@@ -151,12 +283,7 @@ pub(crate) fn compile(
         let state = b.block_params(entry)[0];
         let call_ctx = b.block_params(entry)[1];
 
-        let mut mem_sig = clif::Signature::new(call_conv);
-        for t in [types::I64, types::I64, types::I32, types::I64] {
-            mem_sig.params.push(AbiParam::new(t));
-        }
-        mem_sig.returns.push(AbiParam::new(types::I32));
-        let mem_sig = b.import_signature(mem_sig);
+        let mem_sig = b.import_signature(mem_signature(isa));
         let tail_sig = b.import_signature(block_sig());
 
         let slot = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
@@ -225,6 +352,7 @@ pub(crate) fn compile(
             state,
             call_ctx,
             mem_sig,
+            stubs,
             tail_sig,
             slot,
             stop,
@@ -269,7 +397,7 @@ pub(crate) fn compile(
         lw.b.finalize(isa.frontend_config());
     }
 
-    BlockCode::new(&finish(isa, ctx)?).map_err(CompileError::Exec)
+    BlockCode::new(&finish(isa, ctx)?, Rc::clone(stubs)).map_err(CompileError::Exec)
 }
 
 /// Where a linked exit goes.
@@ -286,6 +414,7 @@ struct Lowering<'a> {
     state: clif::Value,
     call_ctx: clif::Value,
     mem_sig: clif::SigRef,
+    stubs: &'a Stubs,
     /// Block signature, for linked tail calls.
     tail_sig: clif::SigRef,
     slot: clif::StackSlot,
@@ -622,30 +751,9 @@ impl Lowering<'_> {
         self.b.inst_results(call)[0]
     }
 
-    /// [`Op::Load`]: reads a held page directly ([`exec::Held`]); anything else goes through the bus.
+    /// [`Op::Load`]: reads a held page directly; anything else goes through the bus.
     fn load(&mut self, size: u8, addr: clif::Value, site: FaultSite) -> clif::Value {
-        let page = self.b.ins().ushr_imm_u(addr, 12);
-        let slot = self.b.ins().band_imm_u(page, TLB_MASK as i64);
-        let slot = self.b.ins().imul_imm_u(slot, size_of::<TlbEntry>() as i64);
-        let table = self.b.ins().load(
-            types::I64,
-            Self::flags(),
-            self.call_ctx,
-            offset_of!(CallCtx, table) as i32,
-        );
-        let entry = self.b.ins().iadd(table, slot);
-        let tag = self
-            .b
-            .ins()
-            .load(types::I64, Self::flags(), entry, offset_of!(TlbEntry, page_tag) as i32);
-        let offset = self.b.ins().band_imm_u(addr, 0xfff);
-        let held = self.b.ins().icmp(IntCC::Equal, tag, page);
-        let inside = self
-            .b
-            .ins()
-            .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, offset, 4096 - i64::from(size));
-        let hit = self.b.ins().band(held, inside);
-
+        let (hit, entry, offset) = probe(&mut self.b, self.call_ctx, size, addr);
         let direct = self.b.create_block();
         let call = self.b.create_block();
         let done = self.b.create_block();
@@ -653,13 +761,7 @@ impl Lowering<'_> {
         self.b.ins().brif(hit, direct, &[], call, &[]);
 
         self.b.switch_to_block(direct);
-        let base = self
-            .b
-            .ins()
-            .load(types::I64, Self::flags(), entry, offset_of!(TlbEntry, host_base) as i32);
-        let at = self.b.ins().iadd(base, offset);
-        // the guest's address need not be aligned
-        let flags = MemFlagsData::new().with_notrap().with_endianness(Endianness::Little);
+        let (at, flags) = held_bytes(&mut self.b, entry, offset);
         let read = match size {
             1 => self.b.ins().uload8(types::I64, flags, at, 0),
             2 => self.b.ins().uload16(types::I64, flags, at, 0),
@@ -679,9 +781,9 @@ impl Lowering<'_> {
         value
     }
 
-    /// [`Op::Store`]: the write, the fault exit, and the note that it hit translated code.
+    /// [`Op::Store`]: the write ([`compile_stub`]), the fault exit, and the note that it hit translated code.
     fn store(&mut self, size: u8, addr: clif::Value, value: clif::Value, site: FaultSite) {
-        let status = self.mem_call(exec::mem_write_addr(), addr, size, value);
+        let status = self.mem_call(self.stubs.store(size), addr, size, value);
         self.fault_check(status, site);
         let written = self.b.ins().icmp_imm_u(IntCC::Equal, status, MEM_CODE_WRITTEN as i64);
         let written = self.bool64(written);
@@ -694,7 +796,7 @@ impl Lowering<'_> {
     fn check_write(&mut self, size: u8, addr: clif::Value, site: FaultSite) {
         // Same signature as a write; the value is unused.
         let unused = self.b.ins().iconst(types::I64, 0);
-        let status = self.mem_call(exec::mem_check_write_addr(), addr, size, unused);
+        let status = self.mem_call(self.stubs.check(size), addr, size, unused);
         self.fault_check(status, site);
     }
 
@@ -1199,7 +1301,9 @@ mod nan_tests {
                 b.seal_all_blocks();
                 b.finalize(isa.frontend_config());
             }
-            let code = BlockCode::new(&finish(&*isa, &mut ctx).unwrap()).unwrap();
+            let code = finish(&*isa, &mut ctx).unwrap();
+            let stubs = Rc::new(compile_stubs(&*isa, &mut ctx, &mut fctx).unwrap());
+            let code = BlockCode::new(&code, stubs).unwrap();
             for (a, bv, r, expected) in [
                 (0, dn - quiet, dn | sign, dn), // 0 * inf
                 (dn - quiet, 0, dn | sign, dn), // inf * 0

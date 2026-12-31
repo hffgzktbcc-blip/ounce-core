@@ -167,6 +167,17 @@ impl Drop for Frame {
 }
 
 #[cfg(feature = "native-jit")]
+impl ounce_recompiler::LentBytes for Frame {
+    fn bytes_mut(&mut self) -> &mut [u8; PAGE_SIZE] {
+        &mut self.0
+    }
+
+    fn into_any(self: Rc<Self>) -> Rc<dyn std::any::Any> {
+        self
+    }
+}
+
+#[cfg(feature = "native-jit")]
 impl ounce_recompiler::PageBytes for Frame {
     fn bytes(&self) -> &[u8; PAGE_SIZE] {
         &self.0
@@ -1176,6 +1187,37 @@ impl Memory {
         let page = self.pages.get(&page_num)?;
         let bytes = page.perm.read.then(|| Rc::clone(&page.data.0))?;
         Some(bytes)
+    }
+
+    /// The bytes of a page the guest may read and write, lent to compiled code to store to until
+    /// [`Memory::take_back_page`]. A page holding translated code is not lent: its stores have to be counted. The page
+    /// reads as zeros meanwhile, so nothing may read it; its permissions stay.
+    #[cfg(feature = "native-jit")]
+    pub(crate) fn lend_page(&mut self, page_num: u64) -> Option<Rc<dyn ounce_recompiler::LentBytes>> {
+        #[cfg(feature = "nce")]
+        if self.arena.is_some() {
+            return None;
+        }
+        let zeros = self.zeros();
+        let page = self.pages.get_mut(&page_num)?;
+        if !(page.perm.read && page.perm.write) || page.holds_code {
+            return None;
+        }
+        // a copy of its own first, as the store about to happen would make
+        page.data_mut();
+        let frame = std::mem::replace(&mut page.data.0, zeros);
+        Some(frame)
+    }
+
+    /// Puts back the bytes [`Memory::lend_page`] gave for `page_num`.
+    #[cfg(feature = "native-jit")]
+    pub(crate) fn take_back_page(&mut self, page_num: u64, bytes: Rc<dyn ounce_recompiler::LentBytes>) {
+        let frame = bytes.into_any().downcast::<Frame>().expect("bytes this memory lent");
+        let page = self
+            .pages
+            .get_mut(&page_num)
+            .expect("a page lent for a run stays mapped");
+        page.data.0 = frame;
     }
 
     /// Access the Page for a page number (VA >> 12), if mapped.
