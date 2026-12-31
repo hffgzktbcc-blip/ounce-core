@@ -4,6 +4,9 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: in `run-elf`, System V shared memory (`shmget`, `shmat`, `shmdt`, `shmctl`), which PostgreSQL's `initdb`
+  needs; before, `shmget` returned `ENOSYS` ([limits](docs/LIMITS.md)). `initdb` takes about 2.4 billion instructions, so
+  it needs `--max-insns` above the default.
 - Added: in `run-elf`, `epoll` takes edge-triggered watches (`EPOLLET`), which `nginx`, Go programs and Rust's `mio`
   use; before, `epoll_ctl` answered `EINVAL`. `nginx` now serves pages with `master_process off`; with worker processes
   it still stops at `ioctl(FIOASYNC)`.

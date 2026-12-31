@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
+mod shm;
 mod sockets;
 mod wakes;
 
@@ -269,6 +270,10 @@ pub const SYS_GETEGID: u64 = 177;
 pub const SYS_GETTID: u64 = 178;
 pub const SYS_SYSINFO: u64 = 179;
 pub const SYS_BRK: u64 = 214;
+pub const SYS_SHMGET: u64 = 194;
+pub const SYS_SHMCTL: u64 = 195;
+pub const SYS_SHMAT: u64 = 196;
+pub const SYS_SHMDT: u64 = 197;
 pub const SYS_MUNMAP: u64 = 215;
 pub const SYS_MREMAP: u64 = 216;
 pub const SYS_STATX: u64 = 291;
@@ -1050,6 +1055,8 @@ struct SharedFiles {
     epolls: RefCell<BTreeMap<u64, Vec<EpollWatch>>>,
     /// What last woke the watchers of each file, for edge-triggered watches
     wakes: wakes::Wakes,
+    /// System V shared memory segments
+    shm: RefCell<shm::Segments>,
     /// Pids that have exited, for open pidfds: `false` while a zombie lingers, `true` once reaped.
     /// Pids are never reused, so an entry stays for the run and readiness outlives the reaping.
     pid_exits: RefCell<BTreeMap<u32, bool>>,
@@ -1087,6 +1094,8 @@ pub struct Process {
     mappings_charge: Charge,
     /// Pages to keep coherent with their files, by address.
     shared_pages: BTreeMap<u64, SharedPage>,
+    /// The attached pieces of System V segments, by start address
+    shm_attached: BTreeMap<u64, shm::Attach>,
     pub(super) signal_mask: u64,
     /// Signals sent and not yet delivered or discarded, oldest first (see `signals.rs`).
     pub(super) signals: Vec<PendingSignal>,
@@ -1444,6 +1453,7 @@ impl Process {
             mappings: Vec::new(),
             mappings_charge: Charge::default(),
             shared_pages: BTreeMap::new(),
+            shm_attached: BTreeMap::new(),
             sigactions: [[0; 32]; 65],
             signal_mask: 0,
             signals: Vec::new(),
@@ -1492,6 +1502,7 @@ impl Process {
                 next_port: Cell::new(0),
                 epolls: RefCell::new(BTreeMap::new()),
                 wakes: Default::default(),
+                shm: Default::default(),
                 file_pages: RefCell::new(BTreeMap::new()),
                 rng: Cell::new(super::host_entropy()),
             }),
@@ -2774,6 +2785,7 @@ impl Process {
         for desc in inherited {
             child.ref_desc(desc);
         }
+        child.shm_inherit(self.pid);
         child
     }
 
@@ -2800,6 +2812,7 @@ impl Process {
         self.mappings.clear();
         self.count_mappings();
         self.shared_pages.clear();
+        self.shm_detach_all();
         // as Linux's exec: caught handlers go back to default (ignored ones stay ignored), pending
         // signals are dropped and the alternate stack is disabled; the blocked mask is kept
         for action in &mut self.sigactions {
@@ -3423,7 +3436,21 @@ impl Process {
             SYS_MREMAP if a[2].div_ceil(PAGE) > a[1].div_ceil(PAGE) && mmu.has_shared_in(a[0], a[1]) => {
                 return Outcome::Unimplemented("mremap that grows a MAP_SHARED mapping".into());
             }
+            SYS_MREMAP if self.has_shm_in(a[0], a[1]) => {
+                return Outcome::Unimplemented("mremap of an attached System V segment".into());
+            }
             SYS_MREMAP => self.sys_mremap(a, mmu),
+            // not under `--cpu=native`, where a detached segment's stores would be lost
+            SYS_SHMGET if !mmu.has_arena() => self.sys_shmget(a[0], a[1], a[2]),
+            SYS_SHMCTL if !mmu.has_arena() => match self.sys_shmctl(a[0], a[1], a[2], mmu) {
+                Ok(v) => v,
+                Err(why) => return Outcome::Unimplemented(why),
+            },
+            SYS_SHMAT if !mmu.has_arena() => match self.sys_shmat(a[0], a[1], a[2], mmu) {
+                Ok(v) => v,
+                Err(why) => return Outcome::Unimplemented(why),
+            },
+            SYS_SHMDT if !mmu.has_arena() => self.sys_shmdt(a[0], mmu),
             SYS_MSYNC => self.sys_msync(a[0], a[1], a[2], mmu),
             SYS_IOCTL => self.sys_ioctl(a[0], a[1], a[2], mmu),
             SYS_SET_TID_ADDRESS => i64::from(self.pid),
@@ -9292,6 +9319,7 @@ impl Process {
     }
 
     fn forget_mapping(&mut self, start: u64, end: u64) {
+        self.shm_unmapped(start, end);
         self.shared_pages.retain(|&addr, _| addr < start || addr >= end);
         // Most new mappings overlap none: keep the list, rather than build a copy of it.
         if !self.mappings.iter().any(|m| m.start < end && m.end > start) {
@@ -9595,6 +9623,9 @@ impl Process {
         }
         if !self.covered(addr, end, mmu) {
             return -ENOMEM;
+        }
+        if prot & PROT_WRITE != 0 && self.shm_read_only_in(addr, len) {
+            return -EACCES;
         }
         let old = Self::mapped_pages(mmu, addr, len) * PAGE;
         if prot != 0 {
@@ -10523,6 +10554,10 @@ pub fn syscall_name(nr: u64) -> Option<&'static str> {
         177 => "getegid",
         178 => "gettid",
         179 => "sysinfo",
+        194 => "shmget",
+        195 => "shmctl",
+        196 => "shmat",
+        197 => "shmdt",
         198 => "socket",
         199 => "socketpair",
         200 => "bind",

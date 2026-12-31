@@ -5377,6 +5377,28 @@ fn execve_of_a_host_file_without_execute_permission_is_eacces() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Under `--cpu=native` a segment's bytes would stay in the host window through a detach and be lost, so the calls
+/// are not offered there: with `--strict-syscalls` the first `shmget` stops the run.
+#[cfg(all(target_arch = "aarch64", target_os = "linux", feature = "nce"))]
+#[test]
+fn system_v_shared_memory_is_not_offered_to_a_native_run() {
+    use super::runner::EXIT_UNIMPLEMENTED_SYSCALL;
+    let elf = include_bytes!("../../tests/linux-elf/bin/sysvshm.elf");
+    let mut cap = Capture::default();
+    let opts = Options {
+        tier: CpuTier::Native,
+        strict_syscalls: true,
+        ..Options::default()
+    };
+    let r = run(elf, &["sysvshm".into()], &opts, &mut cap, &mut |_| {});
+    let Stop::Failed { diagnosis, status } = &r.stop else {
+        panic!("expected the stop at shmget: {r:?}");
+    };
+    assert_eq!(*status, EXIT_UNIMPLEMENTED_SYSCALL, "{r:?}");
+    assert!(diagnosis.contains("syscall 194"), "{diagnosis}");
+    assert!(cap.out.is_empty(), "{r:?}");
+}
+
 /// `--cpu=native` has one fixed host window for its address space, so an exec there stops the run
 /// as unimplemented instead of replacing the image (#1437). Only a Linux AArch64 build with the
 /// `nce` feature can run the native tier at all; the scratch guest above is the control.
@@ -12436,6 +12458,32 @@ fn epoll_answers_like_linux() {
                 normalize_newlines(expected),
                 "{tier:?} deterministic={deterministic}"
             );
+        }
+    }
+}
+
+/// System V shared memory on every engine: each line is what real Linux 6.18 printed
+/// (`tests/linux-elf/libc/sysvshm.c`).
+#[test]
+fn system_v_shared_memory_answers_like_linux() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/sysvshm.elf");
+    let expected = include_str!("../../tests/linux-elf/sysvshm.expected");
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let opts = Options {
+                tier,
+                deterministic,
+                strict_syscalls: true,
+                ..Options::default()
+            };
+            let mut cap = Capture::default();
+            let r = run(elf, &["sysvshm".into()], &opts, &mut cap, &mut |_| {});
+            assert_eq!(
+                normalize_newlines(&String::from_utf8_lossy(&cap.out)),
+                normalize_newlines(expected),
+                "{tier:?} deterministic={deterministic}: {r:?}"
+            );
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} {deterministic}: {r:?}");
         }
     }
 }

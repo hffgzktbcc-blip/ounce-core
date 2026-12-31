@@ -1,0 +1,72 @@
+get: absent key: errno 2
+get: size zero: errno 22
+get: create: ok 0
+get: create again, exclusive: errno 17
+get: create again is the same 1
+get: smaller size is the same 1
+get: larger size: errno 22
+stat: new: size 5000 nattch 0 mode 0600 own-uid 1 creator-is-me 1 last-is-me 0 key kept
+attach: ok 0
+attach: page aligned 1 zeroed 1
+stat: attached: size 5000 nattch 1 mode 0600 own-uid 1 creator-is-me 1 last-is-me 1 key kept
+detach: ok 0
+detach: the same again: errno 22
+stat: detached: size 5000 nattch 0 mode 0600 own-uid 1 creator-is-me 1 last-is-me 1 key kept
+attach again: reads from the parent
+detach: inside a mapping: errno 22
+detach: unaligned: errno 22
+child: inherited: size 5000 nattch 2 mode 0600 own-uid 1 creator-is-me 0 last-is-me 0 key kept
+child: reads from the parent
+child: exit 0
+parent: reads from the child
+stat: child gone: size 5000 nattch 1 mode 0600 own-uid 1 creator-is-me 1 last-is-me 0 key kept
+child: read-only reads from the child
+child: making it writable: errno 13
+child: reading a pipe into it: errno 14
+child: exit 0
+parent: reads left by a child that exited
+stat: made by the child: size 64 nattch 1 mode 0600 own-uid 1 creator-is-me 0 last-is-me 1 key other
+attach: bad id: errno 22
+attach: over a mapping: errno 22
+attach: unaligned address: errno 22
+attach: no address to remap: errno 22
+attach: at a free address 1
+attach: rounded down 1
+attach: remapped over itself 1 reads from the child
+stat: after remap: size 5000 nattch 1 mode 0600 own-uid 1 creator-is-me 1 last-is-me 1 key kept
+control: bad command: errno 22
+control: bad id: errno 22
+control: set mode: ok 0
+stat: mode set: size 5000 nattch 1 mode 0640 own-uid 1 creator-is-me 1 last-is-me 1 key kept
+remove: while attached: ok 0
+removed: still there: size 5000 nattch 1 mode 01640 own-uid 1 creator-is-me 1 last-is-me 1 key private
+removed: key is free: errno 2
+removed: bytes remain from the child
+removed: can still attach: ok 0
+removed: and reads from the child
+removed: key makes a new one 1
+removed: unattached one is gone: errno 22
+detach: last: ok 0
+removed: after last detach: errno 22
+same base: attached 1
+same base: detach: ok 0
+same base: the lower one: size 4096 nattch 0 mode 0600 own-uid 1 creator-is-me 1 last-is-me 1 key private
+same base: the one behind: size 16384 nattch 1 mode 0600 own-uid 1 creator-is-me 1 last-is-me 1 key private
+same base: detach again: ok 0
+same base: the one behind after: size 16384 nattch 0 mode 0600 own-uid 1 creator-is-me 1 last-is-me 1 key private
+execute: a segment without the bit: errno 13
+execute: a segment with it: ok 0
+mode: attach for writing: errno 13
+mode: attach for reading: ok 0
+mode: get asking to write: errno 13
+mode: get too large, asking to write: errno 22
+read-only: protect nothing: ok 0
+read-only: protect unaligned: errno 22
+read-only: protect for writing: errno 13
+huge pages: an ordinary user: errno 1
+private: two differ 1
+private: stat: size 4096 nattch 0 mode 0600 own-uid 1 creator-is-me 1 last-is-me 0 key private
+exec: before: size 4096 nattch 1 mode 01600 own-uid 1 creator-is-me 1 last-is-me 1 key private
+after exec: the removed one: errno 22
+after exec: the other: size 4096 nattch 0 mode 0600 own-uid 1 creator-is-me 1 last-is-me 1 key private
+after exec: reads written before exec

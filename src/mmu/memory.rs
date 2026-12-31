@@ -1379,8 +1379,9 @@ impl Memory {
         Ok(())
     }
 
+    /// Whether the guest's bytes live in the host window `--cpu=native` runs them from, not in the pages here.
     #[inline(always)]
-    fn has_arena(&self) -> bool {
+    pub(crate) fn has_arena(&self) -> bool {
         #[cfg(feature = "nce")]
         {
             self.arena.is_some()
