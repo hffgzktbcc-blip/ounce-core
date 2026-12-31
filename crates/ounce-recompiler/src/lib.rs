@@ -15,6 +15,7 @@ pub mod ir;
 
 use exec::run_return_constant;
 pub use exec::{ExecError, LINK_MASK, LINK_SIZE, LinkEntry, TLB_MASK, TLB_SIZE, TlbEntry};
+use std::any::Any;
 use std::rc::Rc;
 
 /// The bytes of one guest page, held by a counted reference: see [`MemoryBus::pin_page`].
@@ -24,6 +25,23 @@ pub trait PageBytes {
 
 impl PageBytes for [u8; 4096] {
     fn bytes(&self) -> &[u8; 4096] {
+        self
+    }
+}
+
+/// The bytes of one guest page, lent for writing: see [`MemoryBus::lend_page`].
+pub trait LentBytes: PageBytes {
+    fn bytes_mut(&mut self) -> &mut [u8; 4096];
+    /// The value as it was lent, so that the bus can tell what it is.
+    fn into_any(self: Rc<Self>) -> Rc<dyn Any>;
+}
+
+impl LentBytes for [u8; 4096] {
+    fn bytes_mut(&mut self) -> &mut [u8; 4096] {
+        self
+    }
+
+    fn into_any(self: Rc<Self>) -> Rc<dyn Any> {
         self
     }
 }
@@ -98,6 +116,17 @@ pub trait MemoryBus {
     fn pin_page(&mut self, _page_num: u64) -> Option<Rc<dyn PageBytes>> {
         None
     }
+    /// Optional: lends the bytes of a page (VA >> 12) that may be read and written, and whose stores change nothing
+    /// but those bytes: a page with translated code is not one. Generated code then writes and reads it without
+    /// calling the bus, until it comes back through [`Self::return_page`]: before this bus is next asked to read,
+    /// write or pin that page number, and by the end of the run. [`Self::check_write`] may be asked meanwhile. The
+    /// value must have no other holder, or it is handed straight back unused.
+    fn lend_page(&mut self, _page_num: u64) -> Option<Rc<dyn LentBytes>> {
+        None
+    }
+    /// Takes back what [`Self::lend_page`] gave for `page_num`, with what was stored in it. A bus that lends must
+    /// implement this: the bytes are the page's.
+    fn return_page(&mut self, _page_num: u64, _bytes: Rc<dyn LentBytes>) {}
     /// Optional borrowed fast path for reading a guest page (VA >> 12). Never cache this borrow.
     fn query_page_read(&mut self, _page_num: u64) -> Option<PageReadMapping<'_>> {
         None
@@ -204,6 +233,8 @@ pub struct Recompiler {
     set: BlockSet,
     held: exec::Held,
     trampoline: exec::Trampoline,
+    /// The routines the blocks' stores call; each block keeps them alive too.
+    stubs: Rc<exec::Stubs>,
     links_taken: u64,
 }
 
@@ -216,6 +247,7 @@ impl Recompiler {
         let mut ctx = cranelift_codegen::Context::new();
         let mut fctx = cranelift_frontend::FunctionBuilderContext::new();
         let trampoline = backend::compile_trampoline(&*isa, &mut ctx, &mut fctx)?;
+        let stubs = Rc::new(backend::compile_stubs(&*isa, &mut ctx, &mut fctx)?);
         Ok(Self {
             isa,
             ctx,
@@ -223,6 +255,7 @@ impl Recompiler {
             set: BlockSet::default(),
             held: exec::Held::new(),
             trampoline,
+            stubs,
             links_taken: 0,
         })
     }
@@ -232,14 +265,10 @@ impl Recompiler {
     pub fn swap_blocks(&mut self, other: &mut BlockSet) {
         std::mem::swap(&mut self.set, other);
         other.give_back_room();
-        // it describes the other address space's pages
-        self.flush_tlb();
     }
 
-    /// Empties the table of held pages. A run already leaves it empty.
-    pub fn flush_tlb(&mut self) {
-        self.held.release_all();
-    }
+    /// Nothing is held or lent between runs, so there is nothing to empty. Kept for callers of earlier versions.
+    pub fn flush_tlb(&mut self) {}
 
     pub fn compile(&mut self, block: &ir::Block) -> Result<BlockId, CompileError> {
         self.compile_region(std::slice::from_ref(block))
@@ -250,7 +279,7 @@ impl Recompiler {
     /// that span these blocks keep guest registers in host registers. Exits to anything else
     /// link or return as for a single block.
     pub fn compile_region(&mut self, blocks: &[ir::Block]) -> Result<BlockId, CompileError> {
-        let code = backend::compile(&*self.isa, &mut self.ctx, &mut self.fctx, blocks)?;
+        let code = backend::compile(&*self.isa, &mut self.ctx, &mut self.fctx, blocks, &self.stubs)?;
         Ok(match self.set.free.pop() {
             Some(i) => {
                 self.set.blocks[i as usize] = Some(code);
@@ -604,6 +633,12 @@ mod tests {
         reads: u32,
         /// How many holders the first page of each write had.
         holders: Vec<usize>,
+        /// Whether pages are lent for writing, and whether the bus wrongly keeps a hold on what it lends.
+        lends: bool,
+        keeps: bool,
+        loans: u32,
+        returns: u32,
+        checks: u32,
     }
 
     impl PinBus {
@@ -620,6 +655,18 @@ mod tests {
                 pins: 0,
                 reads: 0,
                 holders: Vec::new(),
+                lends: false,
+                keeps: false,
+                loans: 0,
+                returns: 0,
+                checks: 0,
+            }
+        }
+
+        fn lending(pages: &[u64]) -> Self {
+            PinBus {
+                lends: true,
+                ..PinBus::new(pages)
             }
         }
 
@@ -644,6 +691,9 @@ mod tests {
         }
 
         fn write(&mut self, va: u64, size: u8, value: u64) -> Result<WriteEffect, MemFault> {
+            if va == 0xDEAD {
+                panic!("bus panic");
+            }
             self.holders
                 .push(self.pages.get(&(va >> 12)).map_or(0, Rc::strong_count));
             for i in 0..u64::from(size) {
@@ -654,11 +704,249 @@ mod tests {
             Ok(WriteEffect::Done)
         }
 
+        /// Every write to these pages is permitted.
+        fn check_write(&mut self, _va: u64, _size: u8) -> Result<(), MemFault> {
+            self.checks += 1;
+            Ok(())
+        }
+
         fn pin_page(&mut self, page_num: u64) -> Option<Rc<dyn PageBytes>> {
             self.pins += 1;
             let page = Rc::clone(self.pages.get(&page_num)?);
             Some(page)
         }
+
+        /// A lent page leaves the bus, so that any use of it before it comes back faults.
+        fn lend_page(&mut self, page_num: u64) -> Option<Rc<dyn LentBytes>> {
+            if !self.lends {
+                return None;
+            }
+            let page = if self.keeps {
+                Rc::clone(self.pages.get(&page_num)?)
+            } else {
+                self.pages.remove(&page_num)?
+            };
+            self.loans += 1;
+            Some(page)
+        }
+
+        fn return_page(&mut self, page_num: u64, bytes: Rc<dyn LentBytes>) {
+            let bytes = bytes.into_any().downcast::<[u8; 4096]>().expect("lent by this bus");
+            let before = self.pages.insert(page_num, bytes);
+            assert!(before.is_none() || self.keeps, "page {page_num} came back twice");
+            self.returns += 1;
+        }
+    }
+
+    /// A block that stores `(address, size, value)` in turn, then loads `(address, size)` into `X0`, `X1` and so on.
+    fn stores(to: &[(u64, u8, u64)], then_load: &[(u64, u8)]) -> ir::Block {
+        let mut b = BlockBuilder::new();
+        let site = FaultSite { pc: 0x80, insns: 0 };
+        for &(va, size, value) in to {
+            let addr = b.konst(va);
+            let value = b.konst(value);
+            b.push(Op::Store(size, addr, value, site));
+        }
+        for (i, &(va, size)) in then_load.iter().enumerate() {
+            let addr = b.konst(va);
+            let v = b.push(Op::Load(size, addr, site));
+            b.set(Reg::X(i as u8), v);
+        }
+        let exit = exit_to(&mut b, 0, 0x84, 1);
+        b.finish(Terminator::Exit(exit))
+    }
+
+    /// What `bus` holds after `to`, applied by hand.
+    fn stored(mut bus: PinBus, to: &[(u64, u8, u64)]) -> PinBus {
+        for &(va, size, value) in to {
+            for i in 0..u64::from(size) {
+                let a = va + i;
+                Rc::make_mut(bus.pages.get_mut(&(a >> 12)).unwrap())[(a & 0xfff) as usize] = (value >> (8 * i)) as u8;
+            }
+        }
+        bus
+    }
+
+    fn run_on(block: &ir::Block, state: &mut GuestState, bus: &mut PinBus) -> ExitKind {
+        let mut rec = Recompiler::new().unwrap();
+        let id = rec.compile(block).unwrap();
+        rec.run(id, state, bus).kind
+    }
+
+    #[test]
+    fn a_lent_page_is_stored_to_without_calling_the_bus() {
+        // every width, unaligned, up to the last bytes of the page
+        let to = [
+            (0x1000, 8, 0x1122_3344_5566_7788),
+            (0x1009, 4, 0x99aa_bbcc),
+            (0x100f, 2, 0xddee),
+            (0x1011, 1, 0xf1),
+            (0x1ff8, 8, 0x0102_0304_0506_0708),
+            (0x1ffc, 4, 0x1112_1314),
+            (0x1ffe, 2, 0x2122),
+            (0x1fff, 1, 0x31),
+        ];
+        let block = stores(&to, &[(0x1000, 8), (0x1ff8, 8)]);
+        let mut bus = PinBus::lending(&[1]);
+        let want = stored(PinBus::new(&[1]), &to);
+        let mut rec = Recompiler::new().unwrap();
+        let id = rec.compile(&block).unwrap();
+        let mut state = GuestState::default();
+        assert_eq!(rec.run(id, &mut state, &mut bus).kind, ExitKind::Code(0));
+        assert_eq!((bus.loans, bus.returns, bus.pins, bus.reads), (1, 1, 0, 0));
+        assert!(bus.holders.is_empty(), "the bus was never asked to write");
+        assert_eq!(bus.pages[&1], want.pages[&1]);
+        assert_eq!((state.x[0], state.x[1]), (want.value(0x1000, 8), want.value(0x1ff8, 8)));
+        assert_eq!(Rc::strong_count(&bus.pages[&1]), 1);
+        // the next run borrows it afresh
+        assert_eq!(rec.run(id, &mut state, &mut bus).kind, ExitKind::Code(0));
+        assert_eq!((bus.loans, bus.returns), (2, 2));
+    }
+
+    #[test]
+    fn a_lent_page_comes_back_before_the_bus_uses_it() {
+        let to = [
+            (0x1010, 8, 1),
+            (0x1ffc, 8, 0x0807_0605_0403_0201), // across two pages: the bus writes it
+            (0x1020, 8, 2),
+        ];
+        let mut b = BlockBuilder::new();
+        let site = FaultSite { pc: 0x80, insns: 0 };
+        for &(va, size, value) in &to {
+            let addr = b.konst(va);
+            let value = b.konst(value);
+            b.push(Op::Store(size, addr, value, site));
+        }
+        let across = b.konst(0x1ffc);
+        let x0 = b.push(Op::Load(8, across, site)); // and reads this one
+        b.set(Reg::X(0), x0);
+        let addr = b.konst(0x1030);
+        let value = b.konst(3);
+        b.push(Op::Store(8, addr, value, site));
+        let x1 = b.push(Op::Load(8, addr, site));
+        b.set(Reg::X(1), x1);
+        let exit = exit_to(&mut b, 0, 0x84, 1);
+        let block = b.finish(Terminator::Exit(exit));
+        let mut bus = PinBus::lending(&[1, 2]);
+        let mut state = GuestState::default();
+        assert_eq!(run_on(&block, &mut state, &mut bus), ExitKind::Code(0));
+        let want = stored(stored(PinBus::new(&[1, 2]), &to), &[(0x1030, 8, 3)]);
+        assert_eq!(
+            (bus.pages[&1].clone(), bus.pages[&2].clone()),
+            (want.pages[&1].clone(), want.pages[&2].clone())
+        );
+        assert_eq!((state.x[0], state.x[1]), (0x0807_0605_0403_0201, 3));
+        // lent for 0x1010, again for 0x1020, again for 0x1030; the bus held each page alone when it wrote
+        assert_eq!(
+            (bus.loans, bus.returns, bus.reads, bus.holders.as_slice()),
+            (3, 3, 1, [1].as_slice())
+        );
+    }
+
+    #[test]
+    fn a_lent_page_comes_back_when_its_slot_is_needed() {
+        let other = 1 + TLB_SIZE as u64;
+        let mut b = BlockBuilder::new();
+        let site = FaultSite { pc: 0x80, insns: 0 };
+        let low = b.konst(0x1010);
+        let high = b.konst(other << 12 | 0x10);
+        let (one, two, three) = (b.konst(1), b.konst(2), b.konst(3));
+        b.push(Op::Store(8, low, one, site));
+        b.push(Op::Store(8, high, two, site));
+        let x0 = b.push(Op::Load(8, low, site));
+        b.push(Op::Store(8, low, three, site));
+        let x1 = b.push(Op::Load(8, high, site));
+        let x2 = b.push(Op::Load(8, low, site));
+        b.set(Reg::X(0), x0);
+        b.set(Reg::X(1), x1);
+        b.set(Reg::X(2), x2);
+        let exit = exit_to(&mut b, 0, 0x84, 1);
+        let block = b.finish(Terminator::Exit(exit));
+        let mut bus = PinBus::lending(&[1, other]);
+        let mut state = GuestState::default();
+        assert_eq!(run_on(&block, &mut state, &mut bus), ExitKind::Code(0));
+        assert_eq!(state.x[..3], [1, 2, 3]);
+        assert_eq!((bus.value(0x1010, 8), bus.value(other << 12 | 0x10, 8)), (3, 2));
+        assert_eq!(bus.loans, bus.returns);
+        assert!(bus.holders.is_empty());
+    }
+
+    #[test]
+    fn lent_pages_come_back_when_a_run_faults_or_panics() {
+        let mut b = BlockBuilder::new();
+        let site = FaultSite { pc: 0x80, insns: 0 };
+        let low = b.konst(0x1010);
+        let unmapped = b.konst(0x9000);
+        let seven = b.konst(7);
+        b.push(Op::Store(8, low, seven, site));
+        let v = b.push(Op::Load(8, unmapped, site));
+        b.set(Reg::X(0), v);
+        let exit = exit_to(&mut b, 0, 0x84, 1);
+        let faults = b.finish(Terminator::Exit(exit));
+        let mut bus = PinBus::lending(&[1]);
+        let mut state = GuestState::default();
+        assert_eq!(run_on(&faults, &mut state, &mut bus), ExitKind::Fault);
+        assert_eq!((bus.value(0x1010, 8), bus.loans, bus.returns), (7, 1, 1));
+
+        let panics = stores(&[(0x1018, 8, 8), (0xDEAD, 8, 1)], &[]);
+        let mut rec = Recompiler::new().unwrap();
+        let id = rec.compile(&panics).unwrap();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rec.run(id, &mut state, &mut bus)));
+        assert!(caught.is_err());
+        assert_eq!((bus.value(0x1018, 8), bus.loans, bus.returns), (8, 2, 2));
+    }
+
+    #[test]
+    fn a_lent_page_needs_no_call_to_be_checked_for_writing() {
+        let mut b = BlockBuilder::new();
+        let site = FaultSite { pc: 0x80, insns: 0 };
+        let seven = b.konst(7);
+        // the check before a pair store, three times: the page is not lent yet, then it is, then the span leaves it
+        for va in [0x1010, 0x1020, 0x1ff8] {
+            let addr = b.konst(va);
+            b.push(Op::CheckWrite(16, addr, site));
+            b.push(Op::Store(8, addr, seven, site));
+        }
+        let exit = exit_to(&mut b, 0, 0x84, 1);
+        let block = b.finish(Terminator::Exit(exit));
+        let mut bus = PinBus::lending(&[1, 2]);
+        let mut state = GuestState::default();
+        assert_eq!(run_on(&block, &mut state, &mut bus), ExitKind::Code(0));
+        assert_eq!(bus.checks, 2);
+        assert_eq!((bus.loans, bus.returns), (1, 1));
+    }
+
+    #[test]
+    fn blocks_keep_the_routines_they_call_after_their_recompiler_is_gone() {
+        let block = stores(&[(0x1010, 8, 9)], &[]);
+        let mut first = Recompiler::new().unwrap();
+        let id = first.compile(&block).unwrap();
+        let mut set = BlockSet::default();
+        first.swap_blocks(&mut set);
+        // made before the first goes, so that its memory cannot land where the first one's was
+        let mut second = Recompiler::new().unwrap();
+        drop(first);
+        second.swap_blocks(&mut set);
+        let mut bus = PinBus::lending(&[1]);
+        let mut state = GuestState::default();
+        assert_eq!(second.run(id, &mut state, &mut bus).kind, ExitKind::Code(0));
+        assert_eq!(bus.value(0x1010, 8), 9);
+    }
+
+    #[test]
+    fn a_page_the_bus_still_holds_is_not_written_directly() {
+        let mut bus = PinBus::lending(&[1]);
+        bus.keeps = true;
+        let elsewhere = Rc::clone(&bus.pages[&1]);
+        let mut state = GuestState::default();
+        let block = stores(&[(0x1010, 8, 5)], &[(0x1010, 8)]);
+        assert_eq!(run_on(&block, &mut state, &mut bus), ExitKind::Code(0));
+        assert_eq!((state.x[0], bus.holders.len()), (5, 1), "the bus wrote it itself");
+        assert_eq!(
+            elsewhere[0x10],
+            PinBus::new(&[1]).pages[&1][0x10],
+            "what was shared did not change"
+        );
     }
 
     /// A block that loads `(address, size)` into `X0`, `X1` and so on.

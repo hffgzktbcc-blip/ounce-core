@@ -31,8 +31,8 @@ use ounce_recompiler::ir::{
     BinOp, BlockBuilder, ExitTo, FaultSite, FpBinOp, FpWidth, Op, Reg, Terminator, Value, Width,
 };
 use ounce_recompiler::{
-    BlockId, BlockSet, ExitKind, GuestState, MemFault, MemoryBus, PageBytes, PageMapping, PageReadMapping, Recompiler,
-    WriteEffect,
+    BlockId, BlockSet, ExitKind, GuestState, LentBytes, MemFault, MemoryBus, PageBytes, PageMapping, PageReadMapping,
+    Recompiler, WriteEffect,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -94,6 +94,14 @@ impl MemoryBus for MmuBus<'_> {
 
     fn pin_page(&mut self, page_num: u64) -> Option<Rc<dyn PageBytes>> {
         self.mmu.hold_page(page_num)
+    }
+
+    fn lend_page(&mut self, page_num: u64) -> Option<Rc<dyn LentBytes>> {
+        self.mmu.lend_page(page_num)
+    }
+
+    fn return_page(&mut self, page_num: u64, bytes: Rc<dyn LentBytes>) {
+        self.mmu.take_back_page(page_num, bytes);
     }
 
     fn query_page_read(&mut self, page_num: u64) -> Option<PageReadMapping<'_>> {
@@ -6278,6 +6286,70 @@ mod tests {
         let (_, mut parent) = start();
         parent.write_u64(DATA, 5).unwrap();
         parent.write_u64(DATA + 16, 7).unwrap();
+        let want = run_interp(start().0, parent.clone(), 10_000);
+        let (got, engine) = run_tier4(start().0, parent.clone(), 10_000);
+        assert_eq!(got, want);
+        assert!(engine.native_insns > 0, "the loop ran as compiled code");
+        assert_eq!(parent.read_u64(DATA).unwrap(), 5, "the other fork keeps its bytes");
+    }
+
+    #[test]
+    fn tier4_lends_only_writable_data_pages_and_takes_them_back() {
+        let mut mmu = Memory::new();
+        mmu.map_range(DATA, 0x1000, Permission::READ_WRITE);
+        mmu.map_range(DATA + 0x1000, 0x1000, Permission::READ_ONLY);
+        mmu.map_range(DATA + 0x2000, 0x1000, Permission::READ_WRITE_EXECUTE);
+        mmu.mark_code_range(DATA + 0x2000, DATA + 0x3000);
+        mmu.write_u8(DATA, 1).unwrap();
+        let fork = mmu.clone();
+        let page = DATA >> 12;
+        let mut bus = MmuBus { mmu: &mut mmu };
+        assert!(bus.lend_page(page + 1).is_none(), "read-only");
+        assert!(bus.lend_page(page + 2).is_none(), "holds code");
+        assert!(bus.lend_page(page + 3).is_none(), "not mapped");
+        let mut lent = bus.lend_page(page).expect("a writable page");
+        let bytes = Rc::get_mut(&mut lent).expect("the only reference").bytes_mut();
+        assert_eq!(bytes[0], 1);
+        bytes[0] = 2;
+        assert_eq!(bus.check_write(DATA, 8), Ok(()), "permissions stay with the memory");
+        bus.return_page(page, lent);
+        assert_eq!(bus.read(DATA, 1), Ok(2));
+        assert_eq!(fork.read_u8(DATA).unwrap(), 1, "the fork keeps its bytes");
+    }
+
+    /// Stores of every width, a pair and a store across two pages, to pages shared with a fork: the guest sees what
+    /// it does under the interpreter, the bytes left in memory included, and the fork sees none of it.
+    #[test]
+    fn tier4_stores_to_lent_pages_match_the_interpreter() {
+        let words = [
+            0xf900_0001, // str x1, [x0]
+            0x3900_2401, // strb w1, [x0, #9]
+            0x7900_1801, // strh w1, [x0, #12]
+            0xb900_1001, // str w1, [x0, #16]
+            0xa901_8801, // stp x1, x2, [x0, #24]
+            0xf900_00a1, // str x1, [x5]
+            0xf940_0006, // ldr x6, [x0]
+            0xf940_00a7, // ldr x7, [x5]
+            0x8b06_0063, // add x3, x3, x6
+            0x8b07_0063, // add x3, x3, x7
+            0x9100_0421, // add x1, x1, #1
+            0xf100_0484, // subs x4, x4, #1
+            0x54ff_fe81, // b.ne .-48
+            0xd400_0001, // svc #0
+        ];
+        let start = || {
+            let (mut cpu, mut mmu) = setup(&words);
+            mmu.map_range(DATA + 0x1000, 0x1000, Permission::READ_WRITE);
+            cpu.regs.write_x(0, DATA);
+            cpu.regs.write_x(1, 0x0102_0304_0506_0708);
+            cpu.regs.write_x(2, 0x1112_1314_1516_1718);
+            cpu.regs.write_x(4, 200);
+            cpu.regs.write_x(5, DATA + 0xffc);
+            (cpu, mmu)
+        };
+        let (_, mut parent) = start();
+        parent.write_u64(DATA, 5).unwrap();
+        parent.write_u64(DATA + 0x1100, 6).unwrap();
         let want = run_interp(start().0, parent.clone(), 10_000);
         let (got, engine) = run_tier4(start().0, parent.clone(), 10_000);
         assert_eq!(got, want);

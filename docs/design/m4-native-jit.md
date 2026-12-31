@@ -161,6 +161,13 @@ Memory plan B, loads (30 Dec 2026):
 - The table of raw host addresses removed on 5 Nov 2026 could outlive its page. Here the reference keeps the bytes alive, and bytes with a second holder are copied before a write, so a bus that breaks the `pin_page` contract can give stale data but not freed memory.
 - No change to how `Memory` stores pages or counts them.
 
+Memory plan B, stores (31 Dec 2026):
+- `MemoryBus::lend_page` lends the bytes of a page the guest may read and write and that holds no translated code. `ounce-core` gives the page a copy of its own, as the store would, and moves those bytes out of the page table until they come back. The recompiler holds the only reference, and while the slot says lent, generated code stores, checks stores (`Op::CheckWrite`) and loads without calling into the emulator.
+- A block's store calls a small generated routine, one for each size, which writes a lent page itself and calls the memory trampoline otherwise. With the lookup written out at every store instead, `javac` took 11% to 13% longer than before this change: the extra time was all compiling. Loads keep the lookup in the block. Each block holds a reference to the routines, because a `BlockSet` can outlive its `Recompiler`.
+- The page goes back through `MemoryBus::return_page` before the bus is asked to read, write or pin that page number (an access that crosses into it), when another page takes its slot, and when the run ends, after a fault or a panic too. `check_write` may be asked meanwhile: it reads permissions only.
+- `Rc::get_mut` guards the loan: a page with a second holder is handed back unused, so a bus that breaks the contract cannot have bytes changed that someone else reads.
+- A page that holds translated code is never lent, so a store to it still calls and still ends the block.
+
 Step 1 (workspace, crate skeleton, executable memory):
 - `crates/ounce-recompiler/src/exec.rs` holds all `unsafe`; `lib.rs` has `#![deny(unsafe_code)]`, so the compiler rejects `unsafe` anywhere else in the crate.
 - `ExecBuffer::seal` maps, copies once and seals. Buffers are never reopened for writing; step 2 adds an arena on the same rules.
