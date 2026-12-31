@@ -12388,6 +12388,32 @@ fn epoll_refuses_nested_watches_with_one_note() {
     );
 }
 
+/// Standard input is all there from the start, so an edge-triggered watch of it reports again after each read that
+/// took something: a program then comes back for the end, as it would when a pipe's writer closed.
+#[test]
+fn edge_triggered_standard_input_comes_back_for_its_end() {
+    use super::syscalls::{Outcome, Process};
+    use crate::mmu::{Memory, Permission};
+    const AT: u64 = 0x2000;
+    const BUF: u64 = 0x2100;
+    let mut mem = Memory::new();
+    mem.map_range(AT, 0x1000, Permission::READ_WRITE);
+    let mut out = Capture::default();
+    let mut proc = Process::new(0x1000);
+    proc.set_stdin(b"ab".to_vec());
+    mem.write_u64(AT, 1 | 1 << 31).unwrap(); // EPOLLIN | EPOLLET
+    let mut call = |nr, a| proc.dispatch(nr, a, &mut mem, &mut out);
+    let wait = [3, BUF, 1, 0, 0, 8];
+    let read = [0, BUF, 16, 0, 0, 0];
+    assert_eq!(call(20, [0; 6]), Outcome::Return(3)); // epoll_create1
+    assert_eq!(call(21, [3, 1, 0, AT, 0, 0]), Outcome::Return(0)); // add standard input
+    assert_eq!(call(22, wait), Outcome::Return(1));
+    assert_eq!(call(63, read), Outcome::Return(2));
+    assert_eq!(call(22, wait), Outcome::Return(1));
+    assert_eq!(call(63, read), Outcome::Return(0));
+    assert_eq!(call(22, wait), Outcome::Return(0));
+}
+
 /// `epoll` as a program sees it, on every engine: each line is what real arm64 Linux printed
 /// (`tests/linux-elf/libc/epoll.c`).
 #[test]

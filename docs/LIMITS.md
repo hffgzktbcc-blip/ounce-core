@@ -537,7 +537,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   standard streams, level-triggered, edge-triggered (`EPOLLET`) and one-shot; an epoll instance inside another is
   `EINVAL` with one note on stderr. The cases of `tests/linux-elf/libc/epollet.c` answer as Linux 6.18 did, on every
   engine. Over `AF_UNIX`, Linux wakes a waiting writer each time its peer finishes a message; here it is woken when the
-  peer's queue empties, or when room is made in a full one.
+  peer's queue empties, or when room is made in a full one. Standard input is all there from the start, so an
+  edge-triggered watch of it reports `EPOLLIN` again after each read that took something, for the end, where Linux
+  reports `EPOLLHUP` when a pipe's writer closes. A `ppoll` with no time limit on a timerfd that is not yet armed
+  returns 0 when another thread arms it; Linux waits for it to expire.
 - Ready entries are listed in the order they were added and one that has reported goes to the back, where Linux lists
   them in the order they became ready; `epoll_pwait` applies its signal mask only when it waits; `epoll_pwait2` is not
   implemented.
@@ -935,7 +938,11 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
     `EINVAL`;
   - `MSG_OOB`, `MSG_WAITALL`, `MSG_MORE` and most other send and receive flags stop the run as unimplemented;
   - `sendfile` into a socket is `EINVAL`, so a server that needs it fails;
-  - TCP has no `TIME_WAIT`: a port is free as soon as its sockets are closed.
+  - TCP has no `TIME_WAIT`: a port is free as soon as its sockets are closed;
+  - after a peer closes with data unread, `SO_ERROR` is 0 where Linux reports `ECONNRESET`;
+  - a TCP send to a peer that called `shutdown` with `SHUT_RDWR` and has not closed does not reset the connection, so
+    no `POLLERR` follows;
+  - a datagram `socketpair` end keeps its unread datagrams after a send finds the other end closed; Linux drops them.
 
 ### File locks:
 

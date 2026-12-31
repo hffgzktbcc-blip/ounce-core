@@ -534,7 +534,9 @@ impl Process {
                 pending.push_back(server_ino);
             }
         });
-        self.shared_files.wakes.both(ino);
+        if domain == AF_INET {
+            self.shared_files.wakes.both(ino);
+        }
         self.shared_files.wakes.readers(listener);
         if later { -EINPROGRESS } else { 0 }
     }

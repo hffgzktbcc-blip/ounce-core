@@ -736,6 +736,9 @@ struct TimerFdState {
     next_expiry_ns: Option<u128>,
     /// When it was last set or read, in ticks of `Wakes`: until then an edge-triggered watch that reported stays quiet
     woke: u64,
+    /// `timerfd_gettime` restarted it with expirations unread: a wake of this tick that happens at this time on
+    /// `clockid`
+    rearm: Option<(u64, u128)>,
     /// `it_interval`; kept while the timer is disarmed, as Linux does
     interval_ns: u128,
     /// Expirations already counted and not yet read
@@ -1972,6 +1975,10 @@ impl Process {
             let tcp = meta.is_some_and(|m| m.domain == sockets::AF_INET);
             if dgram.is_none() && (!tcp || !shut_wr || !rx.is_empty()) {
                 self.shared_files.wakes.both(peer);
+            }
+            // datagrams this end never read are freed, which gives their sender room
+            if dgram.is_some() && !rx.is_empty() {
+                self.shared_files.wakes.writers(peer);
             }
             if dgram.is_none()
                 && !rx.is_empty()
@@ -4495,7 +4502,9 @@ impl Process {
             *shut_wr |= rd && !tcp;
         }
         self.shared_files.wakes.both(ino);
-        self.shared_files.wakes.both(peer);
+        if !datagram && (!tcp || wr) {
+            self.shared_files.wakes.both(peer);
+        }
         0
     }
 
@@ -5639,6 +5648,7 @@ impl Process {
                     return -EFAULT;
                 }
                 desc_mut(&self.files, &mut self.descs_mut(), fd32).unwrap().offset += avail as u64;
+                self.shared_files.wakes.stdin();
                 avail as i64
             }
             FileKind::Stdout | FileKind::Stderr => -EBADF,
@@ -6110,6 +6120,9 @@ impl Process {
                         let (peer, datagram, shut_wr) = (*peer, dgram.is_some(), *shut_wr);
                         let tcp = meta.as_ref().is_some_and(|m| m.domain == sockets::AF_INET);
                         if shut_wr {
+                            if let Some(m) = meta {
+                                m.broken = false;
+                            }
                             return -EPIPE;
                         }
                         // a TCP connection that was reset says so once
@@ -6145,6 +6158,8 @@ impl Process {
                                 }
                                 return -EPIPE;
                             }
+                            // Linux wakes the sender of a datagram it could not deliver, as it does one delivered
+                            self.shared_files.wakes.writers(ino);
                             let Some(InodeKind::Socket { dgram: Some(own), .. }) =
                                 inodes.get_mut(&ino).map(|i| &mut i.kind)
                             else {
@@ -6158,6 +6173,7 @@ impl Process {
                         };
                         if let Some(queue) = queue {
                             if *peer_shut_rd {
+                                self.shared_files.wakes.writers(ino);
                                 return -EPIPE;
                             }
                             if queue.lens.len() >= MAX_QUEUED_DGRAMS || rx.len() + data.len() > MAX_DGRAM {
@@ -7206,6 +7222,7 @@ impl Process {
             return Outcome::Unimplemented("signalfd4 changing the mask under another process's blocked read".into());
         }
         shared.set(mask);
+        self.wake_signalfds();
         Outcome::Return(i64::from(fd))
     }
 
@@ -7488,6 +7505,13 @@ impl Process {
             }
             return -EINVAL;
         }
+        if op != DEL {
+            match target {
+                FileKind::Inode(ino) => self.shared_files.wakes.watch(ino),
+                FileKind::PidFd(pid) => self.shared_files.wakes.watch_pid(pid),
+                _ => {}
+            }
+        }
         // entries whose open file description is gone were removed by the last close
         for list in self.epolls_mut().values_mut() {
             list.retain(|w| self.descs().contains_key(&w.desc));
@@ -7588,11 +7612,28 @@ impl Process {
             return false;
         };
         let (readers, writers) = match kind {
-            FileKind::Inode(ino) => self.shared_files.wakes.of_inode(ino),
-            FileKind::TimerFd(id) => (self.timerfds().get(&id).map_or(0, |t| t.woke), 0),
+            FileKind::Inode(ino) => {
+                let (readers, writers) = self.shared_files.wakes.of_inode(ino);
+                // an end of a pipe opened one way waits only on that side's queue
+                let pipe = matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Pipe(_)));
+                match self.descs().get(&w.desc).map(|f| f.flags & O_ACCMODE) {
+                    Some(O_RDONLY) if pipe => (readers, readers),
+                    Some(O_WRONLY) if pipe => (writers, writers),
+                    _ => (readers, writers),
+                }
+            }
+            FileKind::TimerFd(id) => {
+                let now = self.timerfd_now(id);
+                let woke = |t: &TimerFdState| {
+                    t.woke
+                        .max(t.rearm.filter(|&(_, at)| now >= at).map_or(0, |(tick, _)| tick))
+                };
+                (self.timerfds().get(&id).map_or(0, woke), 0)
+            }
             FileKind::SignalFd(_) => (self.signalled, 0),
             FileKind::PidFd(pid) => (self.shared_files.wakes.of_pid(pid), 0),
-            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::Exe | FileKind::Epoll(_) => (0, 0),
+            FileKind::Stdin => (self.shared_files.wakes.of_stdin(), 0),
+            FileKind::Stdout | FileKind::Stderr | FileKind::Exe | FileKind::Epoll(_) => (0, 0),
         };
         let reads = w.events & (EPOLLIN | EPOLLPRI | EPOLLRDNORM) != 0;
         let writes = w.events & (EPOLLOUT | EPOLLWRNORM) != 0;
@@ -7621,18 +7662,30 @@ impl Process {
     /// Nanoseconds until the first watched timer expires, if one is armed, or until a `SIGALRM` for a watched
     /// signalfd.
     fn epoll_next_timer(&mut self, id: u64) -> Option<u128> {
+        // a timer wakes an edge-triggered watch that has reported only once it was set, read or re-armed since
+        let armed = |w: &EpollWatch, t: u64| {
+            let woke = self
+                .timerfds()
+                .get(&t)
+                .map_or(0, |t| t.woke.max(t.rearm.map_or(0, |(tick, _)| tick)));
+            w.seen
+                .filter(|_| w.events & EPOLLET != 0)
+                .is_none_or(|seen| woke > seen)
+        };
         let timers: Vec<u64> = self
             .epolls()
             .get(&id)?
             .iter()
-            .filter(|w| !w.spent && w.events & EPOLLIN != 0 && self.woken(w))
+            .filter(|w| !w.spent && w.events & EPOLLIN != 0)
             .filter_map(|w| match self.descs().get(&w.desc)?.kind {
-                FileKind::TimerFd(t) => Some(t),
+                FileKind::TimerFd(t) if armed(w, t) => Some(t),
                 _ => None,
             })
             .collect();
+        // a coming alarm is a new signal and wakes its signalfd; one already pending and unread does not queue again
+        let alarm_pending = self.pending_set() & (1 << (SIGALRM - 1)) != 0;
         let mut first: Option<u128> = (self.epolls().get(&id)?.iter())
-            .filter(|w| !w.spent && w.events & EPOLLIN != 0 && w.pid == self.pid && self.woken(w))
+            .filter(|w| !w.spent && w.events & EPOLLIN != 0 && w.pid == self.pid && (self.woken(w) || !alarm_pending))
             .filter_map(|w| match self.descs().get(&w.desc)?.kind {
                 FileKind::SignalFd(s) => self.signalfd_alarm(s),
                 _ => None,
@@ -8809,6 +8862,7 @@ impl Process {
                 interval_ns: 0,
                 expirations: 0,
                 woke: 0,
+                rearm: None,
             },
         );
         let file = OpenFile {
@@ -8879,6 +8933,19 @@ impl Process {
             Err(e) => return e,
         };
         self.timerfd_sync(id);
+        // Linux restarts an expired interval timer here, so it wakes its watchers again at the next expiry
+        let now = self.timerfd_now(id);
+        let tick = self.shared_files.wakes.next();
+        if let Some(t) = self.timerfds_mut().get_mut(&id)
+            && t.expirations > 0
+            && let Some(next) = t.next_expiry_ns.filter(|_| t.interval_ns != 0)
+        {
+            // a restart whose time has come has woken the watchers, whether or not they have looked since
+            if let Some((earlier, _)) = t.rearm.filter(|&(_, at)| now >= at) {
+                t.woke = t.woke.max(earlier);
+            }
+            t.rearm = Some((tick, next));
+        }
         let (value, interval) = self.timerfd_remaining(id);
         if mmu.write_bytes(curr, &itimerspec_bytes(value, interval)).is_err() {
             return -EFAULT;
@@ -8916,6 +8983,7 @@ impl Process {
             t.interval_ns = to_ns(interval_sec, interval_nsec);
             t.expirations = 0;
             t.woke = self.shared_files.wakes.next();
+            t.rearm = None;
             t.next_expiry_ns = match value {
                 0 => None,
                 v if flags & TFD_TIMER_ABSTIME != 0 => Some(v),

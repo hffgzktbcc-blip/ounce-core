@@ -126,3 +126,71 @@ wait: first: 1 [data=1 events=0x1]
 wait: nothing new, times out: 0
 wait: woken by another thread: 1 [data=1 events=0x1]
 wait: woken again, data still unread: 1 [data=1 events=0x1]
+mask: first: 1 [data=1 events=0x1]
+mask: the other is not in it: 0
+mask: widened to the other: 1 [data=1 events=0x1]
+mask: set again, unread: 1 [data=1 events=0x1]
+mask: set again, read: 0
+alarm: endless wait: 1 [data=1 events=0x1]
+alarm: endless wait: 1 [data=1 events=0x1]
+alarm: endless wait: 1 [data=1 events=0x1]
+gettime: first: 1 [data=1 events=0x1]
+gettime: not read: 0
+gettime: just asked: 0
+gettime: the next time: 1 [data=1 events=0x1]
+gettime: and then: 0
+gettime: more than one expiry 1
+set again: first: 1 [data=1 events=0x1]
+set again: the sooner time: 1 [data=1 events=0x1]
+set again: first: 1 [data=1 events=0x1]
+set again: the sooner time: 1 [data=1 events=0x1]
+asked late: first: 1 [data=1 events=0x1]
+asked late: the expiry from before: 1 [data=1 events=0x1]
+asked late: seen while asking each round 1
+dgram out: add: 1 [data=1 events=0x4]
+dgram out: full: 0
+dgram out: peer closed while full: 1 [data=1 events=0x4]
+dgram out: add: 1 [data=1 events=0x4]
+dgram out: peer closed, one unread: 1 [data=1 events=0x4]
+dgram out: add: 1 [data=1 events=0x4]
+dgram out: peer closed, none unread: 0
+write end: add: 1 [data=1 events=0x4]
+write end: after a write: 0
+read end: add: 1 [data=2 events=0x1]
+read end: after a read: 0
+read end: writer closed: 1 [data=2 events=0x10]
+dgram shut: add: 1 [data=1 events=0x4]
+dgram shut: own reading: 1 [data=1 events=0x4]
+dgram shut: peer stops reading: 0
+tcp shut: add: 1 [data=1 events=0x4]
+tcp shut: peer stops reading: 0
+tcp shut: peer closed: 1 [data=1 events=0x4]
+tcp shut: sent to it: 1 [data=1 events=0x1c]
+tcp shut: send after own shutdown -1 errno 32
+tcp shut: after that send: 1 [data=2 events=0x11]
+unix connect: before: 1 [data=1 events=0x14]
+unix connect: after: 0
+refused: add: 1 [data=1 events=0x4]
+refused: peer gone or not reading: 0
+refused: stream 0 closed 0 send -1 errno 32
+refused: after it: 1 [data=1 events=0x4]
+refused: stream 0 closed 0 send -1 errno 32
+refused: after it: 1 [data=1 events=0x4]
+refused: add: 1 [data=1 events=0x4]
+refused: peer gone or not reading: 0
+refused: stream 0 closed 1 send -1 errno 111
+refused: after it: 1 [data=1 events=0x4]
+refused: stream 0 closed 1 send -1 errno 107
+refused: after it: 1 [data=1 events=0x4]
+refused: add: 1 [data=1 events=0x4]
+refused: peer gone or not reading: 1 [data=1 events=0x4]
+refused: stream 1 closed 0 send -1 errno 32
+refused: after it: 0
+refused: stream 1 closed 0 send -1 errno 32
+refused: after it: 0
+refused: add: 1 [data=1 events=0x4]
+refused: peer gone or not reading: 1 [data=1 events=0x14]
+refused: stream 1 closed 1 send -1 errno 32
+refused: after it: 0
+refused: stream 1 closed 1 send -1 errno 32
+refused: after it: 0
