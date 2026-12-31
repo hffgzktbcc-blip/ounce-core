@@ -258,6 +258,17 @@ fn sve_record_size(vl: u64) -> u64 {
     (16 + 32 * vl + 17 * (vl / 8)).next_multiple_of(16)
 }
 
+/// The `siginfo_t` the kernel fills for `kill`: `SI_USER`, the sender's pid and uid (the union starts at byte 16,
+/// after the 12-byte header and its padding).
+pub(super) fn kill_info(sig: i32, from: u32) -> [u8; 48] {
+    let mut info = [0u8; 48];
+    info[0..4].copy_from_slice(&sig.to_le_bytes());
+    info[8..12].copy_from_slice(&SI_USER.to_le_bytes());
+    info[16..20].copy_from_slice(&from.to_le_bytes());
+    info[20..24].copy_from_slice(&(UID as u32).to_le_bytes());
+    info
+}
+
 impl Process {
     /// Linux's `on_sig_stack`: `sp` is inside the alternate stack, `base < sp <= base + size`. A stack armed with
     /// `SS_AUTODISARM` is never "on", as the kernel counts delivery onto it as disarming it.
@@ -433,17 +444,10 @@ impl Process {
             if pid < 0 {
                 return Outcome::Return(-ESRCH);
             }
-            // the sender's siginfo, as the kernel fills it for `kill`: `SI_USER`, the caller's
-            // pid and uid (the union starts at byte 16, after the 12-byte header and its padding)
-            let mut info = [0u8; 48];
-            info[0..4].copy_from_slice(&sig.to_le_bytes());
-            info[8..12].copy_from_slice(&SI_USER.to_le_bytes());
-            info[16..20].copy_from_slice(&self.pid.to_le_bytes());
-            info[20..24].copy_from_slice(&(UID as u32).to_le_bytes());
             return Outcome::Kill {
                 pid: pid as u32,
                 sig: sig as u64,
-                info: Some(info),
+                info: Some(kill_info(sig, self.pid)),
             };
         }
         if !(0..=64).contains(&sig) {

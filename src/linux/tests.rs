@@ -12462,6 +12462,32 @@ fn epoll_answers_like_linux() {
     }
 }
 
+/// `PR_SET_PDEATHSIG` on every engine: each line is what real Linux 6.18 printed
+/// (`tests/linux-elf/libc/pdeathsig.c`).
+#[test]
+fn the_parent_death_signal_answers_like_linux() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/pdeathsig.elf");
+    let expected = include_str!("../../tests/linux-elf/pdeathsig.expected");
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let opts = Options {
+                tier,
+                deterministic,
+                strict_syscalls: true,
+                ..Options::default()
+            };
+            let mut cap = Capture::default();
+            let r = run(elf, &["pdeathsig".into()], &opts, &mut cap, &mut |_| {});
+            assert_eq!(
+                normalize_newlines(&String::from_utf8_lossy(&cap.out)),
+                normalize_newlines(expected),
+                "{tier:?} deterministic={deterministic}: {r:?}"
+            );
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} {deterministic}: {r:?}");
+        }
+    }
+}
+
 /// System V shared memory on every engine: each line is what real Linux 6.18 printed
 /// (`tests/linux-elf/libc/sysvshm.c`).
 #[test]
