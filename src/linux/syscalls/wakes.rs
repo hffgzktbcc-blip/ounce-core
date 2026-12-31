@@ -1,5 +1,8 @@
 //! When each thing an `epoll` can watch last woke its watchers. A level-triggered entry only asks what is ready now;
 //! an edge-triggered one also has to have been woken since it last reported, as Linux's ready list has it.
+//! The same moments are when `SIGIO` is due (see [`Sigio`]).
+
+use super::sigio::{Io, Sigio};
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -14,6 +17,7 @@ pub(super) struct Wakes {
     pids: RefCell<BTreeMap<u32, u64>>,
     /// When standard input was last read
     stdin: Cell<u64>,
+    pub(super) sigio: Sigio,
 }
 
 impl Wakes {
@@ -39,6 +43,7 @@ impl Wakes {
 
     /// Something arrived at `ino` to be read.
     pub(super) fn readers(&self, ino: u64) {
+        self.sigio.note(ino, Io::Arrived);
         let at = self.next();
         if let Some(woke) = self.inodes.borrow_mut().get_mut(&ino) {
             woke.0 = at;
@@ -47,6 +52,7 @@ impl Wakes {
 
     /// Room to write was made at `ino`.
     pub(super) fn writers(&self, ino: u64) {
+        self.sigio.note(ino, Io::Room);
         let at = self.next();
         if let Some(woke) = self.inodes.borrow_mut().get_mut(&ino) {
             woke.1 = at;
@@ -55,6 +61,19 @@ impl Wakes {
 
     /// The state of `ino` changed: an end closed or was shut down, a connection was made, refused or reset.
     pub(super) fn both(&self, ino: u64) {
+        self.sigio.note(ino, Io::Changed);
+        self.both_unsignalled(ino);
+    }
+
+    /// As [`Wakes::both`], for a peer that closed or stopped writing.
+    pub(super) fn hung_up(&self, ino: u64) {
+        self.sigio.note(ino, Io::HungUp);
+        self.both_unsignalled(ino);
+    }
+
+    /// As [`Wakes::both`], for a change Linux sends no `SIGIO` for: a socket's own `shutdown`, or one that only
+    /// stopped its peer reading.
+    pub(super) fn both_unsignalled(&self, ino: u64) {
         let at = self.next();
         if let Some(woke) = self.inodes.borrow_mut().get_mut(&ino) {
             *woke = (at, at);
@@ -89,6 +108,7 @@ impl Wakes {
     /// `ino` is gone; inode numbers are not used again.
     pub(super) fn forget(&self, ino: u64) {
         self.inodes.borrow_mut().remove(&ino);
+        self.sigio.forget(ino);
     }
 }
 

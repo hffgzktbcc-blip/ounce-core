@@ -487,7 +487,13 @@ impl Process {
                 self.shared_files.wakes.both(ino);
                 return -EINPROGRESS;
             }
-            Err(e) => return e,
+            Err(e) => {
+                // the refusal reaches the socket as an error does
+                if domain == AF_INET && e == -ECONNREFUSED {
+                    self.shared_files.wakes.both(ino);
+                }
+                return e;
+            }
         };
         let Some((name, opts, full)) = self.with_unconnected(listener, |l| {
             let waiting = l.pending.as_ref().map_or(0, VecDeque::len);
