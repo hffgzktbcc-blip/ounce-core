@@ -1293,6 +1293,7 @@ impl TaskTable {
         // the walk wakes one waiter a lock, which cannot fail
         let _ = self.wake_elsewhere(index);
         self.tasks[index].proc.close_all_fds();
+        self.tasks[index].proc.shm_detach_all();
         let task = &self.tasks[index];
         let (pid, ppid) = (task.proc.pid, task.proc.ppid);
         // Open pidfds stay ready for good once their target exits (POLLIN, plus POLLHUP when a

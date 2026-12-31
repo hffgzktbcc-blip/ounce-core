@@ -12440,6 +12440,32 @@ fn epoll_answers_like_linux() {
     }
 }
 
+/// System V shared memory on every engine: each line is what real Linux 6.18 printed
+/// (`tests/linux-elf/libc/sysvshm.c`).
+#[test]
+fn system_v_shared_memory_answers_like_linux() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/sysvshm.elf");
+    let expected = include_str!("../../tests/linux-elf/sysvshm.expected");
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let opts = Options {
+                tier,
+                deterministic,
+                strict_syscalls: true,
+                ..Options::default()
+            };
+            let mut cap = Capture::default();
+            let r = run(elf, &["sysvshm".into()], &opts, &mut cap, &mut |_| {});
+            assert_eq!(
+                normalize_newlines(&String::from_utf8_lossy(&cap.out)),
+                normalize_newlines(expected),
+                "{tier:?} deterministic={deterministic}: {r:?}"
+            );
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} {deterministic}: {r:?}");
+        }
+    }
+}
+
 /// Edge-triggered watches on every engine: each line is what real Linux 6.18 printed
 /// (`tests/linux-elf/libc/epollet.c`).
 #[test]

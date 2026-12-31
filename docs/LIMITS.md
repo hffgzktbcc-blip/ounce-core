@@ -1017,6 +1017,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   of this kind, and `mremap` that grows a shared anonymous one. A forked child that maps the file again while it still
   has the inherited mapping is such a second mapping (Python's `shared_memory.SharedMemory(name)` in a forked worker).
 - The merge reads every such mapped page at every system call, so a large mapping makes system calls slow.
+- System V shared memory (`shmget`, `shmat`, `shmdt`, `shmctl`) is shared the same way, between the processes of one
+  run only. A second `shmat` of a segment in a process that still has it attached stops the run as unsupported, as do
+  `mremap` of an attached segment, the `shmctl` commands that list segments (what `ipcs` uses) and giving a segment to
+  another user. Segments hold at most 1 GiB together. System V semaphores and message queues return `ENOSYS`.
 - Alpine 3.20's `apk --version`, which loads `libapk`, `libssl`, `libcrypto` and `libz`, runs on all three engines.
 - Ubuntu 24.04's dynamically linked `aarch64-linux-gnu` `/bin/echo`, `/bin/cat`, `/usr/bin/tr`, `/usr/bin/wc`,
   `/usr/bin/base64`, `/usr/bin/sha256sum`, `/bin/grep`, `/bin/sed`, `/usr/bin/sort`, `/usr/bin/awk`, `/bin/gzip`,
