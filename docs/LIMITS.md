@@ -581,6 +581,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
   the flag; it is per process, off in a forked child, kept by `execve`), else to it, as Linux reparents orphans to init,
   so `getppid` answers the adopter's pid (1 for init) and it reaps their exits - and the main process's exit ends the run,
   as when pid 1 exits a PID namespace, while a child's exit only records its status for its parent.
+- `prctl(PR_SET_PDEATHSIG)` is per thread, off in a forked child and kept by `execve`. Its signal is sent when the thread
+  that made the process ends (it exits, its process ends, or another thread of it calls `execve`), and again when a
+  process that adopted it ends. As with a `kill` from another process, a handled one does not end a blocked `futex`,
+  `wait4` or `waitid`.
 - Limits: fork shares the parent's page bytes copy-on-write (a store copies only the page it writes), so a live child
   costs page-table metadata only (the slots, index and maps, tens of bytes per mapped page), not the guest's memory again;
 - `CLONE_VM` (what `vfork` and `posix_spawn` pass) instead shares the parent's address space, as Linux shares one `mm`:

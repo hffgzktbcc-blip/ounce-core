@@ -1,0 +1,32 @@
+at start: 0
+set: 0 errno 0
+reads back 10
+set 64: 0 errno 0
+set 65: -1 errno 22
+set -1: -1 errno 22
+after the bad ones 64
+read into nowhere: -1 errno 14
+clear: 0 errno 0
+reads back 0
+thread: set: 0 errno 0
+thread: reads back 12
+main thread has 0
+orphan: set 10 cleared 0: signal 10 from the parent 1 reparented 1
+orphan: set 0 cleared 0: signal 0 from the parent 0 reparented 1
+orphan: set 10 cleared 1: signal 0 from the parent 0 reparented 1
+orphan: its own child has 0
+orphan: set 10 cleared 0: signal 10 from the parent 1 reparented 1
+blocked on a pipe, signal 9: gone
+blocked on a pipe, signal 15: gone
+blocked on a futex, signal 15: gone
+parent killed by its child: signal 9
+then the child is gone
+parent killed by its child: signal 9
+then the child got: signal 10 from the parent 1 reparented 1
+the thread that forked ended: signal 10 from the parent 1 reparented 0
+exec ended the thread that forked: signal 10 from the parent 1 reparented 0
+adopted by a subreaper without its first thread: signal 1
+the thread that adopted ended: signal again 1
+then its process ended: signal again 1
+real-time queue full 1: signal 1
+after exec: 1

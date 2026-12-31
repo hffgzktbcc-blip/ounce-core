@@ -23,6 +23,8 @@ pub const SYS_CLONE: u64 = 220;
 pub const SYS_PRCTL: u64 = 167;
 const SYS_SET_ROBUST_LIST: u64 = 99;
 pub const SYS_GET_ROBUST_LIST: u64 = 100;
+const PR_SET_PDEATHSIG: u64 = 1;
+const PR_GET_PDEATHSIG: u64 = 2;
 const PR_SET_NAME: u64 = 15;
 const PR_GET_NAME: u64 = 16;
 
@@ -231,6 +233,8 @@ struct Thread {
     vfork_child: Option<u32>,
     /// `prctl(PR_SET_NAME)`: at most 15 bytes, NUL-padded as the kernel keeps `comm`
     name: [u8; 16],
+    /// `prctl(PR_SET_PDEATHSIG)`: what it is sent when the thread that made its process ends; 0: nothing
+    pdeath_signal: u32,
     /// Counts this record and its saved registers in `guest_bytes`.
     _record: Charge,
 }
@@ -301,6 +305,8 @@ pub struct Threads {
     elsewhere: Vec<RemoteWake>,
     /// Instructions the running thread has executed since it was given the CPU, system calls and all.
     turn: usize,
+    /// Threads that ended while the process went on, not looked at yet (`take_ended`)
+    ended: Vec<u32>,
 }
 
 impl Default for Threads {
@@ -331,6 +337,7 @@ impl Threads {
                 waiting_signal: None,
                 vfork_child: None,
                 name: [0; 16],
+                pdeath_signal: 0,
                 _record: Charge::new(THREAD_RECORD_BYTES),
             }],
             current: 0,
@@ -340,6 +347,7 @@ impl Threads {
             rng: None,
             pi_waits: 0,
             elsewhere: Vec::new(),
+            ended: Vec::new(),
             turn: 0,
         }
     }
@@ -383,6 +391,7 @@ impl Threads {
                 waiting_signal: None,
                 vfork_child: None,
                 name,
+                pdeath_signal: 0,
                 _record: Charge::new(THREAD_RECORD_BYTES),
             }],
             current: 0,
@@ -392,6 +401,7 @@ impl Threads {
             rng: None,
             pi_waits: 0,
             elsewhere: Vec::new(),
+            ended: Vec::new(),
             turn: 0,
         }
     }
@@ -608,6 +618,8 @@ impl Threads {
     pub fn exec_reset(&mut self) {
         let old = self.list[self.current].tid;
         self.next_tid = self.next_tid.max(old.saturating_add(1));
+        // the exec'ing thread's own, which Linux keeps
+        let pdeath_signal = self.list[self.current].pdeath_signal;
         self.list = vec![Thread {
             tid: self.pid,
             regs: None,
@@ -627,6 +639,7 @@ impl Threads {
             waiting_signal: None,
             vfork_child: None,
             name: [0; 16],
+            pdeath_signal,
             _record: Charge::new(THREAD_RECORD_BYTES),
         }];
         self.current = 0;
@@ -917,15 +930,43 @@ impl Threads {
             waiting_signal: None,
             vfork_child: None,
             name,
+            pdeath_signal: 0,
             _record: Charge::new(THREAD_RECORD_BYTES),
         });
         Step::Return(i64::from(tid))
     }
 
-    /// `prctl(PR_SET_NAME / PR_GET_NAME)` on the calling thread's name; other options are not supported (EINVAL).
+    /// The threads that ended since the last look, their process going on.
+    pub fn take_ended(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.ended)
+    }
+
+    /// A thread that lives: the one that takes over the children of one that ended.
+    pub fn first_tid(&self) -> u32 {
+        self.list[0].tid
+    }
+
+    /// What the threads asked to be sent when the thread that made their process ends.
+    pub fn pdeath_signals(&self) -> impl Iterator<Item = u32> + '_ {
+        self.list.iter().map(|t| t.pdeath_signal).filter(|&sig| sig != 0)
+    }
+
+    /// `prctl` on the calling thread's name and parent-death signal; other options are not supported (EINVAL).
     fn prctl(&mut self, a: [u64; 6], mmu: &mut Memory) -> Step {
-        let name = &mut self.list[self.current].name;
+        let me = &mut self.list[self.current];
+        let name = &mut me.name;
         match a[0] {
+            PR_SET_PDEATHSIG => {
+                if a[1] > 64 {
+                    return Step::Return(-EINVAL);
+                }
+                me.pdeath_signal = a[1] as u32;
+                Step::Return(0)
+            }
+            PR_GET_PDEATHSIG => match mmu.write_u32(a[1], me.pdeath_signal) {
+                Ok(()) => Step::Return(0),
+                Err(_) => Step::Return(-EFAULT),
+            },
             PR_SET_NAME => {
                 let mut new = [0u8; 16];
                 for (i, b) in new.iter_mut().take(15).enumerate() {
@@ -1334,7 +1375,8 @@ impl Threads {
         if self.list.len() == 1 {
             return Step::ProcessExit(self.leader_status.unwrap_or(status));
         }
-        self.list.remove(self.current);
+        let me = self.list.remove(self.current);
+        self.ended.push(me.tid);
         if self.current == self.list.len() {
             self.current = 0;
         }

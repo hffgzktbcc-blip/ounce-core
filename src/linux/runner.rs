@@ -2,7 +2,7 @@
 
 use super::elf::{self, ElfError};
 use super::layout::Layout;
-use super::signals::{CLD_CONTINUED, CLD_EXITED, CLD_KILLED, CLD_STOPPED, JobEvent, SIGCHLD, SyncFault};
+use super::signals::{CLD_CONTINUED, CLD_EXITED, CLD_KILLED, CLD_STOPPED, JobEvent, SIGCHLD, SyncFault, kill_info};
 use super::syscalls::{
     E2BIG, EAGAIN, EFAULT, EINVAL, ENOENT, ENOEXEC, ESRCH, ExecSpec, ForkSpec, LOCK_NB, MSG_DONTWAIT, Outcome, Output,
     PIDFD_NONBLOCK, Process, RWF_NOWAIT, SYS_CLOCK_NANOSLEEP, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_NANOSLEEP, SYS_PPOLL,
@@ -929,6 +929,8 @@ struct Task {
     mmu: MmuHandle,
     proc: Process,
     threads: Threads,
+    /// The thread of its parent that made it, whose end `PR_SET_PDEATHSIG` answers to
+    born_of: u32,
 }
 
 impl Task {
@@ -969,6 +971,8 @@ struct TaskTable {
     seed: Option<u64>,
     /// The process whose stores to `MAP_SHARED` pages have not been handed on yet (see [`TaskTable::share_with`]).
     holder: u32,
+    /// Parent-death signals not sent yet: the child, the signal and the process that ended.
+    orphaned: Vec<(u32, u32, u32)>,
 }
 
 impl TaskTable {
@@ -979,6 +983,7 @@ impl TaskTable {
             current: 0,
             next_pid: 2,
             seed: None,
+            orphaned: Vec::new(),
         }
     }
 
@@ -1110,6 +1115,7 @@ impl TaskTable {
         child_mmu.borrow_mut().publish_shared();
         parent.mmu.borrow_mut().refresh_shared();
         parent.proc.add_child(pid, spec.exit_signal());
+        let born_of = parent.threads.current_tid();
         let child_proc = parent.proc.forked(pid);
         let mut threads = Threads::forked(
             pid,
@@ -1126,6 +1132,7 @@ impl TaskTable {
             mmu: child_mmu,
             proc: child_proc,
             threads,
+            born_of,
         });
         cpu.regs.write_x(0, u64::from(pid));
         Ok(pid)
@@ -1253,13 +1260,73 @@ impl TaskTable {
     /// Records the current task's exit in its parent and removes it: a normal exit's raw Linux
     /// wait status is `code << 8`.
     fn exit_current(&mut self, status: i32) -> u32 {
-        self.remove_task(self.current, ExitKind::Normal(status))
+        let pid = self.remove_task(self.current, ExitKind::Normal(status));
+        self.signal_orphans(None);
+        pid
     }
 
     /// The current task died of signal `sig`: the raw Linux wait status is the signal's number, so
     /// the parent's `wait4` reports it as `WIFSIGNALED`/`WTERMSIG`, as on Linux.
     fn exit_signalled(&mut self, sig: u64) -> u32 {
-        self.remove_task(self.current, ExitKind::Signal(sig))
+        let pid = self.remove_task(self.current, ExitKind::Signal(sig));
+        self.signal_orphans(None);
+        pid
+    }
+
+    /// The threads `gone` of process `pid` ended and it goes on: each child one of them made is told, if it asked,
+    /// and belongs to thread `heir` from now on.
+    fn orphan(&mut self, pid: u32, gone: impl Fn(u32) -> bool, heir: u32) {
+        for child in self.tasks.iter_mut().filter(|t| t.proc.ppid == pid && gone(t.born_of)) {
+            child.born_of = heir;
+            let asked = child.threads.pdeath_signals();
+            self.orphaned.extend(asked.map(|sig| (child.proc.pid, sig, pid)));
+        }
+    }
+
+    /// What the running process's last system call ended of its own threads.
+    fn orphan_ended_threads(&mut self) {
+        let task = &mut self.tasks[self.current];
+        let ended = task.threads.take_ended();
+        if ended.is_empty() {
+            return;
+        }
+        let (pid, heir) = (task.proc.pid, task.threads.first_tid());
+        self.orphan(pid, |tid| ended.contains(&tid), heir);
+        self.signal_orphans(Some(pid));
+    }
+
+    /// `execve` by thread `me` of process `pid` ended its other threads, and it is the leader now.
+    fn orphan_by_exec(&mut self, pid: u32, me: u32) {
+        self.orphan(pid, |tid| tid != me, pid);
+        for child in self.tasks.iter_mut().filter(|t| t.proc.ppid == pid) {
+            child.born_of = pid;
+        }
+        self.signal_orphans(Some(pid));
+    }
+
+    /// Sends the parent-death signals that are due. The process whose system call is being answered (`caller`)
+    /// takes its own when that is done; any other that neither handles nor blocks it ends now.
+    fn signal_orphans(&mut self, caller: Option<u32>) {
+        if self.orphaned.is_empty() {
+            return;
+        }
+        while let Some((child, sig, parent)) = self.orphaned.pop() {
+            let Some(index) = self.task_index(child) else {
+                continue;
+            };
+            let proc = &mut self.tasks[index].proc;
+            // over the real-time queue's limit it is still pending once, without what it said
+            if proc.queue_foreign_signal(u64::from(sig), Some(kill_info(sig as i32, parent))) != 0 {
+                let _ = proc.queue_foreign_signal(u64::from(sig), None);
+            }
+            if caller != Some(child)
+                && let Some(Outcome::Signalled(sig)) = proc.deliver_pending()
+            {
+                self.remove_task(index, ExitKind::Signal(sig));
+            }
+        }
+        // a blocked call has to try again, to find the signal
+        self.wake_io_waiters();
     }
 
     /// The pid that adopts the orphans of a process whose parent is `parent`: the nearest live
@@ -1299,6 +1366,11 @@ impl TaskTable {
         // Open pidfds stay ready for good once their target exits (POLLIN, plus POLLHUP when a
         // later reap marks it), so record the exit before the task leaves the table.
         task.proc.note_pid_exit(pid, false);
+        // what each child asked to be sent when the thread that made it ends
+        for child in self.tasks.iter().filter(|t| t.proc.ppid == pid) {
+            let asked = child.threads.pdeath_signals();
+            self.orphaned.extend(asked.map(|sig| (child.proc.pid, sig, pid)));
+        }
         // The main process is init (pid 1): when another process exits, its children are
         // reparented to the nearest ancestor that is a child subreaper
         // (`prctl(PR_SET_CHILD_SUBREAPER)`), else to init, as Linux's `find_new_reaper` does, so
@@ -1321,10 +1393,12 @@ impl TaskTable {
             if dead.proc.reparent_children_to(&mut reaper_task.proc) {
                 reaper_task.threads.wake_child_waiters();
             }
-            let reaper_pid = reaper_task.proc.pid;
+            // a thread that lives, which its first one may not be
+            let (reaper_pid, heir) = (reaper_task.proc.pid, reaper_task.threads.first_tid());
             for task in &mut self.tasks {
                 if task.proc.ppid == pid {
                     task.proc.ppid = reaper_pid;
+                    task.born_of = heir;
                 }
             }
         }
@@ -1417,6 +1491,8 @@ impl TaskTable {
                 } else {
                     // a child died of the signal: its parent reaps the signalled wait status
                     self.remove_task(index, ExitKind::Signal(sig));
+                    let caller = self.tasks[self.current].proc.pid;
+                    self.signal_orphans(Some(caller));
                     KillResolution::Returned(0)
                 }
             }
@@ -1701,6 +1777,7 @@ fn run_traced(
         mmu: MmuHandle::new(mmu),
         proc,
         threads: super::threads::Threads::new(pid),
+        born_of: 0,
     })
     .with_seed(opts.seed);
     // While a trace records, the engine runs one instruction at a time; the thread quantum still counts whole slices.
@@ -1967,6 +2044,7 @@ fn run_traced(
                 );
                 let next_tid = task.threads.next_tid();
                 tasks.next_pid = tasks.next_pid.max(next_tid);
+                tasks.orphan_ended_threads();
                 // a futex wake, or a thread that exits, may have waiters in other processes
                 let action = match (action, tasks.wake_elsewhere(tasks.current)) {
                     (SvcAction::WakeElsewhere { woken, .. }, Ok(more)) => {
@@ -2053,8 +2131,10 @@ fn run_traced(
                     }
                     SvcAction::Exec(spec) => {
                         // a failed exec returns its errno and the old image keeps running, as on Linux
+                        let (pid, me) = (task.proc.pid, task.threads.current_tid());
                         match exec_task(task, &mut cpu, spec, opts, &mut image) {
                             Ok(()) => {
+                                tasks.orphan_by_exec(pid, me);
                                 // the robust lists' wakes reach other processes
                                 let _ = tasks.wake_elsewhere(tasks.current);
                                 // a vfork child that execs releases its sleeping parent, as on Linux
@@ -2943,6 +3023,7 @@ mod fork_tests {
             mmu: MmuHandle::new(mmu),
             proc: Process::new(0x10_000),
             threads: Threads::new(1),
+            born_of: 0,
         });
         let spec = ForkSpec {
             flags: 0x11,
@@ -3013,6 +3094,7 @@ mod fork_tests {
             mmu: MmuHandle::new(mmu),
             proc: Process::new(0x10_000),
             threads: Threads::new(1),
+            born_of: 0,
         });
         let spec = ForkSpec {
             flags: 0x11,
@@ -3076,6 +3158,7 @@ mod fork_tests {
             mmu: MmuHandle::new(mmu),
             proc: Process::new(0x10_000),
             threads: Threads::new(1),
+            born_of: 0,
         });
         // vfork: CLONE_VM | CLONE_VFORK | SIGCHLD
         let spec = ForkSpec {
@@ -3128,6 +3211,7 @@ mod fork_tests {
             mmu: MmuHandle::new(mmu),
             proc: Process::new(0x10_000),
             threads: Threads::new(1),
+            born_of: 0,
         });
         let spec = ForkSpec {
             flags: 0x4111,
@@ -3176,6 +3260,7 @@ mod fork_tests {
             mmu: MmuHandle::new(mmu),
             proc: Process::new(0x10_000),
             threads: Threads::new(1),
+            born_of: 0,
         });
         let spec = ForkSpec {
             flags: 0x4111,
@@ -3251,6 +3336,7 @@ mod fork_tests {
             mmu: MmuHandle::new(mmu),
             proc: Process::new(0x10_000),
             threads: Threads::new(1),
+            born_of: 0,
         });
         let spec = ForkSpec {
             flags,
@@ -3292,6 +3378,7 @@ mod fork_tests {
             mmu: MmuHandle::new(mmu),
             proc: Process::new(0x10_000),
             threads: Threads::new(1),
+            born_of: 0,
         });
         for expected_pid in 2..=u32::try_from(MAX_LIVE_TASKS).unwrap() {
             assert_eq!(tasks.fork_current(&mut cpu, plain_fork_spec()), Ok(expected_pid));
@@ -3322,6 +3409,7 @@ mod fork_tests {
             mmu: MmuHandle::new(Memory::new()),
             proc: Process::new(0x10_000),
             threads: Threads::new(1),
+            born_of: 0,
         });
         for expected_pid in [2, 3] {
             assert_eq!(tasks.fork_current(&mut cpu, plain_fork_spec()), Ok(expected_pid));
@@ -3758,6 +3846,7 @@ mod kill_tests {
             mmu: MmuHandle::new(mmu),
             proc: Process::new(0x10_000),
             threads: Threads::new(1),
+            born_of: 0,
         });
         let spec = ForkSpec {
             flags: 0x11,
@@ -3935,6 +4024,7 @@ mod pidfd_tests {
             mmu: MmuHandle::new(mmu),
             proc: Process::new(0x10_000),
             threads: Threads::new(1),
+            born_of: 0,
         });
         let spec = ForkSpec {
             flags: 0x11,

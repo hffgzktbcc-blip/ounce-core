@@ -4,6 +4,10 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: in `run-elf`, `prctl(PR_SET_PDEATHSIG)` and `PR_GET_PDEATHSIG`, the signal a process is sent when the thread
+  that made it ends; before, they returned `EINVAL` and the PostgreSQL server did not start. Alpine's PostgreSQL 17 now
+  runs `initdb`, starts, answers queries and stops (with `--max-insns` raised: the whole takes about 3.5 billion
+  instructions).
 - Added: in `run-elf`, System V shared memory (`shmget`, `shmat`, `shmdt`, `shmctl`), which PostgreSQL's `initdb`
   needs; before, `shmget` returned `ENOSYS` ([limits](docs/LIMITS.md)). `initdb` takes about 2.4 billion instructions, so
   it needs `--max-insns` above the default.

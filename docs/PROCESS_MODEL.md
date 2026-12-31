@@ -139,7 +139,9 @@ that is a child subreaper (`find_reaper`), else to init:
 - `prctl(PR_SET_CHILD_SUBREAPER, flag)` sets `Process::child_subreaper`; `PR_GET_CHILD_SUBREAPER` writes it
   to an `int`. `find_reaper` walks up from the dead process's parent, as Linux's `find_new_reaper`, and takes
   the first live subreaper, else init. The flag is per process: a forked child starts with it off, `execve`
-  keeps it. Pid namespaces and `PR_SET_PDEATHSIG` are not modelled.
+  keeps it. Pid namespaces are not modelled.
+- `prctl(PR_SET_PDEATHSIG)` is kept per thread. Each task records which thread of its parent made it (`Task::born_of`);
+  `TaskTable::signal_orphans` sends the signal when that thread ends.
 
 ## exec
 
