@@ -534,8 +534,10 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - NUMA memory policy syscalls (`mbind`, `get_mempolicy`, `set_mempolicy`, `set_mempolicy_home_node`) return `ENOSYS`, as
   on a kernel built without `CONFIG_NUMA`.
 - `epoll` (`epoll_create1`, `epoll_ctl`, `epoll_pwait`) watches pipes, sockets, eventfds, timerfds, signalfds and the
-  standard streams, level-triggered and one-shot only: `EPOLLET` and an epoll instance inside another are `EINVAL` with
-  one note on stderr, so an event loop that needs edge triggering (Go, Rust's `mio`) cannot use it.
+  standard streams, level-triggered, edge-triggered (`EPOLLET`) and one-shot; an epoll instance inside another is
+  `EINVAL` with one note on stderr. The cases of `tests/linux-elf/libc/epollet.c` answer as Linux 6.18 did, on every
+  engine. Over `AF_UNIX`, Linux wakes a waiting writer each time its peer finishes a message; here it is woken when the
+  peer's queue empties, or when room is made in a full one.
 - Ready entries are listed in the order they were added and one that has reported goes to the back, where Linux lists
   them in the order they became ready; `epoll_pwait` applies its signal mask only when it waits; `epoll_pwait2` is not
   implemented.

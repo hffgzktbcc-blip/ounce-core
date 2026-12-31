@@ -572,6 +572,7 @@ impl Process {
         }
         if !queued || (sig >= 32 && !full) {
             self.signals.push(PendingSignal { sig, target_tid, info });
+            self.wake_signalfds();
         }
         self.deliver_pending().unwrap_or(Outcome::Return(0))
     }
@@ -615,6 +616,7 @@ impl Process {
                 target_tid: None,
                 info,
             });
+            self.wake_signalfds();
         }
         0
     }
@@ -688,6 +690,7 @@ impl Process {
             target_tid: None,
             info: Some(info),
         });
+        self.wake_signalfds();
     }
 
     /// The pending signals visible to the current thread as a mask (bit `n - 1`), combining its

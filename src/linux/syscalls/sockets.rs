@@ -40,6 +40,8 @@ pub(super) struct SockMeta {
     opts: BTreeMap<(i32, i32), i32>,
     /// A TCP send after the peer closed succeeds once, as Linux takes it before the reset comes back.
     pub(super) sent_to_closed: bool,
+    /// The error that reset left: `POLLERR` until a send or `SO_ERROR` takes it.
+    pub(super) broken: bool,
     /// A `connect` answered `EINPROGRESS`: the next one reports success, not `EISCONN`.
     connecting: bool,
 }
@@ -175,6 +177,14 @@ impl Process {
         match self.inodes_mut().get_mut(&ino).map(|i| &mut i.kind) {
             Some(InodeKind::Unconnected(u)) => Some(f(u)),
             _ => None,
+        }
+    }
+
+    /// `SO_ERROR` of a connection: `EPIPE` once after a reset came back for a send to a closed peer.
+    fn take_broken(&self, ino: u64) -> i32 {
+        match self.inodes_mut().get_mut(&ino).map(|i| &mut i.kind) {
+            Some(InodeKind::Socket { meta: Some(m), .. }) => i32::from(std::mem::take(&mut m.broken)) * EPIPE as i32,
+            _ => 0,
         }
     }
 
@@ -474,6 +484,7 @@ impl Process {
                     u.error = ECONNREFUSED as i32;
                     u.refused = true;
                 });
+                self.shared_files.wakes.both(ino);
                 return -EINPROGRESS;
             }
             Err(e) => return e,
@@ -505,6 +516,7 @@ impl Process {
             peer: local.clone(),
             opts,
             sent_to_closed: false,
+            broken: false,
             connecting: false,
         };
         let client = SockMeta {
@@ -522,6 +534,8 @@ impl Process {
                 pending.push_back(server_ino);
             }
         });
+        self.shared_files.wakes.both(ino);
+        self.shared_files.wakes.readers(listener);
         if later { -EINPROGRESS } else { 0 }
     }
 
@@ -674,7 +688,7 @@ impl Process {
             // SO_ERROR is reported once
             (1, 4) => self
                 .with_unconnected(ino, |u| std::mem::take(&mut u.error))
-                .unwrap_or(0),
+                .unwrap_or_else(|| self.take_broken(ino)),
             (1, name @ (2 | 9 | 15)) => meta.option(1, name),
             // SO_SNDBUF and SO_RCVBUF: what a connection holds
             (1, 7 | 8) => MAX_PIPE_BYTES as i32,
@@ -734,6 +748,7 @@ impl Process {
                     self.inodes_mut().get_mut(&peer).map(|i| &mut i.kind)
                 {
                     reset_connection(reset, meta);
+                    self.shared_files.wakes.both(peer);
                 }
             }
         }

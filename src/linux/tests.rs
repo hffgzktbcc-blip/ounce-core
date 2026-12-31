@@ -12363,10 +12363,10 @@ fn run_elf_cli_refuses_stdin_over_the_limit() {
     assert_eq!(over_limit, 2);
 }
 
-/// Edge-triggered and nested watching are refused, with one note: level-triggered reports in their place
-/// would change what an event loop does.
+/// An epoll instance watched by another is refused, with one note: answering for it badly would change what an
+/// event loop does.
 #[test]
-fn epoll_refuses_edge_triggered_and_nested_watches_with_one_note() {
+fn epoll_refuses_nested_watches_with_one_note() {
     use super::syscalls::{EINVAL, Outcome, Process};
     use crate::mmu::{Memory, Permission};
     const AT: u64 = 0x2000;
@@ -12374,20 +12374,17 @@ fn epoll_refuses_edge_triggered_and_nested_watches_with_one_note() {
     mem.map_range(AT, 0x1000, Permission::READ_WRITE);
     let mut out = Capture::default();
     let mut proc = Process::new(0x1000);
+    mem.write_u64(AT, 1).unwrap(); // EPOLLIN
     let mut call = |nr, a| proc.dispatch(nr, a, &mut mem, &mut out);
     assert_eq!(call(20, [0; 6]), Outcome::Return(3)); // epoll_create1
     assert_eq!(call(20, [0; 6]), Outcome::Return(4));
     assert_eq!(call(19, [0; 6]), Outcome::Return(5)); // eventfd2
-    mem.write_u64(AT, 0x8000_0001).unwrap(); // EPOLLIN | EPOLLET
-    let mut call = |nr, a| proc.dispatch(nr, a, &mut mem, &mut out);
-    assert_eq!(call(21, [3, 1, 5, AT, 0, 0]), Outcome::Return(-EINVAL));
-    mem.write_u64(AT, 1).unwrap();
-    let mut call = |nr, a| proc.dispatch(nr, a, &mut mem, &mut out);
+    assert_eq!(call(21, [3, 1, 4, AT, 0, 0]), Outcome::Return(-EINVAL));
     assert_eq!(call(21, [3, 1, 4, AT, 0, 0]), Outcome::Return(-EINVAL));
     assert_eq!(call(21, [3, 1, 5, AT, 0, 0]), Outcome::Return(0));
     assert_eq!(
         String::from_utf8_lossy(&out.err),
-        "[run-elf] guest asked epoll for edge-triggered or nested watching; neither is supported, epoll_ctl returned EINVAL\n"
+        "[run-elf] guest asked epoll to watch another epoll instance, which is not supported; epoll_ctl returned EINVAL\n"
     );
 }
 
@@ -12413,6 +12410,32 @@ fn epoll_answers_like_linux() {
                 normalize_newlines(expected),
                 "{tier:?} deterministic={deterministic}"
             );
+        }
+    }
+}
+
+/// Edge-triggered watches on every engine: each line is what real Linux 6.18 printed
+/// (`tests/linux-elf/libc/epollet.c`).
+#[test]
+fn edge_triggered_epoll_answers_like_linux() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/epollet.elf");
+    let expected = include_str!("../../tests/linux-elf/epollet.expected");
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let opts = Options {
+                tier,
+                deterministic,
+                strict_syscalls: true,
+                ..Options::default()
+            };
+            let mut cap = Capture::default();
+            let r = run(elf, &["epollet".into()], &opts, &mut cap, &mut |_| {});
+            assert_eq!(
+                normalize_newlines(&String::from_utf8_lossy(&cap.out)),
+                normalize_newlines(expected),
+                "{tier:?} deterministic={deterministic}: {r:?}"
+            );
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} {deterministic}: {r:?}");
         }
     }
 }

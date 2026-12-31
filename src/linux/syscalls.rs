@@ -15,6 +15,7 @@ use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 mod sockets;
+mod wakes;
 
 pub const EPERM: i64 = 1;
 pub(super) const E2BIG: i64 = 7;
@@ -699,6 +700,7 @@ const EPOLLERR: u32 = 0x8;
 /// `poll`'s answer for a descriptor it cannot use
 const POLLNVAL: u16 = 0x20;
 const EPOLLHUP: u32 = 0x10;
+const EPOLLPRI: u32 = 0x2;
 const EPOLLRDNORM: u32 = 0x40;
 const EPOLLWRNORM: u32 = 0x100;
 const EPOLLRDHUP: u32 = 0x2000;
@@ -720,6 +722,8 @@ struct EpollWatch {
     data: u64,
     /// an `EPOLLONESHOT` entry that has reported once and waits for `EPOLL_CTL_MOD`
     spent: bool,
+    /// When it last reported, in ticks of `Wakes`; `None` since it was added or modified
+    seen: Option<u64>,
 }
 
 /// A timer behind a `timerfd`. Times are nanoseconds on the timer's own clock, kept as `u128` so that a time
@@ -730,6 +734,8 @@ struct TimerFdState {
     clockid: u64,
     /// The next expiry on `clockid`, or `None` while disarmed
     next_expiry_ns: Option<u128>,
+    /// When it was last set or read, in ticks of `Wakes`: until then an edge-triggered watch that reported stays quiet
+    woke: u64,
     /// `it_interval`; kept while the timer is disarmed, as Linux does
     interval_ns: u128,
     /// Expirations already counted and not yet read
@@ -1039,6 +1045,8 @@ struct SharedFiles {
     next_port: Cell<u16>,
     /// Interest lists by epoll instance
     epolls: RefCell<BTreeMap<u64, Vec<EpollWatch>>>,
+    /// What last woke the watchers of each file, for edge-triggered watches
+    wakes: wakes::Wakes,
     /// Pids that have exited, for open pidfds: `false` while a zombie lingers, `true` once reaped.
     /// Pids are never reused, so an entry stays for the run and readiness outlives the reaping.
     pid_exits: RefCell<BTreeMap<u32, bool>>,
@@ -1145,6 +1153,8 @@ pub struct Process {
     /// Set when the last reader left a write part way: it answers what went in, and still sends `SIGPIPE`.
     pub(super) reader_left: bool,
     warned_epoll: bool,
+    /// When a signal was last queued on this process, in ticks of `Wakes`: what wakes its signalfds
+    signalled: u64,
     /// `--strict-syscalls`: an unknown syscall number stops the run instead of returning `-ENOSYS`.
     pub(super) strict_syscalls: bool,
     /// Unknown syscall numbers already noted on stderr.
@@ -1478,6 +1488,7 @@ impl Process {
                 next_ino: Cell::new(10),
                 next_port: Cell::new(0),
                 epolls: RefCell::new(BTreeMap::new()),
+                wakes: Default::default(),
                 file_pages: RefCell::new(BTreeMap::new()),
                 rng: Cell::new(super::host_entropy()),
             }),
@@ -1494,6 +1505,7 @@ impl Process {
             wrote_part: false,
             reader_left: false,
             warned_epoll: false,
+            signalled: 0,
             strict_syscalls: false,
             noted_unknown: Default::default(),
             host_root: None,
@@ -1773,7 +1785,15 @@ impl Process {
                 continue;
             };
             match file.kind {
-                FileKind::Inode(ino) => self.cleanup_inode_into(ino, &mut worklist),
+                FileKind::Inode(ino) => {
+                    // Linux wakes both sides of a pipe when one side of it has just gone
+                    if matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Pipe(_)))
+                        && self.pipe_has_readers(ino) != self.pipe_has_writers(ino)
+                    {
+                        self.shared_files.wakes.both(ino);
+                    }
+                    self.cleanup_inode_into(ino, &mut worklist)
+                }
                 FileKind::TimerFd(id) => {
                     self.timerfds_mut().remove(&id);
                 }
@@ -1929,6 +1949,7 @@ impl Process {
         let Some(inode) = self.inodes_mut().remove(&ino) else {
             return;
         };
+        self.shared_files.wakes.forget(ino);
         if let InodeKind::Unconnected(u) = inode.kind {
             // connections that nobody accepted are reset, and what was on its way to them is dropped
             if let Some(pending) = u.pending {
@@ -1939,11 +1960,18 @@ impl Process {
             peer,
             dgram,
             cmsg_fds,
+            shut_wr,
+            meta,
             ..
         } = inode.kind
         {
             for entry in cmsg_fds {
                 worklist.extend(entry.fds);
+            }
+            // the peer is told: always over `AF_UNIX`, and over TCP unless a FIN already went and nothing is lost
+            let tcp = meta.is_some_and(|m| m.domain == sockets::AF_INET);
+            if dgram.is_none() && (!tcp || !shut_wr || !rx.is_empty()) {
+                self.shared_files.wakes.both(peer);
             }
             if dgram.is_none()
                 && !rx.is_empty()
@@ -2020,6 +2048,19 @@ impl Process {
         }
     }
 
+    /// A receive took a socket's queue from `had` bytes to `has`. The writers of its peer are woken if they had no
+    /// room, and, over `AF_UNIX`, when the queue empties, as Linux wakes them when a message is used up.
+    fn socket_drained(&self, peer: u64, unix: bool, had: usize, has: usize) {
+        if has < had && ((had >= MAX_PIPE_BYTES && has < MAX_PIPE_BYTES) || (unix && has == 0)) {
+            self.shared_files.wakes.writers(peer);
+        }
+    }
+
+    /// A signal was queued on this process: an edge-triggered watch of a signalfd may report again.
+    pub(super) fn wake_signalfds(&mut self) {
+        self.signalled = self.shared_files.wakes.next();
+    }
+
     /// `POLLHUP` when the other end of a socket has closed, plus `POLLERR` while ECONNRESET is pending, and what
     /// `shutdown` leaves. A TCP connection reports `POLLHUP` only once both directions are shut.
     fn socket_poll_flags(&self, fd: u64) -> i16 {
@@ -2059,7 +2100,11 @@ impl Process {
             Some(m) if m.domain == sockets::AF_INET => (shut_wr && (shut_rd || gone)) || (gone && m.sent_to_closed),
             _ => (shut_rd && shut_wr) || gone,
         };
-        let err = if reset { ERR } else { 0 };
+        let err = if reset || meta.as_ref().is_some_and(|m| m.broken) {
+            ERR
+        } else {
+            0
+        };
         let hup = if hup { HUP } else { 0 };
         let rdhup = if shut_rd || gone { RDHUP } else { 0 };
         hup | rdhup | err
@@ -2880,6 +2925,7 @@ impl Process {
     /// deliberately outlives the child's entry in its parent.
     pub(super) fn note_pid_exit(&self, pid: u32, reaped: bool) {
         self.shared_files.pid_exits.borrow_mut().insert(pid, reaped);
+        self.shared_files.wakes.pid(pid);
     }
 
     /// A pidfd target's state: `None` while it runs, `Some(false)` once it exited (a zombie or an
@@ -4210,6 +4256,7 @@ impl Process {
         let mut inodes = self.inodes_mut();
         let Some(InodeKind::Socket {
             rx,
+            peer,
             dgram: Some(d),
             cmsg_fds,
             shut_rd,
@@ -4235,6 +4282,7 @@ impl Process {
         let fds = if flags & MSG_PEEK == 0 {
             rx.drain(..len);
             d.lens.pop_front();
+            self.shared_files.wakes.writers(*peer);
             if cmsg_fds.front().is_some_and(|c| c.stream_off == 0) {
                 cmsg_fds.pop_front().map(|c| c.fds)
             } else {
@@ -4446,6 +4494,8 @@ impl Process {
             // over TCP the peer is not told that this end stopped reading, and may go on sending
             *shut_wr |= rd && !tcp;
         }
+        self.shared_files.wakes.both(ino);
+        self.shared_files.wakes.both(peer);
         0
     }
 
@@ -4768,10 +4818,12 @@ impl Process {
             .fold(0usize, usize::saturating_add)
             .min(MAX_IO_CALL as usize);
         let mut inodes = self.inodes_mut();
-        let Some(InodeKind::Socket { peer, .. }) = inodes.get(&ino).map(|i| &i.kind) else {
+        let Some(InodeKind::Socket { peer, meta, .. }) = inodes.get(&ino).map(|i| &i.kind) else {
             return (-EBADF, None);
         };
-        let peer_exists = inodes.contains_key(peer);
+        let unix = meta.as_ref().is_none_or(|m| m.domain != sockets::AF_INET);
+        let peer = *peer;
+        let peer_exists = inodes.contains_key(&peer);
         let Some(InodeKind::Socket {
             rx,
             rx_head,
@@ -4814,8 +4866,10 @@ impl Process {
         }
         let reached = cmsg_fds.front().is_some_and(|c| c.stream_off < *rx_head + done as u64);
         if flags & MSG_PEEK == 0 {
+            let had = rx.len();
             rx.drain(..done);
             *rx_head += done as u64;
+            self.socket_drained(peer, unix, had, rx.len());
         }
         let fds = match flags & MSG_PEEK {
             _ if !reached => None,
@@ -5686,6 +5740,7 @@ impl Process {
                         reset,
                         shut_rd,
                         cmsg_fds,
+                        meta,
                         ..
                     } => {
                         let peer = *peer;
@@ -5708,8 +5763,11 @@ impl Process {
                         if mmu.write_bytes(buf, &chunk).is_err() {
                             return -EFAULT;
                         }
+                        let had = rx.len();
                         rx.drain(..n);
                         *rx_head += n as u64;
+                        let unix = meta.as_ref().is_none_or(|m| m.domain != sockets::AF_INET);
+                        self.socket_drained(peer, unix, had, rx.len());
                         let drop_fds = if cmsg_fds.front().is_some_and(|c| c.stream_off < *rx_head) {
                             cmsg_fds.pop_front().map(|c| c.fds)
                         } else {
@@ -5735,7 +5793,12 @@ impl Process {
                         if mmu.write_bytes(buf, &chunk).is_err() {
                             return -EFAULT;
                         }
+                        let was_full = pipe_buf.len() + PIPE_BUF > MAX_PIPE_BYTES;
                         pipe_buf.drain(..n);
+                        // a writer is woken only if it had no room
+                        if was_full && pipe_buf.len() + PIPE_BUF <= MAX_PIPE_BYTES {
+                            self.shared_files.wakes.writers(ino);
+                        }
                         n as i64
                     }
                     InodeKind::EventFd {
@@ -5753,6 +5816,7 @@ impl Process {
                             return -EFAULT;
                         }
                         *counter -= value;
+                        self.shared_files.wakes.writers(ino);
                         8
                     }
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
@@ -6070,7 +6134,14 @@ impl Process {
                                     && m.domain == sockets::AF_INET
                                     && !std::mem::replace(&mut m.sent_to_closed, true)
                                 {
+                                    m.broken = true;
+                                    self.shared_files.wakes.both(ino);
                                     return data.len() as i64;
+                                }
+                                if let Some(InodeKind::Socket { meta: Some(m), .. }) =
+                                    inodes.get_mut(&ino).map(|i| &mut i.kind)
+                                {
+                                    m.broken = false;
                                 }
                                 return -EPIPE;
                             }
@@ -6102,6 +6173,7 @@ impl Process {
                                 end: 0,
                                 fds: Vec::new(),
                             });
+                            self.shared_files.wakes.readers(peer);
                             return data.len() as i64;
                         }
                         if data.is_empty() {
@@ -6116,6 +6188,7 @@ impl Process {
                             return -ENOSPC;
                         }
                         rx.extend(&data[..n]);
+                        self.shared_files.wakes.readers(peer);
                         n as i64
                     }
                     InodeKind::Directory | InodeKind::HostDir(_) => -EISDIR,
@@ -6134,6 +6207,7 @@ impl Process {
                             return -EAGAIN;
                         }
                         *counter += add;
+                        self.shared_files.wakes.readers(ino);
                         8
                     }
                     InodeKind::Pipe(pipe_buf) => {
@@ -6153,6 +6227,7 @@ impl Process {
                             return -ENOSPC;
                         }
                         pipe_buf.extend(&data[..n]);
+                        self.shared_files.wakes.readers(ino);
                         n as i64
                     }
                     InodeKind::Regular(content) => {
@@ -7374,8 +7449,8 @@ impl Process {
         }
     }
 
-    /// `epoll_ctl(epfd, op, fd, event)`. Level-triggered and one-shot entries only: `EPOLLET`, and an epoll
-    /// instance inside another, are refused with `EINVAL` and a note rather than imitated badly.
+    /// `epoll_ctl(epfd, op, fd, event)`. An epoll instance inside another is refused with `EINVAL` and a note
+    /// rather than imitated badly.
     fn sys_epoll_ctl(&mut self, a: [u64; 6], mmu: &Memory, out: &mut dyn Output) -> i64 {
         const ADD: i32 = 1;
         const DEL: i32 = 2;
@@ -7403,12 +7478,12 @@ impl Process {
         if target == ep {
             return -EINVAL;
         }
-        if op != DEL && (events & EPOLLET != 0 || matches!(target, FileKind::Epoll(_))) {
+        if op != DEL && matches!(target, FileKind::Epoll(_)) {
             if !self.warned_epoll {
                 self.warned_epoll = true;
                 out.write(
                     2,
-                    b"[run-elf] guest asked epoll for edge-triggered or nested watching; neither is supported, epoll_ctl returned EINVAL\n",
+                    b"[run-elf] guest asked epoll to watch another epoll instance, which is not supported; epoll_ctl returned EINVAL\n",
                 );
             }
             return -EINVAL;
@@ -7431,6 +7506,7 @@ impl Process {
             events,
             data,
             spent: false,
+            seen: None,
         };
         match (op, at) {
             (ADD, Some(_)) => return -EEXIST,
@@ -7501,6 +7577,28 @@ impl Process {
         r
     }
 
+    /// Whether an entry may report: a level-triggered one always, an edge-triggered one when it was just added or
+    /// modified, or its file woke it since it last reported. A wake of the readers does not reach an entry that asks
+    /// only to write, nor the other way round.
+    fn woken(&self, w: &EpollWatch) -> bool {
+        let Some(seen) = w.seen.filter(|_| w.events & EPOLLET != 0) else {
+            return true;
+        };
+        let Some(kind) = self.descs().get(&w.desc).map(|f| f.kind) else {
+            return false;
+        };
+        let (readers, writers) = match kind {
+            FileKind::Inode(ino) => self.shared_files.wakes.of_inode(ino),
+            FileKind::TimerFd(id) => (self.timerfds().get(&id).map_or(0, |t| t.woke), 0),
+            FileKind::SignalFd(_) => (self.signalled, 0),
+            FileKind::PidFd(pid) => (self.shared_files.wakes.of_pid(pid), 0),
+            FileKind::Stdin | FileKind::Stdout | FileKind::Stderr | FileKind::Exe | FileKind::Epoll(_) => (0, 0),
+        };
+        let reads = w.events & (EPOLLIN | EPOLLPRI | EPOLLRDNORM) != 0;
+        let writes = w.events & (EPOLLOUT | EPOLLWRNORM) != 0;
+        (readers > seen && (reads || !writes)) || (writers > seen && (writes || !reads))
+    }
+
     /// Up to `max` ready entries of instance `id`, as (position in the list, events to report).
     fn epoll_scan(&self, id: u64, max: usize) -> Vec<(usize, u32)> {
         let epolls = self.epolls();
@@ -7511,7 +7609,7 @@ impl Process {
         let open: BTreeMap<u64, u32> = self.files.iter().map(|(&fd, f)| (f.desc, fd)).collect();
         list.iter()
             .enumerate()
-            .filter(|(_, w)| !w.spent)
+            .filter(|(_, w)| !w.spent && self.woken(w))
             .filter_map(|(i, w)| {
                 let got = self.epoll_state(*open.get(&w.desc)?) & (w.events | EPOLLERR | EPOLLHUP);
                 (got != 0).then_some((i, got))
@@ -7527,14 +7625,14 @@ impl Process {
             .epolls()
             .get(&id)?
             .iter()
-            .filter(|w| !w.spent && w.events & EPOLLIN != 0)
+            .filter(|w| !w.spent && w.events & EPOLLIN != 0 && self.woken(w))
             .filter_map(|w| match self.descs().get(&w.desc)?.kind {
                 FileKind::TimerFd(t) => Some(t),
                 _ => None,
             })
             .collect();
         let mut first: Option<u128> = (self.epolls().get(&id)?.iter())
-            .filter(|w| !w.spent && w.events & EPOLLIN != 0 && w.pid == self.pid)
+            .filter(|w| !w.spent && w.events & EPOLLIN != 0 && w.pid == self.pid && self.woken(w))
             .filter_map(|w| match self.descs().get(&w.desc)?.kind {
                 FileKind::SignalFd(s) => self.signalfd_alarm(s),
                 _ => None,
@@ -7633,6 +7731,7 @@ impl Process {
         moved.reverse();
         for w in &mut moved {
             w.spent = w.events & EPOLLONESHOT != 0;
+            w.seen = Some(self.shared_files.wakes.now());
         }
         list.extend(moved);
         Outcome::Return(done.len() as i64)
@@ -8709,6 +8808,7 @@ impl Process {
                 next_expiry_ns: None,
                 interval_ns: 0,
                 expirations: 0,
+                woke: 0,
             },
         );
         let file = OpenFile {
@@ -8815,6 +8915,7 @@ impl Process {
         if let Some(t) = self.timerfds_mut().get_mut(&id) {
             t.interval_ns = to_ns(interval_sec, interval_nsec);
             t.expirations = 0;
+            t.woke = self.shared_files.wakes.next();
             t.next_expiry_ns = match value {
                 0 => None,
                 v if flags & TFD_TIMER_ABSTIME != 0 => Some(v),
@@ -8838,8 +8939,12 @@ impl Process {
             return Err(-EINVAL);
         }
         self.timerfd_sync(id);
+        let at = self.shared_files.wakes.next();
         match self.timerfds_mut().get_mut(&id) {
-            Some(t) if t.expirations > 0 => Ok(std::mem::take(&mut t.expirations)),
+            Some(t) if t.expirations > 0 => {
+                t.woke = at;
+                Ok(std::mem::take(&mut t.expirations))
+            }
             Some(_) => Err(-EAGAIN),
             None => Err(-EBADF),
         }

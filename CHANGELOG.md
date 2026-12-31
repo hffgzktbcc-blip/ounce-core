@@ -4,6 +4,11 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: in `run-elf`, `epoll` takes edge-triggered watches (`EPOLLET`), which `nginx`, Go programs and Rust's `mio`
+  use; before, `epoll_ctl` answered `EINVAL`. `nginx` now serves pages with `master_process off`; with worker processes
+  it still stops at `ioctl(FIOASYNC)`.
+- Fixed: after a TCP send to a peer that had closed, `poll` and `epoll` did not report `POLLERR` and `SO_ERROR` was 0;
+  Linux reports the error until a send or `SO_ERROR` takes it.
 - Changed: Tier-4 reads and writes a guest page it has already used with no call into the emulator. Against the build
   before this, both running at once on a 4-core x86-64 Linux virtual machine (CPU time, median of 3 to 7 pairs): tar,
   gzip and checksum took 39% less, word counts 36% less, SQLite 23% less, a `git log` and `diff` report 21% less and a
