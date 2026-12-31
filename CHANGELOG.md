@@ -4,6 +4,13 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Changed: Tier-4 reads a guest page it has already read directly, with no call into the emulator, until the page is
+  written or the compiled code returns. Stores still call. Against the build before this change, both running at once
+  on a 4-core x86-64 Linux virtual machine (CPU time, median of 5 to 9 pairs): tar, gzip and checksum took 18% less,
+  word counts 12% less and a `git log` and `diff` report 19% less. Jobs that spend their time compiling gain little or
+  lose a little: a `gcc` build took 6% more, `javac` with `java` 5% more (3 pairs each), and Node, Ruby, Python, Go and
+  SQLite jobs ranged from 8% less to 7% more. In `ounce-recompiler`, `MemoryBus` gains the optional `pin_page` and the
+  `PageBytes` trait.
 - Added: in `run-elf`, programs of one run can talk over sockets: `socket`, `bind`, `listen`, `accept`, `connect` and
   the rest for `AF_INET` stream sockets on loopback and `AF_UNIX` stream sockets with names, so a server and its client
   run as they do on Linux (tried with Python's HTTP server, `curl`, Node's HTTP server and `redis-server` with

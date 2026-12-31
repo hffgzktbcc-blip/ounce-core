@@ -12,7 +12,9 @@
 //! block's own `entry_pc` loops inside the function and keeps the registers in host registers.
 //! The return value is `code | insns << 32`; the exit `pc` is stored in `state.pc`.
 
-use crate::exec::{self, BlockCode, CallCtx, LINK_MASK, LinkEntry, MEM_CODE_WRITTEN, MEM_FAULT, Trampoline};
+use crate::exec::{
+    self, BlockCode, CallCtx, LINK_MASK, LinkEntry, MEM_CODE_WRITTEN, MEM_FAULT, TLB_MASK, TlbEntry, Trampoline,
+};
 use crate::ir::{BinOp, Block, ExitTo, FaultSite, FpBinOp, FpWidth, Op, Reg, Terminator, Value, Width};
 use crate::{CompileError, EXIT_CODE_WRITTEN, EXIT_FAULT, GuestState};
 use cranelift_codegen::Context;
@@ -620,6 +622,63 @@ impl Lowering<'_> {
         self.b.inst_results(call)[0]
     }
 
+    /// [`Op::Load`]: reads a held page directly ([`exec::Held`]); anything else goes through the bus.
+    fn load(&mut self, size: u8, addr: clif::Value, site: FaultSite) -> clif::Value {
+        let page = self.b.ins().ushr_imm_u(addr, 12);
+        let slot = self.b.ins().band_imm_u(page, TLB_MASK as i64);
+        let slot = self.b.ins().imul_imm_u(slot, size_of::<TlbEntry>() as i64);
+        let table = self.b.ins().load(
+            types::I64,
+            Self::flags(),
+            self.call_ctx,
+            offset_of!(CallCtx, table) as i32,
+        );
+        let entry = self.b.ins().iadd(table, slot);
+        let tag = self
+            .b
+            .ins()
+            .load(types::I64, Self::flags(), entry, offset_of!(TlbEntry, page_tag) as i32);
+        let offset = self.b.ins().band_imm_u(addr, 0xfff);
+        let held = self.b.ins().icmp(IntCC::Equal, tag, page);
+        let inside = self
+            .b
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, offset, 4096 - i64::from(size));
+        let hit = self.b.ins().band(held, inside);
+
+        let direct = self.b.create_block();
+        let call = self.b.create_block();
+        let done = self.b.create_block();
+        let value = self.b.append_block_param(done, types::I64);
+        self.b.ins().brif(hit, direct, &[], call, &[]);
+
+        self.b.switch_to_block(direct);
+        let base = self
+            .b
+            .ins()
+            .load(types::I64, Self::flags(), entry, offset_of!(TlbEntry, host_base) as i32);
+        let at = self.b.ins().iadd(base, offset);
+        // the guest's address need not be aligned
+        let flags = MemFlagsData::new().with_notrap().with_endianness(Endianness::Little);
+        let read = match size {
+            1 => self.b.ins().uload8(types::I64, flags, at, 0),
+            2 => self.b.ins().uload16(types::I64, flags, at, 0),
+            4 => self.b.ins().uload32(flags, at, 0),
+            _ => self.b.ins().load(types::I64, flags, at, 0),
+        };
+        self.b.ins().jump(done, &[read.into()]);
+
+        self.b.switch_to_block(call);
+        let out = self.b.ins().stack_addr(types::I64, self.slot, 0);
+        let status = self.mem_call(exec::mem_read_addr(), addr, size, out);
+        self.fault_check(status, site);
+        let read = self.b.ins().load(types::I64, Self::flags(), out, 0);
+        self.b.ins().jump(done, &[read.into()]);
+
+        self.b.switch_to_block(done);
+        value
+    }
+
     /// [`Op::Store`]: the write, the fault exit, and the note that it hit translated code.
     fn store(&mut self, size: u8, addr: clif::Value, value: clif::Value, site: FaultSite) {
         let status = self.mem_call(exec::mem_write_addr(), addr, size, value);
@@ -1030,10 +1089,7 @@ impl Lowering<'_> {
             }
             Op::Load(size, addr, site) => {
                 let addr = self.v(addr);
-                let out = self.b.ins().stack_addr(types::I64, self.slot, 0);
-                let status = self.mem_call(exec::mem_read_addr(), addr, size, out);
-                self.fault_check(status, site);
-                self.b.ins().load(types::I64, Self::flags(), out, 0)
+                self.load(size, addr, site)
             }
             Op::Store(size, addr, value, site) => {
                 let (addr, value) = (self.v(addr), self.v(value));
@@ -1089,7 +1145,7 @@ impl Lowering<'_> {
 #[cfg(test)]
 mod nan_tests {
     use super::*;
-    use crate::exec::{LINK_SIZE, LinkEntry, TLB_SIZE, TlbEntry};
+    use crate::exec::{LINK_SIZE, LinkEntry};
     use crate::{GuestState, MemFault, MemoryBus, WriteEffect};
 
     struct NoMemory;
@@ -1159,7 +1215,7 @@ mod nan_tests {
                     &code,
                     &mut st,
                     &mut NoMemory,
-                    &mut [TlbEntry::default(); TLB_SIZE],
+                    &mut crate::exec::Held::new(),
                     &[LinkEntry::default(); LINK_SIZE],
                     1,
                 );

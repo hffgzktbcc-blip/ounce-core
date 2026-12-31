@@ -10,7 +10,8 @@
 //! `LDXR`/`LDAXR`, `STXR`/`STLXR`, `CLREX`, branches and `SVC` are translated. A block stops before anything else;
 //! cold code and those instructions (exclusive pairs and `CASP` among them) run on Tier-3.
 //!
-//! Memory goes through [`MemoryBus`] callbacks (plan A). Guest registers live in memory while a
+//! Memory goes through [`MemoryBus`] callbacks, except that a load from a page already read in this run reads it
+//! directly (the page is held until it is written or the run ends). Guest registers live in memory while a
 //! block runs, so a fault leaves the state exactly as the interpreter would at the faulting
 //! instruction. A store into translated code ends the block after that instruction and the stale
 //! translations are dropped through `Memory::code_written_since`, like Tier-2/3.
@@ -30,9 +31,11 @@ use ounce_recompiler::ir::{
     BinOp, BlockBuilder, ExitTo, FaultSite, FpBinOp, FpWidth, Op, Reg, Terminator, Value, Width,
 };
 use ounce_recompiler::{
-    BlockId, BlockSet, ExitKind, GuestState, MemFault, MemoryBus, PageMapping, PageReadMapping, Recompiler, WriteEffect,
+    BlockId, BlockSet, ExitKind, GuestState, MemFault, MemoryBus, PageBytes, PageMapping, PageReadMapping, Recompiler,
+    WriteEffect,
 };
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// Most guest instructions in one translated block.
 const MAX_BLOCK_INSNS: usize = 64;
@@ -87,6 +90,10 @@ impl MemoryBus for MmuBus<'_> {
 
     fn check_write(&mut self, va: u64, size: u8) -> Result<(), MemFault> {
         self.mmu.check_write(va, size as usize).map_err(|_| MemFault)
+    }
+
+    fn pin_page(&mut self, page_num: u64) -> Option<Rc<dyn PageBytes>> {
+        self.mmu.hold_page(page_num)
     }
 
     fn query_page_read(&mut self, page_num: u64) -> Option<PageReadMapping<'_>> {
@@ -6225,6 +6232,57 @@ mod tests {
         );
         assert_eq!(parent.read_u8(DATA).unwrap(), 0x44);
         assert_eq!(child.read_u8(DATA).unwrap(), 0xAA);
+    }
+
+    /// A page held for direct loads keeps its bytes: a store copies the page instead of changing what is held, and a
+    /// page that may not be read is never handed out.
+    #[test]
+    fn tier4_holds_only_readable_pages_and_never_sees_them_change() {
+        let mut mmu = Memory::new();
+        mmu.map_range(DATA, 0x1000, Permission::READ_WRITE);
+        mmu.map_range(DATA + 0x1000, 0x1000, Permission::NONE);
+        mmu.write_u8(DATA, 1).unwrap();
+        let page = DATA >> 12;
+        let mut bus = MmuBus { mmu: &mut mmu };
+        assert!(bus.pin_page(page + 1).is_none(), "no read permission");
+        assert!(bus.pin_page(page + 2).is_none(), "not mapped");
+        let held = bus.pin_page(page).expect("a readable page");
+        assert_eq!(held.bytes()[0], 1);
+        bus.write(DATA, 1, 2).unwrap();
+        assert_eq!(held.bytes()[0], 1, "what is held does not change");
+        assert_eq!(bus.read(DATA, 1), Ok(2));
+    }
+
+    /// Loads read a held page and stores to it go through the bus, on an address space that shares its pages with a
+    /// fork: the results are the interpreter's, and the other fork is untouched.
+    #[test]
+    fn tier4_held_pages_follow_stores_on_a_forked_address_space() {
+        let words = [
+            0xf940_0001, // ldr x1, [x0]
+            0x9100_0421, // add x1, x1, #1
+            0xf900_0001, // str x1, [x0]
+            0xf940_0002, // ldr x2, [x0]
+            0x8b02_0063, // add x3, x3, x2
+            0xf940_0805, // ldr x5, [x0, #16]
+            0x8b05_0063, // add x3, x3, x5
+            0xf100_0484, // subs x4, x4, #1
+            0x54ff_ff01, // b.ne .-32
+            0xd400_0001, // svc #0
+        ];
+        let start = || {
+            let (mut cpu, mmu) = setup(&words);
+            cpu.regs.write_x(0, DATA);
+            cpu.regs.write_x(4, 200);
+            (cpu, mmu)
+        };
+        let (_, mut parent) = start();
+        parent.write_u64(DATA, 5).unwrap();
+        parent.write_u64(DATA + 16, 7).unwrap();
+        let want = run_interp(start().0, parent.clone(), 10_000);
+        let (got, engine) = run_tier4(start().0, parent.clone(), 10_000);
+        assert_eq!(got, want);
+        assert!(engine.native_insns > 0, "the loop ran as compiled code");
+        assert_eq!(parent.read_u64(DATA).unwrap(), 5, "the other fork keeps its bytes");
     }
 
     #[test]

@@ -11,23 +11,25 @@
 //!
 //! The instruction cache is synchronised after every seal on hosts that need it.
 
+use std::cell::Cell;
 use std::fmt;
+use std::rc::Rc;
 
-use crate::{GuestState, MemFault, MemoryBus, WriteEffect};
+use crate::{GuestState, MemFault, MemoryBus, PageBytes, WriteEffect};
 
 pub const TLB_SIZE: usize = 512;
 pub const TLB_MASK: u64 = (TLB_SIZE as u64) - 1;
 
-/// A single direct-mapped Software TLB entry (Option B).
+/// A slot of the direct-mapped table of held pages (memory plan B): generated code reads through it.
 /// `#[repr(C)]` so Cranelift lowering can inspect fields by fixed byte offset.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TlbEntry {
     /// Guest page number (VA >> 12). If invalid or unmapped, `u64::MAX`.
     pub page_tag: u64,
-    /// Reserved for compatibility; live page addresses are never cached here.
+    /// Host address of the page's bytes, good only while the run that filled the slot holds them.
     pub host_base: u64,
-    /// Bit 0: read permitted. Bit 1: write permitted (cleared if holds_code).
+    /// Bit 0: read permitted.
     pub flags: u32,
     pub _pad: u32,
 }
@@ -133,14 +135,69 @@ impl Default for LinkEntry {
     }
 }
 
+/// The pages a run holds, and the table generated code reads them through. A slot with a tag always has its page's
+/// bytes held, so the address in it is live.
+pub(crate) struct Held {
+    /// `Cell`s: generated code reads the table through a shared reference while the memory trampolines change it.
+    table: Box<[Cell<TlbEntry>; TLB_SIZE]>,
+    pages: Box<[Option<Rc<dyn PageBytes>>; TLB_SIZE]>,
+    /// One bit for each slot filled since the last [`Held::release_all`].
+    filled: [u64; TLB_SIZE / 64],
+}
+
+impl Held {
+    pub(crate) fn new() -> Self {
+        Held {
+            table: Box::new(std::array::from_fn(|_| Cell::new(TlbEntry::default()))),
+            pages: Box::new(std::array::from_fn(|_| None)),
+            filled: [0; TLB_SIZE / 64],
+        }
+    }
+
+    fn hold(&mut self, page_num: u64, bytes: Rc<dyn PageBytes>) {
+        let slot = (page_num & TLB_MASK) as usize;
+        self.table[slot].set(TlbEntry {
+            page_tag: page_num,
+            host_base: bytes.bytes().as_ptr() as u64,
+            flags: 1,
+            _pad: 0,
+        });
+        // after the slot no longer names the page it held before
+        self.pages[slot] = Some(bytes);
+        self.filled[slot / 64] |= 1 << (slot % 64);
+    }
+
+    /// Lets go of `page_num`, if it is held.
+    fn release(&mut self, page_num: u64) {
+        let slot = (page_num & TLB_MASK) as usize;
+        if self.table[slot].get().page_tag == page_num {
+            self.table[slot].set(TlbEntry::default());
+            self.pages[slot] = None;
+        }
+    }
+
+    pub(crate) fn release_all(&mut self) {
+        for (word, bits) in self.filled.iter_mut().enumerate() {
+            while *bits != 0 {
+                let slot = word * 64 + bits.trailing_zeros() as usize;
+                self.table[slot].set(TlbEntry::default());
+                self.pages[slot] = None;
+                *bits &= *bits - 1;
+            }
+        }
+    }
+}
+
 /// What generated block code gets as its second argument: the caller's memory bus, plus room for
 /// a panic raised inside it, which is carried across the generated frames and resumed afterwards.
 /// Generated code also reads `links` and `budget` and updates `chained_insns` and `links_taken`
-/// (by `offset_of!`) when it jumps from one block to the next.
+/// (by `offset_of!`) when it jumps from one block to the next, and reads `table` for its loads.
 pub(crate) struct CallCtx<'a> {
     pub(crate) bus: &'a mut dyn MemoryBus,
     pub(crate) panic: Option<Box<dyn std::any::Any + Send>>,
-    pub(crate) tlb: &'a mut [TlbEntry; TLB_SIZE],
+    /// The start of `held`'s table.
+    pub(crate) table: *const Cell<TlbEntry>,
+    pub(crate) held: &'a mut Held,
     /// Start of the `LINK_SIZE`-entry link table, borrowed for the run.
     pub(crate) links: *const LinkEntry,
     /// Guest instructions completed by blocks that jumped on to another block in this run.
@@ -202,18 +259,15 @@ extern "C" fn mem_read(ctx: *mut CallCtx<'_>, va: u64, size: u32, out: *mut u64)
     }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let offset = (va & 0xfff) as usize;
-        if offset + size as usize <= 4096
-            && let Some(mapping) = ctx.bus.query_page_read(va >> 12)
-        {
-            // Cache metadata only. The page borrow, not an address in this table,
-            // establishes validity for this access.
-            ctx.tlb[((va >> 12) & TLB_MASK) as usize] = TlbEntry {
-                page_tag: va >> 12,
-                host_base: 0,
-                flags: u32::from(mapping.read) | (u32::from(mapping.write && !mapping.holds_code) << 1),
-                _pad: 0,
-            };
-            if mapping.read {
+        if offset + size as usize <= 4096 {
+            if let Some(page) = ctx.bus.pin_page(va >> 12) {
+                let value = load(&page.bytes()[offset..offset + size as usize]);
+                ctx.held.hold(va >> 12, page);
+                return Ok(value);
+            }
+            if let Some(mapping) = ctx.bus.query_page_read(va >> 12)
+                && mapping.read
+            {
                 return Ok(load(&mapping.data[offset..offset + size as usize]));
             }
         }
@@ -243,22 +297,17 @@ extern "C" fn mem_write(ctx: *mut CallCtx<'_>, va: u64, size: u32, value: u64) -
         return MEM_FAULT;
     }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Let go of the pages before the bus writes them: it need not copy them to keep them for this run.
+        ctx.held.release(va >> 12);
+        ctx.held.release(va.wrapping_add(u64::from(size) - 1) >> 12);
         let offset = (va & 0xfff) as usize;
         if offset + size as usize <= 4096
             && let Some(mapping) = ctx.bus.query_page(va >> 12)
+            && mapping.write
+            && !mapping.holds_code
         {
-            // Cache metadata only. The page borrow, not an address in this table,
-            // establishes validity for this access.
-            ctx.tlb[((va >> 12) & TLB_MASK) as usize] = TlbEntry {
-                page_tag: va >> 12,
-                host_base: 0,
-                flags: u32::from(mapping.read) | (u32::from(mapping.write && !mapping.holds_code) << 1),
-                _pad: 0,
-            };
-            if mapping.write && !mapping.holds_code {
-                store(&mut mapping.data[offset..offset + size as usize], value);
-                return Ok(WriteEffect::Done);
-            }
+            store(&mut mapping.data[offset..offset + size as usize], value);
+            return Ok(WriteEffect::Done);
         }
         ctx.bus.write(va, size as u8, value)
     }));
@@ -317,7 +366,8 @@ impl BlockCode {
     /// Wraps code produced by the backend.
     ///
     /// The code must be a Cranelift `tail`-convention `fn(*mut GuestState, *mut CallCtx) -> u64`
-    /// that only reads and writes the `GuestState` fields and the `CallCtx` link fields, calls
+    /// that only reads and writes the `GuestState` fields and the `CallCtx` link fields, reads the `CallCtx` table and,
+    /// for a slot whose tag is the page of the address, bytes inside that page at its `host_base`, calls
     /// `mem_read`/`mem_write`/`mem_check_write` with its context pointer, and either returns or tail-calls the
     /// `host_entry` of a matching link-table entry with the same two arguments.
     /// `backend::compile` is the only caller and emits exactly that.
@@ -355,14 +405,15 @@ impl Trampoline {
         block: &BlockCode,
         state: &mut GuestState,
         bus: &mut dyn MemoryBus,
-        tlb: &mut [TlbEntry; TLB_SIZE],
+        held: &mut Held,
         links: &[LinkEntry; LINK_SIZE],
         budget: u64,
     ) -> RunResult {
         let mut ctx = CallCtx {
             bus,
             panic: None,
-            tlb,
+            table: held.table.as_ptr(),
+            held,
             links: links.as_ptr(),
             chained_insns: 0,
             budget,
@@ -373,17 +424,31 @@ impl Trampoline {
         // (caller contract above) and `links` is borrowed, so no entry changes during the run.
         // Both pointers come from live exclusive borrows that outlive the call; the memory
         // trampolines never unwind.
+        //
+        // Generated code also reads guest bytes through the table. A slot with a tag holds a
+        // counted reference to its page (`Held::hold`), so the bytes are neither freed nor changed:
+        // nothing can reach them mutably while that reference lives, and only the memory
+        // trampolines, which clear a slot before letting its page go, run during the call.
         let word = unsafe {
             let f: extern "C" fn(u64, *mut GuestState, *mut CallCtx<'_>) -> u64 = std::mem::transmute(self.buffer.ptr);
             f(block.entry(), state, &mut ctx)
         };
-        if let Some(payload) = ctx.panic {
+        let CallCtx {
+            panic,
+            chained_insns,
+            links_taken,
+            held,
+            ..
+        } = ctx;
+        // no page stays held, and no address stays in the table, once the run is over
+        held.release_all();
+        if let Some(payload) = panic {
             std::panic::resume_unwind(payload);
         }
         RunResult {
             word,
-            chained_insns: ctx.chained_insns,
-            links_taken: ctx.links_taken,
+            chained_insns,
+            links_taken,
         }
     }
 }
