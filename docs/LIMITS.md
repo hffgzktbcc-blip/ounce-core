@@ -1020,7 +1020,11 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - System V shared memory (`shmget`, `shmat`, `shmdt`, `shmctl`) is shared the same way, between the processes of one
   run only. A second `shmat` of a segment in a process that still has it attached stops the run as unsupported, as do
   `mremap` of an attached segment, the `shmctl` commands that list segments (what `ipcs` uses) and giving a segment to
-  another user. Segments hold at most 1 GiB together. System V semaphores and message queues return `ENOSYS`.
+  another user. Segments hold at most 1 GiB together. System V semaphores and message queues return `ENOSYS`, and so do
+  these calls under `--cpu=native`.
+- `shm_nattch` counts the pieces a partial `munmap` leaves, as Linux does, but not those of an `mprotect`. A child that
+  shares its parent's memory (`vfork`, `posix_spawn`) is counted as if it had its own, so it should only `execve` or
+  `_exit`, as POSIX asks of a `vfork` child.
 - Alpine 3.20's `apk --version`, which loads `libapk`, `libssl`, `libcrypto` and `libz`, runs on all three engines.
 - Ubuntu 24.04's dynamically linked `aarch64-linux-gnu` `/bin/echo`, `/bin/cat`, `/usr/bin/tr`, `/usr/bin/wc`,
   `/usr/bin/base64`, `/usr/bin/sha256sum`, `/bin/grep`, `/bin/sed`, `/usr/bin/sort`, `/usr/bin/awk`, `/bin/gzip`,

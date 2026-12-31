@@ -3414,7 +3414,6 @@ impl Process {
                 Ok(v) => v,
                 Err(why) => return Outcome::Unimplemented(why),
             },
-            SYS_MPROTECT if a[2] & PROT_WRITE != 0 && self.shm_read_only_in(a[0], a[1]) => -EACCES,
             SYS_MPROTECT => {
                 if a[2] & PROT_WRITE != 0
                     && let Err(why) = self.allow_shared_stores(a[0], a[1])
@@ -3441,16 +3440,17 @@ impl Process {
                 return Outcome::Unimplemented("mremap of an attached System V segment".into());
             }
             SYS_MREMAP => self.sys_mremap(a, mmu),
-            SYS_SHMGET => self.sys_shmget(a[0], a[1], a[2]),
-            SYS_SHMCTL => match self.sys_shmctl(a[0], a[1], a[2], mmu) {
+            // not under `--cpu=native`, where a detached segment's stores would be lost
+            SYS_SHMGET if !mmu.has_arena() => self.sys_shmget(a[0], a[1], a[2]),
+            SYS_SHMCTL if !mmu.has_arena() => match self.sys_shmctl(a[0], a[1], a[2], mmu) {
                 Ok(v) => v,
                 Err(why) => return Outcome::Unimplemented(why),
             },
-            SYS_SHMAT => match self.sys_shmat(a[0], a[1], a[2], mmu) {
+            SYS_SHMAT if !mmu.has_arena() => match self.sys_shmat(a[0], a[1], a[2], mmu) {
                 Ok(v) => v,
                 Err(why) => return Outcome::Unimplemented(why),
             },
-            SYS_SHMDT => self.sys_shmdt(a[0], mmu),
+            SYS_SHMDT if !mmu.has_arena() => self.sys_shmdt(a[0], mmu),
             SYS_MSYNC => self.sys_msync(a[0], a[1], a[2], mmu),
             SYS_IOCTL => self.sys_ioctl(a[0], a[1], a[2], mmu),
             SYS_SET_TID_ADDRESS => i64::from(self.pid),
@@ -9623,6 +9623,9 @@ impl Process {
         }
         if !self.covered(addr, end, mmu) {
             return -ENOMEM;
+        }
+        if prot & PROT_WRITE != 0 && self.shm_read_only_in(addr, len) {
+            return -EACCES;
         }
         let old = Self::mapped_pages(mmu, addr, len) * PAGE;
         if prot != 0 {

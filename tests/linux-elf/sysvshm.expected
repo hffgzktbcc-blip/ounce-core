@@ -48,6 +48,22 @@ removed: key makes a new one 1
 removed: unattached one is gone: errno 22
 detach: last: ok 0
 removed: after last detach: errno 22
+same base: attached 1
+same base: detach: ok 0
+same base: the lower one: size 4096 nattch 0 mode 0600 own-uid 1 creator-is-me 1 last-is-me 1 key private
+same base: the one behind: size 16384 nattch 1 mode 0600 own-uid 1 creator-is-me 1 last-is-me 1 key private
+same base: detach again: ok 0
+same base: the one behind after: size 16384 nattch 0 mode 0600 own-uid 1 creator-is-me 1 last-is-me 1 key private
+execute: a segment without the bit: errno 13
+execute: a segment with it: ok 0
+mode: attach for writing: errno 13
+mode: attach for reading: ok 0
+mode: get asking to write: errno 13
+mode: get too large, asking to write: errno 22
+read-only: protect nothing: ok 0
+read-only: protect unaligned: errno 22
+read-only: protect for writing: errno 13
+huge pages: an ordinary user: errno 1
 private: two differ 1
 private: stat: size 4096 nattch 0 mode 0600 own-uid 1 creator-is-me 1 last-is-me 0 key private
 exec: before: size 4096 nattch 1 mode 01600 own-uid 1 creator-is-me 1 last-is-me 1 key private

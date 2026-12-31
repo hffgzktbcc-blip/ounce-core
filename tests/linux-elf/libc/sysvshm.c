@@ -1,4 +1,5 @@
 // System V shared memory probe: every line must match what real Linux printed.
+// Printed by a native build run as an ordinary user, since root passes the permission checks.
 //   zig cc -target aarch64-linux-musl -static -O1 -s sysvshm.c -o ../bin/sysvshm.elf
 #define _GNU_SOURCE
 #include <errno.h>
@@ -9,10 +10,14 @@
 #include <sys/ipc.h>
 #include <sys/mman.h>
 #include <sys/shm.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #define KEY 0x6f756e63
+#ifndef SHM_HUGETLB
+#define SHM_HUGETLB 04000
+#endif
 
 static int fails(const char *what, long r) {
     int e = errno;
@@ -83,7 +88,7 @@ int main(int argc, char **argv) {
         shmctl(kept, IPC_RMID, 0);
         return 0;
     }
-    for (int k = 0; k < 2; k++) {
+    for (int k = 0; k < 3; k++) {
         int old = shmget(KEY + k, 0, 0);
         if (old != -1) shmctl(old, IPC_RMID, 0);
     }
@@ -161,6 +166,40 @@ int main(int argc, char **argv) {
     stat_line("removed: unattached one is gone", other);
     fails("detach: last", shmdt(at));
     stat_line("removed: after last detach", id);
+
+    // two attaches that start at one address: shmdt takes the lower one only
+    int big = shmget(IPC_PRIVATE, 4 * 4096, 0600), one = shmget(IPC_PRIVATE, 4096, 0600);
+    char *x = shmat(big, 0, 0);
+    munmap(x, 4096);
+    char *y = shmat(one, x, 0);
+    printf("same base: attached %d\n", y == x);
+    fails("same base: detach", shmdt(x));
+    stat_line("same base: the lower one", one);
+    stat_line("same base: the one behind", big);
+    fails("same base: detach again", shmdt(x));
+    stat_line("same base: the one behind after", big);
+    shmctl(big, IPC_RMID, 0);
+    shmctl(one, IPC_RMID, 0);
+
+    int no_exec = shmget(IPC_PRIVATE, 4096, 0600), may_exec = shmget(IPC_PRIVATE, 4096, 0700);
+    fails("execute: a segment without the bit", (long)shmat(no_exec, 0, SHM_EXEC));
+    fails("execute: a segment with it", shmat(may_exec, 0, SHM_EXEC) == (void *)-1 ? -1 : 0);
+    shmctl(no_exec, IPC_RMID, 0);
+    shmctl(may_exec, IPC_RMID, 0);
+
+    int low = shmget(KEY + 2, 4096, IPC_CREAT | 0400);
+    fails("mode: attach for writing", (long)shmat(low, 0, 0));
+    char *ro = shmat(low, 0, SHM_RDONLY);
+    fails("mode: attach for reading", ro == (char *)-1 ? -1 : 0);
+    fails("mode: get asking to write", shmget(KEY + 2, 0, 0600));
+    fails("mode: get too large, asking to write", shmget(KEY + 2, 9000, 0600));
+    // mprotect checks its arguments before the attach; musl rounds them, so ask the kernel
+    fails("read-only: protect nothing", syscall(SYS_mprotect, ro, 0L, PROT_READ | PROT_WRITE));
+    fails("read-only: protect unaligned", syscall(SYS_mprotect, ro + 1, 4096L, PROT_READ | PROT_WRITE));
+    fails("read-only: protect for writing", syscall(SYS_mprotect, ro, 4096L, PROT_READ | PROT_WRITE));
+    shmdt(ro);
+    shmctl(low, IPC_RMID, 0);
+    fails("huge pages: an ordinary user", shmget(IPC_PRIVATE, 4096, 0600 | SHM_HUGETLB));
 
     int p = shmget(IPC_PRIVATE, 4096, 0600);
     int q = shmget(IPC_PRIVATE, 4096, 0600);

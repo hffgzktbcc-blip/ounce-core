@@ -17,6 +17,7 @@ const SHM_INFO: u32 = 14;
 const SHM_STAT_ANY: u32 = 15;
 /// In a segment's mode: removed, and gone once the last process detaches
 const SHM_DEST: u32 = 0o1000;
+const SHM_HUGETLB: u64 = 0o4000;
 const SHM_RDONLY: u64 = 0o10000;
 const SHM_RND: u64 = 0o20000;
 const SHM_REMAP: u64 = 0o40000;
@@ -73,12 +74,16 @@ impl Process {
             if flags & IPC_CREAT != 0 && flags & IPC_EXCL != 0 {
                 return -EEXIST;
             }
+            if size > segment.size {
+                return -EINVAL;
+            }
             // every process of a run is the same user, so only the owner's bits decide
             let wanted = ((flags >> 6) | (flags >> 3) | flags) as u32 & 7;
-            if wanted & !(segment.mode >> 6) != 0 {
-                return -EACCES;
-            }
-            return if size > segment.size { -EINVAL } else { i64::from(id) };
+            return if wanted & !(segment.mode >> 6) != 0 {
+                -EACCES
+            } else {
+                i64::from(id)
+            };
         }
         if key != IPC_PRIVATE && flags & IPC_CREAT == 0 {
             return -ENOENT;
@@ -89,6 +94,10 @@ impl Process {
         let held: u64 = shm.by_id.values().map(|s| align_up(s.size)).sum();
         if shm.by_id.len() >= MAX_SEGMENTS || held + align_up(size) > MAX_MMAP_CALL {
             return -ENOSPC;
+        }
+        // huge pages are not for an ordinary user
+        if flags & SHM_HUGETLB != 0 {
+            return -EPERM;
         }
         shm.last_id += 1;
         let id = shm.last_id;
@@ -126,7 +135,7 @@ impl Process {
             return Ok(-EINVAL);
         }
         let read_only = flags & SHM_RDONLY != 0;
-        let needed = if read_only { 4 } else { 6 };
+        let needed = if read_only { 4 } else { 6 } | u32::from(flags & SHM_EXEC != 0);
         if needed & !(mode >> 6) != 0 {
             return Ok(-EACCES);
         }
@@ -195,13 +204,14 @@ impl Process {
         if !addr.is_multiple_of(PAGE) {
             return -EINVAL;
         }
+        // As Linux does: where attaches of two segments start at this address, only the lower piece's goes.
+        let Some(id) = self.shm_attached.values().find(|a| a.base == addr).map(|a| a.id) else {
+            return -EINVAL;
+        };
         let pieces: Vec<(u64, u64)> = (self.shm_attached.iter())
-            .filter(|(_, a)| a.base == addr)
+            .filter(|(_, a)| a.base == addr && a.id == id)
             .map(|(&start, a)| (start, a.end))
             .collect();
-        if pieces.is_empty() {
-            return -EINVAL;
-        }
         for (start, end) in pieces {
             let freed = self.accounted_bytes(mmu, start, end - start);
             mmu.unmap_range(start, (end - start) as usize);
@@ -285,7 +295,7 @@ impl Process {
     }
 
     /// `start..end` is no longer mapped here: cuts it out of the attached pieces, each of what is left counting as a
-    /// mapping, as Linux counts them.
+    /// mapping, as Linux counts them after a partial `munmap`.
     pub(super) fn shm_unmapped(&mut self, start: u64, end: u64) {
         let cut: Vec<(u64, Attach)> = (self.shm_attached.range(..end))
             .filter(|(_, a)| a.end > start)
