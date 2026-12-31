@@ -2,12 +2,14 @@
 
 use super::elf::{self, ElfError};
 use super::layout::Layout;
-use super::signals::{CLD_CONTINUED, CLD_EXITED, CLD_KILLED, CLD_STOPPED, JobEvent, SIGCHLD, SyncFault, kill_info};
+use super::signals::{
+    CLD_CONTINUED, CLD_EXITED, CLD_KILLED, CLD_STOPPED, JobEvent, SIGCHLD, SyncFault, io_info, kill_info,
+};
 use super::syscalls::{
-    E2BIG, EAGAIN, EFAULT, EINVAL, ENOENT, ENOEXEC, ESRCH, ExecSpec, ForkSpec, LOCK_NB, MSG_DONTWAIT, Outcome, Output,
-    PIDFD_NONBLOCK, Process, RWF_NOWAIT, SYS_CLOCK_NANOSLEEP, SYS_EPOLL_PWAIT, SYS_FLOCK, SYS_NANOSLEEP, SYS_PPOLL,
-    SYS_PREADV2, SYS_PSELECT6, SYS_PWRITEV2, SYS_READ, SYS_READV, SYS_RT_SIGSUSPEND, SYS_RT_SIGTIMEDWAIT,
-    SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID, SYS_WRITE, SYS_WRITEV, WNOHANG,
+    E2BIG, EAGAIN, EFAULT, EINVAL, ENOENT, ENOEXEC, ESRCH, ExecSpec, F_SETOWN, F_SETOWN_EX, ForkSpec, LOCK_NB,
+    MSG_DONTWAIT, Outcome, Output, Owner, PIDFD_NONBLOCK, Process, RWF_NOWAIT, SYS_CLOCK_NANOSLEEP, SYS_EPOLL_PWAIT,
+    SYS_FCNTL, SYS_FLOCK, SYS_NANOSLEEP, SYS_PPOLL, SYS_PREADV2, SYS_PSELECT6, SYS_PWRITEV2, SYS_READ, SYS_READV,
+    SYS_RT_SIGSUSPEND, SYS_RT_SIGTIMEDWAIT, SYS_SCHED_YIELD, SYS_WAIT4, SYS_WAITID, SYS_WRITE, SYS_WRITEV, WNOHANG,
 };
 use super::threads::{SYS_FUTEX, SYS_GET_ROBUST_LIST, Step, Threads, futex_timeout, put_robust_list};
 use crate::cpu::code_spaces::CodeSpaces;
@@ -298,6 +300,11 @@ pub(super) enum SvcAction {
         nr: u64,
         woken: i64,
     },
+    /// `fcntl(F_SETOWN)` or `F_SETOWN_EX`: only the runner knows whether the owner exists.
+    SetOwner {
+        fd: u64,
+        owner: Option<Owner>,
+    },
     /// `get_robust_list` of a thread outside this process: the runner looks the thread up in the task table.
     RobustList {
         tid: u32,
@@ -469,6 +476,15 @@ pub(super) fn handle_svc(
         proc.switch_thread(threads.current_tid());
         return run_raised_handlers(cpu.regs.pc, nr, cpu, mmu, proc);
     }
+    if nr == SYS_FCNTL && matches!(args[1], F_SETOWN | F_SETOWN_EX) && proc.is_fd_open(args[0]) {
+        match proc.owner_asked(args[1], args[2], mmu) {
+            Ok(owner) => return SvcAction::SetOwner { fd: args[0], owner },
+            Err(errno) => {
+                cpu.regs.write_x(0, errno as u64);
+                return SvcAction::Continue;
+            }
+        }
+    }
     if nr == SYS_GET_ROBUST_LIST {
         // `Threads` answered for this process's own threads: another process is in the task table
         return SvcAction::RobustList {
@@ -497,6 +513,9 @@ pub(super) fn handle_svc(
     } else if let Some(ends) = proc.wait_for_io() {
         (outcome, blocked) = (ends, false);
     }
+    // data or a hang-up that reaches a stream socket a thread sleeps on reading is taken with no `SIGIO`
+    let reads = matches!(nr, SYS_READ | SYS_READV | SYS_PREADV2 | 207 | 212);
+    threads.set_reading(blocked && reads, || proc.signalled_stream_socket(args[0]));
     // `pselect6`, `ppoll`, `epoll_pwait` and `rt_sigsuspend` answer EAGAIN only to ask the thread to wait
     let selecting = matches!(nr, SYS_PSELECT6 | SYS_PPOLL | SYS_EPOLL_PWAIT | SYS_RT_SIGSUSPEND)
         && outcome == Outcome::Return(-EAGAIN);
@@ -1329,6 +1348,62 @@ impl TaskTable {
         self.wake_io_waiters();
     }
 
+    /// `F_SETOWN`: the owner has to be a process, or for a group a process or group, that is there.
+    fn set_owner(&mut self, fd: u64, owner: Option<Owner>) -> i64 {
+        let there = |pid: u32| self.task_index(pid).is_some() || self.tasks.iter().any(|t| t.proc.is_zombie_child(pid));
+        let found = match owner {
+            None | Some(Owner::Process(0) | Owner::Group(0)) => true,
+            Some(Owner::Process(pid)) => there(pid),
+            Some(Owner::Group(group)) => there(group) || self.tasks.iter().any(|t| t.proc.pgid() == group),
+        };
+        if !found {
+            return -ESRCH;
+        }
+        self.tasks[self.current].proc.set_owner(fd, owner)
+    }
+
+    /// Queues the `SIGIO` due to the owners of sockets and pipes. The process that has the CPU takes its own before
+    /// its next instruction; another with no handler for it ends here. Returns the run's exit status if that was the
+    /// main process.
+    fn send_io_signals(&mut self) -> Option<i32> {
+        const SIGIO: u64 = 29;
+        if !self.tasks[0].proc.io_signals_pending() {
+            return None;
+        }
+        for (owner, arrived) in self.tasks[0].proc.take_io_signals() {
+            // a reader asleep on the socket takes the data, with no signal
+            if arrived.is_some_and(|ino| self.tasks.iter().any(|t| t.threads.sleeps_reading(ino))) {
+                continue;
+            }
+            let pids: Vec<u32> = self
+                .tasks
+                .iter()
+                .filter(|t| match owner {
+                    Owner::Process(pid) => t.proc.pid == pid,
+                    Owner::Group(group) => t.proc.pgid() == group,
+                })
+                .map(|t| t.proc.pid)
+                .collect();
+            for pid in pids {
+                let Some(index) = self.task_index(pid) else { continue };
+                let proc = &mut self.tasks[index].proc;
+                let _ = proc.queue_foreign_signal(SIGIO, Some(io_info()));
+                if index != self.current
+                    && let Some(Outcome::Signalled(sig)) = proc.deliver_pending()
+                {
+                    if index == 0 {
+                        return Some(128 + sig as i32);
+                    }
+                    self.remove_task(index, ExitKind::Signal(sig));
+                    self.signal_orphans(Some(self.tasks[self.current].proc.pid));
+                }
+            }
+        }
+        // a blocked call has to try again, to find the signal
+        self.wake_io_waiters();
+        None
+    }
+
     /// The pid that adopts the orphans of a process whose parent is `parent`: the nearest live
     /// ancestor (the parent first) that set `PR_SET_CHILD_SUBREAPER`, else init (pid 1).
     fn find_reaper(&self, parent: u32) -> u32 {
@@ -1799,6 +1874,11 @@ fn run_traced(
     // Every stop breaks out with its report, so the engine counters are read in one place.
     let mut report = loop {
         tasks.report_job_events();
+        // what the last call did to a socket or pipe may owe its owner a `SIGIO`
+        if let Some(code) = tasks.send_io_signals() {
+            let stop = SvcStop::Exited { code, pc: cpu.regs.pc };
+            break svc_stop_report(stop, Some(&cpu), None, engine_name, insns, syscalls);
+        }
         // a stopped process runs nothing until another one sends it SIGCONT
         if tasks.current().proc.stopped {
             if tasks.switch_to_runnable(&mut cpu) || tasks.expire_and_enter(&mut cpu) {
@@ -2234,6 +2314,11 @@ fn run_traced(
                             break svc_stop_report(stop, Some(&cpu), None, engine_name, insns, syscalls);
                         }
                         cpu.regs.write_x(0, -(if alive { EAGAIN } else { ESRCH }) as u64);
+                        continue;
+                    }
+                    SvcAction::SetOwner { fd, owner } => {
+                        let ret = tasks.set_owner(fd, owner);
+                        cpu.regs.write_x(0, ret as u64);
                         continue;
                     }
                     SvcAction::RobustList { tid, head_ptr, len_ptr } => {

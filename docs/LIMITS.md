@@ -787,7 +787,15 @@ These were last fully checked against the source at `main` (`6085cad`, 17 Dec 20
 - `dup`, `dup3` and `fcntl(F_DUPFD)` give a new descriptor for the same open file, sharing its offset and status flags,
   with its own close-on-exec flag, as on Linux; descriptors above 1023 are refused.
 - `ioctl` answers `FIONBIO`, `FIOCLEX` and `FIONCLEX` on any open descriptor (`tests/linux-elf/src/fionbio.c`); every
-  other request, terminal queries among them, is `ENOTTY`.
+  other request, terminal queries among them, is `ENOTTY`, apart from `FIOASYNC` below.
+- `O_ASYNC` (`fcntl(F_SETFL)` or `ioctl(FIOASYNC)`) sends `SIGIO` to the owner of a socket or pipe
+  (`tests/linux-elf/libc/sigio.c`, compared with real Linux). The owner is a process or a process group (`F_SETOWN`,
+  `F_SETOWN_EX`): another single thread as the owner is `EINVAL`, the main thread named as one reads back as the
+  process, and `F_GETOWN` still names an owner that has gone. `F_SETSIG` with a signal on a socket or pipe is `EINVAL`,
+  so only `SIGIO` is sent. A socket's writer is told of room only after a send (not a `poll`) found none while `O_ASYNC`
+  was on, and as soon as there is any, where Linux waits until much of the buffer is free. A refused blocking `connect` signals once, where
+  Linux signals twice. Standard input, output and error answer `ENOTTY`, as do the `FIOSETOWN` ioctls and every
+  descriptor under `--cpu=native`; urgent data (`SIGURG`) is not there.
 - `pipe2` creates an in-memory 64 KiB pipe sharing the 4096-file / 1024-descriptor scratch limits (`O_CLOEXEC` and
   `O_NONBLOCK` are accepted; `read`/`readv` of an empty pipe while a write end is still open blocks the calling guest
   thread, or returns `EAGAIN` with `O_NONBLOCK` (set by `pipe2`, `fcntl(F_SETFL)` or `ioctl(FIONBIO)`); a

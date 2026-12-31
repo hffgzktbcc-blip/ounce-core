@@ -210,6 +210,9 @@ struct Thread {
     io_blocked: bool,
     /// The blocked call has a timeout, which expires once no thread can run.
     io_timed: bool,
+    /// While a read is blocked: the socket with `O_ASYNC` on that it fell asleep on, whose data then raises no
+    /// `SIGIO`, or `Some(None)` if it was no such socket.
+    reading: Option<Option<u64>>,
     /// That happened: the retried call must stop waiting.
     io_expired: bool,
     /// When a timed futex wait ends, in guest monotonic nanoseconds; meaningful while `wait` is timed.
@@ -326,6 +329,7 @@ impl Threads {
                 wait: None,
                 io_blocked: false,
                 io_timed: false,
+                reading: None,
                 io_expired: false,
                 futex_deadline: None,
                 woken_on: None,
@@ -380,6 +384,7 @@ impl Threads {
                 wait: None,
                 io_blocked: false,
                 io_timed: false,
+                reading: None,
                 io_expired: false,
                 futex_deadline: None,
                 woken_on: None,
@@ -628,6 +633,7 @@ impl Threads {
             wait: None,
             io_blocked: false,
             io_timed: false,
+            reading: None,
             io_expired: false,
             futex_deadline: None,
             woken_on: None,
@@ -870,6 +876,17 @@ impl Threads {
         std::mem::take(&mut self.list[self.current].io_expired)
     }
 
+    /// Whether the running thread's call left it blocked in a read, and if so what socket it fell asleep on. A call
+    /// run again to find it still has nothing keeps the first answer.
+    pub fn set_reading(&mut self, blocked: bool, socket: impl FnOnce() -> Option<u64>) {
+        let thread = &mut self.list[self.current];
+        thread.reading = blocked.then(|| thread.reading.unwrap_or_else(socket));
+    }
+
+    pub fn sleeps_reading(&self, ino: u64) -> bool {
+        self.list.iter().any(|t| t.reading == Some(Some(ino)))
+    }
+
     /// A syscall ran that may have changed a pipe or socket: every blocked reader gets to try again.
     pub fn io_changed(&mut self) {
         for t in self.list.iter_mut() {
@@ -919,6 +936,7 @@ impl Threads {
             wait: None,
             io_blocked: false,
             io_timed: false,
+            reading: None,
             io_expired: false,
             futex_deadline: None,
             woken_on: None,

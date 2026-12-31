@@ -11221,7 +11221,7 @@ fn fcntl_getlk_reports_f_unlck_and_validates_flock() {
 
 #[test]
 fn fcntl_undefined_command_returns_einval_and_keeps_defined_ones_zero() {
-    use super::syscalls::{EBADF, EINVAL, Outcome, Process};
+    use super::syscalls::{EBADF, EFAULT, EINVAL, Outcome, Process};
     use crate::mmu::{Memory, Permission};
     let mut proc = Process::new(0x10_0000);
     let mut mem = Memory::new();
@@ -11243,7 +11243,7 @@ fn fcntl_undefined_command_returns_einval_and_keeps_defined_ones_zero() {
 
     // Every command number Linux defines but the guest holds no state for still returns 0.
     for cmd in [
-        6, 7, 8, 9, 10, 11, 15, 16, 17, 37, 38, 1024, 1025, 1026, 1027, 1029, 1031, 1032, 1033, 1034, 1035, 1036, 1037,
+        6, 7, 8, 9, 10, 11, 15, 17, 37, 38, 1024, 1025, 1026, 1027, 1029, 1031, 1032, 1033, 1034, 1035, 1036, 1037,
         1038,
     ] {
         assert_eq!(
@@ -11252,6 +11252,12 @@ fn fcntl_undefined_command_returns_einval_and_keeps_defined_ones_zero() {
             "fcntl cmd {cmd} should return 0"
         );
     }
+
+    // F_GETOWN_EX writes out the owner, which the guest now keeps: a null pointer is EFAULT, as on Linux.
+    assert_eq!(
+        proc.dispatch(25, [fd, 16, 0, 0, 0, 0], &mut mem, &mut out),
+        Outcome::Return(-EFAULT)
+    );
 
     // An unknown command on a bad descriptor still reports EBADF first.
     assert_eq!(
@@ -12458,6 +12464,32 @@ fn epoll_answers_like_linux() {
                 normalize_newlines(expected),
                 "{tier:?} deterministic={deterministic}"
             );
+        }
+    }
+}
+
+/// `O_ASYNC` and `SIGIO` on every engine: each line is what real Linux 6.18 printed
+/// (`tests/linux-elf/libc/sigio.c`).
+#[test]
+fn async_sockets_and_pipes_signal_their_owner_like_linux() {
+    let elf = include_bytes!("../../tests/linux-elf/bin/sigio.elf");
+    let expected = include_str!("../../tests/linux-elf/sigio.expected");
+    for tier in TIERS {
+        for deterministic in [false, true] {
+            let opts = Options {
+                tier,
+                deterministic,
+                strict_syscalls: true,
+                ..Options::default()
+            };
+            let mut cap = Capture::default();
+            let r = run(elf, &["sigio".into()], &opts, &mut cap, &mut |_| {});
+            assert_eq!(
+                normalize_newlines(&String::from_utf8_lossy(&cap.out)),
+                normalize_newlines(expected),
+                "{tier:?} deterministic={deterministic}: {r:?}"
+            );
+            assert_eq!(r.stop, Stop::Exited(0), "{tier:?} {deterministic}: {r:?}");
         }
     }
 }

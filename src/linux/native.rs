@@ -21,7 +21,7 @@
 use super::elf;
 use super::runner::{SvcAction, SvcStop, handle_svc};
 use super::signals::SyncFault;
-use super::syscalls::{EINVAL, ESRCH, Output, PIDFD_NONBLOCK, Process};
+use super::syscalls::{EINVAL, ESRCH, Output, Owner, PIDFD_NONBLOCK, Process};
 use super::threads::Threads;
 use crate::cpu::Cpu;
 use crate::cpu::nce::{NceEngine, NceExit};
@@ -286,6 +286,15 @@ fn drive_with_clock(
                         } else {
                             return Err(NativeError::Budget { pc, why });
                         }
+                    }
+                    // natively the guest is the only process, so nobody else can be an owner
+                    SvcAction::SetOwner { fd, owner } => {
+                        let ret = match owner {
+                            Some(Owner::Process(id)) if id != 0 && id != proc.pid => -ESRCH,
+                            Some(Owner::Group(id)) if id != 0 && id != proc.pgid() => -ESRCH,
+                            _ => proc.set_owner(fd, owner),
+                        };
+                        cpu.regs.write_x(0, ret as u64);
                     }
                     // a signal aimed at another process: natively the guest is the only process,
                     // so no task answers to the pid, as on a Linux with just this guest

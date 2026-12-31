@@ -4,6 +4,9 @@ Notable changes to ounce-core. Release notes for the current and recent versions
 
 ## Unreleased
 
+- Added: in `run-elf`, `SIGIO` for sockets and pipes: `ioctl(FIOASYNC)` or `O_ASYNC`, with `fcntl(F_SETOWN)` and the
+  rest naming who gets it. Before, `FIOASYNC` returned `ENOTTY`, so `nginx` started no worker process. Alpine's `nginx`
+  with two workers now serves files and stops cleanly ([limits](docs/LIMITS.md)).
 - Added: in `run-elf`, `prctl(PR_SET_PDEATHSIG)` and `PR_GET_PDEATHSIG`, the signal a process is sent when the thread
   that made it ends; before, they returned `EINVAL` and the PostgreSQL server did not start. Alpine's PostgreSQL 17 now
   runs `initdb`, starts, answers queries and stops (with `--max-insns` raised: the whole takes about 3.5 billion
@@ -12,8 +15,7 @@ Notable changes to ounce-core. Release notes for the current and recent versions
   needs; before, `shmget` returned `ENOSYS` ([limits](docs/LIMITS.md)). `initdb` takes about 2.4 billion instructions, so
   it needs `--max-insns` above the default.
 - Added: in `run-elf`, `epoll` takes edge-triggered watches (`EPOLLET`), which `nginx`, Go programs and Rust's `mio`
-  use; before, `epoll_ctl` answered `EINVAL`. `nginx` now serves pages with `master_process off`; with worker processes
-  it still stops at `ioctl(FIOASYNC)`.
+  use; before, `epoll_ctl` answered `EINVAL`. `nginx` now serves pages with `master_process off`.
 - Fixed: after a TCP send to a peer that had closed, `poll` and `epoll` did not report `POLLERR` and `SO_ERROR` was 0;
   Linux reports the error until a send or `SO_ERROR` takes it.
 - Changed: Tier-4 reads and writes a guest page it has already used with no call into the emulator. Against the build

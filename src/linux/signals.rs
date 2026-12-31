@@ -269,6 +269,15 @@ pub(super) fn kill_info(sig: i32, from: u32) -> [u8; 48] {
     info
 }
 
+/// The `siginfo` of a `SIGIO` for a file's owner: from the kernel, with no sender.
+pub(super) fn io_info() -> [u8; 48] {
+    const SI_KERNEL: i32 = 0x80;
+    let mut info = [0u8; 48];
+    info[0..4].copy_from_slice(&29i32.to_le_bytes());
+    info[8..12].copy_from_slice(&SI_KERNEL.to_le_bytes());
+    info
+}
+
 impl Process {
     /// Linux's `on_sig_stack`: `sp` is inside the alternate stack, `base < sp <= base + size`. A stack armed with
     /// `SS_AUTODISARM` is never "on", as the kernel counts delivery onto it as disarming it.

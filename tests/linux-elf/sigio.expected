@@ -1,0 +1,74 @@
+ioctl on: 0 errno 0
+flag shown 1
+owner at first 0
+data with no owner: signals 0 code 0
+set owner: 0 errno 0
+owner is me 1
+owner set with data waiting: signals 0 code 0
+data: signals 1 code 128
+more data before any is read: signals 1 code 128
+own read: signals 0 code 0
+own write: signals 0 code 0
+peer reads what never filled it: signals 0 code 0
+filled: signals 0 code 0
+peer drains it: signals 1 code 128
+ioctl off: 0 errno 0
+flag shown 0
+data while off: signals 0 code 0
+flag set by fcntl 1
+turned on with data waiting: signals 0 code 0
+data: signals 1 code 128
+data with two descriptors for it: signals 1 code 128
+data after closing the first: signals 1 code 128
+peer stops reading: signals 0 code 0
+peer stops writing: signals 1 code 128
+peer closes: signals 1 code 128
+clear owner: 0 errno 0
+data after the owner was cleared: signals 0 code 0
+set owner ex: 0 errno 0
+get owner ex: 0 errno 0
+kind 1 is me 1
+data: signals 1 code 128
+owner that does not exist: -1 errno 3
+owner kept 1
+tcp peer stops writing: signals 1 code 128
+and again: signals 0 code 0
+unix peer stops writing: signals 1 code 128
+and again: signals 1 code 128
+filled, off, on, then drained: signals 1 code 128
+no thread as owner: 0 errno 0
+no id as owner: 0 errno 0
+kind 1 id 0
+no id as owner: 0 errno 0
+kind 2 id 0
+filled before O_ASYNC, then drained: signals 0 code 0
+tcp the same: signals 0 code 0
+owner is the child 1
+the child got it 1
+and the parent: signals 0 code 0
+data a sleeping reader takes: signals 0 code 0
+a shutdown it sleeps through to: signals 0 code 0
+a close it sleeps through to: signals 0 code 0
+a datagram a sleeping reader takes: signals 1 code 128
+tcp data a sleeping reader takes: signals 0 code 0
+a tcp close it sleeps through to: signals 0 code 0
+a tcp reset wakes it: signals 1 code 128
+data for a reader asleep before O_ASYNC: signals 1 code 128
+a close for such a reader: signals 1 code 128
+tcp data for such a reader: signals 1 code 128
+data after that: signals 1 code 128
+the read was ended by the signal 1
+pipe ioctl: 0 errno 0
+pipe data: signals 1 code 128
+a little read from a pipe never full: signals 2 code 128
+pipe filled, at the reader: signals 17 code 128
+pipe drained, at the writer: signals 17 code 128
+pipe writer closed: signals 1 code 128
+pipe reader closed: signals 1 code 128
+file on: -1 errno 25
+file off: 0 errno 0
+file fcntl: 0 errno 0
+file flag shown 0
+eventfd on: -1 errno 25
+closed descriptor: -1 errno 9
+bad address: -1 errno 14

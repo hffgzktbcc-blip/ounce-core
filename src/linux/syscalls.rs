@@ -15,8 +15,15 @@ use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 mod shm;
+mod sigio;
 mod sockets;
 mod wakes;
+
+pub(crate) use sigio::Owner;
+use sigio::{Io, O_ASYNC};
+
+pub(crate) const F_SETOWN: u64 = 8;
+pub(crate) const F_SETOWN_EX: u64 = 15;
 
 pub const EPERM: i64 = 1;
 pub(super) const E2BIG: i64 = 7;
@@ -1798,8 +1805,10 @@ impl Process {
             let Some(file) = self.descs_mut().remove(&desc) else {
                 continue;
             };
+            self.shared_files.wakes.sigio.set_owner(desc, None);
             match file.kind {
                 FileKind::Inode(ino) => {
+                    self.shared_files.wakes.sigio.turn_off(ino, desc);
                     // Linux wakes both sides of a pipe when one side of it has just gone
                     if matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Pipe(_)))
                         && self.pipe_has_readers(ino) != self.pipe_has_writers(ino)
@@ -1985,7 +1994,12 @@ impl Process {
             // the peer is told: always over `AF_UNIX`, and over TCP unless a FIN already went and nothing is lost
             let tcp = meta.is_some_and(|m| m.domain == sockets::AF_INET);
             if dgram.is_none() && (!tcp || !shut_wr || !rx.is_empty()) {
-                self.shared_files.wakes.both(peer);
+                // over TCP, unread data makes it a reset
+                if tcp && !rx.is_empty() {
+                    self.shared_files.wakes.both(peer);
+                } else {
+                    self.shared_files.wakes.hung_up(peer);
+                }
             }
             // datagrams this end never read are freed, which gives their sender room
             if dgram.is_some() && !rx.is_empty() {
@@ -4506,7 +4520,7 @@ impl Process {
             _ => return -EINVAL,
         };
         let mut inodes = self.inodes_mut();
-        let (peer, tcp) = match inodes.get_mut(&ino).map(|i| &mut i.kind) {
+        let (peer, tcp, had_wr) = match inodes.get_mut(&ino).map(|i| &mut i.kind) {
             Some(InodeKind::Socket {
                 peer,
                 shut_rd,
@@ -4514,9 +4528,14 @@ impl Process {
                 meta,
                 ..
             }) => {
+                let had_wr = *shut_wr;
                 *shut_rd |= rd;
                 *shut_wr |= wr;
-                (*peer, meta.as_ref().is_some_and(|m| m.domain == sockets::AF_INET))
+                (
+                    *peer,
+                    meta.as_ref().is_some_and(|m| m.domain == sockets::AF_INET),
+                    had_wr,
+                )
             }
             _ => return -EBADF,
         };
@@ -4528,9 +4547,12 @@ impl Process {
             // over TCP the peer is not told that this end stopped reading, and may go on sending
             *shut_wr |= rd && !tcp;
         }
-        self.shared_files.wakes.both(ino);
-        if !datagram && (!tcp || wr) {
-            self.shared_files.wakes.both(peer);
+        // only the peer is signalled, and only when it can read nothing more, which TCP tells it once
+        self.shared_files.wakes.both_unsignalled(ino);
+        if !datagram && wr && !(tcp && had_wr) {
+            self.shared_files.wakes.hung_up(peer);
+        } else if !datagram && (wr || !tcp) {
+            self.shared_files.wakes.both_unsignalled(peer);
         }
         0
     }
@@ -5663,6 +5685,7 @@ impl Process {
         }
         let file_kind = file.kind;
         let file_offset = file.offset;
+        let blocking = file.flags & O_NONBLOCK == 0;
         let count = count.min(MAX_IO_CALL) as usize;
         match file_kind {
             FileKind::Stdin => {
@@ -5821,6 +5844,10 @@ impl Process {
                     InodeKind::Pipe(pipe_buf) => {
                         if count == 0 {
                             return 0;
+                        }
+                        // one that has to wait is not over yet
+                        if !(pipe_buf.is_empty() && has_writers && blocking) {
+                            self.shared_files.wakes.sigio.note(ino, Io::PipeRead);
                         }
                         if pipe_buf.is_empty() {
                             return if has_writers { -EAGAIN } else { 0 };
@@ -6107,6 +6134,7 @@ impl Process {
             return -EBADF;
         }
         let count = data.len() as u64;
+        let blocking = file.flags & O_NONBLOCK == 0;
         match file.kind {
             FileKind::Stdin => -EBADF,
             FileKind::Exe => -EBADF,
@@ -6204,6 +6232,7 @@ impl Process {
                                 return -EPIPE;
                             }
                             if queue.lens.len() >= MAX_QUEUED_DGRAMS || rx.len() + data.len() > MAX_DGRAM {
+                                self.shared_files.wakes.sigio.found_full(ino);
                                 return -EAGAIN;
                             }
                             if total_scratch + data.len() > MAX_TOTAL_SCRATCH_BYTES {
@@ -6224,9 +6253,13 @@ impl Process {
                         }
                         let avail = MAX_PIPE_BYTES.saturating_sub(rx.len());
                         if avail < room_needed(data.len(), false) {
+                            self.shared_files.wakes.sigio.found_full(ino);
                             return -EAGAIN;
                         }
                         let n = data.len().min(avail);
+                        if n < data.len() {
+                            self.shared_files.wakes.sigio.found_full(ino);
+                        }
                         if total_scratch + n > MAX_TOTAL_SCRATCH_BYTES {
                             return -ENOSPC;
                         }
@@ -6262,7 +6295,12 @@ impl Process {
                             return -EPIPE;
                         }
                         let avail = MAX_PIPE_BYTES.saturating_sub(pipe_buf.len());
-                        if avail < room_needed(data.len(), true) {
+                        let no_room = avail < room_needed(data.len(), true);
+                        // one that has to wait is not over yet
+                        if !(no_room && blocking) {
+                            self.shared_files.wakes.sigio.note(ino, Io::PipeWrite);
+                        }
+                        if no_room {
                             return -EAGAIN;
                         }
                         let n = data.len().min(avail);
@@ -6795,6 +6833,7 @@ impl Process {
     /// among them, is answered "not a tty", so stdio libraries choose full buffering.
     fn sys_ioctl(&mut self, fd: u64, request: u64, arg: u64, mmu: &mut Memory) -> i64 {
         const FIONBIO: u32 = 0x5421;
+        const FIOASYNC: u32 = 0x5452;
         const FIONCLEX: u32 = 0x5450;
         const FIOCLEX: u32 = 0x5451;
         if !self.is_fd_open(fd) {
@@ -6820,8 +6859,132 @@ impl Process {
                 }
                 0
             }
+            // not under `--cpu=native`, which delivers no `SIGIO`
+            FIOASYNC if !mmu.has_arena() => {
+                let Ok(value) = mmu.read_u32(arg) else { return -EFAULT };
+                if self.set_async(fd, value != 0) { 0 } else { -ENOTTY }
+            }
             _ => -ENOTTY,
         }
+    }
+
+    /// Turns `O_ASYNC` on or off for the open file description of `fd`. `false`: it is not a socket or pipe, and
+    /// was asked to change.
+    fn set_async(&mut self, fd: u64, on: bool) -> bool {
+        let Some(slot) = u32::try_from(fd).ok().and_then(|fd| self.files.get(&fd).copied()) else {
+            return false;
+        };
+        let Some((kind, flags)) = self.descs().get(&slot.desc).map(|f| (f.kind, f.flags)) else {
+            return false;
+        };
+        if on == (flags & O_ASYNC != 0) {
+            return true;
+        }
+        let FileKind::Inode(ino) = kind else { return false };
+        if !self.takes_async(ino) {
+            return false;
+        }
+        if let Some(f) = self.descs_mut().get_mut(&slot.desc) {
+            f.flags ^= O_ASYNC;
+        }
+        if on {
+            self.shared_files.wakes.sigio.turn_on(ino, slot.desc);
+        } else {
+            self.shared_files.wakes.sigio.turn_off(ino, slot.desc);
+        }
+        true
+    }
+
+    fn takes_async(&self, ino: u64) -> bool {
+        matches!(
+            self.inodes().get(&ino).map(|i| &i.kind),
+            Some(InodeKind::Pipe(_) | InodeKind::Socket { .. } | InodeKind::Unconnected(_))
+        )
+    }
+
+    /// The owner `F_SETOWN` or `F_SETOWN_EX` asks for. Whether it exists is the runner's to say.
+    pub(super) fn owner_asked(&self, cmd: u64, arg: u64, mmu: &Memory) -> Result<Option<Owner>, i64> {
+        const F_OWNER_TID: i32 = 0;
+        const F_OWNER_PID: i32 = 1;
+        const F_OWNER_PGRP: i32 = 2;
+        let (kind, id) = if cmd == F_SETOWN {
+            let who = arg as i32;
+            match who {
+                i32::MIN => return Err(-EINVAL),
+                who if who < 0 => (F_OWNER_PGRP, -who),
+                who => (F_OWNER_PID, who),
+            }
+        } else {
+            let mut owner = [0u8; 8];
+            mmu.read_bytes(arg, &mut owner).map_err(|_| -EFAULT)?;
+            let [kind, id] = [0, 4].map(|at| i32::from_le_bytes(std::array::from_fn(|i| owner[at + i])));
+            (kind, id)
+        };
+        // one thread as the owner is not modelled: its process is, when it names that
+        let another_thread = kind == F_OWNER_TID && id != 0 && id as u32 != self.pid;
+        if !matches!(kind, F_OWNER_TID | F_OWNER_PID | F_OWNER_PGRP) || another_thread {
+            return Err(-EINVAL);
+        }
+        let id = u32::try_from(id).map_err(|_| -ESRCH)?;
+        // no id is no owner, but which kind it was is still answered
+        Ok(match kind {
+            F_OWNER_TID if id == 0 => None,
+            F_OWNER_PGRP => Some(Owner::Group(id)),
+            _ => Some(Owner::Process(id)),
+        })
+    }
+
+    pub(super) fn set_owner(&mut self, fd: u64, owner: Option<Owner>) -> i64 {
+        let Some(slot) = u32::try_from(fd).ok().and_then(|fd| self.files.get(&fd).copied()) else {
+            return -EBADF;
+        };
+        self.shared_files.wakes.sigio.set_owner(slot.desc, owner);
+        0
+    }
+
+    /// The inode of the stream socket behind `fd`, if that is what is there and `O_ASYNC` is on for it.
+    pub(super) fn signalled_stream_socket(&self, fd: u64) -> Option<u64> {
+        self.socket_of(fd)
+            .ok()
+            .filter(|&(ino, datagram)| !datagram && self.shared_files.wakes.sigio.is_on(ino))
+            .map(|(ino, _)| ino)
+    }
+
+    pub(super) fn pgid(&self) -> u32 {
+        self.pgid
+    }
+
+    pub(super) fn io_signals_pending(&self) -> bool {
+        self.shared_files.wakes.sigio.pending()
+    }
+
+    /// The owners `SIGIO` is due since the last call, each with the socket whose sleeping reader takes the data
+    /// instead. Any process answers for all of them.
+    pub(super) fn take_io_signals(&self) -> Vec<(Owner, Option<u64>)> {
+        let sigio = &self.shared_files.wakes.sigio;
+        let mut due = Vec::new();
+        for (ino, io) in sigio.take() {
+            let pipe = matches!(self.inodes().get(&ino).map(|i| &i.kind), Some(InodeKind::Pipe(_)));
+            // a pipe is told of every read and write, not of the wakes a socket is told of
+            if matches!(
+                (pipe, io),
+                (true, Io::Arrived | Io::Room) | (false, Io::PipeRead | Io::PipeWrite)
+            ) {
+                continue;
+            }
+            for desc in sigio.descs(ino) {
+                let Some(access) = self.descs().get(&desc).map(|f| f.flags & O_ACCMODE) else {
+                    continue;
+                };
+                if (io == Io::PipeRead && access == O_RDONLY) || (io == Io::PipeWrite && access == O_WRONLY) {
+                    continue;
+                }
+                if let Some(owner) = sigio.owner(desc) {
+                    due.push((owner, matches!(io, Io::Arrived | Io::HungUp).then_some(ino)));
+                }
+            }
+        }
+        due
     }
 
     fn sys_fcntl(&mut self, fd: u64, cmd: u64, arg: u64, mmu: &mut Memory) -> i64 {
@@ -6856,8 +7019,34 @@ impl Process {
                     let settable = O_APPEND | O_NONBLOCK;
                     f.flags = (f.flags & !settable) | (arg as u32 & settable);
                 }
+                // as Linux, silently left as it was where there is no such thing
+                if !mmu.has_arena() {
+                    self.set_async(fd, arg as u32 & O_ASYNC != 0);
+                }
                 0
             }
+            // F_GETOWN and F_GETOWN_EX (`F_SETOWN` and `F_SETOWN_EX` are answered by the runner)
+            9 => match self.shared_files.wakes.sigio.owner(slot.desc) {
+                Some(Owner::Process(pid)) => i64::from(pid),
+                Some(Owner::Group(group)) => -i64::from(group),
+                None => 0,
+            },
+            16 => {
+                let (kind, id) = match self.shared_files.wakes.sigio.owner(slot.desc) {
+                    Some(Owner::Process(pid)) => (1u32, pid),
+                    Some(Owner::Group(group)) => (2, group),
+                    None => (0, 0),
+                };
+                let mut owner = [0u8; 8];
+                owner[..4].copy_from_slice(&kind.to_le_bytes());
+                owner[4..].copy_from_slice(&id.to_le_bytes());
+                if mmu.write_bytes(arg, &owner).is_err() {
+                    return -EFAULT;
+                }
+                0
+            }
+            // F_SETSIG: no signal but `SIGIO` is sent for a socket or pipe
+            10 if arg != 0 && matches!(self.fd_kind(fd), Some(FileKind::Inode(ino)) if self.takes_async(ino)) => -EINVAL,
             // F_GETLK / F_OFD_GETLK: single-process guest has no external conflicting locks, so report
             // F_UNLCK in struct flock.l_type (required by SQLite and other lock probes).
             F_GETLK | F_OFD_GETLK => {
@@ -6885,12 +7074,10 @@ impl Process {
             // EINVAL, as a real kernel does.
             6       // F_SETLK
             | 7     // F_SETLKW
-            | 8     // F_SETOWN
-            | 9     // F_GETOWN
+            | 8     // F_SETOWN, which the runner answers for an open descriptor
             | 10    // F_SETSIG
             | 11    // F_GETSIG
-            | 15    // F_SETOWN_EX
-            | 16    // F_GETOWN_EX
+            | 15    // F_SETOWN_EX, likewise
             | 17    // F_GETOWNER_UIDS
             | 37    // F_OFD_SETLK
             | 38    // F_OFD_SETLKW
