@@ -190,3 +190,39 @@ fn library_run_elf_behaviour_is_unchanged_by_capture() {
     assert_eq!(captured.stdout, b"stdout line\n");
     assert_eq!(captured.stderr, b"stderr line\n");
 }
+
+#[test]
+fn library_run_elf_passes_guest_args_after_argv0() {
+    let bytes = std::fs::read(fixture("tests/linux-elf/bin/args.elf")).unwrap();
+    let opts = RunOptions {
+        engine: EngineKind::Interpreter,
+        deterministic: true,
+        guest_args: vec!["a".into(), "b".into()],
+        ..RunOptions::default()
+    };
+    let out = run_elf_captured(&bytes, &opts);
+    assert_eq!(out.report.stop_class(), StopClass::CleanExit);
+    // args.elf exits with argc: `ounce-core` in argv[0], then the two guest args.
+    assert_eq!(out.report.guest_exit_status, Some(3));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.contains("argc=3\nargv: ounce-core\nargv: a\nargv: b\n"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn library_run_elf_reports_a_memory_fault() {
+    // Stores into its own read-execute text segment, as in src/linux/tests.rs.
+    let bytes = std::fs::read(fixture("tests/linux-elf/bin/text-store-segv.elf")).unwrap();
+    let opts = RunOptions {
+        guest_args: vec!["primes".into(), "1000".into()],
+        ..RunOptions::default()
+    };
+    let report = run_elf(&bytes, &opts);
+    assert_eq!(report.stop_class(), StopClass::MemoryFault);
+    // `memory_fault` is exit code 11 in docs/OUNCE_RUN_V1_SCHEMA.md.
+    assert_eq!(report.exit_code, 11);
+    assert_eq!(report.guest_exit_status, None);
+    assert_eq!(report.to_json()["stop_kind"], "memory_fault");
+}
